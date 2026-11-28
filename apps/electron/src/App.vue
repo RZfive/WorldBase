@@ -7,13 +7,13 @@ import ChatPanel from './renderer/components/chat/ChatPanel.vue'
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
 import ImageStudio from './renderer/components/studio/ImageStudio.vue'
+import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.vue'
 import SourceViewer from './renderer/components/viewer/SourceViewer.vue'
 import TitleBar from './renderer/components/app/TitleBar.vue'
 import DockBar from './renderer/components/app/DockBar.vue'
 import BrowserWebView, { type BrowserContextAddPayload } from './renderer/components/app/BrowserWebView.vue'
 import FloatingTaskBubble from './renderer/components/app/FloatingTaskBubble.vue'
 import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue'
-import ScheduledTaskReportDialog from './renderer/components/settings/ScheduledTaskReportDialog.vue'
 import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedPayload, ChatSurfaceStatusSummary, WorkspacePageSurfaceSummary, WorkspaceTerminalSurfaceSummary } from './renderer/components/chat/panel/types'
 import { sharedChatPanelState } from './renderer/components/chat/panel/shared-state'
 import { addWebQuote } from './renderer/components/chat/panel/web-quote-state'
@@ -81,7 +81,7 @@ const standaloneProjectId = new URLSearchParams(window.location.search).get('pro
 const isStandaloneProjectWindow = Boolean(standaloneProjectId)
 const { t } = useI18n()
 
-type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio'
+type MainView = 'chat' | 'app' | 'source' | 'settings' | 'studio' | 'automation'
 type AppChatPresentation = 'full' | 'bubble' | 'overlay'
 type ChatShellMode = 'full' | 'overlay' | 'hidden'
 
@@ -433,7 +433,11 @@ let runningAppsRefreshToken = 0
 let stopThemeWatcher: (() => void) | null = null
 let runningAppsInterval: ReturnType<typeof setInterval> | null = null
 
-const scheduledTaskReport = ref<ScheduledTaskRunReport | null>(null)
+const automationReportRequest = ref<{
+  report: ScheduledTaskRunReport
+  seq: number
+} | null>(null)
+let automationReportRequestSeq = 0
 
 function clearEmbeddedApp (appId?: string) {
   if (appId) {
@@ -1657,6 +1661,13 @@ function openStudio () {
   hideDockCtx()
 }
 
+function openAutomation () {
+  appChatPresentation.value = 'full'
+  currentView.value = 'automation'
+  showLaunchpad.value = false
+  hideDockCtx()
+}
+
 function optimizeProjectInChat (project: Record<string, unknown>) {
   chatProjectContext.value = project
   appChatPresentation.value = 'full'
@@ -1692,6 +1703,7 @@ const titleViewLabel = computed(() => {
   switch (currentView.value) {
     case 'chat': return t('appShell.chat')
     case 'studio': return t('appShell.studio')
+    case 'automation': return t('appShell.automationTitle')
     case 'settings': return t('appShell.settings')
     case 'app': return t('appShell.titleViewApp')
     case 'source': return t('appShell.titleViewSource')
@@ -2196,10 +2208,6 @@ function closeLanModal () {
   lanModal.value.visible = false
 }
 
-function closeScheduledTaskReportDialog () {
-  scheduledTaskReport.value = null
-}
-
 function syncEmbeddedProjectStates (projects: ProjectListItem[]) {
   const projectStatusMap = new Map(projects.map(project => [project.id, project.runtime ?? { status: 'unknown' }]))
   const nextEmbeddedApps = new Map(embeddedApps.value)
@@ -2456,7 +2464,12 @@ onMounted(async () => {
 
   if (window.electronAPI?.onScheduledTaskReportRequested) {
     schedulerReportRequestedCleanup = window.electronAPI.onScheduledTaskReportRequested((report) => {
-      scheduledTaskReport.value = report
+      automationReportRequestSeq += 1
+      automationReportRequest.value = {
+        report,
+        seq: automationReportRequestSeq
+      }
+      openAutomation()
     })
   }
 
@@ -2527,6 +2540,7 @@ onUnmounted(() => {
           :embedded-project-id="activeEmbeddedProjectId"
           @open-chat="openChat"
           @open-studio="openStudio"
+          @open-automation="openAutomation"
           @toggle-launchpad="toggleLaunchpad"
           @open-settings="openSettings"
           @switch-to-app="switchToApp"
@@ -2630,6 +2644,14 @@ onUnmounted(() => {
             <ImageStudio v-if="currentView === 'studio'" />
           </KeepAlive>
 
+          <KeepAlive>
+            <AutomationTasks
+              v-if="currentView === 'automation'"
+              :report-request="automationReportRequest"
+              @report-request-consumed="automationReportRequest = null"
+            />
+          </KeepAlive>
+
           <Launchpad
             v-if="showLaunchpad"
             @select="openProjectFromLaunchpad"
@@ -2690,7 +2712,6 @@ onUnmounted(() => {
           </div>
         </div>
       </Teleport>
-      <ScheduledTaskReportDialog :report="scheduledTaskReport" @close="closeScheduledTaskReportDialog" />
     </template>
   </div>
 </template>
