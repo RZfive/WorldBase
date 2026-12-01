@@ -118,6 +118,13 @@ pub enum EventKind {
     },
     /// 通知类（后台任务、scheduler 触发等）。
     Notice { text: String },
+    /// Something a part of the harness that is not a chat stream tells the
+    /// host, which nobody answers: for example that the online groups
+    /// changed. `event` names it and `payload` is the event's own.
+    HostEvent {
+        event: String,
+        payload: serde_json::Value,
+    },
     /// 流正常结束。
     Done { stop_reason: String },
     /// 流失败。
@@ -145,6 +152,7 @@ impl EventKind {
             EventKind::Usage { .. } => "usage",
             EventKind::HostRequest { .. } => "host_request",
             EventKind::Notice { .. } => "notice",
+            EventKind::HostEvent { .. } => "host_event",
             EventKind::Done { .. } => "done",
             EventKind::Error { .. } => "error",
         }
@@ -307,5 +315,20 @@ mod tests {
         let decoded: EventKind = serde_json::from_value(value).unwrap();
         assert!(matches!(decoded, EventKind::Reset));
         assert_eq!(decoded.type_name(), "reset");
+    }
+
+    #[test]
+    fn host_event_carries_its_name_and_payload_flat() {
+        let value = serde_json::to_value(EventKind::HostEvent {
+            event: "onlineGroups.changed".into(),
+            payload: serde_json::json!({ "action": "identity" }),
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({ "kind": "host_event", "event": "onlineGroups.changed", "payload": { "action": "identity" } })
+        );
+        let decoded: EventKind = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.type_name(), "host_event");
     }
 }

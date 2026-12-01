@@ -196,14 +196,17 @@ app.on('before-quit', (event) => {
   void (async () => {
     try {
       mainState.terminalManager?.disposeAll()
-      if (mainState.lanServer) {
-        await mainState.lanServer.stop()
-      }
-      mainState.onlineGroupService?.stop()
       if (mainState.mcpService) {
         await mainState.mcpService.dispose()
       }
       if (mainState.rustHarness) {
+        // The online groups close their listeners and write their records out
+        // first: they are the one thing here that talks to other machines.
+        // `callRunning`, not `call`: a harness that is not running is not
+        // brought back up only to be told to stop.
+        if (mainState.rustHarness.isRunning()) {
+          await mainState.rustHarness.callRunning('onlineGroups.stop', {}).catch(error => console.warn('[main] Online groups stop failed:', error))
+        }
         // Rust owns project children and MCP transports entirely in the
         // app-server. Do not touch their Electron counterparts.
         await mainState.rustHarness.stopAllProjects().catch(() => {})

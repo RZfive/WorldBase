@@ -1793,6 +1793,7 @@ version = "0.23.43"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -2965,8 +2966,10 @@ dependencies = [
  "worldbase-group",
  "worldbase-im-gateway",
  "worldbase-lan",
+ "worldbase-lan-api",
  "worldbase-mcp-client",
  "worldbase-memory",
+ "worldbase-online-groups",
  "worldbase-project-runtime",
  "worldbase-protocol",
  "worldbase-providers",
@@ -3050,12 +3053,54 @@ name = "worldbase-lan"
 version = "1.7.6"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "base64",
  "chrono",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "reqwest",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "socket2",
+ "tokio",
+ "tokio-rustls",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "worldbase-lan-api"
+version = "1.7.6"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64",
+ "bytes",
+ "chrono",
+ "encoding_rs",
+ "flate2",
+ "futures",
+ "hyper",
+ "hyper-util",
+ "regex",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-rustls",
+ "tower-service",
+ "tracing",
+ "url",
+ "uuid",
+ "worldbase-lan",
 ]
 
 [[package]]
@@ -3107,6 +3152,26 @@ dependencies = [
  "worldbase-mcp-client",
  "worldbase-memory",
  "worldbase-protocol",
+]
+
+[[package]]
+name = "worldbase-online-groups"
+version = "1.7.6"
+dependencies = [
+ "async-trait",
+ "base64",
+ "chrono",
+ "futures",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "worldbase-lan",
 ]
 
 [[package]]

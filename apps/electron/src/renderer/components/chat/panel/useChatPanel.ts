@@ -9,6 +9,7 @@ import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
 import { createLongTermGoalState } from './long-term-goal-state'
 import { createChatMessageSender } from './message-sender'
 import { createChatMessageBranching } from './message-branching'
+import { onlineGroupCatalog } from './online-group-catalog'
 import { createOnlineGroupChatState } from './online-group-chat'
 import { createChatProviderState } from './provider-state'
 import { clearCodingState } from './coding-status-storage'
@@ -189,7 +190,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     currentConversationId,
     streamingConversationIds: streamingConvIds,
     getPendingAuthCount,
-    getUnreadCount
+    getUnreadCount,
+    isGroupMentioned: groupId => onlineGroupCatalog.mentionedGroupIds.value.has(groupId)
   })
 
   function getPinnedContextTitle (): string | null {
@@ -320,7 +322,9 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedGroupId,
     currentGroupDefinition,
     availableAgents,
-    availableAgentGroups
+    availableAgentGroups,
+    // The shell keeps this panel mounted while it hides it behind another page.
+    panelVisible: computed(() => props.visible !== false)
   })
 
   function resetTransientStreamState () {

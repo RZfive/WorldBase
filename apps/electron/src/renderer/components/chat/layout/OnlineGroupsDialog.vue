@@ -7,15 +7,20 @@ import type {
   OnlineGroupBackground,
   OnlineGroupIdentity,
   OnlineGroupInboxItem,
+  OnlineGroupJoinPolicy,
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
 import OnlineIdentityCard from './OnlineIdentityCard.vue'
+import OnlineIdentityFields from './OnlineIdentityFields.vue'
+import OnlineGroupTrustMark from './OnlineGroupTrustMark.vue'
+import { describeDiscoveryFailure } from './online-group-discovery'
+import { bannerAfterRead, describeTrustOutcome, forwarderLabel } from './online-group-trust'
 import {
-  ONLINE_GROUP_AVATARS,
-  ONLINE_GROUP_BACKGROUNDS,
-  ONLINE_GROUP_TAG_PRESETS,
-  onlineGroupBackgroundGradient
-} from './online-group-profile'
+  ONLINE_GROUP_JOIN_POLICY_OPTIONS,
+  onlineGroupJoinAction,
+  onlineGroupJoinPolicyOption
+} from './online-group-join'
+import type { OnlineIdentityDraft } from './online-group-profile'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
@@ -36,7 +41,6 @@ const activeTab = ref<TabKey>('discover')
 const selectedPeerIds = ref<string[]>([])
 const inviteTargetGroupId = ref('')
 const identityEditorOpen = ref(false)
-const tagDraft = ref('')
 
 const identityForm = reactive({
   displayName: '',
@@ -50,8 +54,10 @@ const identityForm = reactive({
 const createForm = reactive({
   name: '',
   icon: '🌐',
-  description: ''
+  description: '',
+  joinPolicy: 'approval' as OnlineGroupJoinPolicy
 })
+const createJoinPolicyHint = computed(() => t(onlineGroupJoinPolicyOption(createForm.joinPolicy).hint))
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let changeCleanup: (() => void) | null = null
@@ -66,11 +72,43 @@ const pendingInvitations = computed(() => (state.value?.inbox || []).filter(item
 const pendingJoinRequests = computed(() => (state.value?.inbox || []).filter(item => (
   item.type === 'join-request' && item.direction === 'incoming' && item.status === 'pending'
 )))
+/**
+ * The member who passed a request on, by the name their group lists for them,
+ * or by their instance id once no row of it does. '' for a request that came
+ * straight from the requester: then the code on the card is one this device
+ * saw itself, and the card is not to speak of anyone else's word.
+ */
+function forwarderName (item: OnlineGroupInboxItem): string {
+  return forwarderLabel(item.forwardedBy, groups.value.find(group => group.id === item.groupId)?.members)
+}
 const outgoingJoinRequests = computed(() => (state.value?.inbox || []).filter(item => (
   item.type === 'join-request' && item.direction === 'outgoing' && item.status === 'pending'
 )))
 const inboxCount = computed(() => pendingInvitations.value.length + pendingJoinRequests.value.length)
 const inviteTargetGroup = computed(() => groups.value.find(group => group.id === inviteTargetGroupId.value) || null)
+/**
+ * What the control beside each discovered group does here, by group id:
+ * joining outright, asking, nothing (invite only), or already settled.
+ */
+const peerGroupActions = computed(() => new Map<string, ReturnType<typeof onlineGroupJoinAction>>(
+  peers.value.flatMap(peer => peer.groups.map(group => [
+    group.id,
+    onlineGroupJoinAction(group, groups.value.map(member => member.id), outgoingJoinRequests.value.map(item => item.groupId))
+  ]))
+))
+/** Why discovery is failing, in words the user can act on; '' when it is not. */
+const discoveryFailure = computed<string>(() => describeDiscoveryFailure(
+  state.value?.discovery,
+  (key, args) => (args ? t(key, args) : t(key)),
+  navigator.platform
+))
+const discoveryLive = computed(() => Boolean(state.value?.discovery.running) && !discoveryFailure.value)
+const discoveryStatusLabel = computed(() => {
+  if (discoveryFailure.value) return t('onlineGroups.statusFailing')
+  return state.value?.discovery.running ? t('onlineGroups.statusDiscovering') : t('onlineGroups.statusIdle')
+})
+/** This machine's own safety code, for the other person to compare theirs with; '' until the channel has a certificate. */
+const localSafetyCode = computed<string>(() => state.value?.discovery.local?.safetyCode || '')
 
 function setNotice (value: string): void {
   notice.value = value
@@ -96,13 +134,15 @@ function syncIdentity (): void {
 async function loadState (quiet = false): Promise<void> {
   if (!props.open) return
   if (!quiet) loading.value = true
+  // Taken before the state is replaced: a banner that is explaining a failing discovery follows that failure.
+  const failureBefore = discoveryFailure.value
   try {
     state.value = await api.getOnlineGroupState()
     syncIdentity()
     if (!inviteTargetGroupId.value || !manageableGroups.value.some(group => group.id === inviteTargetGroupId.value)) {
       inviteTargetGroupId.value = manageableGroups.value[0]?.id || ''
     }
-    error.value = ''
+    error.value = bannerAfterRead(error.value, { quiet, failureBefore, failureAfter: discoveryFailure.value })
   } catch (caught) {
     if (!quiet) error.value = errorMessage(caught)
   } finally {
@@ -128,6 +168,13 @@ async function saveIdentity (): Promise<void> {
       advertiseGroups: identityForm.advertiseGroups
     })
     syncIdentity()
+    const failure = discoveryFailure.value
+    if (failure) {
+      // The identity was saved, but discovery is not reaching the LAN. Say
+      // that instead of announcing a discovery that is not working.
+      error.value = failure
+      return
+    }
     setNotice(identityForm.discoveryEnabled ? t('onlineGroups.discoveryStarted') : t('onlineGroups.identitySaved'))
   } catch (caught) {
     error.value = errorMessage(caught)
@@ -142,8 +189,15 @@ function openIdentityEditor (): void {
   identityForm.avatar = identity.value.avatar || ''
   identityForm.background = identity.value.background || 'aurora'
   identityForm.tags = [...(identity.value.tags || [])]
-  tagDraft.value = ''
   identityEditorOpen.value = true
+}
+
+/** Takes the four card fields from the shared editor; the discovery switches below are not its business. */
+function patchIdentity (value: OnlineIdentityDraft): void {
+  identityForm.displayName = value.displayName
+  identityForm.avatar = value.avatar
+  identityForm.background = value.background
+  identityForm.tags = value.tags
 }
 
 async function saveIdentityEditor (): Promise<void> {
@@ -154,19 +208,6 @@ async function saveIdentityEditor (): Promise<void> {
 function cancelIdentityEditor (): void {
   identityEditorOpen.value = false
   syncIdentity()
-}
-
-function toggleTag (tag: string): void {
-  identityForm.tags = identityForm.tags.includes(tag)
-    ? identityForm.tags.filter(item => item !== tag)
-    : [...identityForm.tags, tag].slice(0, 6)
-}
-
-function addTag (): void {
-  const tag = tagDraft.value.trim().slice(0, 16)
-  if (!tag) return
-  if (!identityForm.tags.includes(tag)) identityForm.tags = [...identityForm.tags, tag].slice(0, 6)
-  tagDraft.value = ''
 }
 
 async function startDiscovery (): Promise<void> {
@@ -182,10 +223,79 @@ async function stopDiscovery (): Promise<void> {
 async function refresh (): Promise<void> {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
     state.value = await api.refreshOnlineGroups()
     syncIdentity()
     setNotice(t('onlineGroups.refreshed'))
+  } catch (caught) {
+    error.value = errorMessage(caught)
+  } finally {
+    busy.value = false
+  }
+}
+
+/**
+ * What to say of a peer this instance cannot talk to; '' when it can. Nothing
+ * is sent to the others, so they are not offered for invitations either.
+ */
+function peerProblem (peer: LanDiscoveredPeer): string {
+  if (peer.link === 'outdated') return t('onlineGroups.peerOutdated')
+  if (peer.link === 'invalid') return t('onlineGroups.peerInvalid')
+  if (peer.link === 'untrusted') return t('onlineGroups.peerUntrusted')
+  return ''
+}
+
+/**
+ * Drops the ticks of the devices this instance cannot talk to. Nothing is sent
+ * to them, so a tick on one would only look as if it would be invited.
+ */
+function pruneSelection (): void {
+  if (selectedPeerIds.value.length === 0) return
+  selectedPeerIds.value = selectedPeerIds.value.filter(id => {
+    const peer = peers.value.find(item => item.instanceId === id)
+    return !peer || !peerProblem(peer)
+  })
+}
+
+// On every state: a device can turn untrusted between two readings, by what it announces.
+watch(state, pruneSelection, { flush: 'sync' })
+
+/**
+ * Takes a peer's changed certificate as the one to know it by from now on, and
+ * says what that did. Only a replacement made at the address this instance
+ * already had recorded for the device is a clean success: one made at any other
+ * address, a member row's or the announcement's, cannot be told from an impostor's.
+ */
+async function trustPeer (peer: LanDiscoveredPeer): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const next = await api.trustOnlineGroupPeer(peer.instanceId)
+    state.value = next
+    const report = describeTrustOutcome(next, peer, t)
+    if (report.banner) {
+      // A warning and a note that something went well do not belong on one
+      // screen: whatever note is up goes, rather than standing beside it.
+      notice.value = ''
+      error.value = report.message
+    } else setNotice(report.message)
+  } catch (caught) {
+    error.value = errorMessage(caught)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** Says this device is known. Its marker goes, here and on every card that carried it. */
+async function acknowledgePeer (peer: LanDiscoveredPeer): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    state.value = await api.acknowledgeOnlineGroupPeer(peer.instanceId)
+    setNotice(t('onlineGroups.peerAcknowledged', { name: peer.displayName }))
   } catch (caught) {
     error.value = errorMessage(caught)
   } finally {
@@ -204,8 +314,14 @@ function openGroup (group: OnlineGroup): void {
   emit('close')
 }
 
+function openGroupById (groupId: string): void {
+  const group = groups.value.find(item => item.id === groupId)
+  if (group) openGroup(group)
+}
+
 async function createGroup (): Promise<void> {
   if (busy.value) return
+  error.value = ''
   if (!createForm.name.trim()) {
     error.value = t('onlineGroups.nameRequired')
     return
@@ -215,7 +331,8 @@ async function createGroup (): Promise<void> {
     const group = await api.createOnlineGroup({
       name: createForm.name.trim(),
       icon: createForm.icon.trim() || '🌐',
-      description: createForm.description.trim()
+      description: createForm.description.trim(),
+      joinPolicy: createForm.joinPolicy
     })
     const invitedPeers = [...selectedPeerIds.value]
     if (invitedPeers.length > 0) {
@@ -224,6 +341,7 @@ async function createGroup (): Promise<void> {
     }
     createForm.name = ''
     createForm.description = ''
+    createForm.joinPolicy = 'approval'
     selectedPeerIds.value = []
     await loadState(true)
     openGroup(group)
@@ -238,8 +356,11 @@ async function inviteSelectedToGroup (): Promise<void> {
   const group = inviteTargetGroup.value
   if (!group || selectedPeerIds.value.length === 0 || busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    const result = await api.inviteOnlineGroupPeers(group.id, selectedPeerIds.value)
+    // A reactive array is a Proxy; the Electron bridge structured-clones its
+    // arguments and rejects it ("An object could not be cloned").
+    const result = await api.inviteOnlineGroupPeers(group.id, [...selectedPeerIds.value])
     if (result.errors.length > 0) error.value = result.errors.join('\n')
     else setNotice(t('onlineGroups.inviteSent', { count: result.invited }))
     selectedPeerIds.value = []
@@ -251,12 +372,24 @@ async function inviteSelectedToGroup (): Promise<void> {
   }
 }
 
+/**
+ * Asks to join a group someone else has. A group that needs no approval takes
+ * this instance in on the spot and the chat opens; otherwise the request
+ * waits for the owner or an admin, whose approval does the same without a
+ * second acceptance here.
+ */
 async function requestJoin (peer: LanDiscoveredPeer, groupId: string): Promise<void> {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    await api.requestJoinOnlineGroup(peer.instanceId, groupId)
+    const result = await api.requestJoinOnlineGroup(peer.instanceId, groupId)
     await loadState(true)
+    if (result.group) {
+      setNotice(t('onlineGroups.joined', { name: result.group.name }))
+      openGroup(result.group)
+      return
+    }
     setNotice(t('onlineGroups.joinRequested'))
   } catch (caught) {
     error.value = errorMessage(caught)
@@ -268,6 +401,7 @@ async function requestJoin (peer: LanDiscoveredPeer, groupId: string): Promise<v
 async function acceptInvitation (item: OnlineGroupInboxItem): Promise<void> {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
     const group = await api.acceptOnlineGroupInvitation(item.id)
     await loadState(true)
@@ -282,6 +416,7 @@ async function acceptInvitation (item: OnlineGroupInboxItem): Promise<void> {
 async function declineInvitation (item: OnlineGroupInboxItem): Promise<void> {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
     state.value = await api.declineOnlineGroupInvitation(item.id)
   } catch (caught) {
@@ -294,9 +429,13 @@ async function declineInvitation (item: OnlineGroupInboxItem): Promise<void> {
 async function decideJoinRequest (item: OnlineGroupInboxItem, approved: boolean): Promise<void> {
   if (busy.value) return
   busy.value = true
+  error.value = ''
   try {
     state.value = await api.decideOnlineGroupJoinRequest(item.id, approved)
-    setNotice(approved ? t('onlineGroups.joinApproved') : t('onlineGroups.joinRejected'))
+    // A requester on this version is in the moment the request is approved.
+    // One on an older version still has an invitation to accept.
+    if (!approved) setNotice(t('onlineGroups.joinRejected'))
+    else setNotice(item.directJoin ? t('onlineGroups.joinApprovedDirect') : t('onlineGroups.joinApproved'))
   } catch (caught) {
     error.value = errorMessage(caught)
   } finally {
@@ -314,6 +453,10 @@ function humanCount (group: OnlineGroup): number {
 
 function agentCount (group: OnlineGroup): number {
   return group.members.filter(member => member.kind === 'agent').length
+}
+
+function groupJoinPolicyLabel (group: OnlineGroup): string {
+  return t(onlineGroupJoinPolicyOption(group.joinPolicy).label)
 }
 
 function groupOwnerProfile (group: OnlineGroup): {
@@ -403,63 +546,9 @@ onBeforeUnmount(() => {
               <strong>{{ $t('onlineGroups.editIdentity') }}</strong>
               <button type="button" :aria-label="$t('common.close')" @click="cancelIdentityEditor">✕</button>
             </header>
-            <label class="online-field">
-              <span>{{ $t('onlineGroups.displayName') }}</span>
-              <input v-model="identityForm.displayName" maxlength="80" />
-            </label>
-            <div class="online-field">
-              <span>{{ $t('onlineGroups.avatar') }}</span>
-              <div class="online-avatar-options">
-                <button
-                  v-for="avatar in ONLINE_GROUP_AVATARS"
-                  :key="avatar"
-                  type="button"
-                  :class="{ active: identityForm.avatar === avatar }"
-                  @click="identityForm.avatar = avatar"
-                >{{ avatar }}</button>
-                <input v-model="identityForm.avatar" maxlength="8" :placeholder="$t('onlineGroups.customAvatar')" />
-              </div>
-            </div>
-            <div class="online-field">
-              <span>{{ $t('onlineGroups.background') }}</span>
-              <div class="online-background-options">
-                <button
-                  v-for="item in ONLINE_GROUP_BACKGROUNDS"
-                  :key="item.id"
-                  type="button"
-                  :class="{ active: identityForm.background === item.id }"
-                  :style="{ background: onlineGroupBackgroundGradient(item.id) }"
-                  :title="item.label"
-                  @click="identityForm.background = item.id"
-                />
-              </div>
-            </div>
-            <div class="online-field">
-              <span>{{ $t('onlineGroups.tags') }}</span>
-              <div class="online-tag-options">
-                <button
-                  v-for="tag in ONLINE_GROUP_TAG_PRESETS"
-                  :key="tag"
-                  type="button"
-                  :class="{ active: identityForm.tags.includes(tag) }"
-                  @click="toggleTag(tag)"
-                >{{ tag }}</button>
-              </div>
-              <div class="online-tag-custom">
-                <input
-                  v-model="tagDraft"
-                  maxlength="16"
-                  :placeholder="$t('onlineGroups.tagPlaceholder')"
-                  @keydown.enter.prevent="addTag"
-                />
-                <button type="button" :disabled="!tagDraft.trim()" @click="addTag">＋</button>
-              </div>
-              <div v-if="identityForm.tags.length" class="online-tag-selected">
-                <button v-for="tag in identityForm.tags" :key="tag" type="button" @click="toggleTag(tag)">
-                  {{ tag }} <span aria-hidden="true">×</span>
-                </button>
-              </div>
-            </div>
+            <!-- The card as other worlds will see it, following every edit. -->
+            <OnlineIdentityCard :profile="identityForm" />
+            <OnlineIdentityFields :model-value="identityForm" :disabled="busy" @update:model-value="patchIdentity" />
             <footer>
               <button class="online-btn" type="button" @click="cancelIdentityEditor">{{ $t('common.cancel') }}</button>
               <button class="online-btn primary" type="button" :disabled="busy" @click="saveIdentityEditor">{{ $t('common.save') }}</button>
@@ -491,22 +580,27 @@ onBeforeUnmount(() => {
           <section v-if="activeTab === 'discover'" class="online-discover">
             <div class="online-status-card">
               <div class="online-status-copy">
-                <span class="online-status-dot" :class="{ live: state?.discovery.running }" />
-                <strong>{{ state?.discovery.running ? $t('onlineGroups.statusDiscovering') : $t('onlineGroups.statusIdle') }}</strong>
+                <span class="online-status-dot" :class="{ live: discoveryLive }" />
+                <strong>{{ discoveryStatusLabel }}</strong>
                 <small>
                   {{ $t('onlineGroups.statusDetail', {
                     count: peers.length,
                     address: state?.localAddresses?.[0] || $t('onlineGroups.noLanAddress'),
-                    port: state?.serverPort || 19527
+                    port: state?.serverPort || 19529
                   }) }}
                 </small>
               </div>
+              <!-- This machine's own code, which the other person compares theirs with: where the eye lands first. -->
+              <OnlineGroupTrustMark v-if="localSafetyCode" class="online-status-code" own :safety-code="localSafetyCode" />
               <div class="online-status-meta">
                 <span>{{ $t('onlineGroups.multicast', { address: state?.discovery.multicastAddress || '239.255.76.87' }) }}</span>
                 <button class="online-btn small" type="button" :disabled="busy" @click="refresh">{{ $t('onlineGroups.refresh') }}</button>
               </div>
             </div>
-            <p v-if="state?.discovery.error" class="online-status-error">{{ state.discovery.error }}</p>
+            <p v-if="discoveryFailure" class="online-status-error">
+              <span>{{ discoveryFailure }}</span>
+              <small v-if="state?.discovery.error">{{ state.discovery.error }}</small>
+            </p>
 
             <div class="online-discover-grid">
               <section class="online-panel">
@@ -525,6 +619,16 @@ onBeforeUnmount(() => {
                   <span>{{ $t('onlineGroups.description') }}</span>
                   <textarea v-model="createForm.description" rows="2" maxlength="1000" />
                 </label>
+                <!-- Chosen here, and changeable later by the owner in the group settings. -->
+                <label class="online-field">
+                  <span>{{ $t('onlineGroups.joinPolicy') }}</span>
+                  <select v-model="createForm.joinPolicy">
+                    <option v-for="option in ONLINE_GROUP_JOIN_POLICY_OPTIONS" :key="option.id" :value="option.id">
+                      {{ $t(option.label) }}
+                    </option>
+                  </select>
+                </label>
+                <p class="online-join-hint">{{ createJoinPolicyHint }}</p>
                 <div class="online-selected-peers">
                   <span>{{ $t('onlineGroups.selectedPeers', { count: selectedPeerIds.length }) }}</span>
                   <button class="online-link" type="button" :disabled="selectedPeerIds.length === 0" @click="selectedPeerIds = []">
@@ -561,14 +665,19 @@ onBeforeUnmount(() => {
                 <div v-if="peers.length === 0" class="online-empty">
                   <span>◎</span>
                   <strong>{{ $t('onlineGroups.noPeers') }}</strong>
-                  <p>{{ $t('onlineGroups.noPeersHint') }}</p>
+                  <p>{{ discoveryFailure || $t('onlineGroups.noPeersHint') }}</p>
                   <button v-if="!identity?.discoveryEnabled" class="online-btn accent" type="button" :disabled="busy" @click="startDiscovery">
                     {{ $t('onlineGroups.startDiscovery') }}
                   </button>
                 </div>
                 <div v-else class="online-peer-list">
                   <article v-for="peer in peers" :key="peer.instanceId" class="online-peer-card" :class="{ selected: selectedPeerIds.includes(peer.instanceId) }">
-                    <button class="online-peer-select" type="button" @click="togglePeer(peer.instanceId)">
+                    <button
+                      class="online-peer-select"
+                      type="button"
+                      :disabled="Boolean(peerProblem(peer))"
+                      @click="togglePeer(peer.instanceId)"
+                    >
                       <OnlineIdentityCard
                         compact
                         :profile="{
@@ -581,12 +690,42 @@ onBeforeUnmount(() => {
                       <span class="online-peer-check" aria-hidden="true">{{ selectedPeerIds.includes(peer.instanceId) ? '✓' : '' }}</span>
                     </button>
                     <div class="online-peer-meta">{{ peer.address }} · v{{ peer.appVersion || '?' }}</div>
+                    <!-- How well this device is known, and the code to compare it by. The marker stays until the person says they know it. -->
+                    <div v-if="peer.freshness || peer.safetyCode" class="online-peer-trust">
+                      <OnlineGroupTrustMark :freshness="peer.freshness" :safety-code="peer.safetyCode" />
+                      <button v-if="peer.freshness" class="online-link" type="button" :disabled="busy" @click="acknowledgePeer(peer)">
+                        {{ $t('onlineGroups.acknowledgePeer') }}
+                      </button>
+                    </div>
+                    <!-- A peer that cannot be reached in private says why here, and what can be done about it. -->
+                    <div v-if="peerProblem(peer)" class="online-peer-note">
+                      <span>{{ peerProblem(peer) }}</span>
+                      <button v-if="peer.link === 'untrusted'" class="online-link" type="button" :disabled="busy" @click="trustPeer(peer)">
+                        {{ $t('onlineGroups.trustPeer') }}
+                      </button>
+                    </div>
+                    <div v-else-if="peer.profileError" class="online-peer-note">{{ $t('onlineGroups.peerProfileError', { error: peer.profileError }) }}</div>
                     <div v-if="peer.groups.length > 0" class="online-peer-groups">
                       <div v-for="group in peer.groups" :key="group.id" class="online-peer-group-row">
                         <span>{{ group.icon || '🌐' }} {{ group.name }}</span>
                         <small>{{ $t('onlineGroups.memberCount', { count: group.memberCount }) }}</small>
-                        <button class="online-link" type="button" :disabled="busy" @click="requestJoin(peer, group.id)">
-                          {{ $t('onlineGroups.requestJoin') }}
+                        <!-- One control, and what it does follows the group's own rule for joining. -->
+                        <button
+                          v-if="peerGroupActions.get(group.id) === 'joined'"
+                          class="online-link"
+                          type="button"
+                          @click="openGroupById(group.id)"
+                        >
+                          {{ $t('onlineGroups.openChat') }}
+                        </button>
+                        <span v-else-if="peerGroupActions.get(group.id) === 'invite-only'" class="online-peer-group-state">
+                          {{ $t('onlineGroups.joinPolicyInviteOnly') }}
+                        </span>
+                        <span v-else-if="peerGroupActions.get(group.id) === 'pending'" class="online-peer-group-state">
+                          {{ $t('onlineGroups.requestPending') }}
+                        </span>
+                        <button v-else class="online-link" type="button" :disabled="busy" @click="requestJoin(peer, group.id)">
+                          {{ peerGroupActions.get(group.id) === 'open' ? $t('onlineGroups.join') : $t('onlineGroups.requestJoin') }}
                         </button>
                       </div>
                     </div>
@@ -616,6 +755,10 @@ onBeforeUnmount(() => {
                 <div class="online-group-stats">
                   <span>{{ $t('onlineGroups.humanCount', { count: humanCount(group) }) }}</span>
                   <span>{{ $t('onlineGroups.agentCount', { count: agentCount(group) }) }}</span>
+                  <span>{{ groupJoinPolicyLabel(group) }}</span>
+                  <span v-if="canManageGroup(group) && group.ownerPeerId !== identity?.instanceId" class="admin">
+                    {{ $t('onlineGroups.youAreAdmin') }}
+                  </span>
                 </div>
                 <footer>
                   <button class="online-btn primary" type="button" @click="openGroup(group)">{{ $t('onlineGroups.openChat') }}</button>
@@ -637,16 +780,24 @@ onBeforeUnmount(() => {
               <h3>{{ $t('onlineGroups.pendingInvitations') }}</h3>
               <p v-if="pendingInvitations.length === 0" class="online-empty-inline">{{ $t('onlineGroups.noInvitations') }}</p>
               <article v-for="item in pendingInvitations" :key="item.id" class="online-inbox-card">
-                <OnlineIdentityCard
-                  class="online-inbox-identity"
-                  compact
-                  :profile="{
-                    displayName: item.fromName,
-                    avatar: item.fromAvatar,
-                    background: item.fromBackground,
-                    tags: item.fromTags
-                  }"
-                />
+                <!-- Who sent it, and how well that device is known: the marker and code are here to decide by, not to act on. -->
+                <div class="online-inbox-who">
+                  <OnlineIdentityCard
+                    compact
+                    :profile="{
+                      displayName: item.fromName,
+                      avatar: item.fromAvatar,
+                      background: item.fromBackground,
+                      tags: item.fromTags
+                    }"
+                  />
+                  <OnlineGroupTrustMark
+                    v-if="item.fromFreshness || item.fromSafetyCode"
+                    :freshness="item.fromFreshness"
+                    :safety-code="item.fromSafetyCode"
+                    at-delivery
+                  />
+                </div>
                 <div class="online-inbox-copy">
                   <strong><span aria-hidden="true">{{ item.groupIcon || '🌐' }}</span> {{ item.groupName }}</strong>
                   <p>{{ item.groupDescription || $t('onlineGroups.noDescription') }}</p>
@@ -662,16 +813,25 @@ onBeforeUnmount(() => {
               <h3>{{ $t('onlineGroups.pendingJoinRequests') }}</h3>
               <p v-if="pendingJoinRequests.length === 0" class="online-empty-inline">{{ $t('onlineGroups.noJoinRequests') }}</p>
               <article v-for="item in pendingJoinRequests" :key="item.id" class="online-inbox-card">
-                <OnlineIdentityCard
-                  class="online-inbox-identity"
-                  compact
-                  :profile="{
-                    displayName: item.fromName,
-                    avatar: item.fromAvatar,
-                    background: item.fromBackground,
-                    tags: item.fromTags
-                  }"
-                />
+                <div class="online-inbox-who">
+                  <OnlineIdentityCard
+                    compact
+                    :profile="{
+                      displayName: item.fromName,
+                      avatar: item.fromAvatar,
+                      background: item.fromBackground,
+                      tags: item.fromTags
+                    }"
+                  />
+                  <!-- How well the requester's device is known, the code as it was when this arrived, and, when a member passed the request on, whose word that code is. -->
+                  <OnlineGroupTrustMark
+                    v-if="item.fromFreshness || item.fromSafetyCode || item.forwardedBy"
+                    :freshness="item.fromFreshness"
+                    :safety-code="item.fromSafetyCode"
+                    :relayed-by="forwarderName(item)"
+                    at-delivery
+                  />
+                </div>
                 <div class="online-inbox-copy">
                   <strong><span aria-hidden="true">{{ item.groupIcon || '🌐' }}</span> {{ item.groupName }}</strong>
                 </div>
@@ -812,6 +972,7 @@ onBeforeUnmount(() => {
 }
 .online-field input,
 .online-field textarea,
+.online-field select,
 .online-invite-existing select {
   width: 100%;
   border: 1px solid var(--app-border);
@@ -872,95 +1033,28 @@ onBeforeUnmount(() => {
   font: inherit;
   font-size: 0.7rem;
 }
-.online-avatar-options,
-.online-background-options,
-.online-tag-options,
-.online-tag-selected,
-.online-tag-custom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.online-avatar-options > button,
-.online-tag-options > button,
-.online-tag-selected > button {
-  min-width: 30px;
-  height: 30px;
-  padding: 0 7px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.73rem;
-}
-.online-avatar-options > button {
-  font-size: 16px;
-}
-.online-avatar-options > button:hover,
-.online-tag-options > button:hover,
-.online-tag-selected > button:hover {
-  border-color: var(--app-border-strong);
-}
-.online-avatar-options > button.active,
-.online-tag-options > button.active {
-  border-color: color-mix(in srgb, var(--app-accent-strong) 64%, transparent);
-  background: color-mix(in srgb, var(--app-accent-strong) 13%, var(--app-panel));
-  color: var(--app-accent-strong);
-}
-.online-avatar-options > input,
-.online-tag-custom > input {
-  width: 92px;
-  flex: 1 1 92px;
-  min-width: 72px;
-}
-.online-background-options > button {
-  width: 34px;
-  height: 26px;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
-  cursor: pointer;
-}
-.online-background-options > button.active {
-  border-color: var(--app-accent-strong);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-strong) 20%, transparent);
-}
-.online-tag-custom > button {
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-}
-.online-tag-custom > button:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-.online-tag-selected > button {
-  height: 25px;
-  min-width: 0;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 0.68rem;
-}
-.online-tag-selected > button span {
-  margin-left: 3px;
-  color: var(--app-text-faint);
-}
 .online-identity-editor > footer {
   display: flex;
   justify-content: flex-end;
   gap: 7px;
   padding-top: 2px;
+}
+/* What the chosen way of joining means, under the select that chooses it. */
+.online-join-hint {
+  margin: 0;
+  color: var(--app-text-faint);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+/* A group this instance cannot act on from the Discover tab, or already has. */
+.online-peer-group-state {
+  color: var(--app-text-faint);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+.online-group-stats span.admin {
+  background: color-mix(in srgb, #58a6ff 16%, var(--app-panel));
+  color: var(--app-accent-strong);
 }
 .online-checkbox {
   display: inline-flex;
@@ -1106,13 +1200,21 @@ onBeforeUnmount(() => {
 }
 .online-status-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 10px 16px;
   padding: 13px 15px;
   border: 1px solid var(--app-border);
   border-radius: 13px;
   background: color-mix(in srgb, var(--app-panel-muted) 62%, transparent);
+}
+/* This machine's own safety code, beside the status: a size up from the codes on the cards, to be read off the screen. */
+.online-status-card .online-status-code {
+  padding: 3px 10px;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 9px;
+  background: var(--app-panel);
+  font-size: 0.74rem;
 }
 .online-status-copy {
   display: grid;
@@ -1142,6 +1244,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 12px;
+  margin-left: auto;
   color: var(--app-text-faint);
   font-size: 0.69rem;
 }
@@ -1149,6 +1252,13 @@ onBeforeUnmount(() => {
   margin: 7px 2px 0;
   color: var(--app-danger);
   font-size: 0.72rem;
+}
+.online-status-error small {
+  display: block;
+  margin-top: 2px;
+  color: var(--app-text-faint);
+  font-size: 0.67rem;
+  user-select: text;
 }
 .online-discover-grid {
   display: grid;
@@ -1242,6 +1352,8 @@ onBeforeUnmount(() => {
   overflow-y: auto;
 }
 .online-peer-card {
+  /* Keeps its own height: squeezed to fit the list, it clips its last lines, the trust button among them. */
+  flex: none;
   border: 1px solid var(--app-border);
   border-radius: 12px;
   background: var(--app-panel);
@@ -1271,8 +1383,46 @@ onBeforeUnmount(() => {
 }
 .online-peer-meta {
   padding: 0 12px 7px 15px;
-  color: var(--app-text-faint);
+  color: var(--app-text-muted);
   font-size: 0.65rem;
+}
+.online-peer-select:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+/* The card clips whatever sticks out of it, the browser's own focus ring included, so the ring is drawn inside. */
+.online-peer-select:focus-visible {
+  outline: none;
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 2px var(--app-accent);
+}
+/* A row under the address: the text takes what is left of it, and a button sits at its end. */
+.online-peer-trust,
+.online-peer-note {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 0 12px 8px 15px;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+.online-peer-trust {
+  align-items: center;
+  padding-bottom: 7px;
+}
+.online-peer-note {
+  /* The button sits on the baseline of the text's last line, whatever the line count.
+     The flex-end before it is for engines without `last baseline`. */
+  align-items: flex-end;
+  align-items: last baseline;
+  color: var(--app-warning);
+}
+.online-peer-trust > :first-child,
+.online-peer-note > span {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .online-inbox-copy {
   display: flex;
@@ -1435,13 +1585,13 @@ onBeforeUnmount(() => {
   border-radius: 11px;
   background: var(--app-panel);
 }
-.online-inbox-identity {
+/* Who sent it, and how well that device is known: one block beside what they sent. */
+.online-inbox-who {
+  display: flex;
   flex: 0 1 190px;
+  flex-direction: column;
+  gap: 5px;
   min-width: 150px;
-}
-.online-inbox-identity :deep(.identity-card) {
-  border-color: transparent;
-  box-shadow: none;
 }
 .online-inbox-copy {
   flex: 1;

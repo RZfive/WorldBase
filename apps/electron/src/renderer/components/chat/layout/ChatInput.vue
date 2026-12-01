@@ -988,7 +988,10 @@ onUnmounted(() => {
             @mousedown.prevent
             @click="chooseMention(hint)"
           >
-            <span class="mention-option-label">{{ hint.label }}</span>
+            <span class="mention-option-label">
+              <span class="mention-option-name">{{ hint.label }}</span>
+              <span v-if="hint.note" :class="['mention-option-note', hint.kind]">{{ hint.note }}</span>
+            </span>
             <span v-if="hint.token !== `@${hint.label}`" class="mention-option-token">{{ hint.token }}</span>
           </button>
         </div>
@@ -1093,7 +1096,9 @@ onUnmounted(() => {
             </button>
             <span class="tooltip-text">{{ props.authMode === 'strict' ? $t('chatUi.strictAuthTooltip') : $t('chatUi.autoAuthTooltip') }}</span>
           </div>
-          <template v-if="!props.onlineGroupMode && props.isGroupConversation && props.selectedGroupId">
+          <!-- In an online group this also names people: whoever is @-named
+               sees it in the chat list. -->
+          <template v-if="props.isGroupConversation && props.selectedGroupId">
             <button
               class="action-btn room-mention-btn"
               :class="{ active: showMentionDropdown }"
@@ -1101,8 +1106,8 @@ onUnmounted(() => {
               aria-haspopup="listbox"
               :aria-expanded="showMentionDropdown"
               :aria-controls="showMentionDropdown ? mentionListId : undefined"
-              :title="$t('chatUi.roomMentionMembers')"
-              :aria-label="$t('chatUi.roomMentionMembers')"
+              :title="props.onlineGroupMode ? $t('onlineGroups.mentionMembers') : $t('chatUi.roomMentionMembers')"
+              :aria-label="props.onlineGroupMode ? $t('onlineGroups.mentionMembers') : $t('chatUi.roomMentionMembers')"
               :disabled="!canCompose || !props.groupMentionHints?.length"
               @mousedown.prevent
               @click="insertTextIntoInput('@')"
@@ -1497,13 +1502,38 @@ onUnmounted(() => {
 }
 
 .mention-option-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   width: 100%;
   font-size: 0.82em;
   font-weight: 600;
   color: var(--app-text-strong);
+}
+
+.mention-option-name {
+  min-width: 0;
   white-space: normal;
   word-break: break-word;
+}
+
+/* Tells a person from an Agent in an online group: the person's role, or "Agent". */
+.mention-option-note {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--app-panel-muted);
+  color: var(--app-text-muted);
+  font-size: 0.72em;
+  font-weight: 500;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
+.mention-option-note.human {
+  background: var(--app-accent-soft);
+  color: var(--app-accent-strong);
 }
 
 .mention-option-token {

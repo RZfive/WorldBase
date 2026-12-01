@@ -72,7 +72,9 @@ export function formatRoomHandoffMessage (toAgentName: string, task: string): st
 export function resolveRoomAddress (
   text: string,
   members: ReadonlyArray<{ id: string; name: string }>,
-  defaultAgentId: string
+  defaultAgentId: string,
+  /** Words such as "all" that name every member at once. */
+  allTokens: readonly string[] = ROOM_ALL_MENTIONS
 ): { agentIds: string[]; request: string; explicit: boolean; broadcast: boolean } {
   const membersByToken = new Map<string, string>()
   for (const member of members) {
@@ -82,8 +84,8 @@ export function resolveRoomAddress (
       if (token) membersByToken.set(token, member.id)
     }
   }
-  const allTokens = new Set(ROOM_ALL_MENTIONS)
-  const tokens = [...new Set([...membersByToken.keys(), ...allTokens])]
+  const everyone = new Set(allTokens)
+  const tokens = [...new Set([...membersByToken.keys(), ...everyone])]
     .sort((left, right) => right.length - left.length)
   const matches: Array<{ start: number; end: number; token: string }> = []
   for (const match of text.matchAll(/[@＠]([^@＠]*)/gu)) {
@@ -103,7 +105,7 @@ export function resolveRoomAddress (
       if (found) break
     }
   }
-  const broadcast = matches.some(match => allTokens.has(match.token))
+  const broadcast = matches.some(match => everyone.has(match.token))
   const addressedIds = new Set(matches.flatMap(match => membersByToken.get(match.token) || []))
   let request = text
   for (const { start, end } of matches.reverse()) {

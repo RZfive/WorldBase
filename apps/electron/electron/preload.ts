@@ -7,6 +7,7 @@ import type {
   OnlineGroupFileInput,
   OnlineGroupIdentity,
   OnlineGroupInboxItem,
+  OnlineGroupJoinResult,
   OnlineGroupSendResult,
   OnlineGroupState
 } from '../src/shared/online-group-types.js'
@@ -644,14 +645,19 @@ export interface ElectronAPI {
   getOnlineGroup: (groupId: string) => Promise<{ group: import('../src/shared/online-group-types.js').OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>
   refreshOnlineGroups: () => Promise<OnlineGroupState>
-  createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[] }) => Promise<OnlineGroupState['groups'][number]>
-  updateOnlineGroup: (groupId: string, input: { name?: string; icon?: string; description?: string }) => Promise<OnlineGroupState['groups'][number]>
+  /** Takes a discovered instance's changed certificate as the one to know it by from now on. The state returned says what happened in `trustOutcome`. */
+  trustOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  /** Says this instance knows a device: its “新设备” / “身份已变更” mark goes away. */
+  acknowledgeOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[]; joinPolicy?: string }) => Promise<OnlineGroupState['groups'][number]>
+  updateOnlineGroup: (groupId: string, input: { name?: string; icon?: string; description?: string; joinPolicy?: string }) => Promise<OnlineGroupState['groups'][number]>
   inviteOnlineGroupPeers: (groupId: string, peerIds: string[], role?: string) => Promise<{ invited: number; errors: string[] }>
-  requestJoinOnlineGroup: (peerId: string, groupId: string, role?: string) => Promise<OnlineGroupInboxItem>
+  requestJoinOnlineGroup: (peerId: string, groupId: string, role?: string) => Promise<OnlineGroupJoinResult>
+  setOnlineGroupMemberAccessRole: (groupId: string, memberPeerId: string, accessRole: 'admin' | 'member') => Promise<OnlineGroupState>
   acceptOnlineGroupInvitation: (invitationId: string, role?: string) => Promise<OnlineGroupState['groups'][number]>
   declineOnlineGroupInvitation: (invitationId: string) => Promise<OnlineGroupState>
   decideOnlineGroupJoinRequest: (requestId: string, approved: boolean) => Promise<OnlineGroupState>
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string) => Promise<OnlineGroupState['groups'][number]>
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string) => Promise<OnlineGroupState['groups'][number]>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroupState['groups'][number]>
   sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[]) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroupState['groups'][number]>
@@ -661,6 +667,8 @@ export interface ElectronAPI {
   readOnlineGroupFile: (filePath: string, name?: string, mimeType?: string) => Promise<{ name: string; mimeType: string; size: number; dataBase64: string }>
   leaveOnlineGroup: (groupId: string) => Promise<boolean>
   deleteOnlineGroup: (groupId: string) => Promise<boolean>
+  /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
+  setOnlineGroupViewed: (groupId: string | null) => Promise<void>
   onOnlineGroupsChanged: (callback: (event: OnlineGroupChangeEvent) => void) => () => void
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => Promise<RoomLocalWorkspace>
@@ -1003,14 +1011,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:getGroup', groupId),
   saveOnlineGroupIdentity: (identity) => ipcRenderer.invoke('onlineGroups:saveIdentity', identity),
   refreshOnlineGroups: () => ipcRenderer.invoke('onlineGroups:refresh'),
+  trustOnlineGroupPeer: (peerId) => ipcRenderer.invoke('onlineGroups:trustPeer', peerId),
+  acknowledgeOnlineGroupPeer: (peerId) => ipcRenderer.invoke('onlineGroups:acknowledge-peer', peerId),
   createOnlineGroup: (input) => ipcRenderer.invoke('onlineGroups:create', input),
   updateOnlineGroup: (groupId, input) => ipcRenderer.invoke('onlineGroups:update', groupId, input),
   inviteOnlineGroupPeers: (groupId, peerIds, role) => ipcRenderer.invoke('onlineGroups:invite', groupId, peerIds, role),
   requestJoinOnlineGroup: (peerId, groupId, role) => ipcRenderer.invoke('onlineGroups:requestJoin', peerId, groupId, role),
+  setOnlineGroupMemberAccessRole: (groupId, memberPeerId, accessRole) => ipcRenderer.invoke('onlineGroups:setMemberAccessRole', groupId, memberPeerId, accessRole),
   acceptOnlineGroupInvitation: (invitationId, role) => ipcRenderer.invoke('onlineGroups:acceptInvitation', invitationId, role),
   declineOnlineGroupInvitation: (invitationId) => ipcRenderer.invoke('onlineGroups:declineInvitation', invitationId),
   decideOnlineGroupJoinRequest: (requestId, approved) => ipcRenderer.invoke('onlineGroups:decideJoinRequest', requestId, approved),
-  addOnlineGroupAgent: (groupId, agentId, role) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role),
+  addOnlineGroupAgent: (groupId, agentId, role, description) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description),
   removeOnlineGroupAgent: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:removeAgent', groupId, memberId),
   sendOnlineGroupMessage: (groupId, content, files) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files),
   syncOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:sync', groupId),
@@ -1020,6 +1031,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readOnlineGroupFile: (filePath, name, mimeType) => ipcRenderer.invoke('onlineGroups:readFile', filePath, name, mimeType),
   leaveOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:leave', groupId),
   deleteOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:delete', groupId),
+  setOnlineGroupViewed: (groupId) => ipcRenderer.invoke('onlineGroups:setViewedGroup', groupId),
   onOnlineGroupsChanged: (callback) => {
     const listener = (_event: unknown, event: OnlineGroupChangeEvent) => callback(event)
     ipcRenderer.on('onlineGroups:changed', listener)

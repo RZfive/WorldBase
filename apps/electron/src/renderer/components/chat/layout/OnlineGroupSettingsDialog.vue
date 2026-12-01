@@ -3,8 +3,11 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   OnlineGroup,
-  OnlineGroupIdentity
+  OnlineGroupIdentity,
+  OnlineGroupJoinPolicy
 } from '../../../../shared/online-group-types.js'
+import { normalizeOnlineGroupJoinPolicy } from '../../../../shared/online-group-join-policy'
+import { ONLINE_GROUP_JOIN_POLICY_OPTIONS } from './online-group-join'
 import { useDrawerDismiss } from './use-drawer-dismiss'
 
 const props = defineProps<{
@@ -18,6 +21,8 @@ const emit = defineEmits<{
   (e: 'saved'): void
   (e: 'delete-group'): void
   (e: 'leave-group'): void
+  /** Who may join changed; the group needs to be read again, the drawer stays. */
+  (e: 'changed'): void
 }>()
 
 const { t } = useI18n()
@@ -49,12 +54,24 @@ const changed = computed(() => Boolean(
     || form.description !== props.group.description)
 ))
 
+// Who may join is the owner's call alone; admins edit the content above.
+const canSetJoinPolicy = computed(() => isOwner.value)
+const joinPolicy = ref<OnlineGroupJoinPolicy>('approval')
+const savingJoinPolicy = ref(false)
+const joinPolicyError = ref('')
+// Whoever cannot change it sees the group as it is now, even if the owner changes it while this is open.
+const shownJoinPolicy = computed<OnlineGroupJoinPolicy>(() => (
+  canSetJoinPolicy.value ? joinPolicy.value : normalizeOnlineGroupJoinPolicy(props.group?.joinPolicy)
+))
+
 function seed (): void {
   if (!props.group) return
   form.name = props.group.name
   form.icon = props.group.icon || '🌐'
   form.description = props.group.description
+  joinPolicy.value = normalizeOnlineGroupJoinPolicy(props.group.joinPolicy)
   error.value = ''
+  joinPolicyError.value = ''
 }
 
 watch(() => props.open, (open) => {
@@ -85,6 +102,42 @@ async function save (): Promise<void> {
   } finally {
     saving.value = false
   }
+}
+
+/**
+ * Takes effect the moment it is chosen, on its own: it is a switch, not part
+ * of the text above, and everyone in the group sees the change at once. A
+ * choice that cannot be saved goes back to what it was.
+ */
+async function chooseJoinPolicy (policy: OnlineGroupJoinPolicy): Promise<void> {
+  if (!props.group || !canSetJoinPolicy.value || savingJoinPolicy.value) return
+  if (policy === joinPolicy.value) return
+  const previous = joinPolicy.value
+  joinPolicy.value = policy
+  savingJoinPolicy.value = true
+  joinPolicyError.value = ''
+  try {
+    await window.electronAPI!.updateOnlineGroup(props.group.id, { joinPolicy: policy })
+    emit('changed')
+  } catch (caught) {
+    joinPolicy.value = previous
+    joinPolicyError.value = caught instanceof Error ? caught.message : String(caught)
+    syncJoinPolicyRadios()
+  } finally {
+    savingJoinPolicy.value = false
+  }
+}
+
+/**
+ * Writes the policy into the radios themselves. A press moves the dot on its
+ * own; putting the state back leaves nothing for Vue to see changed, so
+ * without this the drawer would show the choice that just failed.
+ */
+function syncJoinPolicyRadios (): void {
+  const inputs = drawerEl.value?.querySelectorAll<HTMLInputElement>('input[name="online-group-join-policy"]')
+  inputs?.forEach(input => {
+    input.checked = input.value === joinPolicy.value
+  })
 }
 </script>
 
@@ -142,6 +195,34 @@ async function save (): Promise<void> {
               {{ saving ? $t('onlineGroups.syncing') : $t('onlineGroups.saveChanges') }}
             </button>
           </div>
+        </section>
+
+        <section class="group-settings-section">
+          <h3>{{ $t('onlineGroups.joinPolicy') }}</h3>
+          <div class="group-settings-radios" :class="{ locked: !canSetJoinPolicy }">
+            <label
+              v-for="option in ONLINE_GROUP_JOIN_POLICY_OPTIONS"
+              :key="option.id"
+              class="group-settings-radio"
+              :class="{ active: shownJoinPolicy === option.id }"
+            >
+              <input
+                type="radio"
+                name="online-group-join-policy"
+                :value="option.id"
+                :checked="shownJoinPolicy === option.id"
+                :disabled="!canSetJoinPolicy || savingJoinPolicy"
+                @change="chooseJoinPolicy(option.id)"
+              />
+              <span class="group-settings-radio-mark" aria-hidden="true" />
+              <span class="group-settings-radio-copy">
+                <strong>{{ $t(option.label) }}</strong>
+                <small>{{ $t(option.hint) }}</small>
+              </span>
+            </label>
+          </div>
+          <p v-if="joinPolicyError" class="group-settings-error">{{ joinPolicyError }}</p>
+          <p v-else-if="!canSetJoinPolicy" class="group-settings-hint">{{ $t('onlineGroups.joinPolicyOwnerOnly') }}</p>
         </section>
 
         <section class="group-settings-danger">
@@ -346,6 +427,81 @@ async function save (): Promise<void> {
 .group-settings-save button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.group-settings-hint {
+  margin: 0;
+  color: var(--app-text-faint);
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+/* Who may join: three choices, each a row with its own explanation. */
+.group-settings-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.group-settings-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.group-settings-radio:hover {
+  border-color: var(--app-border-strong);
+}
+.group-settings-radio.active {
+  border-color: color-mix(in srgb, var(--app-accent-strong) 56%, transparent);
+  background: color-mix(in srgb, var(--app-accent-strong) 8%, var(--app-panel));
+}
+/* Read-only for everyone but the owner: no press feedback, only the choice shown. */
+.group-settings-radios.locked .group-settings-radio {
+  cursor: default;
+}
+.group-settings-radios.locked .group-settings-radio:hover {
+  border-color: var(--app-border);
+}
+.group-settings-radio input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.group-settings-radio-mark {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  border: 1.5px solid var(--app-border-strong);
+  border-radius: 50%;
+  background: var(--app-panel);
+}
+.group-settings-radio.active .group-settings-radio-mark {
+  border: 4.5px solid var(--app-accent-strong);
+}
+.group-settings-radio:focus-within .group-settings-radio-mark {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent-strong) 24%, transparent);
+}
+.group-settings-radio-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.group-settings-radio-copy strong {
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+.group-settings-radio-copy small {
+  color: var(--app-text-faint);
+  font-size: 0.68rem;
+  line-height: 1.45;
 }
 .group-settings-danger {
   padding-top: 14px;

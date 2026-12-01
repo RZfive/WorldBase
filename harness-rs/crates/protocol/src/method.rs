@@ -68,6 +68,24 @@ pub const LAN_DISCOVERY_STOP: &str = "lan.discovery.stop";
 pub const LAN_DISCOVERY_STATUS: &str = "lan.discovery.status";
 pub const LAN_DISCOVERY_REFRESH: &str = "lan.discovery.refresh";
 
+/// 实例之间的加密通道（`harness-rs/crates/lan`）。`start` 的参数是
+/// `{ dataDir, instanceId, port?, bind? }`，三个都返回通道状态。
+pub const LAN_CHANNEL_START: &str = "lan.channel.start";
+pub const LAN_CHANNEL_STOP: &str = "lan.channel.stop";
+pub const LAN_CHANNEL_STATUS: &str = "lan.channel.status";
+
+/// 19527 局域网接口（`harness-rs/crates/lan-api`）。`start` 的参数是
+/// `{ port?, bind?, authToken? }`，三个都返回接口状态。
+pub const LAN_API_START: &str = "lan.api.start";
+pub const LAN_API_STOP: &str = "lan.api.stop";
+pub const LAN_API_STATUS: &str = "lan.api.status";
+
+/// 局域网在线群组（`harness-rs/crates/online-groups`）的启停。其余调用是
+/// `onlineGroups.<action>`：`action` 是窗口那边 IPC 通道名里的那一段，
+/// 参数是位置参数组成的数组，由群组 crate 自己回答（见 `core::lan`）。
+pub const ONLINE_GROUPS_START: &str = "onlineGroups.start";
+pub const ONLINE_GROUPS_STOP: &str = "onlineGroups.stop";
+
 pub const MCP_LIST: &str = "mcp.list";
 pub const MCP_CALL: &str = "mcp.call";
 pub const MCP_RELOAD: &str = "mcp.reload";
@@ -242,6 +260,9 @@ pub const APPLICATION_HOST_STATE_CHANGED: &str = "application.host.state.changed
 
 /// 方法所属能力域。
 pub fn method_domain(method: &str) -> &'static str {
+    if is_lan_service_method(method) {
+        return "desktop";
+    }
     match method {
         GROUP_ADD_LOCAL_WORKER
         | GROUP_REMOVE_LOCAL_WORKER
@@ -296,6 +317,18 @@ pub fn method_domain(method: &str) -> &'static str {
     }
 }
 
+/// Whether `method` is one of the LAN services `core::lan` answers for: the
+/// channel between instances, the 19527 interface and the online groups.
+///
+/// They are told apart by prefix rather than by name, because the online
+/// groups take one method for each call the window makes. All of them are
+/// desktop-only: they listen on the local network and act for this machine.
+pub fn is_lan_service_method(method: &str) -> bool {
+    method.starts_with("lan.channel.")
+        || method.starts_with("lan.api.")
+        || method.starts_with("onlineGroups.")
+}
+
 /// 全部客户端可调方法（用于 method not found 快速判断与握手回报）。
 pub const ALL_METHODS: &[&str] = &[
     INITIALIZE,
@@ -347,6 +380,14 @@ pub const ALL_METHODS: &[&str] = &[
     LAN_DISCOVERY_STOP,
     LAN_DISCOVERY_STATUS,
     LAN_DISCOVERY_REFRESH,
+    LAN_CHANNEL_START,
+    LAN_CHANNEL_STOP,
+    LAN_CHANNEL_STATUS,
+    LAN_API_START,
+    LAN_API_STOP,
+    LAN_API_STATUS,
+    ONLINE_GROUPS_START,
+    ONLINE_GROUPS_STOP,
     MCP_LIST,
     MCP_CALL,
     MCP_RELOAD,
@@ -467,7 +508,7 @@ pub const ALL_METHODS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::ALL_METHODS;
+    use super::*;
     use std::collections::HashSet;
 
     #[test]
@@ -475,5 +516,34 @@ mod tests {
         assert!(ALL_METHODS.iter().all(|method| !method.trim().is_empty()));
         let unique = ALL_METHODS.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), ALL_METHODS.len(), "duplicate RPC method");
+    }
+
+    #[test]
+    fn lan_services_are_desktop_only_and_known_by_prefix() {
+        for method in [
+            LAN_CHANNEL_START,
+            LAN_CHANNEL_STOP,
+            LAN_CHANNEL_STATUS,
+            LAN_API_START,
+            LAN_API_STOP,
+            LAN_API_STATUS,
+            ONLINE_GROUPS_START,
+            ONLINE_GROUPS_STOP,
+            // One the window makes, which is in no list here.
+            "onlineGroups.sendMessage",
+        ] {
+            assert_eq!(method_domain(method), "desktop", "{method}");
+            assert!(is_lan_service_method(method), "{method}");
+        }
+        // The LAN's neighbours are not swept up with it.
+        for method in [
+            "lan.discovery.status",
+            "group.create",
+            "lan.nothing",
+            "onlineGroups",
+        ] {
+            assert!(!is_lan_service_method(method), "{method}");
+        }
+        assert_eq!(method_domain("group.create"), "core");
     }
 }

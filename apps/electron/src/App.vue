@@ -2599,6 +2599,7 @@ onUnmounted(() => {
                   :workspace-tab-request="workspaceTabRequest"
                   :workspace-tab-control-request="workspaceTabControlRequest"
                   :workspace-draft-request="workspaceDraftRequest"
+                  :visible="chatShellMode !== 'hidden'"
                   @contextConsumed="chatProjectContext = null"
                   @current-conversation-change="chatCurrentConversationId = $event"
                   @background-workspace-tab-opened="handleBackgroundWorkspaceTabOpened"

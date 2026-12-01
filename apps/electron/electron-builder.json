@@ -64,7 +64,8 @@
     "icon": "public/icon-mac.png",
     "extendInfo": {
       "NSScreenCaptureUsageDescription": "WorldBase needs Screen Recording permission to let Computer Use observe the desktop.",
-      "NSAccessibilityUsageDescription": "WorldBase needs Accessibility permission to let Computer Use control the desktop."
+      "NSAccessibilityUsageDescription": "WorldBase needs Accessibility permission to let Computer Use control the desktop.",
+      "NSLocalNetworkUsageDescription": "WorldBase uses the local network to discover other WorldBase instances nearby and invite them into online groups."
     }
   },
   "win": {

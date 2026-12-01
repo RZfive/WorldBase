@@ -96,6 +96,8 @@ export interface ChatPanelProps {
   activePageContext?: ActivePageAutomationContext | null
   activeTerminalContext?: ActiveTerminalContext | null
   computerUseEnabled?: boolean
+  /** Whether the app shell is showing this panel. While it is not, nobody is reading the chat that is open. */
+  visible?: boolean
   /** null until the first macOS permission query lands; false gates the toggle. */
   computerUsePermissionGranted?: boolean | null
   /** Latest AI-originated workspace tab open request; consumed on first watch. */
@@ -217,6 +219,8 @@ export interface SidebarGroupItem {
   pendingAuthCount: number
   unreadCount: number
   isActive: boolean
+  /** Someone @-named this person in the group and they have not opened it since. */
+  mentioned?: boolean
 }
 
 export interface SidebarConversationItem {
@@ -258,6 +262,10 @@ export interface GroupMentionHint {
   label: string
   agentId?: string
   aliases?: string[]
+  /** A person in an online group, or one of its Agents. Agents are the only kind a local room has. */
+  kind?: 'human' | 'agent'
+  /** A word beside the name that tells the two apart: the person's role, or "Agent". */
+  note?: string
 }
 
 export interface ProviderOption {

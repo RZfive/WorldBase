@@ -9,7 +9,19 @@
 
 export type OnlineGroupAccessRole = 'owner' | 'admin' | 'member' | 'observer'
 
+/**
+ * How a new person gets in. `open` and `approval` groups are listed in
+ * discovery with a join button; `invite-only` groups only grow by invitation.
+ */
+export type OnlineGroupJoinPolicy = 'open' | 'approval' | 'invite-only'
+
 export type OnlineGroupMemberKind = 'human' | 'agent'
+
+/** Longest role description a group keeps for an Agent. */
+export const ONLINE_GROUP_AGENT_DESCRIPTION_MAX = 500
+
+/** Where a group Agent runs. Absent means a built-in WorldBase Agent. */
+export type OnlineGroupAgentRuntime = 'local-cli'
 
 export type OnlineGroupMessageKind = 'human' | 'agent' | 'system'
 
@@ -48,10 +60,36 @@ export interface OnlineGroupPublicSummary {
   icon?: string
   memberCount: number
   ownerName: string
-  joinPolicy: 'request'
+  joinPolicy: OnlineGroupJoinPolicy
 }
 
-/** Shape emitted by harness-rs `lan.discovery.status`. */
+/**
+ * Whether this instance can talk to a discovered one. Instances only ever talk
+ * over an encrypted channel, each showing a certificate that names it.
+ *
+ * - `secure`: the channel is open to it, and its certificate is the one known
+ *   for its id.
+ * - `outdated`: it is on a version without encryption, and announces neither a
+ *   certificate nor an encrypted address. Nothing is sent to it.
+ * - `untrusted`: its certificate is not the one known for its id. It is refused
+ *   until the person says to trust the new one.
+ * - `invalid`: what it announces does not make an identity, such as a
+ *   certificate that does not read or that names another instance.
+ */
+export type LanPeerLink = 'secure' | 'outdated' | 'untrusted' | 'invalid'
+
+/**
+ * How well this instance knows a device. A marker for the person to judge by,
+ * and nothing more: nothing is refused or held back for being new.
+ *
+ * - `newDevice`: first met within the last day, and not acknowledged since
+ *   with “认识了”.
+ * - `identityChanged`: its certificate was replaced by “信任新身份”, until it
+ *   is acknowledged.
+ */
+export type LanPeerFreshness = 'newDevice' | 'identityChanged'
+
+/** One instance discovery has seen, as `onlineGroups.state` lists it under `discovery.peers`. */
 export interface LanDiscoveredPeer {
   instanceId: string
   displayName: string
@@ -63,11 +101,29 @@ export interface LanDiscoveredPeer {
   appVersion: string
   hostname: string
   capabilities: string[]
+  /** The public certificate the instance announced, as PEM. */
+  certificate?: string
+  link: LanPeerLink
+  /** Present for a `secure` peer this instance is still getting to know. Absent for one it knows. */
+  freshness?: LanPeerFreshness
+  /**
+   * Safety code of the certificate the instance announced: twelve hex digits
+   * in three groups, `7F3A 91C2 05BD`. The same digits are shown on that
+   * machine as its own, so two people can compare them in person or over
+   * some other channel. Present for `secure` and `untrusted` peers.
+   */
+  safetyCode?: string
+  /** Read over the encrypted channel. Empty for a peer that is not `secure`. */
   groups: OnlineGroupPublicSummary[]
+  /** Why the groups could not be read, when they could not. */
+  profileError?: string
   address: string
   lastSeenAt: string
   online: boolean
 }
+
+/** Why discovery is failing, as reported by the harness. `channel-failed`: the encrypted channel could not be opened. */
+export type LanDiscoveryErrorKind = 'send-failed' | 'receive-failed' | 'channel-failed'
 
 export interface LanDiscoverySnapshot {
   running: boolean
@@ -84,11 +140,15 @@ export interface LanDiscoverySnapshot {
     hostname: string
     capabilities: string[]
     groups: OnlineGroupPublicSummary[]
+    /** This machine's own safety code, once the channel has a certificate. */
+    safetyCode?: string
   } | null
   peers: LanDiscoveredPeer[]
   multicastAddress: string
   port: number
   error?: string
+  /** Category of `error`. Absent when the harness could not be asked at all. */
+  errorKind?: LanDiscoveryErrorKind
 }
 
 export interface OnlineGroupAttachment {
@@ -114,6 +174,13 @@ export interface OnlineGroupMessage {
   attachments: OnlineGroupAttachment[]
   createdAt: string
   delegationId?: string
+  /**
+   * The people the text @-names, by peer id, as the sender read it against the
+   * roster: everyone else's copy keeps only the ids of people in the group.
+   * Whoever sends it is never among them. Left out when it names nobody; a
+   * sender on an older version never sends it, and the text is read instead.
+   */
+  mentionPeerIds?: string[]
 }
 
 export interface OnlineGroupMember {
@@ -130,9 +197,18 @@ export interface OnlineGroupMember {
   agentId?: string
   agentName?: string
   agentIcon?: string
+  /** What the Agent is in this group. For a CLI platform: what its owner wrote when adding it. */
   agentDescription?: string
+  agentRuntime?: OnlineGroupAgentRuntime
   joinedAt: string
   updatedAt: string
+  /**
+   * When the owner last changed this person's `accessRole`. It is compared
+   * separately from `updatedAt`: people rewrite their own row whenever they
+   * edit their name or avatar, and that must not undo a promotion they have
+   * not heard about yet.
+   */
+  roleUpdatedAt?: string
 }
 
 export interface OnlineGroupDelegation {
@@ -162,11 +238,12 @@ export interface OnlineGroup {
   description: string
   ownerPeerId: string
   ownerName: string
+  /** This instance's own role; mirrors its human row in `members`. */
   accessRole: OnlineGroupAccessRole
-  joinPolicy: 'request'
+  joinPolicy: OnlineGroupJoinPolicy
   createdAt: string
   updatedAt: string
-  /** Last owner/admin edit of group name, icon or description. */
+  /** Last owner/admin edit of group name, icon, description or join policy. */
   settingsUpdatedAt?: string
   members: OnlineGroupMember[]
   messages: OnlineGroupMessage[]
@@ -191,19 +268,68 @@ export interface OnlineGroupInboxItem {
   role: string
   inviteToken?: string
   note?: string
+  /**
+   * Incoming join request: the requester joins the moment it is approved and
+   * needs no invitation to accept. Absent for requesters on older versions,
+   * which still receive an invitation.
+   */
+  directJoin?: boolean
+  /**
+   * Safety code of the sender's certificate as it was when this arrived. Kept
+   * with the item, so that it can still be compared later.
+   */
+  fromSafetyCode?: string
+  /**
+   * How well this instance knew the sender when the list was read: `newDevice`
+   * or `identityChanged`. Absent for a sender it knows, and for anything this
+   * instance sent itself.
+   */
+  fromFreshness?: LanPeerFreshness
+  /**
+   * Incoming join request that a group member passed on to whoever can decide
+   * it: the instance id of that member. Absent for a request that came straight
+   * from the requester. With it, `fromSafetyCode` is the requester's own code as
+   * that member relayed it, and not one this device saw on a connection of its
+   * own.
+   */
+  forwardedBy?: string
   status: 'pending' | 'accepted' | 'declined' | 'approved' | 'rejected' | 'failed'
   createdAt: string
   updatedAt: string
   error?: string
 }
 
+/** Result of asking to join: the tracked request, plus the group when joining needed no approval. */
+export type OnlineGroupJoinResult = OnlineGroupInboxItem & { group?: OnlineGroup }
+
+/**
+ * What “信任新身份” did. The new certificate is taken from the device itself,
+ * never from its announcement. The device is looked for where this instance's
+ * own record says it last proved itself, then at the address its group member
+ * rows carry, then where the announcement says.
+ *
+ * - `kept`: the device still answers with the recorded certificate. Nothing
+ *   was swapped, and it stays untrusted while the announcement does.
+ * - `replaced`: another certificate stood at the address this instance's
+ *   record already had for the device, and is the one known from now on.
+ * - `replaced-elsewhere`: one stood at some other address, the member rows' or
+ *   the announcement's. Neither vouches for anything, so there is no way to
+ *   tell the device from an impostor, and the safety code is to be compared
+ *   before anything is trusted to it.
+ */
+export type OnlineGroupTrustOutcome = 'kept' | 'replaced' | 'replaced-elsewhere'
+
 export interface OnlineGroupState {
   identity: OnlineGroupIdentity
   discovery: LanDiscoverySnapshot
   groups: OnlineGroup[]
   inbox: OnlineGroupInboxItem[]
+  /** Groups in which someone @-named this person and they have not opened it since. */
+  mentionGroupIds: string[]
   localAddresses: string[]
   serverPort: number
+  /** Only on the state that `trustPeer` returns. */
+  trustOutcome?: OnlineGroupTrustOutcome
 }
 
 export interface OnlineGroupFileInput {

@@ -28,6 +28,8 @@ type OnlineGroupState = import('./shared/online-group-types.js').OnlineGroupStat
 type OnlineGroup = import('./shared/online-group-types.js').OnlineGroup
 type OnlineGroupIdentity = import('./shared/online-group-types.js').OnlineGroupIdentity
 type OnlineGroupInboxItem = import('./shared/online-group-types.js').OnlineGroupInboxItem
+type OnlineGroupJoinResult = import('./shared/online-group-types.js').OnlineGroupJoinResult
+type OnlineGroupJoinPolicy = import('./shared/online-group-types.js').OnlineGroupJoinPolicy
 type OnlineGroupFileInput = import('./shared/online-group-types.js').OnlineGroupFileInput
 type OnlineGroupSendResult = import('./shared/online-group-types.js').OnlineGroupSendResult
 type OnlineGroupChangeEvent = import('./shared/online-group-types.js').OnlineGroupChangeEvent
@@ -1340,14 +1342,21 @@ interface ElectronAPI {
   getOnlineGroup: (groupId: string) => Promise<{ group: OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>
   refreshOnlineGroups: () => Promise<OnlineGroupState>
-  createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[] }) => Promise<OnlineGroup>
-  updateOnlineGroup: (groupId: string, input: { name?: string; icon?: string; description?: string }) => Promise<OnlineGroup>
+  /** Takes a discovered instance's changed certificate as the one to know it by from now on. The state returned says what happened in `trustOutcome`. */
+  trustOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  /** Says this instance knows a device: its “新设备” / “身份已变更” mark goes away. */
+  acknowledgeOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[]; joinPolicy?: string }) => Promise<OnlineGroup>
+  updateOnlineGroup: (groupId: string, input: { name?: string; icon?: string; description?: string; joinPolicy?: string }) => Promise<OnlineGroup>
   inviteOnlineGroupPeers: (groupId: string, peerIds: string[], role?: string) => Promise<{ invited: number; errors: string[] }>
-  requestJoinOnlineGroup: (peerId: string, groupId: string, role?: string) => Promise<OnlineGroupInboxItem>
+  requestJoinOnlineGroup: (peerId: string, groupId: string, role?: string) => Promise<OnlineGroupJoinResult>
+  setOnlineGroupMemberAccessRole: (groupId: string, memberPeerId: string, accessRole: 'admin' | 'member') => Promise<OnlineGroupState>
   acceptOnlineGroupInvitation: (invitationId: string, role?: string) => Promise<OnlineGroup>
   declineOnlineGroupInvitation: (invitationId: string) => Promise<OnlineGroupState>
   decideOnlineGroupJoinRequest: (requestId: string, approved: boolean) => Promise<OnlineGroupState>
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string) => Promise<OnlineGroup>
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string) => Promise<OnlineGroup>
+  /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
+  setOnlineGroupViewed: (groupId: string | null) => Promise<void>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroup>
   sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[]) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroup>

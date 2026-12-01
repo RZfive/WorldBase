@@ -1,0 +1,42 @@
+[package]
+name = "worldbase-lan-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+worldbase-lan = { path = "../lan" }
+axum = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+regex = { workspace = true }
+# Already in the workspace lock, but not declared under [workspace.dependencies].
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower-service = "0.3"
+url = "2.5"
+
+[dev-dependencies]
+async-trait = { workspace = true }
+# `test-util` is what lets a test pause the clock and move it by hand: the timeouts are
+# minutes long, and are tried in no time that way.
+tokio = { workspace = true, features = ["test-util"] }
+# Only for a test's own server that answers over TLS, which the resource proxy is followed
+# a redirect to and from. Both are in the workspace lock already.
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+# For the certificate and the key behind it, which the tests make when they run so that none
+# is kept in the repository. In the lock already, as `crates/lan` has it the same way; with
+# its version here because the workspace declares none.
+ring = "0.17"

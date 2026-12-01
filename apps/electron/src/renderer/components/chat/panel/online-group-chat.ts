@@ -1,9 +1,12 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
+import type { LocalAgentProfile } from '../../../../shared/local-agent-types.js'
 import type {
   OnlineGroup,
   OnlineGroupDelegation,
   OnlineGroupFileInput,
+  OnlineGroupIdentity,
+  OnlineGroupInboxItem,
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
 import { createContentBlock } from './message-blocks'
@@ -32,6 +35,8 @@ interface OnlineGroupChatOptions {
   currentGroupDefinition: ComputedRef<AgentGroupDefinition | null>
   availableAgents: Ref<AgentDefinition[]>
   availableAgentGroups: Ref<AgentGroupDefinition[]>
+  /** False while the app shell has this panel hidden; the open group is not being read then. */
+  panelVisible?: Ref<boolean>
 }
 
 const ONLINE_GROUP_CATALOG_ACTIONS = new Set([
@@ -53,7 +58,9 @@ const ONLINE_GROUP_CATALOG_ACTIONS = new Set([
   'delegation-running',
   'delegation-completed',
   'delegation-failed',
-  'group-synced'
+  'group-synced',
+  'mentioned',
+  'mention-seen'
 ])
 
 function dataUrlBase64 (dataUrl: string): string {
@@ -194,7 +201,8 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     selectedGroupId,
     currentGroupDefinition,
     availableAgents,
-    availableAgentGroups
+    availableAgentGroups,
+    panelVisible
   } = options
   const api = window.electronAPI!
 
@@ -216,7 +224,54 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     if (!activeOnlineGroupId.value) return null
     return onlineGroupCatalog.state.value?.groups.find(group => group.id === activeOnlineGroupId.value) || null
   })
-  const onlineGroupIdentity = computed(() => onlineGroupCatalog.state.value?.identity || null)
+  const onlineGroupIdentity = computed<OnlineGroupIdentity | null>(() => onlineGroupCatalog.state.value?.identity || null)
+  const selfPeerId = computed(() => onlineGroupIdentity.value?.instanceId || '')
+  const isOnlineGroupOwner = computed(() => Boolean(
+    activeOnlineGroup.value && selfPeerId.value && activeOnlineGroup.value.ownerPeerId === selfPeerId.value
+  ))
+  /** Owners and admins are the ones who deal with join requests and invitations. */
+  const canManageJoin = computed(() => isOnlineGroupOwner.value || activeOnlineGroup.value?.accessRole === 'admin')
+  const pendingJoinRequests = computed<OnlineGroupInboxItem[]>(() => {
+    const group = activeOnlineGroup.value
+    if (!group || !canManageJoin.value) return []
+    return (onlineGroupCatalog.state.value?.inbox || []).filter(item => (
+      item.type === 'join-request'
+      && item.direction === 'incoming'
+      && item.groupId === group.id
+      && item.status === 'pending'
+    ))
+  })
+
+  // Installed CLI platforms (Codex, Claude Code, OpenCode), read when an
+  // online group opens and again whenever the "add agent" dialog opens:
+  // whether one is installed changes while the app runs.
+  const localCliProfiles = ref<LocalAgentProfile[]>([])
+  const localCliChecked = ref(false)
+
+  async function refreshLocalCliProfiles (): Promise<void> {
+    try {
+      localCliProfiles.value = await api.discoverLocalAgents()
+      localCliChecked.value = true
+    } catch {
+      // The dialog offers no CLI platforms until the next check.
+    }
+  }
+
+  /** CLI platforms the "add agent" dialog offers for this group. */
+  const addableCliProfiles = computed<LocalAgentProfile[]>(() => {
+    const group = activeOnlineGroup.value
+    if (!group || !selfPeerId.value) return []
+    const inGroup = new Set(group.members
+      .filter(member => member.kind === 'agent' && member.peerId === selfPeerId.value)
+      .map(member => member.agentId))
+    // One already registered as an Agent is offered by the ordinary list instead.
+    const listed = new Set(availableAgents.value.map(agent => agent.id))
+    return localCliProfiles.value.filter(profile => (
+      profile.available && !inGroup.has(profile.agentId) && !listed.has(profile.agentId)
+    ))
+  })
+  /** Tells "nothing installed" apart from "everything installed is already in the group". */
+  const localCliInstalled = computed(() => localCliProfiles.value.some(profile => profile.available))
   const pendingApprovals = computed<OnlineGroupDelegation[]>(() => {
     const group = activeOnlineGroup.value
     const selfPeerId = onlineGroupIdentity.value?.instanceId
@@ -299,6 +354,8 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
         return
       }
       if (groupId !== previousGroupId) {
+        // Whether a CLI platform is installed changes while the app runs.
+        void refreshLocalCliProfiles()
         lastMessageSignature = ''
         lastAppliedGroupId = ''
         messages.value = []
@@ -315,11 +372,36 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     if (!event.groupId || event.groupId === activeOnlineGroupId.value) scheduleRefresh()
   }) || null
 
+  // Which group is being read. The main process keeps the "@-named, not opened
+  // yet" marks and drops a group's mark once it is the one open here, so this
+  // reports that whenever it changes: another group opened, the window losing
+  // or regaining focus, or the app shell hiding or showing the chat.
+  function readWindowFocus (): boolean {
+    return typeof document.hasFocus === 'function' ? document.hasFocus() : true
+  }
+  const windowFocused = ref(readWindowFocus())
+  function syncWindowFocus (): void {
+    windowFocused.value = readWindowFocus()
+  }
+  window.addEventListener('focus', syncWindowFocus)
+  window.addEventListener('blur', syncWindowFocus)
+
+  watch(
+    [activeOnlineGroupId, windowFocused, computed(() => panelVisible?.value !== false)],
+    ([groupId, focused, visible]) => {
+      void Promise.resolve(api.setOnlineGroupViewed(focused && visible ? groupId || null : null))
+        .catch(() => undefined)
+    },
+    { immediate: true }
+  )
+
   onBeforeUnmount(() => {
     stopPolling()
     if (refreshScheduled) clearTimeout(refreshScheduled)
     changeCleanup?.()
     changeCleanup = null
+    window.removeEventListener('focus', syncWindowFocus)
+    window.removeEventListener('blur', syncWindowFocus)
   })
 
   async function buildFiles (): Promise<OnlineGroupFileInput[]> {
@@ -442,28 +524,41 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     }
   }
 
-  function availableAgentsForGroup (): AgentDefinition[] {
-    const group = activeOnlineGroup.value
-    const selfPeerId = onlineGroupIdentity.value?.instanceId
-    if (!group || !selfPeerId) return availableAgents.value
-    const present = new Set(group.members
-      .filter(member => member.kind === 'agent' && member.peerId === selfPeerId)
-      .map(member => member.agentId))
-    return availableAgents.value.filter(agent => !present.has(agent.id))
+  /**
+   * Approves or rejects a join request. Owners and admins each hold a copy of
+   * one, and deciding here closes the others; the reason comes back if this
+   * instance may not decide it.
+   */
+  async function decideJoinRequest (requestId: string, approved: boolean): Promise<void> {
+    if (busy.value) return
+    busy.value = true
+    try {
+      applyState(await api.decideOnlineGroupJoinRequest(requestId, approved))
+      await refreshActiveOnlineGroup()
+    } finally {
+      busy.value = false
+    }
   }
 
   return {
     activeOnlineGroup,
     activeOnlineGroupId,
-    availableAgentsForGroup,
+    addableCliProfiles,
     busy,
+    canManageJoin,
     decideDelegation,
+    decideJoinRequest,
     deleteGroup,
     isOnlineGroupConversation,
+    isOnlineGroupOwner,
     leaveGroup,
+    localCliChecked,
+    localCliInstalled,
     onlineGroupIdentity,
     pendingApprovals,
+    pendingJoinRequests,
     refreshActiveOnlineGroup,
+    refreshLocalCliProfiles,
     removeAgent,
     sendOnlineGroupMessage,
     sending,

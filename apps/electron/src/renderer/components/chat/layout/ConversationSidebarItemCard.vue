@@ -54,6 +54,8 @@ const emit = defineEmits<{
 const itemIsPinned = computed(() => props.showPin && 'isPinned' in props.item && Boolean(props.item.isPinned))
 const isCompactConversation = computed(() => props.compact && props.variant === 'conversation')
 const groupType = computed(() => props.variant === 'group' ? (props.item as GroupSidebarItem).groupType : undefined)
+// Someone @-named this person in the group and they have not opened it since.
+const groupIsMentioned = computed(() => props.variant === 'group' && (props.item as GroupSidebarItem).mentioned === true)
 const showForkBadge = computed(() => props.variant === 'conversation' && (props.item as ConversationSidebarItem).isFork === true && !props.renaming)
 const renameInputEl = ref<HTMLInputElement | null>(null)
 
@@ -78,6 +80,7 @@ watch(
         active: item.isActive,
         streaming: item.isStreaming,
         waitingAuth: item.pendingAuthCount > 0,
+        mentioned: groupIsMentioned,
         dragging: isDragging,
         pinned: itemIsPinned,
         'conversation-item-nested': nested,
@@ -121,6 +124,16 @@ watch(
               :title="$t('chatUi.forkedConversationBadge')"
             ><SidebarIcon name="fork" :size="11" /></span>
           </div>
+          <!-- Stands on its own rather than in the chain below: being @-named
+               is worth more than any other state of the group, and can come
+               with one. -->
+          <span
+            v-if="groupIsMentioned"
+            class="conv-status mention"
+            :title="$t('onlineGroups.mentionedYouTitle')"
+          >
+            <span class="conv-status-dot"></span>{{ $t('onlineGroups.mentionedYou') }}
+          </span>
           <span
             v-if="item.pendingAuthCount > 0"
             :class="['conv-status', 'auth', { compact: isCompactConversation }]"
@@ -469,6 +482,10 @@ watch(
   color: var(--app-text);
 }
 
+.conv-item.mentioned:not(.active) .conv-title {
+  color: var(--app-text);
+}
+
 .conversation-item-compact .conv-pin.active {
   opacity: 1;
   pointer-events: auto;
@@ -605,6 +622,13 @@ watch(
 
 .conv-status.unread {
   color: var(--app-warning-strong);
+}
+
+/* "@-named, not opened yet" (online groups): red, and heavier than the other
+   states so it is picked out at a glance. It does not pulse: it waits. */
+.conv-status.mention {
+  color: var(--app-danger-strong);
+  font-weight: 600;
 }
 
 .conv-status-dot {

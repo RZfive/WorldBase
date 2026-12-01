@@ -71,6 +71,10 @@ pub struct Hub {
     /// LAN discovery is harness-owned so every client sees and advertises the
     /// same peer snapshot.
     pub lan_discovery: Arc<worldbase_lan::DiscoveryService>,
+    /// Everything else on the local network, wired to this hub: the channel
+    /// between instances, the online groups and the 19527 interface (see
+    /// [`crate::lan`]). They share `lan_discovery` and hold this hub weakly.
+    pub lan: Arc<crate::lan::Lan>,
     /// 全局事件广播（serve/app-server 向宿主转发）。
     pub event_tx: tokio::sync::broadcast::Sender<worldbase_protocol::event::EventFrame>,
     /// 直接注入的 provider（测试/特殊部署覆盖 settings 配置）。
@@ -130,6 +134,8 @@ impl Hub {
         );
         application_registry.register_builtin_apps(&tools, host_provider);
         application_registry.refresh_light_apps();
+        let lan_discovery = Arc::new(worldbase_lan::DiscoveryService::new());
+        let lan = Arc::new(crate::lan::Lan::new(Arc::clone(&lan_discovery)));
         let hub = Arc::new(Self {
             workspace: workspace.clone(),
             store,
@@ -149,7 +155,8 @@ impl Hub {
             runs: std::sync::Mutex::new(HashMap::new()),
             pending_permissions: std::sync::Mutex::new(HashMap::new()),
             group_sessions: std::sync::Mutex::new(HashMap::new()),
-            lan_discovery: Arc::new(worldbase_lan::DiscoveryService::new()),
+            lan_discovery,
+            lan,
             event_tx,
             custom_provider: std::sync::Mutex::new(None),
             pending_host_requests: std::sync::Mutex::new(HashMap::new()),
@@ -157,6 +164,9 @@ impl Hub {
             run_tool_catalogs: std::sync::Mutex::new(HashMap::new()),
             run_tokens: std::sync::Mutex::new(HashMap::new()),
         });
+        // The LAN services reach the hub only through their bridges, and hold
+        // it weakly, so they are handed it once the hub exists.
+        hub.lan.attach(&hub);
         hub.refresh_managed_applications();
         Ok(hub)
     }

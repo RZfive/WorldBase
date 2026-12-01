@@ -14,6 +14,22 @@ export const ONLINE_GROUP_BACKGROUNDS: Array<{
 
 export const ONLINE_GROUP_AVATARS = ['🙂', '👩‍💻', '🧑‍🚀', '🦊', '🐼', '🌸', '⚡', '🎯']
 export const ONLINE_GROUP_TAG_PRESETS = ['产品', '研发', '设计', 'AI', '项目', '远程', '创业', '学生']
+export const ONLINE_GROUP_MAX_TAGS = 6
+
+/** The four things a person shows as, in the shape every identity editor passes around. */
+export interface OnlineIdentityDraft {
+  displayName: string
+  avatar: string
+  background: OnlineGroupBackground
+  tags: string[]
+}
+
+/** Join a list at most `limit` tags long, or take `tag` out if it is already in. */
+export function toggleIdentityTag (tags: string[], tag: string): string[] {
+  return tags.includes(tag)
+    ? tags.filter(item => item !== tag)
+    : [...tags, tag].slice(0, ONLINE_GROUP_MAX_TAGS)
+}
 
 export function onlineGroupBackgroundGradient (value?: OnlineGroupBackground): string {
   switch (value) {

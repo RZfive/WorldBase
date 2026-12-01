@@ -7,11 +7,14 @@ import type {
   OnlineGroup,
   OnlineGroupDelegation,
   OnlineGroupIdentity,
+  OnlineGroupInboxItem,
   OnlineGroupMember
 } from '../../../../shared/online-group-types.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../panel/types'
 import OnlineIdentityCard from './OnlineIdentityCard.vue'
+import OnlineGroupTrustMark from './OnlineGroupTrustMark.vue'
 import { countGroupMembers, GROUP_MEMBERS_FOLD_MS, GROUP_MEMBERS_WIDTH } from './group-members-state'
+import { forwarderLabel } from './online-group-trust'
 
 const props = defineProps<{
   group: AgentGroupDefinition
@@ -20,10 +23,15 @@ const props = defineProps<{
   onlineGroup?: OnlineGroup | null
   onlineIdentity?: OnlineGroupIdentity | null
   pendingApprovals?: OnlineGroupDelegation[]
-  availableAgents?: AgentDefinition[]
   busy?: boolean
   pendingAuthCount?: number
   onlineUserIds?: string[]
+  /**
+   * Join requests waiting on this instance, which is the owner or an admin of
+   * the group. They are dealt with where the members are listed, not only in
+   * the inbox.
+   */
+  pendingJoinRequests?: OnlineGroupInboxItem[]
   /**
    * Folded away by the title row's member toggle. The panel stays mounted so
    * it can slide back; once folded it takes no pointer or keyboard input.
@@ -34,13 +42,18 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'approve-delegation', delegationId: string): void
   (e: 'reject-delegation', delegationId: string): void
-  (e: 'add-agent', agentId: string): void
   (e: 'remove-agent', memberId: string): void
   (e: 'edit-identity'): void
+  (e: 'decide-join', requestId: string, approved: boolean): void
+  /**
+   * “添加 Agent” was pressed and the dialog for it is opening. Whether a
+   * command-line platform is installed changes while the app runs, so that is
+   * looked for again every time.
+   */
+  (e: 'open-agent-picker'): void
 }>()
 
 const { t } = useI18n()
-const agentPickerOpen = ref(false)
 const AGENT_BRANCH_STORAGE_KEY = 'group-member-agent-branches'
 // Key of the local human's fold; online humans fold under their member id.
 const LOCAL_BRANCH_KEY = 'local'
@@ -95,13 +108,6 @@ const localAgents = computed(() => {
   return [...ids].flatMap(id => props.agents.find(agent => agent.id === id) || [])
 })
 
-const localAgentOptions = computed(() => {
-  const present = new Set((props.onlineGroup?.members || [])
-    .filter(member => member.kind === 'agent' && member.peerId === selfPeerId.value)
-    .map(member => member.agentId))
-  return (props.availableAgents || props.agents).filter(agent => !present.has(agent.id))
-})
-
 // The local human's fold holds the group's own Agents plus its CLI workers.
 const localAgentCount = computed(() => (
   localAgents.value.length + (props.localWorkers?.length || 0)
@@ -113,8 +119,13 @@ const memberCount = computed(() => countGroupMembers(
   props.onlineGroup
 ))
 
+const joinRequests = computed(() => props.pendingJoinRequests || [])
 const pendingApprovalCount = computed(() => props.pendingApprovals?.length || 0)
-const approvalCount = computed(() => pendingApprovalCount.value + (props.pendingAuthCount || 0))
+// Everything on this list waiting for a decision: Agent approvals, tool
+// approvals, and — for the owner and admins — requests to join.
+const approvalCount = computed(() => (
+  pendingApprovalCount.value + (props.pendingAuthCount || 0) + joinRequests.value.length
+))
 const onlineUserIds = computed(() => new Set(props.onlineUserIds || []))
 
 const rootEl = ref<HTMLElement | null>(null)
@@ -143,16 +154,25 @@ watch(() => props.collapsed, (collapsed) => {
 
 onBeforeUnmount(() => clearTimeout(sheetRelease))
 
-watch(localAgentOptions, (options) => {
-  if (options.length === 0) agentPickerOpen.value = false
-})
-
 function isSelf (member: OnlineGroupMember): boolean {
   return member.peerId === selfPeerId.value && member.kind === 'human'
 }
 
 function isGroupOwner (member: OnlineGroupMember): boolean {
   return member.peerId === props.onlineGroup?.ownerPeerId
+}
+
+/** Owner reads first; an admin who is looking at the panel is told so in the same badge. */
+function memberBadge (member: OnlineGroupMember): string | undefined {
+  if (isGroupOwner(member)) return t('onlineGroups.roleOwner')
+  if (member.accessRole === 'admin') return isSelf(member) ? t('onlineGroups.adminYou') : t('onlineGroups.roleAdmin')
+  return isSelf(member) ? t('onlineGroups.you') : undefined
+}
+
+function memberBadgeKind (member: OnlineGroupMember): 'owner' | 'admin' | 'you' | undefined {
+  if (isGroupOwner(member)) return 'owner'
+  if (member.accessRole === 'admin') return 'admin'
+  return isSelf(member) ? 'you' : undefined
 }
 
 function isOwnAgent (member: OnlineGroupMember): boolean {
@@ -192,17 +212,14 @@ function delegationStatusLabel (delegation: OnlineGroupDelegation): string {
   return t('onlineGroups.delegationStatus.failed')
 }
 
-function toggleAgentPicker (): void {
+/**
+ * “添加 Agent” only opens the dialog for it: which Agents there are, and
+ * adding them, is that dialog's business, not the member list's.
+ */
+function openAgentPicker (): void {
   if (props.busy) return
-  agentPickerOpen.value = !agentPickerOpen.value
+  emit('open-agent-picker')
 }
-
-function addAgent (agentId: string): void {
-  if (props.busy) return
-  emit('add-agent', agentId)
-  agentPickerOpen.value = false
-}
-
 </script>
 
 <template>
@@ -242,37 +259,12 @@ function addAgent (agentId: string): void {
               v-if="onlineGroup"
               class="group-add-agent-toggle"
               type="button"
-              :class="{ active: agentPickerOpen }"
               :disabled="busy"
-              :aria-expanded="agentPickerOpen"
               :title="$t('onlineGroups.addMyAgent')"
-              @click="toggleAgentPicker"
+              @click="openAgentPicker"
             >
               <span aria-hidden="true">＋</span>
               {{ $t('onlineGroups.addAgentShort') }}
-            </button>
-          </div>
-
-          <div v-if="onlineGroup && agentPickerOpen" class="group-agent-picker">
-            <div class="group-agent-picker-head">
-              <strong>{{ $t('onlineGroups.addMyAgent') }}</strong>
-              <button type="button" :aria-label="$t('common.close')" @click="agentPickerOpen = false">✕</button>
-            </div>
-            <p v-if="localAgentOptions.length === 0" class="group-members-empty">{{ $t('onlineGroups.noLocalAgents') }}</p>
-            <button
-              v-for="agent in localAgentOptions"
-              :key="agent.id"
-              class="group-agent-picker-item"
-              type="button"
-              :disabled="busy"
-              @click="addAgent(agent.id)"
-            >
-              <span class="group-member-avatar agent">{{ agent.icon || '🤖' }}</span>
-              <span class="group-member-copy">
-                <strong>{{ agent.name }}</strong>
-                <small>{{ $t('onlineGroups.myAgentHint') }}</small>
-              </span>
-              <span class="group-agent-picker-add" aria-hidden="true">＋</span>
             </button>
           </div>
 
@@ -300,8 +292,8 @@ function addAgent (agentId: string): void {
                   background: section.human.background,
                   tags: section.human.tags
                 }"
-                :badge="isGroupOwner(section.human) ? $t('onlineGroups.roleOwner') : isSelf(section.human) ? $t('onlineGroups.you') : undefined"
-                :badge-kind="isGroupOwner(section.human) ? 'owner' : 'you'"
+                :badge="memberBadge(section.human)"
+                :badge-kind="memberBadgeKind(section.human)"
                 :presence="isHumanOnline(section.human) ? 'online' : 'offline'"
                 @toggle="toggleAgentBranch(agentBranchKey(section.human.id))"
                 @edit="emit('edit-identity')"
@@ -314,7 +306,19 @@ function addAgent (agentId: string): void {
                   <span class="group-member-avatar agent">{{ agent.agentIcon || '🤖' }}</span>
                   <div class="group-member-copy">
                     <strong :title="agent.agentName">{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
+                    <!-- What its owner wrote when adding it: one line here, all of it on hover. -->
+                    <small
+                      v-if="agent.agentRuntime === 'local-cli' && agent.agentDescription"
+                      class="group-agent-description"
+                      :title="agent.agentDescription"
+                    >{{ agent.agentDescription }}</small>
                   </div>
+                  <!-- Runs as a command-line Agent on its owner's computer, not inside WorldBase. -->
+                  <span
+                    v-if="agent.agentRuntime === 'local-cli'"
+                    class="group-agent-kind"
+                    :title="$t('onlineGroups.cliAgentHint')"
+                  >CLI</span>
                   <span
                     v-if="latestAgentDelegation(agent)"
                     class="group-agent-status"
@@ -394,6 +398,52 @@ function addAgent (agentId: string): void {
             {{ $t('onlineGroups.toolApprovalsPending', { count: pendingAuthCount }) }}
           </p>
         </section>
+
+        <!--
+          People asking to join. The owner and every admin hold a copy of each
+          request; whoever decides first settles it, and the others close.
+        -->
+        <section v-if="joinRequests.length" class="group-members-section group-join-section">
+          <div class="group-section-heading">
+            <h4>
+              <span class="group-auth-dot" aria-hidden="true" />
+              {{ $t('onlineGroups.pendingJoinRequests') }}
+            </h4>
+            <span class="group-section-count">{{ joinRequests.length }}</span>
+          </div>
+          <article v-for="item in joinRequests" :key="item.id" class="group-join-item">
+            <OnlineIdentityCard
+              class="group-join-requester"
+              compact
+              :profile="{
+                displayName: item.fromName,
+                avatar: item.fromAvatar,
+                background: item.fromBackground,
+                tags: item.fromTags
+              }"
+            />
+            <!--
+              How well the requester's device is known, and the code to compare
+              it by: one line in this narrow column, to decide by and not to act
+              on. When a member passed the request on, the code is their word: a
+              badge says so here, and the hover says who. Only a person's row
+              names them, as an Agent's row carries its owner's peer id too.
+            -->
+            <OnlineGroupTrustMark
+              v-if="item.fromFreshness || item.fromSafetyCode || item.forwardedBy"
+              :freshness="item.fromFreshness"
+              :safety-code="item.fromSafetyCode"
+              :relayed-by="forwarderLabel(item.forwardedBy, onlineGroup?.members)"
+              at-delivery
+              inline
+            />
+            <small v-if="item.fromRole" class="group-members-note">{{ item.fromRole }}</small>
+            <div class="group-approval-actions">
+              <button type="button" :disabled="busy" @click="emit('decide-join', item.id, false)">{{ $t('onlineGroups.reject') }}</button>
+              <button class="primary" type="button" :disabled="busy" @click="emit('decide-join', item.id, true)">{{ $t('onlineGroups.approve') }}</button>
+            </div>
+          </article>
+        </section>
       </div>
     </div>
   </aside>
@@ -408,6 +458,20 @@ function addAgent (agentId: string): void {
 .group-members-panel {
   max-width: 292px;
   min-width: 0;
+  /*
+   * A column flex box. The panel is a grid item stretched to the chat panel's
+   * second row, so it is exactly as tall as the conversation; as a flex box
+   * it hands that height down, and the list scrolls inside it. As a plain
+   * block it was just as tall, but the sheet ran to its content's height
+   * instead, and the list was cut off with nowhere to scroll.
+   */
+  display: flex;
+  flex-direction: column;
+  /*
+   * The row is `minmax(0, 1fr)`, which already lets the panel shrink. Said
+   * again here so a change to the row cannot stand the list back up.
+   */
+  min-height: 0;
   overflow: hidden;
   /* A hairline that takes no width, so a folded panel is exactly zero wide. */
   box-shadow: -1px 0 0 var(--app-border);
@@ -540,73 +604,9 @@ function addAgent (agentId: string): void {
   font-size: 0.66rem;
   font-weight: 650;
 }
-.group-add-agent-toggle:hover,
-.group-add-agent-toggle.active {
+.group-add-agent-toggle:hover {
   border-color: var(--app-accent-strong);
   background: var(--app-accent-soft);
-}
-.group-agent-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-accent-strong) 32%, var(--app-border));
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--app-panel-muted) 54%, var(--app-panel));
-}
-.group-agent-picker-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 1px 2px 3px;
-}
-.group-agent-picker-head strong {
-  font-size: 0.7rem;
-}
-.group-agent-picker-head button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 21px;
-  height: 21px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.66rem;
-}
-.group-agent-picker-head button:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-}
-.group-agent-picker-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 6px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text);
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
-}
-.group-agent-picker-item:hover {
-  border-color: var(--app-border);
-  background: var(--app-panel);
-}
-.group-agent-picker-add {
-  margin-left: auto;
-  color: var(--app-accent-strong);
-  font-size: 0.85rem;
-  font-weight: 700;
 }
 .group-member-tree {
   display: flex;
@@ -675,16 +675,17 @@ function addAgent (agentId: string): void {
   gap: 1px;
   min-width: 0;
 }
-.group-agent-picker-item .group-member-copy small {
-  overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .group-member-copy strong {
   overflow: hidden;
   font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-agent-row .group-agent-description {
+  overflow: hidden;
+  color: var(--app-text-faint);
+  font-size: 0.64rem;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -802,5 +803,23 @@ button:disabled {
   border-color: var(--app-accent-strong);
   background: var(--app-accent-strong);
   color: var(--app-accent-contrast, #fff);
+}
+/* A join request: who is asking, and the one decision to make about them. */
+.group-join-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 11px;
+  background: var(--app-panel);
+}
+/* The item is already a card; the requester's card inside it keeps only its background. */
+.group-join-item :deep(.identity-card) {
+  border-color: transparent;
+  box-shadow: none;
+}
+.group-join-item .group-approval-actions {
+  margin-top: 1px;
 }
 </style>

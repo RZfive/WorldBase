@@ -148,6 +148,64 @@ async function requestRaw (baseUrl, path, body, headers = {}) {
   return { response, payload, text }
 }
 
+/**
+ * One request as the harness hands it over (`lanApi.im.handle`); this is
+ * `forward` in `harness-rs/crates/lan-api/src/routes/im.rs`. The harness owns
+ * the socket now, so it builds this from what it parsed and the gateway never
+ * sees an Express request.
+ */
+function toInboundRequest (req, route, connectorType) {
+  const headers = {}
+  for (const [name, value] of Object.entries(req.headers)) {
+    // Every header by its lower-case name, several lines joined as the harness joins them.
+    headers[name.toLowerCase()] = Array.isArray(value) ? value.join(', ') : value
+  }
+  const originalUrl = req.originalUrl || req.url
+  const searchIndex = originalUrl.indexOf('?')
+  const request = {
+    route,
+    method: req.method,
+    query: req.query,
+    search: searchIndex === -1 ? '' : originalUrl.slice(searchIndex + 1),
+    headers,
+    body: req.body ?? {}
+  }
+  if (connectorType) request.connectorType = connectorType
+  if (req.params.bindingId) request.bindingId = req.params.bindingId
+  // What the harness sends: the body as it came, base64-encoded.
+  if (req.rawBody) request.rawBody = req.rawBody.toString('base64')
+  return request
+}
+
+/** Sends what the gateway answered, the way the harness sends it. */
+function sendReply (res, reply) {
+  res.status(reply.status)
+  if (typeof reply.body === 'string') {
+    res.type(reply.contentType || 'text/html; charset=utf-8').send(reply.body)
+    return
+  }
+  res.json(reply.body)
+}
+
+async function forwardToGateway (service, route, connectorType, req, res, next) {
+  try {
+    sendReply(res, await service.handleInbound(toInboundRequest(req, route, connectorType)))
+  } catch (error) {
+    next(error)
+  }
+}
+
+/** The routes of `/api/im` as the harness matches them; everything else falls through. */
+function mountImGateway (app, service) {
+  const router = express.Router()
+  const webhook = (req, res, next) => forwardToGateway(service, 'webhook', req.params.connectorType, req, res, next)
+  router.get('/webhook/:connectorType/:bindingId?', webhook)
+  router.post('/webhook/:connectorType/:bindingId?', webhook)
+  router.post('/openclaw/:bindingId?', (req, res, next) => forwardToGateway(service, 'openclaw', 'custom', req, res, next))
+  router.get('/health', (req, res, next) => forwardToGateway(service, 'health', undefined, req, res, next))
+  app.use('/api/im', router)
+}
+
 async function main () {
   const tempRoot = path.join(workspaceRoot, '.tmp')
   await mkdir(tempRoot, { recursive: true })
@@ -165,7 +223,7 @@ async function main () {
       platform: 'node',
       format: 'cjs',
       target: ['node22'],
-      external: ['electron', 'express'],
+      external: ['electron'],
       outfile: bundlePath,
       logLevel: 'silent'
     })
@@ -224,7 +282,7 @@ async function main () {
       webhookCaptures.push({ name: req.params.name, body: req.body })
       res.json({ ok: true })
     })
-    app.use('/api/im', service.router())
+    mountImGateway(app, service)
 
     await new Promise(resolve => {
       server = app.listen(0, '127.0.0.1', resolve)

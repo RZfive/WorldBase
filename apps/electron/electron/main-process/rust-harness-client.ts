@@ -13,12 +13,72 @@ import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
-import type { LanDiscoverySnapshot, OnlineGroupPublicSummary } from '../../src/shared/online-group-types.js'
 import type { ToolDefinition } from '../../src/main/ai-harness/contracts.js'
 
 const moduleRequire = createRequire(import.meta.url)
 
 export type JsonRpcResult = Record<string, unknown> | unknown[] | string | number | boolean | null
+
+/** Parameters of a request: named, or the positional arguments of a call the window made. */
+export type RustRpcParams = Record<string, unknown> | unknown[]
+
+/**
+ * An event the harness raises for the host itself (`host_event`). It belongs to
+ * no chat session: the LAN services in the harness have no session, so they
+ * tell the host things this way, and nobody answers.
+ */
+export interface RustHostEvent {
+  event: string
+  payload: unknown
+}
+
+/**
+ * A request the harness refused, with what it refused it by: `code` is the
+ * JSON-RPC code and `data` what the harness put beside it. Either is there
+ * only when the harness sent it.
+ */
+export interface RustHarnessRpcError extends Error {
+  code?: number
+  data?: unknown
+}
+
+function rpcError (message: string, failure: NonNullable<RustResponse['error']>): RustHarnessRpcError {
+  const error = new Error(message) as RustHarnessRpcError
+  if (typeof failure.code === 'number') error.code = failure.code
+  if (failure.data !== undefined) error.data = failure.data
+  return error
+}
+
+/**
+ * How long a request may take before this side gives up on it, in
+ * milliseconds. It is the longer of the two ends that has to wait: a request
+ * cut short here is abandoned there while it is still being worked on.
+ */
+export function requestTimeoutMs (method: string): number {
+  if (method === 'onlineGroups.start' || method === 'onlineGroups.stop') {
+    // Binding two ports and opening the groups' files, or closing everything down.
+    return 30_000
+  }
+  if (method.startsWith('onlineGroups.')) {
+    // The harness waits 21 minutes for the host to run an Agent on a call
+    // such as `runAgentMessage`; this side has to outlast that.
+    return 22 * 60_000
+  }
+  if (method === 'chat.send'
+    || method === 'project.dev.start'
+    || method.startsWith('project.build.')
+    || method.startsWith('project.package.')
+    || method === 'project.gateway.startAll'
+    || method === 'project.gateway.stopAll'
+    || method === 'mcp.refresh'
+    || method === 'studio.library.export'
+  ) {
+    return 300_000
+  }
+  // Protocol detection probes up to three wire protocols sequentially.
+  if (method === 'provider.detectProtocol') return 90_000
+  return 15_000
+}
 
 export interface RustEventFrame {
   streamId: string
@@ -208,6 +268,52 @@ export interface RustHarnessClientOptions {
   onUsage?: (usage: UsageRecordInput) => void
   onHostRequest?: (request: RustHostRequest) => Promise<JsonRpcResult> | JsonRpcResult
   onPermissionRequest?: (request: { requestId: string; toolName: string; argsSummary: string; sessionId: string }) => Promise<boolean> | boolean
+  /**
+   * An event the harness raises for the host itself. Not waited for; a throw
+   * is logged and the next frame is read all the same. Without it the events
+   * are dropped.
+   */
+  onHostEvent?: (event: RustHostEvent) => void | Promise<void>
+  /**
+   * Called whenever a harness process has finished its handshake and been
+   * given the settings: once at the first start, and again after every
+   * restart. Not waited for; a throw is only logged. State that lives in the
+   * harness process (the LAN listeners, for one) is gone with the process it
+   * was made in, and is made again from here.
+   */
+  onReady?: () => void
+  /**
+   * Called when a harness process that had become ready goes away without the
+   * host asking for it: it crashed, or something outside killed it. What it
+   * served from its own process (the LAN listeners, for one) went with it,
+   * and until something sends an RPC nothing brings it back. Left out,
+   * nothing is told.
+   *
+   * Told once the client is as if it had never been started and every session
+   * has been given its error. The ways the host itself has of putting a
+   * harness away never reach it:
+   *
+   * - `dispose()` lets go of the process before it kills it, so the `close`
+   *   of that process finds the client holding another process, or none; and
+   *   `close` is ignored for a disposed client all the same. It is called on
+   *   quitting (`before-quit` of `main.ts`) and by `handoffToTypeScript`.
+   * - A start that fails (the handshake or the settings refused, or timed
+   *   out) kills a process that never became ready. That is a start that
+   *   failed: the error is the caller's to get, and a host told of it as an
+   *   exit would bring the harness back behind the caller's back.
+   * - A client is replaced only by `initializeServices`, once a run, and no
+   *   other code holds the child or kills it.
+   *
+   * Not waited for; a throw is only logged. Nothing is brought back from
+   * inside the client on this account: a reply or an event still on its way
+   * must not find the harness it was too late for replaced behind it (`late
+   * host and permission replies cannot restart an exited Rust harness`).
+   * What the host does about it, it does after a pause of its own.
+   *
+   * @param error why the process went away
+   * @param processGeneration the count of ready processes when the process that went away became ready, which is what `processGeneration` answered from then until the next one became ready
+   */
+  onUnexpectedExit?: (error: Error, processGeneration: number) => void
 }
 
 interface PendingRequest {
@@ -220,7 +326,7 @@ interface RustResponse {
   jsonrpc?: string
   id?: number | string | null
   result?: JsonRpcResult
-  error?: { code?: number; message?: string }
+  error?: { code?: number; message?: string; data?: unknown }
 }
 
 /**
@@ -260,6 +366,15 @@ export class RustHarnessClient {
   private mcpSyncFingerprint: string | null = null
   private settingsSync: Promise<void> | null = null
   private memoryEmbeddingSyncFingerprint: string | null = null
+  /** How many harness processes have finished their handshake so far. */
+  private generation = 0
+  /**
+   * The harness process that became ready last, with the count of ready
+   * processes when it did. Of a process that went away it says whether that
+   * process was ever up, and it is the process that is looked at: `child` is
+   * null by then, or already the next one.
+   */
+  private readyProcess: { child: ChildProcessWithoutNullStreams; generation: number } | null = null
 
   constructor (options: RustHarnessClientOptions) {
     this.options = options
@@ -268,6 +383,15 @@ export class RustHarnessClient {
   /** Harness workspace root (the app projects dir) the child process runs in. */
   get workspaceDir (): string {
     return this.options.workspace
+  }
+
+  /**
+   * Counts the harness processes that have become ready, from 0 before the
+   * first. It changes exactly when `onReady` is called, so anything that keeps
+   * state inside the harness can tell a restart from the process it was made in.
+   */
+  get processGeneration (): number {
+    return this.generation
   }
 
   /** Spawn and handshake once. Concurrent callers share the same startup. */
@@ -282,7 +406,7 @@ export class RustHarnessClient {
     }
   }
 
-  async call<T extends JsonRpcResult = JsonRpcResult> (method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async call<T extends JsonRpcResult = JsonRpcResult> (method: string, params: RustRpcParams = {}): Promise<T> {
     await this.start()
     return await this.request<T>(method, params)
   }
@@ -292,7 +416,7 @@ export class RustHarnessClient {
    * paths use this after ownership handoff begins so a late browser event
    * cannot start a fresh Rust harness behind the selected TypeScript backend.
    */
-  async callRunning<T extends JsonRpcResult = JsonRpcResult> (method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async callRunning<T extends JsonRpcResult = JsonRpcResult> (method: string, params: RustRpcParams = {}): Promise<T> {
     if (!this.isRunning()) throw new Error('Rust harness is not running')
     return await this.request<T>(method, params)
   }
@@ -387,14 +511,15 @@ export class RustHarnessClient {
     this.providerSyncFingerprint = null
   }
 
-  private async request<T extends JsonRpcResult = JsonRpcResult> (method: string, params: Record<string, unknown> = {}): Promise<T> {
+  private async request<T extends JsonRpcResult = JsonRpcResult> (method: string, params: RustRpcParams = {}): Promise<T> {
     if (!this.child?.stdin.writable) throw new Error('Rust harness is not running')
 
     const id = String(this.nextRequestId++)
     // JSON.stringify preserves lone UTF-16 surrogates as \udXXX escapes, but
     // serde_json correctly rejects those escapes. Sanitize every value and
     // object key at the transport boundary so page/tool payloads cannot turn
-    // into an uncorrelated JSON-RPC parse error.
+    // into an uncorrelated JSON-RPC parse error. A positional array goes
+    // through the same pass, item by item.
     const message = JSON.stringify(
       sanitizeJsonRpcValue({ jsonrpc: '2.0', id, method, params }),
       (_key, value) => typeof value === 'string' ? sanitizeJsonRpcText(value) : value
@@ -403,19 +528,7 @@ export class RustHarnessClient {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error(`Rust harness request timed out: ${method}`))
-      }, method === 'chat.send'
-        || method === 'project.dev.start'
-        || method.startsWith('project.build.')
-        || method.startsWith('project.package.')
-        || method === 'project.gateway.startAll'
-        || method === 'project.gateway.stopAll'
-        || method === 'mcp.refresh'
-        || method === 'studio.library.export'
-        ? 300_000
-        // Protocol detection probes up to three wire protocols sequentially.
-        : method === 'provider.detectProtocol'
-        ? 90_000
-        : 15_000)
+      }, requestTimeoutMs(method))
       this.pending.set(id, {
         resolve: value => resolve(value as T),
         reject,
@@ -660,56 +773,6 @@ export class RustHarnessClient {
     return Array.isArray(result?.groups)
       ? result.groups.filter((group): group is AgentGroupDefinition => Boolean(group && typeof group === 'object' && !Array.isArray(group)))
       : []
-  }
-
-  /** Start the harness-owned UDP multicast announcer. */
-  async startLanDiscovery (identity: {
-    instanceId: string
-    displayName: string
-    role: string
-    avatar: string
-    background: string
-    tags: string[]
-    baseUrl: string
-    appVersion: string
-    hostname: string
-    capabilities: string[]
-    groups: OnlineGroupPublicSummary[]
-  }): Promise<LanDiscoverySnapshot> {
-    await this.start()
-    return await this.request('lan.discovery.start', { identity }) as unknown as LanDiscoverySnapshot
-  }
-
-  async updateLanDiscovery (identity: {
-    instanceId: string
-    displayName: string
-    role: string
-    avatar: string
-    background: string
-    tags: string[]
-    baseUrl: string
-    appVersion: string
-    hostname: string
-    capabilities: string[]
-    groups: OnlineGroupPublicSummary[]
-  }): Promise<LanDiscoverySnapshot> {
-    await this.start()
-    return await this.request('lan.discovery.update', { identity }) as unknown as LanDiscoverySnapshot
-  }
-
-  async stopLanDiscovery (): Promise<LanDiscoverySnapshot> {
-    await this.start()
-    return await this.request('lan.discovery.stop', {}) as unknown as LanDiscoverySnapshot
-  }
-
-  async getLanDiscoveryStatus (): Promise<LanDiscoverySnapshot> {
-    await this.start()
-    return await this.request('lan.discovery.status', {}) as unknown as LanDiscoverySnapshot
-  }
-
-  async refreshLanDiscovery (): Promise<LanDiscoverySnapshot> {
-    await this.start()
-    return await this.request('lan.discovery.refresh', {}) as unknown as LanDiscoverySnapshot
   }
 
   async getAgentGroup (id: string): Promise<AgentGroupDefinition | null> {
@@ -1235,6 +1298,12 @@ export class RustHarnessClient {
     })
   }
 
+  /**
+   * Stops the harness, until something starts it again. The process is let
+   * go of before it is killed, and that order is what keeps its going away
+   * from being taken for a harness that went away on its own: see
+   * `onUnexpectedExit`.
+   */
   dispose (): void {
     this.disposed = true
     this.reader?.close()
@@ -1301,13 +1370,13 @@ export class RustHarnessClient {
       if (text) console.warn(`[rust-harness] ${text}`)
     })
     child.on('error', error => {
-      if (this.child === child) this.handleExit(error)
+      if (this.child === child) this.handleExit(error, child)
     })
     child.on('close', (code, signal) => {
       // A previous handshake can finish closing after a new client has been
       // spawned. Only the currently owned child may tear down client state.
       if (this.child === child && !this.disposed) {
-        this.handleExit(new Error(`Rust harness exited (${code ?? signal ?? 'unknown'})`))
+        this.handleExit(new Error(`Rust harness exited (${code ?? signal ?? 'unknown'})`), child)
       }
     })
     this.reader = readline.createInterface({ input: child.stdout })
@@ -1328,6 +1397,12 @@ export class RustHarnessClient {
       this.availableTools = (initialize.availableTools || initialize.available_tools || [])
         .filter((tool): tool is RustToolDescriptor => Boolean(tool && typeof tool.name === 'string'))
       await this.syncSettings()
+      // Counted before the host is told: what it does on being told (start the
+      // LAN listeners again, for one) reads this to tell the new process from
+      // the one whose listeners went down with it.
+      this.generation += 1
+      this.readyProcess = { child, generation: this.generation }
+      this.notifyReady()
     } catch (error) {
       // A timeout during handshake/settings sync leaves a child alive unless
       // we terminate it explicitly.  Otherwise the next request can race the
@@ -1335,10 +1410,51 @@ export class RustHarnessClient {
       if (this.child === child) {
         this.disposed = true
         if (!child.killed) child.kill()
-        this.handleExit(error instanceof Error ? error : new Error(String(error)))
+        this.handleExit(error instanceof Error ? error : new Error(String(error)), child)
       }
       throw error
     }
+  }
+
+  private notifyReady (): void {
+    const onReady = this.options.onReady
+    if (!onReady) return
+    let outcome: unknown
+    try {
+      outcome = onReady()
+    } catch (error) {
+      // The harness is up; what the host does about it must not fail its start.
+      console.error('[rust-harness] Ready callback failed:', error)
+      return
+    }
+    // The option is typed to return nothing, but a rejected promise nobody
+    // looks at would take the whole process down.
+    Promise.resolve(outcome).catch(error => console.error('[rust-harness] Ready callback failed:', error))
+  }
+
+  /**
+   * Tells the host of a harness process that went away on its own. Only a
+   * process that had become ready counts, and it is the process the exit is
+   * of that is asked (`child`, named by whoever saw the process go) and not
+   * `this.child`: the `close` of a process that was replaced since arrives
+   * late, behind its successor, and must not be taken for the successor going
+   * away. Without `child` no process is named, and nothing is told.
+   */
+  private notifyUnexpectedExit (error: Error, child?: ChildProcessWithoutNullStreams): void {
+    const onUnexpectedExit = this.options.onUnexpectedExit
+    const ready = this.readyProcess
+    if (!onUnexpectedExit || !child || !ready || ready.child !== child) return
+    let outcome: unknown
+    try {
+      outcome = onUnexpectedExit(error, ready.generation)
+    } catch (callbackError) {
+      // The harness is gone either way; what the host does about it must not fail the exit.
+      console.error('[rust-harness] Unexpected exit callback failed:', callbackError)
+      return
+    }
+    // The option is typed to return nothing, but a rejected promise nobody
+    // looks at would take the whole process down.
+    Promise.resolve(outcome).catch(callbackError => console.error('[rust-harness] Unexpected exit callback failed:', callbackError))
   }
 
   /**
@@ -1486,7 +1602,10 @@ export class RustHarnessClient {
     if (message.id === undefined || message.id === null) {
       if (message.error && this.pending.size > 0) {
         const code = typeof message.error.code === 'number' ? ` (${message.error.code})` : ''
-        const error = new Error(`Rust harness rejected an uncorrelated JSON-RPC request${code}: ${message.error.message || 'unknown protocol error'}`)
+        const error = rpcError(
+          `Rust harness rejected an uncorrelated JSON-RPC request${code}: ${message.error.message || 'unknown protocol error'}`,
+          message.error
+        )
         // The server cannot identify which NDJSON line failed to parse. Fail
         // every in-flight request immediately; otherwise chat.send can hang
         // for five minutes and the remaining responses are ambiguous anyway.
@@ -1504,7 +1623,7 @@ export class RustHarnessClient {
     this.pending.delete(id)
     clearTimeout(request.timer)
     if (message.error) {
-      request.reject(new Error(message.error.message || 'Rust harness request failed'))
+      request.reject(rpcError(message.error.message || 'Rust harness request failed', message.error))
     } else {
       request.resolve(message.result ?? null)
     }
@@ -1532,6 +1651,13 @@ export class RustHarnessClient {
   }
 
   private handleEvent (frame: RustEventFrame): void {
+    // An event for the host itself is under no session's stream. Looked up
+    // below like any other frame, it would be parked in the backlog for a
+    // reader that does not exist.
+    if (frame.kind === 'host_event') {
+      this.handleHostEvent(frame)
+      return
+    }
     const directSessionId = this.streamToSession.get(frame.streamId)
     const nativeGroupSession = directSessionId ? null : this.nativeGroupSessionForMemberStream(frame.streamId)
     const sessionId = directSessionId || nativeGroupSession
@@ -1591,6 +1717,24 @@ export class RustHarnessClient {
     if (frame.kind === 'done' || frame.kind === 'error') {
       this.completeSession(sessionId, frame.streamId)
     }
+  }
+
+  private handleHostEvent (frame: RustEventFrame): void {
+    const onHostEvent = this.options.onHostEvent
+    if (!onHostEvent) return
+    let outcome: unknown
+    try {
+      outcome = onHostEvent({
+        event: typeof frame.event === 'string' ? frame.event : '',
+        payload: frame.payload
+      })
+    } catch (error) {
+      console.error('[rust-harness] Host event handler failed:', error)
+      return
+    }
+    // Nobody is waiting for this, so nothing is awaited: a handler that fails
+    // later must not hold up the frames behind it, or take the process down.
+    Promise.resolve(outcome).catch(error => console.error('[rust-harness] Host event handler failed:', error))
   }
 
   private nativeGroupSessionForMemberStream (streamId: string): string | null {
@@ -1732,7 +1876,13 @@ export class RustHarnessClient {
     this.nativeGroupMemberStreams.delete(sessionId)
   }
 
-  private handleExit (error: Error): void {
+  /**
+   * The harness process `child` (or none, when no process is named) is gone:
+   * what was waiting on it is refused and every session is told. A harness is
+   * never started from here; whether the host is told is
+   * `notifyUnexpectedExit`'s to say, last of all.
+   */
+  private handleExit (error: Error, child?: ChildProcessWithoutNullStreams): void {
     if (this.child) this.child = null
     this.reader?.close()
     this.reader = null
@@ -1769,6 +1919,9 @@ export class RustHarnessClient {
     this.mcpSyncFingerprint = null
     this.memoryEmbeddingSyncFingerprint = null
     this.settingsSync = null
+    // Last: the host is told once the client is as if it had never been
+    // started and every session has been given its error.
+    this.notifyUnexpectedExit(error, child)
   }
 
   private completeSession (sessionId: string, streamId = this.sessionToStream.get(sessionId)): void {

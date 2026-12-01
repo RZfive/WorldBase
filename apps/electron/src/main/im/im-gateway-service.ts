@@ -1,10 +1,63 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { Router, type Request, type Response } from 'express'
 import type { ChannelBinding, ChannelEvent, ConnectorType } from '../../shared/agent-workspace-types.js'
 import type { ChannelBindingStore } from './channel-binding-store.js'
 import { t } from '../i18n/main-i18n.js'
 
-type RawRequest = Request & { rawBody?: Buffer }
+/**
+ * One request of `/api/im`, as the harness took it off the wire. It owns the
+ * socket: matching the route, decoding the path and parsing the query string
+ * and the body are done there, and the whole request is handed over here,
+ * where the bindings and the signature checks are.
+ */
+export interface ImInboundRequest {
+  route: 'health' | 'webhook' | 'openclaw'
+  method: 'GET' | 'POST' | 'HEAD'
+  /** The connector the path named; `custom` for `openclaw`. Not there for `health`. */
+  connectorType?: string
+  /** The binding the path named. Not there when the path named none. */
+  bindingId?: string
+  query: Record<string, unknown>
+  /** The query string as it came, without the `?`. */
+  search: string
+  /** Every request header, by its lower-case name. */
+  headers: Record<string, string>
+  /** The body as a parser made sense of it; `{}` when none did. */
+  body: unknown
+  /**
+   * The body as it came on the wire, which is what the signature checks are
+   * made over, base64-encoded: JSON is no way to carry bytes. Not there when
+   * the body was empty.
+   */
+  rawBody?: string
+}
+
+/** What is to be sent back for one request. */
+export interface ImReply {
+  status: number
+  /** A string is sent as it is, as `contentType`; anything else as JSON. */
+  body: string | Record<string, unknown>
+  /** Of a string body. Left out, it is `text/html; charset=utf-8`, which is what Express chose for `res.send`. */
+  contentType?: string
+}
+
+/** What the handlers read of a request: the parts of Express's `req` they use, and no more. */
+interface InboundRequest {
+  method: string
+  /** The value of a header, by its name in any case. */
+  header (name: string): string | undefined
+  query: Record<string, unknown>
+  params: { connectorType?: string; bindingId?: string }
+  body: unknown
+  rawBody?: Buffer
+}
+
+/** What the handlers write of a reply. Each call gives the recorder back, as an Express response did. */
+interface ReplyRecorder {
+  status (code: number): ReplyRecorder
+  type (type: string): ReplyRecorder
+  json (body: unknown): void
+  send (body: string): void
+}
 
 interface ParsedChannelEvent extends ChannelEvent {
   replyWebhookUrl?: string
@@ -25,13 +78,13 @@ function safeCompare (left: string, right: string): boolean {
   return timingSafeEqual(leftBuffer, rightBuffer)
 }
 
-function getBodyObject (req: Request): Record<string, unknown> {
+function getBodyObject (req: InboundRequest): Record<string, unknown> {
   return req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
     ? req.body as Record<string, unknown>
     : {}
 }
 
-function getRawBodyString (req: RawRequest): string {
+function getRawBodyString (req: InboundRequest): string {
   if (req.rawBody) return req.rawBody.toString('utf-8')
   if (typeof req.body === 'string') return req.body
   if (req.body && typeof req.body === 'object') return JSON.stringify(req.body)
@@ -201,7 +254,7 @@ function decryptFeishuPayload (binding: ChannelBinding, encrypted: string): Reco
   return parseJsonObject(decrypted)
 }
 
-function verifyFeishuSignature (req: RawRequest, binding: ChannelBinding): boolean {
+function verifyFeishuSignature (req: InboundRequest, binding: ChannelBinding): boolean {
   if (!binding.encryptKey) return true
   const timestamp = req.header('x-lark-request-timestamp') || req.header('x-feishu-request-timestamp') || ''
   const nonce = req.header('x-lark-request-nonce') || req.header('x-feishu-request-nonce') || ''
@@ -219,7 +272,7 @@ function verifyFeishuSignature (req: RawRequest, binding: ChannelBinding): boole
   return candidates.some(candidate => safeCompare(candidate, signature))
 }
 
-function verifySlackSignature (req: RawRequest, binding: ChannelBinding): boolean {
+function verifySlackSignature (req: InboundRequest, binding: ChannelBinding): boolean {
   if (!binding.incomingSecret) return true
   const timestamp = req.header('x-slack-request-timestamp') || ''
   const signature = req.header('x-slack-signature') || ''
@@ -230,7 +283,7 @@ function verifySlackSignature (req: RawRequest, binding: ChannelBinding): boolea
   return safeCompare(digest, signature)
 }
 
-function hasSharedSecret (req: Request, binding: ChannelBinding, body: Record<string, unknown>): boolean {
+function hasSharedSecret (req: InboundRequest, binding: ChannelBinding, body: Record<string, unknown>): boolean {
   if (!binding.incomingSecret) return true
   const provided = getString(req.header('x-the-world-im-secret'))
     || getString(req.header('x-im-secret'))
@@ -240,25 +293,61 @@ function hasSharedSecret (req: Request, binding: ChannelBinding, body: Record<st
 }
 
 export class ImGatewayService {
-  constructor (private readonly config: ImGatewayConfig) {}
+  private readonly config: ImGatewayConfig
 
-  router (): Router {
-    const router = Router()
-    router.get('/webhook/:connectorType/:bindingId?', async (req, res) => {
-      await this.handleWebhook(req, res)
-    })
-    router.post('/webhook/:connectorType/:bindingId?', async (req, res) => {
-      await this.handleWebhook(req, res)
-    })
-    router.post('/openclaw/:bindingId?', async (req, res) => {
-      const params = req.params as Record<string, string>
-      params.connectorType = 'custom'
-      await this.handleWebhook(req, res)
-    })
-    router.get('/health', (_req, res) => {
-      res.json({ ok: true, service: 'im-gateway' })
-    })
-    return router
+  constructor (config: ImGatewayConfig) {
+    this.config = config
+  }
+
+  /**
+   * Handles one request of `/api/im` and answers what is to be sent back.
+   * The request is given as data, since the harness owns the socket.
+   *
+   * @param request the request as the harness took it off the wire
+   */
+  async handleInbound (request: ImInboundRequest): Promise<ImReply> {
+    if (request.route === 'health') {
+      return { status: 200, body: { ok: true, service: 'im-gateway' } }
+    }
+
+    const headers: Record<string, string> = {}
+    for (const [name, value] of Object.entries(request.headers ?? {})) {
+      headers[name.toLowerCase()] = value
+    }
+    // What came on the wire, back to bytes for the signature checks.
+    const raw = request.rawBody
+    const rawBody = raw ? Buffer.from(raw, 'base64') : undefined
+    const req: InboundRequest = {
+      method: request.method,
+      header: name => headers[name.toLowerCase()],
+      query: request.query ?? {},
+      params: {
+        connectorType: request.route === 'openclaw' ? 'custom' : request.connectorType,
+        bindingId: request.bindingId
+      },
+      body: request.body,
+      rawBody
+    }
+
+    const reply: ImReply = { status: 200, body: {} }
+    const res: ReplyRecorder = {
+      status: code => {
+        reply.status = code
+        return res
+      },
+      type: type => {
+        reply.contentType = `${type}; charset=utf-8`
+        return res
+      },
+      json: body => {
+        reply.body = body as Record<string, unknown>
+      },
+      send: body => {
+        reply.body = body
+      }
+    }
+    await this.handleWebhook(req, res)
+    return reply
   }
 
   private resolveBinding (connectorType: ConnectorType, event: Pick<ChannelEvent, 'channelId' | 'threadId'>, bindingId?: string): ChannelBinding | null {
@@ -275,7 +364,7 @@ export class ImGatewayService {
     return binding?.connectorType === connectorType ? binding : null
   }
 
-  private async handleWebhook (req: RawRequest, res: Response): Promise<void> {
+  private async handleWebhook (req: InboundRequest, res: ReplyRecorder): Promise<void> {
     const connectorType = String(req.params.connectorType || '') as ConnectorType
     const bindingId = typeof req.params.bindingId === 'string' ? req.params.bindingId : undefined
     if (!CONNECTOR_TYPES.has(connectorType)) {
@@ -354,7 +443,7 @@ export class ImGatewayService {
     }
   }
 
-  private tryHandleUrlVerification (connectorType: ConnectorType, req: RawRequest, bindingId?: string): { handled: boolean; body?: Record<string, unknown> } {
+  private tryHandleUrlVerification (connectorType: ConnectorType, req: InboundRequest, bindingId?: string): { handled: boolean; body?: Record<string, unknown> } {
     let body = getBodyObject(req)
 
     if (connectorType === 'slack') {
@@ -386,7 +475,7 @@ export class ImGatewayService {
     return { handled: true, body: { challenge: body.challenge || '' } }
   }
 
-  private async handleWeComVerify (req: RawRequest, res: Response, bindingId?: string): Promise<void> {
+  private async handleWeComVerify (req: InboundRequest, res: ReplyRecorder, bindingId?: string): Promise<void> {
     const binding = bindingId ? this.config.bindingStore.get(bindingId) : null
     if (!binding || binding.connectorType !== 'wecom') {
       res.status(404).send('missing binding')
@@ -403,7 +492,7 @@ export class ImGatewayService {
     res.type('text/plain').send(decryptWeComPayload(binding, encrypted))
   }
 
-  private async handleWeChatVerify (req: RawRequest, res: Response, bindingId?: string): Promise<void> {
+  private async handleWeChatVerify (req: InboundRequest, res: ReplyRecorder, bindingId?: string): Promise<void> {
     const binding = bindingId ? this.config.bindingStore.get(bindingId) : null
     if (!binding || binding.connectorType !== 'wechat') {
       res.status(404).send('missing binding')
@@ -430,7 +519,7 @@ export class ImGatewayService {
     res.type('text/plain').send(echostr)
   }
 
-  private async parseEvent (connectorType: ConnectorType, req: RawRequest): Promise<ParsedChannelEvent | null> {
+  private async parseEvent (connectorType: ConnectorType, req: InboundRequest): Promise<ParsedChannelEvent | null> {
     if (connectorType === 'feishu') return this.parseFeishuEvent(req)
     if (connectorType === 'wechat') return this.parseWeChatEvent(req)
     if (connectorType === 'wecom') return this.parseWeComEvent(req)
@@ -439,7 +528,7 @@ export class ImGatewayService {
     return this.parseGenericEvent(connectorType, req)
   }
 
-  private parseFeishuEvent (req: RawRequest): ParsedChannelEvent | null {
+  private parseFeishuEvent (req: InboundRequest): ParsedChannelEvent | null {
     let body = getBodyObject(req)
     const encrypted = getString(body.encrypt)
     if (encrypted) {
@@ -486,7 +575,7 @@ export class ImGatewayService {
     }
   }
 
-  private parseWeComEvent (req: RawRequest): ParsedChannelEvent | null {
+  private parseWeComEvent (req: InboundRequest): ParsedChannelEvent | null {
     const contentType = req.header('content-type') || ''
     if (contentType.includes('json')) {
       return this.parseGenericEvent('wecom', req)
@@ -520,7 +609,7 @@ export class ImGatewayService {
     }
   }
 
-  private parseWeChatEvent (req: RawRequest): ParsedChannelEvent | null {
+  private parseWeChatEvent (req: InboundRequest): ParsedChannelEvent | null {
     const rawXml = getRawBodyString(req)
     const encrypted = parseXmlTag(rawXml, 'Encrypt')
     const timestamp = getString(req.query.timestamp)
@@ -553,7 +642,7 @@ export class ImGatewayService {
     }
   }
 
-  private parseTelegramEvent (req: RawRequest): ParsedChannelEvent | null {
+  private parseTelegramEvent (req: InboundRequest): ParsedChannelEvent | null {
     const body = getBodyObject(req)
     const message = body.message && typeof body.message === 'object'
       ? body.message as Record<string, unknown>
@@ -582,7 +671,7 @@ export class ImGatewayService {
     }
   }
 
-  private parseSlackEvent (req: RawRequest): ParsedChannelEvent | null {
+  private parseSlackEvent (req: InboundRequest): ParsedChannelEvent | null {
     const body = getBodyObject(req)
     const payload = typeof body.payload === 'string'
       ? parseJsonObject(getString(body.payload))
@@ -633,7 +722,7 @@ export class ImGatewayService {
     }
   }
 
-  private parseGenericEvent (connectorType: ConnectorType, req: RawRequest): ParsedChannelEvent | null {
+  private parseGenericEvent (connectorType: ConnectorType, req: InboundRequest): ParsedChannelEvent | null {
     const body = getBodyObject(req)
     const text = getString(body.text)
       || getString(body.content)
@@ -680,7 +769,7 @@ export class ImGatewayService {
     }
   }
 
-  private verifyConnectorRequest (connectorType: ConnectorType, req: RawRequest, binding: ChannelBinding, rawPayload?: unknown): boolean {
+  private verifyConnectorRequest (connectorType: ConnectorType, req: InboundRequest, binding: ChannelBinding, rawPayload?: unknown): boolean {
     const body = rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)
       ? rawPayload as Record<string, unknown>
       : getBodyObject(req)

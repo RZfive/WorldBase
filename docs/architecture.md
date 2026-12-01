@@ -6,7 +6,7 @@
 
 ### 当前 Agent Runtime 边界（2026-09-08）
 
-本文档描述 Electron 产品层和项目管理层。Rust 是默认且唯一持续开发的 Agent Harness，提供跨 CLI、Electron 和 Flutter 复用的 provider、会话上下文、流式事件、tool-call 循环、权限/Plan、取消/续传、子 Agent/群组编排和动态 MCP。Node Agent Loop 只保留冻结兼容；Electron 继续负责窗口与 renderer 展示、IPC/preload、项目运行时、LAN、页面自动化、图片队列/UI 存储、IM 入口及其他宿主业务。
+本文档描述 Electron 产品层和项目管理层。Rust 是默认且唯一持续开发的 Agent Harness，提供跨 CLI、Electron 和 Flutter 复用的 provider、会话上下文、流式事件、tool-call 循环、权限/Plan、取消/续传、子 Agent/群组编排和动态 MCP。Node Agent Loop 只保留冻结兼容；Electron 继续负责窗口与 renderer 展示、IPC/preload、项目运行时、页面自动化、图片队列/UI 存储、IM 入口及其他宿主业务。局域网服务也在 Rust harness 里（`19527` 接口、在线群组、实例之间的加密通道和发现），Electron 只经 RPC 转发窗口的调用，并回答它回头提的宿主请求，见下文“6. LAN Server — 局域网服务”。
 
 文档解析与基础文档编辑属于 Rust 的公共能力迁移范围，由 `harness-rs/crates/docs` 提供跨端实现；Electron 的高级预览、原文件打开、Office/PDF 复杂编辑和工作台展示可以继续使用 TS 宿主服务。Rust/Electron 的详细 ownership 见 [rust-harness-architecture.md](rust-harness-architecture.md) 和 [HARNESS.md](../HARNESS.md)。
 
@@ -49,12 +49,27 @@
 │  │  ├── backend/        ├── backend/   └── dist/              │   │
 │  │  └── data/           └── data/                              │   │
 │  └────────────────────────────────────────────────────────────┘   │
-│                                                                     │
-│  ┌──── LAN Server (:19527) ─────────────────────────────────────┐  │
-│  │  反向代理: /tool/proj_*/* → 子项目端口                        │  │
-│  │  主 API:   /api/projects, /api/ai/chat                       │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────┘
+│                                                                   │
+│  ┌──── LAN：只做转发 (lan-bridge.ts) ─────────────────────────┐   │
+│  │  onlineGroups:* IPC → RPC；宿主请求、host_event ← harness  │   │
+│  └────────────────────────────────────────────────────────────┘   │
+└───────────────────────────────────────────────────────────────────┘
+
+                               │ stdio RPC：请求 ↓，宿主请求和事件 ↑
+                               ▼
+
+┌───────────────────────────────────────────────────────────────────┐
+│                  Rust harness 进程 (局域网部分)                   │
+│                                                                   │
+│  ┌──── LAN API (:19527，明文 HTTP) ───────────────────────────┐   │
+│  │  /api/projects、/api/ai、/api/system、/api/im              │   │
+│  │  反向代理: /tool/<projectId>/* → 子项目端口                │   │
+│  └────────────────────────────────────────────────────────────┘   │
+│  ┌──── 在线群组 + 加密通道 (:19529，双向 TLS) ────────────────┐   │
+│  └────────────────────────────────────────────────────────────┘   │
+│  ┌──── 发现 (:19528，UDP 组播) ───────────────────────────────┐   │
+│  └────────────────────────────────────────────────────────────┘   │
+└───────────────────────────────────────────────────────────────────┘
 ```
 
 ---
@@ -66,7 +81,7 @@
 | 桌面壳 | Electron |
 | 前端 | Vue 3 + Vite |
 | 主进程后端 | Node.js (Electron main process) |
-| LAN 服务 | Express.js + http-proxy-middleware |
+| LAN 服务 | Rust（`harness-rs/crates/lan-api`，axum + reqwest；发现和加密通道在 `harness-rs/crates/lan`，在线群组在 `harness-rs/crates/online-groups`），在 harness 进程里；Electron 主进程只做 RPC 转发和回答宿主请求 |
 | 数据库 | SQLite（Electron `node:sqlite` + Rust bundled `rusqlite`） |
 | AI | OpenAI-compatible API (function calling) |
 | 进程管理 | Node.js child_process |
@@ -227,13 +242,37 @@ class ProjectApiClient {
 
 ### 6. LAN Server — 局域网服务
 
-**路径**: `apps/electron/src/main/lan-server/`
+**路径**: `harness-rs/crates/lan-api/`
+
+局域网服务在 Rust harness 进程里，不在 Electron 主进程。Electron 只经 stdio RPC 调它（启动、停止、转发窗口的调用），并回答它回头提的宿主请求，比如读 AI 设置、处理 IM 消息。分三个 crate，外加 harness 里的一段接线：
+
+| crate | 职责 |
+|------|------|
+| `harness-rs/crates/lan-api` | `19527` 上的局域网接口（明文 HTTP）：项目、AI、系统、IM 的 API，资源代理和子项目的反向代理，给局域网里的页面、移动端和脚本用 |
+| `harness-rs/crates/lan` | 发现（UDP 组播 `19528`）和实例之间的双向 TLS 加密通道（TCP `19529`） |
+| `harness-rs/crates/online-groups` | 在线群组：群组持久化、邀请/申请、消息与附件、成员同步、Agent 委派，只走 `19529` |
+| `harness-rs/crates/core/src/lan.rs` | harness 持有上面三个服务；把 `lan.api.*`、`lan.channel.*`、`onlineGroups.*` 派给它们；把只有宿主能做的事交回 Electron |
+
+`19527` 接口的文件：
 
 | 文件 | 职责 |
 |------|------|
-| `server.js` | Express 服务器入口 |
-| `routes/` | API 路由 |
-| `proxy.js` | 反向代理到子项目 |
+| `harness-rs/crates/lan-api/src/lib.rs` | 接口的创建、启动、停止、状态；端口、令牌的名字、请求体上限和超时 |
+| `harness-rs/crates/lan-api/src/serve.rs` | 监听，每个连接一个任务 |
+| `harness-rs/crates/lan-api/src/dispatch.rs` | 一个请求依次经过的环节：请求体解析、CORS、健康检查、IM、鉴权、各 API 路由、资源代理、子项目代理、404 |
+| `harness-rs/crates/lan-api/src/routing.rs` | 路径匹配，照原来 Express 的规则 |
+| `harness-rs/crates/lan-api/src/auth.rs` | 令牌鉴权 |
+| `harness-rs/crates/lan-api/src/body.rs`、`harness-rs/crates/lan-api/src/qs.rs` | 请求体和查询串的解析，照原来 body-parser 和 qs 的规则 |
+| `harness-rs/crates/lan-api/src/request.rs` | 向宿主提的请求：种类、载荷、每种等多久 |
+| `harness-rs/crates/lan-api/src/respond.rs` | 应答：状态码、响应头、错误文本 |
+| `harness-rs/crates/lan-api/src/routes/` | 各组路由，一组一个模块 |
+| `harness-rs/crates/lan-api/src/routes/projects.rs` | 项目路由，在进程内调 harness 的 `project.*` |
+| `harness-rs/crates/lan-api/src/routes/ai.rs`、`harness-rs/crates/lan-api/src/routes/system.rs`、`harness-rs/crates/lan-api/src/routes/im.rs` | 交给宿主的请求：AI、系统状态、IM 入站 |
+| `harness-rs/crates/lan-api/src/routes/health.rs` | 健康检查 |
+| `harness-rs/crates/lan-api/src/proxy/resource.rs`、`harness-rs/crates/lan-api/src/proxy/target.rs` | 资源代理，和它按什么名单放行目标地址 |
+| `harness-rs/crates/lan-api/src/proxy/tool.rs` | 把 `/tool/:projectId/*` 转给子项目的端口 |
+
+Electron 主进程这一侧只剩转发和只有宿主能做的事。`apps/electron/electron/main-process/lan-bridge.ts` 把窗口的 `onlineGroups:*` IPC 按一张表转成 RPC，在 harness 就绪后启动在线群组，并按种类把 harness 的宿主请求交给 `apps/electron/electron/main-process/services.ts` 里的处理函数；`services.ts` 再把 `onlineGroups.changed` 事件广播给窗口。宿主请求最后落到的地方有两处在这个目录之外：`apps/electron/src/main/local-agents/online-group-runtime.ts`（跑本机的命令行 Agent）和 `apps/electron/src/main/im/im-gateway-service.ts`（IM 入站消息）。路由表、鉴权规则、代理名单、宿主请求的种类和超时、传输加密、空闲开销和测试命令见 [lan-online-groups.md](lan-online-groups.md)。
 
 ---
 

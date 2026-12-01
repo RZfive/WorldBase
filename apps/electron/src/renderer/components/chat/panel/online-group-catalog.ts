@@ -7,7 +7,13 @@ export const ONLINE_GROUP_CONVERSATION_PREFIX = 'online:'
 export const onlineGroupCatalog = {
   /** Durable local agent groups, kept separate so online refreshes never erase them. */
   localGroups: ref<AgentGroupDefinition[]>([]),
-  state: ref<OnlineGroupState | null>(null)
+  state: ref<OnlineGroupState | null>(null),
+  /**
+   * Groups in which someone @-named this person and they have not opened the
+   * group since. The main process keeps this: it is what a message arriving
+   * while this panel was elsewhere comes back to. Every state read replaces it.
+   */
+  mentionedGroupIds: ref<ReadonlySet<string>>(new Set<string>())
 }
 
 export function onlineGroupConversationId (groupId: string): string {
@@ -66,6 +72,7 @@ export function applyOnlineGroupCatalogState (
   availableAgentGroups: { value: AgentGroupDefinition[] }
 ): void {
   onlineGroupCatalog.state.value = state
+  onlineGroupCatalog.mentionedGroupIds.value = new Set(state?.mentionGroupIds || [])
   availableAgentGroups.value = mergeAgentGroupCatalog(onlineGroupCatalog.localGroups.value, state)
 }
 

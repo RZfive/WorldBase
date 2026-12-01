@@ -110,6 +110,11 @@ pub async fn dispatch(
     if method_domain(method) == "desktop" && !ctx.desktop_allowed() {
         return Err(ErrorObject::method_not_found(method));
     }
+    // The LAN services answer by prefix, before the match on names: the
+    // online groups take one method for each call the window makes.
+    if is_lan_service_method(method) {
+        return hub.lan.dispatch(method, params).await;
+    }
 
     match method {
         INITIALIZE => initialize(hub, ctx, params),

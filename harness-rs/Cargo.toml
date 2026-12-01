@@ -10,6 +10,8 @@ members = [
     "crates/skills",
     "crates/group",
     "crates/lan",
+    "crates/online-groups",
+    "crates/lan-api",
     "crates/scheduler",
     "crates/mcp-client",
     "crates/docs",
@@ -45,6 +47,11 @@ image = { version = "0.24.9", default-features = false, features = ["png", "jpeg
 
 # UDP multicast discovery / LAN collaboration sockets.
 socket2 = { version = "0.6", features = ["all"] }
+
+# The channel between instances: TLS with a certificate at both ends. Only
+# `ring` for the cryptography, as everywhere else in the workspace.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

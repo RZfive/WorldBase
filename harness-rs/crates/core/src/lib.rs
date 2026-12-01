@@ -5,6 +5,7 @@ pub mod application;
 pub mod context;
 pub mod dispatcher;
 pub mod hub;
+pub mod lan;
 pub mod permissions;
 pub mod studio;
 mod subagents;

@@ -126,6 +126,33 @@ test('the member list has no title bar of its own and folds through the human ca
   assert.match(identityCard, /@keydown\.enter\.self\.prevent="props\.toggleable && emit\('toggle'\)"/)
 })
 
+test('a member list longer than the panel scrolls inside it instead of being cut off', async () => {
+  const [chatPanel, members] = await Promise.all([
+    readFile(chatPanelUrl, 'utf8'),
+    readFile(layoutUrl('GroupMembersPanel.vue'), 'utf8')
+  ])
+  // The panel sits in the chat panel's second row, which is bounded.
+  assert.match(cssRule(chatPanel, '.chat-panel'), /grid-template-rows:\s*auto\s+minmax\(0,\s*1fr\)/)
+  assert.match(cssRule(chatPanel, '.chat-panel-members'), /grid-row:\s*2/)
+  // The panel is stretched to that row. As a column flex box it hands the
+  // height down: the sheet is stretched to it, and the scroller inside the
+  // sheet is bounded by it. As a plain block the sheet ran to its content's
+  // height, and the list was clipped by the panel and could not scroll.
+  const panel = cssRule(members, '.group-members-panel')
+  assert.match(panel, /display:\s*flex/)
+  assert.match(panel, /flex-direction:\s*column/)
+  assert.match(panel, /min-height:\s*0/)
+  const sheet = cssRule(members, '.group-members-inner')
+  assert.match(sheet, /display:\s*flex/)
+  assert.match(sheet, /flex-direction:\s*column/)
+  assert.match(sheet, /flex:\s*1/)
+  assert.match(sheet, /min-height:\s*0/)
+  const scroller = cssRule(members, '.group-members-scroll')
+  assert.match(scroller, /flex:\s*1/)
+  assert.match(scroller, /min-height:\s*0/)
+  assert.match(scroller, /overflow-y:\s*auto/)
+})
+
 test('the member sheet is held at the resting width only while the panel folds', async t => {
   const fixture = rendererFixture(t)
   const collapsed = ref(false)

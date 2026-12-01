@@ -11,6 +11,7 @@ const emit = defineEmits<ChatPanelEmit>()
     :project-context="props.projectContext"
     :active-page-context="props.activePageContext"
     :active-terminal-context="props.activeTerminalContext"
+    :visible="props.visible"
     :workspace-tab-request="props.workspaceTabRequest"
     :workspace-tab-control-request="props.workspaceTabControlRequest"
     @context-consumed="emit('contextConsumed')"

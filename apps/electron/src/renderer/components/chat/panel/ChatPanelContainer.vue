@@ -15,6 +15,8 @@ import GroupMembersPanel from '../layout/GroupMembersPanel.vue'
 import { countGroupMembers } from '../layout/group-members-state'
 import LocalGroupSettingsDialog from '../layout/LocalGroupSettingsDialog.vue'
 import OnlineGroupSettingsDialog from '../layout/OnlineGroupSettingsDialog.vue'
+import OnlineGroupProfileDialog from '../layout/OnlineGroupProfileDialog.vue'
+import OnlineGroupAddAgentDialog from '../layout/OnlineGroupAddAgentDialog.vue'
 import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
@@ -83,6 +85,12 @@ const { t } = useI18n()
 const autoFocusedCodingDiffAt = new Map<string, number>()
 const onlineGroupsOpen = ref(false)
 const groupSettingsOpen = ref(false)
+// The pencil on one's own card in an online group: the card, and the admins.
+// Its own dialog, not the LAN discovery one.
+const groupProfileOpen = ref(false)
+// “添加 Agent” in the member list: the dialog that adds this person's own
+// Agents, and the command-line platforms installed here, to the group.
+const addAgentDialogOpen = ref(false)
 const localGroupSettingsOpen = ref(false)
 const groupSettingsGroup = ref<AgentGroupDefinition | null>(null)
 const groupSettingsLoading = ref(false)
@@ -190,18 +198,23 @@ const {
   selectedModel,
   selectAllSkills,
   sendMessage,
-  availableAgentsForGroup,
+  addableCliProfiles,
   decideOnlineGroupDelegation,
+  decideJoinRequest: decideOnlineGroupJoinRequest,
   deleteOnlineGroup,
   isOnlineGroupConversation,
   leaveOnlineGroup,
+  localCliChecked,
+  localCliInstalled,
   onlineGroupIdentity,
   onlineGroupBusy,
   onlineGroupSending,
+  pendingJoinRequests: pendingOnlineGroupJoinRequests,
   pendingOnlineGroupApprovals,
-  addOnlineGroupAgent,
   removeOnlineGroupAgent,
   sendOnlineGroupMessage,
+  refreshLocalCliProfiles,
+  refreshActiveOnlineGroup,
   refreshOnlineGroupCatalog,
   sendLongTermGoalMessage,
   startLongTermGoalCreation,
@@ -250,8 +263,9 @@ const {
 // text. The first answer creates the annotation; the popover stays open as a
 // thread so the user can keep asking in 简略/详细 depth.
 const quickAskState = ref<QuickAskPopoverState | null>(null)
+// Everything on the member list waiting for a decision, the list's own count included.
 const groupPendingApprovalCount = computed(() => (
-  pendingOnlineGroupApprovals.value.length + currentPendingAuthCount.value
+  pendingOnlineGroupApprovals.value.length + pendingOnlineGroupJoinRequests.value.length + currentPendingAuthCount.value
 ))
 const groupMentionNames = computed<string[]>(() => {
   const names = new Set<string>()
@@ -318,9 +332,6 @@ function toggleGroupMembers (): void {
     // Ignore preference persistence failures.
   }
 }
-const onlineGroupAvailableAgents = computed(() => (
-  isOnlineGroupConversation.value ? availableAgentsForGroup() : []
-))
 
 // The group settings drawer is out while either flavor of it is open. The
 // three-dot button in the title row toggles this, and stays lit while it is on.
@@ -409,6 +420,8 @@ watch(selectedGroupId, (next) => {
 watch(currentConversationId, (next, previous) => {
   if (next === previous) return
   groupSettingsRequest += 1
+  groupProfileOpen.value = false
+  addAgentDialogOpen.value = false
   groupSettingsOpen.value = false
   localGroupSettingsOpen.value = false
   groupSettingsGroup.value = null
@@ -445,10 +458,40 @@ async function decideOnlineDelegation (delegationId: string, approved: boolean):
   await decideOnlineGroupDelegation(groupId, delegationId, approved)
 }
 
-async function addOnlineAgent (agentId: string): Promise<void> {
-  const groupId = activeOnlineGroupId.value
-  if (!groupId) return
-  await addOnlineGroupAgent(groupId, agentId)
+/**
+ * Approves or rejects a request to join from the member list. Whoever of the
+ * owner and admins decides first settles it; a copy decided elsewhere is
+ * already closed, and the reason shows by the composer.
+ */
+async function decideOnlineJoin (requestId: string, approved: boolean): Promise<void> {
+  try {
+    await decideOnlineGroupJoinRequest(requestId, approved)
+  } catch (caught) {
+    uploadFeedback.value = caught instanceof Error ? caught.message : String(caught)
+  }
+}
+
+/**
+ * The pencil on one's own card. An online group has its own dialog for it:
+ * the card as the group shows it, and who the admins are. A local room has
+ * neither, so it goes to the identity editor in the LAN dialog as before.
+ */
+function editGroupIdentity (): void {
+  if (activeOnlineGroup.value) {
+    groupProfileOpen.value = true
+    return
+  }
+  onlineGroupsOpen.value = true
+}
+
+/**
+ * “添加 Agent” in the member list. Whether a command-line platform is
+ * installed changes while the app runs, so it is looked for again on every
+ * opening; the dialog offers whatever has turned up.
+ */
+function openAddAgentDialog (): void {
+  addAgentDialogOpen.value = true
+  void refreshLocalCliProfiles()
 }
 
 async function removeOnlineAgent (memberId: string): Promise<void> {
@@ -730,7 +773,7 @@ const collapsedCapsuleIcon = computed(() => {
   return 'bubble'
 })
 
-type CapsuleFlyoutRowStatus = 'idle' | 'streaming' | 'auth' | 'unread'
+type CapsuleFlyoutRowStatus = 'idle' | 'streaming' | 'auth' | 'unread' | 'mentioned'
 type CapsuleFlyoutRow = { id: string; title: string; active: boolean; status: CapsuleFlyoutRowStatus }
 type CapsuleFlyoutSection = {
   key: 'agents' | 'groups' | 'goals' | 'conversations'
@@ -741,7 +784,8 @@ type CapsuleFlyoutSection = {
 // Compact quick-switch rows for the collapsed-capsule hover flyout: titles
 // and status dots only — the expanded list is the full-detail surface.
 const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
-  const statusOf = (item: { isStreaming: boolean; pendingAuthCount: number; unreadCount: number }): CapsuleFlyoutRowStatus => {
+  const statusOf = (item: { isStreaming: boolean; pendingAuthCount: number; unreadCount: number; mentioned?: boolean }): CapsuleFlyoutRowStatus => {
+    if (item.mentioned) return 'mentioned'
     if (item.pendingAuthCount > 0) return 'auth'
     if (item.isStreaming) return 'streaming'
     if (item.unreadCount > 0) return 'unread'
@@ -2424,15 +2468,16 @@ watch(
         :online-group="activeOnlineGroup"
         :online-identity="onlineGroupIdentity"
         :pending-approvals="pendingOnlineGroupApprovals"
-        :available-agents="onlineGroupAvailableAgents"
+        :pending-join-requests="pendingOnlineGroupJoinRequests"
         :busy="onlineGroupBusy || onlineGroupSending"
         :pending-auth-count="currentPendingAuthCount"
         :online-user-ids="onlineGroupUserIds"
         @approve-delegation="delegationId => decideOnlineDelegation(delegationId, true)"
         @reject-delegation="delegationId => decideOnlineDelegation(delegationId, false)"
-        @add-agent="addOnlineAgent"
+        @decide-join="decideOnlineJoin"
         @remove-agent="removeOnlineAgent"
-        @edit-identity="onlineGroupsOpen = true"
+        @edit-identity="editGroupIdentity"
+        @open-agent-picker="openAddAgentDialog"
         @mouseenter="groupMembersHovered = true"
         @mouseleave="groupMembersHovered = false"
       />
@@ -2450,6 +2495,7 @@ watch(
         :identity="onlineGroupIdentity"
         @close="groupSettingsOpen = false"
         @saved="groupSettingsOpen = false"
+        @changed="refreshOnlineGroupCatalog"
         @leave-group="leaveCurrentOnlineGroup"
         @delete-group="deleteCurrentOnlineGroup"
       />
@@ -2483,6 +2529,24 @@ watch(
         @update-width="handleWorkspaceWidthUpdate"
         @insert-selection-tag="insertDocumentTag"
         @update-tab-state="handleWorkspaceTabStateUpdate"
+      />
+      <OnlineGroupProfileDialog
+        :open="groupProfileOpen"
+        :group="activeOnlineGroup"
+        :identity="onlineGroupIdentity"
+        @close="groupProfileOpen = false"
+        @changed="refreshOnlineGroupCatalog"
+      />
+      <OnlineGroupAddAgentDialog
+        :open="addAgentDialogOpen"
+        :group="activeOnlineGroup"
+        :identity="onlineGroupIdentity"
+        :agents="availableAgents"
+        :cli-profiles="addableCliProfiles"
+        :cli-checked="localCliChecked"
+        :cli-installed="localCliInstalled"
+        @close="addAgentDialogOpen = false"
+        @added="refreshActiveOnlineGroup"
       />
       <OnlineGroupsDialog
         :open="onlineGroupsOpen"
@@ -2796,6 +2860,11 @@ watch(
 .capsule-flyout-dot.auth {
   background: var(--app-warning-strong);
   animation: capsule-flyout-pulse 1.45s ease-in-out infinite;
+}
+
+/* Someone @-named this person in the group; same red as the mark in the list. */
+.capsule-flyout-dot.mentioned {
+  background: var(--app-danger-strong);
 }
 
 .capsule-flyout-dot.unread {

@@ -31,6 +31,8 @@ worldbase-scheduler = { path = "../scheduler" }
 worldbase-mcp-client = { path = "../mcp-client" }
 worldbase-group = { path = "../group" }
 worldbase-lan = { path = "../lan" }
+worldbase-online-groups = { path = "../online-groups" }
+worldbase-lan-api = { path = "../lan-api" }
 worldbase-coding = { path = "../coding" }
 worldbase-project-runtime = { path = "../project-runtime" }
 worldbase-exec = { path = "../exec" }

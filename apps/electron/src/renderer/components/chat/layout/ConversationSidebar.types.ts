@@ -26,6 +26,8 @@ export interface GroupSidebarItem {
   pendingAuthCount: number
   unreadCount: number
   isActive: boolean
+  /** Someone @-named this person in the group and they have not opened it since. */
+  mentioned?: boolean
 }
 
 export interface ConversationSidebarItem {

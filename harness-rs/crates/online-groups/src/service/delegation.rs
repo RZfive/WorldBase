@@ -1,0 +1,539 @@
+//! Tasks handed to an Agent: who may hand one over, whose word is needed
+//! before an Agent of somebody else's is run, and how the Agent's answer
+//! gets back into the group.
+//!
+//! A delegation to an Agent of this instance's own runs at once. One to an
+//! Agent of somebody else's waits on that person's machine, in their copy of
+//! the group, until they say yes; from there on the one who asked only hears
+//! how it is going.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::{
+    agent::{group_context, AgentRun},
+    groups::mentioned_peers,
+    spawn, Shared,
+};
+use crate::error::{GroupError, GroupResult};
+use crate::messages as msg;
+use crate::text::{cut, date_parse_ms, now_iso, now_ms, random_uuid, sanitize_str};
+use crate::types::*;
+
+/// Changes the delegation with that id in `group` and hands back the changed
+/// row. `None` when there is none, in which case whoever asked for it has
+/// taken it away in the meantime and nothing is done.
+fn edit_delegation(
+    group: &mut GroupRecord,
+    delegation_id: &str,
+    edit: impl FnOnce(&mut Delegation),
+) -> Option<Delegation> {
+    let delegation = group.delegation_mut(delegation_id)?;
+    edit(delegation);
+    Some(delegation.clone())
+}
+
+impl Shared {
+    /// Hands a task to an Agent in the group. `source_agent_id` names the
+    /// Agent that is handing it on, when it is not a person asking.
+    ///
+    /// For an Agent of this instance's own the task is run without asking:
+    /// this person wrote the task. For anybody else's Agent it waits in their
+    /// copy of the group until they approve it.
+    pub(crate) async fn create_delegation(
+        self: &Arc<Self>,
+        group_id: &str,
+        target_member_id: &str,
+        task: &str,
+        source_agent_id: Option<&str>,
+    ) -> GroupResult<Value> {
+        let mut group = self.require_group(group_id)?;
+        let target = group
+            .members
+            .iter()
+            .find(|member| member.id == target_member_id && member.kind == MemberKind::Agent)
+            .filter(|member| member.agent_id.is_some());
+        let Some(target) = target else {
+            return Err(GroupError::invalid(msg::DELEGATION_TARGET_MISSING));
+        };
+        let text = sanitize_str(task, DELEGATION_TASK_MAX);
+        if text.is_empty() {
+            return Err(GroupError::invalid(msg::DELEGATION_TASK_EMPTY));
+        }
+        if group
+            .delegations
+            .iter()
+            .filter(|delegation| delegation.status == DelegationStatus::PendingOwnerApproval)
+            .count()
+            >= MAX_PENDING_DELEGATIONS
+        {
+            return Err(GroupError::invalid(msg::TOO_MANY_PENDING_DELEGATIONS));
+        }
+        let identity = self.identity();
+        if group.human_of(&identity.instance_id).is_none() {
+            return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
+        }
+        let source_agent = source_agent_id
+            .filter(|agent_id| !agent_id.is_empty())
+            .and_then(|agent_id| {
+                group.members.iter().find(|member| {
+                    member.kind == MemberKind::Agent
+                        && member.peer_id == identity.instance_id
+                        && member.agent_id.as_deref() == Some(agent_id)
+                })
+            });
+        let now = now_iso();
+        let delegation = Delegation {
+            id: random_uuid(),
+            group_id: group.id.clone(),
+            from_peer_id: identity.instance_id.clone(),
+            from_name: identity.display_name.clone(),
+            from_agent_id: source_agent.and_then(|agent| agent.agent_id.clone()),
+            from_agent_name: source_agent.map(|agent| {
+                agent
+                    .agent_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&agent.role)
+                    .to_string()
+            }),
+            to_agent_member_id: target.id.clone(),
+            to_agent_name: target
+                .agent_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&target.role)
+                .to_string(),
+            to_owner_peer_id: target.peer_id.clone(),
+            task: text,
+            context: None,
+            // Somebody else's Agent is not run on this person's word alone.
+            status: if target.peer_id == identity.instance_id {
+                DelegationStatus::Approved
+            } else {
+                DelegationStatus::PendingOwnerApproval
+            },
+            created_at: now.clone(),
+            updated_at: now,
+            decided_at: None,
+            result: None,
+            error: None,
+        };
+        group.delegations =
+            merge_delegations(&group.delegations, std::slice::from_ref(&delegation));
+        let saved = self.persist(&group)?;
+        self.broadcast_delegation(&saved, &delegation).await;
+        self.emit("delegation-created", Some(&saved.id));
+        let executed = delegation.status == DelegationStatus::Approved;
+        if executed {
+            // Not waited for: an Agent may take minutes, and whoever asked
+            // has the delegation on record already.
+            run_in_background(self, saved.id.clone(), delegation.id.clone());
+        }
+        Ok(json!({
+            "group": saved.view(),
+            "delegation": delegation,
+            "executed": executed,
+        }))
+    }
+
+    /// Answers a task that was handed to one of this instance's Agents.
+    pub(crate) async fn decide_delegation(
+        self: &Arc<Self>,
+        group_id: &str,
+        delegation_id: &str,
+        approved: bool,
+    ) -> GroupResult<Value> {
+        let mut group = self.require_group(group_id)?;
+        let Some(delegation) = group.delegation_mut(delegation_id) else {
+            return Err(GroupError::invalid(msg::DELEGATION_NOT_FOUND));
+        };
+        if delegation.to_owner_peer_id != self.instance_id {
+            return Err(GroupError::forbidden(msg::DELEGATION_OWNER_DECIDES));
+        }
+        if delegation.status != DelegationStatus::PendingOwnerApproval {
+            return Err(GroupError::invalid(msg::DELEGATION_ALREADY_DECIDED));
+        }
+        let decided_at = now_iso();
+        let decided = edit_delegation(&mut group, delegation_id, |delegation| {
+            delegation.status = if approved {
+                DelegationStatus::Approved
+            } else {
+                DelegationStatus::Rejected
+            };
+            delegation.decided_at = Some(decided_at.clone());
+            delegation.updated_at = decided_at;
+        });
+        let Some(decided) = decided else {
+            return Err(GroupError::internal(
+                "the delegation went away while it was being decided",
+            ));
+        };
+        let saved = self.persist(&group)?;
+        self.broadcast_delegation_decision(&saved, &decided).await;
+        self.emit("delegation-decided", Some(&saved.id));
+        if approved {
+            run_in_background(self, saved.id.clone(), decided.id.clone());
+        }
+        Ok(saved.view())
+    }
+
+    /// Runs an approved task on this instance's Agent and tells the group what
+    /// it answered.
+    ///
+    /// Each step is written down before the next is told to the others, so
+    /// that a copy of the group anywhere can say how far the task got, even if
+    /// this instance stops in the middle of it.
+    pub(crate) async fn execute_delegation(
+        self: Arc<Self>,
+        group_id: String,
+        delegation_id: String,
+    ) {
+        let Some(mut group) = self.stored_group(&group_id) else {
+            return;
+        };
+        let Some(delegation) = group.delegation_mut(&delegation_id).cloned() else {
+            return;
+        };
+        // Approvals that are not this instance's to act on, and tasks already
+        // under way, are left alone.
+        if delegation.status != DelegationStatus::Approved
+            || delegation.to_owner_peer_id != self.instance_id
+        {
+            return;
+        }
+        let agent = group
+            .members
+            .iter()
+            .find(|member| {
+                member.id == delegation.to_agent_member_id && member.kind == MemberKind::Agent
+            })
+            .cloned();
+        let agent_id = agent.as_ref().and_then(|agent| agent.agent_id.clone());
+        let Some(agent_id) = agent_id else {
+            // A row that names no Agent of this machine can never be run.
+            self.delegation_did_not_run(
+                &group_id,
+                &delegation_id,
+                msg::AGENT_EXECUTOR_UNAVAILABLE.to_string(),
+            )
+            .await;
+            return;
+        };
+
+        let running = edit_delegation(&mut group, &delegation_id, |delegation| {
+            delegation.status = DelegationStatus::Running;
+            delegation.updated_at = now_iso();
+        });
+        let Some(running) = running else {
+            return;
+        };
+        if let Err(error) = self.persist(&group) {
+            tracing::error!(
+                code = %error.code,
+                message = %error.message,
+                group = %group.id,
+                delegation = %delegation_id,
+                "online groups: a delegation could not be marked as running"
+            );
+            return;
+        }
+        self.broadcast_delegation_decision(&group, &running).await;
+        self.emit("delegation-running", Some(&group.id));
+
+        let context = group_context(&group, agent.as_ref());
+        let outcome = self
+            .run_agent(&agent_id, &running.task, &context, &group.name, &group.id)
+            .await;
+        let reply = match outcome {
+            AgentRun::Said(reply) => {
+                let reply = sanitize_str(&reply, MAX_MESSAGE_CHARS);
+                if reply.is_empty() {
+                    self.delegation_did_not_run(
+                        &group_id,
+                        &delegation_id,
+                        msg::AGENT_NO_RESULT.to_string(),
+                    )
+                    .await;
+                    return;
+                }
+                reply
+            }
+            AgentRun::Silent => {
+                self.delegation_did_not_run(
+                    &group_id,
+                    &delegation_id,
+                    msg::AGENT_NO_RESULT.to_string(),
+                )
+                .await;
+                return;
+            }
+            AgentRun::Failed(error) => {
+                self.delegation_did_not_run(&group_id, &delegation_id, error)
+                    .await;
+                return;
+            }
+            AgentRun::Unanswered => {
+                self.delegation_did_not_run(
+                    &group_id,
+                    &delegation_id,
+                    msg::AGENT_EXECUTOR_UNAVAILABLE.to_string(),
+                )
+                .await;
+                return;
+            }
+        };
+
+        // Read again: the Agent took its time, and the group may have changed
+        // under this copy while it did.
+        let Some(mut latest) = self.stored_group(&group_id) else {
+            return;
+        };
+        let identity = self.identity();
+        let Some(agent) = agent.as_ref() else {
+            return;
+        };
+        let now = now_iso();
+        let completed = edit_delegation(&mut latest, &delegation_id, |delegation| {
+            delegation.status = DelegationStatus::Completed;
+            delegation.result = Some(reply.clone());
+            delegation.decided_at =
+                Some(delegation.decided_at.clone().unwrap_or_else(|| now.clone()));
+            delegation.updated_at = now.clone();
+        });
+        let Some(completed) = completed else {
+            return;
+        };
+        let message = Message {
+            id: random_uuid(),
+            group_id: latest.id.clone(),
+            sender_peer_id: identity.instance_id.clone(),
+            sender_name: agent
+                .agent_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&agent.role)
+                .to_string(),
+            sender_role: agent.role.clone(),
+            sender_avatar: agent.agent_icon.clone(),
+            sender_background: Some(identity.background),
+            sender_tags: Some(identity.tags.clone()),
+            kind: MessageKind::Agent,
+            // An Agent can @-name a person as well as another Agent.
+            mention_peer_ids: mentioned_peers(&reply, &latest, &identity.instance_id),
+            content: reply,
+            attachments: Vec::new(),
+            created_at: now,
+            delegation_id: Some(delegation_id.clone()),
+        };
+        latest.messages = merge_messages(&latest.messages, std::slice::from_ref(&message));
+        if let Err(error) = self.persist(&latest) {
+            tracing::error!(
+                code = %error.code,
+                message = %error.message,
+                group = %latest.id,
+                delegation = %delegation_id,
+                "online groups: a finished delegation could not be written down"
+            );
+            return;
+        }
+        self.broadcast_delegation_decision(&latest, &completed)
+            .await;
+        self.broadcast_message(&latest, &message, &[]).await;
+        self.emit("delegation-completed", Some(&latest.id));
+        // Not waited for: whoever the answer hands a task on to is told
+        // while the answer itself is already in the timeline.
+        let group_id = latest.id.clone();
+        spawn(self.route_mention_delegations(group_id, message, Some(agent.clone())));
+    }
+
+    /// Closes a task that could not be run, with the reason, and tells the
+    /// group.
+    async fn delegation_did_not_run(
+        self: &Arc<Self>,
+        group_id: &str,
+        delegation_id: &str,
+        reason: String,
+    ) {
+        let Some(mut latest) = self.stored_group(group_id) else {
+            return;
+        };
+        let failed = edit_delegation(&mut latest, delegation_id, |delegation| {
+            delegation.status = DelegationStatus::Failed;
+            // Kept to what a decision carries: every other copy keeps no
+            // more of it.
+            delegation.error = Some(cut(&reason, DELEGATION_ERROR_MAX).to_string());
+            delegation.updated_at = now_iso();
+        });
+        let Some(failed) = failed else {
+            return;
+        };
+        if let Err(error) = self.persist(&latest) {
+            tracing::error!(
+                code = %error.code,
+                message = %error.message,
+                group = %latest.id,
+                delegation = %delegation_id,
+                "online groups: a failed delegation could not be written down"
+            );
+            return;
+        }
+        self.broadcast_delegation_decision(&latest, &failed).await;
+        self.emit("delegation-failed", Some(&latest.id));
+    }
+
+    /// Puts what an Agent answered into the timeline as its own message, and
+    /// tells the rest of the group.
+    pub(crate) async fn post_agent_message(
+        self: &Arc<Self>,
+        group: &GroupRecord,
+        member: &Member,
+        reply: &str,
+    ) -> GroupResult<Value> {
+        let identity = self.identity();
+        let reply = sanitize_str(reply, MAX_MESSAGE_CHARS);
+        let message = Message {
+            id: random_uuid(),
+            group_id: group.id.clone(),
+            sender_peer_id: identity.instance_id.clone(),
+            sender_name: member
+                .agent_name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(&member.role)
+                .to_string(),
+            sender_role: member.role.clone(),
+            sender_avatar: member.agent_icon.clone(),
+            sender_background: Some(identity.background),
+            sender_tags: Some(identity.tags.clone()),
+            kind: MessageKind::Agent,
+            content: reply.clone(),
+            attachments: Vec::new(),
+            created_at: now_iso(),
+            delegation_id: None,
+            mention_peer_ids: mentioned_peers(&reply, group, &identity.instance_id),
+        };
+        let mut group = group.clone();
+        group.messages = merge_messages(&group.messages, std::slice::from_ref(&message));
+        let saved = self.persist(&group)?;
+        let delivery_errors = self.broadcast_message(&saved, &message, &[]).await;
+        self.emit("agent-message", Some(&saved.id));
+        let group_id = saved.id.clone();
+        spawn(Arc::clone(self).route_mention_delegations(group_id, message, Some(member.clone())));
+        Ok(json!({ "group": saved.view(), "deliveryErrors": delivery_errors }))
+    }
+
+    /// Hands a task to each Agent a message @-names.
+    ///
+    /// A task handed on by an Agent is only ever handed on once: a delegation
+    /// to the same Agent, from the same sender, around the time of the same
+    /// message is taken to be this one already made. Whoever the message came
+    /// from is left out.
+    pub(crate) async fn route_mention_delegations(
+        self: Arc<Self>,
+        group_id: String,
+        message: Message,
+        source_agent: Option<Member>,
+    ) {
+        let Some(group) = self.stored_group(&group_id) else {
+            return;
+        };
+        let (targets, task) = crate::mentions::resolve_agent_mentions(&message.content, &group);
+        if targets.is_empty() {
+            return;
+        }
+        let message_at = date_parse_ms(&message.created_at).unwrap_or_else(now_ms);
+        for target in targets {
+            if source_agent
+                .as_ref()
+                .is_some_and(|agent| agent.id == target.id)
+            {
+                continue;
+            }
+            let already_made = group.delegations.iter().any(|delegation| {
+                is_already_made(
+                    delegation,
+                    &target,
+                    &message,
+                    message_at,
+                    &task,
+                    source_agent.as_ref(),
+                )
+            });
+            if already_made {
+                continue;
+            }
+            let source_agent_id = source_agent
+                .as_ref()
+                .and_then(|agent| agent.agent_id.as_deref());
+            if let Err(error) = self
+                .create_delegation(&group.id, &target.id, &task, source_agent_id)
+                .await
+            {
+                tracing::warn!(
+                    code = %error.code,
+                    message = %error.message,
+                    group = %group.id,
+                    agent = %target.id,
+                    "online groups: a task @-handed to an Agent could not be delegated"
+                );
+                // The next one would fail for the same reason.
+                break;
+            }
+        }
+    }
+}
+
+/// Starts a task without waiting for it.
+///
+/// On its own, and not written where a task is made, because the compiler
+/// has to be able to tell that a task may be moved between threads: it
+/// follows what a task is made of, from this one to the hand-offs it starts
+/// and back to this one, and only comes round in a circle. Written here, the
+/// circle is never walked.
+fn run_in_background(shared: &Arc<Shared>, group_id: String, delegation_id: String) {
+    let shared = Arc::clone(shared);
+    spawn(shared.execute_delegation(group_id, delegation_id));
+}
+
+/// Whether a delegation already in the group is this hand-off, made a moment
+/// ago by the same sender to the same Agent: nothing of the sort is made
+/// twice over one message.
+fn is_already_made(
+    delegation: &Delegation,
+    target: &Member,
+    message: &Message,
+    message_at: i64,
+    task: &str,
+    source_agent: Option<&Member>,
+) -> bool {
+    if delegation.to_agent_member_id != target.id
+        || delegation.from_peer_id != message.sender_peer_id
+        || matches!(
+            delegation.status,
+            DelegationStatus::Failed | DelegationStatus::Rejected
+        )
+    {
+        return false;
+    }
+    match source_agent {
+        Some(source_agent) => {
+            if delegation.from_agent_id != source_agent.agent_id {
+                return false;
+            }
+        }
+        None if delegation.from_agent_id.is_some() => return false,
+        None => {}
+    }
+    let created = date_parse_ms(&delegation.created_at).unwrap_or(message_at);
+    if (message_at - created).abs() > MENTION_DEDUP_WINDOW_MS {
+        return false;
+    }
+    // From a person, the task has to read as the same one; the words of one
+    // Agent's hand-off are its own and are not compared.
+    if source_agent.is_some() {
+        return true;
+    }
+    delegation.task == task || delegation.task.contains(task) || task.contains(&delegation.task)
+}

@@ -3,6 +3,7 @@ import type { ComposerTranslation } from 'vue-i18n'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
+import { ONLINE_GROUP_EVERYONE_TOKENS } from '../../../../shared/online-group-mentions'
 import {
   formatConversationSubtitle,
   getAgentIcon,
@@ -44,6 +45,8 @@ interface ChatSidebarStateOptions {
   streamingConversationIds: Set<string>
   getPendingAuthCount: (conversationId: string) => number
   getUnreadCount: (conversationId: string) => number
+  /** Whether someone @-named this person in an online group and they have not opened it since. */
+  isGroupMentioned?: (groupId: string) => boolean
 }
 
 function buildSidebarSearchText (parts: Array<string | null | undefined>): string {
@@ -75,7 +78,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     currentConversationId,
     streamingConversationIds,
     getPendingAuthCount,
-    getUnreadCount
+    getUnreadCount,
+    isGroupMentioned
   } = options
 
   function getDefaultAgentId (): string {
@@ -158,6 +162,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
       )).length || 0
       const memberCount = online ? onlineHumans.length + onlineAgents.length : memberIds.length + (group.localWorkers?.length || 0)
       const pendingAuthCount = (conversation ? getPendingAuthCount(conversation.id) : 0) + pendingOnlineApprovals
+      const isActive = Boolean(conversation && currentConversationId.value === conversation.id)
 
       return {
         id: group.id,
@@ -183,7 +188,10 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
         isStreaming: conversation ? streamingConversationIds.has(conversation.id) : false,
         pendingAuthCount,
         unreadCount: conversation ? getUnreadCount(conversation.id) : 0,
-        isActive: Boolean(conversation && currentConversationId.value === conversation.id)
+        // The group that is open is being read; its mark is already on its way out.
+        // Marks are kept under the group's own id, not the chat's.
+        mentioned: Boolean(online && isGroupMentioned?.(online.groupId)) && !isActive,
+        isActive
       }
     })
   })
@@ -361,9 +369,42 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     const group = currentGroupDefinition.value
     if (!group) return []
     if (group.online) {
+      const online = group.online
       const hints: GroupMentionHint[] = []
       const seen = new Set<string>()
-      for (const member of group.online.members) {
+      // People first: in an online group people talk to each other, and a
+      // person who is @-named sees it in the chat list. Oneself is left out.
+      for (const member of online.members) {
+        if (member.kind !== 'human' || member.peerId === online.selfPeerId) continue
+        const label = member.peerName.trim()
+        if (!label) continue
+        const token = `@${label}`
+        if (seen.has(token)) continue
+        seen.add(token)
+        hints.push({
+          token,
+          label,
+          kind: 'human',
+          note: member.peerId === online.ownerPeerId
+            ? t('onlineGroups.roleOwner')
+            : member.accessRole === 'admin' ? t('onlineGroups.roleAdmin') : t('onlineGroups.roleMember'),
+          aliases: [member.peerId]
+        })
+      }
+      // Every other person at once. This word reaches people and nothing else;
+      // "@全员" and "@all" also hand the message to every Agent.
+      const everyone = `@${t('onlineGroups.mentionEveryone')}`
+      if (!seen.has(everyone)) {
+        seen.add(everyone)
+        hints.push({
+          token: everyone,
+          label: t('onlineGroups.mentionEveryone'),
+          kind: 'human',
+          note: t('onlineGroups.mentionEveryoneNote'),
+          aliases: [...ONLINE_GROUP_EVERYONE_TOKENS]
+        })
+      }
+      for (const member of online.members) {
         if (member.kind !== 'agent') continue
         const label = (member.agentName || member.role).trim()
         if (!label) continue
@@ -374,6 +415,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           token,
           agentId: member.id,
           label,
+          kind: 'agent',
+          note: t('onlineGroups.agentBadge'),
           aliases: [member.agentName, member.role, member.id].filter((value): value is string => Boolean(value))
         })
       }

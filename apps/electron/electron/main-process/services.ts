@@ -2,8 +2,10 @@ import { app, ipcMain, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fsPromises from 'node:fs/promises'
 import path from 'node:path'
+import os from 'node:os'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import type { AIEngineServices } from '../../src/main/ai-host/engine-contracts.js'
+import type { ChatMessage } from '../../src/main/ai-harness/contracts.js'
 import { RustHarnessEngine } from '../../src/main/ai-harness/rust-harness-engine.js'
 import { createHostCapabilityRegistry } from '../../src/main/ai-harness/host-capability-registry.js'
 import { ProjectFS } from '../../src/main/project-fs/project-fs.js'
@@ -11,9 +13,6 @@ import { ProjectPackageService } from '../../src/main/project-fs/project-package
 import { UpdateService } from '../../src/main/app-update/update-service.js'
 import { ProjectDataAccess } from '../../src/main/project-data-access/data-access.js'
 import { SqliteAdapter } from '../../src/main/project-data-access/adapters/sqlite-adapter.js'
-import { LanServer } from '../../src/main/lan-server/server.js'
-import type { LanProjectControl } from '../../src/main/lan-server/routes/projects.js'
-import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { SystemService, type HarnessProjectRuntimeSnapshot, type RestartPolicy, type ServiceEntry } from '../../src/main/system-capabilities/system-service.js'
 import { SettingsStore } from '../../src/main/settings/settings-store.js'
 import { ChatHistoryStore } from '../../src/main/settings/chat-history.js'
@@ -34,9 +33,12 @@ import { ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-se
 import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
 import { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-store.js'
 import { DailySuggestionService, type SuggestionProjectContext } from '../../src/main/suggestions/daily-suggestion-service.js'
-import { OnlineGroupService } from '../../src/main/online-groups/online-group-service.js'
+import { localAgentCatalogEntry } from '../../src/main/local-agents/catalog.js'
+import { releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent } from '../../src/main/local-agents/online-group-runtime.js'
+import { localAgentKindFromId } from '../../src/main/local-agents/registry.js'
 import { getMainLocale } from '../../src/main/i18n/main-i18n.js'
 import type { AppUpdateState } from '../../src/shared/app-update-types.js'
+import type { OnlineGroup, OnlineGroupDelegationResult, OnlineGroupIdentity } from '../../src/shared/online-group-types.js'
 import type { BrowserAutomationAction, BrowserAutomationArticle, BrowserAutomationActionResult, BrowserAutomationSearchResults, BrowserAutomationSnapshot, PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import { validateAiBrowserTarget } from '../../src/shared/web-target-validation.js'
 import type { WorkspaceTabControlRequest } from '../../src/shared/workspace-control-types.js'
@@ -52,6 +54,8 @@ import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './a
 import { broadcastToAppWindows, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
 import { migrateUserDataForRename } from './user-data-migration.js'
 import { RustHarnessClient, type JsonRpcResult, type RustHostRequest } from './rust-harness-client.js'
+import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanStarter } from './lan-bridge.js'
+import { createRustHarnessRestarter } from './rust-harness-restart.js'
 import { buildDocumentRenderPreview, readDocumentRenderAsset } from '../../src/main/document-preview/document-render-service.js'
 import type { DocumentFileType } from '../../src/main/document-workbench/document-types.js'
 
@@ -401,7 +405,205 @@ async function notifyHostCapabilityState (hostCapabilityId: string): Promise<voi
   }
 }
 
+/**
+ * Starts the online groups in the harness on demand. Made in
+ * `initializeServices`; until then every call of the window to the online
+ * groups is refused, and so is the start the harness asks for on becoming ready.
+ */
+let lanStarter: LanStarter | null = null
+
+/**
+ * Which group the window is reading, as it last said so and the harness
+ * answered. The harness keeps that in its process, so a process that is new
+ * is told of it again (`onReady` below); this is where what to tell is kept.
+ */
+const viewedGroup = createViewedGroupMemory()
+
+/**
+ * Sends one call to the online groups in the harness. The harness is brought
+ * up when it is not running, and the online groups are started in it unless
+ * they already are, so the caller need not know which process it is talking to.
+ *
+ * @param method the RPC name: `onlineGroups.` and the action
+ * @param args the arguments of the call, in the order they were passed
+ */
+export async function callOnlineGroups (method: string, args: unknown[] = []): Promise<JsonRpcResult> {
+  const starter = lanStarter
+  if (!starter) throw new Error('Online group service is not initialized.')
+  await startSelectedRustHarness()
+  await starter.ensure()
+  // Through what keeps the group being read, which keeps a call once the
+  // harness has answered it and not when it failed.
+  return await viewedGroup.pass(method, args, mainState.rustHarness!.call(method, args))
+}
+
+/**
+ * The Agent an id names when it is an installed command-line platform that has
+ * never joined a room. It is not in the Agent store yet, so it is registered
+ * the first time something asks for it.
+ */
+async function resolveLocalAgent (agentId: string): Promise<AgentDefinition | null> {
+  if (!localAgentKindFromId(agentId)) return null
+  const { agentStore, localAgentRegistry: registry, rustHarness: client } = mainState
+  if (!agentStore || !registry || !client) throw new Error('Local Agent Registry is unavailable.')
+  const profile = (await registry.discover()).find(item => item.agentId === agentId && item.available)
+  if (!profile) throw new Error('本机没有安装这个命令行 Agent。')
+  const agent = await client.saveAgent(localAgentCatalogEntry(profile, agentStore))
+  agentStore.save(agent)
+  return agent
+}
+
+/**
+ * Runs one of this machine's Agents for an online group and answers what it
+ * said. The harness asks for this (`onlineGroups.runAgent`) for a message a
+ * person addressed to the Agent and for a delegation alike. A throw is the
+ * Agent not having run, and the words are the person's to read.
+ *
+ * @param input what the Agent is asked, and for which group
+ * @param userDataPath where the command-line platforms keep their scratch directories
+ */
+async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: string): Promise<string> {
+  const { agentId, task, context, groupId } = input
+  // A local CLI platform runs on this machine, not in the harness, and in an
+  // online group it is always read-only (see runOnlineGroupLocalAgent).
+  if (localAgentKindFromId(agentId)) {
+    const registry = mainState.localAgentRegistry
+    if (!registry) throw new Error('Local Agent Registry is unavailable.')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5 * 60_000)
+    try {
+      return await runOnlineGroupLocalAgent(
+        { groupId, agentId, task, context: context ?? '', abortSignal: controller.signal },
+        registry,
+        userDataPath
+      )
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  const engine = mainState.rustHarnessEngine
+  if (!engine) throw new Error('Rust harness is unavailable.')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5 * 60_000)
+  try {
+    const message = await engine.chat([{ role: 'user', content: task }], {
+      agentId,
+      conversationId: `online-agent-${agentId}-${randomUUID()}`,
+      sessionId: `online-agent-${agentId}-${randomUUID()}`,
+      systemPromptSections: context ? [context] : [],
+      deniedToolNames: ['ask_user'],
+      customTools: [{
+        definition: {
+          name: 'delegate_group_agent',
+          description: 'Delegate a bounded task to another online-group Agent. The target owner must approve when the Agent belongs to another user. Only use this with an agentMemberId from the group context.',
+          parameters: {
+            type: 'object',
+            properties: {
+              target_agent_member_id: { type: 'string', description: 'Exact agentMemberId from the online-group context.' },
+              task: { type: 'string', description: 'Self-contained task and expected result.' }
+            },
+            required: ['target_agent_member_id', 'task'],
+            additionalProperties: false
+          }
+        },
+        handler: async args => {
+          const targetMemberId = typeof args.target_agent_member_id === 'string' ? args.target_agent_member_id.trim() : ''
+          const delegatedTask = typeof args.task === 'string' ? args.task.trim() : ''
+          const { group, identity } = await callOnlineGroups('onlineGroups.getGroup', [groupId]) as {
+            group?: OnlineGroup
+            identity: OnlineGroupIdentity
+          }
+          const target = group?.members.find(member => member.id === targetMemberId && member.kind === 'agent')
+          if (!group || !target) throw new Error('The target Agent is not a member of this online group.')
+          if (target.peerId === identity.instanceId) {
+            throw new Error('Agents cannot use delegate_group_agent for another Agent owned by the same user.')
+          }
+          const result = await callOnlineGroups('onlineGroups.createDelegation', [groupId, targetMemberId, delegatedTask, agentId]) as unknown as OnlineGroupDelegationResult
+          return {
+            status: 'pending_owner_approval',
+            delegation_id: result.delegation.id,
+            target_agent: result.delegation.toAgentName,
+            owner_approval_required: true
+          }
+        }
+      }],
+      autoApprovePermissions: true,
+      abortSignal: controller.signal
+    })
+    let reply = ''
+    if (typeof message.content === 'string') {
+      reply = message.content.trim()
+    } else if (Array.isArray(message.content)) {
+      reply = message.content
+        .map(part => typeof part === 'string' ? part : part.type === 'text' ? part.text : '')
+        .filter(Boolean)
+        .join('\n')
+        .trim()
+    }
+    if (!reply) throw new Error('Online group Agent returned no visible result.')
+    return reply
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * What the LAN services in the harness may ask of this host, bound to what the
+ * main process has at the time of the request.
+ */
+function lanHostOperations (): LanHostOperations {
+  const userDataPath = app.getPath('userData')
+  return {
+    runGroupAgent: input => runOnlineGroupAgent(input, userDataPath),
+    async resolveAgent (agentId) {
+      const agent = mainState.agentStore?.get(agentId) || await resolveLocalAgent(agentId)
+      return agent ? lanAgentOf(agent) : null
+    },
+    aiChat: async messages => await (await getSelectedExecutionEngine()).chat(messages as ChatMessage[]),
+    aiTools: async () => await (await getSelectedExecutionEngine()).getAvailableTools(),
+    aiConfigure: config => mainState.rustHarnessEngine?.configure(config),
+    // No store yet is no settings yet, which is what the old route answered too.
+    aiSettingsGet: () => mainState.settingsStore?.getAISettings() ?? { apiKey: '', baseUrl: '', model: '' },
+    aiSettingsSave: config => {
+      const store = mainState.settingsStore
+      if (!store) throw new Error('Settings store is not initialized.')
+      store.saveAISettings(config)
+      mainState.rustHarnessEngine?.configure(config)
+    },
+    async systemStatus () {
+      const service = mainState.systemService
+      if (!service) throw new Error('System service is not initialized.')
+      return await service.getStatus()
+    },
+    // A failure is left to propagate: the harness answers it as a 500 with the
+    // reason, which is what an exception inside the route used to become.
+    imHandle: async request => {
+      const service = mainState.imGatewayService
+      if (!service) throw new Error('IM gateway service is not initialized.')
+      return await service.handleInbound(request)
+    }
+  }
+}
+
+/** What the harness tells the host about the online groups. Nobody answers it. */
+function handleRustHostEvent (event: string, payload: unknown): void {
+  if (event !== 'onlineGroups.changed') return
+  const change = payload as { action?: unknown; groupId?: unknown } | null
+  // A group this instance is out of has no command-line sessions to keep, so
+  // the scratch directory they ran in is let go of as well.
+  if (typeof change?.groupId === 'string' && (change.action === 'group-left' || change.action === 'group-deleted')) {
+    releaseOnlineGroupCliRuntime(change.groupId, mainState.localAgentRegistry, app.getPath('userData'))
+  }
+  broadcastToAppWindows('onlineGroups:changed', payload)
+}
+
 async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
+  // The LAN services in the harness ask through the same channel as the rest
+  // of it. What they need is the main process's own, so it is answered here.
+  if (isLanHostRequest(request.requestKind)) {
+    return await answerLanHostRequest(request.requestKind, request.payload, lanHostOperations())
+  }
+
   if (request.requestKind === 'page_automation') {
     const conversationId = request.conversationId
     const action = request.payload.action
@@ -1051,6 +1253,27 @@ export async function initializeServices (): Promise<void> {
     scheduledTaskService: undefined
   }
 
+  // A harness that goes away on its own (a panic, a kill from outside) is
+  // brought back from here. What it served went with its process, the LAN
+  // listeners among it, and `onReady` of the client starts those again once
+  // it is back. Made before the client, since the client tells it.
+  const harnessRestarter = createRustHarnessRestarter({
+    // The way anything else brings the harness up, so a harness that is up
+    // already is not started a second time.
+    start: () => startSelectedRustHarness(),
+    // `isQuitCleanupRunning` is what `before-quit` sets, and what the quit
+    // cleanup sets back to false right before it lets the quit through: a
+    // finished cleanup counts as quitting too.
+    isQuitting: () => mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup,
+    setTimer: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimer: timer => clearTimeout(timer),
+    warn: message => console.warn(message)
+  })
+  // From the first `before-quit` on nothing is brought back, and what was
+  // waiting is dropped: a harness that goes away while the application quits
+  // is how quitting goes.
+  app.once('before-quit', () => harnessRestarter.stop())
+
   // Start Rust lazily when the user selects it in Settings. The TS engine is
   // still initialized here because the rest of the Electron shell (runtime,
   // long-term goals, IM and legacy IPC) remains available during migration.
@@ -1065,7 +1288,35 @@ export async function initializeServices (): Promise<void> {
     onEvent: () => {},
     onUsage: usage => mainState.usageStore?.record(usage),
     onHostRequest: async (request) => await handleRustHostRequest(request),
-    onPermissionRequest: async (request) => await handleRustPermissionRequest(request)
+    onPermissionRequest: async (request) => await handleRustPermissionRequest(request),
+    onHostEvent: ({ event, payload }) => handleRustHostEvent(event, payload),
+    onReady: () => {
+      // Told first: a harness that a restart was waiting to bring back is up,
+      // whichever way it was started, and no try is to be made after it.
+      harnessRestarter.ready()
+      // Not waited for: whether a harness is up does not depend on its LAN
+      // listeners, which can fail on their own (a port taken, for one).
+      void lanStarter?.ensure()
+        .then(lan => {
+          // Said here, and not only where the LAN side is started as the
+          // application starts: this is the path by which the listeners are
+          // meant to come back after a crash, and a listener that did not
+          // come back would otherwise be down with nothing said.
+          for (const problem of lanStartProblems(lan)) console.warn(problem)
+          // The harness process is not the one the window told which group it
+          // is reading, and the window says so only when its focus changes:
+          // told again here, now that the groups are started in it. Only to
+          // the process that is up (`callRunning` never starts one), not
+          // waited for, and not at all until the window has said it once.
+          const viewed = viewedGroup.params()
+          if (viewed !== null) {
+            void mainState.rustHarness!.callRunning(ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, viewed)
+              .catch(error => console.warn('[main] The harness could not be told which group is being read:', error))
+          }
+        })
+        .catch(error => console.warn('[main] Online groups could not start:', error))
+    },
+    onUnexpectedExit: (error, generation) => harnessRestarter.exited(error, generation)
   })
   mainState.rustHarnessEngine = new RustHarnessEngine({
     client: mainState.rustHarness,
@@ -1155,82 +1406,6 @@ export async function initializeServices (): Promise<void> {
     }
   })
 
-  mainState.onlineGroupService = new OnlineGroupService({
-    userDataPath,
-    port: LAN_SERVER_PORT,
-    appVersion: app.getVersion(),
-    resolveHarness: async () => {
-      await startSelectedRustHarness()
-      return mainState.rustHarness
-    },
-    getAgent: agentId => mainState.agentStore?.get(agentId) || null,
-    onChanged: event => broadcastToAppWindows('onlineGroups:changed', event)
-  })
-  mainState.onlineGroupService.setAgentExecutor(async ({ agentId, task, context, groupId }) => {
-    const engine = mainState.rustHarnessEngine
-    if (!engine) throw new Error('Rust harness is unavailable.')
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5 * 60_000)
-    try {
-      const message = await engine.chat([{ role: 'user', content: task }], {
-        agentId,
-        conversationId: `online-agent-${agentId}-${randomUUID()}`,
-        sessionId: `online-agent-${agentId}-${randomUUID()}`,
-        systemPromptSections: [context],
-        deniedToolNames: ['ask_user'],
-        customTools: [{
-          definition: {
-            name: 'delegate_group_agent',
-            description: 'Delegate a bounded task to another online-group Agent. The target owner must approve when the Agent belongs to another user. Only use this with an agentMemberId from the group context.',
-            parameters: {
-              type: 'object',
-              properties: {
-                target_agent_member_id: { type: 'string', description: 'Exact agentMemberId from the online-group context.' },
-                task: { type: 'string', description: 'Self-contained task and expected result.' }
-              },
-              required: ['target_agent_member_id', 'task'],
-              additionalProperties: false
-            }
-          },
-          handler: async args => {
-            const service = mainState.onlineGroupService
-            if (!service) throw new Error('Online group service is unavailable.')
-            const targetMemberId = typeof args.target_agent_member_id === 'string' ? args.target_agent_member_id.trim() : ''
-            const delegatedTask = typeof args.task === 'string' ? args.task.trim() : ''
-            const group = (await service.getState()).groups.find(item => item.id === groupId)
-            const target = group?.members.find(member => member.id === targetMemberId && member.kind === 'agent')
-            if (!group || !target) throw new Error('The target Agent is not a member of this online group.')
-            if (target.peerId === service.getIdentity().instanceId) {
-              throw new Error('Agents cannot use delegate_group_agent for another Agent owned by the same user.')
-            }
-            const result = await service.createDelegation(groupId, targetMemberId, delegatedTask, agentId)
-            return {
-              status: 'pending_owner_approval',
-              delegation_id: result.delegation.id,
-              target_agent: result.delegation.toAgentName,
-              owner_approval_required: true
-            }
-          }
-        }],
-        autoApprovePermissions: true,
-        abortSignal: controller.signal
-      })
-      let reply = ''
-      if (typeof message.content === 'string') {
-        reply = message.content.trim()
-      } else if (Array.isArray(message.content)) {
-        reply = message.content
-          .map(part => typeof part === 'string' ? part : part.type === 'text' ? part.text : '')
-          .filter(Boolean)
-          .join('\n')
-          .trim()
-      }
-      if (!reply) throw new Error('Online group Agent returned no visible result.')
-      return reply
-    } finally {
-      clearTimeout(timer)
-    }
-  })
   mainState.scheduledTaskService = new ScheduledTaskService({
     store: mainState.scheduledTaskStore,
     aiEngine: mainState.rustHarnessEngine!,
@@ -1366,29 +1541,38 @@ export async function initializeServices (): Promise<void> {
     resolveRustProjectRuntimeSnapshot
   )
 
-  mainState.lanServer = new LanServer({
-    port: LAN_SERVER_PORT,
-    projectFS: mainState.projectFS!,
-    dataAccess: mainState.dataAccess!,
-    aiEngine: mainState.rustHarnessEngine!,
-    resolveAiEngine: getSelectedExecutionEngine,
-    configureAiEngines: (config) => {
-      mainState.rustHarnessEngine?.configure(config)
-      mainState.rustHarnessEngine?.configure(config)
-    },
-    systemService: mainState.systemService!,
-    settingsStore: mainState.settingsStore!,
-    imGatewayService: mainState.imGatewayService!,
-    onlineGroupService: mainState.onlineGroupService!,
-    resolveRustProjectControl: async (): Promise<LanProjectControl | null> => {
-      const engine = await startSelectedRustHarness()
-      return engine ? mainState.rustHarness : null
-    }
-  })
-
-  await mainState.lanServer.start()
-  await mainState.onlineGroupService.start().catch(error => {
-    console.warn('[main] Online group discovery startup failed:', error)
-  })
-  console.log('[main] LAN server started on port 19527')
+  // The LAN side is in the harness, which is up by now. Its listeners are
+  // started here once, and again by `onReady` of the harness client whenever
+  // the harness process is replaced.
+  //
+  // The token of the 19527 interface is made here and not left to the
+  // harness: it has to outlive a harness process. A phone keeps it in a
+  // cookie from the first time a project page was opened, and under a token
+  // made anew by each harness process (one is replaced after a crash, and
+  // brought back by itself now) that cookie is refused until the page is
+  // opened again. It is not kept anywhere: the next run of the application
+  // makes another.
+  const lanApiAuthToken = createLanApiAuthToken()
+  lanStarter = createLanStarter(
+    () => mainState.rustHarness,
+    () => ({
+      dataDir: path.join(userDataPath, 'online-groups'),
+      hostname: os.hostname(),
+      appVersion: app.getVersion(),
+      // The parameters are asked for at every start of the groups, so each
+      // harness process is given the same one.
+      lanApiAuthToken: lanApiAuthToken()
+    })
+  )
+  try {
+    const lan = await lanStarter.ensure()
+    // The ports only. The token that admits requests from other machines is
+    // not something for a log.
+    console.log(`[main] LAN API is on port ${lan.lanApi.port}; the online-group channel is on port ${lan.channel.port}`)
+    // A port that could not be had does not fail the start, so it is said here
+    // and, where a harness process becomes ready, again by `onReady` above.
+    for (const problem of lanStartProblems(lan)) console.warn(problem)
+  } catch (error) {
+    console.warn('[main] Online groups could not start:', error)
+  }
 }

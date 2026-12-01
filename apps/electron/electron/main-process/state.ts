@@ -5,7 +5,6 @@ import type { ProjectFS } from '../../src/main/project-fs/project-fs.js'
 import type { ProjectPackageService } from '../../src/main/project-fs/project-package-service.js'
 import type { UpdateService } from '../../src/main/app-update/update-service.js'
 import type { ProjectDataAccess } from '../../src/main/project-data-access/data-access.js'
-import type { LanServer } from '../../src/main/lan-server/server.js'
 import type { SystemService } from '../../src/main/system-capabilities/system-service.js'
 import type { SettingsStore, AIExecutionAuthMode } from '../../src/main/settings/settings-store.js'
 import type { ChatHistoryStore } from '../../src/main/settings/chat-history.js'
@@ -33,7 +32,6 @@ import type { DailySuggestionService } from '../../src/main/suggestions/daily-su
 import type { PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlResult } from '../../src/shared/workspace-control-types.js'
 import type { LocalAgentRegistry } from '../../src/main/local-agents/registry.js'
-import type { OnlineGroupService } from '../../src/main/online-groups/online-group-service.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
 
 export type WindowBounds = ReturnType<BrowserWindow['getBounds']>
@@ -82,7 +80,6 @@ export const mainState = {
   systemService: null as SystemService | null,
   dataAccess: null as ProjectDataAccess | null,
   projectPackageService: null as ProjectPackageService | null,
-  lanServer: null as LanServer | null,
   settingsStore: null as SettingsStore | null,
   chatHistory: null as ChatHistoryStore | null,
   aiLogStore: null as AILogStore | null,
@@ -116,7 +113,6 @@ export const mainState = {
   mcpService: null as MCPService | null,
   terminalManager: null as TerminalManager | null,
   localAgentRegistry: null as LocalAgentRegistry | null,
-  onlineGroupService: null as OnlineGroupService | null,
   isClosingMainWindow: false,
   isQuitCleanupRunning: false,
   hasFinishedQuitCleanup: false

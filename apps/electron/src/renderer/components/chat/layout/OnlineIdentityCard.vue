@@ -18,7 +18,7 @@ const props = defineProps<{
   editable?: boolean
   compact?: boolean
   badge?: string
-  badgeKind?: 'you' | 'owner' | 'agent'
+  badgeKind?: 'you' | 'owner' | 'admin' | 'agent'
   presence?: 'online' | 'offline'
   /**
    * Member list only: the whole card folds the Agents this human brought
@@ -256,6 +256,9 @@ button.identity-name {
 }
 .identity-badge.owner {
   background: color-mix(in srgb, #f0b43c 24%, rgba(255, 255, 255, 0.16));
+}
+.identity-badge.admin {
+  background: color-mix(in srgb, #58a6ff 24%, rgba(255, 255, 255, 0.16));
 }
 .identity-presence {
   display: inline-flex;
