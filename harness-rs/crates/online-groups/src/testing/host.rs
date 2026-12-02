@@ -2,14 +2,15 @@
 //! and answers what the test said it would.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use worldbase_lan::bridge::{event, request, HostBridge};
 
 /// What the host answers when asked to run an Agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum Reply {
     /// The Agent said this.
     Text(String),
@@ -21,6 +22,8 @@ pub(crate) enum Reply {
     Unanswered,
     /// The run is still going: nothing comes back while the test waits.
     Hangs,
+    /// The run waits for the test to release it, then says this.
+    Held { release: Arc<Notify>, text: String },
 }
 
 /// The card of a built-in Agent of this machine, as the suite's `agent` made
@@ -38,8 +41,12 @@ pub(crate) fn agent_card(id: &str, name: &str) -> Value {
     })
 }
 
-/// What the record says in place of an answer to a run that is still going.
-const STILL_RUNNING: &str = "\0still running";
+/// What a run asked of the host answered, or what it waits for first.
+enum Answer {
+    Ready(Result<Value, String>),
+    Hangs,
+    Held { release: Arc<Notify>, text: String },
+}
 
 #[derive(Default)]
 struct Within {
@@ -152,10 +159,10 @@ impl RecordingHost {
 #[async_trait]
 impl HostBridge for RecordingHost {
     async fn request(&self, kind: &str, payload: Value) -> Result<Value, String> {
-        let answer = self.within(|within| {
+        let answer = self.within(|within| -> Answer {
             within.asked.push((kind.to_string(), payload.clone()));
             if kind == request::RESOLVE_AGENT {
-                return match &within.registry_down {
+                return Answer::Ready(match &within.registry_down {
                     Some(reason) => Ok(json!({ "error": reason })),
                     None => {
                         let wanted = payload.get("agentId").and_then(Value::as_str);
@@ -166,25 +173,32 @@ impl HostBridge for RecordingHost {
                             .cloned();
                         Ok(json!({ "agent": agent }))
                     }
-                };
+                });
             }
             if kind == request::RUN_AGENT {
                 return match within.runs.pop_front() {
-                    Some(Reply::Text(text)) => Ok(json!({ "text": text })),
-                    Some(Reply::Error(error)) => Ok(json!({ "error": error })),
-                    Some(Reply::Silent) | None => Ok(json!({})),
-                    Some(Reply::Unanswered) => Err(format!("no host to answer {kind}")),
+                    Some(Reply::Text(text)) => Answer::Ready(Ok(json!({ "text": text }))),
+                    Some(Reply::Error(error)) => Answer::Ready(Ok(json!({ "error": error }))),
+                    Some(Reply::Silent) | None => Answer::Ready(Ok(json!({}))),
+                    Some(Reply::Unanswered) => {
+                        Answer::Ready(Err(format!("no host to answer {kind}")))
+                    }
                     // Said by waiting, outside the lock.
-                    Some(Reply::Hangs) => Err(STILL_RUNNING.to_string()),
+                    Some(Reply::Hangs) => Answer::Hangs,
+                    Some(Reply::Held { release, text }) => Answer::Held { release, text },
                 };
             }
-            Err(format!("no host to answer {kind}"))
+            Answer::Ready(Err(format!("no host to answer {kind}")))
         });
-        if matches!(answer, Err(ref reason) if reason == STILL_RUNNING) {
+        match answer {
+            Answer::Ready(answer) => answer,
             // The run is still going.
-            return std::future::pending().await;
+            Answer::Hangs => std::future::pending().await,
+            Answer::Held { release, text } => {
+                release.notified().await;
+                Ok(json!({ "text": text }))
+            }
         }
-        answer
     }
 
     async fn notify(&self, event: &str, payload: Value) {

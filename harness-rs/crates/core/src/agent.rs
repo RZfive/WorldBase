@@ -2403,6 +2403,17 @@ mod tests {
     fn protocol_test_hub(
         turns: Vec<LlmMessage>,
     ) -> (Arc<Hub>, Arc<ProtocolProvider>, std::path::PathBuf, String) {
+        protocol_test_hub_with(turns, None)
+    }
+
+    /// The hub of a protocol test. Given `verify`, the hub has it in place of
+    /// the built-in `coding_verify`. It is put in while the hub is made: one
+    /// that exists cannot be changed in place, since the LAN services hold a
+    /// weak reference to it from the start.
+    fn protocol_test_hub_with(
+        turns: Vec<LlmMessage>,
+        verify: Option<Arc<ScriptedVerifyTool>>,
+    ) -> (Arc<Hub>, Arc<ProtocolProvider>, std::path::PathBuf, String) {
         let workspace = std::env::temp_dir().join(format!(
             "worldbase-finish-protocol-{}",
             uuid::Uuid::new_v4()
@@ -2417,7 +2428,15 @@ mod tests {
             .create_conversation("finish protocol", None)
             .unwrap()
             .id;
-        let hub = Hub::new(workspace.clone(), store).unwrap();
+        let hub = match verify {
+            None => Hub::new(workspace.clone(), store).unwrap(),
+            Some(verify) => {
+                let mut tools = worldbase_tools::builtin_tools();
+                tools.retain(|tool| tool.name() != "coding_verify");
+                tools.push(verify);
+                Hub::with_tools(workspace.clone(), store, tools).unwrap()
+            }
+        };
         let provider = Arc::new(ProtocolProvider::new(turns));
         hub.set_custom_provider(provider.clone());
         (hub, provider, workspace, conversation_id)
@@ -4946,13 +4965,9 @@ mod tests {
         std::path::PathBuf,
         String,
     ) {
-        let (mut hub, provider, workspace, conversation_id) = protocol_test_hub(turns);
         let verify = Arc::new(ScriptedVerifyTool::new(results));
-        {
-            let hub_mut = Arc::get_mut(&mut hub).expect("test hub must be uniquely owned");
-            hub_mut.tools.retain(|tool| tool.name() != "coding_verify");
-            hub_mut.tools.push(verify.clone());
-        }
+        let (hub, provider, workspace, conversation_id) =
+            protocol_test_hub_with(turns, Some(Arc::clone(&verify)));
         (hub, provider, verify, workspace, conversation_id)
     }
 

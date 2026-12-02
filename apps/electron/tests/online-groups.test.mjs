@@ -12,7 +12,9 @@ import { createChatSidebarState } from '../src/renderer/components/chat/panel/si
 import {
   ONLINE_GROUP_EVERYONE_TOKENS,
   ONLINE_GROUP_MENTION_MAX,
+  onlineGroupAgentNamings,
   onlineGroupMessageMentions,
+  onlineGroupMemberCalled,
   resolveOnlineGroupMentions,
   sanitizeOnlineGroupMentions
 } from '../src/shared/online-group-mentions.ts'
@@ -1253,9 +1255,9 @@ test('the group’s chat state hands join requests only to those who may decide 
   assert.equal(chat.busy.value, false)
 })
 
-// ---- A CLI platform's role note ---------------------------------------------------
+// ---- A CLI platform's name and role note ---------------------------------------------------
 
-test('a CLI platform joins with what its owner wants it to be in the group, sent as plain data', async t => {
+test('a CLI platform joins under the name its owner gives it and with what it is here for, sent as plain data', async t => {
   const fixture = rendererFixture(t)
   const group = rosterGroup()
   group.members.push({
@@ -1290,10 +1292,67 @@ test('a CLI platform joins with what its owner wants it to be in the group, sent
   assert.ok(state.knowsHint.includes('3 位真人'), state.knowsHint)
   assert.ok(state.knowsHint.includes('1 个 Agent'), state.knowsHint)
   assert.equal(state.descriptionLength, 0)
+  // Nothing is called empty before anything could be written in it.
+  assert.equal(state.nameProblemText, '')
+  assert.equal(state.descriptionProblemText, '')
 
-  // The note is optional: with nothing written, the platform still joins.
+  // Neither is optional. Adding was tried with nothing written: what is
+  // missing is said, and nothing goes across.
   await state.submit()
-  assert.deepEqual(added, [['online_design', 'local_cli_codex', undefined, undefined]])
+  assert.deepEqual(added, [])
+  assert.deepEqual(closed, [])
+  assert.equal(state.nameProblemText, words.cliAgentNameRequired)
+  assert.equal(state.descriptionProblemText, words.cliAgentRoleRequired)
+  assert.equal(state.saving, false)
+
+  // A name somebody in the group goes by already is said to be so as it is
+  // typed: a person's or an Agent's, this person's own included, alike
+  // whatever the case and the brackets. Brackets alone are no name.
+  const said = (key, args) => renderedMessages.global.t(`onlineGroups.${key}`, args)
+  for (const typed of ['mac b', 'Analyst', '【Mac A】']) {
+    state.name = typed
+    assert.equal(state.nameProblem, 'taken', typed)
+    assert.equal(state.nameProblemText, said('cliAgentNameTaken', { name: typed }), typed)
+  }
+  state.name = '【！】'
+  assert.equal(state.nameProblemText, words.cliAgentNameUnusable)
+  state.name = '   '
+  assert.equal(state.nameProblemText, words.cliAgentNameRequired)
+
+  // A name that is free is shown for what it is used for. The `@` a person may
+  // well write in front of it is not part of it.
+  state.name = '@审稿员'
+  assert.equal(state.wantedName, '审稿员')
+  assert.equal(state.nameProblemText, '')
+  assert.equal(state.mentionPreview, `群里这样点名它：@审稿员`)
+  // Enter in the name field with the note still missing says so there, and
+  // nothing goes across.
+  let prevented = 0
+  const press = extra => state.onFieldKeydown({
+    key: 'Enter', shiftKey: false, isComposing: false, preventDefault () { prevented += 1 }, ...extra
+  })
+  press({})
+  await flush()
+  assert.equal(prevented, 1)
+  assert.deepEqual(added, [])
+  assert.equal(state.nameProblemText, '')
+  assert.equal(state.descriptionProblemText, words.cliAgentRoleRequired)
+
+  // What is written goes across, trimmed, and nothing else of the form does.
+  state.description = '  负责整理纪要。\n只看排期。  '
+  assert.equal(state.descriptionLength, '负责整理纪要。\n只看排期。'.length)
+  // Enter adds. Shift+Enter, another key, and the Enter that confirms an input
+  // method's candidate do not.
+  press({ shiftKey: true })
+  press({ isComposing: true })
+  press({ key: 'a' })
+  await flush()
+  assert.equal(added.length, 0)
+  assert.equal(prevented, 1)
+  press({})
+  await flush()
+  assert.equal(prevented, 2)
+  assert.deepEqual(added, [['online_design', 'local_cli_codex', undefined, '负责整理纪要。\n只看排期。', '审稿员']])
   assert.deepEqual(closed, ['added', 'close'])
 
   // Opened for another platform, it starts blank.
@@ -1301,57 +1360,76 @@ test('a CLI platform joins with what its owner wants it to be in the group, sent
   await flush()
   Object.assign(live, { open: true, profile: cliProfile('claude', { name: 'Claude Code' }) })
   await flush()
+  assert.equal(state.name, '')
   assert.equal(state.description, '')
   assert.equal(state.error, '')
+  assert.equal(state.nameProblemText, '')
+  assert.equal(state.descriptionProblemText, '')
   assert.equal(state.platformNote, words.cliAgentHint)
 
-  // What is written goes across, trimmed, and nothing else of the form does.
-  state.description = '  负责整理纪要。\n只看排期。  '
-  assert.equal(state.descriptionLength, '负责整理纪要。\n只看排期。'.length)
-  await state.submit()
-  assert.deepEqual(added[1], ['online_design', 'local_cli_claude', undefined, '负责整理纪要。\n只看排期。'])
+  // The first platform is in the group now, under the name it was given. That
+  // name is taken — for any other platform.
+  group.members.push(ownAgentMember('local_cli_codex', '审稿员'))
+  state.name = '审稿员'
+  assert.equal(state.nameProblem, 'taken')
+  // Put in again itself, the name it already has is not taken: it is being
+  // given a new one, or keeping this one. (Another platform is another form.)
+  Object.assign(live, { profile: cliProfile('codex', { name: 'Codex' }) })
+  await flush()
+  state.name = '审稿 员'
+  assert.equal(state.nameProblemText, '')
+  assert.equal(state.nameProblem, '')
+  state.name = 'Analyst'
+  assert.equal(state.nameProblem, 'taken')
 
-  // Enter adds. Shift+Enter, another key, and the Enter that confirms an input
-  // method's candidate do not.
-  open()
-  await flush()
-  Object.assign(live, { open: true })
-  await flush()
-  let prevented = 0
-  const press = extra => state.onDescriptionKeydown({
-    key: 'Enter', shiftKey: false, isComposing: false, preventDefault () { prevented += 1 }, ...extra
-  })
-  press({ shiftKey: true })
-  press({ isComposing: true })
-  press({ key: 'a' })
-  await flush()
-  assert.equal(added.length, 2)
-  assert.equal(prevented, 0)
-  state.description = '回车直接加'
-  press({})
-  await flush()
-  assert.equal(prevented, 1)
-  assert.deepEqual(added[2], ['online_design', 'local_cli_claude', undefined, '回车直接加'])
-
-  // When it cannot be added, the reason stays in the form with what was written.
-  open()
-  await flush()
-  Object.assign(live, { open: true })
-  await flush()
+  // When it cannot be added, the reason stays in the form with what was
+  // written: the group may have changed since it was read.
+  state.name = '小码'
   state.description = '再试一次'
-  refusal = '这个 Agent 已经在群里了。'
+  refusal = '这个名字群里已经有成员在用了，换一个才能点到它。'
   await state.submit()
   assert.equal(state.error, refusal)
+  assert.equal(state.name, '小码')
   assert.equal(state.description, '再试一次')
   assert.equal(state.saving, false)
-  assert.equal(closed.length, 6, 'a refused attempt closes nothing')
+  assert.equal(closed.length, 2, 'a refused attempt closes nothing')
 
   // Escape closes it — but not the Escape that calls off an input method's
   // composition, which would take what was written with it.
   fixture.window.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true })
-  assert.equal(closed.length, 6, 'the Escape of an input method closes nothing')
+  assert.equal(closed.length, 2, 'the Escape of an input method closes nothing')
   fixture.window.dispatchEvent({ type: 'keydown', key: 'Escape' })
   assert.deepEqual(closed.slice(-1), ['close'])
+})
+
+test('Agents that go by one name are named together, and each alone by its owner', () => {
+  const row = (peerId, peerName, agentId, agentName) => ({
+    id: `${peerId}:agent:${agentId}`, peerId, peerName, kind: 'agent', role: agentName, agentId, agentName
+  })
+  const members = [
+    { id: 'human:a', peerId: 'a', peerName: 'Mac A', kind: 'human', role: '' },
+    row('a', 'Mac A', 'cli_a', 'Codex CLI'),
+    row('b', 'Mac B', 'cli_b', 'codex  cli'),
+    row('a', 'Mac A', 'agent_x', 'Reviewer')
+  ]
+  // Compared the way an `@` compares, so the case and the spaces do not tell the two apart.
+  assert.deepEqual(onlineGroupAgentNamings(members).map(naming => [naming.name, naming.shared, naming.alone]), [
+    ['Codex CLI', true, 'Codex CLI（Mac A）'],
+    ['codex  cli', true, 'codex  cli（Mac B）'],
+    ['Reviewer', false, '']
+  ])
+  // A name the group goes by already: a person's or an Agent's. The row left
+  // out is the one being named, and so does not count.
+  assert.equal(onlineGroupMemberCalled(members, 'MAC  A')?.id, 'human:a')
+  assert.equal(onlineGroupMemberCalled(members, '【codex cli】')?.id, 'a:agent:cli_a')
+  assert.equal(onlineGroupMemberCalled(members, 'codex cli', 'a:agent:cli_a')?.id, 'b:agent:cli_b')
+  assert.equal(onlineGroupMemberCalled(members, 'Scout'), undefined)
+  // Nothing an `@` could match names nobody.
+  assert.equal(onlineGroupMemberCalled(members, '【！】'), undefined)
+  assert.equal(onlineGroupMemberCalled(members, '   '), undefined)
+  // An Agent whose owner goes by no name is offered by the shared name only.
+  const nameless = onlineGroupAgentNamings([row('', '', 'cli_a', 'Codex CLI'), row('b', 'Mac B', 'cli_b', 'Codex CLI')])
+  assert.deepEqual(nameless.map(naming => naming.alone), ['', 'Codex CLI（Mac B）'])
 })
 
 // ---- @-naming people --------------------------------------------------------------
@@ -1409,6 +1487,11 @@ test('the chat list offers the people of an online group to @-name, and marks a 
     agentId, agentName, joinedAt: '', updatedAt: ''
   })
   group.members.push(agentRow('worldbase-b', 'Mac B', 'agent_b', 'Analyst', '分析'), agentRow('worldbase-self', 'Mac A', 'agent_default', 'Mac A', '助手'))
+  // Two Agents, each on a different member's machine, that go by one name.
+  group.members.push(
+    agentRow('worldbase-b', 'Mac B', 'cli_b', 'Codex CLI', 'Codex CLI'),
+    agentRow('worldbase-self', 'Mac A', 'cli_a', 'Codex CLI', 'Codex CLI')
+  )
   const conversation = onlineConversation(group)
   conversation.online.members = group.members
   // Replaced as one value on every state read, as the catalog does, so the list is told.
@@ -1434,14 +1517,22 @@ test('the chat list offers the people of an online group to @-name, and marks a 
   // People come first, each with what they are in the group; oneself is left
   // out; then everyone at once; then the Agents. An Agent going by the same
   // name as a person is still offered.
+  //
+  // A name two Agents go by is offered once, for both of them, and then once
+  // more for each alone, with its owner after it.
   assert.deepEqual(sidebar.groupMentionHints.value.map(hint => [hint.token, hint.kind, hint.note, hint.agentId]), [
     ['@Mac B', 'human', words.roleAdmin, undefined],
     ['@Mac C', 'human', words.roleMember, undefined],
     [`@${words.mentionEveryone}`, 'human', words.mentionEveryoneNote, undefined],
     ['@Analyst', 'agent', words.agentBadge, 'worldbase-b:agent:agent_b'],
-    ['@Mac A', 'agent', words.agentBadge, 'worldbase-self:agent:agent_default']
+    ['@Mac A', 'agent', words.agentBadge, 'worldbase-self:agent:agent_default'],
+    ['@Codex CLI', 'agent', words.mentionSharedNameNote, undefined],
+    ['@Codex CLI（Mac B）', 'agent', words.agentBadge, 'worldbase-b:agent:cli_b'],
+    ['@Codex CLI（Mac A）', 'agent', words.agentBadge, 'worldbase-self:agent:cli_a']
   ])
   assert.deepEqual(sidebar.groupMentionHints.value[2].aliases, [...ONLINE_GROUP_EVERYONE_TOKENS])
+  // What is typed to name one of them alone is found by its owner as well as by its name.
+  assert.deepEqual(sidebar.groupMentionHints.value[6].aliases, ['Codex CLI', 'Codex CLI', 'worldbase-b:agent:cli_b'])
 
   // Marked in the list while unopened. The group that is open is being read.
   mentioned.value = new Set([group.id])
@@ -1450,6 +1541,22 @@ test('the chat list offers the people of an online group to @-name, and marks a 
   assert.equal(sidebar.groupSidebarItems.value[0].mentioned, true)
   mentioned.value = new Set()
   assert.equal(sidebar.groupSidebarItems.value[0].mentioned, false)
+})
+
+test('the form a CLI platform joins from asks for its name first, and sends that name last', async () => {
+  const [form, members] = await Promise.all([
+    readFile(new URL('../src/renderer/components/chat/layout/OnlineGroupCliAgentDialog.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/renderer/components/chat/layout/GroupMembersPanel.vue', import.meta.url), 'utf8')
+  ])
+  // The name is what the group names the Agent by, and is not left to be the
+  // platform's own.
+  assert.match(form, /id="online-group-cli-agent-name"[\s\S]*?:maxlength="ONLINE_GROUP_AGENT_NAME_MAX"/)
+  // It is the last argument, after the role note: a call that gives no name reads as it always did.
+  assert.match(form, /addOnlineGroupAgent\(group\.id, profile\.agentId, undefined, description\.value\.trim\(\), wantedName\.value\)/)
+  // Nothing goes across while the name or the note is missing.
+  assert.match(form, /tried\.value = true\n  if \(!ready\.value\) \{/)
+  // The member list says on hover which platform an Agent its owner named runs on.
+  assert.match(members, /class="group-agent-kind"\s+:title="cliKindTitle\(agent\)"/)
 })
 
 test('every state read replaces the marked groups, so a mark cleared in the main process leaves the list', () => {

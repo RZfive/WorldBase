@@ -1354,7 +1354,12 @@ interface ElectronAPI {
   acceptOnlineGroupInvitation: (invitationId: string, role?: string) => Promise<OnlineGroup>
   declineOnlineGroupInvitation: (invitationId: string) => Promise<OnlineGroupState>
   decideOnlineGroupJoinRequest: (requestId: string, approved: boolean) => Promise<OnlineGroupState>
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string) => Promise<OnlineGroup>
+  /**
+   * `name` is what the Agent is called in this group, and so what an `@` names
+   * it by. It is refused if somebody in the group goes by it already; left
+   * out, the Agent goes by the name it has on this machine.
+   */
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroup>
   /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
   setOnlineGroupViewed: (groupId: string | null) => Promise<void>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroup>

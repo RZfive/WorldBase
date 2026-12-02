@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use regex::Regex;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 use worldbase_lan::bridge::request;
 
 use super::{
@@ -26,6 +27,7 @@ use crate::testing::node::Node;
 use crate::testing::Network;
 use crate::types::{
     AgentRuntime, Delegation, DelegationStatus, MemberKind, MessageKind, AGENT_DESCRIPTION_MAX,
+    AGENT_NAME_MAX,
 };
 
 /// The keys a delegation has (`OnlineGroupDelegation`), the optional ones
@@ -669,6 +671,188 @@ async fn an_installed_local_cli_platform_joins_as_an_agent_that_the_others_can_r
 }
 
 #[tokio::test]
+async fn an_agent_joins_under_the_name_its_owner_gives_it_and_no_two_in_a_group_go_by_one_name() {
+    let network = Network::new();
+    let cards = [
+        agent_card("agent_b", "Analyst B"),
+        agent_card("agent_c", "Analyst C"),
+        cli_card("local_cli_claude", "Claude Code CLI"),
+    ];
+    let owner = network.node_with("owner", Arc::new(RecordingHost::with_cards(&cards)));
+    let member = network.node_with("member", Arc::new(RecordingHost::with_cards(&cards)));
+    for (node, name) in [(&owner, "Mac Owner"), (&member, "Mac Member")] {
+        node.call(
+            "saveIdentity",
+            json!([{ "displayName": name, "discoveryEnabled": false }]),
+        )
+        .await;
+    }
+    let group = group_on(&owner, json!({ "name": "By name" })).await;
+    invite_into(&owner, &member, &group, "研发").await;
+    let (owner_id, member_id) = (owner.id(), member.id());
+
+    // The member's platform went in under the name it has on its machine: so
+    // a window that cannot give a name sends it.
+    member
+        .call("addAgent", json!([group, "local_cli_claude"]))
+        .await;
+    assert!(owner
+        .the_group(&group)
+        .members
+        .iter()
+        .any(|row| row.kind == MemberKind::Agent && row.peer_id == member_id));
+
+    // The owner's goes in under a name of the owner's choosing. That is what
+    // it is called here, and so what an `@` names; the name it has on the
+    // machine is what it is, and stays on the row as that.
+    let with_cli = owner
+        .call(
+            "addAgent",
+            json!([group, "local_cli_claude", Value::Null, "负责审稿", "审稿员"]),
+        )
+        .await;
+    let mine = agent_of(&owner, &group, &owner_id, "local_cli_claude");
+    assert_eq!(mine.agent_name.as_deref(), Some("审稿员"));
+    assert_eq!(mine.role, "Claude Code CLI");
+    assert_eq!(mine.agent_description.as_deref(), Some("负责审稿"));
+    assert_eq!(mine.agent_runtime, Some(AgentRuntime::LocalCli));
+    let shown = list(&with_cli, "members")
+        .iter()
+        .find(|row| row["id"] == mine.id)
+        .expect("the platform is in the group");
+    assert_eq!(at(shown, "agentName"), "审稿员");
+    assert_eq!(at(shown, "role"), "Claude Code CLI");
+    member
+        .wait_for("the name on the member's copy", || {
+            member
+                .the_group(&group)
+                .members
+                .iter()
+                .any(|row| row.id == mine.id && row.agent_name.as_deref() == Some("审稿员"))
+        })
+        .await;
+
+    // A name the group goes by already is refused: another Agent's, the
+    // platform's own, or a person's. Alike whatever the case and the spaces.
+    owner.call("addAgent", json!([group, "agent_b"])).await;
+    for taken in [
+        "Claude Code CLI",
+        "claude code  cli",
+        "Mac Owner",
+        "Mac Member",
+        "Analyst B",
+    ] {
+        let refused = owner
+            .refused(
+                "addAgent",
+                json!([group, "agent_c", Value::Null, Value::Null, taken]),
+                msg::AGENT_NAME_TAKEN,
+            )
+            .await;
+        assert_eq!(refused, code::INVALID_ARGUMENT, "{taken}");
+    }
+    assert!(!owner
+        .the_group(&group)
+        .members
+        .iter()
+        .any(|row| row.agent_id.as_deref() == Some("agent_c")));
+
+    // Brackets and punctuation alone are nothing an `@` could ever match.
+    assert_eq!(
+        owner
+            .refused(
+                "addAgent",
+                json!([group, "agent_c", Value::Null, Value::Null, "【！】"]),
+                msg::AGENT_NAME_UNUSABLE
+            )
+            .await,
+        code::INVALID_ARGUMENT
+    );
+
+    // A name of spaces only is no name, and the Agent goes by the name it has
+    // on the machine. That is not held against it, whatever else the group
+    // goes by: nothing was chosen.
+    owner
+        .call(
+            "addAgent",
+            json!([group, "agent_c", Value::Null, Value::Null, "  "]),
+        )
+        .await;
+    let plain = agent_of(&owner, &group, &owner_id, "agent_c");
+    assert_eq!(plain.agent_name.as_deref(), Some("Analyst C"));
+    assert_eq!(plain.role, "Analyst C");
+    owner.call("removeAgent", json!([group, plain.id])).await;
+
+    // Put in again under the name it has is no clash with itself, and a new
+    // name replaces the old one everywhere. With the old one gone it is free.
+    owner
+        .call(
+            "addAgent",
+            json!([
+                group,
+                "local_cli_claude",
+                Value::Null,
+                Value::Null,
+                "审稿员"
+            ]),
+        )
+        .await;
+    owner
+        .call(
+            "addAgent",
+            json!([group, "local_cli_claude", Value::Null, Value::Null, "小码"]),
+        )
+        .await;
+    assert_eq!(
+        agent_of(&owner, &group, &owner_id, "local_cli_claude")
+            .agent_name
+            .as_deref(),
+        Some("小码")
+    );
+    member
+        .wait_for("the new name on the member's copy", || {
+            member
+                .the_group(&group)
+                .members
+                .iter()
+                .any(|row| row.id == mine.id && row.agent_name.as_deref() == Some("小码"))
+        })
+        .await;
+    owner
+        .call(
+            "addAgent",
+            json!([group, "agent_c", Value::Null, Value::Null, "审稿员"]),
+        )
+        .await;
+
+    // Kept to the length a row keeps a name, and told which argument is wrong.
+    let long = format!("长{}", "字".repeat(100));
+    owner
+        .call(
+            "addAgent",
+            json!([group, "agent_c", Value::Null, Value::Null, long]),
+        )
+        .await;
+    assert_eq!(
+        agent_of(&owner, &group, &owner_id, "agent_c")
+            .agent_name
+            .as_deref()
+            .map(|name| name.chars().count()),
+        Some(AGENT_NAME_MAX)
+    );
+    assert_eq!(
+        owner
+            .refused(
+                "addAgent",
+                json!([group, "agent_c", Value::Null, Value::Null, 7]),
+                "name must be a string."
+            )
+            .await,
+        code::INVALID_ARGUMENT
+    );
+}
+
+#[tokio::test]
 async fn a_local_cli_agent_answers_a_name_from_another_member_once_its_owner_says_yes() {
     let network = Network::new();
     let host = Arc::new(RecordingHost::with_cards(&[cli_card(
@@ -769,6 +953,186 @@ async fn a_local_cli_agent_answers_a_name_from_another_member_once_its_owner_say
     assert!(
         context.contains(&format!("主人给你的角色说明：{role}")),
         "{context}"
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_named_while_the_agent_is_working_waits_then_runs_with_the_latest_group_context(
+) {
+    let network = Network::new();
+    let host = Arc::new(RecordingHost::with_agents(&[("agent_a", "Planner A")]));
+    let release = Arc::new(Notify::new());
+    host.answers(vec![
+        Reply::Held {
+            release: Arc::clone(&release),
+            text: "first answer".to_string(),
+        },
+        Reply::Text("second answer".to_string()),
+    ]);
+    let owner = network.node_with("owner", Arc::clone(&host));
+    let group = group_on(&owner, json!({ "name": "Follow ups" })).await;
+    owner.call("addAgent", json!([group, "agent_a"])).await;
+
+    say(&owner, &group, "@Planner A first question").await;
+    owner
+        .wait_for("the first turn to be under way", || {
+            owner
+                .the_group(&group)
+                .delegations
+                .iter()
+                .any(|delegation| {
+                    delegation.task == "first question"
+                        && delegation.status == DelegationStatus::Running
+                })
+        })
+        .await;
+
+    say(&owner, &group, "@Planner A second question").await;
+    owner
+        .wait_for("the follow-up to be queued", || {
+            owner
+                .the_group(&group)
+                .delegations
+                .iter()
+                .any(|delegation| {
+                    delegation.task == "second question"
+                        && delegation.status == DelegationStatus::Queued
+                })
+        })
+        .await;
+    assert_eq!(
+        host.asked(request::RUN_AGENT).len(),
+        1,
+        "the follow-up must not start while the first turn is running"
+    );
+
+    release.notify_one();
+    owner
+        .wait_for("the follow-up to finish", || {
+            owner
+                .the_group(&group)
+                .delegations
+                .iter()
+                .any(|delegation| {
+                    delegation.task == "second question"
+                        && delegation.status == DelegationStatus::Completed
+                })
+        })
+        .await;
+
+    let asked = host.asked(request::RUN_AGENT);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(text(&asked[1], "task"), "second question");
+    assert!(
+        text(&asked[1], "context").contains("first answer"),
+        "the follow-up was not given the first answer: {}",
+        text(&asked[1], "context")
+    );
+    assert_eq!(
+        said_on(&owner, &group, "first answer").kind,
+        MessageKind::Agent
+    );
+    assert_eq!(
+        said_on(&owner, &group, "second answer").kind,
+        MessageKind::Agent
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_from_another_instance_queues_behind_the_owner_s_running_turn() {
+    let network = Network::new();
+    let host = Arc::new(RecordingHost::with_agents(&[("agent_a", "Planner A")]));
+    let release = Arc::new(Notify::new());
+    host.answers(vec![
+        Reply::Held {
+            release: Arc::clone(&release),
+            text: "first answer".to_string(),
+        },
+        Reply::Text("second answer".to_string()),
+    ]);
+    let owner = network.node_with("owner", Arc::clone(&host));
+    let peer = network.node("peer");
+    let group = group_on(&owner, json!({ "name": "Remote follow ups" })).await;
+    invite_into(&owner, &peer, &group, "研发").await;
+    owner.call("addAgent", json!([group, "agent_a"])).await;
+
+    let named = |node: &Node, task: &str| {
+        node.the_group(&group)
+            .delegations
+            .into_iter()
+            .find(|delegation| delegation.task == task)
+    };
+
+    say(&peer, &group, "@Planner A first question").await;
+    peer.wait_for("the first task to arrive", || {
+        named(&peer, "first question").is_some()
+    })
+    .await;
+    owner
+        .wait_for("the first task to wait for its owner", || {
+            named(&owner, "first question").is_some_and(|delegation| {
+                delegation.status == DelegationStatus::PendingOwnerApproval
+            })
+        })
+        .await;
+    let first = named(&owner, "first question").expect("the first task");
+    owner
+        .call("decideDelegation", json!([group, first.id, true]))
+        .await;
+    owner
+        .wait_for("the first turn to be under way", || {
+            named(&owner, "first question")
+                .is_some_and(|delegation| delegation.status == DelegationStatus::Running)
+        })
+        .await;
+
+    say(&peer, &group, "@Planner A second question").await;
+    peer.wait_for("the follow-up to arrive", || {
+        named(&peer, "second question").is_some()
+    })
+    .await;
+    owner
+        .wait_for("the follow-up to wait for its owner", || {
+            named(&owner, "second question").is_some_and(|delegation| {
+                delegation.status == DelegationStatus::PendingOwnerApproval
+            })
+        })
+        .await;
+    let second = named(&owner, "second question").expect("the follow-up");
+    owner
+        .call("decideDelegation", json!([group, second.id, true]))
+        .await;
+    owner
+        .wait_for("the follow-up to be queued", || {
+            named(&owner, "second question")
+                .is_some_and(|delegation| delegation.status == DelegationStatus::Queued)
+        })
+        .await;
+    peer.wait_for("the queued follow-up on the peer's copy", || {
+        named(&peer, "second question")
+            .is_some_and(|delegation| delegation.status == DelegationStatus::Queued)
+    })
+    .await;
+    assert_eq!(
+        host.asked(request::RUN_AGENT).len(),
+        1,
+        "the follow-up must wait for the turn already running"
+    );
+
+    release.notify_one();
+    peer.wait_for("the follow-up to finish", || {
+        named(&peer, "second question")
+            .is_some_and(|delegation| delegation.status == DelegationStatus::Completed)
+    })
+    .await;
+    assert_eq!(host.asked(request::RUN_AGENT).len(), 2);
+    assert_eq!(
+        said_on(&peer, &group, "first answer").kind,
+        MessageKind::Agent
+    );
+    assert_eq!(
+        said_on(&peer, &group, "second answer").kind,
+        MessageKind::Agent
     );
 }
 

@@ -53,6 +53,12 @@ pub const JOIN_REQUEST_GONE: &str = "入群申请不存在或已处理。";
 pub const NOT_A_MEMBER: &str = "当前实例不是该群组的成员。";
 /// No Agent by that id on this machine.
 pub const AGENT_NOT_FOUND: &str = "本机 Agent 不存在。";
+/// The name given to an Agent when it is put in is brackets and punctuation
+/// only: nothing an `@` could name.
+pub const AGENT_NAME_UNUSABLE: &str = "给 Agent 起的名字里没有能用来点名的字。";
+/// The name given to an Agent when it is put in is what somebody else in the
+/// group goes by already. Two by one name could not be told apart by an `@`.
+pub const AGENT_NAME_TAKEN: &str = "这个名字群里已经有成员在用了，换一个才能点到它。";
 /// An Agent can only be taken out by whoever put it in.
 pub const REMOVE_OWN_AGENTS_ONLY: &str = "只能移除自己加入群组的 Agent。";
 /// The owner has to dissolve or hand the group on.
@@ -104,6 +110,9 @@ pub const DELEGATION_TARGET_MISSING: &str = "目标 Agent 不在该群组中。"
 pub const DELEGATION_TASK_EMPTY: &str = "委派任务不能为空。";
 /// Too many delegations waiting for an answer.
 pub const TOO_MANY_PENDING_DELEGATIONS: &str = "该群组待审批的 Agent 委派过多，请先处理现有请求。";
+/// Too many follow-ups waiting behind the Agent's current turn.
+pub const TOO_MANY_QUEUED_DELEGATIONS: &str =
+    "排队等待这个 Agent 的消息太多，请等它处理完再 @ 它。";
 /// Only the Agent's owner answers for it.
 pub const DELEGATION_OWNER_DECIDES: &str = "只有该 Agent 的所有者可以批准跨用户委派。";
 /// A delegation that is not there.
@@ -161,7 +170,7 @@ pub const INVALID_INBOX_ITEM: &str = "Invalid online group inbox item.";
 /// read its lists again, where the others only make it read the open chat.
 /// Mirrors `ONLINE_GROUP_CATALOG_ACTIONS` in the renderer, so that a change
 /// merged with others (see `service::changes`) keeps the effect it had.
-pub const CATALOG_ACTIONS: [&str; 21] = [
+pub const CATALOG_ACTIONS: [&str; 22] = [
     "identity",
     "group-created",
     "group-updated",
@@ -177,6 +186,7 @@ pub const CATALOG_ACTIONS: [&str; 21] = [
     "delegation-created",
     "delegation-received",
     "delegation-decided",
+    "delegation-queued",
     "delegation-running",
     "delegation-completed",
     "delegation-failed",

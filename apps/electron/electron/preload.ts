@@ -657,7 +657,12 @@ export interface ElectronAPI {
   acceptOnlineGroupInvitation: (invitationId: string, role?: string) => Promise<OnlineGroupState['groups'][number]>
   declineOnlineGroupInvitation: (invitationId: string) => Promise<OnlineGroupState>
   decideOnlineGroupJoinRequest: (requestId: string, approved: boolean) => Promise<OnlineGroupState>
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string) => Promise<OnlineGroupState['groups'][number]>
+  /**
+   * `name` is what the Agent is called in this group, and so what an `@` names
+   * it by. It is refused if somebody in the group goes by it already; left
+   * out, the Agent goes by the name it has on this machine.
+   */
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroupState['groups'][number]>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroupState['groups'][number]>
   sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[]) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroupState['groups'][number]>
@@ -1021,7 +1026,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acceptOnlineGroupInvitation: (invitationId, role) => ipcRenderer.invoke('onlineGroups:acceptInvitation', invitationId, role),
   declineOnlineGroupInvitation: (invitationId) => ipcRenderer.invoke('onlineGroups:declineInvitation', invitationId),
   decideOnlineGroupJoinRequest: (requestId, approved) => ipcRenderer.invoke('onlineGroups:decideJoinRequest', requestId, approved),
-  addOnlineGroupAgent: (groupId, agentId, role, description) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description),
+  addOnlineGroupAgent: (groupId, agentId, role, description, name) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name),
   removeOnlineGroupAgent: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:removeAgent', groupId, memberId),
   sendOnlineGroupMessage: (groupId, content, files) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files),
   syncOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:sync', groupId),

@@ -14,12 +14,30 @@ use serde_json::{json, Value};
 use super::{
     agent::{group_context, AgentRun},
     groups::mentioned_peers,
-    spawn, Shared,
+    spawn, QueuedDelegation, Shared,
 };
 use crate::error::{GroupError, GroupResult};
 use crate::messages as msg;
 use crate::text::{cut, date_parse_ms, now_iso, now_ms, random_uuid, sanitize_str};
 use crate::types::*;
+
+/// What reserving an Agent's one execution slot did.
+enum RunReservation {
+    /// The caller owns the slot until it lets go of it.
+    Started,
+    /// The task is waiting behind the turn that is running.
+    Queued,
+    /// The same task is already in that queue.
+    AlreadyQueued,
+    /// The queue is as long as it may be.
+    Full,
+}
+
+/// One Agent in one group, named so its slot and queue cannot be shared with
+/// the same Agent in another group.
+fn agent_run_key(group_id: &str, agent_member_id: &str) -> String {
+    format!("{group_id}\u{1f}{agent_member_id}")
+}
 
 /// Changes the delegation with that id in `group` and hands back the changed
 /// row. `None` when there is none, in which case whoever asked for it has
@@ -182,6 +200,10 @@ impl Shared {
     /// Runs an approved task on this instance's Agent and tells the group what
     /// it answered.
     ///
+    /// One Agent answers one turn at a time. A task that arrives while it is
+    /// working waits in [`State::queued_delegations`](super::State) until the
+    /// turn ends, then starts with the group as it stands at that moment.
+    ///
     /// Each step is written down before the next is told to the others, so
     /// that a copy of the group anywhere can say how far the task got, even if
     /// this instance stops in the middle of it.
@@ -190,6 +212,139 @@ impl Shared {
         group_id: String,
         delegation_id: String,
     ) {
+        let Some(group) = self.stored_group(&group_id) else {
+            return;
+        };
+        let Some(delegation) = group
+            .delegations
+            .iter()
+            .find(|delegation| delegation.id == delegation_id)
+        else {
+            return;
+        };
+        if delegation.to_owner_peer_id != self.instance_id
+            || !matches!(
+                delegation.status,
+                DelegationStatus::Approved | DelegationStatus::Queued
+            )
+        {
+            return;
+        }
+        let key = agent_run_key(&group_id, &delegation.to_agent_member_id);
+        match self.reserve_agent_run(&key, &group_id, &delegation_id) {
+            RunReservation::Started => {}
+            RunReservation::Queued => {
+                self.mark_delegation_queued(&group_id, &delegation_id).await;
+                return;
+            }
+            RunReservation::AlreadyQueued => return,
+            RunReservation::Full => {
+                self.delegation_did_not_run(
+                    &group_id,
+                    &delegation_id,
+                    msg::TOO_MANY_QUEUED_DELEGATIONS.to_string(),
+                )
+                .await;
+                return;
+            }
+        }
+        Arc::clone(&self)
+            .run_delegation(group_id, delegation_id)
+            .await;
+        self.release_agent_run(&key);
+    }
+
+    /// Takes the one execution slot for an Agent, or puts the task in that
+    /// Agent's queue when the slot is taken.
+    fn reserve_agent_run(&self, key: &str, group_id: &str, delegation_id: &str) -> RunReservation {
+        self.with_state(|state| {
+            if !state.running_agents.contains(key) {
+                state.running_agents.insert(key.to_string());
+                return RunReservation::Started;
+            }
+            let queue = state.queued_delegations.entry(key.to_string()).or_default();
+            if queue
+                .iter()
+                .any(|queued| queued.delegation_id == delegation_id)
+            {
+                return RunReservation::AlreadyQueued;
+            }
+            if queue.len() >= MAX_QUEUED_DELEGATIONS {
+                return RunReservation::Full;
+            }
+            queue.push_back(QueuedDelegation {
+                group_id: group_id.to_string(),
+                delegation_id: delegation_id.to_string(),
+            });
+            RunReservation::Queued
+        })
+    }
+
+    /// Tells the group an approved task is waiting for the Agent's current
+    /// turn to end. A task already taken up is left as it is.
+    async fn mark_delegation_queued(self: &Arc<Self>, group_id: &str, delegation_id: &str) {
+        let Some(mut group) = self.stored_group(group_id) else {
+            return;
+        };
+        let queued = edit_delegation(&mut group, delegation_id, |delegation| {
+            if delegation.status == DelegationStatus::Approved {
+                delegation.status = DelegationStatus::Queued;
+                delegation.updated_at = now_iso();
+            }
+        });
+        let Some(queued) = queued.filter(|queued| queued.status == DelegationStatus::Queued) else {
+            return;
+        };
+        if let Err(error) = self.persist(&group) {
+            tracing::error!(
+                code = %error.code,
+                message = %error.message,
+                group = %group.id,
+                delegation = %delegation_id,
+                "online groups: a queued delegation could not be written down"
+            );
+            return;
+        }
+        self.broadcast_delegation_decision(&group, &queued).await;
+        self.emit("delegation-queued", Some(&group.id));
+    }
+
+    /// Lets go of an Agent's slot and starts the oldest follow-up, if any.
+    fn release_agent_run(self: &Arc<Self>, key: &str) {
+        let next = self.with_state(|state| {
+            let next = state
+                .queued_delegations
+                .get_mut(key)
+                .and_then(|queue| queue.pop_front());
+            if next.is_none() {
+                state.queued_delegations.remove(key);
+                state.running_agents.remove(key);
+            }
+            next
+        });
+        let Some(next) = next else {
+            return;
+        };
+        let shared = Arc::clone(self);
+        let next_key = key.to_string();
+        let started = spawn(async move {
+            Arc::clone(&shared)
+                .run_delegation(next.group_id, next.delegation_id)
+                .await;
+            shared.release_agent_run(&next_key);
+        });
+        if started.is_none() {
+            // No runtime to start the next one on: do not leave the slot
+            // reserved forever. What is still queued is closed by recovery.
+            self.with_state(|state| {
+                state.running_agents.remove(key);
+                state.queued_delegations.remove(key);
+            });
+        }
+    }
+
+    /// Runs one task that already owns its Agent's slot.
+    async fn run_delegation(self: Arc<Self>, group_id: String, delegation_id: String) {
         let Some(mut group) = self.stored_group(&group_id) else {
             return;
         };
@@ -198,8 +353,10 @@ impl Shared {
         };
         // Approvals that are not this instance's to act on, and tasks already
         // under way, are left alone.
-        if delegation.status != DelegationStatus::Approved
-            || delegation.to_owner_peer_id != self.instance_id
+        if !matches!(
+            delegation.status,
+            DelegationStatus::Approved | DelegationStatus::Queued
+        ) || delegation.to_owner_peer_id != self.instance_id
         {
             return;
         }

@@ -111,8 +111,6 @@ RPC 的规范来源是 Rust：
 pnpm harness:check
 ```
 
-Pull request 和 `main` 分支上的同类改动还会由 `.github/workflows/harness.yml` 自动执行该门禁。
-
 它依次运行：
 
 ```bash

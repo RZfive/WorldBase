@@ -20,6 +20,9 @@ export type OnlineGroupMemberKind = 'human' | 'agent'
 /** Longest role description a group keeps for an Agent. */
 export const ONLINE_GROUP_AGENT_DESCRIPTION_MAX = 500
 
+/** Longest name the owner of an Agent gives it in a group: what the others @-name it by. */
+export const ONLINE_GROUP_AGENT_NAME_MAX = 80
+
 /** Where a group Agent runs. Absent means a built-in WorldBase Agent. */
 export type OnlineGroupAgentRuntime = 'local-cli'
 
@@ -36,6 +39,7 @@ export type OnlineGroupBackground =
 export type OnlineGroupDelegationStatus =
   | 'pending_owner_approval'
   | 'approved'
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -195,6 +199,11 @@ export interface OnlineGroupMember {
   accessRole: OnlineGroupAccessRole
   baseUrl: string
   agentId?: string
+  /**
+   * What the Agent is called in the group, and so what an `@` names it by:
+   * the name its owner gave it when putting it in, else the name it has on
+   * its owner's machine.
+   */
   agentName?: string
   agentIcon?: string
   /** What the Agent is in this group. For a CLI platform: what its owner wrote when adding it. */

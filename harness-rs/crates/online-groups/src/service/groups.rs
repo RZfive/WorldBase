@@ -697,7 +697,9 @@ impl Shared {
                 delegation.to_owner_peer_id == self.instance_id
                     && matches!(
                         delegation.status,
-                        DelegationStatus::Running | DelegationStatus::Approved
+                        DelegationStatus::Running
+                            | DelegationStatus::Queued
+                            | DelegationStatus::Approved
                     )
             }) {
                 delegation.status = DelegationStatus::Failed;
@@ -948,7 +950,16 @@ impl Shared {
         let body = json!({
             "delegationId": delegation.id,
             "decidedByPeerId": self.instance_id,
-            "approved": delegation.status == DelegationStatus::Approved,
+            // Queued is still the owner's yes. An older peer that does not
+            // know the status reads this flag and keeps the task approved
+            // instead of taking it for a refusal.
+            "approved": matches!(
+                delegation.status,
+                DelegationStatus::Approved
+                    | DelegationStatus::Queued
+                    | DelegationStatus::Running
+                    | DelegationStatus::Completed
+            ),
             "status": delegation.status,
             "decidedAt": delegation.decided_at,
             "result": delegation.result,

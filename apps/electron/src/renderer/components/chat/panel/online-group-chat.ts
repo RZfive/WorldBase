@@ -55,6 +55,7 @@ const ONLINE_GROUP_CATALOG_ACTIONS = new Set([
   'delegation-created',
   'delegation-received',
   'delegation-decided',
+  'delegation-queued',
   'delegation-running',
   'delegation-completed',
   'delegation-failed',

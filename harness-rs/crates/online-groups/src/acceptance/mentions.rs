@@ -10,19 +10,20 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use worldbase_lan::bridge::request;
 
 use super::{
     agent_of, agent_row, at, group_on, has_keys_with, invite_into, list, member_row, message_post,
-    post, said, said_on, view_of,
+    named, post, said, said_on, text, view_of,
 };
 use crate::mentions::{
     online_group_message_mentions, resolve_agent_mentions, resolve_online_group_mentions,
     sanitize_online_group_mentions, strip_redundant_handoff_instructions,
 };
-use crate::testing::host::RecordingHost;
+use crate::testing::host::{RecordingHost, Reply};
 use crate::testing::node::Node;
 use crate::testing::Network;
-use crate::types::{DelegationStatus, MentionableHuman, Message, MENTION_MAX};
+use crate::types::{DelegationStatus, MemberKind, MentionableHuman, Message, MENTION_MAX};
 
 /// The keys a message has (`OnlineGroupMessage`), the optional ones left out.
 const MESSAGE_KEYS: &[&str] = &[
@@ -680,6 +681,211 @@ async fn a_message_hands_one_task_to_each_agent_it_names_and_a_repeat_of_it_hand
     assert!(tasks(&member, &group, &theirs.id).contains(&"look at the risks instead".to_string()));
     // The other Agent was named by the first message only.
     assert_eq!(tasks(&owner, &group, &mine.id).len(), 1);
+}
+
+#[tokio::test]
+async fn agents_that_go_by_one_name_are_all_named_by_it_and_each_one_by_its_owner() {
+    let network = Network::new();
+    let known = [("agent_twin", "Twin"), ("agent_a", "Planner")];
+    let owner = network.node_with("owner", Arc::new(RecordingHost::with_agents(&known)));
+    let member = network.node_with("member", Arc::new(RecordingHost::with_agents(&known)));
+    named(&owner, "Mac A").await;
+    named(&member, "Mac B").await;
+    let group = group_on(&owner, json!({ "name": "Twins" })).await;
+    invite_into(&owner, &member, &group, "研发").await;
+    // Each puts in an Agent that goes by the name it has on its machine, as a
+    // window that cannot give a name sends it. Nothing tells the two apart
+    // but whose they are.
+    owner.call("addAgent", json!([group, "agent_twin"])).await;
+    member.call("addAgent", json!([group, "agent_twin"])).await;
+    owner.call("addAgent", json!([group, "agent_a"])).await;
+    let (owner_id, member_id) = (owner.id(), member.id());
+    let agents_known = |node: &Node| {
+        node.the_group(&group)
+            .members
+            .iter()
+            .filter(|row| row.kind == MemberKind::Agent)
+            .count()
+            == 3
+    };
+    owner
+        .wait_for("every Agent on the owner's copy", || agents_known(&owner))
+        .await;
+    member
+        .wait_for("every Agent on the member's copy", || agents_known(&member))
+        .await;
+    let stored = owner.the_group(&group);
+    let mine = agent_of(&owner, &group, &owner_id, "agent_twin");
+    let theirs = agent_of(&owner, &group, &member_id, "agent_twin");
+    let planner = agent_of(&owner, &group, &owner_id, "agent_a");
+    let who = |id: &str| match id {
+        _ if id == mine.id => "mine",
+        _ if id == theirs.id => "theirs",
+        _ if id == planner.id => "planner",
+        _ => "somebody else",
+    };
+    let named_by = |content: &str| {
+        let (targets, task) = resolve_agent_mentions(content, &stored);
+        let named: Vec<&str> = targets.iter().map(|target| who(&target.id)).collect();
+        (named, task)
+    };
+
+    // The name alone is both: the text cannot say which, so leaving one out
+    // would be a guess. In the order the roster has them.
+    assert_eq!(
+        named_by("@Twin 看看"),
+        (vec!["mine", "theirs"], "看看".to_string())
+    );
+    // Each is named alone by its owner, whatever the bracket and the case,
+    // and the bracket that says whose it is does not get into the task.
+    assert_eq!(
+        named_by("@Twin（Mac B）看看"),
+        (vec!["theirs"], "看看".to_string())
+    );
+    assert_eq!(
+        named_by("@Twin(Mac A)，看看"),
+        (vec!["mine"], "看看".to_string())
+    );
+    assert_eq!(
+        named_by("@twin (mac a) 看看"),
+        (vec!["mine"], "看看".to_string())
+    );
+    assert_eq!(
+        named_by("@Twin（Mac A）"),
+        (vec!["mine"], "@Twin（Mac A）".to_string())
+    );
+    // A bracket that names the owner of neither says whose it is not, and so
+    // names them both: what is left of the name is the name alone.
+    assert_eq!(
+        named_by("@Twin（Nobody）看看"),
+        (vec!["mine", "theirs"], "（Nobody）看看".to_string())
+    );
+    // A name it only begins is another word, and names nobody.
+    assert_eq!(named_by("@Twins 看看"), (vec![], String::new()));
+    // Among others named in one message.
+    assert_eq!(
+        named_by("@Planner 计划，@Twin（Mac B）看看"),
+        (vec!["theirs", "planner"], "计划， 看看".to_string())
+    );
+
+    // A person's message names both: a task for each. The owner's own runs at
+    // once; the member's waits for them.
+    say(&owner, &group, "@Twin 看看这个").await;
+    owner
+        .wait_for("both hand-overs", || {
+            owner.the_group(&group).delegations.len() == 2
+        })
+        .await;
+    assert_eq!(tasks(&owner, &group, &mine.id), ["看看这个"]);
+    assert_eq!(tasks(&owner, &group, &theirs.id), ["看看这个"]);
+    owner
+        .wait_for("the owner's task to be closed", || {
+            owner
+                .the_group(&group)
+                .delegations
+                .iter()
+                .filter(|delegation| delegation.to_agent_member_id == mine.id)
+                .all(|delegation| delegation.status == DelegationStatus::Failed)
+        })
+        .await;
+    member
+        .wait_for("the task waiting on the member's copy", || {
+            member
+                .the_group(&group)
+                .delegations
+                .iter()
+                .any(|delegation| {
+                    delegation.to_agent_member_id == theirs.id
+                        && delegation.status == DelegationStatus::PendingOwnerApproval
+                })
+        })
+        .await;
+
+    // The member's Twin answers, and names its own name: that is the other
+    // one, not itself, and it is told so before it runs.
+    member
+        .host
+        .answers(vec![Reply::Text("@Twin 再看看".to_string())]);
+    let theirs_here = theirs.id.clone();
+    member
+        .call(
+            "runAgentMessage",
+            json!([group, theirs_here, "说说你的看法"]),
+        )
+        .await;
+    owner
+        .wait_for("the hand-over to the owner's Twin", || {
+            owner
+                .the_group(&group)
+                .delegations
+                .iter()
+                .any(|delegation| {
+                    delegation.from_peer_id == member_id && delegation.to_agent_member_id == mine.id
+                })
+        })
+        .await;
+    owner.settle().await;
+    let handed_on = owner
+        .the_group(&group)
+        .delegations
+        .into_iter()
+        .filter(|delegation| delegation.from_peer_id == member_id)
+        .collect::<Vec<_>>();
+    assert_eq!(handed_on.len(), 1);
+    assert_eq!(handed_on[0].from_agent_id.as_deref(), Some("agent_twin"));
+    assert_eq!(handed_on[0].from_agent_name.as_deref(), Some("Twin"));
+    assert_eq!(handed_on[0].to_agent_member_id, mine.id);
+    assert_eq!(handed_on[0].to_agent_name, "Twin");
+    assert_eq!(handed_on[0].task, "再看看");
+    assert_eq!(handed_on[0].status, DelegationStatus::PendingOwnerApproval);
+    // Whoever gave the task is left out, and nothing else was handed over.
+    assert_eq!(tasks(&owner, &group, &theirs.id), ["看看这个"]);
+    assert_eq!(tasks(&owner, &group, &mine.id), ["看看这个", "再看看"]);
+    assert_eq!(tasks(&owner, &group, &planner.id).len(), 0);
+    // What the member's Twin was told: its own name, the two rows that go by
+    // it with how to name each alone, and the other Agent's row without that.
+    let ran = member.host.asked(request::RUN_AGENT);
+    assert_eq!(ran.len(), 1);
+    let context = text(&ran[0], "context");
+    assert!(context.contains(&format!(
+        "你是本群里的 Agent「Twin」（agentMemberId: {}），你的主人（所有者）是「Mac B」。",
+        theirs.id
+    )));
+    for line in [
+        format!(
+            "- @Twin（agentMemberId: {}，所有者：Mac A，角色说明：Twin description）；它和群里另一个 Agent 同名，只交给它一个时要写 @Twin（Mac A）",
+            mine.id
+        ),
+        format!(
+            "- @Twin（agentMemberId: {}，所有者：Mac B，角色说明：Twin description）；它和群里另一个 Agent 同名，只交给它一个时要写 @Twin（Mac B）",
+            theirs.id
+        ),
+        format!(
+            "- @Planner（agentMemberId: {}，所有者：Mac A，角色说明：Planner description）\n",
+            planner.id
+        ),
+    ] {
+        assert!(context.contains(&line), "not told:\n{line}\nin:\n{context}");
+    }
+
+    // The owner's Twin answers in its turn, and names the member's alone by
+    // its owner: the member's copy gets that one task, and nobody else does.
+    owner
+        .host
+        .answers(vec![Reply::Text("@Twin（Mac B）再看看吧".to_string())]);
+    let mine_here = mine.id.clone();
+    owner
+        .call("runAgentMessage", json!([group, mine_here, "也说说"]))
+        .await;
+    member
+        .wait_for("it on the member's copy", || {
+            tasks(&member, &group, &theirs.id).len() == 2
+        })
+        .await;
+    assert_eq!(tasks(&member, &group, &theirs.id), ["看看这个", "再看看吧"]);
+    owner.settle().await;
+    assert_eq!(tasks(&owner, &group, &mine.id), ["看看这个", "再看看"]);
+    assert_eq!(tasks(&owner, &group, &theirs.id), ["看看这个", "再看看吧"]);
 }
 
 /// The tasks handed to the Agent whose row is `target`, in the order they were

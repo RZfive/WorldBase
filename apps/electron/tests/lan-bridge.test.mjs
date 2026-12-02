@@ -114,6 +114,10 @@ test('every call the window makes is one RPC with the same arguments in the same
     ['onlineGroups:declineInvitation', ['invitation-1'], 'onlineGroups.declineInvitation', ['invitation-1']],
     ['onlineGroups:decideJoinRequest', ['request-1', true], 'onlineGroups.decideJoinRequest', ['request-1', true]],
     ['onlineGroups:addAgent', ['group-1', 'agent-1', 'member', 'reviews'], 'onlineGroups.addAgent', ['group-1', 'agent-1', 'member', 'reviews']],
+    // The name the owner gives the Agent comes last, after the role note; one
+    // that is not given is passed on as nothing, and so takes its place.
+    ['onlineGroups:addAgent', ['group-1', 'agent-1', undefined, 'reviews', 'Reviewer'], 'onlineGroups.addAgent', ['group-1', 'agent-1', undefined, 'reviews', 'Reviewer']],
+    ['onlineGroups:addAgent', ['group-1', 'agent-1', undefined, undefined, undefined], 'onlineGroups.addAgent', ['group-1', 'agent-1', undefined, undefined, undefined]],
     ['onlineGroups:setViewedGroup', ['group-1'], 'onlineGroups.setViewedGroup', ['group-1']],
     ['onlineGroups:setViewedGroup', [null], 'onlineGroups.setViewedGroup', [null]],
     ['onlineGroups:removeAgent', ['group-1', 'member-1'], 'onlineGroups.removeAgent', ['group-1', 'member-1']],

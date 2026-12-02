@@ -181,27 +181,37 @@ pub(crate) fn group_context(group: &GroupRecord, agent: Option<&Member>) -> Stri
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let agent_roster = group
+    let agents: Vec<&Member> = group
         .members
         .iter()
         .filter(|member| member.kind == MemberKind::Agent)
-        .map(|member| {
+        .collect();
+    // An Agent that goes by a name another goes by too is named by it only
+    // together with the other. Its row says how to name it alone, since that
+    // is where whoever hands it a task looks for the name to write.
+    let named_alone = crate::mentions::named_alone(&agents);
+    let agent_roster = agents
+        .iter()
+        .zip(&named_alone)
+        .map(|(member, alone)| {
             let role_note = member
                 .agent_description
                 .as_deref()
                 .map(trim)
                 .filter(|note| !note.is_empty())
                 .unwrap_or("未提供");
-            format!(
+            let line = format!(
                 "- @{}（agentMemberId: {}，所有者：{}，角色说明：{role_note}）",
-                member
-                    .agent_name
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&member.role),
+                crate::mentions::agent_called(member),
                 member.id,
                 member.peer_name
-            )
+            );
+            match alone {
+                Some(alone) => {
+                    format!("{line}；它和群里另一个 Agent 同名，只交给它一个时要写 @{alone}")
+                }
+                None => line,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -232,11 +242,7 @@ pub(crate) fn group_context(group: &GroupRecord, agent: Option<&Member>) -> Stri
             let lines = [
                 format!(
                     "你是本群里的 Agent「{}」（agentMemberId: {}），你的主人（所有者）是「{}」。",
-                    agent
-                        .agent_name
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or(&agent.role),
+                    crate::mentions::agent_called(agent),
                     agent.id,
                     agent.peer_name
                 ),

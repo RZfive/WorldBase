@@ -725,6 +725,11 @@ async fn a_call_that_is_not_one_of_the_crate_s_and_an_argument_of_the_wrong_kind
         ),
         ("addAgent", json!([group, "a", 7]), "role must be a string."),
         (
+            "addAgent",
+            json!([group, "a", Value::Null, Value::Null, 7]),
+            "name must be a string.",
+        ),
+        (
             "removeAgent",
             json!([group, 1]),
             "memberId must be a string.",

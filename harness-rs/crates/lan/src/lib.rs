@@ -12,9 +12,9 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +33,9 @@ pub const MAX_PACKET_BYTES: usize = 16 * 1024;
 /// more than this makes room by the oldest entry going: the instance that has
 /// gone longest without announcing.
 pub const MAX_PEERS: usize = 256;
+/// The most interfaces discovery joins and announces on. A laptop with a
+/// handful is the point; a table that keeps growing is not.
+const MAX_DISCOVERY_INTERFACES: usize = 8;
 
 // How much of an announcement is kept, in characters. An announcement is
 // shown in a window, and it is written by whoever sends it: anything longer
@@ -364,9 +367,7 @@ impl DiscoveryService {
             state.error = None;
         }
         let socket = bind_discovery_socket()?;
-        socket
-            .join_multicast_v4(&MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED)
-            .context("join WorldBase multicast group")?;
+        let interfaces = join_discovery_group(&socket)?;
         socket
             .set_read_timeout(Some(Duration::from_millis(400)))
             .context("configure discovery read timeout")?;
@@ -378,14 +379,14 @@ impl DiscoveryService {
             state.peers.clear();
             state.error = None;
         }
-        send_and_report(&self.state, &socket, "probe", &identity);
-        send_and_report(&self.state, &socket, "announce", &identity);
+        send_and_report(&self.state, &socket, "probe", &identity, &interfaces);
+        send_and_report(&self.state, &socket, "announce", &identity, &interfaces);
 
         let service = self.clone();
         let thread = match std::thread::Builder::new()
             .name("worldbase-lan-discovery".into())
             .spawn(move || {
-                let mut buffer = vec![0u8; MAX_PACKET_BYTES];
+                let mut buffer = vec![std::mem::MaybeUninit::<u8>::uninit(); MAX_PACKET_BYTES];
                 loop {
                     if service.generation.load(Ordering::SeqCst) != generation {
                         break;
@@ -402,7 +403,7 @@ impl DiscoveryService {
                         break;
                     };
 
-                    send_and_report(&service.state, &socket, "announce", &identity);
+                    send_and_report(&service.state, &socket, "announce", &identity, &interfaces);
                     let deadline = Instant::now() + ANNOUNCE_INTERVAL;
                     while Instant::now() < deadline {
                         if service.generation.load(Ordering::SeqCst) != generation {
@@ -410,7 +411,14 @@ impl DiscoveryService {
                         }
                         match socket.recv_from(&mut buffer) {
                             Ok((size, address)) => {
-                                let Ok(packet) = DiscoveryPacket::decode(&buffer[..size]) else {
+                                let Some(address) = address.as_socket() else {
+                                    continue;
+                                };
+                                // SAFETY: `recv_from` initialized exactly the first `size` bytes of the buffer.
+                                let received = unsafe {
+                                    std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size)
+                                };
+                                let Ok(packet) = DiscoveryPacket::decode(received) else {
                                     continue;
                                 };
                                 let should_answer_probe = packet.kind == "probe";
@@ -420,7 +428,13 @@ impl DiscoveryService {
                                 }
                                 clear_failure(&service.state, DiscoveryErrorKind::ReceiveFailed);
                                 if should_answer_probe {
-                                    send_and_report(&service.state, &socket, "announce", &identity);
+                                    send_and_report(
+                                        &service.state,
+                                        &socket,
+                                        "announce",
+                                        &identity,
+                                        &interfaces,
+                                    );
                                 }
                             }
                             Err(error)
@@ -534,7 +548,7 @@ impl DiscoveryService {
     }
 }
 
-fn bind_discovery_socket() -> Result<UdpSocket> {
+fn bind_discovery_socket() -> Result<Socket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .context("create LAN discovery socket")?;
     socket
@@ -553,17 +567,77 @@ fn bind_discovery_socket() -> Result<UdpSocket> {
     socket
         .bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT).into())
         .context("bind LAN discovery port")?;
-    Ok(socket.into())
+    Ok(socket)
 }
 
-fn send_packet(socket: &UdpSocket, packet: &DiscoveryPacket) -> Result<()> {
+/// Join the WorldBase group on every private IPv4 address this machine has.
+///
+/// Joining on the wildcard address lets Windows choose one adapter for the
+/// whole machine, often a virtual one. The answer is the addresses whose join
+/// worked, best first; sending goes out over each of them.
+fn join_discovery_group(socket: &Socket) -> Result<Vec<Ipv4Addr>> {
+    let mut candidates = channel::interfaces::lan_ipv4_addresses();
+    candidates.truncate(MAX_DISCOVERY_INTERFACES);
+    if candidates.is_empty() {
+        // A machine with no private address can still receive and send on the
+        // system's chosen interface, which is what this did before the
+        // per-interface joins.
+        candidates.push(Ipv4Addr::UNSPECIFIED);
+    }
+    let mut joined = Vec::new();
+    let mut first_error = None;
+    for interface in candidates {
+        match socket.join_multicast_v4(&MULTICAST_ADDR, &interface) {
+            Ok(()) => joined.push(interface),
+            Err(error) => {
+                tracing::debug!(
+                    %interface,
+                    %error,
+                    "the WorldBase multicast group could not be joined on this interface"
+                );
+                first_error.get_or_insert((interface, error));
+            }
+        }
+    }
+    if joined.is_empty() {
+        let (interface, error) = first_error.expect("at least one interface was tried");
+        return Err(error)
+            .with_context(|| format!("join the WorldBase multicast group on {interface}"));
+    }
+    Ok(joined)
+}
+
+fn send_packet(socket: &Socket, packet: &DiscoveryPacket, interfaces: &[Ipv4Addr]) -> Result<()> {
     let bytes = packet.encode()?;
     if bytes.len() > MAX_PACKET_BYTES {
         anyhow::bail!("discovery packet exceeds LAN budget");
     }
-    socket
-        .send_to(&bytes, SocketAddrV4::new(MULTICAST_ADDR, DISCOVERY_PORT))
-        .context("send LAN discovery packet")?;
+    let destination = SocketAddrV4::new(MULTICAST_ADDR, DISCOVERY_PORT);
+    let mut sent = 0;
+    let mut first_error = None;
+    for interface in interfaces {
+        if *interface != Ipv4Addr::UNSPECIFIED {
+            if let Err(error) = socket.set_multicast_if_v4(interface) {
+                tracing::debug!(%interface, %error, "a LAN discovery interface could not be selected");
+                first_error.get_or_insert((*interface, error));
+                continue;
+            }
+        }
+        match socket.send_to(&bytes, &SockAddr::from(destination)) {
+            Ok(_) => sent += 1,
+            Err(error) => {
+                tracing::debug!(%interface, %error, "a LAN discovery packet could not be sent");
+                first_error.get_or_insert((*interface, error));
+            }
+        }
+    }
+    if sent == 0 {
+        let Some((interface, error)) = first_error else {
+            anyhow::bail!("no interface could send the LAN discovery packet");
+        };
+        return Err(error)
+            .with_context(|| format!("send the LAN discovery packet from {interface}"));
+    }
     Ok(())
 }
 
@@ -572,11 +646,16 @@ fn send_packet(socket: &UdpSocket, packet: &DiscoveryPacket) -> Result<()> {
 /// so it must never be silent.
 fn send_and_report(
     state: &Mutex<DiscoveryState>,
-    socket: &UdpSocket,
+    socket: &Socket,
     kind: &str,
     identity: &DiscoveryIdentity,
+    interfaces: &[Ipv4Addr],
 ) {
-    match send_packet(socket, &DiscoveryPacket::new(kind, identity.clone())) {
+    match send_packet(
+        socket,
+        &DiscoveryPacket::new(kind, identity.clone()),
+        interfaces,
+    ) {
         Ok(()) => clear_failure(state, DiscoveryErrorKind::SendFailed),
         Err(error) => {
             record_failure(state, DiscoveryErrorKind::SendFailed, format!("{error:#}"));

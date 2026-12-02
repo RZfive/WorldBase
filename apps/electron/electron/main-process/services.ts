@@ -35,6 +35,7 @@ import { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-s
 import { DailySuggestionService, type SuggestionProjectContext } from '../../src/main/suggestions/daily-suggestion-service.js'
 import { localAgentCatalogEntry } from '../../src/main/local-agents/catalog.js'
 import { releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent } from '../../src/main/local-agents/online-group-runtime.js'
+import { onlineGroupAgentTimeout } from '../../src/main/local-agents/online-group-timeout.js'
 import { localAgentKindFromId } from '../../src/main/local-agents/registry.js'
 import { getMainLocale } from '../../src/main/i18n/main-i18n.js'
 import type { AppUpdateState } from '../../src/shared/app-update-types.js'
@@ -469,22 +470,20 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
   if (localAgentKindFromId(agentId)) {
     const registry = mainState.localAgentRegistry
     if (!registry) throw new Error('Local Agent Registry is unavailable.')
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5 * 60_000)
+    const timeout = onlineGroupAgentTimeout()
     try {
       return await runOnlineGroupLocalAgent(
-        { groupId, agentId, task, context: context ?? '', abortSignal: controller.signal },
+        { groupId, agentId, task, context: context ?? '', abortSignal: timeout.signal },
         registry,
         userDataPath
       )
     } finally {
-      clearTimeout(timer)
+      timeout.cancel()
     }
   }
   const engine = mainState.rustHarnessEngine
   if (!engine) throw new Error('Rust harness is unavailable.')
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5 * 60_000)
+  const timeout = onlineGroupAgentTimeout()
   try {
     const message = await engine.chat([{ role: 'user', content: task }], {
       agentId,
@@ -528,7 +527,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
         }
       }],
       autoApprovePermissions: true,
-      abortSignal: controller.signal
+      abortSignal: timeout.signal
     })
     let reply = ''
     if (typeof message.content === 'string') {
@@ -543,7 +542,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
     if (!reply) throw new Error('Online group Agent returned no visible result.')
     return reply
   } finally {
-    clearTimeout(timer)
+    timeout.cancel()
   }
 }
 
