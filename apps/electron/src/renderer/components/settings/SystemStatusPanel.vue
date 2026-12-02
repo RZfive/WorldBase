@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -108,7 +109,7 @@ function formatStatus (value: string) {
         <h3 class="sys-title">{{ $t('settings.systemStatus.title') }}</h3>
         <p class="sys-desc">{{ $t('settings.systemStatus.description') }}</p>
       </div>
-      <button class="sys-btn" :disabled="loading" @click="loadSystemStatus">{{ $t('settings.systemStatus.refresh') }}</button>
+      <UiButton variant="secondary" size="sm" class="sys-btn" :disabled="loading" @click="loadSystemStatus">{{ $t('settings.systemStatus.refresh') }}</UiButton>
     </div>
 
     <div v-if="error" class="sys-empty sys-error">{{ error }}</div>
@@ -235,6 +236,8 @@ function formatStatus (value: string) {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .sys-root {
   height: 100%;
   padding: 24px;
@@ -251,22 +254,16 @@ function formatStatus (value: string) {
 
 .sys-title {
   margin: 0;
-  font-size: 1.1rem;
+  @apply text-ui-dialog;
 }
 
 .sys-desc {
   margin: 6px 0 0;
-  color: var(--app-text-soft);
-  font-size: 0.9rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .sys-btn {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  border-radius: 10px;
-  padding: 8px 14px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .sys-content {
@@ -284,8 +281,7 @@ function formatStatus (value: string) {
 
 .sys-card {
   border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  border-radius: 14px;
+  @apply [background:var(--app-panel)] rounded-[14px];
   padding: 16px;
 }
 
@@ -303,14 +299,12 @@ function formatStatus (value: string) {
 
 .sys-card-header,
 .sys-card-label {
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   margin-bottom: 8px;
 }
 
 .sys-card-value {
-  font-size: 1.2rem;
-  font-weight: 700;
+  @apply text-ui-dialog font-bold;
 }
 
 .sys-kv {
@@ -326,12 +320,12 @@ function formatStatus (value: string) {
 }
 
 .sys-kv dt {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .sys-kv dd {
   margin: 0;
-  text-align: right;
+  @apply text-right;
   word-break: break-word;
 }
 
@@ -342,31 +336,28 @@ function formatStatus (value: string) {
 .sys-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  @apply text-ui-caption;
 }
 
 .sys-table th,
 .sys-table td {
   padding: 10px 8px;
   border-bottom: 1px solid var(--app-border);
-  text-align: left;
+  @apply text-left;
 }
 
 .sys-table th {
-  color: var(--app-text-soft);
-  font-weight: 600;
+  @apply text-(--app-text-soft) font-semibold;
 }
 
 .sys-empty,
 .sys-empty-inline {
   padding: 28px;
   border: 1px dashed var(--app-border);
-  border-radius: 14px;
-  text-align: center;
-  color: var(--app-text-soft);
+  @apply rounded-[14px] text-center text-(--app-text-soft);
 }
 
 .sys-error {
-  color: #ff453a;
+  @apply text-[#ff453a];
 }
 </style>

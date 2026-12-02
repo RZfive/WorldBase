@@ -44,13 +44,14 @@ function getHostLabel (url: string): string {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .web-search-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: 0.74em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .web-search-query {
@@ -58,8 +59,7 @@ function getHostLabel (url: string): string {
   padding: 8px 0;
   border-top: 1px solid var(--app-border);
   border-bottom: 1px solid var(--app-border);
-  color: var(--app-text);
-  font-size: 0.8em;
+  @apply text-foreground text-ui-caption;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -97,31 +97,27 @@ function getHostLabel (url: string): string {
 .web-search-rank {
   width: 18px;
   height: 18px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: 1px solid var(--app-border);
-  color: var(--app-text-muted);
-  font-size: 0.68em;
-  font-weight: 700;
+  @apply text-muted-foreground text-ui-caption font-bold;
 }
 
 .web-search-source {
   min-width: 0;
-  font-size: 0.74em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .web-search-link {
   display: block;
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: none;
-  font-size: 0.84em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
   line-height: 1.45;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -133,8 +129,7 @@ function getHostLabel (url: string): string {
 
 .web-search-snippet {
   margin: 6px 0 0;
-  color: var(--app-text-soft);
-  font-size: 0.78em;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.55;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -142,7 +137,6 @@ function getHostLabel (url: string): string {
 
 .web-search-empty {
   margin-top: 12px;
-  color: var(--app-text-muted);
-  font-size: 0.78em;
+  @apply text-muted-foreground text-ui-caption;
 }
 </style>

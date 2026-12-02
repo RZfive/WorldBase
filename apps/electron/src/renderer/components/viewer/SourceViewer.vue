@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiButton from '../ui/button/Button.vue'
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
@@ -153,7 +156,7 @@ watch(() => props.project.id, () => {
     <!-- File tree sidebar -->
     <aside class="sv-sidebar">
       <div class="sv-sidebar-header">
-        <button class="sv-back-btn" @click="emit('back')" :title="$t('viewer.back')">←</button>
+        <UiButton variant="secondary" size="sm" class="sv-back-btn" @click="emit('back')" :title="$t('viewer.back')">←</UiButton>
         <span class="sv-project-name">{{ project.name || project.id }}</span>
       </div>
       <div class="sv-file-tree">
@@ -168,8 +171,8 @@ watch(() => props.project.id, () => {
           @click="openFile(item)"
         >
           <span class="sv-tree-icon">
-            <template v-if="item.type === 'directory'">{{ expandedDirs.has(item.path) ? '📂' : '📁' }}</template>
-            <template v-else>📄</template>
+            <template v-if="item.type === 'directory'"><UiIconText :text="expandedDirs.has(item.path) ? 'svg:folder-open' : 'svg:folder'" /></template>
+            <template v-else><UiIcon name="document" /></template>
           </span>
           <span class="sv-tree-name">{{ item.name }}</span>
         </div>
@@ -194,7 +197,7 @@ watch(() => props.project.id, () => {
         </div>
       </template>
       <div v-else class="sv-placeholder">
-        <div class="sv-placeholder-icon">💻</div>
+        <div class="sv-placeholder-icon"><UiIcon name="laptop" /></div>
         <p>{{ $t('viewer.selectFile') }}</p>
       </div>
     </main>
@@ -202,11 +205,13 @@ watch(() => props.project.id, () => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .source-viewer {
   display: flex;
   height: 100%;
   background: #0a0c10;
-  color: #e4e4e7;
+  @apply text-[#e4e4e7];
 }
 
 /* ---- Sidebar ---- */
@@ -230,30 +235,18 @@ watch(() => props.project.id, () => {
 
 .sv-back-btn {
   width: 30px;
-  height: 30px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(148, 163, 184, 0.14);
-  color: #94a3b8;
-  cursor: pointer;
-  font-size: 0.9em;
+  @apply cursor-pointer;
   transition: all 0.12s;
 }
 .sv-back-btn:hover {
-  background: rgba(56, 189, 248, 0.14);
-  color: #e2e8f0;
+  @apply text-[#e2e8f0];
 }
 
 .sv-project-name {
-  font-size: 0.85em;
-  font-weight: 600;
-  color: #7dd3fc;
-  white-space: nowrap;
+  @apply text-ui-caption font-semibold text-[#7dd3fc] whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .sv-file-tree {
@@ -263,28 +256,26 @@ watch(() => props.project.id, () => {
 }
 
 .sv-file-tree::-webkit-scrollbar { width: 4px; }
-.sv-file-tree::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); border-radius: 4px; }
+.sv-file-tree::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[4px]; }
 
 .sv-tree-item {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
-  font-size: 0.82em;
-  cursor: pointer;
-  color: #cbd5e1;
+  @apply text-ui-caption cursor-pointer text-[#cbd5e1];
   transition: background 0.1s;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .sv-tree-item:hover { background: rgba(255, 255, 255, 0.04); }
-.sv-tree-item.sv-active { background: rgba(56, 189, 248, 0.12); color: #f8fafc; }
-.sv-tree-item.sv-dir { color: #94a3b8; }
-.sv-tree-icon { font-size: 0.9em; flex-shrink: 0; }
-.sv-tree-name { overflow: hidden; text-overflow: ellipsis; }
-.sv-tree-empty { padding: 24px 16px; color: #475569; text-align: center; font-size: 0.82em; }
+.sv-tree-item.sv-active { background: rgba(56, 189, 248, 0.12); @apply text-[#f8fafc]; }
+.sv-tree-item.sv-dir { @apply text-[#94a3b8]; }
+.sv-tree-icon { @apply text-[length:0.9em]; flex-shrink: 0; }
+.sv-tree-name { overflow: hidden; @apply text-ellipsis; }
+.sv-tree-empty { padding: 24px 16px; @apply text-[#475569] text-center text-ui-caption; }
 
 /* ---- Code panel ---- */
 .sv-code-panel {
@@ -306,26 +297,22 @@ watch(() => props.project.id, () => {
 }
 
 .sv-file-path {
-  font-size: 0.8em;
-  color: #94a3b8;
+  @apply text-ui-caption text-[#94a3b8];
   font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
 }
 
 .sv-line-info {
-  font-size: 0.72em;
-  color: #475569;
+  @apply text-ui-caption text-[#475569];
 }
 
 .sv-error {
   padding: 16px;
-  color: #fda4af;
-  font-size: 0.85em;
+  @apply text-[#fda4af] text-ui-caption;
 }
 
 .sv-loading {
   padding: 16px;
-  color: #64748b;
-  font-size: 0.85em;
+  @apply text-[#64748b] text-ui-caption;
 }
 
 .sv-code-wrapper {
@@ -336,7 +323,7 @@ watch(() => props.project.id, () => {
 }
 
 .sv-code-wrapper::-webkit-scrollbar { width: 6px; height: 6px; }
-.sv-code-wrapper::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); border-radius: 4px; }
+.sv-code-wrapper::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[4px]; }
 .sv-code-wrapper::-webkit-scrollbar-corner { background: transparent; }
 
 .sv-line-numbers {
@@ -354,12 +341,13 @@ watch(() => props.project.id, () => {
 }
 
 .sv-line-numbers span {
-  font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
-  font-size: 0.78em;
+  font-family: var(--font-ui);
+  @apply text-[length:0.78em];
   line-height: 1.6;
-  color: #3b4252;
+  @apply text-[#3b4252];
   min-width: 2.5em;
-  text-align: right;
+  @apply text-right;
+  font-variant-numeric: tabular-nums;
 }
 
 .sv-pre {
@@ -372,7 +360,7 @@ watch(() => props.project.id, () => {
 
 .sv-pre code {
   font-family: 'SF Mono', 'Cascadia Code', 'Fira Code', monospace;
-  font-size: 0.82em;
+  @apply text-ui-caption;
   line-height: 1.6;
   background: transparent !important;
   padding: 0 !important;
@@ -386,16 +374,16 @@ watch(() => props.project.id, () => {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #475569;
+  @apply text-[#475569];
 }
 
 .sv-placeholder-icon {
-  font-size: 2.4em;
+  @apply text-[length:2.4em];
   opacity: 0.5;
 }
 
 .sv-placeholder p {
   margin: 0;
-  font-size: 0.9em;
+  @apply text-ui-caption;
 }
 </style>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -47,45 +49,47 @@ function onKeyDown (event: KeyboardEvent): void {
 
 <template>
   <div class="message-edit-box">
-    <textarea
+    <UiTextarea as-child><textarea
       ref="textareaRef"
       v-model="text"
       class="message-edit-textarea"
       rows="4"
       :disabled="props.busy"
       @keydown="onKeyDown"
-    />
+    /></UiTextarea>
     <div v-if="props.hasImages" class="message-edit-hint">{{ $t('chatUi.editImagesKeptHint') }}</div>
     <div class="message-edit-actions">
-      <button
+      <UiButton variant="default" size="sm"
         class="message-edit-btn primary"
         type="button"
         :disabled="!canSubmit"
         @click="submit('fork')"
       >
         {{ $t('chatUi.editResendFork') }}
-      </button>
-      <button
+      </UiButton>
+      <UiButton variant="secondary" size="sm"
         class="message-edit-btn"
         type="button"
         :disabled="!canSubmit"
         @click="submit('inplace')"
       >
         {{ $t('chatUi.editResendInPlace') }}
-      </button>
-      <button
+      </UiButton>
+      <UiButton variant="ghost" size="sm"
         class="message-edit-btn ghost"
         type="button"
         :disabled="props.busy"
         @click="emit('cancel')"
       >
         {{ $t('chatUi.editCancel') }}
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-edit-box {
   width: 100%;
   display: flex;
@@ -93,34 +97,17 @@ function onKeyDown (event: KeyboardEvent): void {
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--app-accent);
-  border-radius: 14px;
-  background: var(--app-input-bg);
+  @apply rounded-[14px] [background:var(--app-input-bg)];
 }
 
 .message-edit-textarea {
   box-sizing: border-box;
   width: 100%;
   resize: vertical;
-  min-height: 88px;
-  max-height: 320px;
-  padding: 8px 10px;
-  border: 1px solid var(--app-input-border);
-  border-radius: 10px;
-  background: var(--app-panel);
-  color: var(--app-text);
-  font-family: var(--chat-font-family);
-  font-size: var(--chat-font-size);
-  line-height: 1.5;
-  outline: none;
-}
-
-.message-edit-textarea:focus {
-  border-color: var(--app-accent);
 }
 
 .message-edit-hint {
-  font-size: 0.75rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .message-edit-actions {
@@ -131,28 +118,11 @@ function onKeyDown (event: KeyboardEvent): void {
 }
 
 .message-edit-btn {
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--app-border);
-  background: transparent;
-  color: var(--app-text);
-  font-size: 0.8rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .message-edit-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.message-edit-btn.primary {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft, var(--app-accent));
-  color: var(--app-text-strong);
-  font-weight: 700;
-}
-
-.message-edit-btn.ghost {
-  color: var(--app-text-muted);
+  @apply cursor-not-allowed;
 }
 </style>

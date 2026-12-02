@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { TodoItem } from "../types";
@@ -112,7 +113,7 @@ function toggleCollapsed(): void {
         </div>
       </Transition>
 
-      <button
+      <UiButton variant="ghost" size="row"
         class="todo-strip"
         type="button"
         :aria-expanded="!collapsed"
@@ -147,12 +148,14 @@ function toggleCollapsed(): void {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </span>
-      </button>
+      </UiButton>
     </div>
   </section>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .todo-shell {
   --todo-panel-max-width: 480px;
   position: static;
@@ -195,29 +198,14 @@ function toggleCollapsed(): void {
   grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   gap: 8px;
   align-items: center;
-  border: 1px solid
-    color-mix(in srgb, var(--app-accent) 16%, var(--app-border-strong));
-  border-radius: 13px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-1);
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.todo-strip:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border-strong));
-  background: color-mix(in srgb, var(--app-accent-soft) 34%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 .todo-strip-title {
   min-width: 0;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply text-(--app-text-strong) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.8rem;
-  font-weight: 700;
+  @apply text-ellipsis text-ui-caption font-bold;
 }
 
 .todo-strip-status,
@@ -226,23 +214,21 @@ function toggleCollapsed(): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .todo-strip-status.in-progress {
-  color: var(--app-accent);
+  @apply text-ui-accent;
   border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border-strong));
-  background: var(--app-accent-soft);
+  @apply [background:var(--app-accent-soft)];
 }
 
 .todo-strip-status.completed {
-  color: var(--app-success);
+  @apply text-(--app-success);
   border-color: color-mix(in srgb, var(--app-success) 28%, var(--app-border-strong));
   background: color-mix(in srgb, var(--app-success) 12%, var(--app-panel));
 }
@@ -250,15 +236,15 @@ function toggleCollapsed(): void {
 .todo-live-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-text-faint);
+  @apply [background:var(--app-text-faint)];
 }
 
 .todo-live-dot.active {
   border-color: color-mix(in srgb, var(--app-accent) 34%, var(--app-border-strong));
-  background: var(--app-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 14%, transparent);
+  @apply [background:var(--app-accent)];
+  box-shadow: none;
 }
 
 .todo-toggle {
@@ -267,10 +253,9 @@ function toggleCollapsed(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
+  @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
     transform 0.18s ease,
     color 0.18s ease,
@@ -282,7 +267,7 @@ function toggleCollapsed(): void {
 }
 
 .todo-float.expanded .todo-toggle {
-  color: var(--app-accent);
+  @apply text-ui-accent;
   border-color: color-mix(
     in srgb,
     var(--app-accent) 28%,
@@ -297,8 +282,7 @@ function toggleCollapsed(): void {
   padding: 10px;
   border: 1px solid
     color-mix(in srgb, var(--app-accent) 16%, var(--app-border-strong));
-  border-radius: 8px;
-  background: var(--app-panel-strong);
+  @apply rounded-sm [background:var(--app-panel-strong)];
   overflow: hidden;
 }
 
@@ -308,16 +292,15 @@ function toggleCollapsed(): void {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
 }
 
 .todo-progress-track {
   height: 4px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   overflow: hidden;
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .todo-progress-bar {
@@ -350,9 +333,9 @@ function toggleCollapsed(): void {
   gap: 10px;
   align-items: center;
   padding: 8px 10px;
-  border-radius: 8px;
+  @apply rounded-sm;
   border: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .todo-item.in-progress {
@@ -368,32 +351,25 @@ function toggleCollapsed(): void {
 .todo-item-index {
   width: 20px;
   height: 20px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.66rem;
-  font-weight: 700;
-  color: var(--app-text-muted);
-  background: var(--app-panel-strong);
+  @apply text-ui-caption font-bold text-muted-foreground [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
 }
 
 .todo-item-title {
-  font-size: 0.76rem;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
 }
 
 .todo-item-status {
   display: inline-flex;
   align-items: center;
   padding: 4px 8px;
-  border-radius: 999px;
-  font-size: 0.66rem;
-  font-weight: 600;
+  @apply rounded-[999px] text-ui-caption font-semibold;
   border: 1px solid var(--app-border-strong);
-  color: var(--app-text-muted);
-  background: var(--app-panel-strong);
+  @apply text-muted-foreground [background:var(--app-panel-strong)];
 }
 
 .todo-item-status.in-progress {
@@ -402,8 +378,7 @@ function toggleCollapsed(): void {
     var(--app-accent) 24%,
     var(--app-border-strong)
   );
-  color: var(--app-accent);
-  background: var(--app-accent-soft);
+  @apply text-ui-accent [background:var(--app-accent-soft)];
 }
 
 .todo-item-status.completed {
@@ -412,7 +387,7 @@ function toggleCollapsed(): void {
     var(--app-success) 22%,
     var(--app-border-strong)
   );
-  color: var(--app-success);
+  @apply text-(--app-success);
   background: color-mix(in srgb, var(--app-success) 12%, var(--app-panel));
 }
 

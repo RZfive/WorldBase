@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -124,7 +126,7 @@ onMounted(async () => {
       <p class="cost-section-hint">{{ $t('settings.cost.budgetHint') }}</p>
       <div class="budget-row">
         <span class="budget-label">$</span>
-        <input
+        <UiInput as-child><input
           v-model="budgetLimit"
           type="number"
           step="0.01"
@@ -133,7 +135,7 @@ onMounted(async () => {
           class="cost-input budget-input"
           :disabled="loading"
           @change="onBudgetChange"
-        >
+        ></UiInput>
       </div>
     </div>
 
@@ -152,36 +154,36 @@ onMounted(async () => {
           <span class="col-action"></span>
         </div>
         <div v-for="(entry, index) in pricingEntries" :key="entry.model" class="pricing-row">
-          <input
+          <UiInput as-child><input
             :value="entry.model"
             class="cost-input col-model"
             @change="updateEntry(index, 'model', ($event.target as HTMLInputElement).value); saveSettings()"
-          >
-          <input
+          ></UiInput>
+          <UiInput as-child><input
             :value="entry.inputPerMillion"
             type="number"
             step="0.01"
             min="0"
             class="cost-input col-price"
             @change="updateEntry(index, 'inputPerMillion', ($event.target as HTMLInputElement).value); saveSettings()"
-          >
-          <input
+          ></UiInput>
+          <UiInput as-child><input
             :value="entry.outputPerMillion"
             type="number"
             step="0.01"
             min="0"
             class="cost-input col-price"
             @change="updateEntry(index, 'outputPerMillion', ($event.target as HTMLInputElement).value); saveSettings()"
-          >
-          <input
+          ></UiInput>
+          <UiInput as-child><input
             :value="entry.cacheReadPerMillion"
             type="number"
             step="0.01"
             min="0"
             class="cost-input col-price"
             @change="updateEntry(index, 'cacheReadPerMillion', ($event.target as HTMLInputElement).value); saveSettings()"
-          >
-          <button class="remove-btn" @click="removePricingEntry(index)" :title="$t('settings.cost.deleteTitle')">✕</button>
+          ></UiInput>
+          <UiButton variant="ghost" size="icon-sm" class="remove-btn" @click="removePricingEntry(index)" :title="$t('settings.cost.deleteTitle')">✕</UiButton>
         </div>
       </div>
 
@@ -190,11 +192,11 @@ onMounted(async () => {
       </div>
 
       <div class="pricing-add">
-        <input v-model="newModel" :placeholder="$t('settings.cost.modelPlaceholder')" class="cost-input col-model">
-        <input v-model="newInput" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.inputPlaceholder')" class="cost-input col-price">
-        <input v-model="newOutput" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.outputPlaceholder')" class="cost-input col-price">
-        <input v-model="newCacheRead" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.cachePlaceholder')" class="cost-input col-price">
-        <button class="add-btn" @click="addPricingEntry" :disabled="!newModel.trim()">{{ $t('settings.cost.add') }}</button>
+        <UiInput as-child><input v-model="newModel" :placeholder="$t('settings.cost.modelPlaceholder')" class="cost-input col-model"></UiInput>
+        <UiInput as-child><input v-model="newInput" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.inputPlaceholder')" class="cost-input col-price"></UiInput>
+        <UiInput as-child><input v-model="newOutput" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.outputPlaceholder')" class="cost-input col-price"></UiInput>
+        <UiInput as-child><input v-model="newCacheRead" type="number" step="0.01" min="0" :placeholder="$t('settings.cost.cachePlaceholder')" class="cost-input col-price"></UiInput>
+        <UiButton variant="secondary" size="sm" class="add-btn" @click="addPricingEntry" :disabled="!newModel.trim()">{{ $t('settings.cost.add') }}</UiButton>
       </div>
     </div>
 
@@ -208,13 +210,15 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .cost-root {
   height: 100%;
   display: flex;
   flex-direction: column;
   padding: 20px 28px;
   overflow-y: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .cost-header {
@@ -225,25 +229,22 @@ onMounted(async () => {
 
 .cost-title {
   margin: 0;
-  font-size: 1.1em;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .cost-desc {
   margin: 0;
-  font-size: 0.85em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .cost-feedback {
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
   margin-top: 2px;
 }
 
 .cost-separator {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 16px 0;
 }
 
@@ -255,15 +256,12 @@ onMounted(async () => {
 
 .cost-section-title {
   margin: 0;
-  font-size: 0.95em;
-  font-weight: 600;
-  color: var(--app-text);
+  @apply text-ui-body font-semibold text-foreground;
 }
 
 .cost-section-hint {
   margin: 0;
-  font-size: 0.78em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   line-height: 1.5;
 }
 
@@ -274,27 +272,11 @@ onMounted(async () => {
 }
 
 .budget-label {
-  font-size: 0.9em;
-  color: var(--app-text-muted);
-  font-weight: 500;
+  @apply text-ui-caption text-muted-foreground font-medium;
 }
 
 .budget-input {
   max-width: 120px;
-}
-
-.cost-input {
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-input-border);
-  border-radius: 6px;
-  color: var(--app-text);
-  padding: 6px 8px;
-  font-size: 0.82em;
-}
-
-.cost-input:focus {
-  outline: none;
-  border-color: var(--app-accent);
 }
 
 .pricing-table {
@@ -308,9 +290,7 @@ onMounted(async () => {
   display: flex;
   gap: 8px;
   padding: 4px 8px;
-  font-size: 0.75em;
-  color: var(--app-text-faint);
-  font-weight: 500;
+  @apply text-ui-caption text-(--app-text-faint) font-medium;
 }
 
 .pricing-row {
@@ -327,8 +307,7 @@ onMounted(async () => {
 }
 
 .pricing-empty {
-  font-size: 0.82em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   padding: 12px 0;
 }
 
@@ -350,34 +329,17 @@ onMounted(async () => {
 
 .remove-btn {
   width: 28px;
-  height: 28px;
-  background: transparent;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  font-size: 0.75em;
+  @apply cursor-pointer;
   display: flex;
-  align-items: center;
-  justify-content: center;
   transition: all 0.12s;
 }
 
 .remove-btn:hover {
-  border-color: #ef4444;
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.1);
+  @apply text-[#ef4444];
 }
 
 .add-btn {
-  padding: 6px 14px;
-  background: var(--app-accent);
-  border: none;
-  border-radius: 6px;
-  color: #fff;
-  font-size: 0.82em;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
   transition: opacity 0.12s;
 }
 
@@ -387,18 +349,16 @@ onMounted(async () => {
 
 .add-btn:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .cost-note {
-  font-size: 0.82em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.5;
 }
 
 .cost-note-title {
-  font-weight: 600;
-  color: var(--app-text-soft);
+  @apply font-semibold text-(--app-text-soft);
   margin-bottom: 4px;
   display: block;
 }

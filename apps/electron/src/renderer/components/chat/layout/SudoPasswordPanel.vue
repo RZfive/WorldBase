@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { ref, watch } from 'vue'
 import type { SudoPasswordRequestPayload } from '../panel/types'
 
@@ -66,14 +69,14 @@ function toggleCollapsed (): void {
           <div class="sudo-detail-head">
             <span>{{ $t('chatUi.sudoPassword') }}</span>
             <span v-if="props.pendingCount > 1">{{ $t('chatUi.sudoPendingQueue', { count: props.pendingCount }) }}</span>
-            <span v-else>{{ $t('chatUi.sudoWaitingInput') }}</span>
+            <span v-else><UiIconText :text="$t('chatUi.sudoWaitingInput')" /></span>
           </div>
 
           <div class="sudo-detail-title">{{ $t('chatUi.sudoCommandRequiresPermission') }}</div>
           <pre class="sudo-detail-body">{{ truncate(props.request.command) }}</pre>
 
           <div class="sudo-input-row">
-            <input
+            <UiInput as-child><input
               v-model="passwordInput"
               class="sudo-password-input"
               type="password"
@@ -81,18 +84,18 @@ function toggleCollapsed (): void {
               autocomplete="current-password"
               @keydown.enter="confirm"
               @keydown.esc="cancel"
-            />
+            /></UiInput>
           </div>
 
           <div class="sudo-actions">
-            <button class="sudo-btn cancel" type="button" @click="cancel">
+            <UiButton variant="secondary" size="sm" class="sudo-btn cancel" type="button" @click="cancel">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
               </svg>
               {{ $t('common.cancel') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="default" size="sm"
               class="sudo-btn confirm"
               type="button"
               :disabled="!passwordInput"
@@ -102,12 +105,12 @@ function toggleCollapsed (): void {
                 <polyline points="20 6 9 17 4 12"/>
               </svg>
               {{ $t('common.confirm') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </Transition>
 
-      <button
+      <UiButton variant="ghost" size="row"
         class="sudo-strip"
         type="button"
         :aria-expanded="!collapsed"
@@ -130,12 +133,14 @@ function toggleCollapsed (): void {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </span>
-      </button>
+      </UiButton>
     </div>
   </section>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .sudo-shell {
   --sudo-panel-max-width: 560px;
   position: static;
@@ -175,18 +180,7 @@ function toggleCollapsed (): void {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
-  border: 1px solid color-mix(in srgb, var(--app-danger) 42%, var(--app-border-strong));
-  border-radius: 13px;
-  background: var(--app-panel);
-  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16);
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.sudo-strip:hover {
-  border-color: color-mix(in srgb, #ef4444 60%, var(--app-border-strong));
-  background: color-mix(in srgb, rgba(239, 68, 68, 0.14) 60%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 @keyframes sudo-strip-pulse {
@@ -199,28 +193,25 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid color-mix(in srgb, #ef4444 40%, var(--app-border-strong));
   background: rgba(239, 68, 68, 0.16);
-  color: #b91c1c;
-  font-size: 0.68rem;
+  @apply text-[#b91c1c] text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 :global(:root[data-theme='dark'] .sudo-strip-status) {
-  color: #fca5a5;
+  @apply text-[#fca5a5];
 }
 
 .sudo-strip-title {
   min-width: 0;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply text-(--app-text-strong) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.78rem;
+  @apply text-ellipsis text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
-  font-weight: 700;
+  @apply font-bold;
 }
 
 .sudo-strip-count {
@@ -228,13 +219,11 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .sudo-toggle {
@@ -243,10 +232,9 @@ function toggleCollapsed (): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
+  @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
     transform 0.18s ease,
     color 0.18s ease,
@@ -260,9 +248,7 @@ function toggleCollapsed (): void {
 .sudo-detail {
   padding: 12px;
   border: 1px solid color-mix(in srgb, #ef4444 38%, var(--app-border-strong));
-  border-radius: 12px;
-  background: var(--app-panel);
-  box-shadow: var(--app-shadow);
+  @apply rounded-md [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -272,17 +258,14 @@ function toggleCollapsed (): void {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .sudo-detail-title {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
   line-height: 1.5;
   margin-bottom: 8px;
 }
@@ -291,10 +274,7 @@ function toggleCollapsed (): void {
   margin: 0 0 12px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.78rem;
+  @apply rounded-[10px] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -311,21 +291,8 @@ function toggleCollapsed (): void {
 
 .sudo-password-input {
   width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  font-size: 0.84rem;
-  outline: none;
   box-sizing: border-box;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.sudo-password-input:focus {
-  border-color: #ef4444;
-  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.16);
 }
 
 .sudo-actions {
@@ -338,45 +305,18 @@ function toggleCollapsed (): void {
 
 .sudo-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   min-width: 96px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 8px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.15s ease;
-  border: 1px solid var(--app-border-strong);
-}
-
-.sudo-btn.cancel {
-  background: var(--app-panel);
-  color: var(--app-text);
 }
 
 .sudo-btn.cancel:hover {
-  border-color: #ef4444;
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.08);
-}
-
-.sudo-btn.confirm {
-  background: #ef4444;
-  border-color: #ef4444;
-  color: #ffffff;
-}
-
-.sudo-btn.confirm:hover:not(:disabled) {
-  background: #dc2626;
-  border-color: #dc2626;
+  @apply text-[#ef4444];
 }
 
 .sudo-btn.confirm:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .sudo-expand-enter-active,

@@ -845,7 +845,7 @@ test('browser chrome and guest pages follow the resolved application theme', asy
   assert.match(themeSync, /setBrowserPageTheme/, 'the guest theme must be sent through the page theme bridge')
   assert.match(themeSync, /autoDarkMode: colorScheme === "dark"/, 'dark mode must enable the light-site fallback')
   assert.match(browserSource, /attributeFilter: \["data-theme"\]/, 'theme changes must be forwarded live')
-  assert.match(browserSource, /\.browser-view-url-input \{[\s\S]*var\(--app-input-bg\)/, 'the address bar must use theme tokens')
+  assert.match(browserSource, /<UiInput as-child><input[\s\S]*?class="browser-view-url-input"/, 'the address bar uses the shared themed Input')
   assert.match(browserSource, /\.browser-view-stage \{[\s\S]*var\(--app-main-surface\)/, 'the webview stage must use theme tokens')
 })
 

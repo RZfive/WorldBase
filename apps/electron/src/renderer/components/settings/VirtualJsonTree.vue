@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -303,15 +304,15 @@ watch([totalHeight, viewportHeight], () => {
     <div class="json-tree-toolbar">
       <span class="json-tree-meta">{{ rootSummary }} · {{ $t('settings.jsonTree.visibleNodes', { count: rows.length }) }}</span>
       <div v-if="rows.length > 0" class="json-tree-actions">
-        <button type="button" class="json-tree-action" :disabled="expandingAll || !hasCollapsedRows" @click="expandOneLevel">
+        <UiButton variant="ghost" size="row" type="button" class="json-tree-action" :disabled="expandingAll || !hasCollapsedRows" @click="expandOneLevel">
           {{ $t('settings.jsonTree.expandOneLevel') }}
-        </button>
-        <button type="button" class="json-tree-action" :disabled="expandingAll || !hasCollapsedRows" @click="expandAll">
+        </UiButton>
+        <UiButton variant="ghost" size="row" type="button" class="json-tree-action" :disabled="expandingAll || !hasCollapsedRows" @click="expandAll">
           {{ expandingAll ? $t('settings.jsonTree.expandingAll') : $t('settings.jsonTree.expandAll') }}
-        </button>
-        <button type="button" class="json-tree-action" :disabled="!hasExpandedRows && !expandingAll" @click="collapseAll">
+        </UiButton>
+        <UiButton variant="ghost" size="row" type="button" class="json-tree-action" :disabled="!hasExpandedRows && !expandingAll" @click="collapseAll">
           {{ $t('settings.jsonTree.collapseAll') }}
-        </button>
+        </UiButton>
       </div>
     </div>
 
@@ -334,7 +335,7 @@ watch([totalHeight, viewportHeight], () => {
           :title="row.label ? `${row.label}: ${row.text}` : row.text"
           @click="row.expandable && togglePath(row.path)"
         >
-          <button
+          <UiButton variant="ghost" size="row"
             v-if="row.expandable"
             type="button"
             class="json-tree-toggle"
@@ -342,7 +343,7 @@ watch([totalHeight, viewportHeight], () => {
             @click.stop="togglePath(row.path)"
           >
             {{ row.expanded ? '▾' : '▸' }}
-          </button>
+          </UiButton>
           <span v-else class="json-tree-toggle json-tree-toggle-placeholder"></span>
 
           <span v-if="row.label" class="json-tree-key">{{ row.label }}</span>
@@ -355,6 +356,8 @@ watch([totalHeight, viewportHeight], () => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .json-tree {
   --json-tree-bg: var(--app-panel-strong);
   --json-tree-toolbar-bg: var(--app-panel-muted);
@@ -365,8 +368,7 @@ watch([totalHeight, viewportHeight], () => {
   --json-tree-number-color: #86efac;
   --json-tree-null-color: #fca5a5;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--json-tree-bg);
+  @apply rounded-[10px] [background:var(--json-tree-bg)];
   overflow: hidden;
 }
 
@@ -388,12 +390,11 @@ watch([totalHeight, viewportHeight], () => {
   gap: 12px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--json-tree-toolbar-bg);
+  @apply [background:var(--json-tree-toolbar-bg)];
 }
 
 .json-tree-meta {
-  font-size: 0.74em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .json-tree-actions {
@@ -403,30 +404,23 @@ watch([totalHeight, viewportHeight], () => {
 }
 
 .json-tree-action {
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-main-surface);
-  color: var(--app-text-soft);
-  font-size: 0.72em;
   padding: 4px 10px;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 
 .json-tree-action:hover:not(:disabled) {
-  border-color: var(--app-border-strong);
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .json-tree-action:disabled {
   opacity: 0.55;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .json-tree-viewport {
   overflow: auto;
-  background: var(--json-tree-bg);
+  @apply [background:var(--json-tree-bg)];
 }
 
 .json-tree-spacer {
@@ -443,71 +437,66 @@ watch([totalHeight, viewportHeight], () => {
   gap: 6px;
   padding-right: 12px;
   font-family: 'SFMono-Regular', 'Consolas', monospace;
-  font-size: 0.76em;
+  @apply text-ui-caption;
   line-height: 1;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .json-tree-row.clickable {
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .json-tree-row:hover {
-  background: var(--json-tree-hover-bg);
+  @apply [background:var(--json-tree-hover-bg)];
 }
 
 .json-tree-row.root {
-  font-weight: 600;
-  background: var(--json-tree-root-bg);
+  @apply font-semibold [background:var(--json-tree-root-bg)];
 }
 
 .json-tree-toggle {
   width: 16px;
-  border: none;
   padding: 0;
-  background: transparent;
-  color: var(--app-text-muted);
-  font: inherit;
-  cursor: pointer;
+  @apply cursor-pointer;
   flex-shrink: 0;
 }
 
 .json-tree-toggle-placeholder {
-  cursor: default;
+  @apply cursor-default;
 }
 
 .json-tree-key {
-  color: var(--json-tree-key-color);
+  @apply text-(--json-tree-key-color);
   flex-shrink: 0;
 }
 
 .json-tree-colon {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   flex-shrink: 0;
 }
 
 .json-tree-value {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .kind-string .json-tree-value {
-  color: var(--json-tree-string-color);
+  @apply text-(--json-tree-string-color);
 }
 
 .kind-number .json-tree-value,
 .kind-boolean .json-tree-value {
-  color: var(--json-tree-number-color);
+  @apply text-(--json-tree-number-color);
 }
 
 .kind-null .json-tree-value,
 .kind-undefined .json-tree-value {
-  color: var(--json-tree-null-color);
+  @apply text-(--json-tree-null-color);
 }
 
 .kind-array .json-tree-value,
 .kind-object .json-tree-value {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 </style>

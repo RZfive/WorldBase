@@ -53,6 +53,8 @@ const statusLabel = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .peer-mention-message {
   width: 100%;
 }
@@ -64,9 +66,9 @@ const statusLabel = computed(() => {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  @apply rounded-sm;
   background: var(--app-panel-2, var(--app-panel));
-  color: var(--app-text);
+  @apply text-foreground;
 }
 .peer-message-card.failed,
 .peer-message-card.timeout,
@@ -81,23 +83,19 @@ const statusLabel = computed(() => {
   margin-bottom: 8px;
 }
 .peer-message-badge {
-  font-size: 0.66em;
+  @apply text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--app-accent-strong);
+  letter-spacing: normal;
+  @apply uppercase text-(--app-accent-strong);
 }
 .peer-message-route {
-  font-size: 0.8em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
 }
-.peer-message-error { color: var(--app-danger); font-size: 0.8em; overflow-wrap: anywhere; }
+.peer-message-error { @apply text-(--app-danger) text-ui-caption; overflow-wrap: anywhere; }
 .peer-message-status {
-  font-size: 0.68em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
-.peer-message-status[data-status="completed"] { color: #2f7a4a; }
+.peer-message-status[data-status="completed"] { @apply text-[#2f7a4a]; }
 .peer-message-exchange {
   display: flex;
   flex-direction: column;
@@ -111,13 +109,11 @@ const statusLabel = computed(() => {
   border-top-color: color-mix(in srgb, var(--app-accent) 25%, var(--app-border));
 }
 .peer-message-turn-label {
-  font-size: 0.72em;
-  font-weight: 700;
-  color: var(--app-accent-strong);
+  @apply text-ui-caption font-bold text-(--app-accent-strong);
   margin-bottom: 4px;
 }
 .peer-message-turn-body {
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 </style>

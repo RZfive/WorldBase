@@ -1,0 +1,834 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import fs from "node:fs/promises";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const require = createRequire(import.meta.url);
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const reservation = net.createServer();
+await new Promise((resolve) => reservation.listen(0, "127.0.0.1", resolve));
+const debugPort = reservation.address().port;
+await new Promise((resolve) => reservation.close(resolve));
+const server = await createServer({
+  root,
+  logLevel: "error",
+  server: { host: "127.0.0.1", port: 0 },
+  optimizeDeps: {
+    entries: [
+      "tests/ui/fixture.html",
+      "tests/ui/business.html",
+      "preview-ui.html",
+    ],
+  },
+});
+await server.listen();
+const port = server.httpServer.address().port;
+const env = {
+  ...process.env,
+  WORLDBASE_UI_TEST_URL: `http://127.0.0.1:${port}/tests/ui/fixture.html`,
+};
+delete env.ELECTRON_RUN_AS_NODE;
+const electron = spawn(
+  require("electron"),
+  [
+    path.join(root, "tests/ui/electron-harness.cjs"),
+    `--remote-debugging-port=${debugPort}`,
+  ],
+  { env, stdio: ["ignore", "pipe", "pipe"] },
+);
+let diagnostics = "";
+electron.stderr.on("data", (chunk) => {
+  diagnostics = (diagnostics + chunk).slice(-12000);
+});
+let ws;
+const deadline = setTimeout(() => {
+  console.error("UI browser tests timed out\n" + diagnostics);
+  electron.kill();
+  process.exitCode = 1;
+}, 90000);
+try {
+  let page;
+  for (let attempt = 0; attempt < 200 && !page; attempt++) {
+    if (electron.exitCode !== null)
+      throw new Error(`Electron exited: ${diagnostics}`);
+    try {
+      page = (
+        await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()
+      ).find((target) => target.type === "page");
+    } catch {}
+    if (!page) await pause(50);
+  }
+  assert.ok(page, "Electron creates a test page");
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+  let id = 0;
+  const fileChooserEvents = [];
+  const pending = new Map();
+  ws.onclose = () => {
+    for (const job of pending.values())
+      job.reject(new Error("Electron debugger disconnected"));
+    pending.clear();
+  };
+  ws.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if(message.method === 'Page.fileChooserOpened') fileChooserEvents.push(message.params);
+    const job = pending.get(message.id);
+    if (!job) return;
+    pending.delete(message.id);
+    if (message.error) job.reject(new Error(JSON.stringify(message.error)));
+    else job.resolve(message.result);
+  };
+  const call = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      pending.set(++id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  const evaluate = async (expression) => {
+    const result = await call("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails)
+      throw new Error(
+        result.exceptionDetails.exception?.description ||
+          result.exceptionDetails.text,
+      );
+    return result.result.value;
+  };
+  let ready = false;
+  for (let attempt = 0; attempt < 200 && !ready; attempt++) {
+    try {
+      ready = await evaluate("Boolean(window.__uiTest)");
+    } catch {}
+    if (!ready) await pause(50);
+  }
+  assert.ok(ready, "Vue test fixture mounts");
+  console.log(
+    "Native control contracts:",
+    await evaluate("window.__uiTest.controls()"),
+  );
+  await evaluate("window.__uiTest.openDialog()");
+  await call("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Tab",
+    code: "Tab",
+    windowsVirtualKeyCode: 9,
+  });
+  await call("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Tab",
+    code: "Tab",
+    windowsVirtualKeyCode: 9,
+  });
+  assert.equal(await evaluate("window.__uiTest.checkTab()"), true);
+  await evaluate("window.__uiTest.openFloating()");
+  await call("Input.insertText", { text: "nested search" });
+  assert.equal(await evaluate("window.__uiTest.closeFloating()"), true);
+  await call("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await call("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  assert.equal(await evaluate("window.__uiTest.checkClosed()"), true);
+  await evaluate("window.__uiTest.openDialog()");
+  await call("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: 4,
+    y: 4,
+    button: "left",
+    clickCount: 1,
+  });
+  await call("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: 4,
+    y: 4,
+    button: "left",
+    clickCount: 1,
+  });
+  assert.equal(await evaluate("window.__uiTest.checkClosed()"), true);
+  await evaluate("window.__uiTest.legacyEscape()");
+  await call("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await call("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  assert.equal(await evaluate("window.__uiTest.checkLegacyEscape()"), true);
+  console.log(
+    "Dialog contracts: focus entry, Tab loop, nested teleported search, Escape, outside click, focus restoration and owner-controlled Escape passed",
+  );
+
+  const waitFor = async (expression) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      try {
+        if (await evaluate(expression)) return;
+      } catch {}
+      await pause(50);
+    }
+    throw new Error(
+      `Timed out: ${expression}\n${await evaluate("document.body.innerText.slice(0,1800)")}`,
+    );
+  };
+  const clickElement = async (expression) => {
+    const point = await evaluate(
+      `(() => { const element = (${expression}); element.scrollIntoView({ block: 'center' }); const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
+    );
+    await call("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      ...point,
+      button: "left",
+      clickCount: 1,
+    });
+    await call("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      ...point,
+      button: "left",
+      clickCount: 1,
+    });
+  };
+  await clickElement("document.querySelector('#select-trigger')");
+  await waitFor("Boolean(document.querySelector('[role=option]'))");
+  await clickElement(
+    "[...document.querySelectorAll('[role=option]')].find(el => el.textContent.trim() === '1')",
+  );
+  await waitFor("window.__uiTest.selectState() === 1");
+  await waitFor("!document.querySelector('[role=listbox]')");
+  await evaluate('window.__uiTest.setSelection(2)');
+  await waitFor("document.querySelector('#select-trigger').textContent.trim() === '2'");
+  await evaluate('window.__uiTest.disableSelection(true)');
+  await waitFor("document.querySelector('#select-trigger').disabled");
+  await evaluate('window.__uiTest.disableSelection(false);window.__uiTest.addSelection()');
+  await waitFor("!document.querySelector('#select-trigger').disabled");
+  await clickElement("document.querySelector('#select-trigger')");
+  await waitFor("document.querySelectorAll('[role=option]').length === 3");
+  await clickElement("[...document.querySelectorAll('[role=option]')].find(el => el.textContent.trim() === '3')");
+  await waitFor('window.__uiTest.selectState() === 3');
+  await waitFor("!document.querySelector('[role=listbox]')");
+  console.log('Native select bridge: popup preserves object-valued v-model, external changes, disabled state and dynamic options');
+  await call("Page.navigate", {
+    url: `http://127.0.0.1:${port}/preview-ui.html`,
+  });
+  await waitFor("document.querySelector('h1')?.textContent?.trim() === '界面组件'");
+  const typography = await evaluate(`Object.fromEntries([
+    ['pageTitle', 'h1'], ['sectionTitle', '[data-slot=card-title]'],
+    ['description', '[data-slot=card-description]'], ['label', '.ui-form-label'],
+    ['field', 'input[data-slot=input]'], ['button', '[data-slot=card-content] button']
+  ].map(([role, selector]) => {
+    const style = getComputedStyle(document.querySelector(selector))
+    return [role, [style.fontSize, style.lineHeight, style.fontWeight, style.letterSpacing]]
+  }))`);
+  assert.deepEqual(
+    typography,
+    {
+      pageTitle: ["20px", "28px", "600", "normal"],
+      sectionTitle: ["14px", "20px", "600", "normal"],
+      description: ["12px", "18px", "400", "normal"],
+      label: ["12px", "18px", "500", "normal"],
+      field: ["13px", "20px", "400", "normal"],
+      button: ["13px", "20px", "500", "normal"],
+    },
+    "custom font sizes survive class merging with colors",
+  );
+  const spacing = await evaluate(`(() => {
+    const fields = [...document.querySelectorAll('[data-slot=form-field]')]
+    const rect = element => element.getBoundingClientRect()
+    const button = text => [...document.querySelectorAll('[data-slot=button]')].find(el => el.textContent.trim() === text)
+    const padding = el => { const s = getComputedStyle(el); return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft] }
+    const card = document.querySelector('[data-slot=card]')
+    const header = card.querySelector('[data-slot=card-header]')
+    return {
+      labelGaps: fields.map(el => { const label = el.querySelector('label'); return rect(document.getElementById(label.htmlFor)).top - rect(label).bottom }),
+      fieldGaps: fields.slice(1).map((el, i) => rect(el).top - rect(fields[i]).bottom),
+      titleGap: rect(header.querySelector('[data-slot=card-description]')).top - rect(header.querySelector('[data-slot=card-title]')).bottom,
+      contentGap: rect(card.querySelector('[data-slot=card-content]')).top - rect(header).bottom,
+      panelInset: rect(header).left + parseFloat(getComputedStyle(header).paddingLeft) - rect(card).left,
+      buttons: Object.fromEntries(['保存更改','添加成员','筛选'].map(text => [text,padding(button(text))])),
+      iconPadding: padding(document.querySelector('button[aria-label=更多选项]'))
+    }
+  })()`);
+  assert.deepEqual(
+    spacing,
+    {
+      labelGaps: [8, 8, 8],
+      fieldGaps: [20, 20],
+      titleGap: 6,
+      contentGap: 20,
+      panelInset: 24,
+      buttons: {
+        保存更改: ["8px", "14px", "8px", "14px"],
+        添加成员: ["6px", "12px", "6px", "12px"],
+        筛选: ["5px", "10px", "5px", "10px"],
+      },
+      iconPadding: ["0px", "0px", "0px", "0px"],
+    },
+    "rendered spacing follows form, panel and button size tokens",
+  );
+  console.log("Typography and spacing:", { typography, spacing });
+  await evaluate(
+    "document.querySelector('[data-slot=checkbox]').scrollIntoView({block:'center'})",
+  );
+  const checkbox = await evaluate(`(() => {
+    const root = document.querySelector('[data-slot=checkbox]'), box = root.getBoundingClientRect(), tick = root.querySelector('svg').getBoundingClientRect()
+    const label = root.closest('label'), text = label.querySelector(':scope > span').getBoundingClientRect()
+    const pseudo = getComputedStyle(root, '::after')
+    return { box:[box.width,box.height], tick:[tick.width,tick.height], inset:[tick.x-box.x,tick.y-box.y], textGap:text.left-box.right, hitInset:pseudo.top, textSize:getComputedStyle(label).fontSize }
+  })()`);
+  assert.deepEqual(checkbox, {
+    box: [18, 18],
+    tick: [12, 12],
+    inset: [3, 3],
+    textGap: 10,
+    hitInset: "-8px",
+    textSize: "13px",
+  });
+  const beforeCheckbox = await evaluate(
+    "document.querySelector('[data-slot=checkbox]').getAttribute('aria-checked')",
+  );
+  const hitPoint = await evaluate(
+    `(() => { const r=document.querySelector('[data-slot=checkbox]').getBoundingClientRect(); return {x:r.x-4,y:r.y+r.height/2} })()`,
+  );
+  for (const type of ["mousePressed", "mouseReleased"])
+    await call("Input.dispatchMouseEvent", {
+      type,
+      ...hitPoint,
+      button: "left",
+      clickCount: 1,
+    });
+  await waitFor(
+    `document.querySelector('[data-slot=checkbox]').getAttribute('aria-checked') !== '${beforeCheckbox}'`,
+  );
+  await clickElement(
+    "document.querySelector('[data-slot=checkbox]').closest('label').querySelector(':scope > span')",
+  );
+  await waitFor(
+    `document.querySelector('[data-slot=checkbox]').getAttribute('aria-checked') === '${beforeCheckbox}'`,
+  );
+  await evaluate('document.querySelector("main").scrollTop = 0');
+  console.log(
+    "Checkbox: centered tick, expanded hit area and label click passed",
+    checkbox,
+  );
+  const pressKey = async (key, windowsVirtualKeyCode) => {
+    await call("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key,
+      code: key,
+      windowsVirtualKeyCode,
+    });
+    await call("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key,
+      code: key,
+      windowsVirtualKeyCode,
+    });
+  };
+  for (const theme of ["light", "dark"]) {
+    if ((await evaluate("document.documentElement.dataset.theme")) !== theme) {
+      await evaluate("document.querySelector('header button').click()");
+    }
+    await waitFor(`document.documentElement.dataset.theme === '${theme}'`);
+    assert.equal(
+      await evaluate(`(() => {
+      const card = getComputedStyle(document.querySelector('[data-slot=card]'))
+      const field = getComputedStyle(document.querySelector('input[data-slot=input]'))
+      const canvas = getComputedStyle(document.querySelector('main'))
+      return card.borderTopWidth === '0px' && card.boxShadow === 'none' && field.borderTopWidth === '0px' && field.boxShadow === 'none' && card.backgroundColor !== canvas.backgroundColor
+    })()`),
+      true,
+      `${theme}: flat surfaces use tone separation without borders or shadows`,
+    );
+    if (process.argv.includes("--screenshots")) {
+      await pause(200);
+      const shot = await call("Page.captureScreenshot", { format: "png" });
+      await fs.writeFile(
+        `/tmp/worldbase-ui-catalog-${theme}.png`,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    if (process.argv.includes("--screenshots")) {
+      await evaluate(
+        "document.querySelector('[data-slot=checkbox]').scrollIntoView({block:'center'})",
+      );
+      const clip = await evaluate(
+        `(() => { const r=document.querySelector('[data-slot=checkbox]').closest('[data-slot=card]').getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1} })()`,
+      );
+      const shot = await call("Page.captureScreenshot", {
+        format: "png",
+        clip,
+      });
+      await fs.writeFile(
+        `/tmp/worldbase-checkbox-${theme}.png`,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    await clickElement("document.querySelector('#execution-mode')");
+    await waitFor(
+      "Boolean(document.querySelector('[data-slot=select-content]'))",
+    );
+    await waitFor(
+      "getComputedStyle(document.querySelector('[data-slot=select-content]')).opacity === '1'",
+    );
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[role=listbox]').querySelectorAll('[role=option]').length",
+      ),
+      3,
+    );
+    assert.equal(
+      await evaluate(
+        "getComputedStyle(document.querySelector('#execution-mode')).boxShadow",
+      ),
+      "none",
+    );
+    const contrast = await evaluate(`(() => {
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1
+      const context = canvas.getContext('2d')
+      const rgba = value => { context.clearRect(0, 0, 1, 1); context.fillStyle = value; context.fillRect(0, 0, 1, 1); return [...context.getImageData(0, 0, 1, 1).data].map((v, i) => i === 3 ? v / 255 : v) }
+      const over = (a, b) => a.slice(0, 3).map((v, i) => v * a[3] + b[i] * (1 - a[3]))
+      const luminance = rgb => rgb.slice(0, 3).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+      const ratio = (a, b) => { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) }
+      const field = getComputedStyle(document.querySelector('input[data-slot=input]'))
+      const placeholder = getComputedStyle(document.querySelector('input[data-slot=input]'), '::placeholder')
+      const popup = getComputedStyle(document.querySelector('[data-slot=select-content]'))
+      const selected = getComputedStyle(document.querySelector('[role=option][data-state=checked]'))
+      const selectedBg = over(rgba(selected.backgroundColor), rgba(popup.backgroundColor))
+      return { field: ratio(rgba(field.color), rgba(field.backgroundColor)), placeholder: ratio(rgba(placeholder.color), rgba(field.backgroundColor)), selected: ratio(rgba(selected.color), selectedBg) }
+    })()`);
+    for (const [role, ratio] of Object.entries(contrast))
+      assert.ok(
+        ratio >= 4.5,
+        `${theme} ${role} text contrast ${ratio} must be >= 4.5`,
+      );
+    console.log(`${theme} text contrast:`, contrast);
+    if (process.argv.includes("--screenshots")) {
+      await pause(180);
+      const clip = await evaluate(`(() => {
+        const trigger = document.querySelector('#execution-mode').getBoundingClientRect()
+        const popup = document.querySelector('[data-slot=select-content]').getBoundingClientRect()
+        const x = Math.max(0, Math.min(trigger.x, popup.x) - 12)
+        const y = Math.max(0, Math.min(trigger.y, popup.y) - 32)
+        return { x, y, width: Math.max(trigger.right, popup.right) - x + 12, height: Math.max(trigger.bottom, popup.bottom) - y + 12, scale: 1 }
+      })()`);
+      const shot = await call("Page.captureScreenshot", {
+        format: "png",
+        clip,
+      });
+      await fs.writeFile(
+        `/tmp/worldbase-flat-select-${theme}.png`,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+    await pressKey("Escape", 27);
+    await waitFor("!document.querySelector('[data-slot=select-content]')");
+    assert.equal(
+      await evaluate("document.activeElement?.id"),
+      "execution-mode",
+      "Select restores trigger focus",
+    );
+  }
+  await clickElement("document.querySelector('#execution-mode')");
+  await waitFor("Boolean(document.querySelector('[role=option]'))");
+  await clickElement(
+    "[...document.querySelectorAll('[role=option]')].find(item => item.textContent.includes('严格模式'))",
+  );
+  await waitFor(
+    "document.querySelector('#execution-mode').textContent.includes('严格模式')",
+  );
+  await pressKey("ArrowDown", 40);
+  await waitFor("Boolean(document.querySelector('[role=option]'))");
+  await pressKey("End", 35);
+  await waitFor("document.activeElement?.textContent.includes('快速模式')");
+  await pressKey("Enter", 13);
+  await waitFor(
+    "document.querySelector('#execution-mode').textContent.includes('快速模式') && !document.querySelector('[role=listbox]')",
+  );
+  console.log(
+    "Flat UI: borderless tonal surfaces, custom Select, pointer/keyboard selection and focus restoration passed in both themes",
+  );
+  const beforeSwitch = await evaluate(
+    "document.querySelector('[data-slot=switch]').getAttribute('aria-checked')",
+  );
+  await evaluate("document.querySelector('[data-slot=switch]').click()");
+  await waitFor(
+    `document.querySelector('[data-slot=switch]').getAttribute('aria-checked') !== '${beforeSwitch}'`,
+  );
+  await clickElement(
+    "[...document.querySelectorAll('[role=tab]')].find(tab => tab.textContent.includes('业务组件清单'))",
+  );
+  await waitFor(
+    "Boolean(document.querySelector('input[aria-label=搜索业务组件]'))",
+  );
+  await evaluate(
+    "{ const input = document.querySelector('input[aria-label=搜索业务组件]'); input.value = 'ChatInput'; input.dispatchEvent(new Event('input', { bubbles: true })) }",
+  );
+  await waitFor(
+    "document.body.innerText.includes('1 个组件') && document.body.innerText.includes('ChatInput')",
+  );
+  await clickElement(
+    "[...document.querySelectorAll('[role=tab]')].find(tab => tab.textContent.includes('交互与状态'))",
+  );
+  await waitFor(
+    "[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '打开弹窗')",
+  );
+  await evaluate(
+    "[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '打开弹窗').click()",
+  );
+  await waitFor("Boolean(document.querySelector('[role=dialog]'))");
+  await call("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await call("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Escape",
+    code: "Escape",
+    windowsVirtualKeyCode: 27,
+  });
+  await waitFor("!document.querySelector('[role=dialog]')");
+  console.log(
+    "Component catalog: light/dark rendering, switch, tabs, inventory search and standard dialog passed",
+  );
+  await call("Page.navigate", {
+    url: `http://127.0.0.1:${port}/tests/ui/business.html`,
+  });
+  await waitFor("Boolean(window.__businessTest)");
+  await waitFor("document.documentElement.dataset.theme === 'light'");
+  assert.equal(
+    await evaluate("document.querySelectorAll('[data-variant=custom]').length"),
+    0,
+  );
+  await clickElement(
+    "[...document.querySelectorAll('.gs-nav-item')].find(el => el.textContent.includes('执行'))",
+  );
+  await waitFor("Boolean(document.querySelector('[data-slot=switch]'))");
+  await clickElement("document.querySelector('[data-slot=switch]')");
+  await waitFor("window.__businessWrites.length === 1");
+  assert.equal(
+    await evaluate("window.__businessWrites[0].notifyOnTaskComplete"),
+    false,
+  );
+  if (process.argv.includes("--screenshots")) {
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile(
+      "/tmp/worldbase-business-general.png",
+      Buffer.from(shot.data, "base64"),
+    );
+  }
+  await evaluate("window.__businessTest.category('providers')");
+  await waitFor("Boolean(document.querySelector('.pp-add-btn'))");
+  await clickElement("document.querySelector('.pp-add-btn')");
+  await waitFor("Boolean(document.querySelector('.pp-field input'))");
+  const bridge = "document.querySelector('select[data-enhanced]')";
+  await waitFor(`Boolean(${bridge})`);
+  await clickElement("document.querySelector('[data-native-select-trigger]')");
+  await waitFor("Boolean(document.querySelector('[role=option]'))");
+  await clickElement(
+    "[...document.querySelectorAll('[role=option]')].find(el => el.textContent.includes('Anthropic'))",
+  );
+  await waitFor(
+    `${bridge}.value === 'anthropic' && !document.querySelector('[role=listbox]')`,
+  );
+  await pause(180);
+  assert.equal(await evaluate(`getComputedStyle(${bridge}).display`), "none");
+  const field = await evaluate(
+    `(() => { const s=getComputedStyle(document.querySelector('.pp-field input')); return {border:s.borderTopWidth, shadow:s.boxShadow,size:s.fontSize,height:s.height} })()`,
+  );
+  assert.deepEqual(field, {
+    border: "0px",
+    shadow: "none",
+    size: "13px",
+    height: "36px",
+  });
+  await evaluate("document.querySelector('.pp-detail-scroll').scrollTop = 0");
+  for (const theme of ["light", "dark"]) {
+    await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+    await pause(220);
+    assert.equal(
+      await evaluate(
+        `(() => {const input=document.querySelector('.pp-field input');const marker=document.createElement('span');marker.style.backgroundColor='var(--ui-field)';document.body.append(marker);const matches=getComputedStyle(input).backgroundColor===getComputedStyle(marker).backgroundColor;marker.remove();return matches})()`,
+      ),
+      true,
+      `${theme}: business fields use the correct themed surface`,
+    );
+    if (process.argv.includes("--screenshots")) {
+      const shot = await call("Page.captureScreenshot", { format: "png" });
+      await fs.writeFile(
+        `/tmp/worldbase-business-provider-${theme}.png`,
+        Buffer.from(shot.data, "base64"),
+      );
+    }
+  }
+  await evaluate("window.__businessTest.execution()");
+  await waitFor(
+    "Boolean(document.querySelector('input[data-slot=checkbox]:not(:disabled)'))",
+  );
+  await clickElement("document.querySelector('input[data-slot=checkbox]')");
+  await waitFor("window.__businessWrites.length === 2");
+  assert.equal(
+    await evaluate("window.__businessWrites[1].notifyOnTaskComplete"),
+    false,
+  );
+  await evaluate("window.__businessTest.confirm()");
+  await waitFor("Boolean(document.querySelector('.confirm-box'))");
+  const dialog = await evaluate(
+    `(() => { const s=getComputedStyle(document.querySelector('.confirm-box'));return {border:s.borderTopWidth,background:s.backgroundColor} })()`,
+  );
+  assert.equal(dialog.border, "0px");
+  await clickElement(
+    "document.querySelector('.confirm-box button:last-child')",
+  );
+  await waitFor("!document.querySelector('.confirm-box')");
+  console.log(
+    "Business pages: styled navigation, saved Switch/Checkbox state, provider fields and bridged Select, both themes, confirmation dialog passed",
+  );
+  await evaluate('window.__businessTest.suggestions()');
+  await waitFor("document.querySelectorAll('.ess-card').length === 9");
+  const assertOpaqueCards = async selector => {
+    const cards = await evaluate(`Array.from(document.querySelectorAll('${selector}'), element => {
+      const style=getComputedStyle(element);
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+      const ctx=canvas.getContext('2d');ctx.fillStyle=style.backgroundColor;ctx.fillRect(0,0,1,1);
+      return {alpha:ctx.getImageData(0,0,1,1).data[3],opacity:style.opacity,width:element.offsetWidth,height:element.offsetHeight,background:style.backgroundColor};
+    })`);
+    assert.ok(cards.length > 0);
+    for (const card of cards) {
+      assert.equal(card.alpha,255,`${selector}: stacked card backgrounds must be opaque`);
+      assert.equal(card.opacity,'1');
+      if(selector==='.ess-card') assert.deepEqual([card.width,card.height],[208,148]);
+    }
+    return cards;
+  };
+  for (const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:5,y:5});
+    await pause(300);
+    const restingCards = await assertOpaqueCards('.ess-card');
+    const cardPoint = await evaluate(`(() => {const r=document.querySelector('.ess-card').getBoundingClientRect();return {x:r.left+20,y:r.top+r.height/2};})()`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...cardPoint});
+    await waitFor("document.querySelector('.ess-card').classList.contains('lifted')");
+    await evaluate("document.querySelector('.ess-card').focus()");
+    await pause(300);
+    const liftedCards = await assertOpaqueCards('.ess-card.lifted');
+    assert.equal(liftedCards[0].background, restingCards[0].background, `${theme}: hovering preserves the card surface color`);
+    const geometry=await evaluate(`(() => {const card=document.querySelector('.ess-card.lifted');const title=card.querySelector('.ess-card-title'),desc=card.querySelector('.ess-card-desc');return {contentClear:title.offsetTop+title.offsetHeight<=desc.offsetTop,fullCard:card.scrollHeight<=card.clientHeight};})()`);
+    assert.deepEqual(geometry,{contentClear:true,fullCard:true});
+    if(process.argv.includes('--screenshots')) {
+      const shot=await call('Page.captureScreenshot',{format:'png'});
+      await fs.writeFile(`/tmp/worldbase-suggestion-cards-${theme}.png`,Buffer.from(shot.data,'base64'));
+    }
+  }
+  await clickElement("document.querySelector('.ess-card')");
+  await waitFor("window.__businessTest.picked() === 'regression-0'");
+  await clickElement("document.querySelector('.ess-view-all')");
+  await waitFor("document.querySelectorAll('.ess-all-card').length === 9");
+  await assertOpaqueCards('.ess-all-card');
+  console.log('Suggestion cards: opaque surfaces in both themes, fixed card geometry, lifted content layout, pick and expanded cards passed');
+
+  await evaluate("window.__businessTest.polish('components')");
+  await waitFor("Boolean(document.querySelector('.polish-components textarea'))");
+  const attachmentButton=await evaluate(`(() => {const b=document.querySelector('button.upload-btn');return {size:[b.offsetWidth,b.offsetHeight],label:!!b.getAttribute('aria-label'),tabIndex:b.tabIndex,icon:b.querySelector('svg').getBoundingClientRect().width}})()`);
+  assert.deepEqual(attachmentButton,{size:[36,36],label:true,tabIndex:0,icon:18});
+  await call('Page.enable');
+  await call('Page.setInterceptFileChooserDialog',{enabled:true});
+  await evaluate("document.querySelector('button.upload-btn').focus()");
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  for(let i=0;i<20&&!fileChooserEvents.length;i++) await pause(50);
+  assert.equal(fileChooserEvents.length,1,'keyboard activation opens the attachment chooser');
+  await call('DOM.setFileInputFiles',{backendNodeId:fileChooserEvents[0].backendNodeId,files:[path.join(root,'tests/ui/fixture.html')]});
+  await waitFor("window.__businessTest.attachmentNames()[0] === 'fixture.html'");
+  assert.equal(await evaluate("document.querySelector('.polish-components input[type=file]').value"),'');
+  await evaluate('window.__businessTest.uploadBusy(true)');
+  await waitFor("document.querySelector('button.upload-btn').disabled");
+  await evaluate('window.__businessTest.uploadBusy(false)');
+  await call('Page.setInterceptFileChooserDialog',{enabled:false});
+  await clickElement("document.querySelector('.polish-sidebar .conv-item')");
+  const groupBox=await evaluate(`(() => {const g=document.querySelector('.conv-actions'),r=g.getBoundingClientRect();return {height:r.height,buttons:[...g.querySelectorAll('button')].map(b=>{const q=b.getBoundingClientRect();return {width:q.width,height:q.height,padding:getComputedStyle(b).padding}})}})()`);
+  assert.equal(groupBox.height,26);
+  assert.deepEqual(groupBox.buttons,[{width:20,height:20,padding:'0px'},{width:20,height:20,padding:'0px'}]);
+  await clickElement("document.querySelector('.conv-pin')");
+  await clickElement("document.querySelector('.conv-delete')");
+  // Force the visual state for deterministic CSS assertions; pointer clicks
+  // above separately verify the actions (layout/scroll can move the pointer).
+  await call('DOM.enable');
+  await call('CSS.enable');
+  const {root:styleRoot}=await call('DOM.getDocument');
+  const {nodeId:deleteNode}=await call('DOM.querySelector',{nodeId:styleRoot.nodeId,selector:'.conv-delete'});
+  await call('CSS.forcePseudoState',{nodeId:deleteNode,forcedPseudoClasses:['hover']});
+  await pause(320);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-delete')).backgroundColor"),'rgb(239, 68, 68)');
+  if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/worldbase-polish-sidebar-action.png',Buffer.from(shot.data,'base64'));}
+  await call('CSS.forcePseudoState',{nodeId:deleteNode,forcedPseudoClasses:[]});
+  assert.deepEqual(await evaluate('window.__businessTest.events()'),{pin:1,delete:1,send:0});
+  assert.equal(await evaluate("Boolean(document.querySelector('.chat-input .workspace-btn'))"),false);
+  const transparentHeader=await evaluate(`(() => {const header=document.querySelector('.chat-header');return {background:getComputedStyle(header).backgroundColor,foreground:getComputedStyle(header.querySelector('.header-controls')).filter,layers:[...header.querySelectorAll('.header-backdrop > span')].every(e=>{const s=getComputedStyle(e);return s.backdropFilter!=='none'&&s.maskImage.includes('linear-gradient')&&s.pointerEvents==='none'})}})()`);
+  assert.deepEqual(transparentHeader,{background:'rgba(0, 0, 0, 0)',foreground:'none',layers:true});
+  const glassComposer=await evaluate(`(() => {const c=document.querySelector('.chat-input'),s=getComputedStyle(c.querySelector('.input-container'));return {padding:getComputedStyle(c).paddingTop,blur:s.backdropFilter,alpha:s.getPropertyValue('--chat-input-surface')}})()`);
+  assert.equal(glassComposer.padding,'0px');
+  assert.ok(glassComposer.blur.includes('blur(10px)'));
+  assert.ok(glassComposer.alpha.includes('78%'));
+
+  await clickElement("document.querySelector('.header-workspace-toggle')");
+  await waitFor('window.__businessTest.workspace()');
+  assert.equal(await evaluate("document.querySelector('.header-workspace-toggle').getAttribute('aria-pressed')"),'true');
+  assert.equal(await evaluate("document.querySelector('.header-workspace-toggle').getAttribute('title')"),'关闭工作区');
+  await clickElement("document.querySelector('.polish-components textarea')");
+  const composer=await evaluate(`(() => {const input=document.querySelector('.polish-components textarea'),s=getComputedStyle(input),button=document.querySelector('.send-btn'),b=getComputedStyle(button);return {outline:s.outlineStyle,background:s.backgroundColor,buttonSize:[button.offsetWidth,button.offsetHeight],disabled:button.disabled,disabledColor:b.color,disabledBg:b.backgroundColor}})()`);
+  assert.equal(composer.outline,'none');assert.equal(composer.background,'rgba(0, 0, 0, 0)');assert.deepEqual(composer.buttonSize,[36,36]);assert.equal(composer.disabled,true);
+  await call('Input.insertText',{text:'测试发送'});
+  await waitFor("!document.querySelector('.send-btn').disabled");
+  await clickElement("document.querySelector('.send-btn')");
+  assert.equal(await evaluate('window.__businessTest.events().send'),1);
+  const searchGeometry=await evaluate(`(() => {const root=document.querySelector('.polish-components [data-slot=search-field]'),input=root.querySelector('input'),a=root.getBoundingClientRect(),b=input.getBoundingClientRect(),s=getComputedStyle(input);return {height:a.height,within:b.top>=a.top&&b.bottom<=a.bottom,background:s.backgroundColor,border:s.borderTopWidth}})()`);
+  assert.deepEqual(searchGeometry,{height:36,within:true,background:'rgba(0, 0, 0, 0)',border:'0px'});
+  const capturePolish=async name=>{if(process.argv.includes('--screenshots')){await pause(220);const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(`/tmp/worldbase-polish-${name}.png`,Buffer.from(shot.data,'base64'))}};
+  await capturePolish('composer-and-groups');
+
+  await evaluate("window.__businessTest.polish('sidebar')");
+  await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length >= 3");
+  for(let index=0;index<3;index++) {
+    const point=await evaluate(`(() => {const r=document.querySelectorAll('.conv-section-toggle-embedded')[${index}].getBoundingClientRect();return {x:r.left+12,y:r.top+r.height/2}})()`);
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});await pause(200);
+    const bg=await evaluate(`(() => {const label=document.querySelectorAll('.conv-section-toggle-embedded')[${index}];return [getComputedStyle(label.parentElement).backgroundColor,getComputedStyle(label).backgroundColor]})()`);
+    assert.deepEqual(bg,['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)']);
+  }
+  await capturePolish('sidebar-flat-hover');
+  await evaluate("window.__businessTest.polish('studio')");
+  await waitFor("Boolean(document.querySelector('.studio-tabs[data-slot=button-group]'))");
+  await clickElement("document.querySelector('.task-concurrency-stepper button:last-child')");
+  assert.equal(await evaluate("document.querySelector('.task-concurrency-stepper [data-slot=button-group-value]').textContent.trim()"),'3');
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    const stepper=await evaluate(`(() => {const root=document.querySelector('[data-stepper]'),value=root.querySelector('output'),r=root.getBoundingClientRect(),v=value.getBoundingClientRect();return {size:[r.width,r.height],buttons:[...root.querySelectorAll('button')].map(b=>[b.offsetWidth,b.offsetHeight]),centered:Math.abs((v.left+v.right-r.left-r.right)/2)<1,valueBackground:getComputedStyle(value).backgroundColor}})()`);
+    assert.deepEqual(stepper,{size:[92,32],buttons:[[26,26],[26,26]],centered:true,valueBackground:'rgba(0, 0, 0, 0)'});
+    await capturePolish(`stepper-${theme}`);
+  }
+  for(let i=0;i<2;i++) await clickElement("document.querySelector('[data-stepper] button:first-child')");
+  assert.equal(await evaluate("document.querySelector('[data-stepper] button:first-child').disabled"),true);
+  for(let i=0;i<7;i++) await clickElement("document.querySelector('[data-stepper] button:last-child')");
+  assert.equal(await evaluate("document.querySelector('[data-stepper] button:last-child').disabled"),true);
+  assert.equal(await evaluate("document.querySelector('[data-stepper] output').textContent.trim()"),'8');
+  for(let i=0;i<5;i++) await clickElement("document.querySelector('[data-stepper] button:first-child')");
+  await clickElement("document.querySelectorAll('.studio-tabs button')[1]");
+  await waitFor("document.querySelectorAll('.studio-tabs button')[1].getAttribute('aria-pressed') === 'true'");
+  const studioContrast=await evaluate(`(() => {const b=document.querySelector('.studio-tabs button.active'),s=getComputedStyle(b);return {color:s.color,background:s.backgroundColor,border:getComputedStyle(b.parentElement).borderTopWidth}})()`);
+  assert.notEqual(studioContrast.color,'rgb(255, 255, 255)');assert.equal(studioContrast.border,'0px');
+  const studioGroup=await evaluate("getComputedStyle(document.querySelector('.studio-tabs')).backgroundColor");
+  assert.notEqual(studioGroup,'rgba(0, 0, 0, 0)');
+  await capturePolish('studio');
+  await evaluate("window.__businessTest.polish('scheduled')");
+  await waitFor("Boolean(document.querySelector('.st-list-count'))");
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(220);
+    const scheduled=await evaluate(`(() => {const search=document.querySelector('.st-search'),input=search.querySelector('input'),s=getComputedStyle(input),count=getComputedStyle(document.querySelector('.st-list-count'));return {searchBg:s.backgroundColor,searchHeight:search.offsetHeight,inputHeight:input.offsetHeight,countFont:count.fontFamily,countBorder:count.borderTopWidth}})()`);
+    assert.equal(scheduled.searchBg,'rgba(0, 0, 0, 0)');assert.equal(scheduled.searchHeight,36);assert.equal(scheduled.inputHeight,36);assert.ok(!scheduled.countFont.includes('mono'));assert.equal(scheduled.countBorder,'0px');
+    await clickElement("document.querySelector('.st-search input')");await call('Input.insertText',{text:'回归搜索'});
+    await waitFor("Boolean(document.querySelector('.st-search-clear'))");await clickElement("document.querySelector('.st-search-clear')");await waitFor("document.querySelector('.st-search input').value === ''");
+    const inset=await evaluate(`(() => {const main=document.querySelector('.st-main'),body=document.querySelector('.st-body'),r=main.getBoundingClientRect(),b=body.getBoundingClientRect(),s=getComputedStyle(main);return {top:r.top-b.top,bottom:b.bottom-r.bottom,right:b.right-r.right,left:parseFloat(s.marginLeft),radius:s.borderRadius,background:s.backgroundColor,outer:getComputedStyle(body).backgroundColor}})()`);
+    assert.deepEqual([inset.top,inset.bottom,inset.right,inset.left],[16,16,16,0]);
+    assert.equal(await evaluate("document.querySelector('.st-sidebar .st-hero') !== null && !document.querySelector('.st-hero-model,.st-hero-create,.st-list-empty')"),true);
+    const cells=await evaluate(`(() => {const l=document.querySelector('.st-sidebar'),r=document.querySelector('.st-main'),a=l.getBoundingClientRect(),b=r.getBoundingClientRect();return {gap:b.left-a.right,top:Math.abs(a.top-b.top),bottom:Math.abs(a.bottom-b.bottom),radius:getComputedStyle(l).borderRadius}})()`);
+    assert.deepEqual(cells,{gap:12,top:0,bottom:0,radius:'16px'});
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.st-sidebar')).backgroundColor === getComputedStyle(document.querySelector('.st-main')).backgroundColor"),true);
+    assert.equal(inset.radius,'16px');
+    assert.equal(inset.background,theme==='light'?'rgb(233, 236, 242)':'rgb(29, 39, 53)');
+    await capturePolish(`scheduled-${theme}`);
+  }
+  await evaluate("window.__businessTest.polish('online')");
+  await waitFor("Boolean(document.querySelector('.online-discover-grid'))");
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(220);
+    const modal=await evaluate(`(() => {const el=document.querySelector('.online-groups-dialog'),r=el.getBoundingClientRect(),identity=getComputedStyle(el.querySelector('.identity-card'));return {fits:r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,gradient:identity.backgroundImage,identityBorder:identity.borderTopWidth,panels:[...el.querySelectorAll('.online-panel')].map(p=>getComputedStyle(p).borderTopWidth)}})()`);
+    assert.deepEqual(modal,{fits:true,gradient:'none',identityBorder:'0px',panels:['0px','0px']});
+    await capturePolish(`online-${theme}`);
+  }
+  await clickElement("document.querySelector('.online-groups-close')");await waitFor("!document.querySelector('.online-groups-dialog')");
+  await evaluate("window.__businessTest.polish('icons')");
+  await waitFor("Boolean(document.querySelector('.legacy-icon svg'))");
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    const glyphs=await evaluate(`(() => {const root=document.querySelector('.icon-regression'),legacy=[...root.querySelectorAll('.legacy-icon')];return {choices:root.querySelectorAll('.svg-choice svg').length,legacy:legacy.every(e=>e.querySelector('svg[data-icon]')&&!/\\p{Extended_Pictographic}/u.test(e.textContent)),sized:[...root.querySelectorAll('svg')].every(e=>e.getBoundingClientRect().width>0),content:root.querySelector('.icon-user-content').textContent}})()`);
+    assert.equal(glyphs.choices,20);assert.equal(glyphs.legacy,true);assert.equal(glyphs.sized,true);assert.equal(glyphs.content,'用户消息 👋 不转换');
+    await capturePolish(`svg-icons-${theme}`);
+  }
+  await clickElement("document.querySelector('.ui-icon-picker-trigger')");
+  await waitFor("Boolean(document.querySelector('.ui-icon-picker-content'))");
+  await clickElement("document.querySelector('.ui-icon-picker-content button[aria-label=flower]')");
+  await waitFor("window.__businessTest.pickerIcon() === 'svg:flower'");
+  assert.equal(await evaluate("Boolean(document.querySelector('.ui-icon-picker-trigger svg[data-icon=flower]'))"),true);
+  await evaluate("window.__businessTest.polish('icon-picker')");
+  await waitFor("Boolean(document.querySelector('.appearance-icon-grid button'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('emoji-picker'))"),false);
+  await clickElement("document.querySelector('.appearance-icon-grid button[aria-label=rocket]')");
+  await waitFor("Boolean(document.querySelector('.appearance-preview-icon svg[data-icon=rocket]'))");
+  await capturePolish('svg-picker');
+  await clickElement("document.querySelector('.appearance-btn-primary')");
+  await waitFor("window.__businessTest.savedProjectIcon() === 'svg:rocket'");
+  console.log('SVG icons: legacy mappings and SVG IDs in both themes, valid glyph sizes, project picker/save, unchanged message text passed');
+  await evaluate("window.__businessTest.polish('island')");
+  await waitFor("Boolean(document.querySelector('.titlebar.floating'))");
+  assert.equal(await evaluate("document.querySelector('.titlebar-island') === null"),true);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.titlebar')).pointerEvents"),'none');
+  const verticalTraffic=await evaluate(`(() => {const r=[...document.querySelectorAll('.traffic-controls button')].map(e=>e.getBoundingClientRect());return r.length===3&&r.every(e=>Math.abs(e.left-r[0].left)<1)&&r[1].top>r[0].bottom&&r[2].top>r[1].bottom})()`);
+  assert.equal(verticalTraffic,true);
+  for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-traffic.${action}')`);
+  await clickElement("document.querySelector('.island-underlay')");
+  assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
+  console.log('Window controls: removed floating notch, preserved vertical traffic actions and pointer pass-through');
+  await evaluate("window.__businessTest.polish('workspace-motion')");
+  await waitFor("document.querySelector('.workspace-motion')");
+  for (const open of [true, false]) {
+    const frames = await evaluate(`new Promise(resolve => {
+      const frames=[], start=performance.now(); window.__businessTest.drawer(${open});
+      function sample(t) {
+        const panel=document.querySelector('.workspace-panel');
+        frames.push({t:t-start,drawer:panel?.getBoundingClientRect().width||0,
+          chat:document.querySelector('.motion-chat').getBoundingClientRect().width,
+          header:document.querySelector('.motion-header').getBoundingClientRect().width,
+          text:document.querySelector('.motion-text').getBoundingClientRect().width});
+        if(t-start<560) requestAnimationFrame(sample); else resolve(frames);
+      } requestAnimationFrame(sample);
+    })`);
+    assert.ok(frames.some(f=>f.drawer>20&&f.drawer<340),'drawer has intermediate widths');
+    assert.ok(Math.max(...frames.map(f=>f.text))-Math.min(...frames.map(f=>f.text))<1,'text adopts final wrapping immediately');
+    assert.ok(frames.every(f=>Math.abs(f.chat-f.header)<1),'header follows the chat boundary');
+    assert.ok(Math.abs(frames.at(-1).drawer-(open?360:0))<1,'drawer reaches final width');
+    assert.ok(frames.slice(1).every((f,i)=>Math.abs(f.chat-frames[i].chat)<Math.max(140,(f.t-frames[i].t)*2.5)),'no single-frame chat width jump');
+  }
+  console.log('Workspace drawer: nonlinear open/close, smooth chat boundary/header and immediate stable text width passed');
+  console.log('Polish: sidebar actions, shared groups, composer focus and send, search variant, studio segments/stepper, scheduled fonts/surfaces, online layout and close passed');
+
+} catch (error) {
+  console.error(error);
+  console.error(diagnostics);
+  process.exitCode = 1;
+} finally {
+  clearTimeout(deadline);
+  ws?.close();
+  electron.kill();
+  await server.close();
+}

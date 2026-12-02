@@ -1,4 +1,11 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
+import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryItem } from '../../../shared/image-studio-types'
@@ -733,30 +740,30 @@ onUnmounted(() => {
   <section class="lib">
     <header class="lib-header">
       <div class="lib-title">
-        <button v-if="currentFolder !== null" class="lib-back" type="button" :title="$t('common.back')" @click="goRoot">←</button>
-        <span>🖼️ {{ $t('studioUi.imageLibrary') }}</span>
+        <UiButton variant="secondary" size="sm" v-if="currentFolder !== null" class="lib-back" type="button" :title="$t('common.back')" @click="goRoot">←</UiButton>
+        <span><UiIcon name="image" /> {{ $t('studioUi.imageLibrary') }}</span>
         <span class="lib-count">{{ visibleEntries.length }}</span>
       </div>
       <div class="lib-actions">
-        <input v-model="searchQuery" class="lib-search" type="text" :placeholder="$t('studioUi.librarySearchPlaceholder')" />
-        <button
+        <UiInput as-child><input v-model="searchQuery" class="lib-search" type="text" :placeholder="$t('studioUi.librarySearchPlaceholder')" /></UiInput>
+        <UiButton variant="secondary" size="sm"
           class="lib-btn"
           type="button"
           :disabled="visibleEntries.length === 0"
           :title="allVisibleSelected ? $t('studioUi.cancelSelectAll') : $t('studioUi.selectAllCurrentView')"
           @click="toggleSelectAll"
         >
-          {{ allVisibleSelected ? $t('studioUi.cancelSelectAllWithIcon') : $t('studioUi.selectAllWithIcon') }}
+          <UiIconText :text="allVisibleSelected ? $t('studioUi.cancelSelectAllWithIcon') : $t('studioUi.selectAllWithIcon')" />
           <span v-if="selectedCount" class="lib-sel-count">{{ selectedCount }}</span>
-        </button>
-        <button class="lib-btn" type="button" @click="startCreateFolder">＋ {{ $t('launchpad.newFolder') }}</button>
-        <button class="lib-btn" type="button" :disabled="props.loading" @click="emit('refresh')">↻ {{ $t('launchpad.refresh') }}</button>
+        </UiButton>
+        <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="startCreateFolder">＋ {{ $t('launchpad.newFolder') }}</UiButton>
+        <UiButton variant="secondary" size="sm" class="lib-btn" type="button" :disabled="props.loading" @click="emit('refresh')">↻ {{ $t('launchpad.refresh') }}</UiButton>
       </div>
     </header>
 
     <!-- Breadcrumb -->
     <nav class="lib-breadcrumb">
-      <button
+      <UiButton variant="secondary" size="sm"
         class="lib-crumb"
         :class="{ active: currentFolder === null && !isSearching, 'drag-over': dragOverKey === '' }"
         type="button"
@@ -764,28 +771,28 @@ onUnmounted(() => {
         @dragover.prevent="onFolderDragOver('')"
         @dragleave="onFolderDragLeave('')"
         @drop.prevent="dropOnFolder(undefined)"
-      >📂 {{ $t('studioUi.allImages') }}</button>
+      ><UiIcon name="folder-open" /> {{ $t('studioUi.allImages') }}</UiButton>
       <template v-if="isSearching">
         <span class="lib-crumb-sep">/</span>
         <span class="lib-crumb-current">{{ $t('studioUi.searchResults') }}</span>
       </template>
       <template v-else-if="currentFolder !== null">
         <span class="lib-crumb-sep">/</span>
-        <span class="lib-crumb-current">📁 {{ currentFolder }} <span class="lib-crumb-count">{{ currentFolderCount }}</span></span>
+        <span class="lib-crumb-current"><UiIcon name="folder" /> {{ currentFolder }} <span class="lib-crumb-count">{{ currentFolderCount }}</span></span>
       </template>
     </nav>
 
     <!-- Selection quick actions: the context-menu operations surfaced as toolbar buttons -->
     <nav v-if="selectedCount > 0" class="lib-selection-bar">
       <span class="lib-sel-label">{{ $t('studioUi.selectedCountLabel', { count: selectedCount }) }}</span>
-      <button
+      <UiButton variant="secondary" size="sm"
         class="lib-btn"
         type="button"
         :title="$t('studioUi.batchDownloadHint')"
         @click="downloadSelection"
-      >⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</button>
-      <button class="lib-btn lib-btn-danger" type="button" @click="deleteImages(menuIds)">🗑 {{ $t('studioUi.deleteCount', { count: selectedCount }) }}</button>
-      <button class="lib-btn" type="button" @click="clearSelection">✕ {{ $t('studioUi.cancelSelection') }}</button>
+      >⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
+      <UiButton variant="destructive" size="sm" class="lib-btn lib-btn-danger" type="button" @click="deleteImages(menuIds)"><UiIcon name="trash" /> {{ $t('studioUi.deleteCount', { count: selectedCount }) }}</UiButton>
+      <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="clearSelection">✕ {{ $t('studioUi.cancelSelection') }}</UiButton>
     </nav>
 
     <div
@@ -807,9 +814,9 @@ onUnmounted(() => {
             :style="cellStyle(pc)"
           >
             <div class="lib-folder-cover">
-              <div class="lib-folder-cover-empty">📁</div>
+              <div class="lib-folder-cover-empty"><UiIcon name="folder" /></div>
               <div class="lib-folder-meta">
-                <input
+                <UiInput as-child><input
                   v-model="editingFolderName"
                   v-focus
                   class="lib-folder-name-input"
@@ -820,7 +827,7 @@ onUnmounted(() => {
                   @keydown.enter.stop.prevent="commitFolderEdit"
                   @keydown.esc.stop.prevent="cancelFolderEdit"
                   @blur="commitFolderEdit"
-                />
+                /></UiInput>
               </div>
             </div>
           </div>
@@ -841,10 +848,10 @@ onUnmounted(() => {
               <template v-if="pc.cell.folder!.covers.length">
                 <img v-for="(src, i) in pc.cell.folder!.covers" :key="i" :src="src" alt="" draggable="false" />
               </template>
-              <div v-else class="lib-folder-cover-empty">📁</div>
+              <div v-else class="lib-folder-cover-empty"><UiIcon name="folder" /></div>
               <div class="lib-folder-meta">
-                <input
-                  v-if="isEditingFolder(pc.cell.folder!.name)"
+                <UiInput as-child v-if="isEditingFolder(pc.cell.folder!.name)"><input
+
                   v-model="editingFolderName"
                   v-focus
                   class="lib-folder-name-input"
@@ -855,8 +862,8 @@ onUnmounted(() => {
                   @keydown.enter.stop.prevent="commitFolderEdit"
                   @keydown.esc.stop.prevent="cancelFolderEdit"
                   @blur="commitFolderEdit"
-                />
-                <span v-else class="lib-folder-name" :title="pc.cell.folder!.name">📁 {{ pc.cell.folder!.name }}</span>
+                /></UiInput>
+                <span v-else class="lib-folder-name" :title="pc.cell.folder!.name"><UiIcon name="folder" /> {{ pc.cell.folder!.name }}</span>
                 <span class="lib-folder-num">{{ pc.cell.folder!.count }}</span>
               </div>
             </div>
@@ -876,15 +883,15 @@ onUnmounted(() => {
           >
             <img :src="pc.cell.entry!.thumbUrl" :alt="pc.cell.entry!.prompt" class="lib-thumb" decoding="async" draggable="false" />
             <span class="lib-badge">{{ pc.cell.entry!.mode === 'edit' ? $t('studioUi.editModeShort') : $t('studioUi.generateModeShort') }}</span>
-            <span v-if="pc.cell.entry!.folder && isSearching" class="lib-folder-badge">📁 {{ pc.cell.entry!.folder }}</span>
-            <button
+            <span v-if="pc.cell.entry!.folder && isSearching" class="lib-folder-badge"><UiIcon name="folder" /> {{ pc.cell.entry!.folder }}</span>
+            <UiButton variant="secondary" size="sm"
               class="lib-check"
               :class="{ on: selectedIds.has(pc.cell.entry!.id) }"
               type="button"
               :title="selectedIds.has(pc.cell.entry!.id) ? $t('studioUi.cancelSelection') : $t('studioUi.select')"
               @click.stop="onCheckClick(pc.cell.entry!)"
               @dblclick.stop
-            >✓</button>
+            >✓</UiButton>
             <div class="lib-card-caption">
               <span v-if="pc.cell.entry!.tags?.length" class="lib-card-tags">{{ pc.cell.entry!.tags!.join(' · ') }}</span>
               <span v-else>{{ pc.cell.entry!.prompt || $t('studioUi.noPrompt') }}</span>
@@ -919,8 +926,8 @@ onUnmounted(() => {
 
     <!-- Context menu -->
     <Teleport to="body">
-      <div
-        v-if="contextMenu"
+      <UiFloatingSurface v-if="contextMenu"><div
+
         class="lib-menu"
         :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
         @click.stop
@@ -928,45 +935,45 @@ onUnmounted(() => {
       >
         <!-- Image menu -->
         <template v-if="contextMenu.kind === 'image'">
-          <button v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="openLightbox(menuSingleEntry!); closeContextMenu()">🔍 {{ $t('studioUi.view') }}</button>
-          <button class="lib-menu-item" type="button" @click="cutSelection(menuIds)">✂ {{ $t('studioUi.cut') }}</button>
+          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="openLightbox(menuSingleEntry!); closeContextMenu()"><UiIcon name="search" /> {{ $t('studioUi.view') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="cutSelection(menuIds)"><UiIcon name="scissors" /> {{ $t('studioUi.cut') }}</UiButton>
           <div class="lib-menu-sub">
-            <button class="lib-menu-item" type="button">➦ {{ $t('studioUi.moveTo') }} ▸</button>
+            <UiButton variant="ghost" size="row" class="lib-menu-item" type="button">➦ {{ $t('studioUi.moveTo') }} ▸</UiButton>
             <div class="lib-menu-flyout">
-              <button v-if="currentFolder !== null" class="lib-menu-item" type="button" @click="moveTo(menuIds, undefined)">📂 {{ $t('studioUi.allImagesMoveOut') }}</button>
-              <button v-for="name in moveTargets" :key="name" class="lib-menu-item" type="button" @click="moveTo(menuIds, name)">📁 {{ name }}</button>
+              <UiButton variant="ghost" size="row" v-if="currentFolder !== null" class="lib-menu-item" type="button" @click="moveTo(menuIds, undefined)"><UiIcon name="folder-open" /> {{ $t('studioUi.allImagesMoveOut') }}</UiButton>
+              <UiButton variant="ghost" size="row" v-for="name in moveTargets" :key="name" class="lib-menu-item" type="button" @click="moveTo(menuIds, name)"><UiIcon name="folder" /> {{ name }}</UiButton>
               <span v-if="moveTargets.length === 0 && currentFolder === null" class="lib-menu-hint">{{ $t('studioUi.noOtherFolders') }}</span>
             </div>
           </div>
-          <button v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('useAsInput', menuSingleEntry!); closeContextMenu()">⇲ {{ $t('studioUi.useAsInput') }}</button>
-          <button v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('saveToFile', menuSingleEntry!); closeContextMenu()">⤓ {{ $t('studioUi.saveToFile') }}</button>
-          <button class="lib-menu-item" type="button" :title="$t('studioUi.batchDownloadHint')" @click="downloadSelection">⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</button>
+          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('useAsInput', menuSingleEntry!); closeContextMenu()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('saveToFile', menuSingleEntry!); closeContextMenu()">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" :title="$t('studioUi.batchDownloadHint')" @click="downloadSelection">⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
           <div class="lib-menu-divider"></div>
-          <button class="lib-menu-item danger" type="button" @click="deleteImages(menuIds)">🗑 {{ selectedCount > 1 ? $t('studioUi.deleteCount', { count: selectedCount }) : $t('common.delete') }}</button>
+          <UiButton variant="destructive" size="row" class="lib-menu-item danger" type="button" @click="deleteImages(menuIds)"><UiIcon name="trash" /> {{ selectedCount > 1 ? $t('studioUi.deleteCount', { count: selectedCount }) : $t('common.delete') }}</UiButton>
         </template>
 
         <!-- Folder menu -->
         <template v-else-if="contextMenu.kind === 'folder'">
-          <button class="lib-menu-item" type="button" @click="openFolder(contextMenu.folderName!)">📂 {{ $t('common.open') }}</button>
-          <button class="lib-menu-item" type="button" @click="startRenameFolder(contextMenu.folderName!)">✎ {{ $t('common.rename') }}</button>
-          <button class="lib-menu-item" type="button" @click="exportFolder(contextMenu.folderName!)">⤓ {{ $t('studioUi.exportZip') }}</button>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="openFolder(contextMenu.folderName!)"><UiIcon name="folder-open" /> {{ $t('common.open') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="startRenameFolder(contextMenu.folderName!)"><UiIcon name="pencil" /> {{ $t('common.rename') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="exportFolder(contextMenu.folderName!)">⤓ {{ $t('studioUi.exportZip') }}</UiButton>
           <div class="lib-menu-divider"></div>
-          <button class="lib-menu-item danger" type="button" @click="deleteFolder(contextMenu.folderName!)">🗑 {{ $t('launchpad.deleteFolder') }}</button>
+          <UiButton variant="destructive" size="row" class="lib-menu-item danger" type="button" @click="deleteFolder(contextMenu.folderName!)"><UiIcon name="trash" /> {{ $t('launchpad.deleteFolder') }}</UiButton>
         </template>
 
         <!-- Blank menu -->
         <template v-else>
-          <button class="lib-menu-item" type="button" @click="startCreateFolder">📁 {{ $t('launchpad.newFolder') }}</button>
-          <button class="lib-menu-item" type="button" :disabled="!canPaste" @click="paste">📋 {{ canPaste ? $t('studioUi.pasteCount', { count: clipboard.length }) : $t('studioUi.paste') }}</button>
-          <button class="lib-menu-item" type="button" @click="emit('refresh'); closeContextMenu()">↻ {{ $t('launchpad.refresh') }}</button>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="startCreateFolder"><UiIcon name="folder" /> {{ $t('launchpad.newFolder') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" :disabled="!canPaste" @click="paste"><UiIcon name="clipboard" /> {{ canPaste ? $t('studioUi.pasteCount', { count: clipboard.length }) : $t('studioUi.paste') }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="emit('refresh'); closeContextMenu()">↻ {{ $t('launchpad.refresh') }}</UiButton>
         </template>
-      </div>
+      </div></UiFloatingSurface>
     </Teleport>
 
     <!-- Lightbox -->
     <Teleport to="body">
-      <div v-if="lightbox" class="lib-lightbox-overlay" @click.self="closeLightbox">
-        <div class="lib-lightbox" @click.stop>
+      <UiDialogFrame :escape-dismiss="false" :open="Boolean(lightbox)" @close="closeLightbox"><template #title v-if="lightbox">WorldBase</template><div v-if="lightbox" class="lib-lightbox-overlay" @click.self="closeLightbox">
+        <UiDialogSurface><div class="lib-lightbox" @click.stop>
           <header class="lib-lightbox-header">
             <div class="lib-lightbox-heading">
               <span class="lib-lightbox-title">{{ $t('studioUi.imageDetails') }}</span>
@@ -976,7 +983,7 @@ onUnmounted(() => {
               </span>
             </div>
             <div class="lib-lightbox-toolbar">
-              <button
+              <UiButton variant="ghost" size="icon-sm"
                 class="lib-lightbox-icon-btn"
                 type="button"
                 :title="$t('studioUi.maximizeImage')"
@@ -989,27 +996,27 @@ onUnmounted(() => {
                   <path d="M3 16v3a2 2 0 0 0 2 2h3" />
                   <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
                 </svg>
-              </button>
-              <button class="lib-lightbox-close" type="button" @click="closeLightbox">{{ $t('common.close') }}</button>
+              </UiButton>
+              <UiButton variant="ghost" size="icon-sm" class="lib-lightbox-close" type="button" @click="closeLightbox">{{ $t('common.close') }}</UiButton>
             </div>
           </header>
           <div class="lib-lightbox-body">
             <div class="lib-lightbox-stage">
               <ImagePreview class="lib-lightbox-preview" :src="lightbox.fullUrl" :alt="lightbox.prompt" />
-              <button
+              <UiButton variant="secondary" size="sm"
                 v-if="hasPrevImage"
                 class="lib-lightbox-nav prev"
                 type="button"
                 :title="$t('studioUi.previousImageShortcut')"
                 @click.stop="showPrevImage"
-              >‹</button>
-              <button
+              >‹</UiButton>
+              <UiButton variant="secondary" size="sm"
                 v-if="hasNextImage"
                 class="lib-lightbox-nav next"
                 type="button"
                 :title="$t('studioUi.nextImageShortcut')"
                 @click.stop="showNextImage"
-              >›</button>
+              >›</UiButton>
             </div>
             <div class="lib-meta">
               <div class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.mode') }}</span><span>{{ lightbox.mode === 'edit' ? $t('studioUi.imageEdit') : $t('studioUi.textToImage') }}</span></div>
@@ -1017,7 +1024,7 @@ onUnmounted(() => {
               <div class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.size') }}</span><span>{{ lightbox.size }}<template v-if="lightbox.aspectRatio"> · {{ lightbox.aspectRatio }}</template></span></div>
               <div v-if="lightbox.quality || lightbox.outputFormat" class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.quality') }}</span><span><template v-if="lightbox.quality">{{ $t(`studioUi.quality_${lightbox.quality}`) }}</template><template v-if="lightbox.quality && lightbox.outputFormat"> · </template><template v-if="lightbox.outputFormat">{{ lightbox.outputFormat.toUpperCase() }}</template></span></div>
               <div class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.time') }}</span><span>{{ formatTime(lightbox.createdAt) }}</span></div>
-              <div v-if="lightbox.folder" class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.folder') }}</span><span>📁 {{ lightbox.folder }}</span></div>
+              <div v-if="lightbox.folder" class="lib-meta-row"><span class="lib-meta-key">{{ $t('studioUi.folder') }}</span><span><UiIcon name="folder" /> {{ lightbox.folder }}</span></div>
               <div class="lib-meta-block">
                 <span class="lib-meta-key">{{ $t('studioUi.prompt') }}</span>
                 <p class="lib-meta-text">{{ lightbox.prompt || $t('studioUi.none') }}</p>
@@ -1029,20 +1036,20 @@ onUnmounted(() => {
               <div class="lib-meta-block">
                 <span class="lib-meta-key">
                   {{ $t('studioUi.tags') }}
-                  <button v-if="!editingTags" class="lib-tag-edit-btn" type="button" @click="startEditTags">✎</button>
+                  <UiButton variant="secondary" size="sm" v-if="!editingTags" class="lib-tag-edit-btn" type="button" @click="startEditTags"><UiIcon name="pencil" /></UiButton>
                 </span>
                 <div v-if="editingTags" class="lib-tag-editor">
-                  <input v-model="tagInput" class="lib-tag-input" type="text" :placeholder="$t('studioUi.tagInputPlaceholder')" @keydown.enter="saveTags" />
+                  <UiInput as-child><input v-model="tagInput" class="lib-tag-input" type="text" :placeholder="$t('studioUi.tagInputPlaceholder')" @keydown.enter="saveTags" /></UiInput>
                   <div class="lib-tag-editor-actions">
-                    <button class="lib-btn" type="button" @click="saveTags">{{ $t('common.save') }}</button>
-                    <button class="lib-btn" type="button" @click="cancelEditTags">{{ $t('common.cancel') }}</button>
+                    <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="saveTags">{{ $t('common.save') }}</UiButton>
+                    <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="cancelEditTags">{{ $t('common.cancel') }}</UiButton>
                   </div>
                 </div>
                 <div v-else class="lib-tags-display">
                   <template v-if="lightbox.tags?.length">
                     <span v-for="tag in lightbox.tags" :key="tag" class="lib-tag-chip">{{ tag }}</span>
                   </template>
-                  <span v-else class="lib-tag-empty">{{ $t('studioUi.noTagsAddHint') }}</span>
+                  <span v-else class="lib-tag-empty"><UiIconText :text="$t('studioUi.noTagsAddHint')" /></span>
                 </div>
               </div>
               <div v-if="lightboxSources.length" class="lib-meta-block">
@@ -1052,21 +1059,21 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="lib-lightbox-actions">
-                <button class="lib-btn" type="button" @click="emit('regenerate', lightbox!); closeLightbox()">↻ {{ $t('studioUi.regenerate') }}</button>
-                <button class="lib-btn" type="button" @click="emit('load', lightbox!); closeLightbox()">✎ {{ $t('studioUi.loadParams') }}</button>
-                <button class="lib-btn" type="button" @click="emit('useAsInput', lightbox!); closeLightbox()">⇲ {{ $t('studioUi.useAsInput') }}</button>
-                <button class="lib-btn" type="button" @click="emit('saveToFile', lightbox!)">⤓ {{ $t('studioUi.saveToFile') }}</button>
+                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('regenerate', lightbox!); closeLightbox()">↻ {{ $t('studioUi.regenerate') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('load', lightbox!); closeLightbox()"><UiIcon name="pencil" /> {{ $t('studioUi.loadParams') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('useAsInput', lightbox!); closeLightbox()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('saveToFile', lightbox!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
               </div>
             </div>
           </div>
-        </div>
-      </div>
+        </div></UiDialogSurface>
+      </div></UiDialogFrame>
     </Teleport>
 
     <!-- Fullscreen maximize preview -->
     <Teleport to="body">
       <div v-if="maximize && lightbox" class="lib-maximize-overlay" @click.self="closeMaximize">
-        <button
+        <UiButton variant="ghost" size="icon-sm"
           class="lib-maximize-close"
           type="button"
           :title="$t('studioUi.exitMaximize')"
@@ -1077,7 +1084,7 @@ onUnmounted(() => {
             <path d="M18 6 6 18" />
             <path d="m6 6 12 12" />
           </svg>
-        </button>
+        </UiButton>
         <ImagePreview class="lib-maximize-preview" :src="lightbox.fullUrl" :alt="lightbox.prompt" />
       </div>
     </Teleport>
@@ -1085,6 +1092,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .lib {
   display: flex;
   flex-direction: column;
@@ -1104,89 +1113,53 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply font-semibold text-(--app-text-strong);
 }
 
 .lib-back {
   width: 26px;
-  height: 26px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
-.lib-back:hover { background: var(--app-accent-soft); color: var(--app-text-strong); }
+.lib-back:hover { @apply text-(--app-text-strong); }
 
 .lib-count {
-  font-size: 0.72em;
+  @apply text-ui-caption;
   padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
 }
 
 .lib-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 .lib-search {
-  padding: 6px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.8em;
   width: 180px;
 }
 
-.lib-search:focus {
-  outline: none;
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
-}
-
 .lib-btn {
-  padding: 6px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.8em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
-.lib-btn:hover:not(:disabled) { background: var(--app-accent-soft); color: var(--app-text-strong); }
-.lib-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.lib-btn-danger { color: var(--app-danger); }
-.lib-btn-danger:hover:not(:disabled) { background: rgba(220, 38, 38, 0.9); color: #fff; }
+.lib-btn:hover:not(:disabled) { @apply text-(--app-text-strong); }
+.lib-btn:disabled { opacity: 0.45; @apply cursor-not-allowed; }
+.lib-btn-danger:hover:not(:disabled) { @apply text-[#fff]; }
 
 .lib-sel-count {
   margin-left: 6px;
   padding: 0 6px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.86em;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption;
 }
 
 /* Breadcrumb */
-.lib-breadcrumb { display: flex; align-items: center; gap: 8px; font-size: 0.82em; }
+.lib-breadcrumb { display: flex; align-items: center; gap: 8px; @apply text-ui-caption; }
 .lib-crumb {
-  border: 1px solid transparent;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  padding: 4px 10px;
-  border-radius: 8px;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
-.lib-crumb:hover { color: var(--app-text-strong); }
-.lib-crumb.active { color: var(--app-text-strong); }
-.lib-crumb.drag-over { border-color: var(--app-accent); background: var(--app-accent-soft); color: var(--app-text-strong); }
-.lib-crumb-sep { color: var(--app-text-faint); }
-.lib-crumb-current { color: var(--app-text-strong); display: flex; align-items: center; gap: 6px; }
-.lib-crumb-count { font-size: 0.85em; color: var(--app-text-faint); }
+.lib-crumb:hover { @apply text-(--app-text-strong); }
+.lib-crumb.active { @apply text-(--app-text-strong); }
+.lib-crumb-sep { @apply text-(--app-text-faint); }
+.lib-crumb-current { @apply text-(--app-text-strong); display: flex; align-items: center; gap: 6px; }
+.lib-crumb-count { @apply text-ui-caption text-(--app-text-faint); }
 
 /* Selection quick-action bar (appears above the grid while images are selected) */
 .lib-selection-bar {
@@ -1196,12 +1169,9 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 .lib-sel-label {
-  font-size: 0.78em;
+  @apply text-ui-caption;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) whitespace-nowrap;
 }
 
 .lib-empty {
@@ -1211,11 +1181,10 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 40px 16px;
-  color: var(--app-text-faint);
-  text-align: center;
+  @apply text-(--app-text-faint) text-center;
 }
-.lib-empty p { margin: 0; font-size: 0.95em; color: var(--app-text-muted); }
-.lib-empty span { font-size: 0.8em; }
+.lib-empty p { margin: 0; @apply text-ui-body text-muted-foreground; }
+.lib-empty span { @apply text-ui-caption; }
 
 /*
  * Virtualized grid. The viewport scrolls; the sizer is a full-height spacer whose
@@ -1247,29 +1216,28 @@ onUnmounted(() => {
   position: absolute;
   z-index: 6;
   border: 1px solid var(--app-accent);
-  background: var(--app-accent-soft);
+  @apply [background:var(--app-accent-soft)];
   opacity: 0.55;
-  border-radius: 4px;
+  @apply rounded-[4px];
   pointer-events: none;
 }
 
 /* Folder cards — same size / shape as image cards */
 .lib-folder-card {
-  border-radius: 12px;
+  @apply rounded-md;
   overflow: hidden;
   border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  cursor: pointer;
+  @apply [background:var(--app-panel)] cursor-pointer;
   transition: transform 0.14s ease, border-color 0.14s ease;
 }
 .lib-folder-card:hover {
   transform: translateY(-2px);
   border-color: var(--app-border-strong);
-  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 .lib-folder-card.drag-over {
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
+  box-shadow: none;
 }
 
 .lib-folder-cover {
@@ -1279,14 +1247,14 @@ onUnmounted(() => {
   grid-template-rows: 1fr 1fr;
   gap: 6px;
   padding: 16px;
-  background: var(--app-panel-subtle);
+  @apply [background:var(--app-panel-subtle)];
 }
 .lib-folder-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 6px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  @apply rounded-[6px];
+  box-shadow: none;
 }
 .lib-folder-cover img:only-child {
   grid-column: 1 / -1;
@@ -1298,7 +1266,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 2.4em;
+  @apply text-ui-title;
   opacity: 0.5;
 }
 
@@ -1315,56 +1283,42 @@ onUnmounted(() => {
   background: linear-gradient(180deg, transparent, rgba(15, 23, 42, 0.82));
 }
 .lib-folder-name {
-  font-size: 0.72em;
-  color: #f1f5f9;
-  white-space: nowrap;
+  @apply text-ui-caption text-[#f1f5f9] whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
   min-width: 0;
 }
 .lib-folder-num {
   flex-shrink: 0;
-  font-size: 0.66em;
+  @apply text-ui-caption;
   padding: 0 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.14);
-  color: #e2e8f0;
+  @apply text-[#e2e8f0];
 }
 
-.lib-folder-card.editing { cursor: default; }
+.lib-folder-card.editing { @apply cursor-default; }
 .lib-folder-card.editing:hover { transform: none; box-shadow: none; border-color: var(--app-accent); }
 
 .lib-folder-name-input {
   flex: 1;
   min-width: 0;
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--app-accent);
-  background: rgba(15, 23, 42, 0.86);
-  color: #f1f5f9;
-  font-size: 0.72em;
-  font-family: inherit;
-}
-.lib-folder-name-input:focus {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
 }
 
 /* Image cards */
 .lib-card {
-  border-radius: 12px;
+  @apply rounded-md;
   overflow: hidden;
   border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  cursor: pointer;
+  @apply [background:var(--app-panel)] cursor-pointer;
   transition: transform 0.14s ease, border-color 0.14s ease;
 }
 .lib-card:hover {
   transform: translateY(-2px);
   border-color: var(--app-border-strong);
-  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
-.lib-card.selected { border-color: var(--app-accent); box-shadow: 0 0 0 2px var(--app-accent-glow); }
+.lib-card.selected { border-color: var(--app-accent); box-shadow: none; }
 .lib-card.dragging { opacity: 0.5; }
 
 .lib-thumb {
@@ -1372,29 +1326,29 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
-  background: var(--app-panel-subtle);
+  @apply [background:var(--app-panel-subtle)];
 }
 
 .lib-badge {
   position: absolute;
   top: 6px;
   left: 6px;
-  font-size: 0.66em;
+  @apply text-ui-caption;
   padding: 2px 7px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(15, 23, 42, 0.74);
-  color: #fff;
+  @apply text-[#fff];
 }
 
 .lib-folder-badge {
   position: absolute;
   top: 6px;
   left: 50px;
-  font-size: 0.62em;
+  @apply text-ui-caption;
   padding: 2px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(15, 23, 42, 0.74);
-  color: #e2e8f0;
+  @apply text-[#e2e8f0];
 }
 
 .lib-check {
@@ -1402,24 +1356,14 @@ onUnmounted(() => {
   top: 6px;
   right: 6px;
   width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 999px;
-  border: 2px solid #fff;
-  background: rgba(15, 23, 42, 0.5);
-  color: transparent;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 0.7em;
-  font-weight: 700;
-  cursor: pointer;
+  @apply cursor-pointer;
   /* Always visible so images can be multi-selected without a modifier key. */
   opacity: 0.85;
   transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
-.lib-check:hover { opacity: 1; border-color: var(--app-accent); }
-.lib-check.on { background: var(--app-accent); border-color: var(--app-accent); color: #fff; opacity: 1; }
+.lib-check:hover { opacity: 1; }
+.lib-check.on { @apply text-[#fff]; opacity: 1; }
 .lib-card:hover .lib-check { opacity: 1; }
 
 .lib-card-caption {
@@ -1428,14 +1372,13 @@ onUnmounted(() => {
   left: 0;
   right: 0;
   padding: 14px 8px 6px;
-  font-size: 0.72em;
-  color: #f1f5f9;
-  background: linear-gradient(180deg, transparent, rgba(15, 23, 42, 0.82));
-  white-space: nowrap;
+  @apply text-ui-caption text-[#f1f5f9];
+  background: var(--ui-surface);
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
-.lib-card-tags { color: #93c5fd; }
+.lib-card-tags { @apply text-[#93c5fd]; }
 
 /* Context menu */
 .lib-menu {
@@ -1443,32 +1386,23 @@ onUnmounted(() => {
   z-index: 10300;
   min-width: 170px;
   padding: 6px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 .lib-menu-item {
   position: relative;
-  text-align: left;
   width: 100%;
   padding: 8px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.82em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
-.lib-menu-item:hover:not(:disabled) { background: var(--app-accent-soft); color: var(--app-text-strong); }
-.lib-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
-.lib-menu-item.danger { color: var(--app-danger); }
-.lib-menu-item.danger:hover { background: rgba(220, 38, 38, 0.16); }
-.lib-menu-divider { height: 1px; margin: 4px 6px; background: var(--app-border); }
+.lib-menu-item:hover:not(:disabled) { @apply text-(--app-text-strong); }
+.lib-menu-item:disabled { opacity: 0.4; @apply cursor-not-allowed; }
+.lib-menu-divider { height: 1px; margin: 4px 6px; @apply [background:var(--app-border)]; }
 
 .lib-menu-sub { position: relative; }
 .lib-menu-flyout {
@@ -1481,15 +1415,14 @@ onUnmounted(() => {
   overflow-y: auto;
   margin-left: 4px;
   padding: 6px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
   flex-direction: column;
   gap: 2px;
 }
 .lib-menu-sub:hover .lib-menu-flyout { display: flex; }
-.lib-menu-hint { padding: 6px 10px; font-size: 0.76em; color: var(--app-text-faint); }
+.lib-menu-hint { padding: 6px 10px; @apply text-ui-caption text-(--app-text-faint); }
 
 /* Lightbox */
 .lib-lightbox-overlay {
@@ -1508,7 +1441,7 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   background: rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   pointer-events: none;
 }
 
@@ -1526,32 +1459,16 @@ onUnmounted(() => {
   transform: translateY(-50%);
   z-index: 2;
   width: 44px;
-  height: 44px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 999px;
   /* Resting state: bare translucent glyph, no chrome, to stay out of the way. */
-  background: transparent;
-  color: #fff;
-  font-size: 1.9em;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
   opacity: 0.5;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
   transition: opacity 0.16s ease, background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 /* Hover: reveal a semi-transparent frosted-glass button. */
 .lib-lightbox-nav:hover {
   opacity: 1;
-  background: rgba(15, 23, 42, 0.42);
-  border-color: rgba(255, 255, 255, 0.22);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  text-shadow: none;
+  -webkit-backdrop-filter: none;
 }
 .lib-lightbox-nav.prev { left: 10px; }
 .lib-lightbox-nav.next { right: 10px; }
@@ -1563,10 +1480,9 @@ onUnmounted(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
+  @apply rounded-[22px];
   border: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
   isolation: isolate;
 }
 
@@ -1579,41 +1495,22 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--app-border);
 }
 .lib-lightbox-heading { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.lib-lightbox-title { font-size: 0.96rem; font-weight: 600; color: var(--app-text-strong); }
-.lib-lightbox-subtitle { font-size: 0.78rem; color: var(--app-text-muted); }
+.lib-lightbox-title { @apply text-ui-body font-semibold text-(--app-text-strong); }
+.lib-lightbox-subtitle { @apply text-ui-caption text-muted-foreground; }
 .lib-lightbox-pos {
   margin-right: 8px;
   padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-soft);
 }
 .lib-lightbox-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .lib-lightbox-close {
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .lib-lightbox-icon-btn {
   width: 32px;
-  height: 32px;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
-}
-.lib-lightbox-icon-btn:hover {
-  background: var(--app-panel-muted);
-  border-color: var(--app-border-strong);
 }
 
 /* Fullscreen maximize preview overlay. */
@@ -1625,8 +1522,8 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.92);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .lib-maximize-close {
   position: absolute;
@@ -1634,22 +1531,12 @@ onUnmounted(() => {
   right: 22px;
   z-index: 2;
   width: 44px;
-  height: 44px;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.5);
-  color: #fff;
-  cursor: pointer;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  @apply cursor-pointer;
+  -webkit-backdrop-filter: none;
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
 }
 .lib-maximize-close:hover {
-  background: rgba(15, 23, 42, 0.78);
-  border-color: rgba(255, 255, 255, 0.4);
   transform: scale(1.05);
 }
 .lib-maximize-preview {
@@ -1657,7 +1544,7 @@ onUnmounted(() => {
   height: calc(100vh - 96px);
   max-width: none;
   max-height: none;
-  border-radius: 12px;
+  @apply rounded-md;
   overflow: hidden;
 }
 
@@ -1685,54 +1572,34 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 0.84em;
+  @apply text-ui-caption;
 }
-.lib-meta-row { display: flex; justify-content: space-between; gap: 12px; color: var(--app-text-soft); }
-.lib-meta-key { color: var(--app-text-muted); font-size: 0.9em; display: flex; align-items: center; gap: 6px; }
+.lib-meta-row { display: flex; justify-content: space-between; gap: 12px; @apply text-(--app-text-soft); }
+.lib-meta-key { @apply text-muted-foreground text-ui-caption; display: flex; align-items: center; gap: 6px; }
 .lib-meta-block { display: flex; flex-direction: column; gap: 4px; }
 .lib-meta-text {
   margin: 0;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
+  @apply rounded-sm [background:var(--app-panel-muted)] text-(--app-text-soft);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .lib-tag-edit-btn {
-  border: none;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  font-size: 0.9em;
-  padding: 2px 4px;
-  border-radius: 4px;
+  @apply cursor-pointer;
 }
-.lib-tag-edit-btn:hover { color: var(--app-accent); background: var(--app-accent-soft); }
+.lib-tag-edit-btn:hover { @apply text-ui-accent; }
 .lib-tag-editor { display: flex; flex-direction: column; gap: 6px; }
-.lib-tag-input {
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.9em;
-}
-.lib-tag-input:focus { outline: none; border-color: var(--app-accent); }
 .lib-tag-editor-actions { display: flex; gap: 6px; }
 .lib-tags-display { display: flex; flex-wrap: wrap; gap: 4px; }
 .lib-tag-chip {
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  font-size: 0.82em;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) text-ui-caption;
 }
-.lib-tag-empty { font-size: 0.82em; color: var(--app-text-faint); }
+.lib-tag-empty { @apply text-ui-caption text-(--app-text-faint); }
 
 .lib-source-row { display: flex; gap: 6px; flex-wrap: wrap; }
-.lib-source-thumb { width: 54px; height: 54px; object-fit: cover; border-radius: 8px; border: 1px solid var(--app-border); }
+.lib-source-thumb { width: 54px; height: 54px; object-fit: cover; @apply rounded-sm; border: 1px solid var(--app-border); }
 
 .lib-lightbox-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 

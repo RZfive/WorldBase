@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../ui/icon/UiIconText.vue'
+import { XIcon, MinusIcon, PlusIcon, CopyIcon } from '@lucide/vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -10,13 +13,15 @@ const props = withDefaults(defineProps<{
   /** design v1.7 titlebar: when set, the center shows `WorldBase · {viewLabel} · {contextTitle}`. */
   viewLabel?: string
   contextTitle?: string
+  floating?: boolean
 }>(), {
   title: 'WorldBase',
-  icon: '🌍',
+  icon: 'svg:globe',
   subtitle: '',
   isMaximized: false,
   viewLabel: '',
-  contextTitle: ''
+  contextTitle: '',
+  floating: false
 })
 
 const emit = defineEmits<{
@@ -43,85 +48,148 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 </script>
 
 <template>
-  <div class="titlebar" :class="{ windows: isWindows }">
+  <div class="titlebar" :class="{ windows: isWindows, floating: props.floating }">
     <div v-if="!isWindows" class="titlebar-controls traffic-controls">
-      <button class="titlebar-traffic close" @click="emit('close')" :title="$t('common.close')">
-        <span class="titlebar-traffic-glyph">×</span>
-      </button>
-      <button class="titlebar-traffic minimize" @click="emit('minimize')" :title="$t('appShell.minimize')">
-        <span class="titlebar-traffic-glyph">−</span>
-      </button>
-      <button class="titlebar-traffic maximize" @click="emit('maximize')" :title="maximizeLabel">
-        <span class="titlebar-traffic-glyph">{{ props.isMaximized ? '▣' : '+' }}</span>
-      </button>
+      <UiButton variant="ghost" size="window" class="titlebar-traffic close" @click="emit('close')" :title="$t('common.close')">
+        <XIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
+      </UiButton>
+      <UiButton variant="ghost" size="window" class="titlebar-traffic minimize" @click="emit('minimize')" :title="$t('appShell.minimize')">
+        <MinusIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
+      </UiButton>
+      <UiButton variant="ghost" size="window" class="titlebar-traffic maximize" @click="emit('maximize')" :title="maximizeLabel">
+        <component :is="props.isMaximized ? CopyIcon : PlusIcon" class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
+      </UiButton>
     </div>
 
     <div class="titlebar-drag">
-      <!-- design v1.7: `WorldBase · 对话 · {会话标题}` mono context line -->
-      <div v-if="props.viewLabel" class="titlebar-context">
-        <strong>{{ props.title }}</strong>
-        <span class="titlebar-context-sep">·</span>
-        <span>{{ props.viewLabel }}</span>
-        <template v-if="props.contextTitle">
+      <div v-if="!props.floating" class="titlebar-island">
+        <div v-if="props.viewLabel" class="titlebar-context">
+          <strong>{{ props.title }}</strong>
           <span class="titlebar-context-sep">·</span>
-          <span class="titlebar-context-title">{{ props.contextTitle }}</span>
-        </template>
-      </div>
-      <div v-else class="titlebar-brand">
-        <span class="titlebar-icon">{{ props.icon }}</span>
-        <div class="titlebar-copy">
-          <span class="titlebar-title">{{ props.title }}</span>
-          <!-- <span v-if="props.subtitle" class="titlebar-subtitle">{{ props.subtitle }}</span> -->
+          <span>{{ props.viewLabel }}</span>
+          <template v-if="props.contextTitle">
+            <span class="titlebar-context-sep">·</span>
+            <span class="titlebar-context-title">{{ props.contextTitle }}</span>
+          </template>
         </div>
+        <div v-else class="titlebar-brand">
+          <span class="titlebar-icon"><UiIconText :text="props.icon" /></span>
+          <div class="titlebar-copy">
+            <span class="titlebar-title">{{ props.title }}</span>
+            <!-- <span v-if="props.subtitle" class="titlebar-subtitle">{{ props.subtitle }}</span> -->
+          </div>
+        </div>
+        <span v-if="props.viewLabel" class="titlebar-platform" aria-hidden="true">DESKTOP</span>
       </div>
     </div>
 
-    <div v-if="!isWindows" class="titlebar-right">
-      <span v-if="props.viewLabel" class="titlebar-platform" aria-hidden="true">DESKTOP</span>
-    </div>
-
-    <div v-else class="titlebar-controls windows-controls">
-      <button class="titlebar-win-button" @click="emit('minimize')" :title="$t('appShell.minimize')" :aria-label="$t('appShell.minimize')">
+    <div v-if="isWindows" class="titlebar-controls windows-controls">
+      <UiButton variant="ghost" size="row" class="titlebar-win-button" @click="emit('minimize')" :title="$t('appShell.minimize')" :aria-label="$t('appShell.minimize')">
         <span class="titlebar-win-glyph minimize"></span>
-      </button>
-      <button class="titlebar-win-button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
+      </UiButton>
+      <UiButton variant="ghost" size="row" class="titlebar-win-button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
         <span class="titlebar-win-glyph" :class="props.isMaximized ? 'restore' : 'maximize'"></span>
-      </button>
-      <button class="titlebar-win-button close" @click="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
+      </UiButton>
+      <UiButton variant="ghost" size="row" class="titlebar-win-button close" @click="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
         <span class="titlebar-win-close">×</span>
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .titlebar {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   height: 38px;
   padding: 0 12px;
   box-sizing: border-box;
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
+  background: transparent;
   flex-shrink: 0;
   user-select: none;
   gap: 10px;
+  -webkit-app-region: drag;
 }
 
 .titlebar.windows {
   height: 34px;
   padding: 0 0 0 12px;
   gap: 0;
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
+  background: transparent;
+}
+
+.titlebar.floating {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 100;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+.titlebar.floating .titlebar-drag {
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+  align-items: flex-start;
+}
+.titlebar.floating .titlebar-drag::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  pointer-events: auto;
+  -webkit-app-region: drag;
+}
+.titlebar.floating .titlebar-controls { pointer-events: auto; }
+.titlebar.floating .traffic-controls {
+  position: absolute;
+  top: 12px;
+  left: calc((var(--dock-width, 56px) - 16px) / 2);
+  width: 16px;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.titlebar.floating .traffic-controls > button {
+  width: 16px;
+  height: 16px;
+  pointer-events: auto;
 }
 
 .titlebar-drag {
-  flex: 1;
+  position: absolute;
+  inset: 0 92px;
+  min-width: 0;
   -webkit-app-region: drag;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.titlebar.windows .titlebar-drag { inset-inline: 158px; }
+
+.titlebar-island {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: fit-content;
+  max-width: min(560px, 100%);
+  min-width: 160px;
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(19, 23, 31, .96);
+  color: #f5f7fb;
+  box-shadow: 0 3px 12px rgba(10, 15, 24, .14);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  overflow: hidden;
 }
 
 .titlebar-brand {
@@ -132,15 +200,14 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 }
 
 .titlebar-icon {
-  width: 24px;
-  height: 24px;
+  width: 16px;
+  height: 16px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  box-shadow: inset 0 1px 0 var(--app-border);
-  font-size: 1em;
+  background: transparent;
+  box-shadow: none;
+  @apply text-[length:1em];
 }
 
 .titlebar-copy {
@@ -150,23 +217,23 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 }
 
 .titlebar-title {
-  font-size: 0.83em;
-  color: var(--app-text-strong);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
+  @apply text-ui-caption font-semibold;
+  color: inherit;
+  letter-spacing: normal;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .titlebar-subtitle {
-  font-size: 0.68em;
-  color: var(--app-accent);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  @apply text-ui-caption text-ui-accent;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .titlebar-controls {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   -webkit-app-region: no-drag;
@@ -178,25 +245,19 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 
 .windows-controls {
   align-self: stretch;
-  margin-left: 12px;
-}
-
-/* design v1.7: right rail shows the platform badge on the context line */
-.titlebar-right {
-  width: 74px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-width: 0;
+  margin-left: auto;
 }
 
 .titlebar-platform {
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.6em;
+  flex-shrink: 0;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, .15);
+  font-family: var(--font-ui);
+  font-size: 9px;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  color: var(--app-text-faint);
+  line-height: 14px;
+  letter-spacing: .06em;
+  color: #b6bfce;
 }
 
 /* design v1.7: `WorldBase · 对话 · {会话标题}` — mono line, brand in UI sans */
@@ -206,30 +267,29 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   gap: 7px;
   min-width: 0;
   max-width: 100%;
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.72em;
-  letter-spacing: 0.04em;
-  color: var(--app-text-muted);
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  letter-spacing: normal;
+  color: #b6bfce;
 }
 
 .titlebar-context strong {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  font-weight: 600;
-  letter-spacing: 0;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  font-family: var(--font-ui);
+  @apply font-semibold;
+  letter-spacing: normal;
+  color: #f5f7fb;
+  @apply whitespace-nowrap;
 }
 
 .titlebar-context-sep {
   flex-shrink: 0;
-  color: var(--app-text-faint);
+  color: #727e90;
 }
 
 .titlebar-context-title {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .titlebar-traffic {
@@ -240,8 +300,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 999px;
-  cursor: pointer;
+  @apply rounded-[999px] cursor-pointer;
   position: relative;
 }
 
@@ -250,11 +309,12 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 .titlebar-traffic.maximize { background: #28c840; }
 
 .titlebar-traffic-glyph {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+  stroke-width: 2.2;
   opacity: 0;
-  font-size: 0.6em;
-  line-height: 1;
-  color: rgba(15, 23, 42, 0.78);
-  transform: translateY(-0.5px);
+  @apply text-[rgba(15,_23,_42,_0.78)];
   transition: opacity 0.12s ease;
 }
 
@@ -271,8 +331,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply text-(--app-text-strong) cursor-pointer;
   transition: background 0.14s ease;
 }
 
@@ -282,7 +341,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 
 .titlebar-win-button.close:hover {
   background: #e81123;
-  color: #ffffff;
+  @apply text-[#ffffff];
 }
 
 .titlebar-win-glyph {
@@ -326,11 +385,11 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 .titlebar-win-glyph.restore::after {
   left: 0;
   bottom: 0;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .titlebar-win-close {
-  font-size: 0.95rem;
+  @apply text-ui-body;
   line-height: 1;
 }
 </style>

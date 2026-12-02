@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -265,9 +269,9 @@ onMounted(() => {
       </div>
       <div class="panel-actions">
         <span v-if="statusMessage" class="status-chip">{{ statusMessage }}</span>
-        <button class="ghost-btn" :disabled="refreshing || loading" @click="refreshApplications">
+        <UiButton variant="ghost" size="sm" class="ghost-btn" :disabled="refreshing || loading" @click="refreshApplications">
           {{ refreshing ? $t('settings.applications.refreshing') : $t('settings.applications.refresh') }}
-        </button>
+        </UiButton>
       </div>
     </header>
 
@@ -279,7 +283,7 @@ onMounted(() => {
     <div v-else-if="error" class="state-card error-state">
       <strong>{{ $t('settings.applications.errorTitle') }}</strong>
       <span>{{ error }}</span>
-      <button class="ghost-btn" @click="loadApplications()">{{ $t('settings.applications.retry') }}</button>
+      <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadApplications()">{{ $t('settings.applications.retry') }}</UiButton>
     </div>
 
     <div v-else-if="apps.length === 0" class="state-card empty-state">
@@ -307,20 +311,20 @@ onMounted(() => {
             </div>
           </div>
           <label class="toggle" :title="app.enabled ? $t('settings.applications.disable') : $t('settings.applications.enable')">
-            <input
+            <UiCheckbox as-child><input
               type="checkbox"
               :checked="app.enabled"
               :disabled="isBusy(`toggle:${app.appId}`)"
               :aria-label="`${app.name || app.appId} ${app.enabled ? $t('settings.applications.disable') : $t('settings.applications.enable')}`"
               @change="toggleEnabled(app)"
-            >
+            ></UiCheckbox>
             <span class="toggle-track"><span class="toggle-thumb" /></span>
           </label>
         </div>
 
         <div class="section-head">
           <h4>{{ $t('settings.applications.capabilities') }}</h4>
-          <button class="mini-btn" @click="openGrantDialog(app)">{{ $t('settings.applications.authorize') }}</button>
+          <UiButton variant="secondary" size="sm" class="mini-btn" @click="openGrantDialog(app)">{{ $t('settings.applications.authorize') }}</UiButton>
         </div>
 
         <div v-if="capabilitiesFor(app).length > 0" class="table-wrap">
@@ -350,9 +354,9 @@ onMounted(() => {
                   </span>
                 </td>
                 <td class="action-col">
-                  <button class="mini-btn" @click="openGrantDialog(app, capability.capabilityId || capability.toolName)">
+                  <UiButton variant="secondary" size="sm" class="mini-btn" @click="openGrantDialog(app, capability.capabilityId || capability.toolName)">
                     {{ $t('settings.applications.authorize') }}
-                  </button>
+                  </UiButton>
                 </td>
               </tr>
             </tbody>
@@ -372,13 +376,13 @@ onMounted(() => {
             </div>
             <div class="grant-meta">
               <span>{{ $t('settings.applications.expires') }} {{ formatTime(grant.expiresAt) }}</span>
-              <button
+              <UiButton variant="destructive" size="sm"
                 class="mini-btn danger-btn"
                 :disabled="isBusy(`grant:${grant.id}`)"
                 @click="revokeGrant(grant)"
               >
                 {{ isBusy(`grant:${grant.id}`) ? $t('settings.applications.revoking') : $t('settings.applications.revoke') }}
-              </button>
+              </UiButton>
             </div>
           </div>
         </div>
@@ -414,42 +418,42 @@ onMounted(() => {
             <h3>{{ $t('settings.applications.grantDialogTitle') }}</h3>
             <p>{{ grantDialog.appName }}</p>
           </div>
-          <button class="icon-btn" :aria-label="$t('settings.applications.close')" @click="closeGrantDialog">×</button>
+          <UiButton variant="ghost" size="icon-sm" class="icon-btn" :aria-label="$t('settings.applications.close')" @click="closeGrantDialog">×</UiButton>
         </header>
         <div class="dialog-body">
           <label class="field">
             <span>{{ $t('settings.applications.capabilityPattern') }}</span>
-            <input v-model="grantDialog.capabilityPattern" class="input" placeholder="*">
+            <UiInput as-child><input v-model="grantDialog.capabilityPattern" class="input" placeholder="*"></UiInput>
             <small>{{ $t('settings.applications.capabilityPatternHint') }}</small>
           </label>
           <label class="field">
             <span>{{ $t('settings.applications.grantMode') }}</span>
-            <select v-model="grantDialog.mode" class="input">
+            <UiNativeSelect as-child><select v-model="grantDialog.mode" class="input">
               <option value="allow">{{ $t('settings.applications.modeAllow') }}</option>
               <option value="ask">{{ $t('settings.applications.modeAsk') }}</option>
               <option value="deny">{{ $t('settings.applications.modeDeny') }}</option>
-            </select>
+            </select></UiNativeSelect>
             <small>{{ $t('settings.applications.grantModeHint') }}</small>
           </label>
           <label class="field">
             <span>{{ $t('settings.applications.dataScope') }}</span>
-            <input v-model="grantDialog.dataScope" class="input" :placeholder="$t('settings.applications.dataScopePlaceholder')">
+            <UiInput as-child><input v-model="grantDialog.dataScope" class="input" :placeholder="$t('settings.applications.dataScopePlaceholder')"></UiInput>
             <small>{{ $t('settings.applications.dataScopeHint') }}</small>
           </label>
           <label class="field">
             <span>{{ $t('settings.applications.expiresAt') }}</span>
-            <input v-model="grantDialog.expiresAt" type="datetime-local" class="input">
+            <UiInput as-child><input v-model="grantDialog.expiresAt" type="datetime-local" class="input"></UiInput>
             <small>{{ $t('settings.applications.expiresAtHint') }}</small>
           </label>
           <p v-if="grantDialog.error" class="form-error">{{ grantDialog.error }}</p>
         </div>
         <footer class="dialog-actions">
-          <button class="ghost-btn" :disabled="grantDialog.saving" @click="closeGrantDialog">
+          <UiButton variant="ghost" size="sm" class="ghost-btn" :disabled="grantDialog.saving" @click="closeGrantDialog">
             {{ $t('settings.applications.cancel') }}
-          </button>
-          <button class="primary-btn" :disabled="grantDialog.saving" @click="saveGrant">
+          </UiButton>
+          <UiButton variant="default" size="sm" class="primary-btn" :disabled="grantDialog.saving" @click="saveGrant">
             {{ grantDialog.saving ? $t('settings.applications.saving') : $t('settings.applications.saveGrant') }}
-          </button>
+          </UiButton>
         </footer>
       </div>
     </div>
@@ -457,6 +461,8 @@ onMounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .apps-panel {
   display: flex;
   flex-direction: column;
@@ -466,8 +472,7 @@ onMounted(() => {
   min-height: 0;
   overflow-y: auto;
   padding: 22px 24px 32px;
-  background: var(--app-main-surface);
-  color: var(--app-text);
+  @apply [background:var(--app-main-surface)] text-foreground;
 }
 
 .apps-panel,
@@ -484,15 +489,13 @@ onMounted(() => {
 
 .panel-heading h2 {
   margin: 0;
-  font-size: 1.18rem;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .panel-heading p,
 .section-hint {
   margin: 6px 0 0;
-  color: var(--app-text-muted);
-  font-size: 0.84rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.5;
 }
 
@@ -506,62 +509,27 @@ onMounted(() => {
 .status-chip {
   max-width: 260px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
   padding: 5px 10px;
-  border-radius: 999px;
-  background: var(--app-success-soft);
-  color: var(--app-success);
-  font-size: 0.78rem;
+  @apply rounded-[999px] [background:var(--app-success-soft)] text-(--app-success) text-ui-caption;
 }
 
 .ghost-btn,
 .primary-btn,
 .mini-btn,
 .icon-btn {
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-soft);
-  cursor: pointer;
-  font: inherit;
+  @apply cursor-pointer;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.ghost-btn {
-  padding: 8px 13px;
-  font-size: 0.84rem;
-}
-
-.primary-btn {
-  padding: 8px 16px;
-  border-color: var(--app-accent);
-  background: var(--app-accent);
-  color: var(--app-on-accent);
-  font-size: 0.84rem;
-}
-
-.mini-btn {
-  padding: 4px 9px;
-  font-size: 0.76rem;
 }
 
 .icon-btn {
   width: 30px;
-  height: 30px;
-  font-size: 1.1rem;
-  line-height: 1;
 }
 
 .ghost-btn:hover,
 .mini-btn:hover,
 .icon-btn:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-}
-
-.primary-btn:hover {
-  background: var(--app-accent-strong);
+  @apply text-foreground;
 }
 
 .ghost-btn:disabled,
@@ -569,12 +537,7 @@ onMounted(() => {
 .mini-btn:disabled,
 .icon-btn:disabled {
   opacity: 0.55;
-  cursor: default;
-}
-
-.danger-btn {
-  color: var(--app-danger);
-  border-color: color-mix(in srgb, var(--app-danger) 35%, var(--app-border));
+  @apply cursor-default;
 }
 
 .state-card {
@@ -586,18 +549,16 @@ onMounted(() => {
   min-height: 220px;
   padding: 28px;
   border: 1px dashed var(--app-border);
-  border-radius: 16px;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply rounded-lg text-muted-foreground text-center;
 }
 
 .error-state {
   border-color: color-mix(in srgb, var(--app-danger) 40%, var(--app-border));
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .empty-state strong {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .spinner {
@@ -605,7 +566,7 @@ onMounted(() => {
   height: 18px;
   border: 2px solid var(--app-border-strong);
   border-top-color: var(--app-accent);
-  border-radius: 50%;
+  @apply rounded-[50%];
   animation: spin 0.8s linear infinite;
 }
 
@@ -621,10 +582,9 @@ onMounted(() => {
 
 .app-card {
   border: 1px solid var(--app-border);
-  border-radius: 16px;
-  background: var(--app-panel);
+  @apply rounded-lg [background:var(--app-panel)];
   padding: 18px;
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--app-panel-strong) 60%, transparent) inset;
+  box-shadow: none;
 }
 
 .app-card-head {
@@ -647,14 +607,12 @@ onMounted(() => {
 
 .app-name-row h3 {
   margin: 0;
-  font-size: 1rem;
-  color: var(--app-text-strong);
+  @apply text-ui-body text-(--app-text-strong);
 }
 
 .app-description {
   margin: 7px 0 0;
-  color: var(--app-text-soft);
-  font-size: 0.84rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.5;
 }
 
@@ -663,34 +621,28 @@ onMounted(() => {
   flex-wrap: wrap;
   gap: 7px 14px;
   margin-top: 10px;
-  color: var(--app-text-muted);
-  font-size: 0.76rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .app-meta b {
   margin-right: 4px;
-  color: var(--app-text-faint);
-  font-weight: 500;
+  @apply text-(--app-text-faint) font-medium;
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
   font-weight: 550;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .pill-on,
 .availability-available,
 .audit-ok,
 .audit-success {
-  background: var(--app-success-soft);
-  color: var(--app-success);
+  @apply [background:var(--app-success-soft)] text-(--app-success);
 }
 
 .pill-off,
@@ -698,54 +650,46 @@ onMounted(() => {
 .audit-denied,
 .audit-failed,
 .audit-error {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
+  @apply [background:var(--app-danger-soft)] text-(--app-danger);
 }
 
 .availability-starting,
 .audit-pending,
 .audit-ask,
 .audit-approval {
-  background: var(--app-warning-soft);
-  color: var(--app-warning);
+  @apply [background:var(--app-warning-soft)] text-(--app-warning);
 }
 
 .risk-read {
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
+  @apply [background:var(--app-accent-soft)] text-ui-accent;
 }
 
 .risk-write_reversible {
-  background: var(--app-warning-soft);
-  color: var(--app-warning);
+  @apply [background:var(--app-warning-soft)] text-(--app-warning);
 }
 
 .risk-write_destructive,
 .risk-external_effect {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
+  @apply [background:var(--app-danger-soft)] text-(--app-danger);
 }
 
 .mode-allow {
-  background: var(--app-success-soft);
-  color: var(--app-success);
+  @apply [background:var(--app-success-soft)] text-(--app-success);
 }
 
 .mode-ask {
-  background: var(--app-warning-soft);
-  color: var(--app-warning);
+  @apply [background:var(--app-warning-soft)] text-(--app-warning);
 }
 
 .mode-deny {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
+  @apply [background:var(--app-danger-soft)] text-(--app-danger);
 }
 
 .toggle {
   position: relative;
   flex-shrink: 0;
   display: inline-flex;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .toggle input {
@@ -760,8 +704,7 @@ onMounted(() => {
   width: 40px;
   height: 22px;
   padding: 2px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
+  @apply rounded-[999px] [background:var(--app-panel-muted)];
   border: 1px solid var(--app-border);
   transition: background 0.15s;
 }
@@ -769,24 +712,23 @@ onMounted(() => {
 .toggle-thumb {
   width: 16px;
   height: 16px;
-  border-radius: 50%;
-  background: var(--app-text-muted);
+  @apply rounded-[50%] [background:var(--app-text-muted)];
   transition: transform 0.15s, background 0.15s;
 }
 
 .toggle input:checked + .toggle-track {
-  background: var(--app-accent-soft);
+  @apply [background:var(--app-accent-soft)];
   border-color: var(--app-accent);
 }
 
 .toggle input:checked + .toggle-track .toggle-thumb {
   transform: translateX(18px);
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .toggle input:disabled + .toggle-track {
   opacity: 0.55;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .section-head {
@@ -799,37 +741,32 @@ onMounted(() => {
 
 .section-head h4 {
   margin: 0;
-  font-size: 0.86rem;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .table-wrap {
   margin-top: 8px;
   overflow-x: auto;
   border: 1px solid var(--app-border);
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 
 .capability-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.8rem;
+  @apply text-ui-caption;
 }
 
 .capability-table th,
 .capability-table td {
   padding: 9px 11px;
-  text-align: left;
+  @apply text-left;
   vertical-align: middle;
   border-bottom: 1px solid var(--app-border);
 }
 
 .capability-table th {
-  color: var(--app-text-faint);
-  font-weight: 500;
-  font-size: 0.74rem;
-  white-space: nowrap;
-  background: var(--app-panel-subtle);
+  @apply text-(--app-text-faint) font-medium text-ui-caption whitespace-nowrap [background:var(--app-panel-subtle)];
 }
 
 .capability-table tbody tr:last-child td {
@@ -840,27 +777,23 @@ onMounted(() => {
 .grant-row code,
 .audit-row code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .cell-sub {
   display: block;
   margin-top: 3px;
-  color: var(--app-text-faint);
-  font-size: 0.72rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .scope-cell {
   max-width: 260px;
-  color: var(--app-text-muted);
-  font-size: 0.76rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .action-col {
   width: 1%;
-  white-space: nowrap;
-  text-align: right;
+  @apply whitespace-nowrap text-right;
 }
 
 .grant-list {
@@ -877,8 +810,7 @@ onMounted(() => {
   gap: 12px;
   padding: 8px 11px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[10px] [background:var(--app-panel-subtle)];
 }
 
 .grant-main,
@@ -892,20 +824,17 @@ onMounted(() => {
 
 .grant-scope,
 .grant-meta {
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .muted {
   margin: 8px 0 0;
-  color: var(--app-text-faint);
-  font-size: 0.78rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .audit-section {
   border: 1px solid var(--app-border);
-  border-radius: 16px;
-  background: var(--app-panel-subtle);
+  @apply rounded-lg [background:var(--app-panel-subtle)];
   padding: 16px 18px 18px;
 }
 
@@ -927,7 +856,7 @@ onMounted(() => {
   gap: 10px;
   padding: 7px 4px;
   border-bottom: 1px solid var(--app-border);
-  font-size: 0.77rem;
+  @apply text-ui-caption;
 }
 
 .audit-row:last-child {
@@ -936,9 +865,7 @@ onMounted(() => {
 
 .audit-time,
 .audit-duration {
-  color: var(--app-text-faint);
-  font-size: 0.72rem;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption whitespace-nowrap;
 }
 
 .audit-main {
@@ -950,15 +877,15 @@ onMounted(() => {
 }
 
 .audit-main strong {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-weight: 550;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .audit-duration {
-  text-align: right;
+  @apply text-right;
 }
 
 .dialog-backdrop {
@@ -970,7 +897,7 @@ onMounted(() => {
   justify-content: center;
   padding: 24px;
   background: rgba(4, 8, 15, 0.62);
-  backdrop-filter: blur(3px);
+  backdrop-filter: none;
 }
 
 .grant-dialog {
@@ -978,9 +905,7 @@ onMounted(() => {
   max-height: calc(100vh - 48px);
   overflow-y: auto;
   border: 1px solid var(--app-border-strong);
-  border-radius: 16px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply rounded-lg [background:var(--app-panel-strong)];
 }
 
 .dialog-head {
@@ -993,14 +918,12 @@ onMounted(() => {
 
 .dialog-head h3 {
   margin: 0;
-  font-size: 1rem;
-  color: var(--app-text-strong);
+  @apply text-ui-body text-(--app-text-strong);
 }
 
 .dialog-head p {
   margin: 4px 0 0;
-  color: var(--app-text-muted);
-  font-size: 0.8rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .dialog-body {
@@ -1013,37 +936,22 @@ onMounted(() => {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  gap: 8px;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .field small {
-  color: var(--app-text-faint);
-  font-size: 0.72rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.45;
 }
 
 .input {
   width: 100%;
-  border: 1px solid var(--app-input-border);
-  border-radius: 9px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 0.84rem;
-}
-
-.input:focus {
-  outline: none;
-  border-color: var(--app-accent);
 }
 
 .form-error {
   margin: 0;
-  color: var(--app-danger);
-  font-size: 0.78rem;
+  @apply text-(--app-danger) text-ui-caption;
 }
 
 .dialog-actions {

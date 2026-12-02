@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
@@ -255,7 +257,7 @@ function openAgentPicker (): void {
                 {{ approvalCount }}
               </span>
             </h4>
-            <button
+            <UiButton variant="ghost" size="row"
               v-if="onlineGroup"
               class="group-add-agent-toggle"
               type="button"
@@ -265,7 +267,7 @@ function openAgentPicker (): void {
             >
               <span aria-hidden="true">＋</span>
               {{ $t('onlineGroups.addAgentShort') }}
-            </button>
+            </UiButton>
           </div>
 
           <!--
@@ -303,7 +305,7 @@ function openAgentPicker (): void {
                 class="group-agent-branch"
               >
                 <div v-for="agent in section.agents" :key="agent.id" class="group-agent-row">
-                  <span class="group-member-avatar agent">{{ agent.agentIcon || '🤖' }}</span>
+                  <span class="group-member-avatar agent"><UiIconText :text="agent.agentIcon || 'svg:bot'" /></span>
                   <div class="group-member-copy">
                     <strong :title="agent.agentName">{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
                     <!-- What its owner wrote when adding it: one line here, all of it on hover. -->
@@ -326,9 +328,9 @@ function openAgentPicker (): void {
                   >
                     {{ delegationStatusLabel(latestAgentDelegation(agent)!) }}
                   </span>
-                  <button v-if="isOwnAgent(agent)" type="button" :disabled="busy" @click="emit('remove-agent', agent.id)">
+                  <UiButton variant="secondary" size="sm" v-if="isOwnAgent(agent)" type="button" :disabled="busy" @click="emit('remove-agent', agent.id)">
                     {{ $t('onlineGroups.remove') }}
-                  </button>
+                  </UiButton>
                 </div>
               </div>
             </div>
@@ -355,7 +357,7 @@ function openAgentPicker (): void {
               />
               <div v-if="localAgentCount > 0 && !isAgentBranchCollapsed(LOCAL_BRANCH_KEY)" class="group-agent-branch">
                 <div v-for="agent in localAgents" :key="agent.id" class="group-agent-row">
-                  <span class="group-member-avatar agent">{{ agent.icon || '🤖' }}</span>
+                  <span class="group-member-avatar agent"><UiIconText :text="agent.icon || 'svg:bot'" /></span>
                   <div class="group-member-copy">
                     <strong :title="agent.name">{{ agent.name }}</strong>
                   </div>
@@ -390,8 +392,8 @@ function openAgentPicker (): void {
             <p>{{ delegation.task }}</p>
             <small>{{ $t('onlineGroups.approvalRunsTools') }}</small>
             <div class="group-approval-actions">
-              <button type="button" :disabled="busy" @click="emit('reject-delegation', delegation.id)">{{ $t('onlineGroups.reject') }}</button>
-              <button class="primary" type="button" :disabled="busy" @click="emit('approve-delegation', delegation.id)">{{ $t('onlineGroups.approveAndRun') }}</button>
+              <UiButton variant="secondary" size="sm" type="button" :disabled="busy" @click="emit('reject-delegation', delegation.id)">{{ $t('onlineGroups.reject') }}</UiButton>
+              <UiButton variant="default" size="sm" class="primary" type="button" :disabled="busy" @click="emit('approve-delegation', delegation.id)">{{ $t('onlineGroups.approveAndRun') }}</UiButton>
             </div>
           </article>
           <p v-if="pendingAuthCount" class="group-members-note">
@@ -439,8 +441,8 @@ function openAgentPicker (): void {
             />
             <small v-if="item.fromRole" class="group-members-note">{{ item.fromRole }}</small>
             <div class="group-approval-actions">
-              <button type="button" :disabled="busy" @click="emit('decide-join', item.id, false)">{{ $t('onlineGroups.reject') }}</button>
-              <button class="primary" type="button" :disabled="busy" @click="emit('decide-join', item.id, true)">{{ $t('onlineGroups.approve') }}</button>
+              <UiButton variant="secondary" size="sm" type="button" :disabled="busy" @click="emit('decide-join', item.id, false)">{{ $t('onlineGroups.reject') }}</UiButton>
+              <UiButton variant="default" size="sm" class="primary" type="button" :disabled="busy" @click="emit('decide-join', item.id, true)">{{ $t('onlineGroups.approve') }}</UiButton>
             </div>
           </article>
         </section>
@@ -450,6 +452,8 @@ function openAgentPicker (): void {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 /*
  * Sized by a ceiling rather than a fixed width. The panel is the chat panel's
  * side column, and that column follows this ceiling: it shrinks with a narrow
@@ -474,9 +478,9 @@ function openAgentPicker (): void {
   min-height: 0;
   overflow: hidden;
   /* A hairline that takes no width, so a folded panel is exactly zero wide. */
-  box-shadow: -1px 0 0 var(--app-border);
+  box-shadow: none;
   background: color-mix(in srgb, var(--app-panel) 92%, var(--app-panel-muted));
-  color: var(--app-text);
+  @apply text-foreground;
   transition: max-width 0.22s ease, box-shadow 0.22s ease;
 }
 /*
@@ -486,7 +490,7 @@ function openAgentPicker (): void {
  */
 .group-members-panel.collapsed {
   max-width: 0;
-  box-shadow: -1px 0 0 transparent;
+  box-shadow: none;
   visibility: hidden;
   transition: max-width 0.22s ease, box-shadow 0.22s ease, visibility 0s linear 0.22s;
 }
@@ -514,16 +518,15 @@ function openAgentPicker (): void {
   min-width: 18px;
   height: 17px;
   padding: 0 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: var(--app-danger-strong, #d33d49);
-  color: #fff;
-  font-size: 0.61rem;
+  @apply text-[#fff] text-ui-caption;
   font-weight: 750;
 }
 .group-members-alert-dot {
   width: 4px;
   height: 4px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 .group-members-scroll {
@@ -547,8 +550,7 @@ function openAgentPicker (): void {
 }
 .group-members-section h4 {
   margin: 0;
-  font-size: 0.77rem;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
 }
 .group-section-heading {
   display: flex;
@@ -565,29 +567,25 @@ function openAgentPicker (): void {
 .group-section-count {
   min-width: 18px;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
-  text-align: center;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center;
 }
 .group-auth-section {
   gap: 8px;
   padding: 10px;
   margin-bottom: 14px;
   border: 1px solid color-mix(in srgb, #d69d2e 42%, var(--app-border));
-  border-radius: 12px;
+  @apply rounded-md;
   background: color-mix(in srgb, #d69d2e 7%, var(--app-panel));
 }
 .group-auth-section h4 {
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 .group-auth-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: var(--app-danger-strong, #d33d49);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-danger-strong, #d33d49) 12%, transparent);
+  box-shadow: none;
 }
 .group-add-agent-toggle {
   display: inline-flex;
@@ -595,18 +593,7 @@ function openAgentPicker (): void {
   gap: 3px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--app-accent-strong) 36%, var(--app-border));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-accent-soft) 44%, transparent);
-  color: var(--app-accent-strong);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.66rem;
-  font-weight: 650;
-}
-.group-add-agent-toggle:hover {
-  border-color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 .group-member-tree {
   display: flex;
@@ -647,7 +634,7 @@ function openAgentPicker (): void {
   min-width: 0;
   min-height: 30px;
   padding: 3px 5px;
-  border-radius: 8px;
+  @apply rounded-sm;
 }
 .group-agent-row:hover {
   background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
@@ -659,14 +646,13 @@ function openAgentPicker (): void {
   width: 27px;
   height: 27px;
   flex: 0 0 27px;
-  border-radius: 9px;
-  background: var(--app-panel-muted);
+  @apply rounded-[9px] [background:var(--app-panel-muted)];
 }
 .group-member-avatar.agent {
   width: 23px;
   height: 23px;
   flex-basis: 23px;
-  font-size: 0.78rem;
+  @apply text-[length:0.78rem];
 }
 .group-member-copy {
   display: flex;
@@ -677,29 +663,22 @@ function openAgentPicker (): void {
 }
 .group-member-copy strong {
   overflow: hidden;
-  font-size: 0.76rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .group-agent-row .group-agent-description {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 .group-agent-status {
   flex: 0 0 auto;
   max-width: 88px;
   overflow: hidden;
   padding: 1px 5px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-accent-soft) 72%, transparent);
-  color: var(--app-accent-strong);
-  font-size: 0.58rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-accent-strong) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .group-agent-status.pending_owner_approval {
   background: color-mix(in srgb, var(--app-warning, #b78022) 13%, transparent);
@@ -723,65 +702,51 @@ function openAgentPicker (): void {
   max-width: 84px;
   overflow: hidden;
   padding: 1px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 0.6rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .group-agent-row button {
-  padding: 2px 6px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.65rem;
+  @apply cursor-pointer;
 }
 .group-agent-row button:hover {
-  border-color: var(--app-border);
-  background: var(--app-panel);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 button:disabled {
   opacity: 0.48;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 .group-members-note,
 .group-members-empty {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.5;
 }
 .group-approval-item {
   padding: 9px;
   border: 1px solid color-mix(in srgb, #d69d2e 36%, var(--app-border));
-  border-radius: 9px;
+  @apply rounded-[9px];
   background: color-mix(in srgb, var(--app-panel) 82%, transparent);
 }
 .group-approval-route {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .group-approval-route strong {
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 .group-approval-item p {
   margin: 6px 0;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   line-height: 1.45;
   white-space: pre-wrap;
 }
 .group-approval-item small {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .group-approval-actions {
   display: flex;
@@ -790,19 +755,7 @@ button:disabled {
   margin-top: 7px;
 }
 .group-approval-actions button {
-  padding: 5px 9px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 7px;
-  background: var(--app-panel);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.68rem;
-}
-.group-approval-actions button.primary {
-  border-color: var(--app-accent-strong);
-  background: var(--app-accent-strong);
-  color: var(--app-accent-contrast, #fff);
+  @apply cursor-pointer;
 }
 /* A join request: who is asking, and the one decision to make about them. */
 .group-join-item {
@@ -811,8 +764,7 @@ button:disabled {
   gap: 6px;
   padding: 9px;
   border: 1px solid var(--app-border);
-  border-radius: 11px;
-  background: var(--app-panel);
+  @apply rounded-[11px] [background:var(--app-panel)];
 }
 /* The item is already a card; the requester's card inside it keeps only its background. */
 .group-join-item :deep(.identity-card) {

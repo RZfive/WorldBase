@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ExecutionDisclosure from '../chat/blocks/ExecutionDisclosure.vue'
@@ -207,11 +208,11 @@ function closePanel (): void {
         </div>
         <div class="trp-actions">
           <span class="trp-status" :class="statusClass">{{ statusLabel }}</span>
-          <button class="trp-close" type="button" :aria-label="$t('settings.taskReport.close')" @click="closePanel">
+          <UiButton variant="ghost" size="icon-sm" class="trp-close" type="button" :aria-label="$t('settings.taskReport.close')" @click="closePanel">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
               <path d="m4 4 8 8M12 4l-8 8" />
             </svg>
-          </button>
+          </UiButton>
         </div>
       </div>
     </header>
@@ -309,6 +310,8 @@ function closePanel (): void {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .task-report-panel {
   display: flex;
   flex-direction: column;
@@ -316,7 +319,7 @@ function closePanel (): void {
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid var(--app-border);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   animation: trp-panel-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -346,24 +349,21 @@ function closePanel (): void {
 
 .trp-eyebrow {
   margin: 0;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .trp-heading h3 {
   margin: 4px 0 0;
   overflow: hidden;
-  color: var(--app-text-strong);
-  font-size: 1rem;
+  @apply text-(--app-text-strong) text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.015em;
+  letter-spacing: normal;
   line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .trp-actions {
@@ -376,16 +376,8 @@ function closePanel (): void {
 .trp-close {
   flex: 0 0 auto;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .trp-close svg {
@@ -394,9 +386,7 @@ function closePanel (): void {
 }
 
 .trp-close:hover {
-  border-color: var(--app-border-strong);
-  color: var(--app-text);
-  background: var(--app-panel-subtle);
+  @apply text-foreground;
 }
 
 .trp-run-meta {
@@ -405,15 +395,14 @@ function closePanel (): void {
   flex-wrap: wrap;
   gap: 6px 10px;
   margin-top: -3px;
-  color: var(--app-text-faint);
-  font-size: 0.65rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.4;
 }
 
 .trp-run-meta > span + span::before {
   content: '·';
   margin-right: 10px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .trp-status {
@@ -422,30 +411,25 @@ function closePanel (): void {
   min-height: 20px;
   padding: 1px 8px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-soft);
-  background: var(--app-panel-muted);
-  font-size: 0.63rem;
-  font-weight: 600;
+  @apply rounded-[999px] text-(--app-text-soft) [background:var(--app-panel-muted)] text-ui-caption font-semibold;
 }
 
 .trp-status.is-completed {
   border-color: color-mix(in srgb, var(--app-success) 30%, var(--app-border));
-  color: var(--app-success);
+  @apply text-(--app-success);
   background: color-mix(in srgb, var(--app-success) 10%, transparent);
 }
 
 .trp-status.is-failed {
   border-color: color-mix(in srgb, var(--app-danger) 30%, var(--app-border));
-  color: var(--app-danger-strong);
+  @apply text-(--app-danger-strong);
   background: color-mix(in srgb, var(--app-danger) 10%, transparent);
 }
 
 .trp-status.is-running,
 .trp-status.is-retrying {
   border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong) [background:var(--app-accent-soft)];
 }
 
 .trp-body {
@@ -468,7 +452,7 @@ function closePanel (): void {
 }
 
 .trp-trace-meta {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .trp-trace-body {
@@ -490,7 +474,7 @@ function closePanel (): void {
   align-items: start;
   gap: 10px;
   padding: 6px 8px;
-  border-radius: 7px;
+  @apply rounded-[7px];
 }
 
 .trp-stage:hover {
@@ -498,12 +482,12 @@ function closePanel (): void {
 }
 
 .trp-time {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .trp-stage-copy,
@@ -514,17 +498,14 @@ function closePanel (): void {
 
 .trp-stage-copy strong,
 .trp-step-copy span {
-  color: var(--app-text-soft);
-  font-size: 0.72rem;
-  font-weight: 600;
+  @apply text-(--app-text-soft) text-ui-caption font-semibold;
   line-height: 1.5;
 }
 
 .trp-stage-copy p,
 .trp-step-copy p {
   margin: 1px 0 0;
-  color: var(--app-text-faint);
-  font-size: 0.68rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -560,15 +541,13 @@ function closePanel (): void {
 
 .trp-inline-empty {
   margin: 2px 0;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .trp-thinking-body {
   max-height: 300px;
   overflow: auto;
-  color: var(--app-text-muted);
-  font-size: 0.73rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.62;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -586,24 +565,22 @@ function closePanel (): void {
   align-items: center;
   gap: 8px;
   padding-top: 2px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.58rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .trp-result-head::after {
   content: '';
   flex: 1 1 auto;
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
 }
 
 .trp-result-body {
-  color: var(--app-text);
-  font-size: 0.84rem;
+  @apply text-foreground text-ui-caption;
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -624,19 +601,18 @@ function closePanel (): void {
 .trp-error {
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--app-danger) 26%, var(--app-border));
-  border-radius: 9px;
-  color: var(--app-danger-strong);
+  @apply rounded-[9px] text-(--app-danger-strong);
   background: color-mix(in srgb, var(--app-danger) 7%, transparent);
-  font-size: 0.74rem;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 
 .trp-error strong {
   display: block;
   margin-bottom: 4px;
-  font-size: 0.68rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  @apply text-ui-caption;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .trp-error p {
@@ -647,8 +623,7 @@ function closePanel (): void {
 
 .trp-empty {
   padding: 18px 0;
-  color: var(--app-text-faint);
-  font-size: 0.76rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 @keyframes trp-panel-in {

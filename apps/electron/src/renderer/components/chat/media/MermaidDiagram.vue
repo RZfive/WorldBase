@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { getCachedMermaid, renderMermaid, type MermaidRender } from "../mermaid";
@@ -99,7 +100,7 @@ watch(
         <span class="mermaid-diagram-badge">Mermaid</span>
         <span v-if="props.previewable" class="mermaid-diagram-hint">{{ $t('chatUi.clickToExpand') }}</span>
       </div>
-      <button
+      <UiButton variant="ghost" size="sm"
         v-if="props.previewable && props.mode === 'inline'"
         class="mermaid-diagram-action"
         data-export-ignore="true"
@@ -107,7 +108,7 @@ watch(
         @click.stop="emit('openPreview')"
       >
         {{ $t('chatUi.expand') }}
-      </button>
+      </UiButton>
     </div>
 
     <div
@@ -132,11 +133,13 @@ watch(
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .mermaid-diagram {
   width: 100%;
-  border-radius: 18px;
+  @apply rounded-[18px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -175,35 +178,21 @@ watch(
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
+  @apply rounded-[999px] [background:var(--app-accent-soft)];
   border: 1px solid var(--app-accent-glow);
-  color: var(--app-text-strong);
-  font-size: 0.76rem;
-  font-weight: 700;
+  @apply text-(--app-text-strong) text-[length:0.76rem] font-bold;
   letter-spacing: 0.03em;
 }
 
 .mermaid-diagram-hint {
-  font-size: 0.78rem;
-  color: var(--app-text-muted);
+  @apply text-[length:0.78rem] text-muted-foreground;
 }
 
 .mermaid-diagram-action {
-  padding: 8px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: transparent;
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition:
     border-color 0.16s ease,
     background 0.16s ease;
-}
-
-.mermaid-diagram-action:hover {
-  border-color: var(--app-accent);
-  background: var(--app-panel-muted);
 }
 
 .mermaid-diagram-canvas {
@@ -225,7 +214,7 @@ watch(
   min-width: 0;
   padding: 20px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  @apply rounded-[10px];
   /* Mermaid renders with the light "neutral" theme regardless of app theme, so
      the diagram keeps its own light surface instead of inheriting the canvas. */
   background: #fdfdff;
@@ -239,12 +228,11 @@ watch(
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply text-muted-foreground text-center;
 }
 
 .mermaid-diagram-error strong {
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .mermaid-diagram-error pre {
@@ -253,12 +241,9 @@ watch(
   max-width: 100%;
   overflow: auto;
   padding: 12px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text);
-  text-align: left;
-  font-size: 0.8rem;
+  @apply [background:var(--app-panel-strong)] text-foreground text-left text-[length:0.8rem];
   line-height: 1.55;
 }
 

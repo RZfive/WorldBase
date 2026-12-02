@@ -1,0 +1,188 @@
+# Desktop UI
+
+桌面端采用 Vue 3、Vite 4、Tailwind CSS 4 和 shadcn-vue。Tailwind 通过 PostCSS 接入。
+业务页面与基础组件统一采用扁平视觉规范；保留业务状态、原生输入契约及专用内容布局。
+
+## 当前基础组件风格
+
+基础组件工作台已调整为扁平风格：白色/深灰卡片、浅色差表单底色，按钮和表单无边框、无阴影。
+浮层只保留弱边界和轻阴影；键盘焦点为清晰的细轮廓，不使用宽光圈。
+
+- `src/tailwind.css` 的 `--ui-*` 色阶负责两种主题的层次；`ui/styles.ts` 统一表单、焦点和浮层样式。
+- 新界面选择器使用 `ui/select`，统一触发器、选项、选中标记和键盘交互。
+- `NativeSelect as-child` 是原生表单的数据桥接入口，业务页面的可见菜单由 shadcn Select 渲染；新增界面直接使用 `Select`。
+- 所有业务按钮已移除 `custom` 变体；原有控件 CSS 不再覆盖共享视觉。`as-child` 用于保留原生输入、引用和事件，现已应用新样式。
+
+## 字体与间距
+
+- 系统字体栈，中文正常字距。正文/控件 13px/20px，标签/说明 12px/18px，分区标题 14px/20px，弹窗标题 16px/24px，页标题 20px/28px。
+- 正文用中性灰；辅助文字使用 `ui-muted`，保留两主题下至少 4.5:1 的文字对比度。
+- `FormField` 用显式 grid 排列标签与控件，间距 8px；表单项间距 20px。不要用 inline label/span 加 `space-y-*`，这会使间距失效。
+- 卡片内边距 24px，标题到说明 6px，标题区到内容区 20px。
+- Button 的 xs/sm/default/lg 高度为 28/32/36/40px；水平 padding 为 10/12/14/16px，垂直 padding 为 5/6/8/10px。图标按钮固定正方形并居中。
+- Checkbox 方框 18px，勾线图标 12px 居中，文字间距 10px。方框外扩 8px 点击范围；外层 label 行至少 32px。
+- 所有组件使用 `src/renderer/lib/utils.ts` 导出的 `cn`。此处注册了自定义字体尺寸，避免与 `text-ui-ink` 等颜色工具类合并时误删字号。
+
+## 范围
+
+- 原有 115 个业务组件全部纳入检查；113 个有样式的组件使用 Tailwind `@reference` / `@apply`。
+- 775 处控件：569 个 Button（含 NumberStepper 输出的 2 个）、5 个 Switch、112 个 Input、30 个 Checkbox、6 个 Radio、19 个 Textarea、34 个统一样式的 Select。
+- 15 处弹窗使用 DialogFrame / DialogSurface；浮层使用 FloatingSurface 参与嵌套焦点管理。
+- ChatPanel 是事件/属性转发层，SidebarIcon 是既有 SVG 图标封装；两者没有独立样式或原生表单控件，保留职责。
+- 业务数据、IPC、编辑器和终端实现仍归各功能模块。尺寸、复杂布局、动画和内容渲染所需的特殊 CSS 继续保留。
+
+完整组件文件、用途和数量见 [COMPONENTS.md](COMPONENTS.md)。
+
+## 组件工作台
+
+运行 `pnpm dev --host 127.0.0.1` 后访问：
+
+[http://127.0.0.1:5173/preview-ui.html](http://127.0.0.1:5173/preview-ui.html)
+
+可以切换深浅色，查看按钮、表单、卡片、状态、弹窗和浮层，搜索全部业务组件。
+工作台不调用业务 IPC，也不会修改项目数据。
+
+## 新界面
+
+新界面直接组合 shadcn 组件。Vite 和 TypeScript 的 `@/` 均指向 `src/renderer/`。
+
+```vue
+<script setup lang="ts">
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+</script>
+
+<template>
+  <Card class="max-w-md">
+    <CardHeader><CardTitle>Project</CardTitle></CardHeader>
+    <CardContent class="flex gap-2">
+      <Input aria-label="Project name" placeholder="Project name" />
+      <Button>Create</Button>
+    </CardContent>
+  </Card>
+</template>
+```
+
+从 `apps/electron` 添加更多组件：
+
+```bash
+pnpm ui:add dialog
+```
+
+`components.json` 将文件放入 `src/renderer/components/ui/`。这些是项目持有的源码，
+已做适配的组件在使用 CLI 更新时应合并差异，避免覆盖本地定制。
+
+## 原生输入和引用契约
+
+业务按钮使用 `default` / `secondary` / `ghost` / `destructive` 等明确变体。操作按钮使用标准尺寸，
+列表入口使用 `row`；可点击内容卡片使用 `card` 变体保留不透明底色与弱边界，叠放卡片不能使用透明 `ghost`。
+代码行号使用 `inline` 保留行高，系统窗口按钮保留窗口几何。
+`custom` 仅供特殊集成与测试使用，覆盖扫描禁止业务页面使用它。
+
+```vue
+<Button variant="secondary" @click="save">保存</Button>
+<Button as-child variant="ghost" size="icon-sm"><button ref="nativeButtonRef" aria-label="刷新">↻</button></Button>
+<Input as-child><input ref="nativeInputRef" v-model.number="amount" type="number"></Input>
+<Textarea as-child><textarea ref="nativeTextareaRef" v-model="draft" /></Textarea>
+<Checkbox as-child><input v-model="enabled" type="checkbox"></Checkbox>
+<NativeSelect as-child><select v-model="selection"><option :value="item">Item</option></select></NativeSelect>
+```
+
+Input / Textarea / Checkbox / Radio 的 `as-child` 不增加 DOM 容器，原生修饰符、IME、ref、表单与事件留在原来的元素上。
+NativeSelect 的业务组合模式保留原始 select 作为数据与表单桥接，隐藏原生菜单，用 shadcn Select 渲染可见触发器和选项。
+选择通过原生 input/change 事件回传，保留对象/数字 option 值；同步动态选项、disabled、外部 v-model 和表单 reset。
+原始 select id/ref 不变，可见触发器获得独立 id 与 label 关联。保留原有弹窗和搜索浮层的关闭策略。
+
+## 弹窗与浮层
+
+DialogFrame 提供标题关联及焦点归还，DialogSurface 使用 Reka DialogContent 管理焦点。
+Surface 不增加 DOM 容器，也不替换旧的遮罩、定位和动画。关闭条件仍由业务组件负责。
+
+```vue
+<DialogFrame :open="open" @close="open = false">
+  <template #title>Edit project</template>
+  <div v-if="open" class="existing-overlay" @click.self="open = false">
+    <DialogSurface><section class="existing-dialog">...</section></DialogSurface>
+  </div>
+</DialogFrame>
+```
+
+- 旧弹窗设置 `:escape-dismiss="false"`，保留各自的 Escape 处理和保存中等关闭限制。
+- 新弹窗默认可由 Escape 关闭。
+- FloatingSurface 用在传送到 body 的搜索、选择和菜单浮层；它与弹窗共享焦点栈，避免搜索框被父弹窗抢走焦点。
+- 浮层的位置、搜索、选项导航和关闭状态仍由所属业务组件管理。
+
+## 样式与主题
+
+- `src/style.css` 引入 `src/tailwind.css`；后者映射 shadcn 语义颜色到既有 `--app-*` 变量。
+- 既有 `data-theme="light"` / `data-theme="dark"` 同时控制 `dark:` 变体。
+- Tailwind 扫描 `src/renderer` 和 `src/App.vue`。其他目录的 UI 需要添加 `@source`。
+- scoped 样式使用相对路径 `@reference`，用 `@apply` 复用工具类，不在每个 SFC 重复导入全局样式。
+- 全局 Preflight 未开启；既有重置位于 `@layer base`，从而允许工具类设置 margin / padding。
+- 既有未分层样式仍有较高优先级；向模板工具类迁移某个属性时，要同时移除冲突的旧声明。
+
+## 验证
+
+```bash
+pnpm check:ui   # 扫描全部业务组件：共享控件、浮层、弹窗和 Tailwind 覆盖
+pnpm typecheck
+pnpm build
+pnpm test:ui    # 独立隐藏 Electron 窗口，真实浏览器交互检查
+```
+
+`test:ui` 启动独立的临时 Vite 服务和 Electron 测试页面，结束后关闭；不会操纵正在使用的应用窗口。
+覆盖原生引用、v-model 修饰符、输入法、文件输入、选择器、checkbox/radio、禁用与提交、外观一致性、
+嵌套浮层搜索、Tab 循环、Escape、遮罩关闭、焦点归还，以及组件工作台的主题、页签、搜索、弹窗与 Select 的鼠标/键盘操作。
+扁平样式断言检查卡片/输入框无边框与阴影，并测量两种主题下表单、占位符、选中项的文字对比度。
+另直接挂载真实设置、供应商、执行偏好和确认弹窗，验证开关/勾选保存、原生 Select 桥接和双主题字段样式。
+
+从仓库根目录运行 `pnpm electron:test` 执行业务回归。另有供应商、布局、每日推荐等专项测试。
+
+## 桌面热更新
+
+先构建宿主与后端，再分别启动 Vite、Electron：
+
+```bash
+pnpm build:harness
+pnpm build:electron
+pnpm dev --host 127.0.0.1
+```
+
+```bash
+VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
+```
+
+渲染层热更新；Electron 宿主与 Rust 的修改需要重新构建并重启应用。
+
+## 组合控件与本轮统一
+
+- `ButtonGroup` 提供 joined / segmented，xs / sm / default 和纵向布局；侧栏操作组使用 xs，视图切换使用 sm。
+- `NumberStepper` 使用 92×32px 统一底色容器、26px 加减按钮和 30px 居中数值列；处理 min / max / disabled，使用界面字体与等宽数字排版。
+- `Input variant="search"` 将图标、原生输入和 trailing 插槽放在同一底色容器。组合模式继续保留 ref、v-model 与事件。
+- 可点击卡片保持不透明，hover 不再整块变灰。侧栏标题移除父子双层 hover 背景。
+- 工作区入口移到聊天标题栏，开关状态使用不同箭头和提示；左侧面板宽度 260px。
+- 用户消息使用独立灰蓝底色、无边框、12 / 12 / 4 / 12px 圆角。
+- 字体详情见 [FONT-REPORT.md](FONT-REPORT.md)。
+
+聊天 Header 的底色与分隔线已移除；使用透明的 12 / 6 / 2px 背景模糊层和向下渐隐遮罩。模糊层不接收点击，文字与控件位于独立清晰的前景层。
+
+消息滚动视口覆盖 Header 全部高度，49px 初始留白放在滚动内容内，滚动后内容可经过整个 Header 下方；消息跳转保留对应顶部偏移。浅色输入框统一使用 `--ui-composer: #eceff4` 灰蓝底，工具栏透明且不再单独画分隔线。
+
+## SVG 图标
+
+界面装饰图标统一使用 Lucide 线性 SVG。`UiIcon` 按语义名称渲染；`UiIconText` 兼容旧配置和多语言文案中的 emoji，将它们映射成同义 SVG。新增配置使用 `svg:` 图标标识，编辑界面通过 `UiIconPicker` 点选图形，并继续支持图片地址。启动台原 emoji 选择器及依赖已移除。聊天正文和用户内容不进行图标替换。
+
+运行 `pnpm check:ui-icons` 扫描所有 Vue 界面模板，`pnpm test:ui-icons` 检查多语言图标映射、组合头像和旧数据兼容；浏览器回归覆盖浅深色、图标选择及保存。
+
+左侧导航栏宽度为 56px，macOS 红绿灯在栏内居中竖排；导航图标为 20px、点击区域 40px，选中状态只保留图标左侧 4×24px 的主题色短块和图标着色，去掉环绕边框与发光。
+
+主窗口顶部刘海已移除；窗口控制按钮和顶部 2px 拖动区域保留，标题栏不占布局高度。
+
+红绿灯采用 16px 圆点、8px 垂直间距，顶部起点 12px；导航入口从 93px 开始，避免与窗口控件重叠。保留导航栏和会话侧栏原有底色差异，移除局部凸起及额外右移，内容区恢复简洁的 16px 内侧圆角。
+
+工作台、自动化页面和设置内容采用统一的 `--ui-content-surface` 灰蓝底色，与最左侧导航栏区分。聊天正文使用 480 字重，字色略向灰色混合；输入框使用 78% 灰蓝底色与 10px 背景模糊，上方没有额外留白。工作区展开 420ms、收起 360ms，使用非线性缓动；边界、工具栏和输入框随宽度平滑变化，文本展开立即排版、收起延迟 120ms 恢复。
+
+自动化页面采用左右两个等高圆角格子：左侧包含标题、统计、任务搜索与筛选，右侧包含任务工作台。外边距 16px、格子间距 12px、圆角 16px；移除独立顶部工具栏及左下重复引导。空状态保留右侧创建入口，已有任务时通过列表标题旁的加号新增任务。
+
+自动化便当盒两格统一使用 `--ui-content-inset` 背景色（浅色 `#e9ecf2`），标题统计位于左侧格子内部。

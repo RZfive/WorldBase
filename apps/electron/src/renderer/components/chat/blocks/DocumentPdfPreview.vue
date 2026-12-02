@@ -225,6 +225,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .pdf-preview-root {
   position: relative;
   display: flex;
@@ -247,7 +249,7 @@ onBeforeUnmount(() => {
   inset: 0;
   overflow: auto;
   background: #cfd6e4;
-  border-radius: 10px;
+  @apply rounded-[10px];
   padding: 18px 0;
 }
 
@@ -257,17 +259,15 @@ onBeforeUnmount(() => {
   justify-content: center;
   min-height: 240px;
   padding: 18px;
-  border-radius: 10px;
-  text-align: center;
+  @apply rounded-[10px] text-center;
 }
 
 .pdf-loading {
-  color: var(--app-text-muted);
-  background: var(--app-panel-subtle);
+  @apply text-muted-foreground [background:var(--app-panel-subtle)];
 }
 
 .pdf-error {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
   background: color-mix(in srgb, var(--app-danger) 8%, var(--app-panel-subtle));
 }
 
@@ -278,8 +278,8 @@ onBeforeUnmount(() => {
 
 :deep(.pdfViewer .page) {
   margin: 0 auto 18px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
-  border-radius: 4px;
+  box-shadow: none;
+  @apply rounded-[4px];
   overflow: hidden;
 }
 

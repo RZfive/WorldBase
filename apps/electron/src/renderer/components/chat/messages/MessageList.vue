@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../message-utils'
@@ -549,7 +552,8 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
   const target = element.querySelector<HTMLElement>(`[data-message-index="${index}"]`)
   if (!target) return
   autoStickEnabled.value = false
-  setContainerScrollTop(element, Math.max(0, target.offsetTop - 24))
+  const topInset = Number.parseFloat(getComputedStyle(element).scrollPaddingTop) || 24
+  setContainerScrollTop(element, Math.max(0, target.offsetTop - topInset))
   highlightedMessageKey.value = getMessageKey(message, index)
   if (jumpHighlightTimer != null) window.clearTimeout(jumpHighlightTimer)
   jumpHighlightTimer = window.setTimeout(() => {
@@ -743,8 +747,8 @@ onUnmounted(() => {
       </Teleport>
 
       <Teleport to="body">
-        <div
-          v-if="selectionToolbar.visible"
+        <UiFloatingSurface v-if="selectionToolbar.visible"><div
+
           ref="selectionToolbarRef"
           class="message-selection-toolbar"
           :style="{ left: `${selectionToolbar.x}px`, top: `${selectionToolbar.y}px` }"
@@ -752,14 +756,14 @@ onUnmounted(() => {
           @click.stop
           @contextmenu.prevent
         >
-          <button class="message-selection-toolbar-action" type="button" @click.stop="addSelectionToContext">
+          <UiButton variant="ghost" size="sm" class="message-selection-toolbar-action" type="button" @click.stop="addSelectionToContext">
             {{ $t('chatUi.addToContext') }}
-          </button>
+          </UiButton>
           <span class="message-selection-toolbar-divider" aria-hidden="true"></span>
-          <button class="message-selection-toolbar-action" type="button" @click.stop="openQuickAskForSelection">
+          <UiButton variant="ghost" size="sm" class="message-selection-toolbar-action" type="button" @click.stop="openQuickAskForSelection">
             {{ $t('chatUi.quickAskAction') }}
-          </button>
-        </div>
+          </UiButton>
+        </div></UiFloatingSurface>
         <div
           v-if="selectionCopyMenu.visible"
           class="message-selection-copy-menu"
@@ -768,9 +772,9 @@ onUnmounted(() => {
           @click.stop
           @contextmenu.prevent
         >
-          <button class="message-selection-copy-action" type="button" @click.stop="copySelectedText">
-            {{ selectionCopyMenu.copied ? $t('chatUi.copied') : $t('chatUi.copy') }}
-          </button>
+          <UiButton variant="ghost" size="sm" class="message-selection-copy-action" type="button" @click.stop="copySelectedText">
+            <UiIconText :text="selectionCopyMenu.copied ? $t('chatUi.copied') : $t('chatUi.copy')" />
+          </UiButton>
         </div>
       </Teleport>
     </div>
@@ -778,13 +782,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-list-shell {
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--app-chat-canvas);
+  @apply [background:var(--app-chat-canvas)];
 }
 
 .chat-messages {
@@ -799,12 +805,15 @@ onUnmounted(() => {
      list into a horizontal scroll container; `hidden` is the fallback. */
   overflow-x: hidden;
   overflow-x: clip;
-  padding: 17px var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 0px) + 60px);
+  /* This inset belongs to the scrolling content, not the viewport: messages
+     start below the header, then pass behind it as the user scrolls. */
+  padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 0px) + 60px);
+  scroll-padding-top: calc(var(--chat-header-inset, 0px) + 24px);
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
   overflow-anchor: none;
   position: relative;
-  background: var(--app-chat-canvas);
+  @apply [background:var(--app-chat-canvas)];
 }
 
 .message-date-divider {
@@ -814,11 +823,11 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   margin: 2px 0 4px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.68rem;
-  letter-spacing: 0.03em;
-  white-space: nowrap;
+  @apply text-ui-caption;
+  letter-spacing: normal;
+  @apply whitespace-nowrap;
 }
 
 .message-date-divider::before,
@@ -826,7 +835,14 @@ onUnmounted(() => {
   content: '';
   height: 1px;
   flex: 1;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
+}
+
+/* Keep text wrapping stable while the surrounding chat viewport animates. */
+.message-item {
+  flex: 0 0 auto;
+  width: var(--chat-final-track-width, 100%);
+  margin-inline: auto;
 }
 
 .message-item.with-leading-gap {
@@ -834,7 +850,7 @@ onUnmounted(() => {
 }
 
 .message-item.jump-highlight {
-  border-radius: 14px;
+  @apply rounded-[14px];
   outline: 2px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
   outline-offset: 4px;
   animation: jump-highlight-fade 1.5s ease forwards;
@@ -859,9 +875,8 @@ onUnmounted(() => {
   z-index: 5000;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  @apply rounded-[10px] [background:var(--app-panel)];
+  box-shadow: none;
 }
 
 .message-selection-toolbar {
@@ -872,49 +887,23 @@ onUnmounted(() => {
   gap: 2px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  @apply rounded-[10px] [background:var(--app-panel)];
+  box-shadow: none;
 }
 
 .message-selection-toolbar-action {
-  height: 32px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-strong);
-  font-size: 0.84rem;
-  white-space: nowrap;
-  cursor: pointer;
-  text-align: left;
-}
-
-.message-selection-toolbar-action:hover {
-  background: var(--app-panel-subtle);
+  @apply whitespace-nowrap cursor-pointer;
 }
 
 .message-selection-toolbar-divider {
   width: 1px;
   height: 18px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
 }
 
 .message-selection-copy-action {
-  height: 32px;
   min-width: 96px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-strong);
-  font-size: 0.86rem;
-  cursor: pointer;
-  text-align: left;
-}
-
-.message-selection-copy-action:hover {
-  background: var(--app-panel-subtle);
+  @apply cursor-pointer;
 }
 
 .empty-state {
@@ -928,11 +917,10 @@ onUnmounted(() => {
 .empty-state-card {
   width: min(720px, 100%);
   padding: 28px 30px;
-  border-radius: 24px;
+  @apply rounded-[24px];
   border: 1px solid var(--app-border-strong);
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
-  box-shadow: var(--app-shadow);
-  color: var(--app-text);
+  background: var(--ui-surface);
+  @apply text-foreground;
 }
 
 .empty-state-icon {
@@ -941,35 +929,33 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 16px;
+  @apply rounded-lg;
   background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
-  color: #ffffff;
-  font-size: 0.95rem;
-  font-weight: 700;
+  @apply text-[#ffffff] text-[length:0.95rem] font-bold;
   letter-spacing: 0.04em;
 }
 
 .empty-state-card h3 {
   margin: 18px 0 8px;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .empty-state-card p {
   margin: 0;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   line-height: 1.7;
 }
 
 .empty-state-card ul {
   margin: 18px 0 0;
   padding-left: 1.25rem;
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   line-height: 1.8;
 }
 
 @media (max-width: 860px) {
   .chat-messages {
-    padding: 20px 16px 24px;
+    padding: calc(var(--chat-header-inset, 0px) + 20px) 16px 24px;
   }
 
   .empty-state-card {

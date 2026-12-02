@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
+import UiRadio from '../../ui/radio/Radio.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-types'
@@ -244,13 +250,13 @@ onBeforeUnmount(() => {
     >
       <header class="local-group-settings-head">
         <div>
-          <span class="local-group-settings-icon" aria-hidden="true">{{ group?.icon || '🧩' }}</span>
+          <span class="local-group-settings-icon" aria-hidden="true"><UiIconText :text="group?.icon || 'svg:puzzle'" /></span>
           <div>
             <strong>{{ $t('localGroupSettings.title') }}</strong>
             <small v-if="group">{{ group.name }}</small>
           </div>
         </div>
-        <button type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</button>
+        <UiButton variant="secondary" size="sm" type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</UiButton>
       </header>
 
       <div v-if="group" class="local-group-settings-body">
@@ -266,7 +272,7 @@ onBeforeUnmount(() => {
         <section class="local-group-settings-section">
           <div class="local-group-settings-section-head">
             <h3>{{ $t('localGroupSettings.workingFolder') }}</h3>
-            <button
+            <UiButton variant="ghost" size="sm"
               type="button"
               class="local-group-settings-link"
               :disabled="running || pickingFolder || loadingWorkspace"
@@ -275,7 +281,7 @@ onBeforeUnmount(() => {
               {{ pickingFolder
                 ? $t('localGroupSettings.changingFolder')
                 : (workspace ? $t('localGroupSettings.switchFolder') : $t('localGroupSettings.chooseFolder')) }}
-            </button>
+            </UiButton>
           </div>
           <p class="local-group-settings-hint">{{ $t('localGroupSettings.workingFolderHint') }}</p>
           <div class="local-group-settings-workspace">
@@ -299,7 +305,7 @@ onBeforeUnmount(() => {
           <h3>{{ $t('localGroupSettings.authorization') }}</h3>
           <p class="local-group-settings-hint">{{ $t('localGroupSettings.authorizationHint') }}</p>
           <div class="local-group-settings-auth" role="radiogroup" :aria-label="$t('localGroupSettings.authorization')">
-            <button
+            <UiButton variant="ghost" size="row"
               type="button"
               :class="{ active: authMode === 'auto' }"
               :aria-pressed="authMode === 'auto'"
@@ -307,8 +313,8 @@ onBeforeUnmount(() => {
             >
               <strong>{{ $t('localGroupSettings.authAuto') }}</strong>
               <span>{{ $t('localGroupSettings.authAutoHint') }}</span>
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="ghost" size="row"
               type="button"
               :class="{ active: authMode === 'strict' }"
               :aria-pressed="authMode === 'strict'"
@@ -316,21 +322,21 @@ onBeforeUnmount(() => {
             >
               <strong>{{ $t('localGroupSettings.authStrict') }}</strong>
               <span>{{ $t('localGroupSettings.authStrictHint') }}</span>
-            </button>
+            </UiButton>
           </div>
         </section>
 
         <section class="local-group-settings-section">
           <div class="local-group-settings-section-head">
             <h3>{{ $t('localGroupSettings.inviteAgent') }}</h3>
-            <button
+            <UiButton variant="ghost" size="sm"
               type="button"
               class="local-group-settings-link"
               :disabled="discovering || busy"
               @click="discoverAgents"
             >
               {{ $t('localGroupSettings.refresh') }}
-            </button>
+            </UiButton>
           </div>
           <p class="local-group-settings-hint">{{ $t('localGroupSettings.inviteAgentHint') }}</p>
 
@@ -352,48 +358,48 @@ onBeforeUnmount(() => {
                 <strong>{{ profile.name }}</strong>
                 <small>{{ profile.version || $t(profile.available ? 'chatUi.roomAgentInstalled' : 'settings.agentWorkspace.localAgentNotFound') }}</small>
               </span>
-              <input
+              <UiRadio as-child><input
                 v-model="selectedAgentId"
                 type="radio"
                 name="local-group-settings-agent"
                 :value="profile.agentId"
                 :disabled="!profile.available || busy || running"
-              />
+              /></UiRadio>
             </label>
           </div>
 
           <div v-if="selectedAgentId" class="local-group-settings-invite-form">
             <label>
               <span>{{ $t('localGroupSettings.role') }}</span>
-              <input
+              <UiInput as-child><input
                 v-model="role"
                 maxlength="48"
                 :disabled="busy || running"
                 :placeholder="$t('localGroupSettings.rolePlaceholder')"
-              />
+              /></UiInput>
             </label>
             <label>
               <span>{{ $t('localGroupSettings.instructions') }}</span>
-              <textarea
+              <UiTextarea as-child><textarea
                 v-model="instructions"
                 rows="2"
                 maxlength="2000"
                 :disabled="busy || running"
                 :placeholder="$t('localGroupSettings.instructionsPlaceholder')"
-              />
+              /></UiTextarea>
             </label>
             <label class="local-group-settings-checkbox">
-              <input v-model="exitAfterTask" type="checkbox" :disabled="busy || running" />
+              <UiCheckbox as-child><input v-model="exitAfterTask" type="checkbox" :disabled="busy || running" /></UiCheckbox>
               {{ $t('localGroupSettings.exitAfterTask') }}
             </label>
-            <button
+            <UiButton variant="default" size="sm"
               type="button"
               class="local-group-settings-primary"
               :disabled="!canJoin"
               @click="joinAgent"
             >
               {{ joining ? $t('localGroupSettings.adding') : $t('localGroupSettings.addAgent') }}
-            </button>
+            </UiButton>
           </div>
           <p v-if="agentError" class="local-group-settings-error" role="alert">{{ agentError }}</p>
           <p v-if="feedback" class="local-group-settings-success" role="status">{{ feedback }}</p>
@@ -413,14 +419,14 @@ onBeforeUnmount(() => {
                 <strong>{{ roomLocalWorkerName(worker) }}</strong>
                 <small>{{ worker.kind }} · {{ $t(worker.exitAfterTask ? 'chatUi.roomWorkerAutoExit' : 'chatUi.roomWorkerStays') }}</small>
               </span>
-              <button
+              <UiButton variant="ghost" size="sm"
                 type="button"
                 class="local-group-settings-link"
                 :disabled="busy || running"
                 @click="removeWorker(worker)"
               >
                 {{ removingWorkerId === worker.id ? $t('common.loading') : $t('localGroupSettings.remove') }}
-              </button>
+              </UiButton>
             </div>
           </div>
         </section>
@@ -437,6 +443,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 /*
  * Right-hand drawer. Its slot in the chat panel fixes where it sits; the look
  * is decided here. The canvas is laid under the panel tint because
@@ -451,17 +459,17 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   border-left: 1px solid color-mix(in srgb, var(--app-border-strong) 76%, transparent);
-  background-color: var(--app-chat-canvas);
+  @apply bg-background;
   background-image: linear-gradient(var(--app-panel), var(--app-panel));
-  box-shadow: -18px 0 48px rgba(5, 13, 23, 0.28);
-  color: var(--app-text);
+  box-shadow: none;
+  @apply text-foreground;
   /* The slot around the drawer lets clicks through to the chat; the drawer takes them back. */
   pointer-events: auto;
 }
 .local-group-settings-state-body {
   align-items: center;
   justify-content: center;
-  text-align: center;
+  @apply text-center;
 }
 @media (prefers-reduced-motion: no-preference) {
   .group-drawer-enter-active {
@@ -499,14 +507,11 @@ onBeforeUnmount(() => {
   gap: 1px;
 }
 .local-group-settings-head strong {
-  font-size: 0.84rem;
+  @apply text-ui-caption;
 }
 .local-group-settings-head small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .local-group-settings-icon {
   display: inline-flex;
@@ -515,24 +520,14 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   width: 27px;
   height: 27px;
-  border-radius: 8px;
+  @apply rounded-sm;
   background: color-mix(in srgb, var(--app-accent-soft) 62%, transparent);
-  font-size: 14px;
+  @apply text-[length:14px];
 }
 .local-group-settings-head > button {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.72rem;
+  @apply cursor-pointer;
 }
 .local-group-settings-body {
   display: flex;
@@ -551,18 +546,14 @@ onBeforeUnmount(() => {
 }
 .local-group-settings-summary span {
   padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
 }
 .local-group-settings-running {
   margin: 0;
   padding: 7px 9px;
-  border-radius: 8px;
+  @apply rounded-sm;
   background: color-mix(in srgb, var(--app-warning, #b78022) 10%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .local-group-settings-section {
   display: flex;
@@ -572,8 +563,7 @@ onBeforeUnmount(() => {
 .local-group-settings-section h3,
 .local-group-settings-workers h4 {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .local-group-settings-section-head {
   display: flex;
@@ -582,23 +572,16 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .local-group-settings-link {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--app-accent-strong);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.68rem;
+  @apply cursor-pointer;
 }
 .local-group-settings-link:disabled {
   opacity: 0.45;
-  cursor: default;
+  @apply cursor-default;
 }
 .local-group-settings-hint,
 .local-group-settings-note {
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.67rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.45;
 }
 .local-group-settings-workspace {
@@ -608,24 +591,17 @@ onBeforeUnmount(() => {
   min-height: 34px;
   padding: 7px 9px;
   border: 1px solid var(--app-border);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply rounded-[9px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
 }
 .local-group-settings-workspace code {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--app-text);
-  font-size: 0.66rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-foreground text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .local-group-settings-workspace small {
   flex: 0 0 auto;
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .local-group-settings-auth {
   display: grid;
@@ -634,29 +610,17 @@ onBeforeUnmount(() => {
 }
 .local-group-settings-auth button {
   display: flex;
-  min-height: 62px;
   flex-direction: column;
-  gap: 4px;
-  padding: 9px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-  text-align: left;
+  @apply cursor-pointer;
 }
 .local-group-settings-auth button.active {
-  border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 58%, var(--app-panel));
-  color: var(--app-text);
+  @apply text-foreground;
 }
 .local-group-settings-auth strong {
-  font-size: 0.7rem;
+  @apply text-ui-caption;
 }
 .local-group-settings-auth span {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.4;
 }
 .local-group-settings-agent-list {
@@ -671,19 +635,18 @@ onBeforeUnmount(() => {
   gap: 9px;
   padding: 7px 9px;
   border: 1px solid var(--app-border);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
+  @apply rounded-[9px] [background:var(--app-panel-muted)];
 }
 .local-group-settings-agent {
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .local-group-settings-agent.selected {
   border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  background: var(--app-accent-soft);
+  @apply [background:var(--app-accent-soft)];
 }
 .local-group-settings-agent.unavailable {
   opacity: 0.48;
-  cursor: default;
+  @apply cursor-default;
 }
 .local-group-settings-agent-icon {
   display: inline-flex;
@@ -692,10 +655,7 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   width: 25px;
   height: 25px;
-  border-radius: 8px;
-  background: var(--app-panel);
-  color: var(--app-accent-strong);
-  font-size: 0.72rem;
+  @apply rounded-sm [background:var(--app-panel)] text-(--app-accent-strong) text-[length:0.72rem];
   font-weight: 800;
 }
 .local-group-settings-agent > span:nth-child(2),
@@ -709,18 +669,12 @@ onBeforeUnmount(() => {
 .local-group-settings-agent strong,
 .local-group-settings-worker strong {
   overflow: hidden;
-  color: var(--app-text);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-foreground text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .local-group-settings-agent small,
 .local-group-settings-worker small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .local-group-settings-agent input {
   accent-color: var(--app-accent);
@@ -732,32 +686,18 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   padding: 10px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
+  @apply rounded-[10px] [background:var(--app-panel-muted)];
 }
 .local-group-settings-invite-form label:not(.local-group-settings-checkbox) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: var(--app-text-faint);
-  font-size: 0.65rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .local-group-settings-invite-form input:not([type='checkbox']),
 .local-group-settings-invite-form textarea {
   box-sizing: border-box;
   width: 100%;
-  padding: 7px 8px;
-  border: 1px solid var(--app-border);
-  border-radius: 7px;
-  outline: none;
-  background: var(--app-panel);
-  color: var(--app-text);
-  font: inherit;
-  font-size: 0.7rem;
-}
-.local-group-settings-invite-form input:focus,
-.local-group-settings-invite-form textarea:focus {
-  border-color: color-mix(in srgb, var(--app-accent) 55%, var(--app-border));
 }
 .local-group-settings-invite-form textarea {
   resize: vertical;
@@ -766,29 +706,20 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .local-group-settings-primary {
   align-self: flex-end;
-  padding: 7px 13px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 54%, var(--app-border));
-  border-radius: 8px;
-  background: var(--app-accent);
-  color: var(--app-accent-contrast, #fff);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.7rem;
-  font-weight: 650;
+  @apply cursor-pointer;
 }
 .local-group-settings-primary:disabled {
   opacity: 0.42;
-  cursor: default;
+  @apply cursor-default;
 }
 .local-group-settings-error,
 .local-group-settings-success {
   margin: 0;
-  font-size: 0.66rem;
+  @apply text-ui-caption;
   line-height: 1.4;
 }
 .local-group-settings-error {

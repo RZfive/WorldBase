@@ -29,13 +29,14 @@ const targetLabel = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .user-injection-card {
   width: 100%;
   padding: 10px 14px;
   border-left: 3px solid var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 8%, var(--app-panel));
-  border-radius: 6px;
-  color: var(--app-text);
+  @apply rounded-[6px] text-foreground;
 }
 .user-injection-header {
   display: flex;
@@ -45,18 +46,16 @@ const targetLabel = computed(() => {
   margin-bottom: 6px;
 }
 .user-injection-badge {
-  font-size: 0.68em;
+  @apply text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--app-accent-strong);
+  letter-spacing: normal;
+  @apply uppercase text-(--app-accent-strong);
 }
 .user-injection-target {
-  font-size: 0.74em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 .user-injection-body {
-  font-size: 0.86em;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 </style>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import { useI18n } from 'vue-i18n'
@@ -165,7 +167,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
     <div class="message-column" :class="props.msg.role">
       <div v-if="props.msg.role === 'assistant'" class="message-meta">
         <span class="message-agent-avatar" aria-hidden="true">
-          <span v-if="customAssistantEmoji" class="message-agent-emoji">{{ customAssistantEmoji }}</span>
+          <span v-if="customAssistantEmoji" class="message-agent-emoji"><UiIconText :text="customAssistantEmoji" /></span>
           <SidebarIcon v-else name="robot" :size="13" />
         </span>
         <span class="message-author">{{ getMessageAuthor() }}</span>
@@ -307,7 +309,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
           </template>
 
           <div v-if="!props.readonly && isUserMessage && props.msg.id" class="message-user-actions">
-            <button
+            <UiButton variant="ghost" size="sm"
               v-if="isMessageEditable"
               class="message-user-action-btn"
               type="button"
@@ -315,8 +317,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               @click="emit('requestEditMessage', props.msg.id)"
             >
               {{ $t('chatUi.editMessageAction') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="ghost" size="sm"
               class="message-user-action-btn"
               type="button"
               :disabled="props.isLoading"
@@ -324,7 +326,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               @click="emit('forkMessage', props.msg.id)"
             >
               {{ $t('chatUi.forkFromHereAction') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </template>
@@ -333,6 +335,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-row {
   box-sizing: border-box;
   width: min(100%, var(--chat-message-track-max, 1180px));
@@ -399,24 +403,17 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 }
 
 .message-user-action-btn {
-  padding: 2px 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--app-border);
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color var(--duration-fast) ease, color var(--duration-fast) ease;
 }
 
 .message-user-action-btn:hover:not(:disabled) {
-  border-color: var(--app-accent);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .message-user-action-btn:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .message-meta {
@@ -424,13 +421,11 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   align-items: center;
   gap: 8px;
   min-height: 24px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .message-author {
-  font-size: 0.82rem;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
 }
 
 /* Plain faint text, not a pill chip — the model label shouldn't compete
@@ -438,29 +433,27 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 .message-model-chip {
   display: inline-flex;
   align-items: center;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .message-agent-status {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .message-agent-status::before {
   content: '';
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 
-.message-agent-status.running { color: var(--app-accent-strong); }
-.message-agent-status.completed { color: var(--app-success); }
-.message-agent-status.failed { color: var(--app-danger-strong); }
+.message-agent-status.running { @apply text-(--app-accent-strong); }
+.message-agent-status.completed { @apply text-(--app-success); }
+.message-agent-status.failed { @apply text-(--app-danger-strong); }
 
 .message-agent-avatar {
   display: inline-flex;
@@ -468,15 +461,14 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 8px;
+  @apply rounded-sm;
   border: none;
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply [background:var(--app-accent-soft)] text-(--app-accent-strong);
   line-height: 1;
 }
 
 .message-agent-emoji {
-  font-size: 0.78rem;
+  @apply text-[length:0.78rem];
 }
 
 @media (max-width: 860px) {

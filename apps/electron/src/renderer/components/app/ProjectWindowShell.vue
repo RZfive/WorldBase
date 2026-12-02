@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import TitleBar from './TitleBar.vue'
@@ -163,10 +165,10 @@ onUnmounted(() => {
       </div>
 
       <div v-else-if="error" class="project-window-error">
-        <div class="project-window-error-icon">⚠️</div>
+        <div class="project-window-error-icon"><UiIcon name="alert" /></div>
         <h3>{{ $t('appShell.projectWindowConnectFailed') }}</h3>
         <p>{{ error }}</p>
-        <button class="project-window-retry" @click="resolveProjectUrl">{{ $t('appShell.reconnect') }}</button>
+        <UiButton variant="secondary" size="sm" class="project-window-retry" @click="resolveProjectUrl">{{ $t('appShell.reconnect') }}</UiButton>
       </div>
 
       <iframe
@@ -183,6 +185,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .project-window-shell {
   display: flex;
   flex-direction: column;
@@ -214,13 +218,13 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 14px;
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .project-window-spinner {
   width: 34px;
   height: 34px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 3px solid var(--app-border);
   border-top-color: var(--app-accent);
   animation: project-window-spin 0.9s linear infinite;
@@ -234,21 +238,15 @@ onUnmounted(() => {
 
 .project-window-error {
   padding: 24px;
-  text-align: center;
+  @apply text-center;
 }
 
 .project-window-error-icon {
-  font-size: 2.2em;
+  @apply text-[length:2.2em];
 }
 
 .project-window-retry {
-  height: 42px;
-  padding: 0 16px;
-  border-radius: 14px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 @keyframes project-window-spin {

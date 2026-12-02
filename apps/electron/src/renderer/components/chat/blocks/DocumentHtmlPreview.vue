@@ -92,6 +92,8 @@ function preventNavigation (event: MouseEvent) {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .document-html-preview {
   min-height: 240px;
   padding: 18px;
@@ -99,7 +101,7 @@ function preventNavigation (event: MouseEvent) {
   background:
     linear-gradient(180deg, rgba(15, 23, 42, 0.02), rgba(15, 23, 42, 0.06)),
     #d8dee9;
-  border-radius: 10px;
+  @apply rounded-[10px];
   user-select: text;
 }
 
@@ -108,9 +110,9 @@ function preventNavigation (event: MouseEvent) {
   margin: 0 auto;
   padding: 40px 48px;
   background: #fff;
-  color: #111827;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
-  border-radius: 6px;
+  @apply text-[#111827];
+  box-shadow: none;
+  @apply rounded-[6px];
 }
 
 .html-page-surface--wide {
@@ -134,7 +136,7 @@ function preventNavigation (event: MouseEvent) {
 :deep(.html-page-surface h6) {
   margin: 1.1em 0 0.45em;
   line-height: 1.25;
-  color: #0f172a;
+  @apply text-[#0f172a];
 }
 
 :deep(.html-page-surface p),
@@ -147,14 +149,14 @@ function preventNavigation (event: MouseEvent) {
   width: 100%;
   border-collapse: collapse;
   margin: 1em 0;
-  font-size: 0.95em;
+  @apply text-ui-body;
 }
 
 :deep(.html-page-surface th),
 :deep(.html-page-surface td) {
   border: 1px solid #d1d5db;
   padding: 8px 10px;
-  text-align: left;
+  @apply text-left;
   vertical-align: top;
 }
 
@@ -168,7 +170,7 @@ function preventNavigation (event: MouseEvent) {
 }
 
 :deep(.html-page-surface a) {
-  color: #1d4ed8;
+  @apply text-[#1d4ed8];
   text-decoration: underline;
 }
 

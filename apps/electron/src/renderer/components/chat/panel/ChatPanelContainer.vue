@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
@@ -98,7 +103,7 @@ const groupSettingsError = ref('')
 let groupSettingsRequest = 0
 
 const DEFAULT_APP_WINDOW_MIN_WIDTH = 800
-const CONVERSATION_SIDEBAR_WIDTH = 224
+const CONVERSATION_SIDEBAR_WIDTH = 260
 const CONVERSATION_SIDEBAR_COLLAPSED_WIDTH = 0
 const MIN_CHAT_MAIN_WIDTH = 640
 /** Fallbacks when the active tab kind defines no explicit bounds. */
@@ -673,6 +678,31 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 const messageListRef = ref<{ scrollToBottom?: () => void } | null>(null)
 const bottomDockRef = ref<HTMLElement | null>(null)
 const inputCardInset = ref(0)
+const chatPanelRef = ref<HTMLElement | null>(null)
+const chatPanelWidth = ref(0)
+let chatPanelObserver: ResizeObserver | null = null
+watch(chatPanelRef, (element) => {
+  chatPanelObserver?.disconnect()
+  if (!element) return
+  chatPanelWidth.value = element.clientWidth
+  chatPanelObserver = new ResizeObserver(() => { chatPanelWidth.value = element.clientWidth })
+  chatPanelObserver.observe(element)
+}, { flush: 'post' })
+const messageWorkspaceWidth = ref(workspaceStore.visible.value ? workspaceStore.width.value : 0)
+let messageWidthRestoreTimer: ReturnType<typeof setTimeout> | null = null
+watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([visible, width]) => {
+  if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
+  messageWidthRestoreTimer = null
+  if (visible) messageWorkspaceWidth.value = width
+  else messageWidthRestoreTimer = setTimeout(() => {
+    messageWorkspaceWidth.value = 0
+    messageWidthRestoreTimer = null
+  }, 120)
+})
+// Only the message track adopts its final width immediately on opening. The grid,
+// header, scrollbar and composer follow the drawer's animated width.
+const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
+  chatPanelWidth.value - messageWorkspaceWidth.value))
 let bottomDockObserver: ResizeObserver | null = null
 const chatInputRef = ref<{ $el?: HTMLElement } | null>(null)
 let offPlanModeChanged: (() => void) | null = null
@@ -738,6 +768,8 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  chatPanelObserver?.disconnect()
+  if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
   bottomDockObserver?.disconnect()
   bottomDockObserver = null
   window.removeEventListener('keydown', onSidebarShortcut)
@@ -2126,19 +2158,19 @@ watch(
 
 
         <div v-else key="conv-capsule" class="conversation-sidebar-capsule-wrap">
-          <div class="conversation-sidebar-capsule">
-            <button
+          <UiButtonGroup orientation="vertical" size="sm" class="conversation-sidebar-capsule" :aria-label="$t('chatUi.quickSwitch')">
+            <UiButton variant="ghost" size="icon-sm"
               class="conversation-capsule-btn"
               type="button"
               :aria-label="$t('chatUi.expandConversationList')"
               @click="toggleConversationSidebar"
             >
               <SidebarIcon name="panel" :size="14" />
-            </button>
+            </UiButton>
             <span class="conversation-capsule-av" aria-hidden="true">
               <SidebarIcon :name="collapsedCapsuleIcon" :size="12" />
             </span>
-            <button
+            <UiButton variant="ghost" size="icon-sm"
               class="conversation-capsule-new"
               type="button"
               :title="$t('chatUi.newConversation')"
@@ -2146,8 +2178,8 @@ watch(
               @click="newConversation"
             >
               <SidebarIcon name="plus" :size="13" />
-            </button>
-          </div>
+            </UiButton>
+          </UiButtonGroup>
 
           <div class="conversation-capsule-flyout" :aria-label="$t('chatUi.quickSwitch')">
           <div class="capsule-flyout-head" aria-hidden="true">{{ $t('chatUi.quickSwitch') }}</div>
@@ -2158,7 +2190,7 @@ watch(
               class="capsule-flyout-section"
             >
               <div class="capsule-flyout-label" aria-hidden="true">{{ section.label }}</div>
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="row in section.rows"
                 :key="row.id"
                 :class="['capsule-flyout-row', { active: row.active }]"
@@ -2168,14 +2200,10 @@ watch(
               >
                 <span :class="['capsule-flyout-dot', row.status]" aria-hidden="true"></span>
                 <span class="capsule-flyout-title">{{ row.title }}</span>
-              </button>
+              </UiButton>
             </section>
             <div v-if="!hasCapsuleFlyoutRows" class="capsule-flyout-empty">{{ $t('chatUi.quickSwitchEmpty') }}</div>
           </div>
-          <button class="capsule-flyout-foot" type="button" @click="toggleConversationSidebar">
-            <span>{{ $t('chatUi.expandConversationList') }}</span>
-            <kbd aria-hidden="true">⌘\</kbd>
-          </button>
         </div>
         </div>
       </Transition>
@@ -2194,19 +2222,20 @@ watch(
     </aside>
 
     <div
+      ref="chatPanelRef"
       :class="['chat-panel', { 'chat-panel-with-workspace': workspaceStore.visible.value }]"
-      :style="{ '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px` }"
+      :style="{ '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px`, '--chat-final-track-width': !groupMembersPanelVisible && chatPanelWidth > 0 ? `calc(${finalMessageViewportWidth}px - 2 * var(--chat-message-gutter, 27px) - 15px)` : undefined }"
     >
       <!--
-        Title row. It is the grid's first row, above both the conversation and
-        the group member list, so a group's title runs across the two (QQ
-        style). While the workspace is out, the row keeps to the conversation
-        column: the workspace has a tab strip of its own, and the two sit
-        side by side.
+        The title overlays the conversation's scroll viewport. The first grid
+        row still reserves the member list's title area; messages span both
+        rows so they can scroll behind the entire transparent header.
       -->
       <ChatHeader
         v-if="!(currentLongTermGoal || longTermGoalWorkspaceActive)"
         class="chat-panel-title"
+        :workspace-visible="workspaceStore.visible.value"
+        @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
         :available-channel-bindings="availableChannelBindings"
@@ -2410,7 +2439,6 @@ watch(
             @add-attachments="addAttachments"
             @remove-image="removeImage"
             @remove-file="removeFile"
-            @toggle-workspace="toggleWorkspace"
             @update:auth-mode="handleAuthModeChange"
             @toggle-plan-mode="togglePlanMode"
             @toggle-computer-use="toggleComputerUse"
@@ -2428,8 +2456,8 @@ watch(
           />
 
           <Teleport to="body">
-            <div v-if="projectPicker.visible" class="project-picker-backdrop" @click="closeProjectPicker">
-              <div class="project-picker" role="dialog" @click.stop>
+            <UiDialogFrame :escape-dismiss="false" :open="Boolean(projectPicker.visible)" @close="closeProjectPicker"><template #title v-if="projectPicker.visible">WorldBase</template><div v-if="projectPicker.visible" class="project-picker-backdrop" @click="closeProjectPicker">
+              <UiDialogSurface><div class="project-picker" role="dialog" @click.stop>
                 <p class="project-picker-title">
                   {{ projectPicker.purpose === 'coding'
                     ? $t('chatUi.projectPickerCodingTitle')
@@ -2438,22 +2466,22 @@ watch(
                 <div v-if="projectPicker.loading" class="project-picker-hint">{{ $t('chatUi.projectPickerLoading') }}</div>
                 <div v-else-if="projectPicker.error" class="project-picker-hint project-picker-error">{{ projectPicker.error }}</div>
                 <div v-else class="project-picker-list">
-                  <button
+                  <UiButton variant="ghost" size="row"
                     v-for="entry in projectPicker.entries"
                     :key="entry.id"
                     class="project-picker-option"
                     type="button"
                     @click="pickProject(entry)"
                   >
-                    <span class="project-picker-icon">{{ entry.icon || '🧩' }}</span>
+                    <span class="project-picker-icon"><UiIconText :text="entry.icon || 'svg:puzzle'" /></span>
                     <span class="project-picker-name">{{ entry.name }}</span>
-                  </button>
+                  </UiButton>
                 </div>
-                <button class="project-picker-close" type="button" @click="closeProjectPicker">
+                <UiButton variant="ghost" size="icon-sm" class="project-picker-close" type="button" @click="closeProjectPicker">
                   {{ $t('common.cancel') }}
-                </button>
-              </div>
-            </div>
+                </UiButton>
+              </div></UiDialogSurface>
+            </div></UiDialogFrame>
           </Teleport>
         </template>
       </div>
@@ -2558,6 +2586,8 @@ watch(
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .chat-layout {
   display: flex;
   height: 100%;
@@ -2566,12 +2596,12 @@ watch(
 .conversation-sidebar-shell {
   position: relative;
   z-index: 20;
-  width: 224px;
-  flex: 0 0 224px;
+  width: 260px;
+  flex: 0 0 260px;
   min-width: 0;
   display: flex;
   isolation: isolate;
-  background: var(--app-chat-list-surface);
+  @apply [background:var(--app-chat-list-surface)];
   transition: width 0.22s ease, flex-basis 0.22s ease;
   /*
    * Own compositing layer, same reason as .chat-header: while a conversation
@@ -2611,12 +2641,11 @@ watch(
   flex-direction: column;
   align-items: center;
   gap: 9px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 1px solid var(--app-border);
   background: color-mix(in srgb, var(--app-chat-list-raised) 58%, transparent);
-  backdrop-filter: blur(16px) saturate(150%);
-  box-shadow: var(--shadow-2);
-  color: var(--app-text-muted);
+  backdrop-filter: none;
+  @apply text-muted-foreground;
   user-select: none;
   transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
@@ -2625,7 +2654,7 @@ watch(
    The list squashes down onto the capsule's footprint and fades; the capsule
    grows out of the same spot. Origin 30px/50% is the capsule's center
    (left 12px + 36px/2, vertically centered). The leaving/entering list is
-   pinned absolute at full 224px so the shell's 224→0 width collapse never
+   pinned absolute at full 260px so the shell's 260→0 width collapse never
    reflows it — the scale transform does all the visible squashing. */
 .conv-sidebar.conv-morph-leave-active,
 .conv-sidebar.conv-morph-enter-active {
@@ -2633,7 +2662,7 @@ watch(
   top: 0;
   left: 0;
   bottom: 0;
-  width: 224px;
+  width: 260px;
   transform-origin: 30px 50%;
   pointer-events: none;
 }
@@ -2651,7 +2680,7 @@ watch(
 .conv-sidebar.conv-morph-enter-from {
   opacity: 0;
   transform: scale(0.16, 0.2);
-  border-radius: 999px;
+  @apply rounded-[999px];
 }
 
 /* Capsule counterparty: slightly delayed so the list visibly lands first. */
@@ -2677,66 +2706,45 @@ watch(
 .conversation-sidebar-capsule-wrap:focus-within .conversation-sidebar-capsule {
   border: 1.5px solid var(--app-accent);
   background: color-mix(in srgb, var(--app-chat-list-raised) 90%, transparent);
-  box-shadow: var(--shadow-3), 0 0 0 3px var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  box-shadow: none;
+  @apply text-(--app-accent-strong);
   outline: none;
 }
 
 .conversation-capsule-btn {
   width: 26px;
-  height: 26px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--app-text-soft);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .conversation-sidebar-capsule-wrap:hover .conversation-capsule-btn,
 .conversation-sidebar-capsule-wrap:focus-within .conversation-capsule-btn {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .conversation-capsule-av {
   width: 22px;
   height: 22px;
-  border-radius: 8px;
+  @apply rounded-sm;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply [background:var(--app-accent-soft)] text-(--app-accent-strong);
 }
 
 .conversation-capsule-new {
   width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: color 0.16s ease, background 0.16s ease;
 }
 
 .conversation-capsule-new:hover {
-  color: var(--app-accent-strong);
-  background: color-mix(in srgb, var(--app-accent-soft) 55%, transparent);
+  @apply text-(--app-accent-strong);
 }
 
-/* ---- Capsule hover flyout: compact quick-switch list ----
-   No overflow:hidden here — it would clip the hover bridge below. The
-   body scrolls (and clips) on its own; the footer rounds its own corners.
-   Sibling of the capsule (not its child) so its backdrop-filter samples
-   the page behind instead of the capsule's backdrop root. */
+/* Keep overflow visible for the hover bridge. The opaque surface prevents
+   conversation text from competing with the quick-switch controls. */
 .conversation-capsule-flyout {
   position: absolute;
   left: calc(100% + 10px);
@@ -2745,11 +2753,10 @@ watch(
   max-height: min(420px, 64vh);
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
+  @apply rounded-[14px];
   border: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel-strong) 86%, transparent);
-  backdrop-filter: blur(14px) saturate(130%);
-  box-shadow: var(--shadow-3);
+  background: var(--ui-floating);
+  backdrop-filter: none;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2778,11 +2785,9 @@ watch(
 
 .capsule-flyout-head {
   padding: 10px 13px 6px;
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--app-text-faint);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  @apply uppercase text-(--app-text-faint);
 }
 
 .capsule-flyout-body {
@@ -2800,11 +2805,10 @@ watch(
 
 .capsule-flyout-label {
   padding: 3px 7px;
-  font-size: 0.58rem;
+  @apply text-ui-caption;
   font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--app-text-faint);
+  letter-spacing: normal;
+  @apply uppercase text-(--app-text-faint);
 }
 
 .capsule-flyout-row {
@@ -2814,61 +2818,50 @@ watch(
   width: 100%;
   min-height: 26px;
   padding: 3px 7px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-soft);
-  font: inherit;
-  font-size: 0.74rem;
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
 .capsule-flyout-row:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .capsule-flyout-row.active {
-  background: color-mix(in srgb, var(--app-accent-wash, color-mix(in srgb, var(--app-accent) 16%, transparent)) 60%, transparent);
-  color: var(--app-text-strong);
-  font-weight: 600;
+  @apply text-(--app-text-strong);
 }
 
 .capsule-flyout-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .capsule-flyout-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   flex-shrink: 0;
   background: color-mix(in srgb, var(--app-text-faint) 55%, transparent);
 }
 
 .capsule-flyout-dot.streaming {
-  background: var(--app-accent-strong);
+  @apply [background:var(--app-accent-strong)];
   animation: capsule-flyout-pulse 1.15s ease-in-out infinite;
 }
 
 .capsule-flyout-dot.auth {
-  background: var(--app-warning-strong);
+  @apply [background:var(--app-warning-strong)];
   animation: capsule-flyout-pulse 1.45s ease-in-out infinite;
 }
 
 /* Someone @-named this person in the group; same red as the mark in the list. */
 .capsule-flyout-dot.mentioned {
-  background: var(--app-danger-strong);
+  @apply [background:var(--app-danger-strong)];
 }
 
 .capsule-flyout-dot.unread {
-  background: var(--app-warning-strong);
+  @apply [background:var(--app-warning-strong)];
 }
 
 @keyframes capsule-flyout-pulse {
@@ -2878,40 +2871,7 @@ watch(
 
 .capsule-flyout-empty {
   padding: 14px 10px 16px;
-  font-size: 0.72rem;
-  color: var(--app-text-muted);
-  text-align: center;
-}
-
-.capsule-flyout-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 13px;
-  border: none;
-  border-top: 1px solid var(--app-border);
-  border-radius: 0 0 13px 13px;
-  background: color-mix(in srgb, var(--app-panel-muted) 50%, transparent);
-  color: var(--app-text-muted);
-  font: inherit;
-  font-size: 0.68rem;
-  cursor: pointer;
-  transition: color 0.14s ease, background 0.14s ease;
-}
-
-.capsule-flyout-foot:hover {
-  color: var(--app-accent-strong);
-  background: color-mix(in srgb, var(--app-accent-soft) 26%, transparent);
-}
-
-.capsule-flyout-foot kbd {
-  font-family: inherit;
-  font-size: 0.62rem;
-  color: var(--app-text-faint);
-  border: 1px solid var(--app-border);
-  border-radius: 5px;
-  padding: 1px 5px;
+  @apply text-ui-caption text-muted-foreground text-center;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2974,6 +2934,13 @@ watch(
   grid-column: 1;
 }
 
+.chat-panel:has(.workspace-panel) .chat-panel-title { grid-column: 1; }
+
+.chat-panel-title + .chat-main {
+  --chat-header-inset: 49px;
+  grid-row: 1 / -1;
+}
+
 .chat-panel-members {
   grid-row: 2;
   grid-column: 2;
@@ -2982,6 +2949,7 @@ watch(
 .chat-panel-workspace {
   grid-row: 1 / -1;
   grid-column: 2;
+  justify-self: end;
 }
 
 /*
@@ -3059,14 +3027,13 @@ watch(
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: var(--app-text-muted);
-  font-size: 0.84rem;
+  @apply text-muted-foreground text-ui-caption;
   padding: 24px;
-  text-align: center;
+  @apply text-center;
 }
 
 .conversation-detail-state.error {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .conversation-detail-spinner {
@@ -3074,7 +3041,7 @@ watch(
   height: 22px;
   border: 2px solid color-mix(in srgb, var(--app-accent) 24%, transparent);
   border-top-color: var(--app-accent);
-  border-radius: 50%;
+  @apply rounded-[50%];
   animation: conversation-detail-spin 0.8s linear infinite;
 }
 
@@ -3091,7 +3058,7 @@ watch(
   min-width: 0;
   min-height: 0;
   position: relative;
-  background: var(--app-chat-canvas);
+  @apply [background:var(--app-chat-canvas)];
   isolation: isolate;
 }
 
@@ -3118,21 +3085,17 @@ watch(
   gap: 10px;
   padding: 16px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel);
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.24);
+  @apply rounded-[14px] [background:var(--app-panel)];
+  box-shadow: none;
 }
 
 .project-picker-title {
   margin: 0;
-  color: var(--app-text-strong);
-  font-size: 0.9rem;
-  font-weight: 700;
+  @apply text-(--app-text-strong) text-ui-caption font-bold;
 }
 
 .project-picker-hint {
-  color: var(--app-text-muted);
-  font-size: 0.82rem;
+  @apply text-muted-foreground text-ui-caption;
   padding: 8px 2px;
 }
 
@@ -3154,17 +3117,7 @@ watch(
   align-items: center;
   gap: 10px;
   padding: 9px 10px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--app-text-strong);
-  font-size: 0.86rem;
-  text-align: left;
-  cursor: pointer;
-}
-
-.project-picker-option:hover {
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .project-picker-icon {
@@ -3174,17 +3127,18 @@ watch(
 .project-picker-name {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .project-picker-close {
   align-self: flex-end;
-  padding: 7px 14px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
+
+.conversation-sidebar-capsule-wrap .conversation-sidebar-capsule,
+.conversation-sidebar-capsule-wrap:hover .conversation-sidebar-capsule,
+.conversation-sidebar-capsule-wrap:focus-within .conversation-sidebar-capsule { border:0; outline:none; box-shadow:none; background:var(--ui-surface); border-radius:12px; padding:3px; gap:3px; }
+.conversation-sidebar-capsule-wrap .conversation-capsule-btn, .conversation-sidebar-capsule-wrap .conversation-capsule-new { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; padding:0; margin:0; border:0; border-radius:8px; background:transparent; color:var(--ui-muted); transform:none; }
+.conversation-sidebar-capsule-wrap .conversation-capsule-btn:hover, .conversation-sidebar-capsule-wrap .conversation-capsule-new:hover { background:var(--ui-field); color:var(--ui-ink); }
+.conversation-sidebar-capsule-wrap .conversation-capsule-av { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; border-radius:8px; background:var(--ui-field); color:var(--ui-accent-ink); }
 </style>

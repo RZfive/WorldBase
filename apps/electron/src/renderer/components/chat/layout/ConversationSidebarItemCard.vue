@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
+import { Trash2Icon } from '@lucide/vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import SidebarIcon from './SidebarIcon.vue'
 import type {
@@ -102,8 +106,8 @@ watch(
       <div class="conv-copy">
         <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation }]">
           <div class="conv-title-stack">
-            <input
-              v-if="renaming && isCompactConversation"
+            <UiInput as-child v-if="renaming && isCompactConversation"><input
+
               ref="renameInputEl"
               :value="renameInput"
               class="conv-title-rename-input"
@@ -116,7 +120,7 @@ watch(
               @click.stop
               @mousedown.stop
               @dragstart.stop.prevent
-            >
+            ></UiInput>
             <span v-else class="conv-title">{{ item.title }}</span>
             <span
               v-if="showForkBadge"
@@ -171,8 +175,8 @@ watch(
         </span>
       </div>
     </div>
-    <div v-if="showPin || showDelete" class="conv-actions">
-      <button
+    <UiButtonGroup v-if="showPin || showDelete" size="xs" class="conv-actions" :aria-label="$t('chatUi.conversations')">
+      <UiButton variant="ghost" size="icon-sm"
         v-if="showPin"
         class="conv-pin"
         :class="{ active: itemIsPinned }"
@@ -182,15 +186,17 @@ watch(
         @click.stop="emit('pin')"
       >
         <SidebarIcon name="pin" :size="12" />
-      </button>
-      <button v-if="showDelete" class="conv-delete" type="button" :title="deleteTitle || $t('common.delete')" @click.stop="emit('delete')">
-        <SidebarIcon name="close" :size="11" />
-      </button>
-    </div>
+      </UiButton>
+      <UiButton variant="ghost" size="icon-sm" v-if="showDelete" class="conv-delete" type="button" :aria-label="deleteTitle || $t('common.delete')" :title="deleteTitle || $t('common.delete')" @click.stop="emit('delete')">
+        <Trash2Icon class="size-3" :stroke-width="1.8" />
+      </UiButton>
+    </UiButtonGroup>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 /* Flat, uniform list rows (design v1.7): one container language — no bordered
    cards, active state = accent wash + 2.5px signature-gradient indicator. */
 .conv-item {
@@ -205,9 +211,7 @@ watch(
   gap: 6px;
   min-height: 30px;
   padding: 4px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-  color: var(--app-text-soft);
+  @apply rounded-sm cursor-pointer text-(--app-text-soft);
   border: none;
   background: transparent;
   transition: background 0.16s ease, color 0.16s ease;
@@ -224,26 +228,26 @@ watch(
 .conv-item::before {
   inset: 6px auto 6px -8px;
   width: 2.5px;
-  border-radius: 3px;
+  @apply rounded-[3px];
   background: transparent;
   transition: background 0.18s ease;
 }
 
 .conv-item:hover {
   background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .conv-item.active {
   /* Softened wash: keep the accent identity without a saturated block of
      indigo in the light theme (design v1.7 sidebar pass). */
   background: color-mix(in srgb, var(--app-accent-wash, color-mix(in srgb, var(--app-accent) 16%, transparent)) 60%, transparent);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .conv-item.active::before {
-  background: var(--app-sig);
-  box-shadow: 0 0 8px var(--app-accent-glow);
+  @apply [background:var(--app-sig)];
+  box-shadow: none;
 }
 
 .conv-item.dragging {
@@ -251,7 +255,7 @@ watch(
 }
 
 .conv-item.waitingAuth {
-  background: var(--app-warning-soft);
+  @apply [background:var(--app-warning-soft)];
 }
 
 .conv-item.waitingAuth.active {
@@ -264,8 +268,7 @@ watch(
   left: 0;
   right: 0;
   height: 2px;
-  border-radius: 999px;
-  background: var(--app-accent-strong);
+  @apply rounded-[999px] [background:var(--app-accent-strong)];
 }
 
 .conv-item.drop-before::after {
@@ -284,7 +287,7 @@ watch(
 
 .conv-item.drop-merge {
   background: color-mix(in srgb, var(--app-accent-soft) 34%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-accent-glow) 58%, transparent);
+  box-shadow: none;
 }
 
 .conversation-item-nested {
@@ -343,7 +346,7 @@ watch(
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   opacity: 0.85;
 }
 
@@ -353,51 +356,34 @@ watch(
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.78rem;
-  font-weight: 500;
-  color: var(--app-text-soft);
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-medium text-(--app-text-soft);
 }
 
 .conv-item.active .conv-title,
 .conversation-item-compact.active .conv-title {
   font-weight: 650;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .conv-title-rename-input {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 22px;
-  padding: 2px 7px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  border-radius: 6px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font: inherit;
-  font-size: 0.74rem;
-  outline: none;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-accent-soft) 34%, transparent);
 }
 
 .conv-subtitle {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
   line-height: 1.3;
 }
 .conv-subtitle-text {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 .conv-group-kind {
   display: inline-flex;
@@ -405,168 +391,32 @@ watch(
   gap: 3px;
   flex: 0 0 auto;
   padding: 0 5px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-faint);
-  font-size: 0.58rem;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
   line-height: 1.55;
 }
 .conv-group-kind > span {
   width: 4px;
   height: 4px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 .conv-group-kind.online {
   background: color-mix(in srgb, #3bb273 11%, transparent);
-  color: #4ebf83;
+  @apply text-[#4ebf83];
 }
 
 /* Agent rows repeat the provider·model line on every card; keep it as faint
    plain text so the model name doesn't compete with the title. */
 .agent-item .conv-subtitle {
-  color: var(--app-text-faint);
-}
-
-.conv-actions {
-  /* Non-compact (agent/group) cards keep the buttons as inline flex children. */
-  display: contents;
-}
-
-.conv-pin {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  padding: 0;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transform: translateY(2px) scale(0.94);
-  transition: none;
-}
-
-.conversation-item-compact .conv-pin {
-  position: relative;
-  z-index: 1;
-  width: 20px;
-  height: 20px;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(7px);
-  transition: none;
-}
-
-.conv-pin.active {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-  color: var(--app-accent);
-}
-
-.conv-item:hover .conv-pin {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.conv-pin:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 36%, transparent);
-  color: var(--app-accent);
+  @apply text-(--app-text-faint);
 }
 
 .conv-item.pinned .conv-title {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .conv-item.mentioned:not(.active) .conv-title {
-  color: var(--app-text);
-}
-
-.conversation-item-compact .conv-pin.active {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
-  color: var(--app-accent);
-  /* Solid circle: this marker stays visible without the hover scrim, so a
-     translucent fill would let the truncated title bleed through it. */
-  background: var(--app-chat-list-raised);
-}
-
-.conv-delete {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
-  padding: 0;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transform: translateY(2px) scale(0.94);
-  transition: none;
-}
-
-.conversation-item-compact .conv-delete {
-  position: relative;
-  z-index: 1;
-  width: 20px;
-  height: 20px;
-  max-width: 0;
-  padding: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(7px);
-  transition: max-width 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease, background 0.16s ease;
-}
-
-.conv-item:hover .conv-delete {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-}
-
-.conv-delete:hover {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
-}
-
-.conversation-item-compact .conv-actions {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  width: auto;
-  min-width: 0;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  z-index: 2;
-  justify-content: flex-end;
-  pointer-events: none;
-  transform: translateY(-50%);
-}
-
-.conversation-item-compact .conv-actions::before {
-  content: '';
-  position: absolute;
-  /* Hug the two buttons tightly: a wide pill (old -3px all around) showed a
-     raised strip past the buttons' right edge against the row background. */
-  inset: -2px -1px;
-  border-radius: 999px;
-  background: var(--app-chat-list-raised);
-  opacity: 0;
-  transform: scale(0.9);
-  transform-origin: right center;
-  transition: none;
-  pointer-events: none;
+  @apply text-foreground;
 }
 
 /* Row actions are hover/focus-only: the active state just highlights the row
@@ -574,26 +424,6 @@ watch(
    scrim pill exactly as wide as the two visible buttons — showing it while
    only the pin is expanded used to leak a raised strip past the collapsed
    delete slot. */
-.conversation-item-compact:hover .conv-actions::before,
-.conversation-item-compact:focus-within .conv-actions::before {
-  opacity: 1;
-  transform: scale(1);
-}
-
-.conversation-item-compact:hover .conv-pin,
-.conversation-item-compact:hover .conv-delete,
-.conversation-item-compact:focus-within .conv-pin,
-.conversation-item-compact:focus-within .conv-delete {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
-}
-
-.conversation-item-compact:hover .conv-delete,
-.conversation-item-compact:focus-within .conv-delete {
-  max-width: 20px;
-  transition-delay: 0.04s;
-}
 
 /* Status as plain light text, not a pill chip — the colored dot carries the
    state, so a tinted capsule behind the label is visual noise. */
@@ -601,9 +431,8 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.62rem;
-  font-weight: 500;
-  letter-spacing: 0.01em;
+  @apply text-ui-caption font-medium;
+  letter-spacing: normal;
   flex-shrink: 0;
 }
 
@@ -613,28 +442,27 @@ watch(
 }
 
 .conv-status.streaming {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .conv-status.auth {
-  color: var(--app-warning-strong);
+  @apply text-(--app-warning-strong);
 }
 
 .conv-status.unread {
-  color: var(--app-warning-strong);
+  @apply text-(--app-warning-strong);
 }
 
 /* "@-named, not opened yet" (online groups): red, and heavier than the other
    states so it is picked out at a glance. It does not pulse: it waits. */
 .conv-status.mention {
-  color: var(--app-danger-strong);
-  font-weight: 600;
+  @apply text-(--app-danger-strong) font-semibold;
 }
 
 .conv-status-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   flex-shrink: 0;
   background: currentColor;
 }
@@ -657,7 +485,7 @@ watch(
 }
 
 .conv-status-count {
-  font-size: 0.64rem;
+  @apply text-ui-caption;
   opacity: 0.86;
 }
 
@@ -682,10 +510,12 @@ watch(
     flex-direction: row;
     align-items: center;
   }
-
-  .conv-delete {
-    opacity: 1;
-    transform: none;
-  }
 }
+
+.conv-actions { opacity:0; pointer-events:none; }
+.conv-item:hover .conv-actions, .conv-item:focus-within .conv-actions { opacity:1; pointer-events:auto; }
+.conversation-item-compact .conv-actions { position:absolute; right:4px; top:50%; transform:translateY(-50%); z-index:2; background:var(--ui-surface); }
+.conv-item.pinned .conv-actions { opacity:1; pointer-events:auto; }
+.conv-item.pinned:not(:hover):not(:focus-within) .conv-delete { display:none; }
+.conv-actions[data-slot="button-group"] .conv-delete:hover:not(:disabled) { background:#ef4444; color:#fff; }
 </style>

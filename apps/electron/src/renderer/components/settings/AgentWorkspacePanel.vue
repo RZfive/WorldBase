@@ -1,4 +1,12 @@
 <script setup lang="ts">
+import UiIconPicker from '../ui/icon/UiIconPicker.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import { plainUiText, normalizeUiIcon } from '../../lib/ui-icons'
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
@@ -40,7 +48,7 @@ let workspaceChangeCleanup: (() => void) | null = null
 const draftAgent = reactive({
   id: '',
   name: '',
-  icon: '🤖',
+  icon: 'svg:bot',
   description: '',
   systemPrompt: '',
   providerId: '',
@@ -61,7 +69,7 @@ const draftAgent = reactive({
 const draftGroup = reactive({
   id: '',
   name: '',
-  icon: '👥',
+  icon: 'svg:users',
   description: '',
   coordinatorAgentId: '',
   memberAgentIds: [] as string[],
@@ -195,7 +203,7 @@ function resetAgentDraft () {
   const defaults = getDefaultProviderSelection()
   draftAgent.id = ''
   draftAgent.name = ''
-  draftAgent.icon = '🤖'
+  draftAgent.icon = 'svg:bot'
   draftAgent.description = ''
   draftAgent.systemPrompt = ''
   draftAgent.providerId = defaults.providerId
@@ -221,7 +229,7 @@ function loadAgentIntoDraft (agent?: AgentDefinition | null) {
 
   draftAgent.id = agent.id
   draftAgent.name = agent.name
-  draftAgent.icon = agent.icon || '🤖'
+  draftAgent.icon = normalizeUiIcon(agent.icon || 'svg:bot')
   draftAgent.description = agent.description
   draftAgent.systemPrompt = agent.systemPrompt
   draftAgent.providerId = agent.providerId || ''
@@ -243,7 +251,7 @@ function loadAgentIntoDraft (agent?: AgentDefinition | null) {
 function resetGroupDraft () {
   draftGroup.id = ''
   draftGroup.name = ''
-  draftGroup.icon = '👥'
+  draftGroup.icon = 'svg:users'
   draftGroup.description = ''
   draftGroup.coordinatorAgentId = ''
   draftGroup.memberAgentIds = []
@@ -260,7 +268,7 @@ function loadGroupIntoDraft (group?: AgentGroupDefinition | null) {
 
   draftGroup.id = group.id
   draftGroup.name = group.name
-  draftGroup.icon = group.icon || '👥'
+  draftGroup.icon = normalizeUiIcon(group.icon || 'svg:users')
   draftGroup.description = group.description || ''
   draftGroup.coordinatorAgentId = group.coordinatorAgentId
   draftGroup.memberAgentIds = [...group.memberAgentIds]
@@ -651,49 +659,49 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
     </div>
 
     <div class="tab-strip">
-      <button :class="['tab-btn', { active: activeTab === 'agents' }]" @click="activeTab = 'agents'">Agent</button>
-      <button :class="['tab-btn', { active: activeTab === 'groups' }]" @click="activeTab = 'groups'">{{ $t('settings.agentWorkspace.tabGroups') }}</button>
-      <button :class="['tab-btn', { active: activeTab === 'bindings' }]" @click="activeTab = 'bindings'">{{ $t('settings.agentWorkspace.tabBindings') }}</button>
+      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'agents' }]" @click="activeTab = 'agents'">Agent</UiButton>
+      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'groups' }]" @click="activeTab = 'groups'">{{ $t('settings.agentWorkspace.tabGroups') }}</UiButton>
+      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'bindings' }]" @click="activeTab = 'bindings'">{{ $t('settings.agentWorkspace.tabBindings') }}</UiButton>
     </div>
 
     <div v-if="activeTab === 'agents'" class="workspace-grid">
       <aside class="list-panel">
         <div class="list-toolbar">
-          <button class="ghost-btn" @click="loadAgentIntoDraft(null)">{{ $t('settings.agentWorkspace.newAgent') }}</button>
-          <button class="ghost-btn" @click="loadAgents">{{ $t('settings.agentWorkspace.refresh') }}</button>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadAgentIntoDraft(null)">{{ $t('settings.agentWorkspace.newAgent') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadAgents">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
         </div>
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="agent in agents"
           :key="agent.id"
           :class="['list-item', { active: draftAgent.id === agent.id }]"
           @click="loadAgentIntoDraft(agent)"
         >
           <div class="list-item-main">
-            <span class="list-item-icon">{{ agent.icon || '🤖' }}</span>
+            <span class="list-item-icon"><UiIconText :text="agent.icon || 'svg:bot'" /></span>
             <div>
               <strong>{{ agent.name }}</strong>
               <span>{{ agent.description || $t('settings.agentWorkspace.noDescription') }}</span>
             </div>
           </div>
-        </button>
+        </UiButton>
       </aside>
 
       <section class="editor-panel">
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.name') }}</span>
-            <input v-model="draftAgent.name" class="input" :placeholder="$t('settings.agentWorkspace.agentNamePlaceholder')">
+            <UiInput as-child><input v-model="draftAgent.name" class="input" :placeholder="$t('settings.agentWorkspace.agentNamePlaceholder')"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.icon') }}</span>
-            <input v-model="draftAgent.icon" class="input" maxlength="4" :placeholder="$t('settings.agentWorkspace.agentIconPlaceholder')">
+            <UiIconPicker v-model="draftAgent.icon" />
           </label>
         </div>
 
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.reasoningStrength') }}</span>
-            <select v-model="draftAgent.reasoningStrength" class="input">
+            <UiNativeSelect as-child><select v-model="draftAgent.reasoningStrength" class="input">
               <option value="none">none</option>
               <option value="minimal">minimal</option>
               <option value="low">low</option>
@@ -702,34 +710,34 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
               <option value="xhigh">xhigh</option>
               <option value="max">max</option>
               <option value="ultra">ultra</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.modelProvider') }}</span>
-            <select v-model="draftAgent.providerId" class="input" :disabled="draftIsLocalAgent">
+            <UiNativeSelect as-child><select v-model="draftAgent.providerId" class="input" :disabled="draftIsLocalAgent">
               <option v-if="draftIsLocalAgent" value="local-cli">{{ $t('settings.agentWorkspace.localAgents') }}</option>
               <option value="">{{ $t('settings.agentWorkspace.selectProvider') }}</option>
               <option v-for="provider in providersConfig.providers" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.model') }}</span>
-            <select v-model="draftAgent.modelId" class="input" :disabled="!draftAgent.providerId || draftIsLocalAgent">
+            <UiNativeSelect as-child><select v-model="draftAgent.modelId" class="input" :disabled="!draftAgent.providerId || draftIsLocalAgent">
               <option v-if="draftIsLocalAgent" :value="draftAgent.modelId">{{ draftAgent.modelId }}</option>
               <option value="">{{ $t('settings.agentWorkspace.selectModel') }}</option>
               <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
         </div>
 
         <label>
           <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
-          <input v-model="draftAgent.description" class="input" :placeholder="$t('settings.agentWorkspace.agentDescriptionPlaceholder')">
+          <UiInput as-child><input v-model="draftAgent.description" class="input" :placeholder="$t('settings.agentWorkspace.agentDescriptionPlaceholder')"></UiInput>
         </label>
 
         <label>
           <span>{{ $t('settings.agentWorkspace.systemPrompt') }}</span>
-          <textarea v-model="draftAgent.systemPrompt" class="textarea" rows="8" :placeholder="$t('settings.agentWorkspace.systemPromptPlaceholder')"></textarea>
+          <UiTextarea as-child><textarea v-model="draftAgent.systemPrompt" class="textarea" rows="8" :placeholder="$t('settings.agentWorkspace.systemPromptPlaceholder')"></textarea></UiTextarea>
         </label>
 
         <div class="form-grid three-col multi-select-grid">
@@ -763,33 +771,33 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
           <div>
             <h3>{{ $t('settings.agentWorkspace.memoryScopes') }}</h3>
             <label v-for="scope in ['user', 'agent', 'project', 'group', 'channel']" :key="scope" class="check-row">
-              <input
+              <UiCheckbox as-child><input
                 :checked="draftAgent.memoryScopes.includes(scope as AgentMemoryScope)"
                 type="checkbox"
                 @change="draftAgent.memoryScopes = toggleStringValue(draftAgent.memoryScopes, scope as AgentMemoryScope)"
-              >
+              ></UiCheckbox>
               <span>{{ scope }}</span>
             </label>
           </div>
 
           <div>
             <h3>{{ $t('settings.agentWorkspace.memoryWritePolicy') }}</h3>
-            <label class="check-row"><input v-model="draftAgent.allowUserTraits" type="checkbox"><span>{{ $t('settings.agentWorkspace.keepUserTraits') }}</span></label>
-            <label class="check-row"><input v-model="draftAgent.allowAgentSkills" type="checkbox"><span>{{ $t('settings.agentWorkspace.keepAgentSkills') }}</span></label>
-            <label class="check-row"><input v-model="draftAgent.allowSteps" type="checkbox"><span>{{ $t('settings.agentWorkspace.keepImportantSteps') }}</span></label>
-            <label class="check-row"><input v-model="draftAgent.allowKnowledge" type="checkbox"><span>{{ $t('settings.agentWorkspace.keepKnowledge') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowUserTraits" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepUserTraits') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowAgentSkills" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepAgentSkills') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowSteps" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepImportantSteps') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowKnowledge" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepKnowledge') }}</span></label>
           </div>
 
           <div>
             <h3>{{ $t('settings.agentWorkspace.autoReply') }}</h3>
-            <label class="check-row"><input v-model="draftAgent.autoReplyEnabled" type="checkbox"><span>{{ $t('settings.agentWorkspace.enableAutoReply') }}</span></label>
-            <label class="check-row"><input v-model="draftAgent.autoReplyRequireMention" type="checkbox"><span>{{ $t('settings.agentWorkspace.requireMention') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyEnabled" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.enableAutoReply') }}</span></label>
+            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyRequireMention" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireMention') }}</span></label>
           </div>
         </div>
 
         <div class="action-row">
-          <button class="primary-btn" @click="saveAgent">{{ $t('settings.agentWorkspace.saveAgent') }}</button>
-          <button class="ghost-btn" @click="removeAgent" :disabled="!draftAgent.id">{{ $t('settings.agentWorkspace.deleteAgent') }}</button>
+          <UiButton variant="default" size="sm" class="primary-btn" @click="saveAgent">{{ $t('settings.agentWorkspace.saveAgent') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeAgent" :disabled="!draftAgent.id">{{ $t('settings.agentWorkspace.deleteAgent') }}</UiButton>
         </div>
       </section>
     </div>
@@ -797,50 +805,50 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
     <div v-else-if="activeTab === 'groups'" class="workspace-grid">
       <aside class="list-panel">
         <div class="list-toolbar">
-          <button class="ghost-btn" @click="loadGroupIntoDraft(null)">{{ $t('settings.agentWorkspace.newGroup') }}</button>
-          <button class="ghost-btn" @click="loadGroups">{{ $t('settings.agentWorkspace.refresh') }}</button>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadGroupIntoDraft(null)">{{ $t('settings.agentWorkspace.newGroup') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadGroups">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
         </div>
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="group in groups"
           :key="group.id"
           :class="['list-item', { active: draftGroup.id === group.id }]"
           @click="loadGroupIntoDraft(group)"
         >
           <div class="list-item-main">
-            <span class="list-item-icon group">{{ group.icon || '👥' }}</span>
+            <span class="list-item-icon group"><UiIconText :text="group.icon || 'svg:users'" /></span>
             <div>
               <strong>{{ group.name }}</strong>
               <span>{{ group.description || $t('settings.agentWorkspace.noDescription') }}</span>
             </div>
           </div>
-        </button>
+        </UiButton>
       </aside>
 
       <section class="editor-panel">
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.groupName') }}</span>
-            <input v-model="draftGroup.name" class="input" :placeholder="$t('settings.agentWorkspace.groupNamePlaceholder')">
+            <UiInput as-child><input v-model="draftGroup.name" class="input" :placeholder="$t('settings.agentWorkspace.groupNamePlaceholder')"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.icon') }}</span>
-            <input v-model="draftGroup.icon" class="input" maxlength="4" :placeholder="$t('settings.agentWorkspace.groupIconPlaceholder')">
+            <UiIconPicker v-model="draftGroup.icon" />
           </label>
         </div>
 
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.roomDefaultReplyAgent') }}</span>
-            <select v-model="draftGroup.coordinatorAgentId" class="input">
+            <UiNativeSelect as-child><select v-model="draftGroup.coordinatorAgentId" class="input">
               <option value="">{{ $t('settings.agentWorkspace.pleaseSelect') }}</option>
               <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
         </div>
 
         <label>
           <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
-          <input v-model="draftGroup.description" class="input" :placeholder="$t('settings.agentWorkspace.groupDescriptionPlaceholder')">
+          <UiInput as-child><input v-model="draftGroup.description" class="input" :placeholder="$t('settings.agentWorkspace.groupDescriptionPlaceholder')"></UiInput>
         </label>
 
         <section class="local-agent-card">
@@ -849,7 +857,7 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
               <h3>{{ $t('settings.agentWorkspace.localAgents') }}</h3>
               <p>{{ $t('settings.agentWorkspace.localAgentsHint') }}</p>
             </div>
-            <button class="ghost-btn small" type="button" :disabled="localAgentsLoading" @click="discoverLocalAgents">{{ $t('settings.agentWorkspace.discoverLocalAgents') }}</button>
+            <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localAgentsLoading" @click="discoverLocalAgents">{{ $t('settings.agentWorkspace.discoverLocalAgents') }}</UiButton>
           </div>
           <div v-for="agent in localAgents" :key="agent.agentId" class="local-agent-row">
             <div>
@@ -858,30 +866,30 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
               <code v-if="agent.executablePath">{{ agent.executablePath }}</code>
             </div>
             <div class="local-agent-actions">
-              <button v-if="agent.available && agent.supportsSessionDiscovery" class="ghost-btn small" type="button" :disabled="!draftGroup.id || localSessionsLoading" @click="discoverSessionsForAgent(agent.agentId)">{{ $t('settings.agentWorkspace.findLocalSessions') }}</button>
-              <button
+              <UiButton variant="ghost" size="sm" v-if="agent.available && agent.supportsSessionDiscovery" class="ghost-btn small" type="button" :disabled="!draftGroup.id || localSessionsLoading" @click="discoverSessionsForAgent(agent.agentId)">{{ $t('settings.agentWorkspace.findLocalSessions') }}</UiButton>
+              <UiButton variant="ghost" size="sm"
                 class="ghost-btn small"
                 type="button"
                 :disabled="!agent.available || !draftGroup.id || draftGroup.memberAgentIds.includes(agent.agentId)"
                 @click="joinLocalAgent(agent.agentId)"
               >
                 {{ draftGroup.memberAgentIds.includes(agent.agentId) ? $t('settings.agentWorkspace.localAgentInGroup') : $t('settings.agentWorkspace.addLocalAgent') }}
-              </button>
+              </UiButton>
             </div>
           </div>
           <div v-if="localSessionAgentId" class="local-session-picker">
             <strong>{{ $t('settings.agentWorkspace.resumeLocalSession') }}</strong>
             <div class="local-session-actions">
-              <input v-model="localSessionWorkspace" class="input" type="text" :placeholder="$t('settings.agentWorkspace.localSessionWorkspacePlaceholder')">
-              <button class="ghost-btn small" type="button" @click="pickLocalSessionWorkspace">{{ $t('settings.agentWorkspace.chooseLocalSessionWorkspace') }}</button>
+              <UiInput as-child><input v-model="localSessionWorkspace" class="input" type="text" :placeholder="$t('settings.agentWorkspace.localSessionWorkspacePlaceholder')"></UiInput>
+              <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" @click="pickLocalSessionWorkspace">{{ $t('settings.agentWorkspace.chooseLocalSessionWorkspace') }}</UiButton>
             </div>
             <div class="local-session-actions">
-              <select v-model="localSessionId" class="input" :disabled="localSessionsLoading">
+              <UiNativeSelect as-child><select v-model="localSessionId" class="input" :disabled="localSessionsLoading">
                 <option value="">{{ $t('settings.agentWorkspace.selectLocalSession') }}</option>
                 <option v-for="session in localSessions" :key="`${session.agentId}:${session.sessionId}`" :value="session.sessionId">{{ session.title }} · {{ session.sessionId }}</option>
-              </select>
-              <button class="ghost-btn small" type="button" :disabled="localSessionsLoading" @click="discoverSessionsForAgent(localSessionAgentId)">{{ $t('settings.agentWorkspace.refresh') }}</button>
-              <button class="primary-btn" type="button" :disabled="!localSessionId || !localSessionWorkspace.trim()" @click="resumeLocalSession">{{ $t('settings.agentWorkspace.resumeAndJoin') }}</button>
+              </select></UiNativeSelect>
+              <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localSessionsLoading" @click="discoverSessionsForAgent(localSessionAgentId)">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
+              <UiButton variant="default" size="sm" class="primary-btn" type="button" :disabled="!localSessionId || !localSessionWorkspace.trim()" @click="resumeLocalSession">{{ $t('settings.agentWorkspace.resumeAndJoin') }}</UiButton>
             </div>
           </div>
         </section>
@@ -889,11 +897,11 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.maxRounds') }}</span>
-            <input v-model.number="draftGroup.maxRounds" class="input" min="1" max="5" type="number">
+            <UiInput as-child><input v-model.number="draftGroup.maxRounds" class="input" min="1" max="5" type="number"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.maxParallelWorkers') }}</span>
-            <input v-model.number="draftGroup.maxParallelWorkers" class="input" min="1" max="5" type="number">
+            <UiInput as-child><input v-model.number="draftGroup.maxParallelWorkers" class="input" min="1" max="5" type="number"></UiInput>
           </label>
         </div>
 
@@ -901,11 +909,11 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
           <div>
             <h3>{{ $t('settings.agentWorkspace.members') }}</h3>
             <label v-for="agent in agents" :key="agent.id" class="check-row">
-              <input
+              <UiCheckbox as-child><input
                 :checked="draftGroup.memberAgentIds.includes(agent.id)"
                 type="checkbox"
                 @change="draftGroup.memberAgentIds = toggleStringValue(draftGroup.memberAgentIds, agent.id)"
-              >
+              ></UiCheckbox>
               <span>{{ agent.name }}</span>
             </label>
           </div>
@@ -913,11 +921,11 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
           <div>
             <h3>{{ $t('settings.agentWorkspace.sharedMemoryScopes') }}</h3>
             <label v-for="scope in ['group', 'project', 'channel']" :key="scope" class="check-row">
-              <input
+              <UiCheckbox as-child><input
                 :checked="draftGroup.sharedMemoryScopes.includes(scope as 'group' | 'project' | 'channel')"
                 type="checkbox"
                 @change="draftGroup.sharedMemoryScopes = toggleStringValue(draftGroup.sharedMemoryScopes, scope as 'group' | 'project' | 'channel')"
-              >
+              ></UiCheckbox>
               <span>{{ scope }}</span>
             </label>
           </div>
@@ -925,8 +933,8 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
         </div>
 
         <div class="action-row">
-          <button class="primary-btn" @click="saveGroup">{{ $t('settings.agentWorkspace.saveGroup') }}</button>
-          <button class="ghost-btn" @click="removeGroup" :disabled="!draftGroup.id">{{ $t('settings.agentWorkspace.deleteGroup') }}</button>
+          <UiButton variant="default" size="sm" class="primary-btn" @click="saveGroup">{{ $t('settings.agentWorkspace.saveGroup') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeGroup" :disabled="!draftGroup.id">{{ $t('settings.agentWorkspace.deleteGroup') }}</UiButton>
         </div>
       </section>
     </div>
@@ -934,10 +942,10 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
     <div v-else-if="activeTab === 'bindings'" class="workspace-grid">
       <aside class="list-panel">
         <div class="list-toolbar">
-          <button class="ghost-btn" @click="loadBindingIntoDraft(null)">{{ $t('settings.agentWorkspace.newBinding') }}</button>
-          <button class="ghost-btn" @click="loadBindings">{{ $t('settings.agentWorkspace.refresh') }}</button>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadBindingIntoDraft(null)">{{ $t('settings.agentWorkspace.newBinding') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadBindings">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
         </div>
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="binding in bindings"
           :key="binding.id"
           :class="['list-item', { active: draftBinding.id === binding.id }]"
@@ -945,20 +953,20 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
         >
           <strong>{{ binding.name || `${binding.connectorType} · ${binding.externalChannelId || binding.id}` }}</strong>
           <span>{{ binding.autoReply ? $t('settings.agentWorkspace.autoReply') : $t('settings.agentWorkspace.receiveOnly') }} · {{ binding.defaultAgentId || binding.boundGroupId || $t('settings.agentWorkspace.defaultModel') }}</span>
-        </button>
+        </UiButton>
       </aside>
 
       <section class="editor-panel">
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.bindingName') }}</span>
-            <input v-model="draftBinding.name" class="input" :placeholder="$t('settings.agentWorkspace.bindingNamePlaceholder')">
+            <UiInput as-child><input v-model="draftBinding.name" class="input" :placeholder="$t('settings.agentWorkspace.bindingNamePlaceholder')"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.connector') }}</span>
-            <select v-model="draftBinding.connectorType" class="input">
+            <UiNativeSelect as-child><select v-model="draftBinding.connectorType" class="input">
               <option v-for="connector in connectors" :key="connector.id" :value="connector.id">{{ connector.name }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
         </div>
 
@@ -976,64 +984,64 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.defaultAgent') }}</span>
-            <select v-model="draftBinding.defaultAgentId" class="input">
+            <UiNativeSelect as-child><select v-model="draftBinding.defaultAgentId" class="input">
               <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
               <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
         </div>
 
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.externalChannelId') }}</span>
-            <input v-model="draftBinding.externalChannelId" class="input" :placeholder="$t('settings.agentWorkspace.required')">
+            <UiInput as-child><input v-model="draftBinding.externalChannelId" class="input" :placeholder="$t('settings.agentWorkspace.required')"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.externalThreadId') }}</span>
-            <input v-model="draftBinding.externalThreadId" class="input" :placeholder="$t('settings.agentWorkspace.optional')">
+            <UiInput as-child><input v-model="draftBinding.externalThreadId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
           </label>
         </div>
 
         <div class="form-grid three-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.boundConversationId') }}</span>
-            <input v-model="draftBinding.boundConversationId" class="input" :placeholder="$t('settings.agentWorkspace.optional')">
+            <UiInput as-child><input v-model="draftBinding.boundConversationId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.boundGroup') }}</span>
-            <select v-model="draftBinding.boundGroupId" class="input">
+            <UiNativeSelect as-child><select v-model="draftBinding.boundGroupId" class="input">
               <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
               <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
           <label>
             <span>{{ $t('settings.agentWorkspace.targetProjectId') }}</span>
-            <input v-model="draftBinding.targetProjectId" class="input" :placeholder="$t('settings.agentWorkspace.optional')">
+            <UiInput as-child><input v-model="draftBinding.targetProjectId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
           </label>
         </div>
 
         <div v-if="selectedConnector?.credentialFields.length" class="form-grid two-col">
           <label v-for="field in selectedConnector.credentialFields" :key="field.key">
             <span>{{ field.label }}</span>
-            <input
+            <UiInput as-child><input
               v-model="draftBinding[field.key]"
               class="input"
               :type="field.secret ? 'password' : 'text'"
               :placeholder="field.placeholder || $t('settings.agentWorkspace.optional')"
-            >
+            ></UiInput>
           </label>
         </div>
 
         <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.botUserId') }}</span>
-            <input v-model="draftBinding.botUserId" class="input" :placeholder="$t('settings.agentWorkspace.botUserIdPlaceholder')">
+            <UiInput as-child><input v-model="draftBinding.botUserId" class="input" :placeholder="$t('settings.agentWorkspace.botUserIdPlaceholder')"></UiInput>
           </label>
         </div>
 
         <div class="check-grid single-col">
-          <label class="check-row"><input v-model="draftBinding.autoReply" type="checkbox"><span>{{ $t('settings.agentWorkspace.autoReply') }}</span></label>
-          <label class="check-row"><input v-model="draftBinding.requireApprovalForRiskyTools" type="checkbox"><span>{{ $t('settings.agentWorkspace.requireRiskyApproval') }}</span></label>
+          <label class="check-row"><UiCheckbox as-child><input v-model="draftBinding.autoReply" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.autoReply') }}</span></label>
+          <label class="check-row"><UiCheckbox as-child><input v-model="draftBinding.requireApprovalForRiskyTools" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireRiskyApproval') }}</span></label>
         </div>
 
         <div class="binding-test-card">
@@ -1042,17 +1050,17 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
             <span>{{ $t('settings.agentWorkspace.localTestHint') }}</span>
           </div>
           <div class="binding-test-row">
-            <input v-model="bindingTest.text" class="input" :placeholder="$t('settings.agentWorkspace.bindingTestPlaceholder')">
-            <button class="ghost-btn" type="button" :disabled="!draftBinding.id || bindingTest.running" @click="testBindingReply">
+            <UiInput as-child><input v-model="bindingTest.text" class="input" :placeholder="$t('settings.agentWorkspace.bindingTestPlaceholder')"></UiInput>
+            <UiButton variant="ghost" size="sm" class="ghost-btn" type="button" :disabled="!draftBinding.id || bindingTest.running" @click="testBindingReply">
               {{ bindingTest.running ? $t('settings.agentWorkspace.testing') : $t('settings.agentWorkspace.sendTest') }}
-            </button>
+            </UiButton>
           </div>
           <p v-if="bindingTest.result" class="binding-test-result">{{ bindingTest.result }}</p>
         </div>
 
         <div class="action-row">
-          <button class="primary-btn" @click="saveBinding">{{ $t('settings.agentWorkspace.saveBinding') }}</button>
-          <button class="ghost-btn" @click="removeBinding" :disabled="!draftBinding.id">{{ $t('settings.agentWorkspace.deleteBinding') }}</button>
+          <UiButton variant="default" size="sm" class="primary-btn" @click="saveBinding">{{ $t('settings.agentWorkspace.saveBinding') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeBinding" :disabled="!draftBinding.id">{{ $t('settings.agentWorkspace.deleteBinding') }}</UiButton>
         </div>
       </section>
     </div>
@@ -1061,6 +1069,8 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .workspace-panel {
   display: flex;
   flex-direction: column;
@@ -1079,22 +1089,17 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 
 .panel-header h2 {
   margin: 0 0 6px;
-  font-size: 1.05rem;
+  @apply text-ui-section;
 }
 
 .panel-header p {
   margin: 0;
-  color: var(--app-text-soft);
-  font-size: 0.9rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .status-chip {
   padding: 6px 10px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-  font-size: 0.8rem;
-  white-space: nowrap;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption whitespace-nowrap;
 }
 
 .tab-strip {
@@ -1105,41 +1110,23 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 .tab-btn,
 .ghost-btn,
 .primary-btn {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  color: var(--app-text);
-  border-radius: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .tab-btn.active,
 .primary-btn {
-  background: var(--app-accent-soft);
-  border-color: var(--app-accent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .ghost-btn.active {
-  background: var(--app-accent-soft);
-  border-color: color-mix(in srgb, var(--app-accent) 58%, var(--app-border));
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .tab-btn:disabled,
 .ghost-btn:disabled,
 .primary-btn:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   opacity: 0.55;
-}
-
-.ghost-btn.small {
-  padding: 5px 8px;
-  font-size: 0.8rem;
-}
-
-.ghost-btn.danger {
-  color: #ef4444;
 }
 
 .workspace-grid {
@@ -1153,9 +1140,9 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 .list-panel,
 .editor-panel {
   min-height: 0;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  @apply rounded-lg;
 }
 
 .list-panel {
@@ -1179,12 +1166,7 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
   gap: 4px;
   align-items: flex-start;
   padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--app-border);
-  background: var(--app-main-surface);
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
+  @apply cursor-pointer;
 }
 
 .list-item-main {
@@ -1200,9 +1182,9 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-accent) 12%, var(--app-panel));
-  font-size: 1rem;
+  @apply text-[length:1rem];
   flex-shrink: 0;
 }
 
@@ -1210,14 +1192,8 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
   background: color-mix(in srgb, #14b8a6 16%, var(--app-panel));
 }
 
-.list-item.active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-}
-
 .list-item span {
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .editor-panel {
@@ -1249,18 +1225,12 @@ label {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  color: var(--app-text-soft);
-  font-size: 0.88rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .input,
 .textarea {
   width: 100%;
-  border: 1px solid var(--app-input-border);
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  border-radius: 10px;
-  padding: 10px 12px;
   box-sizing: border-box;
 }
 
@@ -1273,8 +1243,7 @@ label {
   gap: 10px;
   padding: 12px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-main-surface);
+  @apply rounded-md [background:var(--app-main-surface)];
 }
 
 .local-agent-head,
@@ -1296,8 +1265,7 @@ label {
 .local-agent-row code {
   display: block;
   margin-top: 4px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   overflow-wrap: anywhere;
 }
 
@@ -1315,8 +1283,7 @@ label {
 
 .local-agent-head p,
 .local-agent-row span {
-  color: var(--app-text-soft);
-  font-size: 0.8rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   margin-top: 4px;
 }
 
@@ -1342,8 +1309,7 @@ label {
 
 .check-grid h3 {
   margin: 0 0 8px;
-  font-size: 0.9rem;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
 }
 
 .check-row {
@@ -1359,8 +1325,7 @@ label {
   align-items: center;
   padding: 12px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-main-surface);
+  @apply rounded-md [background:var(--app-main-surface)];
 }
 
 .binding-endpoint-card strong,
@@ -1370,18 +1335,14 @@ label {
 
 .binding-endpoint-card span {
   margin-top: 4px;
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.45;
 }
 
 .binding-endpoint-card code {
   min-width: 0;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.78rem;
+  @apply rounded-sm [background:var(--app-panel-subtle)] text-foreground text-ui-caption;
   overflow-wrap: anywhere;
 }
 
@@ -1396,7 +1357,7 @@ label {
   gap: 10px;
   padding: 12px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  @apply rounded-md;
   background: color-mix(in srgb, var(--app-accent-soft) 18%, var(--app-main-surface));
 }
 
@@ -1408,8 +1369,7 @@ label {
 }
 
 .binding-test-head span {
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .binding-test-row {
@@ -1420,8 +1380,7 @@ label {
 
 .binding-test-result {
   margin: 0;
-  color: var(--app-text);
-  font-size: 0.86rem;
+  @apply text-foreground text-ui-caption;
   line-height: 1.5;
   white-space: pre-wrap;
 }

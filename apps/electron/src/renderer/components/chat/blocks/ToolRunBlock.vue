@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock, ToolRun } from '../types'
@@ -153,7 +154,7 @@ function getLatestProgressText (): string {
       >
         <span class="tool-run-step-index">{{ stepIndex + 1 }}</span>
         <div class="tool-run-step-body">
-          <div class="tool-run-step-stage">{{ getProgressStage(step) }}</div>
+          <div class="tool-run-step-stage"><UiIconText :text="getProgressStage(step)" /></div>
           <div v-if="getProgressDetail(step)" class="tool-run-step-detail">{{ getProgressDetail(step) }}</div>
         </div>
       </div>
@@ -162,6 +163,8 @@ function getLatestProgressText (): string {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .tool-run-header {
   display: flex;
   align-items: center;
@@ -171,9 +174,7 @@ function getLatestProgressText (): string {
 
 .tool-run-name {
   min-width: 0;
-  font-size: 0.8em;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -181,28 +182,26 @@ function getLatestProgressText (): string {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.7em;
+  @apply rounded-[999px] text-ui-caption;
   border: 1px solid var(--app-border);
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   background: transparent;
 }
 
 .tool-run-status.running {
   border-color: var(--app-accent-glow);
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong) [background:var(--app-accent-soft)];
 }
 
 .tool-run-status.completed {
   border-color: rgba(34, 197, 94, 0.26);
-  color: #15803d;
+  @apply text-[#15803d];
   background: rgba(34, 197, 94, 0.12);
 }
 
 .tool-run-status.failed {
   border-color: rgba(239, 68, 68, 0.25);
-  color: #dc2626;
+  @apply text-[#dc2626];
   background: rgba(239, 68, 68, 0.12);
 }
 
@@ -217,9 +216,9 @@ function getLatestProgressText (): string {
    whether IT succeeded or failed, independently of the group summary. The
    dot already uses the shared status colors; the meta label and (for
    failures) the row surface follow the same mapping. */
-.tool-run.completed :deep(.execution-meta) { color: #15803d; }
-.tool-run.running :deep(.execution-meta) { color: var(--app-accent-strong); }
-.tool-run.failed :deep(.execution-meta) { color: var(--app-danger-strong); }
+.tool-run.completed :deep(.execution-meta) { @apply text-[#15803d]; }
+.tool-run.running :deep(.execution-meta) { @apply text-(--app-accent-strong); }
+.tool-run.failed :deep(.execution-meta) { @apply text-(--app-danger-strong); }
 .tool-run.failed :deep(.execution-summary) {
   border-color: rgba(239, 68, 68, 0.3);
   background: rgba(239, 68, 68, 0.06);
@@ -234,15 +233,14 @@ function getLatestProgressText (): string {
 .tool-run-step-index {
   width: 18px;
   height: 18px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   background: transparent;
   border: 1px solid var(--app-border);
-  color: var(--app-text-muted);
-  font-size: 0.68em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .tool-run-step-body {
@@ -252,16 +250,14 @@ function getLatestProgressText (): string {
 }
 
 .tool-run-step-stage {
-  font-size: 0.78em;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .tool-run-step-detail {
   margin-top: 3px;
-  font-size: 0.74em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   overflow-wrap: anywhere;
   word-break: break-word;
 }

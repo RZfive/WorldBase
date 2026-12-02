@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryEntry, ImageStudioTask } from '../../../shared/image-studio-types'
@@ -48,14 +52,14 @@ watch(() => props.task?.id, () => {
 
 <template>
   <Teleport to="body">
-    <div v-if="task" class="detail-overlay" @click.self="emit('close')">
-      <div class="detail">
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(task)" @close="emit('close')"><template #title v-if="task">WorldBase</template><div v-if="task" class="detail-overlay" @click.self="emit('close')">
+      <UiDialogSurface><div class="detail">
         <header class="detail-header">
           <div class="detail-heading">
             <span class="detail-title">{{ task.request.mode === 'edit' ? $t('studioUi.imageEditTask') : $t('studioUi.textToImageTask') }}</span>
             <span class="detail-status" :class="`status-${task.status}`">{{ statusLabel(task.status) }}</span>
           </div>
-          <button class="detail-close" type="button" @click="emit('close')">{{ $t('common.close') }}</button>
+          <UiButton variant="ghost" size="icon-sm" class="detail-close" type="button" @click="emit('close')">{{ $t('common.close') }}</UiButton>
         </header>
 
         <div class="detail-body">
@@ -67,16 +71,16 @@ watch(() => props.task?.id, () => {
             <div v-else-if="task.status === 'error'" class="detail-state detail-state-error">
               <p>{{ $t('studioUi.generationFailed') }}</p>
               <pre v-if="task.error" class="detail-error-text">{{ task.error }}</pre>
-              <button class="detail-btn" type="button" @click="emit('retry', task.id)">↻ {{ $t('common.retry') }}</button>
+              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('retry', task.id)">↻ {{ $t('common.retry') }}</UiButton>
             </div>
             <div v-else class="detail-state">
-              <span class="detail-spinner">⏳</span>
+              <span class="detail-spinner"><UiIcon name="hourglass" /></span>
               <p>{{ task.status === 'running' ? $t('studioUi.generating') : $t('studioUi.waitingSlot') }}</p>
             </div>
 
             <!-- Result thumbnails when multiple images -->
             <div v-if="task.status === 'success' && task.entries.length > 1" class="detail-thumbs">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="(entry, i) in task.entries"
                 :key="entry.id"
                 type="button"
@@ -85,12 +89,12 @@ watch(() => props.task?.id, () => {
                 @click="activeResultIndex = i"
               >
                 <img :src="entryThumbSrc(entry)" alt="" />
-              </button>
+              </UiButton>
             </div>
 
             <div v-if="task.status === 'success' && activeEntry" class="detail-actions">
-              <button class="detail-btn" type="button" @click="emit('saveToFile', activeEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</button>
-              <button class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</button>
+              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('saveToFile', activeEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
+              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
             </div>
           </div>
 
@@ -117,12 +121,14 @@ watch(() => props.task?.id, () => {
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </div></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .detail-overlay {
   --detail-top-offset: var(--app-titlebar-height, 38px);
   position: fixed;
@@ -139,7 +145,7 @@ watch(() => props.task?.id, () => {
   position: absolute;
   inset: 0;
   background: rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   pointer-events: none;
 }
 
@@ -150,10 +156,9 @@ watch(() => props.task?.id, () => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  border-radius: 22px;
+  @apply rounded-[22px];
   border: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
   isolation: isolate;
 }
 
@@ -167,28 +172,20 @@ watch(() => props.task?.id, () => {
 }
 
 .detail-heading { display: flex; align-items: center; gap: 10px; }
-.detail-title { font-size: 0.96rem; font-weight: 600; color: var(--app-text-strong); }
+.detail-title { @apply text-ui-body font-semibold text-(--app-text-strong); }
 
 .detail-status {
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
 }
 
-.detail-status.status-success { color: var(--app-success); }
-.detail-status.status-error { color: var(--app-danger); }
-.detail-status.status-running { color: var(--app-accent); }
+.detail-status.status-success { @apply text-(--app-success); }
+.detail-status.status-error { @apply text-(--app-danger); }
+.detail-status.status-running { @apply text-ui-accent; }
 
 .detail-close {
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .detail-body {
@@ -229,34 +226,31 @@ watch(() => props.task?.id, () => {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  border-radius: 16px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-muted);
+  @apply rounded-lg [background:var(--app-panel-subtle)] text-muted-foreground;
 }
 
-.detail-state p { margin: 0; font-size: 0.9em; }
-.detail-state span { font-size: 0.8em; color: var(--app-text-faint); max-width: 80%; text-align: center; }
+.detail-state p { margin: 0; @apply text-ui-caption; }
+.detail-state span { @apply text-ui-caption text-(--app-text-faint); max-width: 80%; @apply text-center; }
 .detail-state-error { align-items: stretch; }
-.detail-state-error p { color: var(--app-danger); margin: 0 0 8px; text-align: center; }
+.detail-state-error p { @apply text-(--app-danger); margin: 0 0 8px; @apply text-center; }
 .detail-error-text {
   margin: 0 0 12px;
   padding: 12px 14px;
   max-width: 100%;
   max-height: 60vh;
   overflow: auto;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel);
-  color: var(--app-danger);
+  @apply [background:var(--app-panel)] text-(--app-danger);
   font-family: var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
-  text-align: left;
+  @apply text-left;
 }
 .detail-state-error .detail-btn { align-self: center; }
-.detail-spinner { display: inline-block; font-size: 1.6em; animation: detail-spin 1.2s linear infinite; }
+.detail-spinner { display: inline-block; @apply text-ui-title; animation: detail-spin 1.2s linear infinite; }
 @keyframes detail-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
 .detail-thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -264,29 +258,19 @@ watch(() => props.task?.id, () => {
   width: 56px;
   height: 56px;
   padding: 0;
-  border-radius: 8px;
   overflow: hidden;
-  border: 2px solid transparent;
-  background: none;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
-.detail-thumb.active { border-color: var(--app-accent); }
 .detail-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .detail-btn {
-  padding: 7px 14px;
-  border-radius: 9px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.82em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
-.detail-btn:hover { background: var(--app-accent-soft); color: var(--app-text-strong); }
+.detail-btn:hover { @apply text-(--app-text-strong); }
 
 .detail-meta {
   min-width: 0;
@@ -294,24 +278,22 @@ watch(() => props.task?.id, () => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 0.84em;
+  @apply text-ui-caption;
 }
 
-.detail-row { display: flex; justify-content: space-between; gap: 12px; color: var(--app-text-soft); }
-.detail-key { color: var(--app-text-muted); font-size: 0.9em; }
+.detail-row { display: flex; justify-content: space-between; gap: 12px; @apply text-(--app-text-soft); }
+.detail-key { @apply text-muted-foreground text-ui-caption; }
 .detail-block { display: flex; flex-direction: column; gap: 4px; }
 .detail-text {
   margin: 0;
   padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
+  @apply rounded-sm [background:var(--app-panel-muted)] text-(--app-text-soft);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .detail-source-row { display: flex; gap: 6px; flex-wrap: wrap; }
-.detail-source-thumb { width: 54px; height: 54px; object-fit: cover; border-radius: 8px; border: 1px solid var(--app-border); }
+.detail-source-thumb { width: 54px; height: 54px; object-fit: cover; @apply rounded-sm; border: 1px solid var(--app-border); }
 
 @media (max-width: 980px) {
   .detail-body { grid-template-columns: minmax(0, 1fr); overflow: auto; }

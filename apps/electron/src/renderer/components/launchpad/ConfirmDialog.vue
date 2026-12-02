@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
+import UiButton from '../ui/button/Button.vue'
 const props = defineProps<{
   visible: boolean
   message: string
@@ -12,19 +15,21 @@ const emit = defineEmits<{
 
 <template>
   <Teleport to="body">
-    <div v-if="props.visible" class="confirm-overlay" @click.self="emit('cancel')">
-      <div class="confirm-box">
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.visible)" @close="emit('cancel')"><template #title v-if="props.visible">WorldBase</template><div v-if="props.visible" class="confirm-overlay" @click.self="emit('cancel')">
+      <UiDialogSurface><div class="confirm-box">
         <p>{{ props.message }}</p>
         <div class="confirm-actions">
-          <button class="confirm-btn danger" @click="emit('confirm')">{{ $t('launchpad.confirmDelete') }}</button>
-          <button class="confirm-btn" @click="emit('cancel')">{{ $t('common.cancel') }}</button>
+          <UiButton variant="destructive" size="sm" class="confirm-btn danger" @click="emit('confirm')">{{ $t('launchpad.confirmDelete') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="confirm-btn" @click="emit('cancel')">{{ $t('common.cancel') }}</UiButton>
         </div>
-      </div>
-    </div>
+      </div></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .confirm-overlay {
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;
@@ -33,22 +38,20 @@ const emit = defineEmits<{
   align-items: center;
   justify-content: center;
   z-index: 10001;
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 .confirm-box {
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  border-radius: 16px;
+  @apply rounded-lg;
   padding: 28px;
   width: 380px;
-  box-shadow: var(--app-shadow);
 }
 
 .confirm-box p {
   margin: 0 0 20px;
-  font-size: 0.92em;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
   line-height: 1.5;
 }
 
@@ -59,26 +62,12 @@ const emit = defineEmits<{
 }
 
 .confirm-btn {
-  padding: 8px 18px;
-  background: var(--app-panel-muted);
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  color: var(--app-text);
-  font-size: 0.85em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .confirm-btn:hover {
-  background: var(--app-accent-soft);
-  border-color: var(--app-accent-glow);
-  color: var(--app-text-strong);
-}
-
-.confirm-btn.danger {
-  background: var(--app-danger);
-  border-color: var(--app-danger);
-  color: #fff;
+  @apply text-(--app-text-strong);
 }
 
 .confirm-btn.danger:hover {

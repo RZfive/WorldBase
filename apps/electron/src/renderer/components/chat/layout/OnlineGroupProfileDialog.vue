@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
@@ -169,8 +172,8 @@ if (typeof window !== 'undefined') {
 
 <template>
   <Teleport to="body">
-    <div v-if="props.open && props.group" class="group-profile-backdrop" @click.self="emit('close')">
-      <section
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.group)" @close="emit('close')"><template #title v-if="props.open && props.group">{{ $t('onlineGroups.profileTitle') }}</template><div v-if="props.open && props.group" class="group-profile-backdrop" @click.self="emit('close')">
+      <UiDialogSurface><section
         class="group-profile-dialog"
         role="dialog"
         aria-modal="true"
@@ -181,7 +184,7 @@ if (typeof window !== 'undefined') {
             <strong>{{ $t('onlineGroups.profileTitle') }}</strong>
             <small>{{ $t('onlineGroups.profileScope', { group: group.name }) }}</small>
           </div>
-          <button type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</button>
+          <UiButton variant="secondary" size="sm" type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</UiButton>
         </header>
 
         <p v-if="error" class="group-profile-banner error">{{ error }}</p>
@@ -195,10 +198,10 @@ if (typeof window !== 'undefined') {
             <OnlineIdentityFields :model-value="draft" :disabled="saving" @update:model-value="patchDraft" />
             <p class="group-profile-hint">{{ $t('onlineGroups.profileSharedHint') }}</p>
             <div class="group-profile-actions">
-              <button type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</button>
-              <button class="primary" type="button" :disabled="saving || !changed" @click="save">
+              <UiButton variant="secondary" size="sm" type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
+              <UiButton variant="default" size="sm" class="primary" type="button" :disabled="saving || !changed" @click="save">
                 {{ saving ? $t('onlineGroups.saving') : $t('common.save') }}
-              </button>
+              </UiButton>
             </div>
           </section>
 
@@ -218,14 +221,14 @@ if (typeof window !== 'undefined') {
                   :badge="member.accessRole === 'admin' ? $t('onlineGroups.roleAdmin') : undefined"
                   badge-kind="admin"
                 />
-                <button
+                <UiButton variant="secondary" size="sm"
                   type="button"
                   :class="{ active: member.accessRole === 'admin' }"
                   :disabled="Boolean(roleBusyPeerId)"
                   @click="toggleAdmin(member)"
                 >
                   {{ member.accessRole === 'admin' ? $t('onlineGroups.unsetAdmin') : $t('onlineGroups.setAdmin') }}
-                </button>
+                </UiButton>
               </div>
               <p v-if="candidates.length === 0" class="group-profile-hint">{{ $t('onlineGroups.noOtherMembers') }}</p>
             </template>
@@ -234,12 +237,14 @@ if (typeof window !== 'undefined') {
             </p>
           </section>
         </div>
-      </section>
-    </div>
+      </section></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .group-profile-backdrop {
   position: fixed;
   inset: 0;
@@ -249,7 +254,7 @@ if (typeof window !== 'undefined') {
   justify-content: center;
   padding: 24px;
   background: rgba(11, 18, 28, 0.46);
-  backdrop-filter: blur(5px);
+  backdrop-filter: none;
 }
 .group-profile-dialog {
   display: flex;
@@ -258,10 +263,9 @@ if (typeof window !== 'undefined') {
   max-height: min(720px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  border-radius: 18px;
-  background: var(--app-panel);
-  box-shadow: 0 26px 80px rgba(5, 13, 23, 0.4);
-  color: var(--app-text);
+  @apply rounded-[18px] [background:var(--app-panel)];
+  box-shadow: none;
+  @apply text-foreground;
 }
 .group-profile-head {
   display: flex;
@@ -279,45 +283,32 @@ if (typeof window !== 'undefined') {
   min-width: 0;
 }
 .group-profile-head strong {
-  font-size: 0.86rem;
+  @apply text-ui-caption;
 }
 .group-profile-head small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .group-profile-head button {
   display: inline-flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.72rem;
+  @apply cursor-pointer;
 }
 .group-profile-banner {
   flex: 0 0 auto;
   margin: 0;
   padding: 8px 18px;
   border-bottom: 1px solid var(--app-border);
-  font-size: 0.75rem;
+  @apply text-ui-caption;
 }
 .group-profile-banner.error {
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 .group-profile-banner.notice {
   background: color-mix(in srgb, var(--app-accent-strong) 10%, transparent);
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 /* Only the body scrolls; the head with its close button stays put. */
 .group-profile-body {
@@ -340,8 +331,7 @@ if (typeof window !== 'undefined') {
 }
 .group-profile-section h3 {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .group-profile-section-head {
   display: flex;
@@ -351,16 +341,14 @@ if (typeof window !== 'undefined') {
 }
 .group-profile-self-role {
   padding: 1px 7px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, #58a6ff 16%, transparent);
-  color: var(--app-accent-strong);
-  font-size: 0.64rem;
+  @apply text-(--app-accent-strong) text-ui-caption;
   font-weight: 650;
 }
 .group-profile-hint {
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
 }
 .group-profile-actions {
@@ -371,24 +359,12 @@ if (typeof window !== 'undefined') {
 }
 .group-profile-actions button,
 .group-profile-member > button {
-  padding: 7px 11px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.74rem;
-}
-.group-profile-actions button.primary {
-  border-color: var(--app-accent-strong);
-  background: var(--app-accent-strong);
-  color: var(--app-accent-contrast, #fff);
+  @apply cursor-pointer;
 }
 .group-profile-actions button:disabled,
 .group-profile-member > button:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 /* One roster row: the person's card, and the one thing the owner can change about it. */
 .group-profile-member {
@@ -403,17 +379,13 @@ if (typeof window !== 'undefined') {
 }
 .group-profile-member > button {
   flex: 0 0 auto;
-  font-size: 0.7rem;
 }
 /* Taking a role back reads as the quieter of the two presses. */
 .group-profile-member > button.active {
-  border-color: var(--app-border);
-  background: transparent;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 .group-profile-admin-list {
   margin: 0;
-  color: var(--app-text);
-  font-size: 0.78rem;
+  @apply text-foreground text-ui-caption;
 }
 </style>

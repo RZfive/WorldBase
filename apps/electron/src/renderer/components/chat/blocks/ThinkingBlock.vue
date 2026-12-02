@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
@@ -378,7 +379,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="thinking-inline">
-    <button class="thinking-header" type="button" @click="emit('toggle')">
+    <UiButton variant="ghost" size="row" class="thinking-header" type="button" @click="emit('toggle')">
       <span v-if="props.isStreaming" class="thinking-dot" aria-hidden="true" />
       <span v-else class="thinking-status-dot" aria-hidden="true" />
       <span class="thinking-header-label">{{ props.isStreaming ? $t('chatUi.thinkingStreaming') : $t('chatUi.thoughtDoneLabel') }}</span>
@@ -390,7 +391,7 @@ onBeforeUnmount(() => {
           <polyline points="6 9 12 15 18 9"/>
         </svg>
       </span>
-    </button>
+    </UiButton>
     <div class="thinking-body-wrapper" :class="{ collapsed: props.isCollapsed }">
       <div class="thinking-body">
         <div v-if="!props.isCollapsed" class="thinking-body-inner">
@@ -429,9 +430,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .thinking-inline {
   width: min(100%, var(--chat-event-card-max, 1080px));
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 /* design v1.7: thinking is a timed pill — rounded capsule, 6px pulsing dot
@@ -443,24 +446,13 @@ onBeforeUnmount(() => {
   min-height: 24px;
   max-width: 100%;
   padding: 4px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-panel);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  text-align: left;
-  font: inherit;
-  font-size: 0.72em;
-  line-height: 1.45;
-  box-shadow: var(--shadow-1);
+  @apply cursor-pointer;
   transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
 .thinking-header:hover,
 .thinking-header:focus-visible {
-  border-color: var(--app-border-strong);
-  color: var(--app-text);
-  outline: none;
+  @apply text-foreground;
 }
 
 .thinking-header:hover .thinking-chevron,
@@ -473,9 +465,8 @@ onBeforeUnmount(() => {
 .thinking-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  box-shadow: 0 0 0 3px var(--app-accent-soft);
+  @apply rounded-[999px] [background:var(--app-accent)];
+  box-shadow: none;
   flex-shrink: 0;
   animation: thinking-pulse 1.2s ease-in-out infinite;
 }
@@ -484,23 +475,19 @@ onBeforeUnmount(() => {
 .thinking-status-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--app-success);
+  @apply rounded-[999px] [background:var(--app-success)];
   flex-shrink: 0;
 }
 
 .thinking-header-label {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-  color: var(--app-text-muted);
+  @apply text-ellipsis whitespace-nowrap font-medium text-muted-foreground;
 }
 
 .thinking-char-count {
   color: color-mix(in srgb, var(--app-text-muted) 74%, transparent);
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .thinking-char-count::before {
@@ -565,7 +552,7 @@ onBeforeUnmount(() => {
 
 .message-event-body {
   padding: 0;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   line-height: 1.68;
 }
 

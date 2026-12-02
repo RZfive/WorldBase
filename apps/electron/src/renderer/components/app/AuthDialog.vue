@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { emitAuthResolution, onAuthResolution } from '../../utils/auth-events'
@@ -65,9 +68,9 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <Transition name="auth-fade">
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(currentRequest)" @close="respond(false)"><template #title v-if="currentRequest">{{ translatedTitle }}</template><Transition name="auth-fade">
       <div v-if="currentRequest" class="auth-overlay" @click.self="respond(false)">
-        <div class="auth-dialog">
+        <UiDialogSurface><div class="auth-dialog">
           <div class="auth-icon">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -76,20 +79,22 @@ onUnmounted(() => {
           <h3 class="auth-title">{{ translatedTitle }}</h3>
           <pre class="auth-detail">{{ translatedDetail }}</pre>
           <div class="auth-actions">
-            <button class="auth-btn deny" @click="respond(false)">
+            <UiButton variant="destructive" size="sm" class="auth-btn deny" @click="respond(false)">
               {{ $t('appShell.deny') }}
-            </button>
-            <button class="auth-btn allow" @click="respond(true)">
+            </UiButton>
+            <UiButton variant="default" size="sm" class="auth-btn allow" @click="respond(true)">
               {{ $t('appShell.allow') }}
-            </button>
+            </UiButton>
           </div>
-        </div>
+        </div></UiDialogSurface>
       </div>
-    </Transition>
+    </Transition></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .auth-overlay {
   position: fixed;
   inset: 0;
@@ -98,18 +103,18 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .auth-dialog {
   background: var(--color-bg-primary, #1e1e2e);
   border: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
-  border-radius: 16px;
+  @apply rounded-lg;
   padding: 28px 32px;
   max-width: 440px;
   width: 90%;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -119,9 +124,9 @@ onUnmounted(() => {
 .auth-icon {
   width: 56px;
   height: 56px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: rgba(245, 158, 11, 0.12);
-  color: #f59e0b;
+  @apply text-[#f59e0b];
   display: flex;
   align-items: center;
   justify-content: center;
@@ -129,10 +134,9 @@ onUnmounted(() => {
 
 .auth-title {
   margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--color-text-primary, #e2e8f0);
-  text-align: center;
+  @apply text-ui-dialog font-semibold;
+  color: var(--color-text-ui-accent, #e2e8f0);
+  @apply text-center;
 }
 
 .auth-detail {
@@ -140,8 +144,7 @@ onUnmounted(() => {
   padding: 14px 16px;
   background: var(--color-bg-secondary, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--color-border, rgba(255, 255, 255, 0.06));
-  border-radius: 10px;
-  font-size: 13px;
+  @apply rounded-[10px] text-ui-body;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   color: var(--color-text-secondary, #94a3b8);
   white-space: pre-wrap;
@@ -161,37 +164,12 @@ onUnmounted(() => {
 
 .auth-btn {
   flex: 1;
-  padding: 10px 20px;
-  border: none;
-  border-radius: 10px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.15s ease;
-  letter-spacing: 0.02em;
-}
-
-.auth-btn.deny {
-  background: var(--color-bg-secondary, rgba(255, 255, 255, 0.06));
-  color: var(--color-text-secondary, #94a3b8);
-  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
 }
 
 .auth-btn.deny:hover {
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
-  border-color: rgba(239, 68, 68, 0.3);
-}
-
-.auth-btn.allow {
-  background: linear-gradient(135deg, #3b82f6, #6366f1);
-  color: #fff;
-  border: 1px solid transparent;
-}
-
-.auth-btn.allow:hover {
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  box-shadow: 0 4px 15px rgba(99, 102, 241, 0.35);
+  @apply text-[#ef4444];
 }
 
 /* Transition */
@@ -224,19 +202,13 @@ onUnmounted(() => {
   }
 
   :root:not([data-theme='dark']) .auth-title {
-    color: #1e293b;
+    @apply text-[#1e293b];
   }
 
   :root:not([data-theme='dark']) .auth-detail {
     background: #f8fafc;
     border-color: rgba(0, 0, 0, 0.08);
-    color: #475569;
-  }
-
-  :root:not([data-theme='dark']) .auth-btn.deny {
-    background: #f1f5f9;
-    color: #64748b;
-    border-color: rgba(0, 0, 0, 0.08);
+    @apply text-[#475569];
   }
 }
 
@@ -250,18 +222,12 @@ onUnmounted(() => {
 }
 
 [data-theme='light'] .auth-title {
-  color: #1e293b;
+  @apply text-[#1e293b];
 }
 
 [data-theme='light'] .auth-detail {
   background: #f8fafc;
   border-color: rgba(0, 0, 0, 0.08);
-  color: #475569;
-}
-
-[data-theme='light'] .auth-btn.deny {
-  background: #f1f5f9;
-  color: #64748b;
-  border-color: rgba(0, 0, 0, 0.08);
+  @apply text-[#475569];
 }
 </style>

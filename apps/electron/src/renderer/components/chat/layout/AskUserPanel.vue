@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, reactive, ref, watch } from 'vue'
 
 export interface AskUserQuestionItem {
@@ -189,7 +191,7 @@ function toggleCollapsed () {
               </div>
 
               <div class="ask-question-options">
-                <button
+                <UiButton variant="ghost" size="row"
                   v-for="option in entry.question.options.slice(0, 4)"
                   :key="option"
                   class="ask-option"
@@ -199,38 +201,38 @@ function toggleCollapsed () {
                 >
                   <span class="ask-option-radio" aria-hidden="true"></span>
                   <span class="ask-option-label">{{ option }}</span>
-                </button>
+                </UiButton>
               </div>
 
               <div class="ask-custom-row">
                 <span class="ask-custom-label">{{ $t('chatUi.askOther') }}</span>
-                <input
+                <UiInput as-child><input
                   :value="drafts[entry.key]?.customAnswer || ''"
                   class="ask-custom-input"
                   type="text"
                   :placeholder="$t('chatUi.askCustomPlaceholder')"
                   @input="onCustomInput(entry.key, ($event.target as HTMLInputElement).value)"
                   @keydown.enter.prevent="submit"
-                />
+                /></UiInput>
               </div>
             </div>
           </div>
 
           <div class="ask-actions">
-            <button class="ask-cancel-btn" type="button" @click="cancel">{{ $t('common.cancel') }}</button>
-            <button
+            <UiButton variant="secondary" size="sm" class="ask-cancel-btn" type="button" @click="cancel">{{ $t('common.cancel') }}</UiButton>
+            <UiButton variant="default" size="sm"
               class="ask-submit-btn"
               type="button"
               :disabled="!canSubmit"
               @click="submit"
             >
               {{ $t('chatUi.askSubmitAnswer') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </Transition>
 
-      <button
+      <UiButton variant="ghost" size="row"
         class="ask-strip"
         type="button"
         :aria-expanded="!collapsed"
@@ -253,12 +255,14 @@ function toggleCollapsed () {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </span>
-      </button>
+      </UiButton>
     </div>
   </section>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .ask-shell {
   --ask-panel-max-width: 560px;
   position: static;
@@ -298,18 +302,7 @@ function toggleCollapsed () {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 32%, var(--app-border-strong));
-  border-radius: 13px;
-  background: var(--app-panel);
-  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16);
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.ask-strip:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border-strong));
-  background: color-mix(in srgb, var(--app-accent-soft) 60%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 .ask-strip-status {
@@ -317,27 +310,22 @@ function toggleCollapsed () {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid color-mix(in srgb, var(--app-accent) 36%, var(--app-border-strong));
-  background: var(--app-accent-soft);
-  color: #b45309;
-  font-size: 0.68rem;
+  @apply [background:var(--app-accent-soft)] text-[#b45309] text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 :global(:root[data-theme='dark'] .ask-strip-status) {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
 }
 
 .ask-strip-title {
   min-width: 0;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply text-(--app-text-strong) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.8rem;
-  font-weight: 700;
+  @apply text-ellipsis text-ui-caption font-bold;
 }
 
 .ask-strip-count {
@@ -345,13 +333,11 @@ function toggleCollapsed () {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .ask-toggle {
@@ -360,10 +346,9 @@ function toggleCollapsed () {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
+  @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
     transform 0.18s ease,
     color 0.18s ease,
@@ -377,9 +362,7 @@ function toggleCollapsed () {
 .ask-detail {
   padding: 12px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 28%, var(--app-border-strong));
-  border-radius: 12px;
-  background: var(--app-panel);
-  box-shadow: var(--app-shadow);
+  @apply rounded-md [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -389,11 +372,10 @@ function toggleCollapsed () {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 10px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .ask-scroll {
@@ -412,9 +394,9 @@ function toggleCollapsed () {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .ask-question-head {
@@ -427,26 +409,23 @@ function toggleCollapsed () {
   width: 22px;
   height: 22px;
   flex-shrink: 0;
-  border-radius: 999px;
+  @apply rounded-[999px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.7rem;
+  @apply text-ui-caption;
   font-weight: 800;
-  color: #b45309;
-  background: var(--app-accent-soft);
+  @apply text-[#b45309] [background:var(--app-accent-soft)];
   border: 1px solid color-mix(in srgb, var(--app-accent) 28%, var(--app-border-strong));
 }
 
 :global(:root[data-theme='dark'] .ask-question-index) {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
 }
 
 .ask-question-text {
   flex: 1;
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
   line-height: 1.5;
 }
 
@@ -462,36 +441,21 @@ function toggleCollapsed () {
   gap: 10px;
   width: 100%;
   padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel);
-  color: var(--app-text);
-  font-size: 0.82rem;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
+  @apply cursor-pointer;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.ask-option:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 32%, var(--app-border-strong));
-  background: color-mix(in srgb, var(--app-accent-soft) 36%, var(--app-panel));
-}
-
 .ask-option.active {
-  border-color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent-soft) 80%, var(--app-panel));
-  color: var(--app-text-strong);
-  font-weight: 600;
+  @apply text-(--app-text-strong);
 }
 
 .ask-option-radio {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-  border-radius: 50%;
+  @apply rounded-[50%];
   border: 2px solid var(--app-border-strong);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   position: relative;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -502,8 +466,8 @@ function toggleCollapsed () {
 
 .ask-option.active .ask-option-radio {
   border-color: var(--app-accent);
-  background: var(--app-accent);
-  box-shadow: inset 0 0 0 2px var(--app-panel);
+  @apply [background:var(--app-accent)];
+  box-shadow: none;
 }
 
 .ask-option-label {
@@ -521,29 +485,14 @@ function toggleCollapsed () {
 
 .ask-custom-label {
   flex-shrink: 0;
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: var(--app-text-muted);
-  letter-spacing: 0.04em;
+  @apply text-ui-caption font-bold text-muted-foreground;
+  letter-spacing: normal;
 }
 
 .ask-custom-input {
   flex: 1;
   min-width: 0;
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel);
-  color: var(--app-text);
-  font-size: 0.84rem;
-  outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.ask-custom-input:focus {
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-soft);
 }
 
 .ask-actions {
@@ -557,37 +506,17 @@ function toggleCollapsed () {
 
 .ask-cancel-btn,
 .ask-submit-btn {
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel);
-  color: var(--app-text);
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .ask-cancel-btn:hover {
-  border-color: var(--app-danger);
-  color: var(--app-danger);
-}
-
-.ask-submit-btn {
-  border-color: var(--app-accent);
-  background: var(--app-accent);
-  color: #ffffff;
-}
-
-.ask-submit-btn:hover:not(:disabled) {
-  background: var(--app-accent-strong);
-  border-color: var(--app-accent-strong);
+  @apply text-(--app-danger);
 }
 
 .ask-submit-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .ask-expand-enter-active,

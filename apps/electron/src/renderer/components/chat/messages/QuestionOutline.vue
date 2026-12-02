@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { QuestionNavigationEntry, QuestionAnnotationNavigationEntry } from '../types'
 
@@ -208,7 +209,7 @@ onBeforeUnmount(() => {
     @focusout="handleFocusOut"
   >
     <div ref="listRef" class="question-outline-list" @scroll.passive="handleListScroll">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="(question, index) in props.questions"
         :key="question.key"
         class="question-outline-item"
@@ -234,7 +235,7 @@ onBeforeUnmount(() => {
           <span class="question-outline-annotation-dot" aria-hidden="true"></span>
           <span v-if="question.annotations.length > 1" class="question-outline-annotation-count">{{ question.annotations.length }}</span>
         </span>
-      </button>
+      </UiButton>
     </div>
   </aside>
   <Teleport to="body">
@@ -264,6 +265,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .question-outline {
   position: absolute;
   top: 50%;
@@ -343,15 +346,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-.question-outline-item:focus-visible {
-  outline: 1px solid var(--app-accent);
-  outline-offset: -1px;
-  border-radius: 4px;
+  @apply cursor-pointer;
 }
 
 .question-outline-line {
@@ -360,7 +355,7 @@ onBeforeUnmount(() => {
   height: 2px;
   min-width: 12px;
   max-width: 34px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-text-muted) 62%, transparent);
   transform-origin: right center;
   transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
@@ -375,9 +370,7 @@ onBeforeUnmount(() => {
   min-width: 12px;
   height: 16px;
   margin-left: 4px;
-  border-radius: 999px;
-  color: var(--app-text);
-  cursor: pointer;
+  @apply rounded-[999px] text-foreground cursor-pointer;
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
@@ -391,8 +384,7 @@ onBeforeUnmount(() => {
 .question-outline-annotation-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--app-accent);
+  @apply rounded-[50%] [background:var(--app-accent)];
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent);
 }
 
@@ -401,13 +393,9 @@ onBeforeUnmount(() => {
   height: 13px;
   margin-left: -2px;
   padding: 0 3px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: var(--app-panel);
-  font-size: 0.58rem;
-  font-weight: 700;
+  @apply rounded-[999px] [background:var(--app-accent)] text-(--app-panel) text-[length:0.58rem] font-bold;
   line-height: 13px;
-  text-align: center;
+  @apply text-center;
 }
 
 .question-outline-annotation.status-generating .question-outline-annotation-dot {
@@ -421,7 +409,7 @@ onBeforeUnmount(() => {
 }
 
 .question-outline-annotation.status-orphaned .question-outline-annotation-dot {
-  background: var(--app-text-faint);
+  @apply [background:var(--app-text-faint)];
   box-shadow: none;
 }
 
@@ -430,12 +418,12 @@ onBeforeUnmount(() => {
 }
 
 .question-outline-item.hovered .question-outline-line {
-  background: var(--app-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 16%, transparent);
+  @apply [background:var(--app-accent)];
+  box-shadow: none;
 }
 
 .question-outline-item.selected .question-outline-line {
-  background: var(--app-accent-strong);
+  @apply [background:var(--app-accent-strong)];
 }
 
 .question-outline-tooltip {
@@ -453,13 +441,9 @@ onBeforeUnmount(() => {
   padding: 7px 9px;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 8px;
-  background: var(--app-panel);
-  box-shadow: var(--app-shadow);
-  color: var(--app-text);
-  font-size: 0.72rem;
+  @apply rounded-sm [background:var(--app-panel)] text-foreground text-ui-caption;
   line-height: 1.5;
-  text-align: left;
+  @apply text-left;
   pointer-events: none;
 }
 
@@ -470,15 +454,13 @@ onBeforeUnmount(() => {
 
 .question-outline-tooltip-label {
   flex-shrink: 0;
-  color: var(--app-accent-strong);
-  font-weight: 700;
+  @apply text-(--app-accent-strong) font-bold;
 }
 
 .question-outline-tooltip-text {
   display: -webkit-box;
   overflow: hidden;
-  color: var(--app-text-soft);
-  text-overflow: ellipsis;
+  @apply text-(--app-text-soft) text-ellipsis;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -494,9 +476,7 @@ onBeforeUnmount(() => {
 }
 
 .question-outline-tooltip-annotation-label {
-  color: var(--app-accent-strong);
-  font-size: 0.66rem;
-  font-weight: 700;
+  @apply text-(--app-accent-strong) text-[length:0.66rem] font-bold;
 }
 
 .question-outline-tooltip-annotation {
@@ -504,14 +484,12 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 5px;
   min-width: 0;
-  color: var(--app-text-soft);
-  font-size: 0.66rem;
+  @apply text-(--app-text-soft) text-[length:0.66rem];
 }
 
 .question-outline-tooltip-annotation > span:last-child {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .question-outline-tooltip-dot {
@@ -519,12 +497,11 @@ onBeforeUnmount(() => {
   width: 5px;
   height: 5px;
   margin-top: 1px;
-  border-radius: 50%;
-  background: var(--app-accent);
+  @apply rounded-[50%] [background:var(--app-accent)];
 }
 
 .question-outline-tooltip-annotation.status-ambiguous .question-outline-tooltip-dot { background: #d38b22; }
-.question-outline-tooltip-annotation.status-orphaned .question-outline-tooltip-dot { background: var(--app-text-faint); }
+.question-outline-tooltip-annotation.status-orphaned .question-outline-tooltip-dot { @apply [background:var(--app-text-faint)]; }
 
 @media (prefers-reduced-motion: reduce) {
   .question-outline::before,

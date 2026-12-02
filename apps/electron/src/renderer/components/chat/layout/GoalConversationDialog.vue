@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import MessageList from '../messages/MessageList.vue'
 import ChatInput from './ChatInput.vue'
@@ -143,8 +146,8 @@ function buildAttachmentPrompt (): string {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="goal-dialog-backdrop" @click.self="emit('close')">
-      <section class="goal-dialog" role="dialog" aria-modal="true">
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(open)" @close="emit('close')"><template #title v-if="open">{{ title }}</template><div v-if="open" class="goal-dialog-backdrop" @click.self="emit('close')">
+      <UiDialogSurface><section class="goal-dialog" role="dialog" aria-modal="true">
         <header class="goal-dialog-head">
           <div class="goal-dialog-titleline">
             <h2>{{ title }}</h2>
@@ -163,7 +166,7 @@ function buildAttachmentPrompt (): string {
               @select="(payload) => emit('select', payload)"
             />
             <slot name="header-actions" />
-            <button type="button" class="goal-dialog-close" @click="emit('close')">×</button>
+            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-dialog-close" @click="emit('close')">×</UiButton>
           </div>
         </header>
 
@@ -203,12 +206,14 @@ function buildAttachmentPrompt (): string {
           @toggle-plan-mode="noop"
           @toggle-computer-use="noop"
         />
-      </section>
-    </div>
+      </section></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .goal-dialog-backdrop {
   position: fixed;
   inset: 0;
@@ -226,10 +231,10 @@ function buildAttachmentPrompt (): string {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  @apply rounded-[10px];
   overflow: hidden;
-  background: var(--app-chat-canvas);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.36);
+  @apply [background:var(--app-chat-canvas)];
+  box-shadow: none;
 }
 
 .goal-dialog-head {
@@ -256,20 +261,15 @@ function buildAttachmentPrompt (): string {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1rem;
-  letter-spacing: 0;
+  @apply text-ellipsis whitespace-nowrap text-ui-body;
+  letter-spacing: normal;
 }
 
 .goal-dialog-head p {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-muted);
-  font-size: 0.8rem;
+  @apply text-ellipsis whitespace-nowrap text-muted-foreground text-ui-caption;
 }
 
 .goal-dialog-head-controls {
@@ -288,13 +288,8 @@ function buildAttachmentPrompt (): string {
 
 .goal-dialog-close {
   width: 30px;
-  height: 30px;
   flex: 0 0 auto;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .goal-dialog-messages {

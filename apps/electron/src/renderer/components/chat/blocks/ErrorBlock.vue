@@ -14,30 +14,30 @@ const props = defineProps<{
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
-  border-radius: 9px;
+  @apply rounded-[9px];
   overflow: hidden;
 }
 
 .error-event-card {
   padding: 14px 16px;
   border: 1px solid rgba(239, 68, 68, 0.28);
-  background: linear-gradient(180deg, rgba(254, 242, 242, 0.96), rgba(254, 226, 226, 0.92));
-  box-shadow: 0 12px 30px rgba(127, 29, 29, 0.08);
+  background: var(--ui-surface);
+  box-shadow: none;
 }
 
 .error-title {
-  font-size: 0.84em;
-  font-weight: 700;
-  color: #b91c1c;
+  @apply text-ui-caption font-bold text-[#b91c1c];
 }
 
 .error-message {
   margin-top: 6px;
-  font-size: 0.78em;
+  @apply text-ui-caption;
   line-height: 1.55;
-  color: #7f1d1d;
+  @apply text-[#7f1d1d];
   white-space: pre-wrap;
   word-break: break-word;
 }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -85,7 +87,7 @@ onMounted(loadSkills)
         <h3 class="sm-title">{{ $t('settings.skills.title') }}</h3>
         <p class="sm-desc">{{ $t('settings.skills.description') }}</p>
       </div>
-      <button class="sm-import" @click="importSkill">📥 {{ $t('settings.skills.importAction') }}</button>
+      <UiButton variant="secondary" size="sm" class="sm-import" @click="importSkill"><UiIcon name="arrow-down-to-line" /> {{ $t('settings.skills.importAction') }}</UiButton>
     </div>
 
     <div class="sm-separator" />
@@ -114,7 +116,7 @@ onMounted(loadSkills)
             </span>
           </div>
           <div class="sm-item-actions">
-            <button class="sm-del" @click.stop="deleteSkill(skill.id)" :title="$t('settings.skills.deleteTitle')">×</button>
+            <UiButton variant="secondary" size="sm" class="sm-del" @click.stop="deleteSkill(skill.id)" :title="$t('settings.skills.deleteTitle')">×</UiButton>
             <span class="sm-arrow">{{ expandedSkillId === skill.id ? '▾' : '▸' }}</span>
           </div>
         </div>
@@ -124,19 +126,19 @@ onMounted(loadSkills)
           <!-- Stats overview -->
           <div class="sm-stats">
             <div class="sm-stat-row">
-              <span class="sm-stat-label">📁 {{ $t('settings.skills.statsFiles') }}</span>
+              <span class="sm-stat-label"><UiIcon name="folder" /> {{ $t('settings.skills.statsFiles') }}</span>
               <span class="sm-stat-value">{{ $t('settings.skills.statsFileValue', { count: skill.fileCount, size: formatFileSize(getTotalSize(skill)) }) }}</span>
             </div>
             <div v-if="skill.fileCount > 0" class="sm-stat-row">
-              <span class="sm-stat-label">📄 {{ $t('settings.skills.statsComposition') }}</span>
+              <span class="sm-stat-label"><UiIcon name="document" /> {{ $t('settings.skills.statsComposition') }}</span>
               <span class="sm-stat-value">{{ getFileTypeSummary(skill) }}</span>
             </div>
             <div v-if="skill.tools.length > 0" class="sm-stat-row">
-              <span class="sm-stat-label">🔧 {{ $t('settings.skills.statsProvidedTools') }}</span>
+              <span class="sm-stat-label"><UiIcon name="wrench" /> {{ $t('settings.skills.statsProvidedTools') }}</span>
               <span class="sm-stat-value">{{ formatToolList(skill.tools) }}</span>
             </div>
             <div v-if="skill.scripts.length > 0" class="sm-stat-row">
-              <span class="sm-stat-label">⚡ {{ $t('settings.skills.statsExecutableScripts') }}</span>
+              <span class="sm-stat-label"><UiIcon name="zap" /> {{ $t('settings.skills.statsExecutableScripts') }}</span>
               <span class="sm-stat-value">{{ $t('settings.skills.scriptCount', { count: skill.scripts.length }) }}</span>
             </div>
           </div>
@@ -166,13 +168,15 @@ onMounted(loadSkills)
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .sm-root {
   height: 100%;
   display: flex;
   flex-direction: column;
   padding: 20px 28px;
   overflow-y: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .sm-header {
@@ -184,43 +188,32 @@ onMounted(loadSkills)
 
 .sm-title {
   margin: 0 0 4px;
-  font-size: 1.1em;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .sm-desc {
   margin: 0;
-  font-size: 0.85em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .sm-import {
   flex-shrink: 0;
-  padding: 7px 16px;
-  background: var(--app-accent);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  font-size: 0.85em;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
-.sm-import:hover { background: var(--app-accent-strong); }
 
 .sm-separator {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 16px 0;
 }
 
 .sm-empty {
-  text-align: center;
+  @apply text-center;
   padding: 40px 20px;
-  color: var(--app-text-muted);
-  font-size: 0.9em;
+  @apply text-muted-foreground text-ui-caption;
 }
 .sm-empty-hint {
-  font-size: 0.82em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   margin-top: 6px;
 }
 
@@ -239,7 +232,7 @@ onMounted(loadSkills)
   justify-content: space-between;
   align-items: center;
   padding: 12px 0;
-  cursor: pointer;
+  @apply cursor-pointer;
   user-select: none;
 }
 
@@ -251,23 +244,18 @@ onMounted(loadSkills)
 }
 
 .sm-item-name {
-  font-size: 0.92em;
-  font-weight: 500;
-  color: var(--app-text);
+  @apply text-ui-caption font-medium text-foreground;
 }
 
 .sm-item-brief {
-  font-size: 0.8em;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
   line-height: 1.3;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .sm-item-meta {
-  font-size: 0.75em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .sm-item-actions {
@@ -277,18 +265,12 @@ onMounted(loadSkills)
 }
 
 .sm-del {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-size: 1.1em;
-  color: var(--app-text-faint);
-  padding: 2px 4px;
+  @apply cursor-pointer;
 }
 .sm-del:hover { color: var(--app-danger, #ef4444); }
 
 .sm-arrow {
-  color: var(--app-text-faint);
-  font-size: 0.8em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .sm-item-detail {
@@ -296,15 +278,13 @@ onMounted(loadSkills)
 }
 
 .sm-item-desc-inner {
-  font-size: 0.82em;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
   line-height: 1.4;
   margin-bottom: 8px;
 }
 
 .sm-stats {
-  background: var(--app-panel-muted);
-  border-radius: 8px;
+  @apply [background:var(--app-panel-muted)] rounded-sm;
   padding: 10px 14px;
   margin-bottom: 10px;
 }
@@ -314,17 +294,17 @@ onMounted(loadSkills)
   align-items: center;
   gap: 8px;
   padding: 4px 0;
-  font-size: 0.82em;
+  @apply text-ui-caption;
 }
 
 .sm-stat-label {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   min-width: 90px;
   flex-shrink: 0;
 }
 
 .sm-stat-value {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .sm-scripts {
@@ -336,20 +316,17 @@ onMounted(loadSkills)
   align-items: center;
   gap: 8px;
   padding: 3px 0;
-  font-size: 0.8em;
+  @apply text-ui-caption;
 }
 
 .sm-script-lang {
-  background: var(--app-accent);
-  color: #fff;
-  border-radius: 4px;
+  @apply [background:var(--app-accent)] text-[#fff] rounded-[4px];
   padding: 1px 6px;
-  font-size: 0.85em;
-  font-weight: 500;
+  @apply text-ui-caption font-medium;
 }
 
 .sm-script-path {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: 'SF Mono', 'Menlo', monospace;
 }
 
@@ -359,8 +336,7 @@ onMounted(loadSkills)
 }
 
 .sm-files-title {
-  font-size: 0.8em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   margin-bottom: 6px;
 }
 
@@ -374,19 +350,18 @@ onMounted(loadSkills)
   justify-content: space-between;
   align-items: center;
   padding: 3px 0;
-  font-size: 0.78em;
+  @apply text-ui-caption;
 }
 
 .sm-file-path {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: 'SF Mono', 'Menlo', monospace;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .sm-file-size {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   flex-shrink: 0;
   margin-left: 8px;
 }

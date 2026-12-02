@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -34,6 +37,7 @@ interface AgentOption {
 type ReasoningStrength = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 const props = defineProps<{
+  workspaceVisible?: boolean
   contextLabel: string
   contextDetail: string
   availableChannelBindings: ChannelBindingOption[]
@@ -82,6 +86,7 @@ const emit = defineEmits<{
   (e: 'retryCoding'): void
   (e: 'openGroupSettings'): void
   (e: 'toggleGroupMembers'): void
+  (e: 'toggleWorkspace'): void
 }>()
 
 function onChannelBindingChange (event: Event) {
@@ -292,6 +297,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="chat-header">
+    <div class="header-backdrop" aria-hidden="true">
+      <span /><span /><span />
+    </div>
     <div class="chat-header-copy">
       <!-- Agent capsule: a picker for new conversations, a subdued badge once
            the conversation is bound (design v1.7). -->
@@ -304,7 +312,7 @@ onBeforeUnmount(() => {
         />
       </div>
       <div v-else class="header-agent-badge">
-        <span class="header-agent-badge-label">{{ contextLabel }}</span>
+        <span class="header-agent-badge-label"><UiIconText :text="contextLabel" /></span>
       </div>
       <span v-if="onlineGroupMode" class="header-online-group-tag">
         <span aria-hidden="true" />
@@ -321,7 +329,7 @@ onBeforeUnmount(() => {
 
     <div class="header-controls">
       <div v-if="showCodingPill" ref="codingPillRef" class="header-coding">
-        <button
+        <UiButton variant="ghost" size="row"
           class="header-coding-pill"
           :class="{ open: codingPopoverOpen }"
           type="button"
@@ -359,7 +367,7 @@ onBeforeUnmount(() => {
           >
             <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-        </button>
+        </UiButton>
 
         <div
           v-if="codingPopoverOpen"
@@ -457,15 +465,15 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="header-coding-popover-actions">
-            <button
+            <UiButton variant="ghost" size="row"
               type="button"
               class="header-coding-action"
               :disabled="codingDiffCount === 0"
               @click="openCodingDiff"
             >
               {{ $t('chatUi.codingOpenDiff') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="ghost" size="row"
               v-if="codingLoading"
               type="button"
               class="header-coding-action"
@@ -473,26 +481,26 @@ onBeforeUnmount(() => {
               @click="cancelCoding"
             >
               {{ $t('chatUi.codingCancelRun') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="default" size="row"
               v-else-if="canRetryCoding"
               type="button"
               class="header-coding-action is-primary"
               @click="retryCoding"
             >
               {{ $t('chatUi.codingRetryRun') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </div>
 
       <div v-if="!onlineGroupMode && availableChannelBindings.length > 0" class="channel-binding-selector">
-        <select :value="selectedChannelBindingId" class="select-input" @change="onChannelBindingChange">
+        <UiNativeSelect as-child><select :value="selectedChannelBindingId" class="select-input" @change="onChannelBindingChange">
           <option value="">{{ $t('chatUi.noImBinding') }}</option>
           <option v-for="binding in availableChannelBindings" :key="binding.id" :value="binding.id">
             {{ binding.connectorType }} · {{ binding.externalChannelId }}
           </option>
-        </select>
+        </select></UiNativeSelect>
       </div>
 
       <div v-if="!onlineGroupMode && showProviderSelector && providers && providers.length > 0" class="header-model-picker">
@@ -513,11 +521,15 @@ onBeforeUnmount(() => {
         />
       </div>
 
+      <UiButton v-if="!onlineGroupMode" variant="ghost" size="icon-sm" class="header-workspace-toggle" :class="{ active: workspaceVisible }" :aria-pressed="Boolean(workspaceVisible)" :aria-label="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" :title="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" type="button" @click="emit('toggleWorkspace')">
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14.5 4v16"/><path :d="workspaceVisible ? 'm10 8 4 4-4 4' : 'm12 8-4 4 4 4'"/></svg>
+      </UiButton>
+
       <!-- Group conversations, QQ-style: the last two controls own the side
            panel under this row. The fold toggle hides until the member list is
            hovered (it stays put once the list is folded, to bring it back);
            the three-dot button toggles the group settings drawer. -->
-      <button
+      <UiButton variant="ghost" size="row"
         v-if="isGroupConversation"
         class="header-group-action header-group-members"
         :class="{ collapsed: groupMembersCollapsed, revealed: groupMembersHovered }"
@@ -529,9 +541,9 @@ onBeforeUnmount(() => {
       >
         <SidebarIcon name="people" :size="14" />
         <span v-if="groupMemberCount" class="header-group-members-count">{{ groupMemberCount }}</span>
-      </button>
+      </UiButton>
 
-      <button
+      <UiButton variant="ghost" size="row"
         v-if="isGroupConversation"
         class="header-group-action header-group-more"
         :class="{ active: groupSettingsOpen }"
@@ -550,23 +562,17 @@ onBeforeUnmount(() => {
           class="header-group-approval"
           :aria-label="$t('onlineGroups.approvalPending', { count: pendingApprovalCount })"
         >{{ pendingApprovalCount }}</span>
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .chat-header {
-  /*
-   * --app-panel is rgba(...0.92) — not fully opaque, so message text bled
-   * through the "solid" region. Use --app-chat-canvas: the opaque flatten of
-   * --app-main-surface over --app-shell-bg, i.e. the exact solid color the
-   * semi-transparent message-list canvas reads as. The header fully occludes
-   * scrolling text while colour-matching the text-area background (raw
-   * --app-shell-bg is bluer than the canvas and caused a visible tint seam).
-   */
-  --chat-header-solid: var(--app-chat-canvas);
   position: relative;
+  isolation: isolate;
   flex: 0 0 49px;
   width: 100%;
   z-index: 12;
@@ -578,30 +584,49 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  /*
-   * No backdrop blur. The header is a solid panel surface across the top
-   * (where the controls live, so they stay readable) that fades to transparent
-   * toward the bottom edge, with a hairline seam (design v1.7 chat head).
-   */
-  background: var(--chat-header-solid);
-  /*
-   * Own compositing layer. The Electron window paints a translucent shell over
-   * a blurred backdrop, so GPU layer rebuilds (streaming repaints, sidebar
-   * churn) could momentarily drop this panel behind the message list and let
-   * scrolled-under text bleed through the header zone.
-   */
+  background: transparent;
+  border: 0;
+  box-shadow: none;
   transform: translateZ(0);
 }
 
-.chat-header::after {
-  content: '';
+/* Transparent blur layers affect the content behind the header, never its
+   text or controls. Overlapping masks taper the blur into the message list. */
+.header-backdrop {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: color-mix(in srgb, var(--app-border) 55%, transparent);
+  inset: 0 0 -24px;
+  z-index: 0;
   pointer-events: none;
+}
+
+.header-backdrop > span {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}
+
+.header-backdrop > span:nth-child(1) {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 35%, transparent 75%);
+}
+
+.header-backdrop > span:nth-child(2) {
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 55%, transparent 90%);
+}
+
+.header-backdrop > span:nth-child(3) {
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  mask-image: linear-gradient(to bottom, transparent 30%, #000 60%, transparent 100%);
+}
+
+.chat-header > .chat-header-copy,
+.chat-header > .header-controls {
+  position: relative;
+  z-index: 1;
 }
 
 /* Bound conversations drop the capsule chrome entirely — plain identity
@@ -613,16 +638,13 @@ onBeforeUnmount(() => {
   align-items: center;
   min-width: 0;
   max-width: min(260px, 30vw);
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .header-agent-badge-label {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.72rem;
-  font-weight: 500;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-medium;
 }
 
 .header-online-group-tag {
@@ -632,17 +654,17 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 2px 7px;
   border: 1px solid color-mix(in srgb, #3bb273 32%, var(--app-border));
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, #3bb273 10%, transparent);
   color: color-mix(in srgb, #3bb273 82%, var(--app-text-strong));
-  font-size: 0.62rem;
+  @apply text-ui-caption;
   font-weight: 650;
 }
 
 .header-online-group-tag > span {
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: #3bb273;
 }
 
@@ -658,17 +680,14 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
-  white-space: nowrap;
+  @apply text-(--app-text-soft) text-ui-caption whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .header-meta-separator {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
-  font-size: 0.82rem;
+  @apply text-muted-foreground text-ui-caption;
   opacity: 0.7;
 }
 
@@ -685,12 +704,11 @@ onBeforeUnmount(() => {
   max-width: 100%;
   padding: 0 10px 0 20px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  letter-spacing: 0.02em;
+  letter-spacing: normal;
   box-shadow: none;
 }
 
@@ -703,16 +721,14 @@ onBeforeUnmount(() => {
   transform: translateY(-50%);
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--app-sig);
+  @apply rounded-[50%] [background:var(--app-sig)];
 }
 
 .header-model-picker :deep(.provider-model-trigger:hover:not(:disabled)),
 .header-model-picker :deep(.provider-model-trigger.open),
 .header-model-picker :deep(.provider-model-trigger:focus) {
   border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  background: var(--app-panel-strong);
-  color: var(--app-text-strong);
+  @apply [background:var(--app-panel-strong)] text-(--app-text-strong);
   box-shadow: none;
 }
 
@@ -741,26 +757,17 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   height: 28px;
   padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--app-panel) 72%, transparent);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
+  @apply cursor-pointer;
   transition: opacity 0.16s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
 .header-group-action:hover,
 .header-group-action.active {
-  border-color: color-mix(in srgb, var(--app-accent) 54%, var(--app-border));
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .header-group-action:focus-visible {
   opacity: 1;
-  outline: 2px solid var(--app-accent);
-  outline-offset: 1px;
 }
 
 .header-group-more {
@@ -777,8 +784,6 @@ onBeforeUnmount(() => {
   gap: 4px;
   min-width: 30px;
   padding: 0 8px;
-  font-size: 0.68rem;
-  font-weight: 650;
   font-variant-numeric: tabular-nums;
   opacity: 0;
 }
@@ -814,13 +819,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: var(--app-danger-strong, #d33d49);
-  color: #fff;
-  font-size: 0.6rem;
+  @apply text-[#fff] text-ui-caption;
   font-weight: 750;
-  text-align: center;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-chat-canvas) 88%, transparent);
+  @apply text-center;
+  box-shadow: none;
 }
 
 /* Compact coding-run pill: status at a glance, details in the popover. */
@@ -841,25 +845,12 @@ onBeforeUnmount(() => {
   height: 24px;
   padding: 0 9px;
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
-  color: var(--app-text-muted);
-  font: inherit;
-  font-size: 0.68rem;
-  white-space: nowrap;
-  cursor: pointer;
+  @apply whitespace-nowrap cursor-pointer;
 }
 
 .header-coding-pill:hover,
 .header-coding-pill.open {
-  border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  color: var(--app-text-strong);
-}
-
-.header-coding-pill:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 1px;
+  @apply text-(--app-text-strong);
 }
 
 .header-coding-dot {
@@ -867,9 +858,9 @@ onBeforeUnmount(() => {
   flex: none;
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   border: 1px solid color-mix(in srgb, var(--coding-dot-tone) 48%, transparent);
-  background: var(--coding-dot-tone);
+  @apply [background:var(--coding-dot-tone)];
 }
 
 .header-coding-dot.is-active {
@@ -906,27 +897,24 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: inherit;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-inherit font-semibold text-ellipsis whitespace-nowrap;
 }
 
 .header-coding-progress-count {
   flex: none;
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.62rem;
+  @apply text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  font-variant-numeric: tabular-nums;
   font-variant-numeric: tabular-nums;
 }
 
 .header-coding-error-badge {
   flex: none;
   padding: 0 5px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);
-  color: var(--app-danger);
-  font-size: 0.6rem;
+  @apply text-(--app-danger) text-ui-caption;
   font-weight: 650;
 }
 
@@ -934,11 +922,9 @@ onBeforeUnmount(() => {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.62rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .header-coding-caret {
@@ -963,12 +949,8 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--app-border-strong);
-  border-radius: 9px;
-  background: var(--app-panel);
-  box-shadow: var(--app-shadow);
-  color: var(--app-text);
-  font-size: 0.72rem;
-  backdrop-filter: blur(14px);
+  @apply rounded-[9px] [background:var(--app-panel)] text-foreground text-ui-caption;
+  backdrop-filter: none;
 }
 
 .header-coding-popover-head {
@@ -981,20 +963,18 @@ onBeforeUnmount(() => {
 }
 
 .header-coding-popover-title {
-  color: var(--app-text-strong);
-  font-size: 0.72rem;
+  @apply text-(--app-text-strong) text-ui-caption;
   font-weight: 650;
 }
 
 .header-coding-popover-danger {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.65rem;
+  @apply text-ui-caption;
 }
 
 .header-coding-popover-muted {
-  color: var(--app-text-muted);
-  font-size: 0.67rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .header-coding-progress {
@@ -1014,23 +994,21 @@ onBeforeUnmount(() => {
 .header-coding-progress-segment {
   flex: 1 1 0;
   height: 3px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-text-muted) 22%, transparent);
 }
 
 .header-coding-progress-segment[data-state='completed'] {
-  background: var(--app-success);
+  @apply [background:var(--app-success)];
 }
 
 .header-coding-progress-segment[data-state='current'] {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .header-coding-progress-phase {
   flex: none;
-  color: var(--app-text-strong);
-  font-size: 0.66rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
 }
 
 .header-coding-popover-row {
@@ -1042,8 +1020,7 @@ onBeforeUnmount(() => {
 }
 
 .header-coding-popover-label {
-  color: var(--app-text-muted);
-  font-size: 0.65rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .header-coding-popover-command {
@@ -1056,23 +1033,21 @@ onBeforeUnmount(() => {
 .header-coding-popover-command code {
   min-width: 0;
   overflow: hidden;
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.66rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .header-coding-popover-command span {
   flex: none;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.63rem;
+  @apply text-ui-caption;
 }
 
 .header-coding-popover-value {
   min-width: 0;
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   overflow-wrap: anywhere;
 }
 
@@ -1087,15 +1062,13 @@ onBeforeUnmount(() => {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.64rem;
-  font-weight: 600;
+  @apply text-muted-foreground text-ui-caption font-semibold;
 }
 
 .header-coding-diagnostics-more {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.62rem;
+  @apply text-ui-caption;
 }
 
 .header-coding-diagnostic {
@@ -1110,39 +1083,33 @@ onBeforeUnmount(() => {
 .header-coding-diagnostic-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--app-text-muted);
+  @apply rounded-[50%] [background:var(--app-text-muted)];
 }
 
 .header-coding-diagnostic-dot[data-severity='error'] {
-  background: var(--app-danger);
+  @apply [background:var(--app-danger)];
 }
 
 .header-coding-diagnostic-dot[data-severity='warning'] {
-  background: var(--app-warning);
+  @apply [background:var(--app-warning)];
 }
 
 .header-coding-diagnostic-dot[data-severity='info'] {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .header-coding-diagnostic-message {
   min-width: 0;
   overflow: hidden;
-  color: var(--app-text-soft);
-  font-size: 0.68rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-soft) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .header-coding-diagnostic-location {
   max-width: 140px;
   overflow: hidden;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.61rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .header-coding-popover-actions {
@@ -1155,35 +1122,18 @@ onBeforeUnmount(() => {
 }
 
 .header-coding-action {
-  appearance: none;
   padding: 0;
-  border: 0;
-  background: none;
-  color: var(--app-accent);
-  font: inherit;
-  font-size: 0.7rem;
-  cursor: pointer;
-}
-
-.header-coding-action.is-primary {
-  font-weight: 650;
+  @apply cursor-pointer;
 }
 
 .header-coding-action:hover:not(:disabled) {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: underline;
 }
 
 .header-coding-action:disabled {
-  color: var(--app-text-muted);
-  cursor: not-allowed;
+  @apply text-muted-foreground cursor-not-allowed;
   opacity: 0.5;
-}
-
-.header-coding-action:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-  border-radius: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1241,10 +1191,9 @@ onBeforeUnmount(() => {
   padding: 0 9px;
   gap: 5px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
   box-shadow: none;
 }
 
@@ -1252,15 +1201,13 @@ onBeforeUnmount(() => {
 .header-agent-picker :deep(.provider-dropdown-trigger.open),
 .header-agent-picker :deep(.provider-dropdown-trigger:focus) {
   border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  background: var(--app-panel-strong);
-  color: var(--app-text-strong);
+  @apply [background:var(--app-panel-strong)] text-(--app-text-strong);
 }
 
 .header-agent-picker :deep(.provider-dropdown-title) {
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 /* ---- header「更多」settings menu (design v1.7 P2) ---- */
@@ -1275,28 +1222,16 @@ onBeforeUnmount(() => {
 
 .select-input {
   max-width: min(220px, 24vw);
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-input-border);
-  border-radius: 6px;
-  color: var(--app-text);
-  padding: 4px 8px;
-  font-size: 0.8em;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .select-input option {
-  background: var(--app-input-bg);
-  color: var(--app-text);
+  @apply [background:var(--app-input-bg)] text-foreground;
 }
 
 .select-input:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.select-input:focus {
-  outline: none;
-  border-color: var(--app-accent);
+  @apply cursor-not-allowed;
 }
 
 
@@ -1312,28 +1247,23 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
   border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
-  cursor: pointer;
+  @apply rounded-[999px] text-muted-foreground text-ui-caption cursor-pointer;
   transition: all 0.12s;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .skill-spark {
-  color: var(--app-accent-strong);
-  font-size: 0.7rem;
+  @apply text-(--app-accent-strong) text-ui-caption;
 }
 
 .skill-toggle-btn:hover {
   border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .skill-toggle-btn.has-active {
   border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  color: var(--app-text-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-text-strong) [background:var(--app-accent-soft)];
 }
 
 .skill-dropdown {
@@ -1345,13 +1275,12 @@ onBeforeUnmount(() => {
   max-width: min(320px, calc(100vw - 32px));
   max-height: min(420px, calc(100vh - 140px));
   overflow-y: auto;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   border: 1px solid var(--app-border-strong);
-  border-radius: 8px;
+  @apply rounded-sm;
   padding: 6px;
   z-index: 50;
-  box-shadow: var(--app-shadow);
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
   overscroll-behavior: contain;
 }
 
@@ -1364,22 +1293,19 @@ onBeforeUnmount(() => {
 
 .skill-dropdown-action {
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text);
-  border-radius: 6px;
+  @apply [background:var(--app-panel-strong)] text-foreground rounded-[6px];
   padding: 4px 10px;
-  font-size: 0.76em;
-  cursor: pointer;
+  @apply text-ui-caption cursor-pointer;
 }
 
 .skill-dropdown-action:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .skill-dropdown-action:not(:disabled):hover {
   border-color: var(--app-accent);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .skill-option {
@@ -1387,38 +1313,33 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.82em;
-  color: var(--app-text-muted);
+  @apply rounded-[6px] cursor-pointer text-ui-caption text-muted-foreground;
   transition: background 0.1s;
 }
 
 .skill-option:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply [background:var(--app-panel-muted)] text-foreground;
 }
 
 .skill-option.selected {
-  color: var(--app-text-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-text-strong) [background:var(--app-accent-soft)];
 }
 
 .skill-check {
   width: 13px;
   height: 13px;
-  border-radius: 4px;
+  @apply rounded-[4px];
   border: 1px solid var(--app-border-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--app-on-accent);
+  @apply text-primary-foreground;
 }
 
 .skill-check.on {
   border-color: transparent;
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .skill-check svg {
@@ -1429,7 +1350,6 @@ onBeforeUnmount(() => {
 .skill-option-name {
   flex: 1;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 </style>

@@ -63,30 +63,29 @@ function getQuoteSnippets (): string[] {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .web-fetch-topline {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.74em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .web-fetch-query {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   max-width: 320px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .web-fetch-link {
   display: inline-block;
   margin-top: 8px;
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: none;
-  font-size: 0.86em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
   line-height: 1.45;
 }
 
@@ -97,13 +96,12 @@ function getQuoteSnippets (): string[] {
 .web-fetch-summary,
 .web-fetch-error {
   margin: 8px 0 0;
-  color: var(--app-text-soft);
-  font-size: 0.8em;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.58;
 }
 
 .web-fetch-error {
-  color: #dc2626;
+  @apply text-[#dc2626];
 }
 
 .web-fetch-quotes {
@@ -118,8 +116,7 @@ function getQuoteSnippets (): string[] {
   padding: 8px 10px;
   border-left: 2px solid var(--app-border-strong);
   background: transparent;
-  color: var(--app-text);
-  font-size: 0.78em;
+  @apply text-foreground text-ui-caption;
   line-height: 1.58;
 }
 </style>

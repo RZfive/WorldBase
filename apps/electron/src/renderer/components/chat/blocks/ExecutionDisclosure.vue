@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { ref, watch } from 'vue'
 
 const props = withDefaults(defineProps<{
@@ -54,7 +56,7 @@ watch(() => props.status, (status, previousStatus) => {
 
 <template>
   <section class="execution-disclosure" :class="[props.status, { expanded }]">
-    <button
+    <UiButton variant="ghost" size="row"
       class="execution-summary"
       type="button"
       :disabled="!$slots.default"
@@ -62,7 +64,7 @@ watch(() => props.status, (status, previousStatus) => {
       @click="toggleExpanded"
     >
       <span class="execution-dot" aria-hidden="true" />
-      <span class="execution-title">{{ props.title }}</span>
+      <span class="execution-title"><UiIconText :text="props.title" /></span>
       <span
         v-if="props.fileLabel"
         class="execution-file-link"
@@ -74,13 +76,13 @@ watch(() => props.status, (status, previousStatus) => {
       <slot name="meta">
         <span v-if="props.meta" class="execution-meta">{{ props.meta }}</span>
       </slot>
-      <span v-if="props.detail" class="execution-detail">{{ props.detail }}</span>
+      <span v-if="props.detail" class="execution-detail"><UiIconText :text="props.detail" /></span>
       <span v-if="$slots.default" class="execution-chevron" aria-hidden="true">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="6 9 12 15 18 9" />
         </svg>
       </span>
-    </button>
+    </UiButton>
 
     <div v-if="expanded && $slots.default" class="execution-body">
       <slot />
@@ -89,12 +91,14 @@ watch(() => props.status, (status, previousStatus) => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .execution-disclosure {
   box-sizing: border-box;
   width: min(100%, var(--chat-event-card-max, 1080px));
   max-width: 100%;
   min-width: 0;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .execution-summary {
@@ -107,24 +111,12 @@ watch(() => props.status, (status, previousStatus) => {
   padding: 6px 9px;
   /* Visually weakened (design v1.7): translucent muted surface, hairline
      border, no shadow — the row reads as part of the flow, not a card. */
-  border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: inherit;
-  font: inherit;
-  font-size: 0.78em;
-  line-height: 1.45;
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
-.execution-summary:disabled { cursor: default; }
-.execution-summary:hover:not(:disabled) {
-  border-color: var(--app-border-strong);
-  background: color-mix(in srgb, var(--app-panel) 78%, transparent);
-}
+.execution-summary:disabled { @apply cursor-default; }
 .execution-summary:hover:not(:disabled) .execution-title,
-.execution-summary:hover:not(:disabled) .execution-detail { color: var(--app-text); }
+.execution-summary:hover:not(:disabled) .execution-detail { @apply text-foreground; }
 .execution-summary:hover:not(:disabled) .execution-chevron,
 .execution-summary:focus-visible:not(:disabled) .execution-chevron,
 .execution-disclosure.expanded > .execution-summary > .execution-chevron { opacity: 1; }
@@ -132,16 +124,16 @@ watch(() => props.status, (status, previousStatus) => {
 .execution-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   flex: 0 0 auto;
-  background: var(--app-border-strong);
+  @apply [background:var(--app-border-strong)];
 }
 .execution-disclosure.running .execution-dot {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
   animation: execution-dot-pulse 1.15s ease-in-out infinite;
 }
-.execution-disclosure.completed .execution-dot { background: var(--app-success); }
-.execution-disclosure.failed .execution-dot { background: var(--app-danger); }
+.execution-disclosure.completed .execution-dot { @apply [background:var(--app-success)]; }
+.execution-disclosure.failed .execution-dot { @apply [background:var(--app-danger)]; }
 
 @keyframes execution-dot-pulse {
   0%, 100% { transform: scale(0.85); opacity: 0.7; }
@@ -157,12 +149,9 @@ watch(() => props.status, (status, previousStatus) => {
   flex: 0 0 auto;
   max-width: 42%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-strong);
-  font-weight: 600;
+  @apply text-ellipsis whitespace-nowrap text-(--app-text-strong) font-semibold;
 }
-.execution-meta { flex: 0 0 auto; color: var(--app-text-muted); white-space: nowrap; }
+.execution-meta { flex: 0 0 auto; @apply text-muted-foreground whitespace-nowrap; }
 .execution-meta::before { content: '·'; margin-right: 7px; }
 /* Click-to-open file name on file-operation rows. The row itself stays a
    disclosure toggle; the path is a separate affordance inside it. */
@@ -172,28 +161,23 @@ watch(() => props.status, (status, previousStatus) => {
   max-width: 52%;
   margin-left: 7px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-accent-strong);
+  @apply text-ellipsis whitespace-nowrap text-(--app-accent-strong);
   text-decoration: underline;
   text-decoration-style: dotted;
   text-underline-offset: 2px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
-.execution-file-link:hover { color: var(--app-accent); text-decoration-style: solid; }
+.execution-file-link:hover { @apply text-ui-accent; text-decoration-style: solid; }
 .execution-detail {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-muted);
+  @apply text-ellipsis whitespace-nowrap text-muted-foreground;
 }
 .execution-chevron {
   margin-left: auto;
   flex: 0 0 auto;
-  color: var(--app-text-faint);
-  font-size: 1.18em;
+  @apply text-(--app-text-faint) text-ui-dialog;
   opacity: 0.8;
   transform: rotate(0deg);
 }
@@ -205,11 +189,11 @@ watch(() => props.status, (status, previousStatus) => {
   /* Soft tint instead of a stark white card — the trace reads as part of the
      flow, not a modal dropped into it. */
   border: none;
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-panel-muted) 44%, transparent);
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-.execution-disclosure.failed .execution-title { color: var(--app-danger-strong); }
+.execution-disclosure.failed .execution-title { @apply text-(--app-danger-strong); }
 </style>

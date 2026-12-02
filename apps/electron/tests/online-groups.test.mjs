@@ -81,6 +81,16 @@ async function compileRendered (url) {
 }
 
 function readRendered (url) {
+  // These host-tree tests cover roster text and actions, without a browser DOM.
+  // Reka's focus scopes and modal lifecycle run in test:ui (real Electron).
+  if (/\/ui\/(?:dialog\/Dialog(?:Frame|Surface)|popover\/FloatingSurface|native-select\/SelectControl|icon\/UiIconPicker)\.vue$/.test(url.pathname)) {
+    return {
+      inheritAttrs: false,
+      props: ['open', 'escapeDismiss'],
+      emits: ['close'],
+      setup: (_props, { slots }) => () => slots.default?.()
+    }
+  }
   if (!renderedModules.has(url.href)) {
     renderedModules.set(url.href, (async () => {
       const { code, components } = await compileRendered(url)
@@ -821,7 +831,7 @@ test('a new group is created with the way of joining chosen beside its name', as
   state.createForm.joinPolicy = 'invite-only'
   assert.equal(state.createJoinPolicyHint, words.joinPolicyInviteOnlyHint)
   await state.createGroup()
-  assert.deepEqual(created, [{ name: 'Later', icon: '🌐', description: '', joinPolicy: 'invite-only' }])
+  assert.deepEqual(created, [{ name: 'Later', icon: 'svg:globe', description: '', joinPolicy: 'invite-only' }])
   // The form is cleared like its other fields.
   assert.equal(state.createForm.joinPolicy, 'approval')
 })
@@ -1477,9 +1487,9 @@ test('the list shows a group that @-named this person, and the composer offers p
   assert.match(card, /v-if="groupIsMentioned"\s+class="conv-status mention"/)
   assert.match(card, /\$t\('onlineGroups\.mentionedYouTitle'\)/)
   assert.match(card, /\$t\('onlineGroups\.mentionedYou'\)/)
-  assert.match(card, /\.conv-status\.mention \{[^}]*color:\s*var\(--app-danger-strong\)/)
+  assert.match(card, /\.conv-status\.mention \{[^}]*@apply\s+text-\(--app-danger-strong\)/)
   // The @ button and its list work in an online group too, where they name people.
-  assert.match(input, /<template v-if="props\.isGroupConversation && props\.selectedGroupId">\s*<button\s+class="action-btn room-mention-btn"/)
+  assert.match(input, /<template v-if="props\.isGroupConversation && props\.selectedGroupId">\s*<UiButton\s+variant="ghost"\s+size="icon-sm"\s+class="action-btn room-mention-btn"/)
   assert.doesNotMatch(input, /v-if="!props\.onlineGroupMode && props\.isGroupConversation/)
   assert.match(input, /v-if="hint\.note" :class="\['mention-option-note', hint\.kind\]"/)
   // The app shell says when it has the chat hidden: the open group is not being read then.
@@ -2146,13 +2156,13 @@ test('the code can be compared a digit at a time and copied, the address line re
     read('OnlineGroupsDialog.vue'), read('OnlineGroupTrustMark.vue'), read('GroupMembersPanel.vue')
   ])
   // The address line was fainter than the rest of the card's text.
-  assert.match(dialog, /\.online-peer-meta \{[^}]*color:\s*var\(--app-text-muted\)/)
+  assert.match(dialog, /\.online-peer-meta \{[^}]*@apply[^;]*\btext-muted-foreground/)
   // The card clips whatever sticks out of it, so a ring drawn outside the select button would not be seen.
   assert.match(dialog, /\.online-peer-card \{[^}]*overflow:\s*hidden/)
-  assert.match(dialog, /\.online-peer-select:focus-visible \{[^}]*outline:\s*none[^}]*box-shadow:\s*inset 0 0 0 2px var\(--app-accent\)/)
+  assert.match(dialog, /\.online-peer-select:focus-visible \{[^}]*outline:\s*2px solid var\(--ui-focus\)[^}]*outline-offset:\s*-2px/)
   // The code is in a monospace face, a step clearer than the address line, on one line, and selectable.
-  assert.match(mark, /\.trust-mark-code \{[^}]*white-space:\s*nowrap;[^}]*user-select:\s*text/)
-  assert.match(mark, /\.trust-mark code \{[^}]*color:\s*var\(--app-text-soft\)[^}]*font-family:\s*ui-monospace/)
+  assert.match(mark, /\.trust-mark-code \{[^}]*@apply\s+whitespace-nowrap;[^}]*user-select:\s*text/)
+  assert.match(mark, /\.trust-mark code \{[^}]*@apply\s+text-\(--app-text-soft\)[^}]*font-family:\s*ui-monospace/)
   // In a narrow column the line never wraps. Flex boxes share out a shortage in
   // proportion to size, so the order of what gives way is made by what stands
   // inside what: only the words shrink, never the code, and inside the words
@@ -2161,7 +2171,7 @@ test('the code can be compared a digit at a time and copied, the address line re
   // words, never.
   assert.match(mark, /\.trust-mark\.inline \{[^}]*flex-wrap:\s*nowrap[^}]*overflow:\s*hidden/)
   assert.match(mark, /\.trust-mark\.inline \.trust-mark-words \{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*overflow:\s*hidden/)
-  assert.match(mark, /\.trust-mark\.inline \.trust-mark-tail \{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*text-overflow:\s*ellipsis/)
+  assert.match(mark, /\.trust-mark\.inline \.trust-mark-tail \{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*@apply\s+text-ellipsis/)
   // What follows the marker stands in a box of its own, so that it gives way before the marker does: inside it the name of the code first, then the badge of a request passed on.
   assert.match(mark, /\.trust-mark\.inline \.trust-mark-relay \{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0[^}]*overflow:\s*hidden/)
   assert.match(mark, /class="trust-mark-words">[\s\S]*?class="trust-mark-badge">\{\{ line\.marker \}\}[\s\S]*?class="trust-mark-relay">[\s\S]*?class="trust-mark-badge relayed">\{\{ line\.relayed \}\}[\s\S]*?class="trust-mark-tail">/)
@@ -2172,12 +2182,12 @@ test('the code can be compared a digit at a time and copied, the address line re
   // so it gives way only when everything after it has given all it has, as in
   // English where no name follows the marker, and then from its end with an
   // ellipsis: “转述” before the marker, as the name of the code before “转述”.
-  assert.match(mark, /\.trust-mark\.inline \.trust-mark-badge \{[^}]*flex:\s*none[^}]*max-width:\s*100%[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/)
+  assert.match(mark, /\.trust-mark\.inline \.trust-mark-badge \{[^}]*flex:\s*none[^}]*max-width:\s*100%[^}]*overflow:\s*hidden[^}]*@apply\s+text-ellipsis/)
   // Being passed on is a note and takes none of the warning colour a changed identity beside it has.
   assert.match(mark, /\.trust-mark\.warning \.trust-mark-badge:not\(\.relayed\) \{[^}]*var\(--app-warning\)/)
   assert.doesNotMatch(mark, /\.trust-mark\.warning \.trust-mark-badge \{/)
   // On a card, who passed it on is said after the code: one run of text, cut short from its end when long, and so on the line below at most.
-  assert.match(mark, /\.trust-mark-relayed \{[^}]*overflow:\s*hidden[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/)
+  assert.match(mark, /\.trust-mark-relayed \{[^}]*overflow:\s*hidden[^}]*@apply\s+whitespace-nowrap\s+text-ellipsis/)
   assert.match(mark, /class="trust-mark-relayed">\{\{ line\.relayedBy \}\}/)
   // The one-line mark is its own shape: the code is beside what gives way, not inside it.
   assert.match(mark, /class="trust-mark inline"[\s\S]*?class="trust-mark-words">[\s\S]*?class="trust-mark-label"[\s\S]*?<code v-if="props\.safetyCode" class="trust-mark-code">/)
@@ -2189,7 +2199,7 @@ test('the code can be compared a digit at a time and copied, the address line re
   assert.match(members, /:relayed-by="forwarderLabel\(item\.forwardedBy, onlineGroup\?\.members\)"/)
   assert.doesNotMatch(members, /member\.kind === 'human' && member\.peerId === /)
   // On a card the marker and its code are one row under the address, with the one press at the end of it.
-  assert.match(dialog, /class="online-peer-trust">\s*<OnlineGroupTrustMark :freshness="peer\.freshness" :safety-code="peer\.safetyCode" \/>\s*<button v-if="peer\.freshness" class="online-link" type="button" :disabled="busy" @click="acknowledgePeer\(peer\)"/)
+  assert.match(dialog, /class="online-peer-trust">\s*<OnlineGroupTrustMark :freshness="peer\.freshness" :safety-code="peer\.safetyCode" \/>\s*<UiButton variant="ghost" size="sm" v-if="peer\.freshness" class="online-link" type="button" :disabled="busy" @click="acknowledgePeer\(peer\)"/)
   // In the inbox the mark is there to decide by.
   const inbox = dialog.slice(dialog.indexOf('class="online-inbox"'), dialog.indexOf('</Teleport>'))
   assert.match(inbox, /:freshness="item\.fromFreshness"\s+:safety-code="item\.fromSafetyCode"\s+at-delivery/)

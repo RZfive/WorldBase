@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
@@ -368,11 +369,12 @@ watch(
 </script>
 
 <template>
+  <Transition name="workspace-drawer" appear>
   <aside
     v-if="visible"
     ref="panelRoot"
     class="workspace-panel"
-    :style="{ width: `${workspaceWidth}px`, flexBasis: `${workspaceWidth}px`, maxWidth: `${workspaceWidth}px` }"
+    :style="{ width: `${workspaceWidth}px`, flexBasis: `${workspaceWidth}px`, maxWidth: `${workspaceWidth}px`, '--workspace-content-width': `${workspaceWidth}px` }"
   >
     <div
       class="workspace-resize-handle"
@@ -402,27 +404,27 @@ watch(
           >
             <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
             <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
-            <button
+            <UiButton variant="ghost" size="icon-sm"
               class="workspace-tab-close"
               type="button"
               :title="t('common.close')"
               @click.stop="emit('closeTab', tab.id)"
-            >×</button>
+            >×</UiButton>
           </div>
         </div>
 
         <div class="workspace-tab-strip-actions">
           <div class="workspace-add-wrap">
-            <button
+            <UiButton variant="secondary" size="sm"
               class="workspace-add-btn"
               type="button"
               :title="t('chatUi.addWorkspaceTab')"
               :disabled="addableDefinitions.length === 0"
               @click="showAddMenu = !showAddMenu"
-            >+</button>
+            >+</UiButton>
             <div v-if="showAddMenu" class="workspace-add-backdrop" @click="showAddMenu = false"></div>
             <div v-if="showAddMenu" class="workspace-add-menu">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="definition in addableDefinitions"
                 :key="definition.kind"
                 class="workspace-add-option"
@@ -431,7 +433,7 @@ watch(
               >
                 <svg class="workspace-add-option-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="definition.icon"></svg>
                 <span>{{ t(definition.titleKey) }}</span>
-              </button>
+              </UiButton>
             </div>
           </div>
 
@@ -440,7 +442,7 @@ watch(
             @mouseenter="openTabActions"
             @mouseleave="scheduleCloseTabActions"
           >
-            <button
+            <UiButton variant="ghost" size="icon-sm"
               class="workspace-actions-btn"
               type="button"
               :title="t('chatUi.workspaceTabActions')"
@@ -450,25 +452,25 @@ watch(
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>
               </svg>
-            </button>
+            </UiButton>
             <div
               v-if="showTabActions"
               class="workspace-actions-menu"
               @mouseenter="openTabActions"
               @mouseleave="scheduleCloseTabActions"
             >
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="action in activeTabActions"
                 :key="action.id"
                 class="workspace-actions-option"
                 type="button"
                 @mousedown.prevent
                 @click="runTabAction(action.id)"
-              >{{ t(action.labelKey) }}</button>
+              >{{ t(action.labelKey) }}</UiButton>
             </div>
           </div>
 
-          <button class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" @click="emit('close')">×</button>
+          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" @click="emit('close')">×</UiButton>
         </div>
       </header>
 
@@ -490,7 +492,7 @@ watch(
         <div v-if="!activeTab" class="workspace-panel-empty">
           <div class="workspace-panel-empty-title">{{ t('chatUi.workspaceEmpty') }}</div>
           <div class="workspace-panel-empty-actions">
-            <button
+            <UiButton variant="secondary" size="sm"
               v-for="definition in addableDefinitions"
               :key="definition.kind"
               class="workspace-panel-empty-btn"
@@ -499,7 +501,7 @@ watch(
             >
               <svg class="workspace-panel-empty-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="definition.icon"></svg>
               <span>{{ t(definition.titleKey) }}</span>
-            </button>
+            </UiButton>
           </div>
         </div>
       </div>
@@ -515,27 +517,30 @@ watch(
         class="workspace-tab-context-menu"
         :style="{ left: `${tabContextMenu.x}px`, top: `${tabContextMenu.y}px` }"
       >
-        <button class="workspace-tab-context-option" type="button" @click="handleContextCloseTab">
+        <UiButton variant="ghost" size="row" class="workspace-tab-context-option" type="button" @click="handleContextCloseTab">
           {{ t('chatUi.closeWorkspaceTab') }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="row"
           class="workspace-tab-context-option"
           type="button"
           :disabled="tabs.length <= 1"
           @click="handleContextCloseOtherTabs"
-        >{{ t('chatUi.closeOtherWorkspaceTabs') }}</button>
-        <button
+        >{{ t('chatUi.closeOtherWorkspaceTabs') }}</UiButton>
+        <UiButton variant="ghost" size="row"
           class="workspace-tab-context-option"
           type="button"
           :disabled="contextTabCountToRight === 0"
           @click="handleContextCloseTabsToRight"
-        >{{ t('chatUi.closeRightWorkspaceTabs') }}</button>
+        >{{ t('chatUi.closeRightWorkspaceTabs') }}</UiButton>
       </div>
     </template>
   </aside>
+  </Transition>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .workspace-panel {
   position: relative;
   flex: 0 0 auto;
@@ -543,23 +548,28 @@ watch(
   height: 100%;
   /* The divider is drawn by .workspace-resize-handle (single 1px hairline that
      doubles as the drag affordance) instead of a border here. */
-  background: var(--app-panel);
-  color: var(--app-text);
+  @apply [background:var(--app-panel)] text-foreground;
   overflow: hidden;
-  animation: workspace-panel-enter 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   transform-origin: right center;
 }
 
-@keyframes workspace-panel-enter {
-  from {
-    opacity: 0;
-    transform: translateX(18px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
+.workspace-drawer-enter-active {
+  transition: width 420ms cubic-bezier(.16, 1, .3, 1), flex-basis 420ms cubic-bezier(.16, 1, .3, 1), opacity 320ms ease;
+}
+.workspace-drawer-leave-active {
+  pointer-events: none;
+  transition: width 360ms cubic-bezier(.4, 0, .2, 1), flex-basis 360ms cubic-bezier(.4, 0, .2, 1), opacity 300ms ease;
+}
+.workspace-drawer-enter-from,
+.workspace-drawer-leave-to {
+  width: 0 !important;
+  flex-basis: 0 !important;
+  opacity: 0;
+}
+.workspace-drawer-enter-active .workspace-resize-handle { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .workspace-drawer-enter-active,
+  .workspace-drawer-leave-active { transition: none; }
 }
 
 .workspace-resize-handle {
@@ -584,7 +594,7 @@ watch(
   top: 0;
   bottom: 0;
   width: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   transition: width 0.14s ease, background 0.14s ease;
 }
 
@@ -595,6 +605,8 @@ watch(
 }
 
 .workspace-panel-shell {
+  width: var(--workspace-content-width);
+  flex-shrink: 0;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -644,22 +656,21 @@ watch(
   gap: 6px;
   height: 32px;
   padding: 0 6px 0 10px;
-  border-radius: 9px;
+  @apply rounded-[9px];
   border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply text-muted-foreground cursor-pointer;
   user-select: none;
 }
 
 .workspace-tab:hover {
   background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .workspace-tab.active {
   border-color: color-mix(in srgb, var(--app-accent) 46%, transparent);
   background: color-mix(in srgb, var(--app-accent-soft) 46%, var(--app-panel));
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .workspace-tab-icon {
@@ -671,24 +682,14 @@ watch(
 .workspace-tab-label {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.78rem;
-  font-weight: 700;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-bold;
 }
 
 .workspace-tab-close {
   flex: 0 0 auto;
   width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
   opacity: 0;
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .workspace-tab:hover .workspace-tab-close,
@@ -698,8 +699,7 @@ watch(
 
 .workspace-tab-close:hover {
   opacity: 1;
-  background: color-mix(in srgb, var(--app-danger) 18%, transparent);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .workspace-tab-strip-actions {
@@ -716,25 +716,16 @@ watch(
 
 .workspace-actions-btn {
   width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .workspace-actions-btn:hover:not(:disabled) {
-  color: var(--app-text-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
+  @apply text-(--app-text-strong);
 }
 
 .workspace-actions-btn:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.4;
 }
 
@@ -745,11 +736,11 @@ watch(
   z-index: 21;
   min-width: 170px;
   padding: 5px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 97%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.24);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 /* Bridges the 6px gap above the menu so the hover target is continuous. */
@@ -767,18 +758,7 @@ watch(
   display: flex;
   align-items: center;
   padding: 8px 10px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text);
-  font-size: 0.8rem;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.workspace-actions-option:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 46%, transparent);
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .workspace-tab-context-backdrop {
@@ -792,11 +772,11 @@ watch(
   z-index: 41;
   min-width: 176px;
   padding: 5px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 97%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.24);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .workspace-tab-context-option {
@@ -804,45 +784,25 @@ watch(
   display: flex;
   align-items: center;
   padding: 8px 10px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text);
-  font-size: 0.8rem;
-  text-align: left;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.workspace-tab-context-option:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--app-accent-soft) 46%, transparent);
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .workspace-tab-context-option:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.4;
 }
 
 .workspace-add-btn {
   width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text-muted);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .workspace-add-btn:hover:not(:disabled) {
-  color: var(--app-text-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
+  @apply text-(--app-text-strong);
 }
 
 .workspace-add-btn:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   opacity: 0.45;
 }
 
@@ -859,11 +819,11 @@ watch(
   z-index: 21;
   min-width: 180px;
   padding: 5px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 97%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.24);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .workspace-add-option {
@@ -872,41 +832,22 @@ watch(
   align-items: center;
   gap: 9px;
   padding: 8px 10px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text);
-  font-size: 0.8rem;
-  text-align: left;
-  cursor: pointer;
-}
-
-.workspace-add-option:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 46%, transparent);
+  @apply cursor-pointer;
 }
 
 .workspace-add-option-icon {
   width: 16px;
   height: 16px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .workspace-panel-close {
   width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text-muted);
-  font-size: 1.15rem;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .workspace-panel-close:hover {
-  color: var(--app-text-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
+  @apply text-(--app-text-strong);
 }
 
 .workspace-panel-content {
@@ -928,9 +869,7 @@ watch(
 }
 
 .workspace-panel-empty-title {
-  color: var(--app-text-muted);
-  font-size: 0.88rem;
-  font-weight: 700;
+  @apply text-muted-foreground text-ui-caption font-bold;
 }
 
 .workspace-panel-empty-actions {
@@ -942,28 +881,12 @@ watch(
 .workspace-panel-empty-btn {
   min-width: 200px;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 16px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text);
-  font-size: 0.82rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.workspace-panel-empty-btn:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 .workspace-panel-empty-icon {
   width: 16px;
   height: 16px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 </style>

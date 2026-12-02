@@ -12,7 +12,7 @@ const chatPanelUrl = new URL('../src/renderer/components/chat/panel/ChatPanelCon
 const GroupMembersPanel = await loadSetupComponent(layoutUrl('GroupMembersPanel.vue'))
 
 function cssRule (source, selector) {
-  const start = source.indexOf(`${selector} {`)
+  const start = source.indexOf(`\n${selector} {`)
   assert.notEqual(start, -1, `missing CSS rule ${selector}`)
   const bodyStart = source.indexOf('{', start)
   let depth = 0
@@ -72,7 +72,8 @@ test('the title row spans the member list and the settings drawer stays under it
     readFile(layoutUrl('ChatHeader.vue'), 'utf8')
   ])
 
-  // Two rows: the title on top, conversation and member list side by side.
+  // The member list reserves the title row, while conversation content can
+  // scroll behind the transparent title across both rows.
   const panel = cssRule(chatPanel, '.chat-panel')
   assert.match(panel, /display:\s*grid/)
   assert.match(panel, /grid-template-rows:\s*auto\s+minmax\(0,\s*1fr\)/)
@@ -80,6 +81,8 @@ test('the title row spans the member list and the settings drawer stays under it
   assert.match(cssRule(chatPanel, '.chat-panel-title'), /grid-column:\s*1\s*\/\s*-1/)
   assert.match(cssRule(chatPanel, '.chat-panel-members'), /grid-row:\s*2/)
   assert.match(cssRule(chatPanel, '.chat-main'), /grid-row:\s*2/)
+  assert.match(cssRule(chatPanel, '.chat-panel-title + .chat-main'), /grid-row:\s*1\s*\/\s*-1/)
+  assert.match(cssRule(chatPanel, '.chat-panel-title + .chat-main'), /--chat-header-inset:\s*49px/)
   assert.ok(
     chatPanel.indexOf('class="chat-panel-title"') < chatPanel.indexOf('class="chat-main"'),
     'the title row is a child of the panel, not of the conversation column'

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import ConversationSidebarItemCard from './ConversationSidebarItemCard.vue'
 import type {
   ConversationDragItem,
@@ -67,7 +69,7 @@ const emit = defineEmits<{
       @drop="emit('dropFolder', $event)"
       @dragend="emit('dragend')"
     >
-      <button class="conv-folder-toggle" type="button" @click="emit('toggle')">
+      <UiButton variant="ghost" size="row" class="conv-folder-toggle" type="button" @click="emit('toggle')">
         <div class="conv-main conv-folder-main">
           <span class="conv-avatar-shell conversation conv-folder-avatar-shell">
             <svg class="conv-icon conversation" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -77,8 +79,8 @@ const emit = defineEmits<{
           <div class="conv-copy conv-folder-copy">
             <div class="conv-title-row conv-folder-title-row">
               <div class="conv-title-stack conv-folder-title-stack">
-                <input
-                  v-if="renamingFolderId === entry.folder.id"
+                <UiInput as-child v-if="renamingFolderId === entry.folder.id"><input
+
                   :value="renameInput"
                   class="conv-folder-rename-input"
                   autofocus
@@ -87,7 +89,7 @@ const emit = defineEmits<{
                   @keydown.escape="emit('cancelRename')"
                   @blur="emit('commitRename')"
                   @click.stop
-                >
+                ></UiInput>
                 <span
                   v-else
                   class="conv-title conv-folder-title"
@@ -98,9 +100,9 @@ const emit = defineEmits<{
             </div>
           </div>
         </div>
-      </button>
+      </UiButton>
       <div :class="['conv-folder-actions', { 'is-pinned': entry.isPinned }]">
-        <button
+        <UiButton variant="ghost" size="icon-sm"
           class="conv-folder-pin-btn"
           :class="{ active: entry.isPinned }"
           type="button"
@@ -111,8 +113,8 @@ const emit = defineEmits<{
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M9.5 2.5L13.5 6.5L10.5 7.5L8.5 11.5L7 10L4.5 12.5L6 8.5L4.5 7L8.5 5L9.5 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
           </svg>
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="icon-sm"
           class="conv-folder-action-btn conv-folder-add-conv-btn"
           type="button"
           :title="$t('chatUi.newConversationInFolder')"
@@ -122,20 +124,20 @@ const emit = defineEmits<{
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
           </svg>
-        </button>
-        <button class="conv-folder-action-btn" type="button" :title="$t('chatUi.ungroupFolderKeepConversations')" @click.stop="emit('ungroup')">
+        </UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="conv-folder-action-btn" type="button" :title="$t('chatUi.ungroupFolderKeepConversations')" @click.stop="emit('ungroup')">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M3 4h10M5 4V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M6.5 7v4M9.5 7v4M4 4l.7 8.4a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-        </button>
+        </UiButton>
       </div>
-      <button class="conv-folder-caret-btn" type="button" :title="$t('chatUi.expandCollapse')" @click.stop="emit('toggle')">
+      <UiButton variant="ghost" size="icon-sm" class="conv-folder-caret-btn" type="button" :title="$t('chatUi.expandCollapse')" @click.stop="emit('toggle')">
         <span class="conv-folder-caret-shell" aria-hidden="true">
           <svg class="conv-folder-caret" viewBox="0 0 16 16" fill="none">
             <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </span>
-      </button>
+      </UiButton>
     </div>
 
     <div
@@ -180,6 +182,8 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .conv-folder {
   position: relative;
   box-sizing: border-box;
@@ -203,8 +207,7 @@ const emit = defineEmits<{
 .conv-folder.drop-before::before,
 .conv-folder.drop-after::after {
   height: 2px;
-  border-radius: 999px;
-  background: var(--app-accent-strong);
+  @apply rounded-[999px] [background:var(--app-accent-strong)];
 }
 
 .conv-folder.drop-before::before {
@@ -229,7 +232,7 @@ const emit = defineEmits<{
   min-height: 30px;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  @apply rounded-[7px];
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
@@ -240,7 +243,7 @@ const emit = defineEmits<{
   right: 10px;
   bottom: -2px;
   height: 2px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: transparent;
   opacity: 0;
   pointer-events: none;
@@ -250,7 +253,7 @@ const emit = defineEmits<{
 .conv-folder-shell:hover {
   background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
   border-color: transparent;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .conv-folder.drop-into-folder .conv-folder-shell {
@@ -260,17 +263,14 @@ const emit = defineEmits<{
 .conv-folder.drop-into-folder .conv-folder-shell::after {
   opacity: 1;
   bottom: 4px;
-  background: var(--app-accent-strong);
+  @apply [background:var(--app-accent-strong)];
 }
 
 .conv-folder-toggle {
   flex: 1;
   min-width: 0;
-  border: none;
-  background: transparent;
   padding: 3px 4px 3px 8px;
-  cursor: pointer;
-  text-align: left;
+  @apply cursor-pointer;
 }
 
 .conv-main {
@@ -289,7 +289,7 @@ const emit = defineEmits<{
   position: relative;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
+  @apply rounded-[6px];
   display: inline-flex;
   flex-shrink: 0;
   border: none;
@@ -304,13 +304,13 @@ const emit = defineEmits<{
 .conv-icon {
   width: 100%;
   height: 100%;
-  border-radius: 6px;
+  @apply rounded-[6px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   flex-shrink: 0;
-  font-size: 0.84rem;
+  @apply text-[length:0.84rem];
 }
 
 .conv-copy {
@@ -344,11 +344,7 @@ const emit = defineEmits<{
 .conv-title {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-bold text-(--app-text-strong);
 }
 
 .conv-folder-title {
@@ -361,10 +357,10 @@ const emit = defineEmits<{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
   background: transparent;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   flex-shrink: 0;
 }
 
@@ -397,8 +393,7 @@ const emit = defineEmits<{
   content: '';
   position: absolute;
   inset: -2px -1px;
-  border-radius: 999px;
-  background: var(--app-chat-list-raised);
+  @apply rounded-[999px] [background:var(--app-chat-list-raised)];
   opacity: 0;
   transform: scale(0.9);
   transform-origin: right center;
@@ -423,16 +418,8 @@ const emit = defineEmits<{
      in-flow content in the same stacking context. */
   position: relative;
   width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   transition: background 0.16s ease, color 0.16s ease;
 }
 
@@ -442,14 +429,12 @@ const emit = defineEmits<{
 }
 
 .conv-folder-action-btn:hover {
-  background: rgba(239, 68, 68, 0.08);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 /* "New conversation in folder" — same slot as the folder actions but accent-tinted. */
 .conv-folder-add-conv-btn:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 36%, transparent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 /* Pin toggle: inside the overlay; stays visible (accented) while pinned. */
@@ -457,16 +442,8 @@ const emit = defineEmits<{
   position: relative;
   flex-shrink: 0;
   width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   transition: color 0.16s ease, background 0.16s ease;
 }
 
@@ -476,15 +453,13 @@ const emit = defineEmits<{
 }
 
 .conv-folder-pin-btn:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 36%, transparent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .conv-folder-pin-btn.active {
-  color: var(--app-accent);
+  @apply text-ui-accent;
   /* Persistent marker without the hover scrim: solid circle so the title
      underneath never bleeds through the icon. */
-  background: var(--app-chat-list-raised);
 }
 
 .conv-folder-pin-btn.active svg path {
@@ -498,34 +473,19 @@ const emit = defineEmits<{
 .conv-folder-caret-btn {
   flex-shrink: 0;
   width: 28px;
-  height: 28px;
   margin-right: 2px;
-  padding: 0;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .conv-folder-caret-btn:hover .conv-folder-caret-shell {
   border-color: color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .conv-folder-rename-input {
   width: 100%;
   min-width: 0;
-  padding: 3px 7px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 28%, var(--app-border));
-  border-radius: 8px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font-size: 0.74rem;
-  outline: none;
 }
 
 .conv-folder-children {
@@ -548,7 +508,7 @@ const emit = defineEmits<{
   right: 12px;
   bottom: 6px;
   height: 2px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: transparent;
   pointer-events: none;
   transition: background 0.18s ease, opacity 0.18s ease;
@@ -557,16 +517,15 @@ const emit = defineEmits<{
 
 .conv-folder-children.drop-append::after {
   opacity: 1;
-  background: var(--app-accent-strong);
+  @apply [background:var(--app-accent-strong)];
 }
 
 .conv-folder-empty {
   padding: 6px 8px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px dashed color-mix(in srgb, var(--app-border) 74%, transparent);
   background: color-mix(in srgb, var(--app-chat-list-raised) 78%, transparent);
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 @media (max-width: 880px) {

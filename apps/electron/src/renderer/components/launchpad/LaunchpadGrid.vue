@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiInput from '../ui/input/Input.vue'
 import type { LaunchFolder, LaunchpadDropTarget, LaunchpadGridItem, Project } from './types'
 import { resolveProjectIcon } from '../../utils/project-icon'
 
@@ -79,7 +81,7 @@ function resolveIcon (type?: string, icon?: string) {
                 alt=""
                 class="folder-mini-img"
               />
-              <template v-else>{{ resolveIcon(props.projects.find(project => project.id === projectId)?.type, props.projects.find(project => project.id === projectId)?.icon as string | undefined).value }}</template>
+              <template v-else><UiIconText :text="resolveIcon(props.projects.find(project => project.id === projectId)?.type, props.projects.find(project => project.id === projectId)?.icon as string | undefined).value" /></template>
             </span>
             <span
               v-for="n in Math.max(0, 4 - Math.min(asFolder(item).projectIds.length, 9))"
@@ -88,8 +90,8 @@ function resolveIcon (type?: string, icon?: string) {
             ></span>
           </div>
         </div>
-        <input
-          v-if="renamingId === asFolder(item).id"
+        <UiInput as-child v-if="renamingId === asFolder(item).id"><input
+
           :value="renameInput"
           class="lp-rename-input"
           autofocus
@@ -98,7 +100,7 @@ function resolveIcon (type?: string, icon?: string) {
           @keydown.escape="emit('cancelRename')"
           @blur="emit('commitRename', asFolder(item).id)"
           @click.stop
-        />
+        /></UiInput>
         <span v-else class="lp-cell-name">{{ asFolder(item).name }}</span>
       </template>
 
@@ -110,7 +112,7 @@ function resolveIcon (type?: string, icon?: string) {
             : asProject(item).aiReady ? $t('launchpad.aiReadyHint') : undefined"
         >
           <img v-if="resolveIcon(asProject(item).type, asProject(item).icon).kind === 'image'" :src="resolveIcon(asProject(item).type, asProject(item).icon).value" alt="" class="lp-app-image" />
-          <span v-else class="lp-app-emoji">{{ resolveIcon(asProject(item).type, asProject(item).icon).value }}</span>
+          <span v-else class="lp-app-emoji"><UiIconText :text="resolveIcon(asProject(item).type, asProject(item).icon).value" /></span>
           <span v-if="asProject(item).runtime?.status === 'running'" class="lp-running-badge"></span>
           <span
             v-if="asProject(item).aiUpgradeAvailable"
@@ -126,11 +128,10 @@ function resolveIcon (type?: string, icon?: string) {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .lp-app-image,
 .folder-mini-img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: inherit;
+  @apply size-full object-contain rounded-[inherit];
 }
 </style>

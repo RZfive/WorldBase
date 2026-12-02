@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -42,7 +43,7 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
 </script>
 
 <template>
-  <button
+  <UiButton variant="ghost" size="row"
     :class="['task-bubble', `task-bubble-${bubbleState}`]"
     type="button"
     :title="titleText"
@@ -53,10 +54,12 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
       <span class="task-bubble-core">AI</span>
       <span class="task-bubble-dot" aria-hidden="true"></span>
     </span>
-  </button>
+  </UiButton>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .task-bubble {
   position: absolute;
   right: clamp(16px, 2.4vw, 30px);
@@ -68,10 +71,7 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: transform 0.16s ease, filter 0.16s ease;
 }
 
@@ -88,13 +88,12 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border-radius: 50%;
+  @apply rounded-[50%];
   padding: 6px;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 74%, transparent);
   background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--app-text-strong) 12%, transparent),
-    0 12px 30px color-mix(in srgb, var(--app-shadow) 78%, transparent);
+    none;
 }
 
 .task-bubble-core {
@@ -103,13 +102,12 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  font-size: 0.9rem;
+  @apply rounded-[50%] text-[length:0.9rem];
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--task-bubble-ink, var(--app-text-strong));
   background: var(--task-bubble-fill, linear-gradient(135deg, var(--app-accent), var(--app-accent-strong)));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--app-text-strong) 16%, transparent);
+  box-shadow: none;
 }
 
 .task-bubble-orb::after {
@@ -128,10 +126,10 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   width: 14px;
   height: 14px;
   display: inline-flex;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 2px solid var(--app-panel-strong);
   background: var(--task-bubble-dot, var(--app-text-muted));
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--task-bubble-dot, var(--app-text-muted)) 18%, transparent);
+  box-shadow: none;
 }
 
 .task-bubble-idle {

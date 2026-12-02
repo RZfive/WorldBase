@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { appUpdateState } from '../../utils/app-update-state'
@@ -146,9 +148,9 @@ function appInitial (app: RunningApp): string {
               <img v-if="resolveIcon(app).kind === 'image'" :src="resolveIcon(app).value" alt="" class="dock-item-icon dock-item-icon-image" />
               <span v-else class="dock-item-badge">{{ appInitial(app) }}</span>
             </span>
-            <span class="dock-pin-badge" :title="$t('appShell.pinnedToDock')">📌</span>
-            <span v-if="app.isWindow" class="dock-window-badge">↗</span>
-            <button
+            <span class="dock-pin-badge" :title="$t('appShell.pinnedToDock')"><UiIcon name="pin" /></span>
+            <span v-if="app.isWindow" class="dock-window-badge"><UiIcon name="arrow-up-right" /></span>
+            <UiButton variant="ghost" size="icon-sm"
               v-if="canCloseApp(app)"
               class="dock-close-btn"
               type="button"
@@ -157,7 +159,7 @@ function appInitial (app: RunningApp): string {
               @click.stop="emit('closeApp', app.id)"
             >
               ×
-            </button>
+            </UiButton>
             <span v-if="app.isRunning" class="dock-running-dot"></span>
           </span>
           <span class="dock-tooltip">{{ app.name }}</span>
@@ -180,8 +182,8 @@ function appInitial (app: RunningApp): string {
             <img v-if="resolveIcon(app).kind === 'image'" :src="resolveIcon(app).value" alt="" class="dock-item-icon dock-item-icon-image" />
             <span v-else class="dock-item-badge">{{ appInitial(app) }}</span>
           </span>
-          <span v-if="app.isWindow" class="dock-window-badge">↗</span>
-          <button
+          <span v-if="app.isWindow" class="dock-window-badge"><UiIcon name="arrow-up-right" /></span>
+          <UiButton variant="ghost" size="icon-sm"
             v-if="canCloseApp(app)"
             class="dock-close-btn"
             type="button"
@@ -190,7 +192,7 @@ function appInitial (app: RunningApp): string {
             @click.stop="emit('closeApp', app.id)"
           >
             ×
-          </button>
+          </UiButton>
           <span class="dock-running-dot"></span>
         </span>
         <span class="dock-tooltip">{{ app.name }}</span>
@@ -239,11 +241,13 @@ function appInitial (app: RunningApp): string {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .dock-bar {
-  /* design v1.7 dock: 56px rail, 42px slots, 38px surfaces, 12px radius */
-  --dock-slot-size: 42px;
-  --dock-surface-size: 38px;
-  --dock-icon-size: 18px;
+  /* The compact rail is independent of the wider window-control area. */
+  --dock-slot-size: 40px;
+  --dock-surface-size: 36px;
+  --dock-icon-size: 20px;
   --dock-accent: var(--app-accent);
   --dock-accent-soft: var(--app-accent-soft);
   --dock-accent-glow: var(--app-accent-glow);
@@ -254,8 +258,8 @@ function appInitial (app: RunningApp): string {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 7px calc((var(--dock-width) - var(--dock-slot-size)) / 2) 7px;
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-strong) 55%, var(--app-panel));
+  padding: calc(7px + var(--dock-top-inset, 0px)) calc((var(--dock-width) - var(--dock-slot-size)) / 2) 7px;
+  background: var(--ui-surface);
 }
 
 .dock-top,
@@ -288,7 +292,7 @@ function appInitial (app: RunningApp): string {
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  @apply cursor-pointer;
   user-select: none;
   isolation: isolate;
 }
@@ -296,13 +300,14 @@ function appInitial (app: RunningApp): string {
 .dock-item::before {
   content: '';
   position: absolute;
-  left: -5px;
+  left: -4px;
   top: 50%;
-  width: 3px;
-  height: 23px;
-  border-radius: 3px;
-  background: linear-gradient(180deg, var(--dock-accent), var(--app-accent-strong));
-  box-shadow: 0 0 10px var(--dock-accent-glow);
+  width: 4px;
+  height: 24px;
+  @apply rounded-[3px];
+  background: var(--dock-accent);
+  pointer-events: none;
+  box-shadow: none;
   transform: translateY(-50%) scaleY(0.4);
   transform-origin: center;
   opacity: 0;
@@ -316,13 +321,13 @@ function appInitial (app: RunningApp): string {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 12px;
-  border: 1px solid transparent;
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  @apply rounded-md;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
   transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .dock-item-surface::before {
@@ -330,18 +335,16 @@ function appInitial (app: RunningApp): string {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: radial-gradient(circle at 50% 12%, rgba(255, 255, 255, 0.16), transparent 56%);
-  opacity: 0.6;
+  background: transparent;
+  opacity: 0;
   pointer-events: none;
 }
 
 .dock-item:hover .dock-item-surface {
-  transform: translateY(-2px);
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel-muted));
-  border-color: var(--app-border-strong);
+  transform: none;
+  background: var(--ui-hover);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 -14px 22px rgba(255, 255, 255, 0.02);
+    none;
 }
 
 .dock-item:active .dock-item-surface {
@@ -353,11 +356,11 @@ function appInitial (app: RunningApp): string {
   transform: translateY(-50%) scaleY(1);
 }
 
-/* design v1.7: active slot = accent wash + accent glyph */
+/* Selection is a short accent block to the left of the glyph. */
 .dock-item.dock-active .dock-item-surface {
-  background: var(--dock-accent-soft);
-  border-color: color-mix(in srgb, var(--dock-accent) 26%, var(--app-border-strong));
-  color: var(--app-accent-strong);
+  background: transparent;
+  border: 0;
+  @apply text-(--app-accent-strong);
 }
 
 .dock-tooltip {
@@ -365,15 +368,13 @@ function appInitial (app: RunningApp): string {
   left: calc(100% + 10px);
   top: 50%;
   transform: translateY(-50%) translateX(-4px);
-  background: var(--app-panel-strong);
-  color: var(--app-text-soft);
-  font-size: 0.72em;
+  @apply [background:var(--app-panel-strong)] text-(--app-text-soft) text-ui-caption;
   line-height: 1;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   padding: 7px 10px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+  box-shadow: none;
   opacity: 0;
   pointer-events: none;
   z-index: 4;
@@ -399,26 +400,28 @@ function appInitial (app: RunningApp): string {
 .dock-item-svg {
   position: relative;
   z-index: 1;
+  width: var(--dock-icon-size);
+  height: var(--dock-icon-size);
   transition: transform 0.18s ease, filter 0.18s ease;
-  filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.22));
+  filter: none;
 }
 
 /* running/pinned apps render as character badges (first grapheme of the name) */
 .dock-item-badge {
   position: relative;
   z-index: 1;
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.86em;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
   line-height: 1;
   transition: transform 0.18s ease, filter 0.18s ease;
+  font-variant-numeric: tabular-nums;
 }
 
 .dock-item-icon {
   position: relative;
   z-index: 1;
-  font-size: 1.35em;
+  @apply text-[length:1.35em];
   line-height: 1;
   transition: transform 0.18s ease, filter 0.18s ease;
   filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.22));
@@ -428,7 +431,7 @@ function appInitial (app: RunningApp): string {
   width: calc(var(--dock-icon-size) - 2px);
   height: calc(var(--dock-icon-size) - 2px);
   object-fit: contain;
-  border-radius: 6px;
+  @apply rounded-[6px];
 }
 
 .dock-item:hover .dock-item-svg,
@@ -440,8 +443,8 @@ function appInitial (app: RunningApp): string {
 .dock-item.dock-active .dock-item-svg,
 .dock-item.dock-active .dock-item-badge,
 .dock-item.dock-active .dock-item-icon {
-  transform: scale(1.08);
-  filter: drop-shadow(0 0 10px var(--dock-accent-glow));
+  transform: none;
+  filter: none;
 }
 
 .dock-app.dock-windowed .dock-item-surface {
@@ -452,17 +455,15 @@ function appInitial (app: RunningApp): string {
   position: absolute;
   top: 4px;
   right: 4px;
-  font-size: 0.58em;
-  background: var(--dock-accent);
-  color: var(--app-text-strong);
+  @apply text-ui-caption [background:var(--dock-accent)] text-(--app-text-strong);
   width: 13px;
   height: 13px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   display: flex;
   align-items: center;
   justify-content: center;
   line-height: 1;
-  font-weight: 700;
+  @apply font-bold;
 }
 
 .dock-close-btn {
@@ -470,18 +471,8 @@ function appInitial (app: RunningApp): string {
   top: 3px;
   right: 3px;
   width: 16px;
-  height: 16px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.86);
-  color: #ffffff;
-  font-size: 0.78em;
-  line-height: 1;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
+  @apply cursor-pointer;
   opacity: 0;
   transition: opacity 0.14s ease, transform 0.14s ease, background 0.14s ease;
   z-index: 2;
@@ -498,7 +489,6 @@ function appInitial (app: RunningApp): string {
 }
 
 .dock-close-btn:hover {
-  background: var(--app-danger);
   transform: scale(1.08);
 }
 
@@ -507,9 +497,8 @@ function appInitial (app: RunningApp): string {
   bottom: 5px;
   width: 5px;
   height: 5px;
-  border-radius: 999px;
-  background: var(--app-success);
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.36);
+  @apply rounded-[999px] [background:var(--app-success)];
+  box-shadow: none;
 }
 
 /* "update available" badge on the settings gear */
@@ -519,9 +508,8 @@ function appInitial (app: RunningApp): string {
   right: 5px;
   width: 8px;
   height: 8px;
-  border-radius: 999px;
-  background: var(--app-success);
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
+  @apply rounded-[999px] [background:var(--app-success)];
+  box-shadow: none;
   z-index: 2;
   pointer-events: none;
 }
@@ -530,7 +518,7 @@ function appInitial (app: RunningApp): string {
   width: 26px;
   height: 1px;
   flex-shrink: 0;
-  background: var(--app-border-strong);
+  @apply [background:var(--app-border-strong)];
   opacity: 0.7;
 }
 
@@ -542,7 +530,7 @@ function appInitial (app: RunningApp): string {
   position: absolute;
   top: 3px;
   left: 3px;
-  font-size: 0.5em;
+  @apply text-ui-caption;
   line-height: 1;
   opacity: 0.5;
   pointer-events: none;

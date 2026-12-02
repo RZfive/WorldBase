@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LocalAgentProfile } from '../../../../shared/local-agent-types'
@@ -98,8 +102,8 @@ if (typeof window !== 'undefined') {
 
 <template>
   <Teleport to="body">
-    <div v-if="props.open && props.profile && props.group" class="cli-agent-backdrop" @click.self="emit('close')">
-      <section
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.profile && props.group)" @close="emit('close')"><template #title v-if="props.open && props.profile && props.group">{{ $t('onlineGroups.cliAgentTitle') }}</template><div v-if="props.open && props.profile && props.group" class="cli-agent-backdrop" @click.self="emit('close')">
+      <UiDialogSurface><section
         class="cli-agent-dialog"
         role="dialog"
         aria-modal="true"
@@ -110,7 +114,7 @@ if (typeof window !== 'undefined') {
             <strong>{{ $t('onlineGroups.cliAgentTitle') }}</strong>
             <small>{{ $t('onlineGroups.cliAgentScope', { group: props.group.name }) }}</small>
           </div>
-          <button type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</button>
+          <UiButton variant="secondary" size="sm" type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</UiButton>
         </header>
 
         <div class="cli-agent-body">
@@ -147,7 +151,7 @@ if (typeof window !== 'undefined') {
               <span>{{ $t('onlineGroups.cliAgentRoleLabel') }}</span>
               <span class="cli-agent-count">{{ descriptionLength }} / {{ ONLINE_GROUP_AGENT_DESCRIPTION_MAX }}</span>
             </label>
-            <textarea
+            <UiTextarea as-child><textarea
               id="online-group-cli-agent-description"
               ref="descriptionEl"
               v-model="description"
@@ -157,24 +161,26 @@ if (typeof window !== 'undefined') {
               :placeholder="$t('onlineGroups.cliAgentRolePlaceholder')"
               :disabled="saving"
               @keydown="onDescriptionKeydown"
-            ></textarea>
+            ></textarea></UiTextarea>
             <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentRoleHint') }}</p>
           </section>
         </div>
 
         <footer class="cli-agent-actions">
           <span class="cli-agent-enter-hint">{{ $t('onlineGroups.cliAgentEnterHint') }}</span>
-          <button type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</button>
-          <button class="primary" type="button" :disabled="saving" @click="submit">
+          <UiButton variant="secondary" size="sm" type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
+          <UiButton variant="default" size="sm" class="primary" type="button" :disabled="saving" @click="submit">
             {{ saving ? $t('onlineGroups.cliAgentAdding') : $t('onlineGroups.cliAgentJoin') }}
-          </button>
+          </UiButton>
         </footer>
-      </section>
-    </div>
+      </section></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .cli-agent-backdrop {
   position: fixed;
   inset: 0;
@@ -184,7 +190,7 @@ if (typeof window !== 'undefined') {
   justify-content: center;
   padding: 24px;
   background: rgba(11, 18, 28, 0.46);
-  backdrop-filter: blur(5px);
+  backdrop-filter: none;
 }
 .cli-agent-dialog {
   display: flex;
@@ -193,10 +199,9 @@ if (typeof window !== 'undefined') {
   max-height: min(680px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  border-radius: 18px;
-  background: var(--app-panel);
-  box-shadow: 0 26px 80px rgba(5, 13, 23, 0.4);
-  color: var(--app-text);
+  @apply rounded-[18px] [background:var(--app-panel)];
+  box-shadow: none;
+  @apply text-foreground;
 }
 .cli-agent-head {
   display: flex;
@@ -214,30 +219,17 @@ if (typeof window !== 'undefined') {
   min-width: 0;
 }
 .cli-agent-head strong {
-  font-size: 0.86rem;
+  @apply text-ui-caption;
 }
 .cli-agent-head small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .cli-agent-head button {
   display: inline-flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.72rem;
+  @apply cursor-pointer;
 }
 /* Only the body scrolls; the head and the buttons stay put. */
 .cli-agent-body {
@@ -256,7 +248,7 @@ if (typeof window !== 'undefined') {
   min-width: 0;
   padding: 9px 11px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
+  @apply rounded-md;
   background: color-mix(in srgb, var(--app-panel-muted) 54%, var(--app-panel));
 }
 .cli-agent-glyph {
@@ -266,9 +258,7 @@ if (typeof window !== 'undefined') {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  font-size: 0.95rem;
+  @apply rounded-[9px] [background:var(--app-panel-muted)] text-[length:0.95rem];
 }
 .cli-agent-platform-copy {
   display: flex;
@@ -279,25 +269,20 @@ if (typeof window !== 'undefined') {
 }
 .cli-agent-platform-copy strong {
   overflow: hidden;
-  font-size: 0.82rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .cli-agent-platform-copy small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.68rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .cli-agent-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 .cli-agent-section {
   display: flex;
@@ -310,8 +295,7 @@ if (typeof window !== 'undefined') {
 }
 .cli-agent-section h3 {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .cli-agent-facts {
   display: flex;
@@ -327,70 +311,47 @@ if (typeof window !== 'undefined') {
 }
 .cli-agent-facts dt {
   flex: 0 0 4.5em;
-  color: var(--app-text-faint);
-  font-size: 0.72rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .cli-agent-facts dd {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: var(--app-text-strong);
-  font-size: 0.78rem;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold text-ellipsis whitespace-nowrap;
 }
 .cli-agent-hint {
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
 }
 .cli-agent-banner {
   flex: 0 0 auto;
   margin: 0;
   padding: 8px 11px;
-  border-radius: 9px;
-  font-size: 0.75rem;
+  @apply rounded-[9px] text-ui-caption;
 }
 .cli-agent-banner.error {
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 .cli-agent-label {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .cli-agent-label > span:first-child {
-  font-weight: 600;
+  @apply font-semibold;
 }
 .cli-agent-count {
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   font-variant-numeric: tabular-nums;
 }
 .cli-agent-description {
   box-sizing: border-box;
   width: 100%;
-  min-height: 104px;
-  padding: 9px 11px;
   resize: vertical;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  outline: none;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font: inherit;
-  font-size: 0.78rem;
-  line-height: 1.55;
-}
-.cli-agent-description:focus {
-  border-color: var(--app-accent-strong);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-soft) 55%, transparent);
 }
 .cli-agent-description:disabled {
   opacity: 0.6;
@@ -406,26 +367,13 @@ if (typeof window !== 'undefined') {
 .cli-agent-enter-hint {
   flex: 1;
   min-width: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .cli-agent-actions button {
-  padding: 7px 11px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.74rem;
-}
-.cli-agent-actions button.primary {
-  border-color: var(--app-accent-strong);
-  background: var(--app-accent-strong);
-  color: var(--app-accent-contrast, #fff);
+  @apply cursor-pointer;
 }
 .cli-agent-actions button:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 </style>

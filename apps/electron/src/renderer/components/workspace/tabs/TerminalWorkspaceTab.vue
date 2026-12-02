@@ -227,6 +227,8 @@ defineExpose({
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .terminal-workspace-tab {
   height: 100%;
   min-width: 0;
@@ -260,6 +262,6 @@ defineExpose({
    down to whole rows, leaving #000 slivers above/below the screen. Transparent
    lets the theme-following container show through instead. */
 .terminal-host :deep(.xterm .xterm-viewport) {
-  background-color: transparent;
+  @apply bg-transparent;
 }
 </style>

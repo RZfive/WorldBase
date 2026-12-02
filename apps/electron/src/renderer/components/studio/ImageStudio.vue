@@ -1,4 +1,12 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiNumberStepper from '../ui/number-stepper/NumberStepper.vue'
+import UiButtonGroup from '../ui/button-group/ButtonGroup.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
@@ -747,15 +755,14 @@ onUnmounted(() => {
       <div class="studio-header-left">
         <!-- Task queue dropdown -->
         <div class="task-dropdown" @click.stop>
-          <button
+          <UiButton variant="secondary" size="sm"
             type="button"
             class="task-trigger"
             :class="{ active: showTaskDropdown }"
             @click="toggleTaskDropdown"
-          >
-            📋 {{ $t('studioUi.taskQueue') }}
+          > <UiIcon name="clipboard" /> {{ $t('studioUi.taskQueue') }}
             <span v-if="activeTaskCount > 0" class="task-trigger-badge">{{ activeTaskCount }}</span>
-          </button>
+          </UiButton>
           <div v-if="showTaskDropdown" class="task-panel">
             <StudioTaskQueue
               :tasks="tasks"
@@ -771,50 +778,34 @@ onUnmounted(() => {
         <!-- Concurrency control: how many queue jobs run at once -->
         <div class="task-concurrency" :title="$t('studioUi.concurrencyTitle')">
           <span class="task-concurrency-label">{{ $t('studioUi.concurrency') }}</span>
-          <div class="task-concurrency-stepper">
-            <button
-              type="button"
-              class="task-concurrency-btn"
-              :disabled="maxConcurrentTasks <= MIN_CONCURRENT_TASKS"
-              :title="$t('studioUi.decreaseConcurrency')"
-              @click="setConcurrency(maxConcurrentTasks - 1)"
-            >−</button>
-            <span class="task-concurrency-value">{{ maxConcurrentTasks }}</span>
-            <button
-              type="button"
-              class="task-concurrency-btn"
-              :disabled="maxConcurrentTasks >= MAX_CONCURRENT_TASKS_LIMIT"
-              :title="$t('studioUi.increaseConcurrency')"
-              @click="setConcurrency(maxConcurrentTasks + 1)"
-            >＋</button>
-          </div>
+          <UiNumberStepper class="task-concurrency-stepper" :model-value="maxConcurrentTasks" :min="MIN_CONCURRENT_TASKS" :max="MAX_CONCURRENT_TASKS_LIMIT" :label="$t('studioUi.concurrencyTitle')" :decrease-label="$t('studioUi.decreaseConcurrency')" :increase-label="$t('studioUi.increaseConcurrency')" @update:model-value="setConcurrency" />
         </div>
 
         <div class="studio-title">
-          <span class="studio-emoji">🎨</span>
+          <span class="studio-emoji"><UiIcon name="palette" /></span>
           <div>
             <h2>{{ $t('studioUi.workbenchTitle') }}</h2>
           </div>
         </div>
       </div>
 
-      <div class="studio-tabs">
-        <button
-          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'generate' }]"
+      <UiButtonGroup variant="segmented" class="studio-tabs" :aria-label="$t('studioUi.workbenchTitle')">
+        <UiButton variant="ghost" size="row"
+          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'generate' }]" :aria-pressed="studioTab === 'workbench' && mode === 'generate'"
           type="button"
           @click="studioTab = 'workbench'; mode = 'generate'"
-        >{{ $t('studioUi.textToImage') }}</button>
-        <button
-          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'edit' }]"
+        >{{ $t('studioUi.textToImage') }}</UiButton>
+        <UiButton variant="ghost" size="row"
+          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'edit' }]" :aria-pressed="studioTab === 'workbench' && mode === 'edit'"
           type="button"
           @click="studioTab = 'workbench'; mode = 'edit'"
-        >{{ $t('studioUi.imageEdit') }}</button>
-        <button
-          :class="['tab-btn', { active: studioTab === 'library' }]"
+        >{{ $t('studioUi.imageEdit') }}</UiButton>
+        <UiButton variant="ghost" size="row"
+          :class="['tab-btn', { active: studioTab === 'library' }]" :aria-pressed="studioTab === 'library'"
           type="button"
           @click="studioTab = 'library'"
-        >{{ $t('studioUi.imageLibrary') }}</button>
-      </div>
+        >{{ $t('studioUi.imageLibrary') }}</UiButton>
+      </UiButtonGroup>
     </header>
 
     <div class="studio-body">
@@ -830,37 +821,37 @@ onUnmounted(() => {
         <template v-else>
           <label class="param-field">
             <span class="param-label">{{ $t('studioUi.model') }}</span>
-            <select v-model="selectedValue" class="param-input">
+            <UiNativeSelect as-child><select v-model="selectedValue" class="param-input">
               <option v-for="option in modelOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
+            </select></UiNativeSelect>
           </label>
 
           <div class="param-field">
             <div class="param-field-head">
               <label class="param-label" for="studio-prompt">{{ $t('studioUi.prompt') }}</label>
-              <button
+              <UiButton variant="secondary" size="sm"
                 v-if="textModelOptions.length > 0"
                 class="optimize-btn"
                 type="button"
                 :disabled="!prompt.trim()"
                 @click="openOptimizeDialog(false)"
-              >✨ {{ $t('studioUi.aiOptimize') }}</button>
+              ><UiIcon name="sparkles" /> {{ $t('studioUi.aiOptimize') }}</UiButton>
             </div>
-            <textarea id="studio-prompt" v-model="prompt" class="param-textarea" rows="3" :placeholder="$t('studioUi.promptPlaceholder')"></textarea>
+            <UiTextarea as-child><textarea id="studio-prompt" v-model="prompt" class="param-textarea" rows="3" :placeholder="$t('studioUi.promptPlaceholder')"></textarea></UiTextarea>
           </div>
 
           <div v-if="mode === 'generate'" class="param-field">
             <div class="param-field-head">
               <label class="param-label" for="studio-negative-prompt">{{ $t('studioUi.negativePrompt') }} <span class="param-hint">{{ $t('studioUi.partialProviderSupport') }}</span></label>
-              <button
+              <UiButton variant="secondary" size="sm"
                 v-if="textModelOptions.length > 0"
                 class="optimize-btn"
                 type="button"
                 :disabled="!negativePrompt.trim()"
                 @click="openOptimizeDialog(true)"
-              >✨ {{ $t('studioUi.aiOptimize') }}</button>
+              ><UiIcon name="sparkles" /> {{ $t('studioUi.aiOptimize') }}</UiButton>
             </div>
-            <textarea id="studio-negative-prompt" v-model="negativePrompt" class="param-textarea" rows="2" :placeholder="$t('studioUi.negativePromptPlaceholder')"></textarea>
+            <UiTextarea as-child><textarea id="studio-negative-prompt" v-model="negativePrompt" class="param-textarea" rows="2" :placeholder="$t('studioUi.negativePromptPlaceholder')"></textarea></UiTextarea>
           </div>
 
           <!-- Edit mode inputs -->
@@ -869,28 +860,28 @@ onUnmounted(() => {
             <div class="input-images">
               <div v-for="(img, index) in inputImages" :key="index" class="input-thumb">
                 <img :src="img" alt="" />
-                <button type="button" class="input-thumb-remove" @click="removeInput(index)">✕</button>
+                <UiButton variant="ghost" size="row" type="button" class="input-thumb-remove" @click="removeInput(index)">✕</UiButton>
               </div>
-              <button
+              <UiButton variant="secondary" size="sm"
                 v-if="inputImages.length < MAX_INPUT_IMAGES"
                 type="button"
                 class="input-add"
                 @click="triggerFilePicker"
-              >＋</button>
+              >＋</UiButton>
             </div>
-            <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFilesSelected" />
+            <UiInput as-child><input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFilesSelected" /></UiInput>
           </div>
 
           <label class="param-field">
             <span class="param-label">{{ $t('studioUi.aspectRatio') }}</span>
             <div class="ratio-grid">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="ratio in RATIO_PRESETS"
                 :key="ratio.label"
                 type="button"
                 :class="['ratio-chip', { active: aspectRatio === ratio.label }]"
                 @click="aspectRatio = ratio.label"
-              >{{ ratio.label }}</button>
+              >{{ ratio.label }}</UiButton>
             </div>
           </label>
 
@@ -898,17 +889,17 @@ onUnmounted(() => {
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.size') }}</span>
               <div class="size-row">
-                <select v-model="sizeMode" class="param-input size-mode">
+                <UiNativeSelect as-child><select v-model="sizeMode" class="param-input size-mode">
                   <option value="preset">{{ $t('studioUi.preset') }}</option>
                   <option value="custom">{{ $t('studioUi.custom') }}</option>
-                </select>
-                <select v-if="sizeMode === 'preset'" v-model="selectedSize" class="param-input">
+                </select></UiNativeSelect>
+                <UiNativeSelect as-child v-if="sizeMode === 'preset'"><select  v-model="selectedSize" class="param-input">
                   <option v-for="preset in currentRatio.sizePresets" :key="preset.value" :value="preset.value">{{ preset.label }} · {{ preset.value }}</option>
-                </select>
+                </select></UiNativeSelect>
                 <div v-else class="custom-size">
-                  <input v-model.number="customWidth" type="number" class="param-input" :min="MIN_DIMENSION" :max="MAX_DIMENSION" @change="clampCustomDimensions" />
+                  <UiInput as-child><input v-model.number="customWidth" type="number" class="param-input" :min="MIN_DIMENSION" :max="MAX_DIMENSION" @change="clampCustomDimensions" /></UiInput>
                   <span class="custom-x">×</span>
-                  <input v-model.number="customHeight" type="number" class="param-input" :min="MIN_DIMENSION" :max="MAX_DIMENSION" @change="clampCustomDimensions" />
+                  <UiInput as-child><input v-model.number="customHeight" type="number" class="param-input" :min="MIN_DIMENSION" :max="MAX_DIMENSION" @change="clampCustomDimensions" /></UiInput>
                 </div>
               </div>
               <span v-if="sizeMode === 'custom' && !finalSize" class="param-error">{{ $t('studioUi.sizeRangeError', { min: MIN_DIMENSION, max: MAX_DIMENSION }) }}</span>
@@ -916,29 +907,29 @@ onUnmounted(() => {
 
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.count') }}</span>
-              <input v-model.number="count" type="number" class="param-input count-input" min="1" :max="MAX_COUNT" @change="clampCount" />
+              <UiInput as-child><input v-model.number="count" type="number" class="param-input count-input" min="1" :max="MAX_COUNT" @change="clampCount" /></UiInput>
             </label>
           </div>
 
           <div class="param-row quality-format-row">
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.quality') }}</span>
-              <select v-model="quality" class="param-input">
+              <UiNativeSelect as-child><select v-model="quality" class="param-input">
                 <option v-for="option in QUALITY_OPTIONS" :key="option" :value="option">{{ $t(`studioUi.quality_${option}`) }}</option>
-              </select>
+              </select></UiNativeSelect>
             </label>
 
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.outputFormat') }}</span>
-              <select v-model="outputFormat" class="param-input">
+              <UiNativeSelect as-child><select v-model="outputFormat" class="param-input">
                 <option v-for="option in OUTPUT_FORMAT_OPTIONS" :key="option" :value="option">{{ option.toUpperCase() }}</option>
-              </select>
+              </select></UiNativeSelect>
             </label>
           </div>
 
-          <button class="generate-btn" type="button" :disabled="!canGenerate" @click="onGenerate">
+          <UiButton variant="default" size="sm" class="generate-btn" type="button" :disabled="!canGenerate" @click="onGenerate">
             ＋ {{ $t('studioUi.addToQueue', { mode: mode === 'edit' ? $t('studioUi.editModeParenthetical') : $t('studioUi.generateModeParenthetical') }) }}
-          </button>
+          </UiButton>
 
           <p v-if="errorMsg" class="param-error param-error-box">{{ errorMsg }}</p>
           </template>
@@ -950,14 +941,14 @@ onUnmounted(() => {
             <div class="workbench-result-head">
               <h3>{{ $t('studioUi.recentlyFinished') }}<span v-if="latestSuccessEntries.length > 1" class="workbench-result-count">{{ workbenchResultIndex + 1 }} / {{ latestSuccessEntries.length }}</span></h3>
               <div class="workbench-result-actions">
-                <button class="lib-like-btn" type="button" @click="handleSaveToFile(latestSuccessEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</button>
-                <button class="lib-like-btn" type="button" @click="handleUseAsInput(latestSuccessEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</button>
+                <UiButton variant="secondary" size="sm" class="lib-like-btn" type="button" @click="handleSaveToFile(latestSuccessEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-like-btn" type="button" @click="handleUseAsInput(latestSuccessEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
               </div>
             </div>
             <ImagePreview class="workbench-preview" :src="entryFullSrc(latestSuccessEntry!)" :alt="latestSuccessEntry.prompt" />
             <!-- Thumbnail strip to switch between multiple generated images -->
             <div v-if="latestSuccessEntries.length > 1" class="workbench-thumbs">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="(entry, i) in latestSuccessEntries"
                 :key="entry.id"
                 type="button"
@@ -967,13 +958,13 @@ onUnmounted(() => {
                 @click="workbenchResultIndex = i"
               >
                 <img :src="entryThumbSrc(entry)" alt="" />
-              </button>
+              </UiButton>
             </div>
           </div>
           <div v-else class="workbench-empty">
-            <span class="workbench-empty-emoji">🖼️</span>
+            <span class="workbench-empty-emoji"><UiIcon name="image" /></span>
             <p>{{ activeTaskCount > 0 ? $t('studioUi.tasksRunningPreview') : $t('studioUi.workbenchEmpty') }}</p>
-            <span class="workbench-empty-hint">{{ $t('studioUi.workbenchEmptyHint') }}</span>
+            <span class="workbench-empty-hint"><UiIconText :text="$t('studioUi.workbenchEmptyHint')" /></span>
           </div>
         </main>
       </template>
@@ -1026,12 +1017,17 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .studio {
+  --app-main-surface: var(--ui-content-surface);
+  --ui-surface: var(--ui-content-surface);
+  --app-panel: var(--ui-content-surface);
+  --app-panel-strong: var(--ui-content-surface);
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--app-main-surface);
-  color: var(--app-text);
+  @apply [background:var(--app-main-surface)] text-foreground;
 }
 
 .studio-header {
@@ -1041,7 +1037,7 @@ onUnmounted(() => {
   gap: 16px;
   padding: 14px 24px;
   border-bottom: 1px solid var(--app-border);
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
+  background: var(--ui-surface);
 }
 
 .studio-header-left { display: flex; align-items: center; gap: 16px; min-width: 0; }
@@ -1051,29 +1047,18 @@ onUnmounted(() => {
 
 .task-trigger {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.84em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
 .task-trigger:hover,
-.task-trigger.active { background: var(--app-accent-soft); border-color: var(--app-accent-glow); color: var(--app-text-strong); }
+.task-trigger.active { @apply text-(--app-text-strong); }
 
 .task-trigger-badge {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.72em;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1087,82 +1072,19 @@ onUnmounted(() => {
   width: 360px;
   max-width: calc(100vw - 48px);
   padding: 12px;
-  border-radius: 14px;
+  @apply rounded-[14px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
 }
 
 /* Concurrency stepper (beside the task queue) */
-.task-concurrency { display: flex; align-items: center; gap: 6px; }
+.task-concurrency { display: flex; align-items: center; gap: 8px; margin-inline: 2px 6px; }
 
-.task-concurrency-label { font-size: 0.78em; color: var(--app-text-muted); white-space: nowrap; }
-
-.task-concurrency-stepper {
-  display: flex;
-  align-items: center;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  overflow: hidden;
-}
-
-.task-concurrency-btn {
-  width: 26px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.95em;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.12s ease;
-}
-
-.task-concurrency-btn:hover:not(:disabled) { background: var(--app-accent-soft); color: var(--app-text-strong); }
-.task-concurrency-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-
-.task-concurrency-value {
-  min-width: 20px;
-  text-align: center;
-  font-size: 0.84em;
-  font-weight: 600;
-  color: var(--app-text-strong);
-}
-
-.studio-tabs {
-  display: flex;
-  flex-shrink: 0;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--app-panel-muted);
-  border: 1px solid var(--app-border);
-}
-
-.tab-btn {
-  padding: 8px 20px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.85em;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.tab-btn.active {
-  background: var(--app-accent);
-  color: #fff;
-  box-shadow: 0 4px 12px var(--app-accent-glow);
-}
+.task-concurrency-label { @apply text-ui-caption text-muted-foreground whitespace-nowrap; }
 
 .studio-title { display: flex; align-items: center; gap: 10px; }
-.studio-emoji { font-size: 1.65em; }
-.studio-title h2 { margin: 0; font-size: 1.1rem; color: var(--app-text-strong); }
+.studio-emoji { @apply text-[length:1.65em]; }
+.studio-title h2 { margin: 0; @apply text-ui-dialog text-(--app-text-strong); }
 
 .studio-body {
   flex: 1;
@@ -1179,7 +1101,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .param-empty {
@@ -1187,14 +1109,13 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 6px;
   padding: 30px 12px;
-  text-align: center;
-  color: var(--app-text-faint);
+  @apply text-center text-(--app-text-faint);
 }
 
-.param-empty p { margin: 0; color: var(--app-text-muted); }
-.param-empty span { font-size: 0.8em; }
+.param-empty p { margin: 0; @apply text-muted-foreground; }
+.param-empty span { @apply text-ui-caption; }
 
-.param-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.param-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .param-field-head {
   display: flex;
   align-items: center;
@@ -1202,8 +1123,8 @@ onUnmounted(() => {
   gap: 10px;
   min-height: 26px;
 }
-.param-label { font-size: 0.82em; font-weight: 600; color: var(--app-text-soft); }
-.param-hint { font-weight: 400; color: var(--app-text-faint); font-size: 0.9em; }
+.param-label { @apply text-ui-caption font-semibold text-(--app-text-soft); }
+.param-hint { @apply font-normal text-(--app-text-faint) text-ui-caption; }
 
 .param-row {
   display: grid;
@@ -1224,43 +1145,21 @@ onUnmounted(() => {
 .param-textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.86em;
-  font-family: inherit;
-  line-height: 1.35;
 }
 
 .param-textarea { resize: vertical; }
 
-.param-input:focus,
-.param-textarea:focus {
-  outline: none;
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
-}
-
 .optimize-btn {
   flex-shrink: 0;
-  padding: 4px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--app-accent-glow);
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  font-size: 0.76em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
 .optimize-btn:hover:not(:disabled) {
-  background: var(--app-accent);
-  color: #fff;
+  @apply text-[#fff];
 }
 
-.optimize-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.optimize-btn:disabled { opacity: 0.4; @apply cursor-not-allowed; }
 
 .ratio-grid {
   display: grid;
@@ -1271,19 +1170,12 @@ onUnmounted(() => {
 .ratio-chip {
   min-width: 0;
   padding: 5px 0;
-  border-radius: 999px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text-soft);
-  font-size: 0.8em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
 .ratio-chip.active {
-  background: var(--app-accent-soft);
-  border-color: var(--app-accent-glow);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .size-row { display: flex; gap: 7px; min-width: 0; }
@@ -1291,13 +1183,12 @@ onUnmounted(() => {
 .size-mode { flex: 0 0 78px; }
 .custom-size { display: flex; align-items: center; gap: 6px; flex: 1; }
 .custom-size .param-input { min-width: 0; }
-.custom-x { color: var(--app-text-muted); }
-.count-input { text-align: center; }
+.custom-x { @apply text-muted-foreground; }
 
-.param-error { font-size: 0.76em; color: var(--app-danger); }
+.param-error { @apply text-ui-caption text-(--app-danger); }
 .param-error-box {
   padding: 9px 11px;
-  border-radius: 9px;
+  @apply rounded-[9px];
   background: rgba(220, 38, 38, 0.1);
   border: 1px solid rgba(220, 38, 38, 0.3);
 }
@@ -1308,7 +1199,7 @@ onUnmounted(() => {
   position: relative;
   width: 52px;
   height: 52px;
-  border-radius: 9px;
+  @apply rounded-[9px];
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
 }
@@ -1321,12 +1212,7 @@ onUnmounted(() => {
   right: 2px;
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #fff;
-  font-size: 0.66em;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1334,37 +1220,21 @@ onUnmounted(() => {
 
 .input-add {
   width: 52px;
-  height: 52px;
-  border-radius: 9px;
-  border: 1px dashed var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text-muted);
-  font-size: 1.4em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
-.input-add:hover { border-color: var(--app-accent); color: var(--app-accent); }
+.input-add:hover { @apply text-ui-accent; }
 
 .generate-btn {
   margin-top: 2px;
-  padding: 10px 12px;
-  border: none;
-  border-radius: 10px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.92em;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
   transition: all 0.14s ease;
 }
 
 .generate-btn:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
-.generate-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.generate-btn:disabled { opacity: 0.5; @apply cursor-not-allowed; }
 
 .studio-main {
   flex: 1;
@@ -1396,27 +1266,19 @@ onUnmounted(() => {
   gap: 12px;
 }
 
-.workbench-result-head h3 { margin: 0; font-size: 0.92rem; color: var(--app-text-strong); }
+.workbench-result-head h3 { margin: 0; @apply text-ui-caption text-(--app-text-strong); }
 .workbench-result-count {
   margin-left: 8px;
-  font-size: 0.8em;
-  font-weight: 500;
-  color: var(--app-text-muted);
+  @apply text-ui-caption font-medium text-muted-foreground;
 }
 .workbench-result-actions { display: flex; gap: 8px; }
 
 .lib-like-btn {
-  padding: 6px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.8em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
-.lib-like-btn:hover { background: var(--app-accent-soft); color: var(--app-text-strong); }
+.lib-like-btn:hover { @apply text-(--app-text-strong); }
 
 .workbench-preview {
   flex: 1;
@@ -1438,16 +1300,10 @@ onUnmounted(() => {
   width: 60px;
   height: 60px;
   padding: 0;
-  border-radius: 10px;
   overflow: hidden;
-  border: 2px solid transparent;
-  background: var(--app-panel-subtle);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.12s ease;
 }
-
-.workbench-thumb:hover { border-color: var(--app-accent-glow); }
-.workbench-thumb.active { border-color: var(--app-accent); }
 .workbench-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .workbench-empty {
@@ -1457,13 +1313,12 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply text-muted-foreground text-center;
 }
 
-.workbench-empty-emoji { font-size: 2.4em; opacity: 0.6; }
-.workbench-empty p { margin: 0; font-size: 0.9em; }
-.workbench-empty-hint { font-size: 0.78em; color: var(--app-text-faint); }
+.workbench-empty-emoji { @apply text-[length:2.4em]; opacity: 0.6; }
+.workbench-empty p { margin: 0; @apply text-ui-caption; }
+.workbench-empty-hint { @apply text-ui-caption text-(--app-text-faint); }
 
 @media (max-width: 860px) {
   .studio-body { flex-direction: column; }

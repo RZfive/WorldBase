@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DailySuggestionSnapshot, WorkSuggestion } from '../../../../shared/daily-suggestion-types.js'
@@ -336,7 +337,7 @@ onBeforeUnmount(() => {
           <span class="ess-spinner" aria-hidden="true" />
           {{ $t('chatUi.suggestions.generating') }}
         </span>
-        <button
+        <UiButton variant="ghost" size="sm"
           v-else
           type="button"
           class="ess-link-btn"
@@ -345,8 +346,8 @@ onBeforeUnmount(() => {
           @click="emit('refresh')"
         >
           {{ $t('chatUi.suggestions.refresh') }}
-        </button>
-        <button type="button" class="ess-link-btn" @click="emit('openSettings')">{{ $t('chatUi.suggestions.settings') }}</button>
+        </UiButton>
+        <UiButton variant="ghost" size="sm" type="button" class="ess-link-btn" @click="emit('openSettings')">{{ $t('chatUi.suggestions.settings') }}</UiButton>
       </div>
     </div>
 
@@ -359,7 +360,7 @@ onBeforeUnmount(() => {
              hover chain (and any focus) so the card visibly collapsed back
              into the fan. Slot keys patch the same node in place. -->
         <template v-for="(card, index) in cards" :key="`${index}-${card.kind}`">
-          <button
+          <UiButton variant="card" size="row"
             v-if="card.kind === 'item'"
             type="button"
             class="ess-card"
@@ -402,9 +403,9 @@ onBeforeUnmount(() => {
                 @click="dismiss($event, index, card.item)"
               >×</span>
             </span>
-          </button>
+          </UiButton>
 
-          <button
+          <UiButton variant="card" size="row"
             v-else-if="card.kind === 'setup'"
             type="button"
             class="ess-card ess-card-setup"
@@ -422,9 +423,9 @@ onBeforeUnmount(() => {
               <span class="ess-setup-cta">{{ $t('chatUi.onboarding.noProvider.cta') }}</span>
               <span class="ess-setup-other" role="button" @click="setupProvider($event, 'browse')">{{ $t('chatUi.onboarding.noProvider.other') }}</span>
             </span>
-          </button>
+          </UiButton>
 
-          <button
+          <UiButton variant="card" size="row"
             v-else
             type="button"
             class="ess-card ess-card-enable"
@@ -438,19 +439,19 @@ onBeforeUnmount(() => {
             <span class="ess-enable-glyph" aria-hidden="true">＋</span>
             <span class="ess-card-title">{{ $t('chatUi.suggestions.enableCtaTitle') }}</span>
             <span class="ess-card-desc">{{ $t('chatUi.suggestions.enableCtaDesc') }}</span>
-          </button>
+          </UiButton>
         </template>
       </div>
     </div>
 
-    <button
+    <UiButton variant="secondary" size="sm"
       v-if="hiddenSuggestionCount > 0"
       type="button"
       class="ess-view-all"
       @click="allSuggestionsOpen = true"
     >
       {{ $t('chatUi.suggestions.viewAll', { count: hiddenSuggestionCount }) }}
-    </button>
+    </UiButton>
 
     <div v-if="allSuggestionsOpen" class="ess-all-backdrop" @click.self="allSuggestionsOpen = false">
         <section class="ess-all-panel" role="dialog" aria-modal="true" :aria-label="$t('chatUi.suggestions.allTitle')">
@@ -459,7 +460,7 @@ onBeforeUnmount(() => {
               <h2>{{ $t('chatUi.suggestions.allTitle') }}</h2>
               <p>{{ $t('chatUi.suggestions.allCount', { count: allSuggestionCount }) }}</p>
             </div>
-            <button type="button" class="ess-all-close" :aria-label="$t('chatUi.suggestions.closeAll')" @click="allSuggestionsOpen = false">×</button>
+            <UiButton variant="ghost" size="icon-sm" type="button" class="ess-all-close" :aria-label="$t('chatUi.suggestions.closeAll')" @click="allSuggestionsOpen = false">×</UiButton>
           </div>
           <div class="ess-all-groups">
             <section v-for="group in hiddenSuggestionGroups" :key="group.key" class="ess-all-group">
@@ -468,7 +469,7 @@ onBeforeUnmount(() => {
                 <span>{{ group.items.length }}</span>
               </h3>
               <div class="ess-all-grid">
-                <button
+                <UiButton variant="card" size="row"
                   v-for="item in group.items"
                   :key="item.id"
                   type="button"
@@ -506,7 +507,7 @@ onBeforeUnmount(() => {
                     <span v-else-if="group.key === 'daily' && featureLabel(item)" class="ess-foot-tag">{{ featureLabel(item) }}</span>
                     <span v-if="sceneSummary(item)" class="ess-scene always-visible">{{ sceneSummary(item) }}</span>
                   </span>
-                </button>
+                </UiButton>
               </div>
             </section>
           </div>
@@ -516,13 +517,15 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .ess-root {
   width: min(820px, 100%);
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding-top: 8px;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 /* ── Strip header ─────────────────────────────────────────────────────── */
@@ -543,34 +546,26 @@ onBeforeUnmount(() => {
 }
 
 .ess-strip-name {
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--app-text-soft);
-  letter-spacing: 0.02em;
+  @apply text-ui-caption font-semibold text-(--app-text-soft);
+  letter-spacing: normal;
 }
 
 .ess-strip-name.soft {
-  font-weight: 500;
-  color: var(--app-text-muted);
+  @apply font-medium text-muted-foreground;
 }
 
 .ess-strip-sep {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .ess-strip-theme {
-  font-size: 0.72rem;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .ess-badge-new {
   padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.64rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold;
+  letter-spacing: normal;
 }
 
 .ess-strip-actions {
@@ -580,22 +575,15 @@ onBeforeUnmount(() => {
 }
 
 .ess-link-btn {
-  padding: 4px 8px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 0.74rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .ess-link-btn:hover:not(:disabled) {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .ess-link-btn:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.5;
 }
 
@@ -603,14 +591,13 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.74rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .ess-spinner {
   width: 11px;
   height: 11px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 2px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
   border-top-color: var(--app-accent);
   animation: ess-spin 0.9s linear infinite;
@@ -623,8 +610,7 @@ onBeforeUnmount(() => {
 .ess-status-line {
   margin: -4px 0 0;
   padding: 0 6px;
-  font-size: 0.76rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 /* ── Hand ─────────────────────────────────────────────────────────────── */
@@ -642,18 +628,11 @@ onBeforeUnmount(() => {
 
 .ess-view-all {
   align-self: center;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 0.74rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .ess-view-all:hover {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .ess-all-backdrop {
@@ -670,10 +649,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 12px;
-  background: var(--app-panel);
-  color: var(--app-text);
-  box-shadow: 0 16px 42px rgba(15, 23, 42, 0.2);
+  @apply rounded-md [background:var(--app-panel)] text-foreground;
+  box-shadow: none;
 }
 
 .ess-all-head {
@@ -691,31 +668,22 @@ onBeforeUnmount(() => {
 }
 
 .ess-all-head h2 {
-  font-size: 1rem;
+  @apply text-ui-body;
   font-weight: 650;
 }
 
 .ess-all-head p {
   margin-top: 4px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .ess-all-close {
   width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 1.2rem;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .ess-all-close:hover {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .ess-all-groups {
@@ -732,15 +700,12 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 7px;
   margin: 0 0 6px;
-  color: var(--app-text-soft);
-  font-size: 0.76rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   font-weight: 650;
 }
 
 .ess-all-group h3 span {
-  color: var(--app-text-faint);
-  font-size: 0.68rem;
-  font-weight: 500;
+  @apply text-(--app-text-faint) text-ui-caption font-medium;
 }
 
 .ess-all-grid {
@@ -757,27 +722,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 4px;
   padding: 10px 11px 9px;
-  border: 1px solid color-mix(in srgb, var(--app-border-strong) 70%, transparent);
-  border-radius: 12px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.ess-all-card:hover,
-.ess-all-card:focus-visible {
-  border-color: color-mix(in srgb, var(--app-accent) 60%, var(--app-border-strong));
-  outline: none;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.1);
-}
-
-.ess-all-card.daily {
-  background: color-mix(in srgb, var(--app-accent-soft) 32%, var(--app-panel));
-}
-
-.ess-all-card.knowledge {
-  background: color-mix(in srgb, #f59e0b 10%, var(--app-panel));
+  @apply rounded-[14px] cursor-pointer;
 }
 
 .ess-all-card.fresh::before {
@@ -787,9 +732,6 @@ onBeforeUnmount(() => {
   right: 14px;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 22%, transparent);
 }
 
 .ess-all-tools {
@@ -819,25 +761,11 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 5px;
   padding: 12px 14px 11px;
-  border: 1px solid color-mix(in srgb, var(--app-border-strong) 70%, transparent);
-  border-radius: 16px;
-  /* Opaque base + tint layers. The tints below use `background-image` so
-     they never reset this colour: the earlier `background:` shorthands mixed
-     a low-alpha accent into the panel and the fanned cards behind bled
-     through as ghost text. No backdrop-filter here on purpose (8+ moving
-     blurred layers spiked GPU power on every hover frame). */
-  --ess-card-base: #ffffff;
-  background-color: var(--ess-card-base);
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.04)),
-    linear-gradient(color-mix(in srgb, var(--app-panel) 96%, transparent), color-mix(in srgb, var(--app-panel) 96%, transparent));
-  color: var(--app-text);
-  text-align: left;
-  cursor: pointer;
+  /* The shared card variant stays opaque so rotated neighbours cannot
+     bleed through. A faint edge separates overlapping flat surfaces. */
+  @apply rounded-[14px];
+  @apply cursor-pointer;
   transform-origin: 50% 100%;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.45),
-    0 6px 18px rgba(15, 23, 42, 0.08);
   transition:
     transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.26s ease,
@@ -845,54 +773,6 @@ onBeforeUnmount(() => {
   will-change: transform;
 }
 
-.ess-card.daily {
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.04)),
-    linear-gradient(color-mix(in srgb, var(--app-accent-soft) 40%, color-mix(in srgb, var(--app-panel) 96%, transparent)), color-mix(in srgb, var(--app-accent-soft) 40%, color-mix(in srgb, var(--app-panel) 96%, transparent)));
-}
-
-.ess-card.lifted {
-  border-color: color-mix(in srgb, var(--app-accent) 60%, var(--app-border-strong));
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.06)),
-    linear-gradient(color-mix(in srgb, var(--app-panel) 98%, transparent), color-mix(in srgb, var(--app-panel) 98%, transparent));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    0 22px 40px rgba(15, 23, 42, 0.18);
-}
-
-/* The app always stamps the resolved theme on <html>, so one dark selector suffices. */
-:root[data-theme='dark'] .ess-card {
-  /* rgba(15,23,42,.92) panel flattened onto the #0b1018 surface. */
-  --ess-card-base: #0f1629;
-  border-color: color-mix(in srgb, var(--app-border-strong) 80%, transparent);
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.015)),
-    linear-gradient(color-mix(in srgb, var(--app-panel) 96%, transparent), color-mix(in srgb, var(--app-panel) 96%, transparent));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 6px 18px rgba(0, 0, 0, 0.28);
-}
-
-:root[data-theme='dark'] .ess-card.daily {
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.015)),
-    linear-gradient(color-mix(in srgb, var(--app-accent-soft) 35%, color-mix(in srgb, var(--app-panel) 96%, transparent)), color-mix(in srgb, var(--app-accent-soft) 35%, color-mix(in srgb, var(--app-panel) 96%, transparent)));
-}
-
-:root[data-theme='dark'] .ess-card.lifted {
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.02)),
-    linear-gradient(color-mix(in srgb, var(--app-panel) 98%, transparent), color-mix(in srgb, var(--app-panel) 98%, transparent));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 22px 40px rgba(0, 0, 0, 0.45);
-}
-
-.ess-card:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 60%, transparent);
-  outline-offset: 2px;
-}
 
 .ess-card.fresh::before {
   content: '';
@@ -901,9 +781,6 @@ onBeforeUnmount(() => {
   right: 34px;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--app-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 22%, transparent);
 }
 
 .ess-card-top {
@@ -916,31 +793,22 @@ onBeforeUnmount(() => {
 
 .ess-chip {
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-soft);
-  font-size: 0.64rem;
-  font-weight: 600;
-  white-space: nowrap;
+  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption font-semibold whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
   max-width: 100%;
 }
 
 .ess-chip.daily {
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
+  @apply [background:var(--app-accent-soft)] text-ui-accent;
 }
 
 .ess-chip.muted {
-  font-weight: 500;
-  color: var(--app-text-faint);
+  @apply font-medium text-(--app-text-faint);
 }
 
 .ess-card-title {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
   line-height: 1.35;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -949,8 +817,7 @@ onBeforeUnmount(() => {
 }
 
 .ess-card-desc {
-  font-size: 0.72rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.45;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -968,20 +835,15 @@ onBeforeUnmount(() => {
 }
 
 .ess-foot-tag {
-  font-size: 0.66rem;
-  font-weight: 600;
-  color: var(--app-accent);
-  white-space: nowrap;
+  @apply text-ui-caption font-semibold text-ui-accent whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .ess-scene {
-  font-size: 0.64rem;
-  color: var(--app-text-faint);
-  white-space: nowrap;
+  @apply text-ui-caption text-(--app-text-faint) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
   max-height: 0;
   opacity: 0;
   transition: max-height 0.2s ease, opacity 0.2s ease;
@@ -1001,9 +863,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
-  color: var(--app-text-faint);
-  font-size: 0.95rem;
+  @apply rounded-[6px] text-(--app-text-faint) text-ui-body;
   line-height: 1;
   opacity: 0;
   transition: opacity 0.12s ease, background 0.12s ease;
@@ -1014,8 +874,7 @@ onBeforeUnmount(() => {
 }
 
 .ess-dismiss:hover {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply [background:var(--app-panel-subtle)] text-foreground;
 }
 
 /* Per-card tools (shuffle, dismiss) in the top-right corner, shown on lift. */
@@ -1039,43 +898,29 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
-  color: var(--app-text-faint);
-  font-size: 0.95rem;
+  @apply rounded-[6px] text-(--app-text-faint) text-ui-body;
   line-height: 1;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .ess-tool:hover {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply [background:var(--app-panel-subtle)] text-foreground;
 }
 
 .ess-tool.disabled {
   opacity: 0.4;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .ess-tool.disabled:hover {
   background: transparent;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 /* Knowledge cards: a warm tint so the group reads apart from tasks and tips. */
-.ess-card.knowledge {
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.04)),
-    linear-gradient(color-mix(in srgb, #f59e0b 12%, color-mix(in srgb, var(--app-panel) 84%, transparent)), color-mix(in srgb, #f59e0b 12%, color-mix(in srgb, var(--app-panel) 84%, transparent)));
-}
-
-:root[data-theme='dark'] .ess-card.knowledge {
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.015)),
-    linear-gradient(color-mix(in srgb, #f59e0b 14%, color-mix(in srgb, var(--app-panel) 80%, transparent)), color-mix(in srgb, #f59e0b 14%, color-mix(in srgb, var(--app-panel) 80%, transparent)));
-}
 
 .ess-card.knowledge .ess-card-title {
-  font-size: 0.9rem;
+  @apply text-ui-caption;
 }
 
 .ess-chip.knowledge {
@@ -1084,7 +929,7 @@ onBeforeUnmount(() => {
 }
 
 :root[data-theme='dark'] .ess-chip.knowledge {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
 }
 
 .ess-foot-tag.knowledge {
@@ -1092,21 +937,13 @@ onBeforeUnmount(() => {
 }
 
 :root[data-theme='dark'] .ess-foot-tag.knowledge {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
 }
 
 /* Setup card: no provider yet. Leads the hand and cannot be dismissed. */
-.ess-card-setup {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--app-accent) 55%, var(--app-border));
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0.04)),
-    linear-gradient(color-mix(in srgb, var(--app-accent-soft) 70%, color-mix(in srgb, var(--app-panel) 84%, transparent)), color-mix(in srgb, var(--app-accent-soft) 70%, color-mix(in srgb, var(--app-panel) 84%, transparent)));
-}
 
 .ess-chip.setup {
-  background: var(--app-accent);
-  color: #fff;
+  @apply [background:var(--app-accent)] text-[#fff];
 }
 
 .ess-setup-foot {
@@ -1117,33 +954,24 @@ onBeforeUnmount(() => {
 }
 
 .ess-setup-cta {
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--app-accent);
+  @apply text-ui-caption font-bold text-ui-accent;
 }
 
 .ess-setup-other {
-  font-size: 0.66rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .ess-setup-other:hover {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 /* Ghost card that opens Settings when daily picks are off. */
 .ess-card-enable {
   justify-content: center;
   align-items: center;
-  text-align: center;
   gap: 6px;
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
-  background-image:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.02)),
-    linear-gradient(color-mix(in srgb, var(--app-accent-soft) 50%, color-mix(in srgb, var(--app-panel) 80%, transparent)), color-mix(in srgb, var(--app-accent-soft) 50%, color-mix(in srgb, var(--app-panel) 80%, transparent)));
 }
 
 @media (max-width: 720px) {
@@ -1153,12 +981,11 @@ onBeforeUnmount(() => {
 }
 
 .ess-card-enable .ess-card-title {
-  color: var(--app-accent);
-  text-align: center;
+  @apply text-ui-accent text-center;
 }
 
 .ess-card-enable .ess-card-desc {
-  text-align: center;
+  @apply text-center;
   -webkit-line-clamp: 3;
 }
 
@@ -1168,10 +995,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.9rem;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-[length:0.9rem];
   line-height: 1;
 }
 </style>

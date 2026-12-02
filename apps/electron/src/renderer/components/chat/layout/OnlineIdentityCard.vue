@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import type { OnlineGroupBackground } from '../../../../shared/online-group-types.js'
 import {
@@ -17,6 +20,7 @@ const props = defineProps<{
   profile: IdentityProfile
   editable?: boolean
   compact?: boolean
+  tone?: 'profile' | 'plain'
   badge?: string
   badgeKind?: 'you' | 'owner' | 'admin' | 'agent'
   presence?: 'online' | 'offline'
@@ -38,7 +42,7 @@ const emit = defineEmits<{
 // reached through the pencil alone instead of the avatar and name.
 const editOnClick = computed(() => Boolean(props.editable) && !props.toggleable)
 
-const background = computed(() => onlineGroupBackgroundGradient(props.profile.background))
+const background = computed(() => props.tone === 'plain' ? 'var(--ui-field)' : onlineGroupBackgroundGradient(props.profile.background))
 const avatarText = computed(() => props.profile.avatar?.trim() || profileInitial(props.profile.displayName))
 const visibleTags = computed(() => (props.profile.tags || []).slice(0, props.compact ? 2 : 4))
 const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).length - visibleTags.value.length))
@@ -49,6 +53,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
     class="identity-card"
     :class="{
       compact: props.compact,
+      plain: props.tone === 'plain',
       toggleable: props.toggleable,
       folded: props.toggleable && !props.expanded
     }"
@@ -68,7 +73,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
       @click="editOnClick && emit('edit')"
     >
       <img v-if="avatarText.startsWith('data:image/')" :src="avatarText" alt="" />
-      <span v-else>{{ avatarText }}</span>
+      <span v-else><UiIconText :text="avatarText" /></span>
     </component>
     <div class="identity-main">
       <div class="identity-name-row">
@@ -108,18 +113,20 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
         <path d="M4.5 6.25L8 9.75l3.5-3.5" />
       </svg>
     </span>
-    <button
+    <UiButton variant="secondary" size="sm"
       v-if="props.editable"
       type="button"
       class="identity-edit-hint"
       :title="$t('onlineGroups.editIdentity')"
       :aria-label="$t('onlineGroups.editIdentity')"
       @click.stop="emit('edit')"
-    >✎</button>
+    ><UiIcon name="pencil" /></UiButton>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .identity-card {
   display: flex;
   align-items: center;
@@ -127,25 +134,24 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   min-width: 0;
   padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 75%, transparent);
-  border-radius: 13px;
-  color: var(--app-text-strong);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  @apply rounded-[13px] text-(--app-text-strong);
+  box-shadow: none;
 }
 .identity-card.compact {
   gap: 8px;
   padding: 7px 8px;
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 /* Fold trigger (member list). The card reads as one pressable row: the pencil
    inside stays an independent button, so the click that folds never reaches it. */
 .identity-card.toggleable {
   user-select: none;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .identity-card.toggleable:hover {
   border-color: rgba(255, 255, 255, 0.42);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 3px rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 .identity-card.toggleable:focus-visible {
   outline: 2px solid var(--app-accent);
@@ -156,7 +162,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
-  color: inherit;
+  @apply text-inherit;
 }
 .identity-fold-count {
   display: inline-flex;
@@ -165,10 +171,9 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   min-width: 19px;
   height: 17px;
   padding: 0 5px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.19);
-  font-size: 0.61rem;
-  font-weight: 700;
+  @apply text-ui-caption font-bold;
   font-variant-numeric: tabular-nums;
 }
 .identity-fold-caret {
@@ -187,24 +192,23 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   flex: 0 0 40px;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 12px;
+  @apply rounded-md;
   background: rgba(255, 255, 255, 0.22);
-  color: inherit;
+  @apply text-inherit;
   cursor: inherit;
   font: inherit;
-  font-size: 21px;
+  @apply text-[length:21px];
   overflow: hidden;
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 .compact .identity-avatar {
   width: 30px;
   height: 30px;
   flex-basis: 30px;
-  border-radius: 9px;
-  font-size: 16px;
+  @apply rounded-[9px] text-[length:16px];
 }
 button.identity-avatar {
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .identity-avatar img {
   width: 100%;
@@ -230,28 +234,25 @@ button.identity-avatar {
   padding: 0;
   border: none;
   background: transparent;
-  color: inherit;
+  @apply text-inherit;
   cursor: inherit;
   font: inherit;
-  font-size: 0.84rem;
+  @apply text-ui-caption;
   font-weight: 750;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-left text-ellipsis whitespace-nowrap;
 }
 button.identity-name {
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .compact .identity-name {
-  font-size: 0.76rem;
+  @apply text-ui-caption;
 }
 .identity-badge {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.19);
-  color: inherit;
-  font-size: 0.6rem;
+  @apply text-inherit text-ui-caption;
   font-weight: 650;
 }
 .identity-badge.owner {
@@ -266,21 +267,19 @@ button.identity-name {
   gap: 3px;
   flex: 0 0 auto;
   color: color-mix(in srgb, var(--app-text-strong) 70%, transparent);
-  font-size: 0.58rem;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
 }
 .identity-presence > span {
   width: 5px;
   height: 5px;
-  border-radius: 50%;
-  background: var(--app-text-faint);
+  @apply rounded-[50%] [background:var(--app-text-faint)];
 }
 .identity-presence.online {
-  color: #8de2ad;
+  @apply text-[#8de2ad];
 }
 .identity-presence.online > span {
   background: #3bb273;
-  box-shadow: 0 0 0 2px color-mix(in srgb, #3bb273 15%, transparent);
+  box-shadow: none;
 }
 .identity-tags {
   display: flex;
@@ -292,12 +291,10 @@ button.identity-name {
   max-width: 92px;
   overflow: hidden;
   padding: 1px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.18);
   color: color-mix(in srgb, var(--app-text-strong) 86%, transparent);
-  font-size: 0.62rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .identity-tag.more,
 .identity-tag.add {
@@ -305,27 +302,21 @@ button.identity-name {
 }
 .identity-edit-hint {
   flex: 0 0 auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: color-mix(in srgb, var(--app-text-strong) 62%, transparent);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
+  @apply cursor-pointer;
 }
 /* On a fold trigger the pencil is the only way in to identity editing, so it
    gets its own hit area to read as a separate control from the card. */
 .toggleable .identity-edit-hint {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 20px;
-  height: 20px;
-  border-radius: 6px;
   transition: background 0.16s ease, color 0.16s ease;
 }
 .toggleable .identity-edit-hint:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: inherit;
+  @apply text-inherit;
 }
+
+.identity-card.plain { border:0; border-radius:10px; padding:12px; }
+.identity-card.plain .identity-avatar { border:0; background:var(--ui-surface); color:var(--ui-ink); border-radius:9px; }
+.identity-card.plain .identity-tag { background:transparent; border:0; padding-left:0; color:var(--ui-muted); }
+.identity-card.plain .identity-edit-hint { width:28px; height:28px; padding:0; background:transparent; }
 </style>

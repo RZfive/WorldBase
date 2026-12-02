@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { ref, computed, watch, onMounted } from 'vue'
 
 interface DatabaseTableColumn {
@@ -147,13 +150,13 @@ onMounted(() => {
           <p class="dv-desc">{{ $t('settings.database.description') }}</p>
         </div>
         <div class="dv-list-actions">
-          <input
+          <UiInput as-child><input
             v-model="dbSearchQuery"
             type="text"
             :placeholder="$t('settings.database.searchPlaceholder')"
             class="dv-search"
-          />
-          <button class="dv-btn" @click="loadDatabases" :disabled="dbLoading">{{ $t('settings.database.refresh') }}</button>
+          /></UiInput>
+          <UiButton variant="secondary" size="sm" class="dv-btn" @click="loadDatabases" :disabled="dbLoading">{{ $t('settings.database.refresh') }}</UiButton>
         </div>
       </div>
 
@@ -174,7 +177,7 @@ onMounted(() => {
           @click="selectDatabase(db)"
         >
           <div class="dv-item-top">
-            <span class="dv-item-icon">{{ db.database === 'sqlite' ? '🗃️' : '📄' }}</span>
+            <span class="dv-item-icon"><UiIconText :text="db.database === 'sqlite' ? 'svg:database' : 'svg:document'" /></span>
             <div class="dv-item-info">
               <span class="dv-item-name">{{ db.projectName }}</span>
               <span class="dv-item-type">{{ db.database }} · {{ db.dbPath }}</span>
@@ -197,7 +200,7 @@ onMounted(() => {
     <!-- DB Detail / Table viewer -->
     <div v-else class="dv-detail">
       <div class="dv-detail-header">
-        <button class="dv-back" @click="backToDbList">{{ $t('settings.database.back') }}</button>
+        <UiButton variant="secondary" size="sm" class="dv-back" @click="backToDbList">{{ $t('settings.database.back') }}</UiButton>
         <div>
           <h3 class="dv-title">{{ selectedDb.projectName }}</h3>
           <span class="dv-detail-sub">{{ selectedDb.database }} · {{ selectedDb.dbPath }}</span>
@@ -256,8 +259,8 @@ onMounted(() => {
             <div class="dv-pagination">
               <span class="dv-page-info">{{ $t('settings.database.pageInfo', { total: tableTotal, page: tablePage, pages: totalPages }) }}</span>
               <div class="dv-page-btns">
-                <button class="dv-page-btn" :disabled="tablePage <= 1" @click="prevPage">{{ $t('settings.database.previousPage') }}</button>
-                <button class="dv-page-btn" :disabled="tablePage >= totalPages" @click="nextPage">{{ $t('settings.database.nextPage') }}</button>
+                <UiButton variant="secondary" size="sm" class="dv-page-btn" :disabled="tablePage <= 1" @click="prevPage">{{ $t('settings.database.previousPage') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="dv-page-btn" :disabled="tablePage >= totalPages" @click="nextPage">{{ $t('settings.database.nextPage') }}</UiButton>
               </div>
             </div>
           </template>
@@ -268,7 +271,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.dv-root { height: 100%; display: flex; flex-direction: column; overflow: hidden; color: var(--app-text); }
+@reference '../../../tailwind.css';
+
+.dv-root { height: 100%; display: flex; flex-direction: column; overflow: hidden; @apply text-foreground; }
 
 /* ── List View ── */
 .dv-list { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
@@ -276,58 +281,52 @@ onMounted(() => {
   display: flex; align-items: flex-start; justify-content: space-between;
   padding: 20px 28px 0; flex-shrink: 0; gap: 16px;
 }
-.dv-title { margin: 0 0 4px; font-size: 1.1em; color: var(--app-text-strong); }
-.dv-desc { margin: 0; font-size: 0.85em; color: var(--app-text-muted); }
+.dv-title { margin: 0 0 4px; @apply text-ui-dialog text-(--app-text-strong); }
+.dv-desc { margin: 0; @apply text-ui-caption text-muted-foreground; }
 .dv-list-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 
 .dv-search {
-  background: var(--app-input-bg); border: 1px solid var(--app-border); border-radius: 8px;
-  color: var(--app-text); padding: 7px 14px; font-size: 0.85em; outline: none;
   width: 200px; transition: border-color 0.15s;
 }
-.dv-search:focus { border-color: var(--app-accent); }
-.dv-search::placeholder { color: var(--app-text-faint); }
 
 .dv-btn {
-  padding: 7px 14px; background: var(--app-panel-muted); border: 1px solid var(--app-border);
-  border-radius: 8px; color: var(--app-text); font-size: 0.82em; cursor: pointer;
+  @apply cursor-pointer;
 }
-.dv-btn:hover { background: var(--app-panel); }
-.dv-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dv-btn:disabled { opacity: 0.5; @apply cursor-not-allowed; }
 
-.dv-separator { height: 1px; background: var(--app-border); margin: 16px 28px; flex-shrink: 0; }
+.dv-separator { height: 1px; @apply [background:var(--app-border)]; margin: 16px 28px; flex-shrink: 0; }
 
 .dv-empty {
-  text-align: center; padding: 40px 20px; color: var(--app-text-muted); flex: 1;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 0.9em;
+  @apply text-center; padding: 40px 20px; @apply text-muted-foreground; flex: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; @apply text-ui-caption;
 }
 .dv-error { color: var(--app-danger, #ef4444); }
-.dv-empty-hint { font-size: 0.82em; color: var(--app-text-faint); margin-top: 6px; }
+.dv-empty-hint { @apply text-ui-caption text-(--app-text-faint); margin-top: 6px; }
 
 .dv-items { flex: 1; overflow-y: auto; padding: 0 28px 20px; display: flex; flex-direction: column; }
 
 .dv-item {
   padding: 12px 4px; border-bottom: 1px solid var(--app-border);
-  cursor: pointer; transition: background 0.12s;
+  @apply cursor-pointer; transition: background 0.12s;
 }
 .dv-item:last-child { border-bottom: none; }
-.dv-item:hover { background: var(--app-panel-muted); }
+.dv-item:hover { @apply [background:var(--app-panel-muted)]; }
 
 .dv-item-top { display: flex; align-items: center; gap: 12px; }
-.dv-item-icon { font-size: 1.3em; flex-shrink: 0; }
+.dv-item-icon { @apply text-[length:1.3em]; flex-shrink: 0; }
 .dv-item-info { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.dv-item-name { font-size: 0.92em; font-weight: 500; color: var(--app-text); }
-.dv-item-type { font-size: 0.78em; color: var(--app-text-muted); }
-.dv-item-arrow { font-size: 1.1em; color: var(--app-text-faint); flex-shrink: 0; }
+.dv-item-name { @apply text-ui-caption font-medium text-foreground; }
+.dv-item-type { @apply text-ui-caption text-muted-foreground; }
+.dv-item-arrow { @apply text-ui-dialog text-(--app-text-faint); flex-shrink: 0; }
 
 .dv-item-tables { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-left: 44px; }
 .dv-tag {
-  background: var(--app-panel-muted); border-radius: 6px;
-  padding: 2px 8px; font-size: 0.75em; color: var(--app-text-soft);
+  @apply [background:var(--app-panel-muted)] rounded-[6px];
+  padding: 2px 8px; @apply text-ui-caption text-(--app-text-soft);
 }
-.dv-tag small { color: var(--app-text-faint); margin-left: 2px; }
-.dv-tag-more { color: var(--app-accent); }
-.dv-item-no-tables { font-size: 0.78em; color: var(--app-text-faint); margin-top: 6px; padding-left: 44px; }
+.dv-tag small { @apply text-(--app-text-faint); margin-left: 2px; }
+.dv-tag-more { @apply text-ui-accent; }
+.dv-item-no-tables { @apply text-ui-caption text-(--app-text-faint); margin-top: 6px; padding-left: 44px; }
 
 /* ── Detail View ── */
 .dv-detail { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
@@ -335,12 +334,10 @@ onMounted(() => {
   display: flex; align-items: center; gap: 14px;
   padding: 14px 28px; border-bottom: 1px solid var(--app-border); flex-shrink: 0;
 }
-.dv-detail-sub { font-size: 0.78em; color: var(--app-text-muted); }
-.dv-back {
-  background: none; border: 1px solid var(--app-border); border-radius: 8px;
-  color: var(--app-text); padding: 6px 14px; font-size: 0.82em; cursor: pointer;
+.dv-detail-sub { @apply text-ui-caption text-muted-foreground; }
+.dv-back { @apply cursor-pointer;
 }
-.dv-back:hover { background: var(--app-panel-muted); color: var(--app-text-strong); }
+.dv-back:hover { @apply text-(--app-text-strong); }
 
 .dv-detail-layout { flex: 1; display: flex; overflow: hidden; }
 
@@ -349,25 +346,25 @@ onMounted(() => {
   overflow-y: auto; flex-shrink: 0;
 }
 .dv-sidebar-title {
-  padding: 12px 16px; font-size: 0.82em; color: var(--app-text-muted); font-weight: 500;
+  padding: 12px 16px; @apply text-ui-caption text-muted-foreground font-medium;
   border-bottom: 1px solid var(--app-border);
 }
 .dv-sidebar-item {
-  padding: 10px 16px; cursor: pointer; transition: background 0.12s;
+  padding: 10px 16px; @apply cursor-pointer; transition: background 0.12s;
   display: flex; justify-content: space-between; align-items: center;
   border-bottom: 1px solid var(--app-border);
 }
-.dv-sidebar-item:hover { background: var(--app-panel-muted); }
-.dv-sidebar-item.active { background: var(--app-panel-muted); color: var(--app-accent); }
-.dv-sidebar-name { font-size: 0.85em; color: var(--app-text); }
-.dv-sidebar-item.active .dv-sidebar-name { color: var(--app-accent); }
-.dv-sidebar-count { font-size: 0.72em; color: var(--app-text-muted); }
-.dv-sidebar-empty { padding: 20px 16px; text-align: center; color: var(--app-text-faint); font-size: 0.82em; }
+.dv-sidebar-item:hover { @apply [background:var(--app-panel-muted)]; }
+.dv-sidebar-item.active { @apply [background:var(--app-panel-muted)] text-ui-accent; }
+.dv-sidebar-name { @apply text-ui-caption text-foreground; }
+.dv-sidebar-item.active .dv-sidebar-name { @apply text-ui-accent; }
+.dv-sidebar-count { @apply text-ui-caption text-muted-foreground; }
+.dv-sidebar-empty { padding: 20px 16px; @apply text-center text-(--app-text-faint) text-ui-caption; }
 
 .dv-content { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .dv-placeholder {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  color: var(--app-text-faint); font-size: 0.9em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .dv-schema {
@@ -375,42 +372,41 @@ onMounted(() => {
   border-bottom: 1px solid var(--app-border); flex-shrink: 0;
   flex-wrap: wrap; overflow-x: auto;
 }
-.dv-schema-label { font-size: 0.78em; color: var(--app-text-muted); margin-right: 4px; }
+.dv-schema-label { @apply text-ui-caption text-muted-foreground; margin-right: 4px; }
 .dv-col {
-  background: var(--app-panel-muted); border-radius: 6px;
-  padding: 2px 8px; font-size: 0.75em; color: var(--app-text-soft); white-space: nowrap;
+  @apply [background:var(--app-panel-muted)] rounded-[6px];
+  padding: 2px 8px; @apply text-ui-caption text-(--app-text-soft) whitespace-nowrap;
 }
-.dv-col.pk { color: var(--app-accent); }
-.dv-col small { color: var(--app-text-faint); margin-left: 4px; font-size: 0.9em; }
+.dv-col.pk { @apply text-ui-accent; }
+.dv-col small { @apply text-(--app-text-faint); margin-left: 4px; @apply text-ui-caption; }
 
 .dv-loading {
   flex: 1; display: flex; align-items: center; justify-content: center;
-  color: var(--app-text-muted); font-size: 0.88em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .dv-table-wrap { flex: 1; overflow: auto; }
-.dv-table { width: 100%; border-collapse: collapse; font-size: 0.82em; }
+.dv-table { width: 100%; border-collapse: collapse; @apply text-ui-caption; }
 .dv-table th {
-  text-align: left; padding: 8px 12px; color: var(--app-text-muted);
-  border-bottom: 1px solid var(--app-border); font-weight: 500;
-  position: sticky; top: 0; background: var(--app-panel); z-index: 1;
+  @apply text-left; padding: 8px 12px; @apply text-muted-foreground;
+  border-bottom: 1px solid var(--app-border); @apply font-medium;
+  position: sticky; top: 0; @apply [background:var(--app-panel)]; z-index: 1;
 }
 .dv-table td {
-  padding: 7px 12px; border-bottom: 1px solid var(--app-border); color: var(--app-text-soft);
-  max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 7px 12px; border-bottom: 1px solid var(--app-border); @apply text-(--app-text-soft);
+  max-width: 300px; overflow: hidden; @apply text-ellipsis whitespace-nowrap;
 }
-.dv-table tr:hover td { background: var(--app-panel-muted); }
+.dv-table tr:hover td { @apply [background:var(--app-panel-muted)]; }
 
 .dv-pagination {
   display: flex; align-items: center; justify-content: space-between;
   padding: 10px 16px; border-top: 1px solid var(--app-border); flex-shrink: 0;
 }
-.dv-page-info { font-size: 0.78em; color: var(--app-text-muted); }
+.dv-page-info { @apply text-ui-caption text-muted-foreground; }
 .dv-page-btns { display: flex; gap: 6px; }
 .dv-page-btn {
-  padding: 4px 12px; background: var(--app-panel-muted); border: 1px solid var(--app-border);
-  border-radius: 8px; color: var(--app-text); font-size: 0.78em; cursor: pointer;
+  @apply cursor-pointer;
 }
-.dv-page-btn:hover:not(:disabled) { background: var(--app-panel); color: var(--app-text-strong); }
-.dv-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.dv-page-btn:hover:not(:disabled) { @apply text-(--app-text-strong); }
+.dv-page-btn:disabled { opacity: 0.4; @apply cursor-not-allowed; }
 </style>

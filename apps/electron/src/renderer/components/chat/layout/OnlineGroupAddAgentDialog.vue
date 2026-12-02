@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LocalAgentProfile } from '../../../../shared/local-agent-types'
@@ -98,7 +103,7 @@ function offer (): void {
       kind: 'agent' as const,
       id: agent.id,
       name: agent.name,
-      icon: agent.icon || '🤖',
+      icon: agent.icon || 'svg:bot',
       description: (agent.description || '').trim(),
       detail: (agent.description || '').trim()
     })),
@@ -345,12 +350,12 @@ watch(() => props.open, (open) => {
 
 <template>
   <Teleport to="body">
-    <div
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.group && !noteOpen)" @close="emit('close')"><template #title v-if="props.open && props.group && !noteOpen">{{ $t('onlineGroups.addAgentTitle') }}</template><div
       v-if="props.open && props.group && !noteOpen"
       class="add-agent-backdrop"
       @click.self="emit('close')"
     >
-      <section
+      <UiDialogSurface><section
         class="add-agent-dialog"
         role="dialog"
         aria-modal="true"
@@ -361,23 +366,23 @@ watch(() => props.open, (open) => {
             <strong>{{ $t('onlineGroups.addAgentTitle') }}</strong>
             <small>{{ $t('onlineGroups.addAgentScope', { group: props.group.name }) }}</small>
           </div>
-          <button type="button" :aria-label="$t('common.close')" @click="emit('close')">
+          <UiButton variant="secondary" size="sm" type="button" :aria-label="$t('common.close')" @click="emit('close')">
             <SidebarIcon name="close" :size="12" />
-          </button>
+          </UiButton>
         </header>
 
         <!-- The search, the hint and the list: the list alone scrolls. -->
         <div class="add-agent-body">
           <label class="add-agent-search">
             <SidebarIcon class="add-agent-search-icon" name="search" :size="13" />
-            <input
+            <UiInput as-child><input
               ref="searchEl"
               v-model="query"
               type="search"
               :placeholder="$t('onlineGroups.addAgentSearchPlaceholder')"
               @keydown="onSearchKeydown"
-            >
-            <button
+            ></UiInput>
+            <UiButton variant="ghost" size="icon-sm"
               v-if="query"
               class="add-agent-search-clear"
               type="button"
@@ -385,7 +390,7 @@ watch(() => props.open, (open) => {
               @click.prevent.stop="clearSearch"
             >
               <SidebarIcon name="close" :size="10" />
-            </button>
+            </UiButton>
           </label>
 
           <!-- What adding means, in its place while all goes well. -->
@@ -402,7 +407,7 @@ watch(() => props.open, (open) => {
                 :class="{ active: isActive(row), joined: isJoined(row) }"
                 :data-active="isActive(row) ? 'true' : undefined"
               >
-                <span class="add-agent-avatar" aria-hidden="true">{{ row.icon }}</span>
+                <span class="add-agent-avatar" aria-hidden="true"><UiIconText :text="row.icon" /></span>
                 <div class="add-agent-copy">
                   <strong :title="row.name">{{ row.name }}</strong>
                   <small v-if="row.description" :title="row.detail || undefined">{{ row.description }}</small>
@@ -412,7 +417,7 @@ watch(() => props.open, (open) => {
                 <span v-if="isJoined(row)" class="add-agent-joined">
                   <span aria-hidden="true">✓</span>{{ $t('onlineGroups.addAgentAdded') }}
                 </span>
-                <button
+                <UiButton variant="secondary" size="sm"
                   v-else
                   class="add-agent-add"
                   type="button"
@@ -420,7 +425,7 @@ watch(() => props.open, (open) => {
                   @click="act(row)"
                 >
                   {{ addingId === row.id ? $t('onlineGroups.addAgentAdding') : $t('onlineGroups.addAgentAction') }}
-                </button>
+                </UiButton>
               </div>
               <p v-for="note in section.notes" :key="note" class="add-agent-empty">{{ note }}</p>
             </section>
@@ -431,10 +436,10 @@ watch(() => props.open, (open) => {
 
         <footer class="add-agent-actions">
           <span class="add-agent-keys">{{ $t('onlineGroups.addAgentKeysHint') }}</span>
-          <button class="add-agent-done" type="button" @click="emit('close')">{{ $t('onlineGroups.addAgentDone') }}</button>
+          <UiButton variant="secondary" size="sm" class="add-agent-done" type="button" @click="emit('close')">{{ $t('onlineGroups.addAgentDone') }}</UiButton>
         </footer>
-      </section>
-    </div>
+      </section></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 
   <OnlineGroupCliAgentDialog
@@ -448,6 +453,8 @@ watch(() => props.open, (open) => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .add-agent-backdrop {
   position: fixed;
   inset: 0;
@@ -457,7 +464,7 @@ watch(() => props.open, (open) => {
   justify-content: center;
   padding: 24px;
   background: rgba(11, 18, 28, 0.46);
-  backdrop-filter: blur(5px);
+  backdrop-filter: none;
 }
 .add-agent-dialog {
   display: flex;
@@ -466,10 +473,9 @@ watch(() => props.open, (open) => {
   max-height: min(720px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  border-radius: 18px;
-  background: var(--app-panel);
-  box-shadow: 0 26px 80px rgba(5, 13, 23, 0.4);
-  color: var(--app-text);
+  @apply rounded-[18px] [background:var(--app-panel)];
+  box-shadow: none;
+  @apply text-foreground;
 }
 .add-agent-head {
   display: flex;
@@ -487,33 +493,20 @@ watch(() => props.open, (open) => {
   min-width: 0;
 }
 .add-agent-head strong {
-  font-size: 0.86rem;
+  @apply text-ui-caption;
 }
 .add-agent-head small {
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .add-agent-head button {
   display: inline-flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
+  @apply cursor-pointer;
 }
 .add-agent-head button:hover {
-  border-color: var(--app-border-strong);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 /* The search and the line under it stay put; only the list below them scrolls. */
 .add-agent-body {
@@ -533,32 +526,21 @@ watch(() => props.open, (open) => {
   min-height: 34px;
   padding: 0 9px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-input-bg);
+  @apply rounded-[10px] [background:var(--app-input-bg)];
   cursor: text;
 }
 .add-agent-search:focus-within {
   border-color: var(--app-accent-strong);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-soft) 55%, transparent);
+  box-shadow: none;
 }
 .add-agent-search-icon {
   display: inline-flex;
   flex: 0 0 auto;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 .add-agent-search input {
   flex: 1;
   min-width: 0;
-  height: 32px;
-  border: none;
-  background: transparent;
-  color: var(--app-text);
-  font: inherit;
-  font-size: 0.78rem;
-  outline: none;
-}
-.add-agent-search input::placeholder {
-  color: var(--app-text-faint);
 }
 /* Cleared by the button on the right, which keeps its place; the browser's own cross comes and goes. */
 .add-agent-search input::-webkit-search-cancel-button {
@@ -567,36 +549,27 @@ watch(() => props.open, (open) => {
 .add-agent-search-clear {
   display: inline-flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
   width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .add-agent-search-clear:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 .add-agent-hint,
 .add-agent-banner {
   flex: 0 0 auto;
   margin: 0;
-  font-size: 0.7rem;
+  @apply text-ui-caption;
   line-height: 1.5;
 }
 .add-agent-hint {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 .add-agent-banner.error {
   padding: 6px 10px;
-  border-radius: 8px;
+  @apply rounded-sm;
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 /* Room on the sides for a row's own border and background, which must not be clipped. */
 .add-agent-list {
@@ -621,8 +594,7 @@ watch(() => props.open, (open) => {
 .add-agent-section h3 {
   margin: 0;
   padding: 0 8px;
-  color: var(--app-text-muted);
-  font-size: 0.74rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .add-agent-row {
   display: flex;
@@ -631,7 +603,7 @@ watch(() => props.open, (open) => {
   min-width: 0;
   padding: 7px 9px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  @apply rounded-md;
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 /* Lit for the mouse over it, and for the row the arrow keys are on. A joined row has nothing left to press, so it is not lit. */
@@ -647,9 +619,7 @@ watch(() => props.open, (open) => {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  font-size: 1.02rem;
+  @apply rounded-[10px] [background:var(--app-panel-muted)] text-[length:1.02rem];
 }
 .add-agent-copy {
   display: flex;
@@ -660,16 +630,13 @@ watch(() => props.open, (open) => {
 }
 .add-agent-copy strong {
   overflow: hidden;
-  font-size: 0.8rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 /* Two lines at most: the rest is on hover. */
 .add-agent-copy small {
   display: -webkit-box;
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.7rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.4;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -678,30 +645,19 @@ watch(() => props.open, (open) => {
 .add-agent-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 .add-agent-add {
   flex: 0 0 auto;
   min-width: 60px;
-  padding: 5px 11px;
-  border: 1px solid var(--app-accent-strong);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-accent-strong);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.72rem;
-  font-weight: 600;
-}
-.add-agent-add:hover:not(:disabled) {
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 .add-agent-add:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.55;
 }
 /* In the group now: said where the button was, and nothing left to press. */
@@ -711,21 +667,18 @@ watch(() => props.open, (open) => {
   align-items: center;
   gap: 4px;
   padding-right: 4px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
-  font-weight: 600;
+  @apply text-muted-foreground text-ui-caption font-semibold;
 }
 .add-agent-row.joined .add-agent-avatar {
   opacity: 0.6;
 }
 .add-agent-row.joined .add-agent-copy strong {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 .add-agent-empty {
   margin: 0;
   padding: 0 8px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.5;
 }
 .add-agent-actions {
@@ -739,19 +692,11 @@ watch(() => props.open, (open) => {
 .add-agent-keys {
   flex: 1;
   min-width: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .add-agent-done {
   min-width: 72px;
-  padding: 7px 14px;
-  border: 1px solid var(--app-accent-strong);
-  border-radius: 9px;
-  background: var(--app-accent-strong);
-  color: var(--app-accent-contrast, #fff);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.74rem;
+  @apply cursor-pointer;
 }
 .add-agent-done:hover {
   filter: brightness(1.06);

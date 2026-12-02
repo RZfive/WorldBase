@@ -311,6 +311,8 @@ function isInnerContentStreaming (block: ContentBlockModel, index: number): bool
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .tool-group-body {
   display: flex;
   flex-direction: column;
@@ -323,7 +325,7 @@ function isInnerContentStreaming (block: ContentBlockModel, index: number): bool
 
 .tool-group-ticker-sep {
   flex: 0 0 auto;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .tool-group-ticker {
@@ -334,8 +336,7 @@ function isInnerContentStreaming (block: ContentBlockModel, index: number): bool
 /* Narration folded into the trace reads as commentary, not as the answer —
    keep it visually quieter than the trailing content block outside. */
 .tool-group-narration {
-  font-size: 0.92em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 /* Narration snippets are not standalone answers; per-paragraph export

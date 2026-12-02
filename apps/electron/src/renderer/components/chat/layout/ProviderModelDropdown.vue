@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -344,7 +347,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <button
+  <UiButton as-child variant="secondary" size="sm"><button
     ref="triggerRef"
     class="provider-model-trigger"
     :class="{ open, disabled }"
@@ -357,11 +360,11 @@ onBeforeUnmount(() => {
     <svg class="provider-model-caret" width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-  </button>
+  </button></UiButton>
 
   <Teleport to="body">
-    <div
-      v-if="open"
+    <UiFloatingSurface v-if="open"><div
+
       ref="panelRef"
       class="provider-model-panel"
       :style="panelStyle"
@@ -370,7 +373,7 @@ onBeforeUnmount(() => {
     >
       <div class="provider-model-main">
         <div class="provider-model-providers-column">
-          <button
+          <UiButton variant="secondary" size="sm"
             v-for="provider in providers"
             :key="provider.id"
             class="provider-model-provider"
@@ -385,7 +388,7 @@ onBeforeUnmount(() => {
             <svg class="provider-model-provider-caret" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-          </button>
+          </UiButton>
         </div>
 
         <div class="provider-model-models-column">
@@ -404,7 +407,7 @@ onBeforeUnmount(() => {
             @keydown="handleModelKeydown"
           >
             <div class="provider-model-list-content" :style="{ height: `${currentExpandedProvider.models.length * MODEL_ROW_HEIGHT}px` }">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="{ model, index } in visibleModels"
                 :key="model"
                 class="provider-model-item"
@@ -423,7 +426,7 @@ onBeforeUnmount(() => {
                 <svg v-if="currentExpandedProvider.id === activeProviderId && model === selectedModel" class="provider-model-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
-              </button>
+              </UiButton>
             </div>
           </div>
 
@@ -443,7 +446,7 @@ onBeforeUnmount(() => {
               :style="strengthThumbStyle"
               aria-hidden="true"
             ></span>
-            <button
+            <UiButton variant="ghost" size="row"
               v-for="level in tuningReasoningLevels"
               :key="level"
               type="button"
@@ -453,7 +456,7 @@ onBeforeUnmount(() => {
               @click="selectReasoningLevel(level)"
             >
             {{ level }}
-          </button>
+          </UiButton>
           </div>
         </div>
         <div class="provider-model-tuning-cell provider-model-tuning-temp">
@@ -461,7 +464,7 @@ onBeforeUnmount(() => {
             {{ $t('chatUi.modelTemperature') }}
             <span class="provider-model-tuning-value">{{ effectiveTuningTemperature.toFixed(1) }}</span>
           </span>
-          <input
+          <UiInput as-child><input
             class="provider-model-slider"
             type="range"
             :min="TUNING_TEMPERATURE_MIN"
@@ -470,14 +473,16 @@ onBeforeUnmount(() => {
             :value="effectiveTuningTemperature"
             :style="{ '--tuning-slider-fill': temperatureSliderFill }"
             @input="onTuningTemperatureInput"
-          />
+          /></UiInput>
         </div>
       </div>
-    </div>
+    </div></UiFloatingSurface>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .provider-model-trigger {
   display: inline-flex;
   align-items: center;
@@ -485,12 +490,9 @@ onBeforeUnmount(() => {
   height: 28px;
   max-width: 220px;
   padding: 0 8px;
-  border-radius: 6px;
+  @apply rounded-[6px];
   border: 1px solid var(--app-input-border);
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font-size: 0.76em;
-  cursor: pointer;
+  @apply [background:var(--app-input-bg)] text-foreground text-ui-caption cursor-pointer;
   transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 
@@ -501,24 +503,23 @@ onBeforeUnmount(() => {
 .provider-model-trigger:focus {
   outline: none;
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .provider-model-trigger.open {
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .provider-model-trigger.disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .provider-model-value {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .provider-model-caret {
@@ -538,10 +539,8 @@ onBeforeUnmount(() => {
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 12px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
-  backdrop-filter: blur(20px);
+  @apply rounded-md [background:var(--app-panel-strong)];
+  backdrop-filter: none;
 }
 
 .provider-model-main {
@@ -579,15 +578,11 @@ onBeforeUnmount(() => {
   align-items: baseline;
   gap: 5px;
   flex: 0 0 auto;
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: var(--app-text-soft);
-  white-space: nowrap;
+  @apply text-ui-caption font-semibold text-(--app-text-soft) whitespace-nowrap;
 }
 
 .provider-model-tuning-value {
-  color: var(--app-accent);
-  font-weight: 700;
+  @apply text-ui-accent font-bold;
   font-variant-numeric: tabular-nums;
 }
 
@@ -600,8 +595,7 @@ onBeforeUnmount(() => {
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-input-bg);
+  @apply rounded-sm [background:var(--app-input-bg)];
   flex: 0 0 auto;
 }
 
@@ -609,8 +603,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   left: 0;
-  border-radius: 6px;
-  background: var(--app-accent);
+  @apply rounded-[6px] [background:var(--app-accent)];
   pointer-events: none;
   transition: transform 0.24s cubic-bezier(0.33, 1, 0.68, 1),
     width 0.24s cubic-bezier(0.33, 1, 0.68, 1),
@@ -621,31 +614,23 @@ onBeforeUnmount(() => {
 .provider-model-strength-option {
   position: relative;
   z-index: 1;
-  border: none;
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
-  line-height: 1.2;
   padding: 4px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
   flex: 0 0 auto;
   width: auto;
   transition: color 0.18s ease;
 }
 
 .provider-model-strength-option:hover:not(:disabled) {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .provider-model-strength-option.on {
-  color: #fff;
-  font-weight: 600;
+  @apply text-[#fff];
 }
 
 .provider-model-strength-option:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.55;
 }
 
@@ -657,21 +642,21 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: transparent;
   appearance: none;
   -webkit-appearance: none;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .provider-model-slider:disabled {
   opacity: 0.48;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .provider-model-slider::-webkit-slider-runnable-track {
   height: 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -685,17 +670,17 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
   margin-top: -2px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
-  background: var(--app-panel-strong);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
+  @apply [background:var(--app-panel-strong)];
+  box-shadow: none;
   -webkit-appearance: none;
   appearance: none;
 }
 
 .provider-model-slider::-moz-range-track {
   height: 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -708,10 +693,10 @@ onBeforeUnmount(() => {
 .provider-model-slider::-moz-range-thumb {
   width: 12px;
   height: 12px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
-  background: var(--app-panel-strong);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
+  @apply [background:var(--app-panel-strong)];
+  box-shadow: none;
 }
 
 .provider-model-providers-column,
@@ -736,8 +721,7 @@ onBeforeUnmount(() => {
 .provider-model-providers-column::-webkit-scrollbar-thumb,
 .provider-model-models-column::-webkit-scrollbar-thumb,
 .provider-model-list::-webkit-scrollbar-thumb {
-  background: var(--app-scrollbar);
-  border-radius: 3px;
+  @apply [background:var(--app-scrollbar)] rounded-[3px];
 }
 
 .provider-model-providers-column {
@@ -760,29 +744,12 @@ onBeforeUnmount(() => {
 .provider-model-provider,
 .provider-model-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
   width: 100%;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.provider-model-provider {
-  padding: 8px 10px;
-}
-
-.provider-model-provider:hover,
-.provider-model-provider.active {
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .provider-model-provider.selected .provider-model-provider-name {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .provider-model-provider-name,
@@ -790,12 +757,11 @@ onBeforeUnmount(() => {
 .provider-model-item-label {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .provider-model-provider-name {
-  font-size: 0.8rem;
+  @apply text-ui-caption;
 }
 
 .provider-model-provider-caret {
@@ -805,9 +771,7 @@ onBeforeUnmount(() => {
 
 .provider-model-models-heading {
   padding: 8px 10px 10px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--app-text-muted);
+  @apply text-ui-caption font-semibold text-muted-foreground;
 }
 
 .provider-model-list {
@@ -830,28 +794,29 @@ onBeforeUnmount(() => {
   padding: 8px 10px;
 }
 
-.provider-model-item:hover,
-.provider-model-item.selected {
-  background: color-mix(in srgb, var(--app-accent-soft) 88%, transparent);
-}
-
 .provider-model-item.selected .provider-model-item-label {
-  color: var(--app-accent-strong);
-  font-weight: 600;
+  @apply text-(--app-accent-strong) font-semibold;
 }
 
 .provider-model-item-label {
-  font-size: 0.8rem;
+  @apply text-ui-caption;
 }
 
 .provider-model-check {
   flex-shrink: 0;
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .provider-model-empty {
   padding: 8px 10px;
-  font-size: 0.74rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
+
+.provider-model-trigger[data-slot='button'] { height:36px; padding:0 12px; border:0; border-radius:10px; background:var(--ui-field); color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; line-height:20px; }
+.provider-model-trigger[data-slot='button']:hover:not(:disabled) { background:var(--ui-field-hover); }
+.provider-model-trigger[data-slot='button']:focus, .provider-model-trigger[data-slot='button'].open { border:0; box-shadow:none; }
+.provider-model-trigger[data-slot='button']:focus-visible { outline:1px solid var(--ui-check-border); outline-offset:2px; }
+.provider-model-panel .provider-model-providers { background:var(--ui-canvas); border-color:var(--ui-stroke); }
+.provider-model-panel .provider-model-provider.selected, .provider-model-panel .provider-model-item.selected { background:var(--ui-field); color:var(--ui-ink); }
+
 </style>
