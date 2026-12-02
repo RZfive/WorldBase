@@ -117,8 +117,13 @@ async function submit (): Promise<void> {
   try {
     // Electron's bridge structured-clones its arguments and rejects the Proxy
     // a Vue reactive value is, so only plain data goes across.
-    await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim(), wantedName.value)
+    const added = await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim(), wantedName.value)
     emit('added')
+    const missed = added.deliveryErrors?.length || 0
+    if (missed > 0) {
+      error.value = t('onlineGroups.deliveryPartial', { count: missed })
+      return
+    }
     emit('close')
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : String(caught)

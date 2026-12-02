@@ -75,12 +75,13 @@ fn waiting_with(answerable_by: &[String]) -> Value {
 }
 
 /// The group and the token somebody needs once they are in.
-fn admission(group: &GroupRecord) -> Value {
+fn admission(group: &GroupRecord, delivery_errors: Vec<String>) -> Value {
     json!({
         "accepted": true,
         "approved": true,
         "group": group.view(),
         "accessToken": group.access_token,
+        "deliveryErrors": delivery_errors,
     })
 }
 
@@ -410,6 +411,10 @@ impl Shared {
             .map_err(|_| GroupError::internal("the request could not be shown"))?;
         if let Some(fields) = value.as_object_mut() {
             fields.insert("group".to_string(), group.view());
+            fields.insert(
+                "deliveryErrors".to_string(),
+                response.get("deliveryErrors").cloned().unwrap_or(json!([])),
+            );
         }
         Ok(value)
     }
@@ -473,6 +478,11 @@ impl Shared {
             )
             .await
             .map_err(remote)?;
+        let delivery_errors = response
+            .get("deliveryErrors")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let group_payload = response.get("group").unwrap_or(&Value::Null);
         let Some(access_token) = response.get("accessToken").and_then(Value::as_str) else {
             return Err(remote(msg::ADMISSION_INVALID.to_string()));
@@ -508,7 +518,11 @@ impl Shared {
             }
         }
         self.emit("group-joined", Some(&group.id));
-        Ok(group.view())
+        let mut view = group.view();
+        if let Some(fields) = view.as_object_mut() {
+            fields.insert("deliveryErrors".to_string(), Value::Array(delivery_errors));
+        }
+        Ok(view)
     }
 
     /// Turns an invitation down. It stays in the inbox, marked.
@@ -545,8 +559,8 @@ impl Shared {
         }
         let group = self.require_group(&item.group_id)?;
         self.require_owner_or_admin(&group)?;
-        if approved {
-            self.approve_join_request(&group, &item).await?;
+        let delivery_errors = if approved {
+            self.approve_join_request(&group, &item).await?
         } else {
             let mut rejected = item.clone();
             rejected.status = InboxStatus::Rejected;
@@ -565,12 +579,17 @@ impl Shared {
                     None,
                 )
                 .await;
-        }
+            Vec::new()
+        };
         // The owner and every admin hold a copy of the request; close theirs.
         let shared = Arc::clone(self);
         spawn(shared.announce_join_request_decided(group.clone(), item.id.clone(), approved));
         self.emit("join-request-decided", Some(&group.id));
-        self.get_state().await
+        let mut state = self.get_state().await?;
+        if let Some(fields) = state.as_object_mut() {
+            fields.insert("deliveryErrors".to_string(), json!(delivery_errors));
+        }
+        Ok(state)
     }
 
     /// Tells the other owner/admin instances that a request they hold is
@@ -608,10 +627,10 @@ impl Shared {
         self: &Arc<Self>,
         group: &GroupRecord,
         item: &InboxItem,
-    ) -> GroupResult<()> {
+    ) -> GroupResult<Vec<String>> {
         if item.direct_join != Some(true) {
             self.send_join_invitation(&group.id, item).await?;
-            return Ok(());
+            return Ok(Vec::new());
         }
         let member = self.human_member_from_request(item);
         let known = group
@@ -626,10 +645,12 @@ impl Shared {
         // Everyone else hears about the new member first, so a message the
         // person sends the moment they are in is not turned away as from a
         // stranger. A sleeping peer must not hold up the approval for it.
-        if !known {
+        let delivery_errors = if !known {
             self.broadcast_member(&saved, member.clone(), Some(ADMIT_ANNOUNCE_TIMEOUT_MS))
-                .await;
-        }
+                .await
+        } else {
+            Vec::new()
+        };
         let delivered = self
             .post_json(
                 &item.base_url,
@@ -639,6 +660,7 @@ impl Shared {
                     "status": "approved",
                     "group": saved.view(),
                     "accessToken": saved.access_token,
+                    "deliveryErrors": delivery_errors,
                 }),
                 &item.from_peer_id,
                 None,
@@ -658,13 +680,13 @@ impl Shared {
                 }
             }
             self.send_join_invitation(&saved.id, item).await?;
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut approved = item.clone();
         approved.status = InboxStatus::Approved;
         self.save_inbox(&approved)?;
         self.emit("member-joined", Some(&saved.id));
-        Ok(())
+        Ok(delivery_errors)
     }
 
     /// The handshake a requester on any version understands: an invitation to
@@ -893,7 +915,7 @@ impl Shared {
                 && value.get("directJoin") == Some(&Value::Bool(true))
                 && group.human_of(&requester_peer_id).is_some();
             if admitted {
-                return Ok(admission(&group));
+                return Ok(admission(&group, Vec::new()));
             }
             return Ok(waiting_with(&self.answerable_by(&group)));
         }
@@ -1012,9 +1034,9 @@ impl Shared {
             let member = self.human_member_from_request(&item);
             group.members = merge_members(&group.members, std::slice::from_ref(&member));
             let saved = self.persist(&group)?;
-            self.broadcast_member(&saved, member, None).await;
+            let delivery_errors = self.broadcast_member(&saved, member, None).await;
             self.emit("member-joined", Some(&saved.id));
-            return Ok(admission(&saved));
+            return Ok(admission(&saved, delivery_errors));
         }
         // Room is counted against the requester when the request is theirs to
         // vouch for: it came straight from them, or through an owner or an
@@ -1213,16 +1235,17 @@ impl Shared {
         check_address(&member.base_url)?;
         group.members = merge_members(&group.members, std::slice::from_ref(&member));
         let saved = self.persist(&group)?;
-        // Let the others know now rather than at the next sync. It must not
-        // hold up the answer: a sleeping peer would otherwise stall the
-        // handshake.
-        let shared = Arc::clone(self);
-        let to_tell = saved.clone();
-        spawn(async move { shared.broadcast_member(&to_tell, member, None).await });
+        // Let the others know before the answer, so that the answer can say
+        // who was not told. A peer that does not answer is waited for only to
+        // the admission timeout; the next sync is what catches it up.
+        let delivery_errors = self
+            .broadcast_member(&saved, member, Some(ADMIT_ANNOUNCE_TIMEOUT_MS))
+            .await;
         self.emit("member-joined", Some(&saved.id));
         Ok(json!({
             "group": saved.view(),
             "accessToken": saved.access_token,
+            "deliveryErrors": delivery_errors,
         }))
     }
 }

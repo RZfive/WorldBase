@@ -680,7 +680,9 @@ impl Shared {
             for member in rows {
                 let shared = Arc::clone(self);
                 let saved = saved.clone();
-                spawn(async move { shared.broadcast_member(&saved, member, None).await });
+                spawn(async move {
+                    let _ = shared.broadcast_member(&saved, member, None).await;
+                });
             }
         }
         Ok(())
@@ -830,29 +832,36 @@ impl Shared {
     }
 
     /// Tells everyone else in the group about one row of the roster: somebody
-    /// joined, changed their card, or put an Agent in.
+    /// joined, changed their card, or put an Agent in. Returns whoever could
+    /// not be told, and why: a copy that missed it is brought in line by the
+    /// next sync, but the person who made the change still has to hear that
+    /// every other member does not have it yet.
     pub(crate) async fn broadcast_member(
         self: &Arc<Self>,
         group: &GroupRecord,
         member: Member,
         timeout_ms: Option<u64>,
-    ) {
+    ) -> Vec<String> {
         let path = Shared::group_path(&group.id, "/members");
         let targets: Vec<(String, String)> = group
             .members
             .iter()
-            .filter(|member| member.peer_id != self.instance_id && !member.base_url.is_empty())
-            .map(|member| (member.peer_id.clone(), member.base_url.clone()))
+            .filter(|row| {
+                row.peer_id != self.instance_id
+                    && row.peer_id != member.peer_id
+                    && !row.base_url.is_empty()
+            })
+            .map(|row| (row.peer_id.clone(), row.base_url.clone()))
             .collect();
         let Ok(member) = serde_json::to_value(&member) else {
-            return;
+            return vec!["the member row could not be written".to_string()];
         };
-        join_all(targets.into_iter().map(|(peer_id, base_url)| {
+        let outcomes = join_all(targets.into_iter().map(|(peer_id, base_url)| {
             let body = member.clone();
             let access_token = group.access_token.clone();
             let path = path.clone();
             async move {
-                let _ = self
+                let said = self
                     .post_json(
                         &base_url,
                         path,
@@ -862,9 +871,17 @@ impl Shared {
                         timeout_ms,
                     )
                     .await;
+                (peer_id, said)
             }
         }))
         .await;
+        let mut errors = Vec::new();
+        for (peer_id, outcome) in outcomes {
+            if let Err(error) = outcome {
+                errors.push(format!("{peer_id}: {error}"));
+            }
+        }
+        errors
     }
 
     /// Tells the rest of the group what it now says of itself.

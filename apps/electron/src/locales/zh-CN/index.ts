@@ -2973,6 +2973,7 @@ const zhCN = {
     joinApproved: '已同意入群申请并发送邀请。',
     joinRejected: '已拒绝入群申请。',
     deliveryPartial: '有 {count} 个成员暂时未送达，稍后同步会补齐。',
+    memberSyncPartial: '已加入「{name}」，但有 {count} 位其他成员暂时没有收到你的成员信息；稍后同步会自动补齐。',
     fileTooLarge: '文件「{name}」超过 6MB。',
     agentAdded: 'Agent 已加入群组。',
     delegationStarted: '委派已批准并开始执行。',

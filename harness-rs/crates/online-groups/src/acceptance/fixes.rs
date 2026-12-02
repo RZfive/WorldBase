@@ -832,6 +832,220 @@ async fn a_person_this_copy_has_no_row_for_comes_in_from_an_admins_copy_as_a_mem
     assert_eq!(came_in.role_updated_at, None);
 }
 
+/// In an open group a plain member may let somebody in. That member's push
+/// carries the new row to the others, and the task the newcomer hands to an
+/// Agent reaches its owner: a person this copy has no row for yet cannot be
+/// the sender of either.
+#[tokio::test]
+async fn an_open_group_lets_a_plain_member_admit_someone_and_the_agent_they_name_gets_the_task() {
+    let network = Network::new();
+    let owner = network.node("owner");
+    let admitter = network.node("admitter");
+    let bob = network.node_with(
+        "bob",
+        Arc::new(RecordingHost::with_agents(&[("agent_b", "Analyst B")])),
+    );
+    let group = group_on(
+        &owner,
+        json!({ "name": "Open doors", "joinPolicy": "open" }),
+    )
+    .await;
+    invite_into(&owner, &admitter, &group, "研发").await;
+    invite_into(&owner, &bob, &group, "研发").await;
+    admitter
+        .wait_for("Bob's row on the admitter's copy", || {
+            admitter.the_group(&group).human_of(&bob.id()).is_some()
+        })
+        .await;
+    bob.call("addAgent", json!([group, "agent_b"])).await;
+    let agent = agent_of(&bob, &group, &bob.id(), "agent_b");
+    admitter
+        .wait_for("Bob's Agent on the admitter's copy", || {
+            admitter
+                .the_group(&group)
+                .members
+                .iter()
+                .any(|row| row.id == agent.id)
+        })
+        .await;
+
+    let newcomer = network.node("newcomer");
+    newcomer.see(&[&admitter]);
+    let admitted = newcomer
+        .call("requestJoin", json!([admitter.id(), group, "研发"]))
+        .await;
+    assert_eq!(text(&admitted, "status"), "accepted", "{admitted}");
+    let newcomer_id = newcomer.id();
+    bob.wait_for("the newcomer's row on Bob's copy", || {
+        bob.group(&group)
+            .is_some_and(|kept| kept.member_of(&newcomer_id).is_some())
+    })
+    .await;
+
+    newcomer
+        .call(
+            "sendMessage",
+            json!([group, "@Analyst B Price the launch plan"]),
+        )
+        .await;
+    bob.wait_for("the task the newcomer handed to Bob's Agent", || {
+        bob.the_group(&group).delegations.iter().any(|delegation| {
+            delegation.from_peer_id == newcomer_id && delegation.to_agent_member_id == agent.id
+        })
+    })
+    .await;
+    let handed = bob
+        .the_group(&group)
+        .delegations
+        .into_iter()
+        .find(|delegation| {
+            delegation.from_peer_id == newcomer_id && delegation.to_agent_member_id == agent.id
+        })
+        .expect("the task is there");
+    assert_eq!(handed.status, DelegationStatus::PendingOwnerApproval);
+    assert_eq!(handed.task, "Price the launch plan");
+}
+
+/// A push that missed every copy is mended by a reading of an open group's
+/// plain member, because it was that member's right to let the person in.
+/// The task that person handed to an Agent travels with the row: it was being
+/// refused as coming from somebody this copy had no row for.
+#[tokio::test]
+async fn an_open_groups_plain_members_copy_brings_in_a_new_person_and_the_task_they_handed_over() {
+    let network = Network::new();
+    let owner = network.node("owner");
+    let bob = network.node_with(
+        "bob",
+        Arc::new(RecordingHost::with_agents(&[("agent_b", "Analyst B")])),
+    );
+    let cara = network.node("cara");
+    let group = group_on(&owner, json!({ "name": "Open sync", "joinPolicy": "open" })).await;
+    for node in [&bob, &cara] {
+        invite_into(&owner, node, &group, "研发").await;
+    }
+    each_holds(&[&bob, &cara], &group, &[&owner, &bob, &cara]).await;
+    bob.call("addAgent", json!([group, "agent_b"])).await;
+    let agent = agent_of(&bob, &group, &bob.id(), "agent_b");
+    cara.wait_for("Bob's Agent on Cara's copy", || {
+        cara.the_group(&group)
+            .members
+            .iter()
+            .any(|row| row.id == agent.id)
+    })
+    .await;
+    let snapshot = Shared::group_path(&group, "/snapshot");
+    let now = crate::text::now_iso();
+    cara.channel.answer_next_under(
+        &snapshot,
+        200,
+        a_copy_of(&cara, &group, |copy| {
+            joined(copy, a_person("worldbase-stranger", "Stranger"));
+            copy["delegations"]
+                .as_array_mut()
+                .expect("the tasks are a list")
+                .push(json!({
+                    "id": "task-from-stranger",
+                    "groupId": group,
+                    "fromPeerId": "worldbase-stranger",
+                    "fromName": "Stranger",
+                    "toAgentMemberId": agent.id,
+                    "toAgentName": "Analyst B",
+                    "toOwnerPeerId": bob.id(),
+                    "task": "Price the launch plan",
+                    "status": "pending_owner_approval",
+                    "createdAt": now,
+                    "updatedAt": now,
+                }));
+        }),
+    );
+    bob.call("sync", json!([group])).await;
+    let kept = bob.the_group(&group);
+    let came_in = row(&kept, "worldbase-stranger");
+    assert_eq!(came_in.peer_name, "Stranger");
+    assert_eq!(came_in.access_role, AccessRole::Member);
+    let task = delegated(&bob, &group, "task-from-stranger");
+    assert_eq!(task.from_peer_id, "worldbase-stranger");
+    assert_eq!(task.status, DelegationStatus::PendingOwnerApproval);
+}
+
+/// Joining an open group is not reported as having reached everybody when it
+/// did not: the answer names the members that were not told, and the person is
+/// in all the same, to be caught up by the next reading.
+#[tokio::test]
+async fn an_open_join_reports_the_member_it_could_not_tell() {
+    let network = Network::new();
+    let owner = network.node("owner");
+    let admitter = network.node("admitter");
+    let bob = network.node("bob");
+    let group = group_on(
+        &owner,
+        json!({ "name": "Open doors", "joinPolicy": "open" }),
+    )
+    .await;
+    invite_into(&owner, &admitter, &group, "研发").await;
+    invite_into(&owner, &bob, &group, "研发").await;
+    each_holds(&[&admitter], &group, &[&owner, &bob]).await;
+
+    let newcomer = network.node("newcomer");
+    newcomer.see(&[&admitter]);
+    let row = Shared::group_path(&group, "/members");
+    bob.channel.drop_next_under(&row);
+    let joined = newcomer
+        .call("requestJoin", json!([admitter.id(), group, "研发"]))
+        .await;
+    assert_eq!(text(&joined, "status"), "accepted", "{joined}");
+    assert!(joined.get("group").is_some(), "{joined}");
+    let errors = list(&joined, "deliveryErrors");
+    assert_eq!(errors.len(), 1, "{joined}");
+    assert!(
+        errors[0]
+            .as_str()
+            .is_some_and(|said| said.contains(&bob.id())),
+        "{joined}"
+    );
+    assert!(newcomer
+        .the_group(&group)
+        .human_of(&newcomer.id())
+        .is_some());
+    assert!(bob.the_group(&group).human_of(&newcomer.id()).is_none());
+}
+
+/// The same for an Agent: it is in the group here, and the add call says which
+/// other members have not heard of it yet.
+#[tokio::test]
+async fn adding_an_agent_reports_the_member_it_could_not_tell() {
+    let network = Network::new();
+    let owner = network.node_with(
+        "owner",
+        Arc::new(RecordingHost::with_agents(&[("agent_o", "Owner Agent")])),
+    );
+    let bob = network.node("bob");
+    let group = group_on(&owner, json!({ "name": "With an Agent" })).await;
+    invite_into(&owner, &bob, &group, "研发").await;
+    bob.wait_for("the owner's row on Bob's copy", || {
+        bob.the_group(&group).human_of(&owner.id()).is_some()
+    })
+    .await;
+
+    bob.channel
+        .drop_next_under(&Shared::group_path(&group, "/members"));
+    let added = owner.call("addAgent", json!([group, "agent_o"])).await;
+    let errors = list(&added, "deliveryErrors");
+    assert_eq!(errors.len(), 1, "{added}");
+    assert!(
+        errors[0]
+            .as_str()
+            .is_some_and(|said| said.contains(&bob.id())),
+        "{added}"
+    );
+    assert!(
+        added["members"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["agentName"] == "Owner Agent")),
+        "{added}"
+    );
+}
+
 #[tokio::test]
 async fn an_agents_row_is_read_off_its_owners_own_copy_alone_and_from_no_other_copy() {
     let network = Network::new();

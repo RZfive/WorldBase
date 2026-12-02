@@ -737,6 +737,7 @@ test('the Discover tab offers what each group’s rule allows, and an open group
   const base = dialogState()
   base.discovery.peers[0].groups = [
     { id: 'g-open', name: 'Open', memberCount: 3, ownerName: 'Mac B', joinPolicy: 'open' },
+    { id: 'g-partial', name: 'Partial', memberCount: 1, ownerName: 'Mac B', joinPolicy: 'open' },
     { id: 'g-ask', name: 'Ask', memberCount: 2, ownerName: 'Mac B', joinPolicy: 'request' },
     { id: 'g-ask-again', name: 'Ask again', memberCount: 2, ownerName: 'Mac B', joinPolicy: 'approval' },
     { id: 'g-invite', name: 'Invite', memberCount: 5, ownerName: 'Mac B', joinPolicy: 'invite-only' },
@@ -754,11 +755,19 @@ test('the Discover tab offers what each group’s rule allows, and an open group
   base.inbox.push(outgoing('req-ask', 'g-ask'))
   const joins = []
   const events = []
+  const warnings = []
   fixture.window.electronAPI = {
     async getOnlineGroupState () { return structuredClone(base) },
     async requestJoinOnlineGroup (...args) {
       joins.push(structuredClone(args))
       if (args[1] === 'g-open') return outgoing('req-open', 'g-open', { status: 'accepted', group: foreign('g-open', 'Open') })
+      if (args[1] === 'g-partial') {
+        return outgoing('req-partial', 'g-partial', {
+          status: 'accepted',
+          group: foreign('g-partial', 'Partial'),
+          deliveryErrors: ['worldbase-peer: unreachable']
+        })
+      }
       return outgoing(`req:${args[1]}`, args[1], { directJoin: true })
     },
     onOnlineGroupsChanged () { return () => {} }
@@ -766,7 +775,10 @@ test('the Discover tab offers what each group’s rule allows, and an open group
   const { state } = fixture.mount(OnlineGroupsDialog, {
     open: true,
     onClose: () => events.push('close'),
-    onOpenGroup: groupId => events.push(`open:${groupId}`)
+    onOpenGroup: (groupId, warning) => {
+      events.push(`open:${groupId}`)
+      if (warning) warnings.push(warning)
+    }
   })
   await flush()
   const action = state.peerGroupActions
@@ -783,10 +795,18 @@ test('the Discover tab offers what each group’s rule allows, and an open group
   // In without anyone approving it, so straight into the chat.
   assert.deepEqual(events, ['open:g-open', 'close'])
 
+  // The join landed here, but one other member was not told. The chat still
+  // opens, and the warning stays where the person will see it.
+  await state.requestJoin(peer, 'g-partial')
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /Partial/)
+  assert.match(warnings[0], /1/)
+  assert.deepEqual(events.slice(-2), ['open:g-partial', 'close'])
+
   // A group that needs approval only records that the request was sent.
   await state.requestJoin(peer, 'g-ask-again')
   assert.equal(state.notice, words.joinRequested)
-  assert.equal(events.length, 2)
+  assert.equal(events.length, 4)
 })
 
 test('approving a request says whether the person is in, or still has an invitation to accept', async t => {

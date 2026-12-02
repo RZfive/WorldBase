@@ -2975,6 +2975,7 @@ const enUS: MessageSchema = {
     joinApproved: 'Approved the request and sent an invitation.',
     joinRejected: 'Join request rejected.',
     deliveryPartial: '{count} members could not be reached; sync will catch up.',
+    memberSyncPartial: 'Joined “{name}”, but {count} other members have not received your membership yet; sync will catch up.',
     fileTooLarge: '“{name}” exceeds 6MB.',
     agentAdded: 'Agent added to the group.',
     delegationStarted: 'Delegation approved and started.',

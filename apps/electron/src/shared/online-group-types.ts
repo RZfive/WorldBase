@@ -257,6 +257,11 @@ export interface OnlineGroup {
   members: OnlineGroupMember[]
   messages: OnlineGroupMessage[]
   delegations: OnlineGroupDelegation[]
+  /**
+   * Response-only, after adding an Agent: the other members this change could
+   * not reach yet. Not part of the stored group or a later state reading.
+   */
+  deliveryErrors?: string[]
 }
 
 export interface OnlineGroupInboxItem {
@@ -309,7 +314,11 @@ export interface OnlineGroupInboxItem {
 }
 
 /** Result of asking to join: the tracked request, plus the group when joining needed no approval. */
-export type OnlineGroupJoinResult = OnlineGroupInboxItem & { group?: OnlineGroup }
+export type OnlineGroupJoinResult = OnlineGroupInboxItem & {
+  group?: OnlineGroup
+  /** Other members the admitting instance could not tell about this join yet. */
+  deliveryErrors?: string[]
+}
 
 /**
  * What “信任新身份” did. The new certificate is taken from the device itself,
@@ -339,6 +348,11 @@ export interface OnlineGroupState {
   serverPort: number
   /** Only on the state that `trustPeer` returns. */
   trustOutcome?: OnlineGroupTrustOutcome
+  /**
+   * Only on the state that approving a join returns: the other members the
+   * admission could not reach yet.
+   */
+  deliveryErrors?: string[]
 }
 
 export interface OnlineGroupFileInput {

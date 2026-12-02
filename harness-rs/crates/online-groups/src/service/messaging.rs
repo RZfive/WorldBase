@@ -427,9 +427,13 @@ impl Shared {
         };
         group.members = merge_members(&group.members, std::slice::from_ref(&member));
         let saved = self.persist(&group)?;
-        self.broadcast_member(&saved, member, None).await;
+        let delivery_errors = self.broadcast_member(&saved, member, None).await;
         self.emit("member-added", Some(&saved.id));
-        Ok(saved.view())
+        let mut view = saved.view();
+        if let Some(fields) = view.as_object_mut() {
+            fields.insert("deliveryErrors".to_string(), json!(delivery_errors));
+        }
+        Ok(view)
     }
 
     /// Takes one of this instance's own Agents out of the group.
@@ -785,7 +789,12 @@ impl Shared {
                 if peer_id != actor {
                     let existing = group.human_of(peer_id);
                     let allowed = existing.is_none()
-                        && (group.owner_peer_id == actor || is_admin(&group, actor));
+                        && (group.owner_peer_id == actor
+                            || is_admin(&group, actor)
+                            // An open group admits any member's guest on the
+                            // spot. The member that let them in is the one
+                            // telling the rest of the roster.
+                            || group.join_policy == JoinPolicy::Open);
                     if !allowed {
                         return Err(refused(to_peer::MEMBER_OWN_ROW_ONLY));
                     }

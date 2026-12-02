@@ -477,8 +477,12 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     if (busy.value || !agentId) return
     busy.value = true
     try {
-      await api.addOnlineGroupAgent(groupId, agentId)
+      const group = await api.addOnlineGroupAgent(groupId, agentId)
       await refreshActiveOnlineGroup()
+      const missed = group.deliveryErrors?.length || 0
+      if (missed > 0) {
+        uploadFeedback.value = t('onlineGroups.deliveryPartial', { count: missed })
+      }
     } catch (error) {
       uploadFeedback.value = error instanceof Error ? error.message : String(error)
     } finally {
@@ -534,8 +538,13 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     if (busy.value) return
     busy.value = true
     try {
-      applyState(await api.decideOnlineGroupJoinRequest(requestId, approved))
+      const result = await api.decideOnlineGroupJoinRequest(requestId, approved)
+      applyState(result)
       await refreshActiveOnlineGroup()
+      const missed = result.deliveryErrors?.length || 0
+      if (missed > 0) {
+        uploadFeedback.value = t('onlineGroups.deliveryPartial', { count: missed })
+      }
     } finally {
       busy.value = false
     }

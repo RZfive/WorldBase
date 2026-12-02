@@ -224,10 +224,15 @@ async function add (row: Row): Promise<void> {
   addingId.value = row.id
   error.value = ''
   try {
-    await api.addOnlineGroupAgent(group.id, row.id)
+    const result = await api.addOnlineGroupAgent(group.id, row.id)
     leaveActive(row.key)
     markJoined(row.key)
     emit('added')
+    const missed = result.deliveryErrors?.length || 0
+    if (missed > 0) {
+      error.value = t('onlineGroups.deliveryPartial', { count: missed })
+      return
+    }
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : String(caught)
   } finally {
