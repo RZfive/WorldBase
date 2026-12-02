@@ -145,11 +145,15 @@ impl Shared {
                 let agent_id = args.text(1, "agentId")?;
                 let role = args.optional_text(2, "role")?;
                 let description = args.optional_text(3, "description")?;
+                // Last, so that a window from before names could be given
+                // sends what it always did.
+                let name = args.optional_text(4, "name")?;
                 self.add_agent(
                     &group_id,
                     &agent_id,
                     role.as_deref(),
                     description.as_deref(),
+                    name.as_deref(),
                 )
                 .await
             }

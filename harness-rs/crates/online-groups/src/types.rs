@@ -125,6 +125,8 @@ string_enum! {
         PendingOwnerApproval = "pending_owner_approval",
         /// Said yes to; about to run.
         Approved = "approved",
+        /// Said yes to while the Agent was still answering something else.
+        Queued = "queued",
         /// The Agent is working on it.
         Running = "running",
         /// Done, with a reply.
@@ -199,6 +201,9 @@ impl Background {
 
 /// Longest role description a group keeps for an Agent.
 pub const AGENT_DESCRIPTION_MAX: usize = 500;
+/// Longest name the owner of an Agent gives it in a group, which is what the
+/// others @-name it by. As long as any other name a roster row keeps.
+pub const AGENT_NAME_MAX: usize = 80;
 /// At most this many people one message is taken to name.
 pub const MENTION_MAX: usize = 64;
 /// Messages a group keeps; the oldest go first.
@@ -272,6 +277,8 @@ pub const MAX_MEMBERS_PER_GROUP: usize = 512;
 pub const MAX_REMOVED_MEMBERS: usize = 128;
 /// Delegations waiting for an owner's answer in one group, at most.
 pub const MAX_PENDING_DELEGATIONS: usize = 25;
+/// At most this many follow-ups may wait behind one Agent's current turn.
+pub const MAX_QUEUED_DELEGATIONS: usize = 25;
 /// Longest task handed to an Agent by a delegation.
 pub const DELEGATION_TASK_MAX: usize = 5000;
 /// Longest context sent along with a delegation.
@@ -398,6 +405,9 @@ pub struct Member {
     pub agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_runtime: Option<AgentRuntime>,
+    /// What the Agent is called in the group, and so what an `@` names it by:
+    /// the name its owner gave it when putting it in, else the name it has on
+    /// its owner's machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1126,8 +1136,9 @@ pub(crate) fn moves_on(from: DelegationStatus, to: DelegationStatus) -> bool {
         (from, to),
         (
             PendingOwnerApproval,
-            Approved | Rejected | Running | Completed | Failed
-        ) | (Approved, Running | Completed | Failed)
+            Approved | Rejected | Queued | Running | Completed | Failed
+        ) | (Approved, Queued | Running | Completed | Failed)
+            | (Queued, Running | Completed | Failed)
             | (Running, Completed | Failed)
     )
 }
@@ -1869,24 +1880,35 @@ mod tests {
             ),
             (Status::PendingOwnerApproval, Status::Approved, true),
             (Status::PendingOwnerApproval, Status::Rejected, true),
+            (Status::PendingOwnerApproval, Status::Queued, true),
             (Status::PendingOwnerApproval, Status::Running, true),
             (Status::PendingOwnerApproval, Status::Completed, true),
             (Status::PendingOwnerApproval, Status::Failed, true),
             (Status::Approved, Status::PendingOwnerApproval, false),
             (Status::Approved, Status::Approved, false),
             (Status::Approved, Status::Rejected, false),
+            (Status::Approved, Status::Queued, true),
             (Status::Approved, Status::Running, true),
             (Status::Approved, Status::Completed, true),
             (Status::Approved, Status::Failed, true),
+            (Status::Queued, Status::Running, true),
+            (Status::Queued, Status::Completed, true),
+            (Status::Queued, Status::Failed, true),
+            (Status::Queued, Status::Approved, false),
+            (Status::Queued, Status::Queued, false),
             (Status::Running, Status::Completed, true),
             (Status::Running, Status::Failed, true),
             (Status::Running, Status::Approved, false),
+            (Status::Running, Status::Queued, false),
             (Status::Completed, Status::Completed, false),
             (Status::Completed, Status::Failed, false),
             (Status::Completed, Status::PendingOwnerApproval, false),
+            (Status::Completed, Status::Queued, false),
             (Status::Failed, Status::Completed, false),
+            (Status::Failed, Status::Queued, false),
             (Status::Rejected, Status::Approved, false),
             (Status::Rejected, Status::Completed, false),
+            (Status::Rejected, Status::Queued, false),
         ] {
             assert_eq!(moves_on(from, to), yes, "{from:?} then {to:?}");
         }

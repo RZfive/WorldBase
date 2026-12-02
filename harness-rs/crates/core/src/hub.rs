@@ -105,6 +105,27 @@ impl Drop for PendingHostRequestGuard<'_> {
 
 impl Hub {
     pub fn new(workspace: PathBuf, store: Arc<Store>) -> Result<Arc<Self>> {
+        Self::built(workspace, store, worldbase_tools::builtin_tools())
+    }
+
+    /// A hub with `tools` in place of the built-in ones, for the tests that
+    /// stand in for one of them. The list is fixed once the hub exists: the
+    /// LAN services hold a weak reference to it from the start, so a hub
+    /// cannot be changed through `Arc::get_mut` afterwards.
+    #[cfg(test)]
+    pub(crate) fn with_tools(
+        workspace: PathBuf,
+        store: Arc<Store>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<Arc<Self>> {
+        Self::built(workspace, store, tools)
+    }
+
+    fn built(
+        workspace: PathBuf,
+        store: Arc<Store>,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Result<Arc<Self>> {
         TOOL_RESULT_CLEANUP_ONCE.call_once(|| {
             let storage_dir = Store::default_dir().join("tool-results");
             match crate::tool_results::cleanup_expired_tool_results(&storage_dir) {
@@ -122,7 +143,6 @@ impl Hub {
         let scheduler = Arc::new(Scheduler::new(store.clone()));
         let memory_queue = worldbase_memory::MemoryEmbeddingQueue::new(store.clone());
         let application_registry = ApplicationRegistry::new(store.clone());
-        let tools = worldbase_tools::builtin_tools();
         application_registry.set_reserved_tool_names(
             tools
                 .iter()

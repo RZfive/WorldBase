@@ -18,7 +18,7 @@ use super::{
     Shared,
 };
 use crate::error::{code, GroupError, GroupResult};
-use crate::mentions::sanitize_online_group_mentions;
+use crate::mentions::{member_called, normalize_mention_token, sanitize_online_group_mentions};
 use crate::messages::{self as msg, to_peer};
 use crate::normalize::{normalize_avatar, normalize_background, normalize_tags};
 use crate::service::groups::{mentioned_peers, CarriedFile, PreparedAttachment};
@@ -343,15 +343,25 @@ impl Shared {
         }))
     }
 
-    /// Puts one of this instance's Agents into the group. `description` is
-    /// what the owner says that Agent is here for; it is told to the Agent
-    /// every time it runs, together with who owns it.
+    /// Puts one of this instance's Agents into the group.
+    ///
+    /// `role` is what it does here, and its own name when nothing is said.
+    /// `description` is what the owner says that Agent is here for; it is told
+    /// to the Agent every time it runs, together with who owns it.
+    ///
+    /// `name` is what the owner calls it in this group, and so what everybody
+    /// else @-names it by. It cannot be one the group goes by already, a
+    /// person's or another Agent's: two by one name could not be told apart by
+    /// an `@`. Without a name, as from a window that cannot give one, the
+    /// Agent goes by the name it has on this machine, whatever else the group
+    /// goes by.
     pub(crate) async fn add_agent(
         self: &Arc<Self>,
         group_id: &str,
         agent_id: &str,
         role: Option<&str>,
         description: Option<&str>,
+        name: Option<&str>,
     ) -> GroupResult<Value> {
         let mut group = self.require_group(group_id)?;
         if group.human_of(&self.instance_id).is_none() {
@@ -373,8 +383,22 @@ impl Shared {
             &Value::String(description.unwrap_or_default().to_string()),
             AGENT_DESCRIPTION_MAX,
         );
+        // A name of nothing is no name. One of brackets and punctuation alone
+        // could never be written after an `@` and match.
+        let name = name
+            .filter(|name| !trim(name).is_empty())
+            .map(|name| sanitize_str(name, AGENT_NAME_MAX));
+        let member_id = Member::agent_id_of(&identity.instance_id, &agent.id);
+        if let Some(name) = &name {
+            if normalize_mention_token(name).is_empty() {
+                return Err(GroupError::invalid(msg::AGENT_NAME_UNUSABLE));
+            }
+            if member_called(&group, name, &member_id).is_some() {
+                return Err(GroupError::invalid(msg::AGENT_NAME_TAKEN));
+            }
+        }
         let member = Member {
-            id: Member::agent_id_of(&identity.instance_id, &agent.id),
+            id: member_id,
             peer_id: identity.instance_id.clone(),
             peer_name: identity.display_name.clone(),
             kind: MemberKind::Agent,
@@ -388,7 +412,7 @@ impl Shared {
             // Tells peers this Agent is a command-line platform on its
             // owner's machine.
             agent_runtime: (agent.provider_id == "local-cli").then_some(AgentRuntime::LocalCli),
-            agent_name: Some(agent.name.clone()),
+            agent_name: Some(name.unwrap_or(agent.name.clone())),
             agent_icon: Some(icon),
             // What the owner wrote comes first; without it, what the Agent
             // says of itself, and nothing when it says nothing.
@@ -403,9 +427,13 @@ impl Shared {
         };
         group.members = merge_members(&group.members, std::slice::from_ref(&member));
         let saved = self.persist(&group)?;
-        self.broadcast_member(&saved, member, None).await;
+        let delivery_errors = self.broadcast_member(&saved, member, None).await;
         self.emit("member-added", Some(&saved.id));
-        Ok(saved.view())
+        let mut view = saved.view();
+        if let Some(fields) = view.as_object_mut() {
+            fields.insert("deliveryErrors".to_string(), json!(delivery_errors));
+        }
+        Ok(view)
     }
 
     /// Takes one of this instance's own Agents out of the group.
@@ -761,7 +789,12 @@ impl Shared {
                 if peer_id != actor {
                     let existing = group.human_of(peer_id);
                     let allowed = existing.is_none()
-                        && (group.owner_peer_id == actor || is_admin(&group, actor));
+                        && (group.owner_peer_id == actor
+                            || is_admin(&group, actor)
+                            // An open group admits any member's guest on the
+                            // spot. The member that let them in is the one
+                            // telling the rest of the roster.
+                            || group.join_policy == JoinPolicy::Open);
                     if !allowed {
                         return Err(refused(to_peer::MEMBER_OWN_ROW_ONLY));
                     }
@@ -1100,6 +1133,7 @@ impl Shared {
         }
         let requested = sanitize_text(payload.get("status").unwrap_or(&Value::Null), 40);
         let said = match requested.as_str() {
+            "queued" => DelegationStatus::Queued,
             "running" => DelegationStatus::Running,
             "completed" => DelegationStatus::Completed,
             "failed" => DelegationStatus::Failed,

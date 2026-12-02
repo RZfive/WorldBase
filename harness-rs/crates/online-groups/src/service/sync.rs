@@ -753,7 +753,14 @@ fn merge_copy(latest: &mut GroupRecord, remote: &Value, copy_of: &str, self_id: 
                     // holder's own copy may add one.
                     let new_here =
                         row.kind == MemberKind::Human && latest.human_of(&row.peer_id).is_none();
-                    if !(from_the_owner || holder_s_own || (from_an_admin && new_here)) {
+                    // An open group lets any member admit a person, so any
+                    // member's copy may be the one that carries the row when
+                    // the push at admission did not reach this copy.
+                    let open_to_new_people = latest.join_policy == JoinPolicy::Open;
+                    if !(from_the_owner
+                        || holder_s_own
+                        || ((from_an_admin || open_to_new_people) && new_here))
+                    {
                         return None;
                     }
                     let mut row = row;

@@ -210,6 +210,33 @@ wait
   assert.equal(alive, false, 'The managed CLI child process must stop with its parent.')
 })
 
+test('an abort without a reason does not put the AbortSignal text in the room', { timeout: 6000 }, async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+cat >/dev/null
+sleep 30 &
+printf '%s\n' "$!" > worker-pid
+printf '%s\n' '{"type":"item.started","item":{"type":"command_execution","command":"wait"}}'
+wait
+`)
+  const controller = new AbortController()
+  await assert.rejects(runLocalAgent({
+    groupId: 'room-1',
+    agentId: 'local_cli_codex',
+    prompt: 'Wait',
+    workspaceRoot: root,
+    allowWorkspaceWrites: false,
+    abortSignal: controller.signal,
+    onEvent: event => {
+      if (event.kind === 'tool') controller.abort()
+    }
+  }, registry), error => {
+    assert.equal(error.message, 'Local Agent turn stopped.')
+    assert.notEqual(error.message, 'This operation was aborted')
+    return true
+  })
+})
+
 test('installed Rust harness dispatches CLI work, persists invitations and shares prior results', {
   skip: !process.env.WORLDBASE_RUST_HARNESS,
   timeout: 30_000

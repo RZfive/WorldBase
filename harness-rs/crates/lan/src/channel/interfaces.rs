@@ -6,6 +6,7 @@
 //! the one most likely to be the last of these, picked the same way every
 //! time, so that it does not change from one start to the next.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 /// One address on one interface.
@@ -23,9 +24,25 @@ pub fn preferred_lan_ipv4() -> Option<Ipv4Addr> {
     preferred_of(&interfaces())
 }
 
+/// Every private IPv4 address this machine can be reached on, best first.
+///
+/// Discovery joins its multicast group and announces from each of these.
+/// Windows needs that: joining on the wildcard address picks one adapter for
+/// the whole machine, and a virtual adapter or a tunnel can be picked instead
+/// of the card the other instances are on.
+pub fn lan_ipv4_addresses() -> Vec<Ipv4Addr> {
+    lan_of(&interfaces())
+}
+
 /// [`preferred_lan_ipv4`], on interfaces given rather than read off the
 /// system.
 pub fn preferred_of(interfaces: &[Interface]) -> Option<Ipv4Addr> {
+    lan_of(interfaces).into_iter().next()
+}
+
+/// [`lan_ipv4_addresses`], on interfaces given rather than read off the
+/// system.
+pub fn lan_of(interfaces: &[Interface]) -> Vec<Ipv4Addr> {
     let mut candidates: Vec<(Ipv4Addr, i32)> = interfaces
         .iter()
         .filter_map(|interface| {
@@ -65,17 +82,49 @@ pub fn preferred_of(interfaces: &[Interface]) -> Option<Ipv4Addr> {
             .cmp(left_score)
             .then_with(|| left_address.to_string().cmp(&right_address.to_string()))
     });
-    candidates.first().map(|(address, _)| *address)
+    let mut seen = HashSet::new();
+    candidates
+        .into_iter()
+        .filter_map(|(address, _)| seen.insert(address).then_some(address))
+        .collect()
 }
 
 /// Interfaces that are a tunnel, a virtual machine's, a bridge's or the
 /// loopback's, however good the address on them looks.
 fn is_virtual(name: &str) -> bool {
-    [
-        "utun", "tun", "tap", "lo", "docker", "veth", "vmnet", "bridge", "awdl", "llw", "anpi",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
+    const PREFIXES: [&str; 12] = [
+        "utun",
+        "tun",
+        "tap",
+        "lo",
+        "docker",
+        "veth",
+        "vmnet",
+        "bridge",
+        "awdl",
+        "llw",
+        "anpi",
+        "vethernet",
+    ];
+    // Windows names adapters rather than devices, and the names are localised.
+    const PARTS: [&str; 14] = [
+        "hyper-v",
+        "virtual",
+        "vmware",
+        "virtualbox",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "openvpn",
+        "npcap",
+        "bluetooth",
+        "wi-fi direct",
+        "虚拟",
+        "回环",
+        "蓝牙",
+    ];
+    PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || PARTS.iter().any(|part| name.contains(part))
 }
 
 /// The same four ranges an address is accepted from, so that what is announced is always an address the others are allowed to dial.
@@ -153,25 +202,180 @@ unsafe fn address_of(sockaddr: *const libc::sockaddr) -> Option<IpAddr> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn interfaces() -> Vec<Interface> {
+    windows::interfaces()
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::Interface;
+    use std::ffi::c_void;
+    use std::net::{IpAddr, Ipv4Addr};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR, SOCKADDR_IN};
+
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const MAX_BUFFER_BYTES: u32 = 1024 * 1024;
+    const MAX_NAME_CHARS: usize = 1024;
+
+    pub(super) fn interfaces() -> Vec<Interface> {
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut size: u32 = 16 * 1024;
+        let mut storage: Vec<u64> = Vec::new();
+        loop {
+            if size > MAX_BUFFER_BYTES {
+                tracing::warn!(
+                    "the network interfaces could not be listed: the table is too large"
+                );
+                return Vec::new();
+            }
+            storage.resize(size.div_ceil(8) as usize, 0);
+            let code = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null::<c_void>(),
+                    storage.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                    &mut size,
+                )
+            };
+            match code {
+                0 => break,
+                ERROR_BUFFER_OVERFLOW => continue,
+                _ => {
+                    tracing::warn!(code, "the network interfaces could not be listed");
+                    return Vec::new();
+                }
+            }
+        }
+
+        let mut found = Vec::new();
+        let mut adapter = storage.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !adapter.is_null() {
+            // SAFETY: every adapter and address followed here is one the system put in the buffer that was just filled, and the buffer does not move until this walk ends.
+            unsafe {
+                let current = &*adapter;
+                if current.OperStatus == IfOperStatusUp
+                    && current.IfType != IF_TYPE_SOFTWARE_LOOPBACK
+                {
+                    let name = wide_string(current.FriendlyName)
+                        .filter(|name| !name.is_empty())
+                        .or_else(|| narrow_string(current.AdapterName))
+                        .unwrap_or_default();
+                    let mut unicast = current.FirstUnicastAddress;
+                    while !unicast.is_null() {
+                        let entry = &*unicast;
+                        if let Some(address) =
+                            address_of(entry.Address.lpSockaddr, entry.Address.iSockaddrLength)
+                        {
+                            found.push(Interface {
+                                name: name.clone(),
+                                address,
+                            });
+                        }
+                        unicast = entry.Next;
+                    }
+                }
+                adapter = current.Next;
+            }
+        }
+        found
+    }
+
+    /// The text `pointer` names, up to `MAX_NAME_CHARS`: the system's own
+    /// text is trusted to be terminated, and the bound only keeps a mistaken
+    /// read from running away.
+    unsafe fn wide_string(pointer: *const u16) -> Option<String> {
+        if pointer.is_null() {
+            return None;
+        }
+        let mut length = 0;
+        while length < MAX_NAME_CHARS {
+            if unsafe { *pointer.add(length) } == 0 {
+                break;
+            }
+            length += 1;
+        }
+        Some(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(pointer, length)
+        }))
+    }
+
+    unsafe fn narrow_string(pointer: *const u8) -> Option<String> {
+        if pointer.is_null() {
+            return None;
+        }
+        let mut length = 0;
+        while length < MAX_NAME_CHARS {
+            if unsafe { *pointer.add(length) } == 0 {
+                break;
+            }
+            length += 1;
+        }
+        Some(
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(pointer, length) })
+                .into_owned(),
+        )
+    }
+
+    unsafe fn address_of(pointer: *const SOCKADDR, length: i32) -> Option<IpAddr> {
+        if pointer.is_null() || length < std::mem::size_of::<SOCKADDR_IN>() as i32 {
+            return None;
+        }
+        let sockaddr = unsafe { &*pointer };
+        if sockaddr.sa_family != AF_INET {
+            return None;
+        }
+        let address = unsafe { &*(pointer as *const SOCKADDR_IN) };
+        // The bytes are in network order, as they are on the wire.
+        Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(unsafe {
+            address.sin_addr.S_un.S_addr
+        }))))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn interfaces() -> Vec<Interface> {
     // Without a way to list interfaces, ask the routing table which address it
-    // would send from to reach each private range. A connected UDP socket
-    // sends nothing.
-    ["10.255.255.255:1", "172.31.255.255:1", "192.168.255.255:1"]
-        .into_iter()
-        .filter_map(|target| {
-            let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-            socket.connect(target).ok()?;
-            match socket.local_addr().ok()?.ip() {
-                IpAddr::V4(address) => Some(Interface {
-                    name: String::new(),
-                    address: IpAddr::V4(address),
-                }),
-                IpAddr::V6(_) => None,
-            }
-        })
-        .collect()
+    // would send from to reach each private range. The targets are ordinary
+    // unicast addresses: Winsock refuses to connect a datagram socket to a
+    // broadcast address unless `SO_BROADCAST` is set, and `.255` targets made
+    // this list empty on Windows before the adapter API was used there.
+    let mut found = Vec::new();
+    for target in [
+        "10.255.255.254:1",
+        "172.31.255.254:1",
+        "192.168.255.254:1",
+        "1.1.1.1:53",
+    ] {
+        let Some(socket) = std::net::UdpSocket::bind("0.0.0.0:0").ok() else {
+            continue;
+        };
+        if socket.connect(target).is_err() {
+            continue;
+        }
+        let Ok(local) = socket.local_addr() else {
+            continue;
+        };
+        let IpAddr::V4(address) = local.ip() else {
+            continue;
+        };
+        if !found
+            .iter()
+            .any(|interface| interface.address == IpAddr::V4(address))
+        {
+            found.push(Interface {
+                name: String::new(),
+                address: IpAddr::V4(address),
+            });
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -261,6 +465,46 @@ mod tests {
             assert_eq!(announced(&[card("en0", text)]), None, "{text}");
         }
         assert_eq!(announced(&[]), None);
+    }
+
+    #[test]
+    fn every_private_address_is_kept_once_with_the_best_first() {
+        let mut listed = machine();
+        // The same address on a second interface is still one place to reach
+        // this machine.
+        listed.push(card("en0-alias", "192.168.1.20"));
+        let addresses: Vec<_> = lan_of(&listed)
+            .into_iter()
+            .map(|address| address.to_string())
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                "192.168.1.20",
+                "10.20.30.40",
+                "10.8.0.2",
+                "192.168.64.1",
+                "192.168.66.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_names_are_read_for_what_kind_of_adapter_they_are() {
+        let listed = [
+            card("vEthernet (WSL (Hyper-V firewall))", "172.28.0.1"),
+            card("Tailscale", "10.8.0.2"),
+            card("Ethernet", "10.0.0.5"),
+            card("WLAN", "192.168.1.20"),
+        ];
+        let addresses: Vec<_> = lan_of(&listed)
+            .into_iter()
+            .map(|address| address.to_string())
+            .collect();
+        assert_eq!(
+            addresses,
+            ["192.168.1.20", "10.0.0.5", "172.28.0.1", "10.8.0.2"]
+        );
     }
 
     #[test]

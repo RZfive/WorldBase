@@ -3,7 +3,7 @@ import type { ComposerTranslation } from 'vue-i18n'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
-import { ONLINE_GROUP_EVERYONE_TOKENS } from '../../../../shared/online-group-mentions'
+import { ONLINE_GROUP_EVERYONE_TOKENS, onlineGroupAgentNamings } from '../../../../shared/online-group-mentions'
 import {
   formatConversationSubtitle,
   getAgentIcon,
@@ -404,21 +404,32 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           aliases: [...ONLINE_GROUP_EVERYONE_TOKENS]
         })
       }
-      for (const member of online.members) {
-        if (member.kind !== 'agent') continue
-        const label = (member.agentName || member.role).trim()
+      // An Agent whose name another goes by is offered twice: by that name,
+      // which names all of them, as the text cannot tell them apart; and by
+      // the name with its owner after it, which names it alone.
+      for (const { member, name, shared, alone } of onlineGroupAgentNamings(online.members)) {
+        const label = name.trim()
         if (!label) continue
+        const aliases = [member.agentName, member.role, member.id].filter((value): value is string => Boolean(value))
         const token = `@${label}`
-        if (seen.has(token)) continue
-        seen.add(token)
-        hints.push({
-          token,
-          agentId: member.id,
-          label,
-          kind: 'agent',
-          note: t('onlineGroups.agentBadge'),
-          aliases: [member.agentName, member.role, member.id].filter((value): value is string => Boolean(value))
-        })
+        if (!seen.has(token)) {
+          seen.add(token)
+          hints.push({
+            token,
+            // One Agent only where the name is this Agent's alone.
+            ...(shared
+              ? { note: t('onlineGroups.mentionSharedNameNote') }
+              : { agentId: member.id, note: t('onlineGroups.agentBadge') }),
+            label,
+            kind: 'agent',
+            aliases
+          })
+        }
+        const aloneToken = `@${alone}`
+        if (alone && !seen.has(aloneToken)) {
+          seen.add(aloneToken)
+          hints.push({ token: aloneToken, agentId: member.id, label: alone, kind: 'agent', note: t('onlineGroups.agentBadge'), aliases })
+        }
       }
       return hints
     }

@@ -181,6 +181,15 @@ function isOwnAgent (member: OnlineGroupMember): boolean {
   return member.kind === 'agent' && member.peerId === selfPeerId.value
 }
 
+/**
+ * What the CLI mark says on hover. An Agent its owner named goes by that name
+ * in the list, so the platform it runs on is said here and nowhere else.
+ */
+function cliKindTitle (member: OnlineGroupMember): string {
+  const platform = member.role && member.role !== member.agentName ? member.role : ''
+  return [platform, t('onlineGroups.cliAgentHint')].filter(Boolean).join(' · ')
+}
+
 function isHumanOnline (member: OnlineGroupMember): boolean {
   return member.peerId === selfPeerId.value || onlineUserIds.value.has(member.peerId)
 }
@@ -209,6 +218,7 @@ function latestAgentDelegation (member: OnlineGroupMember): OnlineGroupDelegatio
 
 function delegationStatusLabel (delegation: OnlineGroupDelegation): string {
   if (delegation.status === 'pending_owner_approval') return t('onlineGroups.delegationStatus.pending_owner_approval')
+  if (delegation.status === 'queued') return t('onlineGroups.delegationStatus.queued')
   if (delegation.status === 'approved' || delegation.status === 'running') return t('onlineGroups.delegationThinking')
   if (delegation.status === 'rejected') return t('onlineGroups.delegationStatus.rejected')
   return t('onlineGroups.delegationStatus.failed')
@@ -319,7 +329,7 @@ function openAgentPicker (): void {
                   <span
                     v-if="agent.agentRuntime === 'local-cli'"
                     class="group-agent-kind"
-                    :title="$t('onlineGroups.cliAgentHint')"
+                    :title="cliKindTitle(agent)"
                   >CLI</span>
                   <span
                     v-if="latestAgentDelegation(agent)"
@@ -690,6 +700,7 @@ function openAgentPicker (): void {
   color: var(--app-danger, #d33d49);
 }
 .group-agent-status.approved,
+.group-agent-status.queued,
 .group-agent-status.running {
   animation: group-agent-status-pulse 1.7s ease-in-out infinite;
 }

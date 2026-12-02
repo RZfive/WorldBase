@@ -13,6 +13,7 @@ const delegation = computed(() => props.block.delegation)
 const active = computed(() => (
   delegation.value.status === 'pending_owner_approval'
   || delegation.value.status === 'approved'
+  || delegation.value.status === 'queued'
   || delegation.value.status === 'running'
 ))
 const statusLabel = computed(() => {
@@ -23,6 +24,8 @@ const statusLabel = computed(() => {
         : t('onlineGroups.delegationStatus.pending_owner_approval')
     case 'approved':
       return t('onlineGroups.delegationStarting')
+    case 'queued':
+      return t('onlineGroups.delegationStatus.queued')
     case 'running':
       return t('onlineGroups.delegationThinking')
     case 'failed':

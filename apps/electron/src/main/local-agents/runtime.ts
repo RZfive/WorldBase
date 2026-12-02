@@ -143,7 +143,14 @@ async function executeLocalAgent (
     stopProcessTree(child, 'SIGTERM')
     killTimer = setTimeout(() => stopProcessTree(child, 'SIGKILL'), 1500)
   }
-  const abort = () => stop(request.abortSignal?.reason instanceof Error ? request.abortSignal.reason : new Error('Local Agent turn stopped.'))
+  const abort = () => {
+    const reason = request.abortSignal?.reason
+    // An AbortController aborted without a reason carries a DOMException whose
+    // message is "This operation was aborted". That tells the room nothing,
+    // so keep it out of the chat and report the stop in the Agent's terms.
+    const explained = reason instanceof Error && reason.name !== 'AbortError'
+    stop(explained ? reason : new Error('Local Agent turn stopped.'))
+  }
   const timer = setTimeout(() => stop(new Error(`Local agent timed out: ${profile.name}`)), RUN_TIMEOUT_MS)
   const consume = (line: string) => {
     if (line.length > MAX_EVENT_CHARS) return

@@ -421,8 +421,8 @@ export class RustHarnessEngine implements AIHarness {
           wake = resolve
         })
       }
-      if (streamWasAborted) throw new Error(USER_ABORT_MESSAGE)
       if (options?.abortSignal?.aborted) throw abortError(options.abortSignal)
+      if (streamWasAborted) throw new Error(USER_ABORT_MESSAGE)
       if (streamError) throw streamError
       await nativeSideEffects
       if (providerCallId) {

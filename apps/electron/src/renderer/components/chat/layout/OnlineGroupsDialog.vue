@@ -38,7 +38,7 @@ import type { OnlineIdentityDraft } from './online-group-profile'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'openGroup', groupId: string): void
+  (e: 'openGroup', groupId: string, warning?: string): void
 }>()
 
 const { t } = useI18n()
@@ -322,8 +322,8 @@ function togglePeer (peerId: string): void {
     : [...selectedPeerIds.value, peerId]
 }
 
-function openGroup (group: OnlineGroup): void {
-  emit('openGroup', group.id)
+function openGroup (group: OnlineGroup, warning = ''): void {
+  emit('openGroup', group.id, warning)
   emit('close')
 }
 
@@ -399,8 +399,17 @@ async function requestJoin (peer: LanDiscoveredPeer, groupId: string): Promise<v
     const result = await api.requestJoinOnlineGroup(peer.instanceId, groupId)
     await loadState(true)
     if (result.group) {
-      setNotice(t('onlineGroups.joined', { name: result.group.name }))
-      openGroup(result.group)
+      const missed = result.deliveryErrors?.length || 0
+      const warning = missed > 0
+        ? t('onlineGroups.memberSyncPartial', {
+            name: result.group.name,
+            count: missed
+          })
+        : ''
+      if (!warning) {
+        setNotice(t('onlineGroups.joined', { name: result.group.name }))
+      }
+      openGroup(result.group, warning)
       return
     }
     setNotice(t('onlineGroups.joinRequested'))
@@ -418,7 +427,14 @@ async function acceptInvitation (item: OnlineGroupInboxItem): Promise<void> {
   try {
     const group = await api.acceptOnlineGroupInvitation(item.id)
     await loadState(true)
-    openGroup(group)
+    const missed = group.deliveryErrors?.length || 0
+    const warning = missed > 0
+      ? t('onlineGroups.memberSyncPartial', {
+          name: group.name,
+          count: missed
+        })
+      : ''
+    openGroup(group, warning)
   } catch (caught) {
     error.value = errorMessage(caught)
   } finally {
@@ -444,11 +460,17 @@ async function decideJoinRequest (item: OnlineGroupInboxItem, approved: boolean)
   busy.value = true
   error.value = ''
   try {
-    state.value = await api.decideOnlineGroupJoinRequest(item.id, approved)
+    const result = await api.decideOnlineGroupJoinRequest(item.id, approved)
+    state.value = result
+    const missed = result.deliveryErrors?.length || 0
     // A requester on this version is in the moment the request is approved.
     // One on an older version still has an invitation to accept.
     if (!approved) setNotice(t('onlineGroups.joinRejected'))
-    else setNotice(item.directJoin ? t('onlineGroups.joinApprovedDirect') : t('onlineGroups.joinApproved'))
+    else if (missed > 0) {
+      error.value = t('onlineGroups.deliveryPartial', { count: missed })
+    } else {
+      setNotice(item.directJoin ? t('onlineGroups.joinApprovedDirect') : t('onlineGroups.joinApproved'))
+    }
   } catch (caught) {
     error.value = errorMessage(caught)
   } finally {

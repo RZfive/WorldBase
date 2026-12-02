@@ -3,10 +3,13 @@ import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LocalAgentProfile } from '../../../../shared/local-agent-types'
-import { ONLINE_GROUP_AGENT_DESCRIPTION_MAX } from '../../../../shared/online-group-types'
+import { normalizeMentionToken } from '../../../../shared/group-mentions'
+import { onlineGroupMemberCalled } from '../../../../shared/online-group-mentions'
+import { ONLINE_GROUP_AGENT_DESCRIPTION_MAX, ONLINE_GROUP_AGENT_NAME_MAX } from '../../../../shared/online-group-types'
 import type { OnlineGroup, OnlineGroupIdentity } from '../../../../shared/online-group-types'
 
 /**
@@ -14,6 +17,11 @@ import type { OnlineGroup, OnlineGroupIdentity } from '../../../../shared/online
  * platform joins once this is settled, and what is written here is what its
  * owner wants it to be in the group. Who it belongs to is not left to the
  * text: the platform is told its owner, the group and the roster on every run.
+ *
+ * A name and a role note are both asked for. Every platform goes by the name
+ * of what it is ("Codex CLI"), so two members putting the same one in would
+ * have two Agents that an `@` could not tell apart. The name is what the group
+ * names this one by, and nobody else in the group may go by it.
  */
 const props = defineProps<{
   open: boolean
@@ -31,9 +39,13 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const api = window.electronAPI!
 
+const name = ref('')
 const description = ref('')
 const saving = ref(false)
 const error = ref('')
+/** Set once adding was tried: until then an empty field is not called empty. */
+const tried = ref(false)
+const nameEl = ref<HTMLInputElement | null>(null)
 const descriptionEl = ref<HTMLTextAreaElement | null>(null)
 
 const humans = computed(() => props.group?.members.filter(member => member.kind === 'human').length || 0)
@@ -44,29 +56,79 @@ const platformNote = computed(() => (
 const knowsHint = computed(() => t('onlineGroups.cliAgentKnowsHint', { humans: humans.value, agents: agents.value }))
 const descriptionLength = computed(() => description.value.trim().length)
 
+/** The name as it goes to the group: trimmed, and without the `@` a person may well write in front of it. */
+const wantedName = computed(() => name.value.trim().replace(/^[@＠]+/, '').trim())
+/**
+ * The row the platform has in this group already, when it is being put in
+ * again under another name: that one does not count against the new name.
+ */
+const ownRowId = computed(() => (
+  props.identity && props.profile ? `${props.identity.instanceId}:agent:${props.profile.agentId}` : ''
+))
+const nameTakenBy = computed(() => (
+  wantedName.value ? onlineGroupMemberCalled(props.group?.members || [], wantedName.value, ownRowId.value) : undefined
+))
+
+type Problem = 'required' | 'unusable' | 'taken'
+const nameProblem = computed<Problem | ''>(() => {
+  if (!wantedName.value) return 'required'
+  // Brackets and punctuation alone: nothing that could be written after an `@` and match.
+  if (!normalizeMentionToken(wantedName.value)) return 'unusable'
+  if (nameTakenBy.value) return 'taken'
+  return ''
+})
+const descriptionProblem = computed<Problem | ''>(() => (description.value.trim() ? '' : 'required'))
+const ready = computed(() => !nameProblem.value && !descriptionProblem.value)
+
+/** What is wrong with the name, as it is written: at once where it can never be used, and only once adding was tried where it is not there yet. */
+const nameProblemText = computed(() => {
+  if (nameProblem.value === 'unusable') return t('onlineGroups.cliAgentNameUnusable')
+  if (nameProblem.value === 'taken') return t('onlineGroups.cliAgentNameTaken', { name: wantedName.value })
+  if (tried.value && nameProblem.value === 'required') return t('onlineGroups.cliAgentNameRequired')
+  return ''
+})
+const descriptionProblemText = computed(() => (
+  tried.value && descriptionProblem.value ? t('onlineGroups.cliAgentRoleRequired') : ''
+))
+/** The name as the others will write it to name this one. */
+const mentionPreview = computed(() => t('onlineGroups.cliAgentNameMention', { name: wantedName.value }))
+
 /** Blank every time it opens, and empty-handed: adding again is not editing what went before. */
 function reset (): void {
+  name.value = ''
   description.value = ''
   error.value = ''
+  tried.value = false
 }
 
 watch([() => props.open, () => props.profile?.agentId], ([open]) => {
   if (!open) return
   reset()
-  void nextTick(() => descriptionEl.value?.focus())
+  void nextTick(() => nameEl.value?.focus())
 }, { immediate: true })
 
 async function submit (): Promise<void> {
   const group = props.group
   const profile = props.profile
   if (saving.value || !props.open || !group || !profile) return
+  tried.value = true
+  if (!ready.value) {
+    // To the first field that is not filled in, where what is missing is said.
+    void nextTick(() => (nameProblem.value ? nameEl.value : descriptionEl.value)?.focus())
+    return
+  }
   saving.value = true
   error.value = ''
   try {
     // Electron's bridge structured-clones its arguments and rejects the Proxy
     // a Vue reactive value is, so only plain data goes across.
-    await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim() || undefined)
+    const added = await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim(), wantedName.value)
     emit('added')
+    const missed = added.deliveryErrors?.length || 0
+    if (missed > 0) {
+      error.value = t('onlineGroups.deliveryPartial', { count: missed })
+      return
+    }
     emit('close')
   } catch (caught) {
     error.value = caught instanceof Error ? caught.message : String(caught)
@@ -76,11 +138,11 @@ async function submit (): Promise<void> {
 }
 
 /**
- * Enter adds, Shift+Enter breaks the line. The Enter that confirms a Chinese
- * input method's candidate is not this key press (it is still composing), so it
- * is left alone.
+ * Enter adds from either field, Shift+Enter breaks the line. The Enter that
+ * confirms a Chinese input method's candidate is not this key press (it is
+ * still composing), so it is left alone.
  */
-function onDescriptionKeydown (event: KeyboardEvent): void {
+function onFieldKeydown (event: KeyboardEvent): void {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
   event.preventDefault()
   void submit()
@@ -128,7 +190,57 @@ if (typeof window !== 'undefined') {
             <span class="cli-agent-kind">CLI</span>
           </div>
 
-          <!-- Stated, not implied: this is what the platform is told about itself. -->
+          <!-- A refusal is read first: it is why nothing was added. -->
+          <p v-if="error" class="cli-agent-banner error">{{ error }}</p>
+
+          <!-- The name first: it is what everybody in the group names this one by. -->
+          <section class="cli-agent-section">
+            <label class="cli-agent-label" for="online-group-cli-agent-name">
+              <span>{{ $t('onlineGroups.cliAgentNameLabel') }}</span>
+              <span class="cli-agent-count">{{ wantedName.length }} / {{ ONLINE_GROUP_AGENT_NAME_MAX }}</span>
+            </label>
+            <UiInput as-child><input
+              id="online-group-cli-agent-name"
+              ref="nameEl"
+              v-model="name"
+              class="cli-agent-input"
+              type="text"
+              :maxlength="ONLINE_GROUP_AGENT_NAME_MAX"
+              :placeholder="$t('onlineGroups.cliAgentNamePlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+              :disabled="saving"
+              @keydown="onFieldKeydown"
+            ></UiInput>
+            <p v-if="nameProblemText" class="cli-agent-problem">{{ nameProblemText }}</p>
+            <!-- Shown as it is typed, so that the name is seen for what it is used for. -->
+            <p v-else-if="wantedName" class="cli-agent-hint">{{ mentionPreview }}</p>
+            <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentNameHint') }}</p>
+          </section>
+
+          <section class="cli-agent-section">
+            <label class="cli-agent-label" for="online-group-cli-agent-description">
+              <span>{{ $t('onlineGroups.cliAgentRoleLabel') }}</span>
+              <span class="cli-agent-count">{{ descriptionLength }} / {{ ONLINE_GROUP_AGENT_DESCRIPTION_MAX }}</span>
+            </label>
+            <UiTextarea as-child><textarea
+              id="online-group-cli-agent-description"
+              ref="descriptionEl"
+              v-model="description"
+              class="cli-agent-description"
+              rows="4"
+              :maxlength="ONLINE_GROUP_AGENT_DESCRIPTION_MAX"
+              :placeholder="$t('onlineGroups.cliAgentRolePlaceholder')"
+              :disabled="saving"
+              @keydown="onFieldKeydown"
+            ></textarea></UiTextarea>
+            <p v-if="descriptionProblemText" class="cli-agent-problem">{{ descriptionProblemText }}</p>
+            <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentRoleHint') }}</p>
+          </section>
+
+          <!-- Stated, not implied: this is what the platform is told about
+               itself. Last: in a short window the body scrolls, and it is this
+               that goes out of sight, not a field. -->
           <section class="cli-agent-section">
             <h3>{{ $t('onlineGroups.cliAgentKnows') }}</h3>
             <dl class="cli-agent-facts">
@@ -144,26 +256,6 @@ if (typeof window !== 'undefined') {
             <p class="cli-agent-hint">{{ knowsHint }}</p>
           </section>
 
-          <p v-if="error" class="cli-agent-banner error">{{ error }}</p>
-
-          <section class="cli-agent-section">
-            <label class="cli-agent-label" for="online-group-cli-agent-description">
-              <span>{{ $t('onlineGroups.cliAgentRoleLabel') }}</span>
-              <span class="cli-agent-count">{{ descriptionLength }} / {{ ONLINE_GROUP_AGENT_DESCRIPTION_MAX }}</span>
-            </label>
-            <UiTextarea as-child><textarea
-              id="online-group-cli-agent-description"
-              ref="descriptionEl"
-              v-model="description"
-              class="cli-agent-description"
-              rows="5"
-              :maxlength="ONLINE_GROUP_AGENT_DESCRIPTION_MAX"
-              :placeholder="$t('onlineGroups.cliAgentRolePlaceholder')"
-              :disabled="saving"
-              @keydown="onDescriptionKeydown"
-            ></textarea></UiTextarea>
-            <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentRoleHint') }}</p>
-          </section>
         </div>
 
         <footer class="cli-agent-actions">
@@ -348,13 +440,27 @@ if (typeof window !== 'undefined') {
   @apply text-(--app-text-faint) text-ui-caption;
   font-variant-numeric: tabular-nums;
 }
+.cli-agent-input,
 .cli-agent-description {
   box-sizing: border-box;
   width: 100%;
+}
+.cli-agent-input {
+  height: 36px;
+}
+.cli-agent-description {
+  min-height: 88px;
   resize: vertical;
 }
+.cli-agent-input:disabled,
 .cli-agent-description:disabled {
   opacity: 0.6;
+}
+.cli-agent-problem {
+  margin: 0;
+  color: var(--app-danger);
+  font-size: 0.7rem;
+  line-height: 1.5;
 }
 .cli-agent-actions {
   display: flex;

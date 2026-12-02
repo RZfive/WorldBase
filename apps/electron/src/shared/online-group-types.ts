@@ -20,6 +20,9 @@ export type OnlineGroupMemberKind = 'human' | 'agent'
 /** Longest role description a group keeps for an Agent. */
 export const ONLINE_GROUP_AGENT_DESCRIPTION_MAX = 500
 
+/** Longest name the owner of an Agent gives it in a group: what the others @-name it by. */
+export const ONLINE_GROUP_AGENT_NAME_MAX = 80
+
 /** Where a group Agent runs. Absent means a built-in WorldBase Agent. */
 export type OnlineGroupAgentRuntime = 'local-cli'
 
@@ -36,6 +39,7 @@ export type OnlineGroupBackground =
 export type OnlineGroupDelegationStatus =
   | 'pending_owner_approval'
   | 'approved'
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -195,6 +199,11 @@ export interface OnlineGroupMember {
   accessRole: OnlineGroupAccessRole
   baseUrl: string
   agentId?: string
+  /**
+   * What the Agent is called in the group, and so what an `@` names it by:
+   * the name its owner gave it when putting it in, else the name it has on
+   * its owner's machine.
+   */
   agentName?: string
   agentIcon?: string
   /** What the Agent is in this group. For a CLI platform: what its owner wrote when adding it. */
@@ -248,6 +257,11 @@ export interface OnlineGroup {
   members: OnlineGroupMember[]
   messages: OnlineGroupMessage[]
   delegations: OnlineGroupDelegation[]
+  /**
+   * Response-only, after adding an Agent: the other members this change could
+   * not reach yet. Not part of the stored group or a later state reading.
+   */
+  deliveryErrors?: string[]
 }
 
 export interface OnlineGroupInboxItem {
@@ -300,7 +314,11 @@ export interface OnlineGroupInboxItem {
 }
 
 /** Result of asking to join: the tracked request, plus the group when joining needed no approval. */
-export type OnlineGroupJoinResult = OnlineGroupInboxItem & { group?: OnlineGroup }
+export type OnlineGroupJoinResult = OnlineGroupInboxItem & {
+  group?: OnlineGroup
+  /** Other members the admitting instance could not tell about this join yet. */
+  deliveryErrors?: string[]
+}
 
 /**
  * What “信任新身份” did. The new certificate is taken from the device itself,
@@ -330,6 +348,11 @@ export interface OnlineGroupState {
   serverPort: number
   /** Only on the state that `trustPeer` returns. */
   trustOutcome?: OnlineGroupTrustOutcome
+  /**
+   * Only on the state that approving a join returns: the other members the
+   * admission could not reach yet.
+   */
+  deliveryErrors?: string[]
 }
 
 export interface OnlineGroupFileInput {

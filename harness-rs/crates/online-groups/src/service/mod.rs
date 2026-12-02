@@ -40,7 +40,7 @@ mod messaging;
 mod sync;
 mod transport;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -156,7 +156,18 @@ pub(crate) struct State {
     /// is running when the work is stopped and started again is still
     /// running, not one a restart cut off.
     pub recovered: bool,
+    /// Agents with a delegated turn under way, by group and Agent member.
+    pub running_agents: HashSet<String>,
+    /// Follow-ups waiting for each of those Agents, in the order they came.
+    pub queued_delegations: HashMap<String, VecDeque<QueuedDelegation>>,
     pub task: Option<JoinHandle<()>>,
+}
+
+/// One follow-up waiting behind an Agent's current turn.
+#[derive(Debug, Clone)]
+pub(crate) struct QueuedDelegation {
+    pub group_id: String,
+    pub delegation_id: String,
 }
 
 /// How to open the groups of one instance.
@@ -233,6 +244,8 @@ impl OnlineGroups {
                     changes: Changes::default(),
                     started: false,
                     recovered: false,
+                    running_agents: HashSet::new(),
+                    queued_delegations: HashMap::new(),
                     task: None,
                 }),
                 channel: RwLock::new(None),

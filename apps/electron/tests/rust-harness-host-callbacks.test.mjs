@@ -2217,6 +2217,33 @@ test('cancelled coding runs map to a blocked cancelled status stream event', asy
   assert.equal(statuses.at(-1).diagnostics[0].code, 'TS2304')
 })
 
+test('an aborted run reports the signal reason even when the stream ends aborted', async () => {
+  const controller = new AbortController()
+  const reason = new Error('这个 Agent 运行超过 20 分钟，已自动停止。')
+  const client = {
+    ...createNativeToolClient([]),
+    async stopSession () {
+      return true
+    },
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      controller.abort(reason)
+      onFrame({ kind: 'done', stopReason: 'aborted' })
+      return { streamId: 'abort-reason-stream' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+
+  await assert.rejects(async () => {
+    for await (const _event of engine.chatStream(
+      [{ role: 'user', content: 'hello' }],
+      undefined,
+      { abortSignal: controller.signal }
+    )) {
+      // The signal's reason is what the caller needs, not the stream events.
+    }
+  }, error => error === reason)
+})
+
 test('cancelled coding status keeps completed and blocked runs terminal', () => {
   const active = {
     phase: 'repair',

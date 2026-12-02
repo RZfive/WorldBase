@@ -450,11 +450,12 @@ function handleLocalGroupSettingsChanged (group: AgentGroupDefinition): void {
     : [...localGroups, group]
 }
 
-async function openOnlineGroupConversation (rawGroupId: string): Promise<void> {
+async function openOnlineGroupConversation (rawGroupId: string, warning = ''): Promise<void> {
   const groupId = onlineGroupConversationId(rawGroupId)
   onlineGroupsOpen.value = false
   await refreshOnlineGroupCatalog()
   await openGroupWorkspaceConversation(groupId)
+  if (warning) uploadFeedback.value = warning
 }
 
 async function decideOnlineDelegation (delegationId: string, approved: boolean): Promise<void> {

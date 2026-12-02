@@ -11,7 +11,7 @@
 //! two agree because a name can never contain half of a character: where the
 //! TypeScript cut one in half, what was left compared equal to nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -104,12 +104,50 @@ fn is_word(c: char) -> bool {
 pub(crate) struct RoomMember<'a> {
     pub id: &'a str,
     pub name: &'a str,
+    /// A second name, for a member whose own is shared in the group and so
+    /// names it only together with the others that go by it.
+    pub also_called: Option<&'a str>,
+}
+
+/// The brackets a name may be wrapped in, which are left out of it as it is
+/// compared: each opening one with the one that closes it.
+const BRACKETS: [(char, char); 9] = [
+    ('【', '】'),
+    ('[', ']'),
+    ('（', '）'),
+    ('(', ')'),
+    ('{', '}'),
+    ('<', '>'),
+    ('《', '》'),
+    ('「', '」'),
+    ('『', '』'),
+];
+
+/// The opening bracket that `segment` leaves unclosed, if any: the one opened
+/// last, as that is the one a closing bracket right after it would close.
+/// Which closing bracket that is, is not asked: the other half is typed in
+/// the other width as often as not.
+fn bracket_left_open(segment: &[char]) -> Option<char> {
+    for &c in segment.iter().rev() {
+        if BRACKETS.iter().any(|(start, _)| *start == c) {
+            return Some(c);
+        }
+        if is_closing(c) {
+            return None;
+        }
+    }
+    None
+}
+
+fn is_closing(c: char) -> bool {
+    BRACKETS.iter().any(|(_, end)| *end == c)
 }
 
 /// Who a message is addressed to, and what is left of it once the names are
 /// taken out.
 pub(crate) struct RoomAddress {
-    /// In the order the roster has them.
+    /// In the order the text names them; of those that one name names
+    /// together, in the order the roster has them.
     pub agent_ids: Vec<String>,
     /// The message with each `@name` replaced by a space.
     pub request: String,
@@ -129,21 +167,28 @@ pub(crate) fn resolve_room_address(
     default_agent_id: &str,
     all_tokens: &[&str],
 ) -> RoomAddress {
-    // Each name maps to a member; a name two members share is the first one's.
-    let mut by_token: Vec<(String, String)> = Vec::new();
+    // Each name maps to every member it names, in the order the roster has
+    // them. Where two go by one name the text cannot tell them apart, and
+    // leaving one out would be a guess: the name is taken to both.
+    let mut by_token: Vec<(String, Vec<String>)> = Vec::new();
     for member in members {
         let mut names: Vec<&str> = vec![member.id, member.name];
         if member.id == default_agent_id {
             names.extend(DEFAULT_MENTIONS);
         }
+        names.extend(member.also_called);
         for name in names {
             let token = normalize_mention_token(name);
             if token.is_empty() {
                 continue;
             }
             match by_token.iter_mut().find(|(kept, _)| *kept == token) {
-                Some((_, id)) => *id = member.id.to_string(),
-                None => by_token.push((token, member.id.to_string())),
+                Some((_, ids)) => {
+                    if !ids.iter().any(|id| id == member.id) {
+                        ids.push(member.id.to_string());
+                    }
+                }
+                None => by_token.push((token, vec![member.id.to_string()])),
             }
         }
     }
@@ -187,17 +232,30 @@ pub(crate) fn resolve_room_address(
                 if builder.token != *token {
                     continue;
                 }
-                let rest = &candidate[index + 1..];
+                // How much of the text after the `@` the name takes up.
+                let mut taken = index + 1;
+                let mut rest = &candidate[taken..];
                 // A name followed by a letter, digit, `_` or `-` is the start
                 // of a longer word.
                 if rest.first().is_some_and(|c| is_word(*c) || *c == '-') {
                     continue;
                 }
+                // A bracket opened inside the name goes with the name when one
+                // that closes it follows right after it. `@Ana）` after
+                // `@（Ana` would be left with a closing bracket of its own in
+                // what is handed over, and so would a name that says who it
+                // belongs to (`@Codex CLI（Li Lei）`).
+                if rest.first().is_some_and(|c| is_closing(*c))
+                    && bracket_left_open(&candidate[..=index]).is_some()
+                {
+                    taken += 1;
+                    rest = &rest[1..];
+                }
                 let delimiter = rest
                     .iter()
                     .take_while(|c| is_js_space(**c) || matches!(c, ':' | '：' | ',' | '，' | '、'))
                     .count();
-                matches.push((start, start + 1 + index + 1 + delimiter, token.clone()));
+                matches.push((start, start + 1 + taken + delimiter, token.clone()));
                 break 'names;
             }
         }
@@ -208,9 +266,11 @@ pub(crate) fn resolve_room_address(
         .any(|(_, _, token)| everyone.contains(token.as_str()));
     let mut addressed: Vec<String> = Vec::new();
     for (_, _, token) in &matches {
-        if let Some((_, id)) = by_token.iter().find(|(kept, _)| kept == token) {
-            if !addressed.contains(id) {
-                addressed.push(id.clone());
+        if let Some((_, named)) = by_token.iter().find(|(kept, _)| kept == token) {
+            for id in named {
+                if !addressed.contains(id) {
+                    addressed.push(id.clone());
+                }
             }
         }
     }
@@ -266,26 +326,20 @@ pub(crate) fn resolve_online_group_mentions(
         .map(|human| RoomMember {
             id: &human.peer_id,
             name: &human.peer_name,
+            also_called: None,
         })
         .collect();
     let address = resolve_room_address(content, &names, "", &EVERYONE_TOKENS);
     if !address.explicit {
         return Vec::new();
     }
-    // Two people who go by the same name are both named by it: the text
-    // cannot tell them apart, so leaving one out would be a guess.
-    let resolved: HashSet<&str> = address.agent_ids.iter().map(String::as_str).collect();
-    let resolved_names: HashSet<String> = others
-        .iter()
-        .filter(|human| resolved.contains(human.peer_id.as_str()))
-        .map(|human| normalize_mention_token(&human.peer_name))
-        .collect();
+    // In the order the roster has them. Two people who go by the same name
+    // are both named by it: the text cannot tell them apart, so leaving one
+    // out would be a guess.
+    let named: HashSet<&str> = address.agent_ids.iter().map(String::as_str).collect();
     others
         .iter()
-        .filter(|human| {
-            resolved.contains(human.peer_id.as_str())
-                || resolved_names.contains(&normalize_mention_token(&human.peer_name))
-        })
+        .filter(|human| named.contains(human.peer_id.as_str()))
         .map(|human| human.peer_id.clone())
         .take(MENTION_MAX)
         .collect()
@@ -421,6 +475,67 @@ pub(crate) fn strip_redundant_handoff_instructions(value: &str) -> String {
     trim(unwrapped.trim_start_matches(leading)).to_string()
 }
 
+/// What an Agent is called in the group: the name its owner gave it when
+/// putting it in, else the name it has on its owner's machine.
+pub(crate) fn agent_called(member: &Member) -> &str {
+    member
+        .agent_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&member.role)
+}
+
+/// For each of `agents`, in the same order, what names it alone where its
+/// name is shared: the name, then its owner's name in brackets after it
+/// (`Codex CLI（Li Lei）`). `None` where its name is its own alone, or where
+/// its owner goes by no name.
+///
+/// A name given to an Agent when it is put in is refused if the group goes by
+/// it already (`Shared::add_agent`), so this is for what was left by windows
+/// that could not give one, and for Agents that go by the name they have on
+/// their owner's machine. The form is the renderer's as well, for the list an
+/// `@` opens (`sidebar-state.ts`).
+pub(crate) fn named_alone(agents: &[&Member]) -> Vec<Option<String>> {
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    for member in agents {
+        *by_name
+            .entry(normalize_mention_token(agent_called(member)))
+            .or_default() += 1;
+    }
+    agents
+        .iter()
+        .map(|member| {
+            let shared = by_name
+                .get(&normalize_mention_token(agent_called(member)))
+                .is_some_and(|count| *count > 1);
+            let owner = trim(&member.peer_name);
+            (shared && !owner.is_empty()).then(|| format!("{}（{owner}）", agent_called(member)))
+        })
+        .collect()
+}
+
+/// The member already going by `name`, compared the way an `@` compares
+/// names: alike whatever the case, the spaces and the brackets. The member
+/// whose id is `but` is left out, for an Agent put in again under a name it
+/// has already.
+pub(crate) fn member_called<'a>(
+    group: &'a GroupRecord,
+    name: &str,
+    but: &str,
+) -> Option<&'a Member> {
+    let token = normalize_mention_token(name);
+    if token.is_empty() {
+        return None;
+    }
+    group.members.iter().find(|member| {
+        member.id != but
+            && normalize_mention_token(match member.kind {
+                MemberKind::Human => &member.peer_name,
+                MemberKind::Agent => agent_called(member),
+            }) == token
+    })
+}
+
 /// The Agents a message @-names, and the task it hands them.
 ///
 /// The task is the message with the names taken out and the role-play
@@ -435,15 +550,16 @@ pub(crate) fn resolve_agent_mentions(content: &str, group: &GroupRecord) -> (Vec
     if agents.is_empty() || !content.contains('@') {
         return (Vec::new(), String::new());
     }
+    // A name several Agents go by names them all; each of them can also be
+    // named alone, by its owner.
+    let alone = named_alone(&agents);
     let names: Vec<RoomMember<'_>> = agents
         .iter()
-        .map(|member| RoomMember {
+        .zip(&alone)
+        .map(|(member, alone)| RoomMember {
             id: &member.id,
-            name: member
-                .agent_name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&member.role),
+            name: agent_called(member),
+            also_called: alone.as_deref(),
         })
         .collect();
     let address = resolve_room_address(content, &names, "", &AGENT_ALL_TOKENS);
