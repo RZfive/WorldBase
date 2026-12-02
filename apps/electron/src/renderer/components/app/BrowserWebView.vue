@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { resolveProjectIcon } from "../../utils/project-icon";
@@ -3932,14 +3937,12 @@ onUnmounted(() => {
           alt=""
           class="browser-view-icon-img"
         />
-        <span v-else class="browser-view-icon-text">{{
-          resolvedIcon.value
-        }}</span>
+        <span v-else class="browser-view-icon-text"><UiIconText :text="resolvedIcon.value" /></span>
       </span>
       <div class="browser-view-meta">
         <span class="browser-view-title">{{ currentTitle }}</span>
         <form class="browser-view-address-form" @submit.prevent="submitAddress">
-          <input
+          <UiInput as-child><input
             ref="addressInputRef"
             v-model="addressInput"
             class="browser-view-url-input"
@@ -3953,7 +3956,7 @@ onUnmounted(() => {
             @blur="handleAddressBlur"
             @keydown.esc.prevent="cancelAddressEdit"
             @contextmenu.prevent.stop="openAddressContextMenu"
-          />
+          /></UiInput>
         </form>
       </div>
     </div>
@@ -3970,80 +3973,81 @@ onUnmounted(() => {
       ></webview>
     </div>
     <Teleport to="body">
-      <div
-        v-if="addressContextMenu.visible"
+      <UiFloatingSurface v-if="addressContextMenu.visible"><div
+
         class="browser-address-context-menu"
         :style="{ left: `${addressContextMenu.x}px`, top: `${addressContextMenu.y}px` }"
         @mousedown.prevent.stop
         @click.stop
         @contextmenu.prevent
       >
-        <button class="browser-address-context-action" type="button" @click.stop="copyAddressInputText">
-          {{ addressContextMenu.copied ? t('chatUi.copied') : t('common.copy') }}
-        </button>
-        <button class="browser-address-context-action" type="button" @click.stop="pasteAddressInputText">
+        <UiButton variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="copyAddressInputText">
+          <UiIconText :text="addressContextMenu.copied ? t('chatUi.copied') : t('common.copy')" />
+        </UiButton>
+        <UiButton variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="pasteAddressInputText">
           {{ t('common.paste') }}
-        </button>
-        <button class="browser-address-context-action" type="button" @click.stop="selectAddressInputText">
+        </UiButton>
+        <UiButton variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="selectAddressInputText">
           {{ t('common.selectAll') }}
-        </button>
-      </div>
-      <div
-        v-if="pageContextMenu.visible"
+        </UiButton>
+      </div></UiFloatingSurface>
+      <UiFloatingSurface v-if="pageContextMenu.visible"><div
+
         class="browser-page-context-menu"
         :style="{ left: `${pageContextMenu.x}px`, top: `${pageContextMenu.y}px`, minWidth: `${PAGE_CONTEXT_MENU_WIDTH}px` }"
         @mousedown.prevent.stop
         @click.stop
         @contextmenu.prevent
       >
-        <button
+        <UiButton variant="ghost" size="sm"
           v-if="pageContextMenu.hasSelection"
           class="browser-address-context-action"
           type="button"
           @click.stop="copyPageSelection"
         >
-          {{ pageContextMenu.copied ? t('chatUi.copied') : t('common.copy') }}
-        </button>
-        <button
+          <UiIconText :text="pageContextMenu.copied ? t('chatUi.copied') : t('common.copy')" />
+        </UiButton>
+        <UiButton variant="ghost" size="sm"
           v-if="pageContextMenu.hasSelection"
           class="browser-address-context-action"
           type="button"
           @click.stop="addPageContentToContext"
         >
           {{ t('chatUi.addToContext') }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="sm"
           v-else-if="pageContextMenu.hasElement"
           class="browser-address-context-action"
           type="button"
           @click.stop="addPageContentToContext"
         >
           {{ t('chatUi.addElementToContext') }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="sm"
           v-if="pageContextMenu.hasLink"
           class="browser-address-context-action"
           type="button"
           @click.stop="copyPageLink"
         >
-          {{ pageContextMenu.copied ? t('chatUi.copied') : t('chatUi.copyLink') }}
-        </button>
+          <UiIconText :text="pageContextMenu.copied ? t('chatUi.copied') : t('chatUi.copyLink')" />
+        </UiButton>
         <div class="browser-page-context-divider"></div>
-        <button class="browser-address-context-action" type="button" @click.stop="requestAiOperate">
-          ✨ {{ t('chatUi.letAiOperatePage') }}
-        </button>
-      </div>
+        <UiButton variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="requestAiOperate"> <UiIcon name="sparkles" /> {{ t('chatUi.letAiOperatePage') }}
+        </UiButton>
+      </div></UiFloatingSurface>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .browser-view-shell {
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .browser-view-bar {
@@ -4054,11 +4058,7 @@ onUnmounted(() => {
   gap: 12px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--app-border);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-panel) 96%, transparent),
-    var(--app-panel)
-  );
+  background: var(--ui-surface);
 }
 
 .browser-view-icon-wrap {
@@ -4067,8 +4067,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 9px;
-  background: var(--app-input-bg);
+  @apply rounded-[9px] [background:var(--app-input-bg)];
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -4080,7 +4079,7 @@ onUnmounted(() => {
 }
 
 .browser-view-icon-text {
-  font-size: 1rem;
+  @apply text-[length:1rem];
   line-height: 1;
 }
 
@@ -4096,16 +4095,13 @@ onUnmounted(() => {
 .browser-view-title {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .browser-view-title {
   flex: 0 1 auto;
   max-width: 34%;
-  color: var(--app-text-strong);
-  font-size: 0.88rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
 }
 
 .browser-view-address-form {
@@ -4117,21 +4113,6 @@ onUnmounted(() => {
 .browser-view-url-input {
   width: 100%;
   min-width: 0;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--app-input-border);
-  border-radius: 8px;
-  outline: none;
-  background: var(--app-input-bg);
-  color: var(--app-text-soft);
-  font-size: 0.78rem;
-  line-height: 30px;
-}
-
-.browser-view-url-input:focus {
-  border-color: color-mix(in srgb, var(--app-accent) 68%, transparent);
-  background: var(--app-input-bg);
-  box-shadow: 0 0 0 3px var(--app-accent-soft);
 }
 
 .browser-address-context-menu {
@@ -4140,26 +4121,12 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-2);
+  @apply rounded-[10px] [background:var(--app-panel-strong)];
 }
 
 .browser-address-context-action {
   width: 100%;
-  height: 32px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-strong);
-  font-size: 0.84rem;
-  cursor: pointer;
-  text-align: left;
-}
-
-.browser-address-context-action:hover {
-  background: var(--app-panel-muted);
+  @apply cursor-pointer;
 }
 
 .browser-page-context-menu {
@@ -4168,15 +4135,13 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-2);
+  @apply rounded-[10px] [background:var(--app-panel-strong)];
 }
 
 .browser-page-context-divider {
   height: 1px;
   margin: 4px 8px;
-  background: var(--app-border-strong);
+  @apply [background:var(--app-border-strong)];
 }
 
 .browser-view-stage {
@@ -4187,7 +4152,7 @@ onUnmounted(() => {
   align-items: flex-start;
   justify-content: center;
   overflow: auto;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .browser-view-webview {
@@ -4195,6 +4160,6 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   border: none;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 </style>

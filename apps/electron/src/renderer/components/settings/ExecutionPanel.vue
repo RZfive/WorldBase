@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiInput from '../ui/input/Input.vue'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { loadAIExecutionPreferences, persistAIExecutionPreferences } from '../../utils/ai-execution-preferences'
@@ -76,13 +78,13 @@ onMounted(async () => {
         <span class="ep-toggle-title">{{ $t('settings.executionPanel.notifyTitle') }}</span>
         <span class="ep-toggle-hint">{{ $t('settings.executionPanel.notifyHint') }}</span>
       </div>
-        <input
+        <UiCheckbox as-child><input
           type="checkbox"
           class="ep-toggle-input"
           :checked="executionPreferences.notifyOnTaskComplete"
           :disabled="loading || saving"
           @change="savePreferences(($event.target as HTMLInputElement).checked)"
-        >
+        ></UiCheckbox>
       </label>
 
       <div class="ep-separator" />
@@ -95,13 +97,15 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .ep-root {
   height: 100%;
   display: flex;
   flex-direction: column;
   padding: 20px 28px;
   overflow-y: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .ep-header {
@@ -112,25 +116,22 @@ onMounted(async () => {
 
 .ep-title {
   margin: 0;
-  font-size: 1.1em;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .ep-desc {
   margin: 0;
-  font-size: 0.85em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .ep-feedback {
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
   margin-top: 2px;
 }
 
 .ep-separator {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 16px 0;
 }
 
@@ -148,33 +149,25 @@ onMounted(async () => {
 }
 
 .ep-toggle-title {
-  font-size: 0.92em;
-  font-weight: 500;
-  color: var(--app-text);
+  @apply text-ui-caption font-medium text-foreground;
 }
 
 .ep-toggle-hint {
-  font-size: 0.78em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   line-height: 1.5;
 }
 
 .ep-toggle-input {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--app-accent);
   flex-shrink: 0;
 }
 
 .ep-note {
-  font-size: 0.82em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.5;
 }
 
 .ep-note-title {
-  font-weight: 600;
-  color: var(--app-text-soft);
+  @apply font-semibold text-(--app-text-soft);
   margin-bottom: 4px;
   display: block;
 }

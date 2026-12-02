@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 interface Project {
@@ -96,8 +98,8 @@ function asFolder (target: Project | LaunchFolder | null): LaunchFolder {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="props.visible"
+    <UiFloatingSurface v-if="props.visible"><div
+
       ref="menuRef"
       class="lp-ctx-menu"
       :style="{ left: menuPosition.x + 'px', top: menuPosition.y + 'px' }"
@@ -105,90 +107,85 @@ function asFolder (target: Project | LaunchFolder | null): LaunchFolder {
     >
       <template v-if="props.kind === 'project' && props.target">
         <template v-if="asProject(props.target).kind === 'web'">
-          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')">🌐 {{ $t('launchpad.openWeb') }}</div>
+          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')"><UiIcon name="globe" /> {{ $t('launchpad.openWeb') }}</div>
           <div v-if="props.folders.length > 0" class="ctx-divider"></div>
-          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')">
-            📁 {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
+          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')"> <UiIcon name="folder" /> {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
           </div>
-          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')">📤 {{ $t('launchpad.removeFromFolder') }}</div>
+          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')"><UiIcon name="arrow-up-from-line" /> {{ $t('launchpad.removeFromFolder') }}</div>
           <div class="ctx-divider"></div>
-          <div class="ctx-item ctx-danger" @click="emit('deleteWebApp', asProject(props.target).id); emit('hide')">🗑️ {{ $t('launchpad.removeFromLaunchpad') }}</div>
+          <div class="ctx-item ctx-danger" @click="emit('deleteWebApp', asProject(props.target).id); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.removeFromLaunchpad') }}</div>
         </template>
 
         <template v-else>
-          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')">🪄 {{ $t('launchpad.openApp') }}</div>
-          <div class="ctx-item" @click="emit('editProject', asProject(props.target)); emit('hide')">✏️ {{ $t('launchpad.editNameIcon') }}</div>
-          <div class="ctx-item" @click="emit('viewSource', asProject(props.target)); emit('hide')">💻 {{ $t('launchpad.viewSource') }}</div>
-          <div class="ctx-item" @click="emit('exportProject', asProject(props.target)); emit('hide')">📦 {{ $t('launchpad.exportApp') }}</div>
-          <div class="ctx-item" @click="emit('openInWindow', asProject(props.target)); emit('hide')">↗️ {{ $t('launchpad.openInWindow') }}</div>
+          <div class="ctx-item" @click="emit('openProject', asProject(props.target)); emit('hide')"><UiIcon name="wand" /> {{ $t('launchpad.openApp') }}</div>
+          <div class="ctx-item" @click="emit('editProject', asProject(props.target)); emit('hide')"><UiIcon name="pencil" /> {{ $t('launchpad.editNameIcon') }}</div>
+          <div class="ctx-item" @click="emit('viewSource', asProject(props.target)); emit('hide')"><UiIcon name="laptop" /> {{ $t('launchpad.viewSource') }}</div>
+          <div class="ctx-item" @click="emit('exportProject', asProject(props.target)); emit('hide')"><UiIcon name="package" /> {{ $t('launchpad.exportApp') }}</div>
+          <div class="ctx-item" @click="emit('openInWindow', asProject(props.target)); emit('hide')"><UiIcon name="arrow-up-right" /> {{ $t('launchpad.openInWindow') }}</div>
           <div class="ctx-divider"></div>
-          <div v-if="asProject(props.target).runtime?.status !== 'running'" class="ctx-item" @click="emit('startProject', asProject(props.target)); emit('hide')">▶️ {{ $t('launchpad.start') }}</div>
-          <div v-if="asProject(props.target).runtime?.status === 'running'" class="ctx-item" @click="emit('stopProject', asProject(props.target)); emit('hide')">⏹️ {{ $t('launchpad.stop') }}</div>
+          <div v-if="asProject(props.target).runtime?.status !== 'running'" class="ctx-item" @click="emit('startProject', asProject(props.target)); emit('hide')"><UiIcon name="play" /> {{ $t('launchpad.start') }}</div>
+          <div v-if="asProject(props.target).runtime?.status === 'running'" class="ctx-item" @click="emit('stopProject', asProject(props.target)); emit('hide')"><UiIcon name="stop" /> {{ $t('launchpad.stop') }}</div>
           <div class="ctx-divider"></div>
-          <div class="ctx-item" @click="emit('optimizeInChat', asProject(props.target)); emit('hide')">💬 {{ $t('launchpad.continueOptimize') }}</div>
+          <div class="ctx-item" @click="emit('optimizeInChat', asProject(props.target)); emit('hide')"><UiIcon name="message" /> {{ $t('launchpad.continueOptimize') }}</div>
           <div v-if="props.folders.length > 0" class="ctx-divider"></div>
-          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')">
-            📁 {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
+          <div v-for="folder in props.folders" :key="folder.id" class="ctx-item" @click="emit('moveToFolder', asProject(props.target).id, folder.id); emit('hide')"> <UiIcon name="folder" /> {{ $t('launchpad.moveToFolder', { name: folder.name }) }}
           </div>
-          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')">📤 {{ $t('launchpad.removeFromFolder') }}</div>
+          <div v-if="props.folderedIds.has(asProject(props.target).id)" class="ctx-item" @click="emit('removeFromFolder', asProject(props.target).id); emit('hide')"><UiIcon name="arrow-up-from-line" /> {{ $t('launchpad.removeFromFolder') }}</div>
           <div class="ctx-divider"></div>
-          <div class="ctx-item ctx-danger" @click="emit('deleteProject', asProject(props.target)); emit('hide')">🗑️ {{ $t('launchpad.deleteProject') }}</div>
+          <div class="ctx-item ctx-danger" @click="emit('deleteProject', asProject(props.target)); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.deleteProject') }}</div>
         </template>
       </template>
 
       <template v-if="props.kind === 'folder' && props.target">
-        <div class="ctx-item" @click="emit('renameFolder', asFolder(props.target)); emit('hide')">✏️ {{ $t('common.rename') }}</div>
-        <div class="ctx-item ctx-danger" @click="emit('deleteFolder', asFolder(props.target).id); emit('hide')">🗑️ {{ $t('launchpad.deleteFolder') }}</div>
+        <div class="ctx-item" @click="emit('renameFolder', asFolder(props.target)); emit('hide')"><UiIcon name="pencil" /> {{ $t('common.rename') }}</div>
+        <div class="ctx-item ctx-danger" @click="emit('deleteFolder', asFolder(props.target).id); emit('hide')"><UiIcon name="trash" /> {{ $t('launchpad.deleteFolder') }}</div>
       </template>
 
       <template v-if="props.kind === 'blank'">
-        <div class="ctx-item" @click="emit('createFolder'); emit('hide')">📁 {{ $t('launchpad.newFolder') }}</div>
-        <div class="ctx-item" @click="emit('importPackage'); emit('hide')">📥 {{ $t('launchpad.importApp') }}</div>
-        <div class="ctx-item" @click="emit('refresh'); emit('hide')">🔄 {{ $t('launchpad.refresh') }}</div>
+        <div class="ctx-item" @click="emit('createFolder'); emit('hide')"><UiIcon name="folder" /> {{ $t('launchpad.newFolder') }}</div>
+        <div class="ctx-item" @click="emit('importPackage'); emit('hide')"><UiIcon name="arrow-down-to-line" /> {{ $t('launchpad.importApp') }}</div>
+        <div class="ctx-item" @click="emit('refresh'); emit('hide')"><UiIcon name="refresh" /> {{ $t('launchpad.refresh') }}</div>
       </template>
-    </div>
+    </div></UiFloatingSurface>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .lp-ctx-menu {
   position: fixed;
   z-index: 10000;
-  background: var(--app-panel-strong);
-  backdrop-filter: blur(20px);
+  @apply [background:var(--app-panel-strong)];
+  backdrop-filter: none;
   border: 1px solid var(--app-border-strong);
-  border-radius: 14px;
+  @apply rounded-[14px];
   padding: 4px 0;
   min-width: 180px;
-  box-shadow: var(--app-shadow);
 }
 
 .ctx-item {
   padding: 8px 16px;
-  font-size: 0.85em;
-  color: var(--app-text);
-  cursor: pointer;
-  white-space: nowrap;
+  @apply text-ui-caption text-foreground cursor-pointer whitespace-nowrap;
   transition: background 0.1s ease, color 0.1s ease;
 }
 
 .ctx-item:hover {
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply [background:var(--app-accent-soft)] text-(--app-text-strong);
 }
 
 .ctx-item.ctx-danger {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .ctx-item.ctx-danger:hover {
   background: color-mix(in srgb, var(--app-danger) 18%, transparent);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .ctx-divider {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 4px 0;
 }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
@@ -51,9 +52,9 @@ const objective = computed(() => props.proposal.objective || '')
         </div>
 
         <div class="ask-actions">
-          <button class="ask-cancel-btn" type="button" @click="emit('cancel')">{{ $t('chatUi.cancelCreation') }}</button>
-          <button class="ask-ghost-btn" type="button" @click="emit('adjust')">{{ $t('chatUi.adjustInstead') }}</button>
-          <button class="ask-submit-btn" type="button" @click="emit('confirm')">{{ $t('chatUi.confirmCreateGoal') }}</button>
+          <UiButton variant="secondary" size="sm" class="ask-cancel-btn" type="button" @click="emit('cancel')">{{ $t('chatUi.cancelCreation') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ask-ghost-btn" type="button" @click="emit('adjust')">{{ $t('chatUi.adjustInstead') }}</UiButton>
+          <UiButton variant="default" size="sm" class="ask-submit-btn" type="button" @click="emit('confirm')">{{ $t('chatUi.confirmCreateGoal') }}</UiButton>
         </div>
       </div>
     </div>
@@ -61,6 +62,8 @@ const objective = computed(() => props.proposal.objective || '')
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .goal-create-confirm-float {
   position: static;
   transform: none;
@@ -73,11 +76,11 @@ const objective = computed(() => props.proposal.objective || '')
 
 .goal-create-confirm-float .ask-detail {
   border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(14px) saturate(130%);
-  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .goal-create-confirm-float .ask-actions {
@@ -95,34 +98,21 @@ const objective = computed(() => props.proposal.objective || '')
 
 .goal-confirm-title {
   margin: 0;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply font-bold text-(--app-text-strong);
 }
 
 .goal-confirm-objective {
   margin: 0;
-  color: var(--app-text);
+  @apply text-foreground;
   white-space: pre-wrap;
 }
 
 .goal-confirm-schedule {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.85rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .ask-ghost-btn {
-  height: 34px;
-  padding: 0 14px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.ask-ghost-btn:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 60%, transparent);
+  @apply cursor-pointer;
 }
 </style>

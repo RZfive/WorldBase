@@ -23,9 +23,9 @@ export function resolveProjectIcon (type?: string, customIcon?: string): Resolve
 
 export function getProjectIcon (type?: string, customIcon?: string): string {
   if (typeof customIcon === 'string' && customIcon.trim()) return customIcon.trim()
-  if (type === 'browser') return '🌐'
-  if (type === 'frontend') return '🎨'
-  if (type === 'backend') return '⚙️'
-  if (type === 'fullstack') return '🚀'
-  return '📦'
+  if (type === 'browser') return 'svg:globe'
+  if (type === 'frontend') return 'svg:palette'
+  if (type === 'backend') return 'svg:settings'
+  if (type === 'fullstack') return 'svg:rocket'
+  return 'svg:package'
 }

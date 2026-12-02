@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { ref } from 'vue'
+import { normalizeUiIcon } from '../../../lib/ui-icons'
 import type { OnlineIdentityDraft } from './online-group-profile'
 import {
   ONLINE_GROUP_AVATARS,
@@ -56,34 +60,34 @@ function addTag (): void {
 <template>
   <label class="identity-field">
     <span>{{ $t('onlineGroups.displayName') }}</span>
-    <input :value="modelValue.displayName" maxlength="80" :disabled="disabled" @input="setName" />
+    <UiInput as-child><input :value="modelValue.displayName" maxlength="80" :disabled="disabled" @input="setName" /></UiInput>
   </label>
   <div class="identity-field">
     <span>{{ $t('onlineGroups.avatar') }}</span>
     <div class="identity-option-row">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="avatar in ONLINE_GROUP_AVATARS"
         :key="avatar"
         type="button"
         class="identity-choice avatar"
-        :class="{ active: modelValue.avatar === avatar }"
+        :class="{ active: normalizeUiIcon(modelValue.avatar) === avatar }"
         :disabled="disabled"
         @click="set({ avatar })"
-      >{{ avatar }}</button>
-      <input
+      ><UiIconText :text="avatar" /></UiButton>
+      <UiInput as-child><input
         class="identity-choice-input"
-        :value="modelValue.avatar"
-        maxlength="8"
+        :value="normalizeUiIcon(modelValue.avatar).startsWith('svg:') ? '' : modelValue.avatar"
+        maxlength="40"
         :disabled="disabled"
         :placeholder="$t('onlineGroups.customAvatar')"
         @input="setCustomAvatar"
-      />
+      /></UiInput>
     </div>
   </div>
   <div class="identity-field">
     <span>{{ $t('onlineGroups.background') }}</span>
     <div class="identity-option-row">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="item in ONLINE_GROUP_BACKGROUNDS"
         :key="item.id"
         type="button"
@@ -99,7 +103,7 @@ function addTag (): void {
   <div class="identity-field">
     <span>{{ $t('onlineGroups.tags') }}</span>
     <div class="identity-option-row">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="tag in ONLINE_GROUP_TAG_PRESETS"
         :key="tag"
         type="button"
@@ -107,20 +111,20 @@ function addTag (): void {
         :class="{ active: modelValue.tags.includes(tag) }"
         :disabled="disabled"
         @click="toggleTag(tag)"
-      >{{ tag }}</button>
+      >{{ tag }}</UiButton>
     </div>
     <div class="identity-tag-custom">
-      <input
+      <UiInput as-child><input
         v-model="tagDraft"
         maxlength="16"
         :disabled="disabled"
         :placeholder="$t('onlineGroups.tagPlaceholder')"
         @keydown.enter.prevent="addTag"
-      />
-      <button type="button" :disabled="disabled || !tagDraft.trim()" @click="addTag">＋</button>
+      /></UiInput>
+      <UiButton variant="secondary" size="sm" type="button" :disabled="disabled || !tagDraft.trim()" @click="addTag">＋</UiButton>
     </div>
     <div v-if="modelValue.tags.length" class="identity-option-row">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="tag in modelValue.tags"
         :key="tag"
         type="button"
@@ -129,43 +133,33 @@ function addTag (): void {
         @click="toggleTag(tag)"
       >
         {{ tag }} <span aria-hidden="true">×</span>
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .identity-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
 }
 .identity-field > span {
-  color: var(--app-text-faint);
-  font-size: 0.68rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   font-weight: 650;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 .identity-field input {
   width: 100%;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  outline: none;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font: inherit;
-  font-size: 0.82rem;
-  padding: 8px 10px;
-}
-.identity-field input:focus {
-  border-color: color-mix(in srgb, var(--app-accent-strong) 48%, var(--app-border));
 }
 .identity-field input:disabled,
 .identity-option-row button:disabled {
   opacity: 0.6;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 .identity-option-row {
   display: flex;
@@ -177,36 +171,20 @@ function addTag (): void {
   min-width: 30px;
   height: 30px;
   padding: 0 7px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.73rem;
-}
-.identity-choice:hover:not(:disabled) {
-  border-color: var(--app-border-strong);
+  @apply cursor-pointer;
 }
 .identity-choice.active {
-  border-color: color-mix(in srgb, var(--app-accent-strong) 64%, transparent);
-  background: color-mix(in srgb, var(--app-accent-strong) 13%, var(--app-panel));
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
-/* The avatar choices show the emoji at full size. */
-.identity-choice.avatar {
-  font-size: 16px;
-}
+/* Avatar choices share the same stroke SVG treatment as the shell. */
 .identity-choice.selected {
   height: 25px;
   min-width: 0;
   padding: 0 7px;
-  border-radius: 999px;
-  font-size: 0.68rem;
 }
 .identity-choice.selected span {
   margin-left: 3px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 .identity-choice-input {
   width: 92px;
@@ -217,14 +195,7 @@ function addTag (): void {
   width: 34px;
   height: 26px;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
-  cursor: pointer;
-}
-.identity-swatch.active {
-  border-color: var(--app-accent-strong);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-strong) 20%, transparent);
+  @apply cursor-pointer;
 }
 .identity-tag-custom {
   display: flex;
@@ -233,18 +204,11 @@ function addTag (): void {
 }
 .identity-tag-custom > button {
   width: 30px;
-  height: 30px;
   flex: 0 0 30px;
-  padding: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font: inherit;
+  @apply cursor-pointer;
 }
 .identity-tag-custom > button:disabled {
   opacity: 0.42;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 </style>

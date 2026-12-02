@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiInput from '../ui/input/Input.vue'
 import type { LaunchFolder, LaunchpadDropTarget, Project } from './types'
 import { resolveProjectIcon } from '../../utils/project-icon'
 
@@ -62,8 +64,8 @@ function resolveIcon (project: Project) {
         >
           <div class="folder-bubble-arrow"></div>
           <div class="folder-bubble-header">
-            <input
-              v-if="renamingId === openFolderData.id"
+            <UiInput as-child v-if="renamingId === openFolderData.id"><input
+
               :value="renameInput"
               class="folder-rename-input"
               autofocus
@@ -71,7 +73,7 @@ function resolveIcon (project: Project) {
               @keydown.enter.prevent="emit('commitRename', openFolderData.id)"
               @keydown.escape="emit('cancelRename')"
               @blur="emit('commitRename', openFolderData.id)"
-            />
+            /></UiInput>
             <h3
               v-else
               class="folder-bubble-title"
@@ -104,7 +106,7 @@ function resolveIcon (project: Project) {
                     : project.aiReady ? $t('launchpad.aiReadyHint') : undefined"
                 >
                   <img v-if="resolveIcon(project).kind === 'image'" :src="resolveIcon(project).value" alt="" class="lp-app-image" />
-                  <span v-else class="lp-app-emoji">{{ resolveIcon(project).value }}</span>
+                  <span v-else class="lp-app-emoji"><UiIconText :text="resolveIcon(project).value" /></span>
                   <span v-if="project.runtime?.status === 'running'" class="lp-running-badge"></span>
                   <span
                     v-if="project.aiUpgradeAvailable"
@@ -124,10 +126,9 @@ function resolveIcon (project: Project) {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .lp-app-image {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  border-radius: inherit;
+  @apply size-full object-contain rounded-[inherit];
 }
 </style>

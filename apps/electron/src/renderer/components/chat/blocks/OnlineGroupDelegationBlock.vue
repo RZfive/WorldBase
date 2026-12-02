@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock } from '../types'
@@ -51,7 +52,7 @@ const sourceLabel = computed(() => {
     :class="[delegation.status, { active }]"
     :data-status="delegation.status"
   >
-    <span class="online-delegation-avatar" aria-hidden="true">{{ block.targetIcon || '🤖' }}</span>
+    <span class="online-delegation-avatar" aria-hidden="true"><UiIconText :text="block.targetIcon || 'svg:bot'" /></span>
     <div class="online-delegation-copy">
       <div class="online-delegation-heading">
         <strong>{{ delegation.toAgentName }}</strong>
@@ -68,6 +69,8 @@ const sourceLabel = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .online-delegation-card {
   display: flex;
   align-items: flex-start;
@@ -76,9 +79,9 @@ const sourceLabel = computed(() => {
   max-width: 620px;
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--app-border) 88%, transparent);
-  border-radius: 12px;
+  @apply rounded-md;
   background: color-mix(in srgb, var(--app-panel-muted) 62%, transparent);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 .online-delegation-card.active {
   border-color: color-mix(in srgb, var(--app-accent) 32%, var(--app-border));
@@ -95,9 +98,7 @@ const sourceLabel = computed(() => {
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
-  border-radius: 9px;
-  background: var(--app-panel);
-  font-size: 15px;
+  @apply rounded-[9px] [background:var(--app-panel)] text-[length:15px];
 }
 .online-delegation-copy {
   display: flex;
@@ -115,27 +116,23 @@ const sourceLabel = computed(() => {
 .online-delegation-heading strong {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.76rem;
-  color: var(--app-text-strong);
+  @apply text-ellipsis whitespace-nowrap text-ui-caption text-(--app-text-strong);
 }
 .online-delegation-status {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .online-delegation-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 .online-delegation-card.active .online-delegation-status {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 .online-delegation-card.active .online-delegation-dot {
   animation: online-delegation-pulse 1.4s ease-in-out infinite;
@@ -150,13 +147,11 @@ const sourceLabel = computed(() => {
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  color: var(--app-text-soft);
-  font-size: 0.72rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.5;
 }
 .online-delegation-copy small {
-  color: var(--app-text-faint);
-  font-size: 0.63rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .online-delegation-copy small.online-delegation-error {
   color: var(--app-danger, #d33d49);

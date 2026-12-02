@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps<{
@@ -291,14 +292,16 @@ onUnmounted(() => {
       />
     </div>
     <div class="preview-zoom">
-      <button class="preview-zoom-btn" type="button" @click="zoomOut" :disabled="zoomLevel <= MIN_ZOOM">−</button>
+      <UiButton variant="ghost" size="icon-sm" class="preview-zoom-btn" type="button" @click="zoomOut" :disabled="zoomLevel <= MIN_ZOOM">−</UiButton>
       <span class="preview-zoom-label" :title="$t('studioUi.clickToReset')" @click="zoomReset">{{ zoomPercent }}</span>
-      <button class="preview-zoom-btn" type="button" @click="zoomIn" :disabled="zoomLevel >= maxZoom">+</button>
+      <UiButton variant="ghost" size="icon-sm" class="preview-zoom-btn" type="button" @click="zoomIn" :disabled="zoomLevel >= maxZoom">+</UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .preview {
   position: relative;
   min-width: 0;
@@ -314,8 +317,7 @@ onUnmounted(() => {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: contain;
-  border-radius: 16px;
-  background: var(--app-panel-subtle);
+  @apply rounded-lg [background:var(--app-panel-subtle)];
   display: flex;
   align-items: center;
   justify-content: center;
@@ -333,7 +335,7 @@ onUnmounted(() => {
   max-height: none;
   object-fit: contain;
   will-change: transform;
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
+  box-shadow: none;
 }
 
 .preview-zoom {
@@ -345,36 +347,24 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(15, 23, 42, 0.8);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 
 .preview-zoom-btn {
   width: 26px;
-  height: 26px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: #fff;
-  font-size: 1.1em;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: flex;
-  align-items: center;
-  justify-content: center;
   transition: background 0.12s ease;
 }
-
-.preview-zoom-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); }
-.preview-zoom-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.preview-zoom-btn:disabled { opacity: 0.4; @apply cursor-not-allowed; }
 
 .preview-zoom-label {
-  font-size: 0.72em;
-  color: #e2e8f0;
+  @apply text-ui-caption text-[#e2e8f0];
   min-width: 40px;
-  text-align: center;
-  cursor: pointer;
+  @apply text-center cursor-pointer;
 }
 
-.preview-zoom-label:hover { color: #fff; text-decoration: underline; }
+.preview-zoom-label:hover { @apply text-[#fff]; text-decoration: underline; }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MermaidDiagram from './MermaidDiagram.vue'
 
@@ -109,10 +110,10 @@ onUnmounted(() => {
         </div>
         <div class="mermaid-preview-actions">
           <span class="mermaid-preview-zoom">{{ zoomPercent }}</span>
-          <button class="mermaid-preview-btn secondary" type="button" :disabled="zoom <= MIN_ZOOM" @click="zoomOut">{{ $t('chatUi.zoomOut') }}</button>
-          <button class="mermaid-preview-btn secondary" type="button" @click="resetView">{{ $t('chatUi.reset') }}</button>
-          <button class="mermaid-preview-btn secondary" type="button" :disabled="zoom >= MAX_ZOOM" @click="zoomIn">{{ $t('chatUi.zoomIn') }}</button>
-          <button class="mermaid-preview-btn" type="button" @click="closeDialog">{{ $t('common.close') }}</button>
+          <UiButton variant="secondary" size="sm" class="mermaid-preview-btn secondary" type="button" :disabled="zoom <= MIN_ZOOM" @click="zoomOut">{{ $t('chatUi.zoomOut') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="mermaid-preview-btn secondary" type="button" @click="resetView">{{ $t('chatUi.reset') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="mermaid-preview-btn secondary" type="button" :disabled="zoom >= MAX_ZOOM" @click="zoomIn">{{ $t('chatUi.zoomIn') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="mermaid-preview-btn" type="button" @click="closeDialog">{{ $t('common.close') }}</UiButton>
         </div>
       </div>
 
@@ -131,6 +132,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .mermaid-preview {
   position: fixed;
   inset: 0;
@@ -150,10 +153,9 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 16px;
+  @apply rounded-lg;
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-3);
+  @apply [background:var(--app-panel-strong)] shadow-(--shadow-3);
   animation: mermaid-preview-enter 160ms var(--ease-out);
 }
 
@@ -176,7 +178,7 @@ onUnmounted(() => {
   gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
 }
 
 .mermaid-preview-meta {
@@ -195,15 +197,12 @@ onUnmounted(() => {
 }
 
 .mermaid-preview-title {
-  font-size: 0.86rem;
-  font-weight: 500;
-  color: var(--app-text-soft);
+  @apply text-[length:0.86rem] font-medium text-(--app-text-soft);
   letter-spacing: 0.01em;
 }
 
 .mermaid-preview-hint {
-  font-size: 0.74rem;
-  color: var(--app-text-faint);
+  @apply text-[length:0.74rem] text-(--app-text-faint);
 }
 
 .mermaid-preview-zoom {
@@ -213,47 +212,25 @@ onUnmounted(() => {
   min-width: 52px;
   height: 30px;
   padding: 0 8px;
-  border-radius: 8px;
+  @apply rounded-sm;
   border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text-faint);
-  font-size: 0.76rem;
+  @apply [background:var(--app-panel-subtle)] text-(--app-text-faint) text-[length:0.76rem];
   font-variant-numeric: tabular-nums;
 }
 
 .mermaid-preview-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 38%, transparent);
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  font-size: 0.8rem;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-.mermaid-preview-btn.secondary {
-  border-color: var(--app-border-strong);
-  background: transparent;
-  color: var(--app-text-soft);
-}
-
-.mermaid-preview-btn:hover:not(:disabled) {
-  background: var(--app-panel-muted);
-  border-color: var(--app-border-strong);
-}
-
 .mermaid-preview-btn.secondary:hover:not(:disabled) {
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .mermaid-preview-btn:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .mermaid-preview-body {
@@ -264,7 +241,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: var(--app-chat-canvas);
+  @apply [background:var(--app-chat-canvas)];
   cursor: grab;
   user-select: none;
 }

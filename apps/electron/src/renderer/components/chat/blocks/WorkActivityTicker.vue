@@ -186,6 +186,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .work-activity-ticker {
   --work-ticker-fade-left: 0px;
   --work-ticker-fade-right: 0px;
@@ -193,12 +195,11 @@ onBeforeUnmount(() => {
   display: block;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  color: var(--app-text-muted);
+  @apply whitespace-nowrap text-muted-foreground;
 }
 
 .work-activity-ticker.is-active {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 /* Fade the trailing clip edge while the text rests at its start, and both
@@ -228,8 +229,7 @@ onBeforeUnmount(() => {
 
 .work-activity-ticker-content {
   display: inline-block;
-  white-space: nowrap;
-  color: inherit;
+  @apply whitespace-nowrap text-inherit;
 }
 
 .work-activity-ticker.is-scrolling .work-activity-ticker-content {
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   clip-path: inset(50%);
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   border: 0;
 }
 

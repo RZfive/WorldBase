@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ThemePreference } from '../../utils/theme'
@@ -106,21 +108,21 @@ onUnmounted(() => {
     <div class="ap-separator" />
 
     <div class="ap-list">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="option in themeOptions"
         :key="option.id"
         :class="['ap-item', { active: preference === option.id }]"
         @click="selectTheme(option.id)"
       >
         <div class="ap-item-left">
-          <span class="ap-item-icon">{{ option.previewTone === 'light' ? '☀️' : option.previewTone === 'dark' ? '🌙' : '💻' }}</span>
+          <span class="ap-item-icon"><UiIconText :text="option.previewTone === 'light' ? 'svg:sun' : option.previewTone === 'dark' ? 'svg:moon' : 'svg:laptop'" /></span>
           <div class="ap-item-text">
             <span class="ap-item-label">{{ $t(option.labelKey) }}</span>
             <span class="ap-item-hint">{{ $t(option.descKey) }}</span>
           </div>
         </div>
         <span v-if="preference === option.id" class="ap-check">✓</span>
-      </button>
+      </UiButton>
     </div>
 
     <div class="ap-separator" />
@@ -133,13 +135,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .ap-root {
   height: 100%;
   display: flex;
   flex-direction: column;
   padding: 20px 28px;
   overflow-y: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .ap-header {
@@ -150,25 +154,22 @@ onUnmounted(() => {
 
 .ap-title {
   margin: 0;
-  font-size: 1.1em;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .ap-desc {
   margin: 0;
-  font-size: 0.85em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .ap-feedback {
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
   margin-top: 2px;
 }
 
 .ap-separator {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 16px 0;
 }
 
@@ -182,20 +183,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 12px 4px;
-  border: none;
   border-bottom: 1px solid var(--app-border);
-  background: none;
-  cursor: pointer;
-  color: inherit;
-  text-align: left;
+  @apply cursor-pointer;
   transition: background 0.12s;
 }
 .ap-item:last-child { border-bottom: none; }
-.ap-item:hover { background: var(--app-panel-muted); }
-
-.ap-item.active {
-  background: var(--app-panel-muted);
-}
 
 .ap-item-left {
   display: flex;
@@ -204,10 +196,10 @@ onUnmounted(() => {
 }
 
 .ap-item-icon {
-  font-size: 1.3em;
+  @apply text-[length:1.3em];
   flex-shrink: 0;
   width: 32px;
-  text-align: center;
+  @apply text-center;
 }
 
 .ap-item-text {
@@ -217,33 +209,26 @@ onUnmounted(() => {
 }
 
 .ap-item-label {
-  font-size: 0.92em;
-  font-weight: 500;
-  color: var(--app-text);
+  @apply text-ui-caption font-medium text-foreground;
 }
 
 .ap-item-hint {
-  font-size: 0.78em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .ap-check {
-  font-size: 1em;
-  color: var(--app-accent);
-  font-weight: 600;
+  @apply text-ui-body text-ui-accent font-semibold;
   flex-shrink: 0;
   margin-right: 4px;
 }
 
 .ap-note {
-  font-size: 0.82em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.5;
 }
 
 .ap-note-title {
-  font-weight: 600;
-  color: var(--app-text-soft);
+  @apply font-semibold text-(--app-text-soft);
   margin-bottom: 4px;
   display: block;
 }

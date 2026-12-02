@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import type { GalleryImage } from '../types'
 
@@ -248,14 +249,14 @@ defineExpose({ open })
           <span class="image-lightbox-counter">{{ (lightboxIndex ?? 0) + 1 }} / {{ props.images.length }}</span>
         </div>
         <div class="image-lightbox-actions">
-          <button class="image-lightbox-btn secondary" type="button" :disabled="!canShowPreviousImage" @click="showPreviousImage">{{ $t('chatUi.previousImage') }}</button>
-          <button class="image-lightbox-btn secondary" type="button" :disabled="!canShowNextImage" @click="showNextImage">{{ $t('chatUi.nextImage') }}</button>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" :disabled="!canShowPreviousImage" @click="showPreviousImage">{{ $t('chatUi.previousImage') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" :disabled="!canShowNextImage" @click="showNextImage">{{ $t('chatUi.nextImage') }}</UiButton>
           <span class="image-lightbox-zoom">{{ lightboxZoomPercent }}</span>
-          <button class="image-lightbox-btn secondary" type="button" :disabled="lightboxZoom <= 1" @click="zoomOutLightbox">{{ $t('chatUi.zoomOut') }}</button>
-          <button class="image-lightbox-btn secondary" type="button" @click="resetLightboxZoom">100%</button>
-          <button class="image-lightbox-btn secondary" type="button" :disabled="lightboxZoom >= 4" @click="zoomInLightbox">{{ $t('chatUi.zoomIn') }}</button>
-          <button class="image-lightbox-btn" type="button" @click="downloadImage(lightboxImage.url)">{{ $t('chatUi.downloadLocal') }}</button>
-          <button class="image-lightbox-btn secondary" type="button" @click="closeLightbox">{{ $t('common.close') }}</button>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" :disabled="lightboxZoom <= 1" @click="zoomOutLightbox">{{ $t('chatUi.zoomOut') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" @click="resetLightboxZoom">100%</UiButton>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" :disabled="lightboxZoom >= 4" @click="zoomInLightbox">{{ $t('chatUi.zoomIn') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn" type="button" @click="downloadImage(lightboxImage.url)">{{ $t('chatUi.downloadLocal') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="image-lightbox-btn secondary" type="button" @click="closeLightbox">{{ $t('common.close') }}</UiButton>
         </div>
       </div>
       <div ref="lightboxBodyRef" class="image-lightbox-body" @wheel="handleLightboxWheel">
@@ -271,7 +272,7 @@ defineExpose({ open })
         </div>
       </div>
       <div v-if="props.images.length > 1" class="image-lightbox-strip">
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="(image, imageIndex) in props.images"
           :key="`${image.messageIndex}-${image.blockIndex}-${image.partIndex}-${imageIndex}`"
           class="image-lightbox-thumb"
@@ -280,13 +281,15 @@ defineExpose({ open })
           @click="selectLightboxImage(imageIndex)"
         >
           <img :src="image.url" class="image-lightbox-thumb-image" />
-        </button>
+        </UiButton>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .image-lightbox {
   position: fixed;
   inset: 0;
@@ -305,11 +308,10 @@ defineExpose({ open })
   max-height: calc(100vh - 64px);
   display: flex;
   flex-direction: column;
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  border-radius: 16px;
+  @apply rounded-lg;
   overflow: hidden;
-  box-shadow: var(--shadow-3);
   animation: image-lightbox-enter 160ms var(--ease-out);
 }
 
@@ -332,7 +334,7 @@ defineExpose({ open })
   gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
 }
 
 .image-lightbox-meta {
@@ -343,18 +345,13 @@ defineExpose({ open })
 }
 
 .image-lightbox-title {
-  font-size: 0.86rem;
-  font-weight: 500;
-  color: var(--app-text-soft);
-  letter-spacing: 0.01em;
+  @apply text-ui-caption font-medium text-(--app-text-soft);
+  letter-spacing: normal;
 }
 
 .image-lightbox-counter {
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-faint);
-  font-size: 0.74rem;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
   font-variant-numeric: tabular-nums;
 }
 
@@ -372,48 +369,25 @@ defineExpose({ open })
   min-width: 52px;
   height: 30px;
   padding: 0 8px;
-  border-radius: 8px;
+  @apply rounded-sm;
   border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text-faint);
-  font-size: 0.76rem;
+  @apply [background:var(--app-panel-subtle)] text-(--app-text-faint) text-ui-caption;
   font-variant-numeric: tabular-nums;
 }
 
 .image-lightbox-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 38%, transparent);
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  font-size: 0.8rem;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .image-lightbox-btn:disabled {
   opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.image-lightbox-btn:hover:not(:disabled) {
-  background: var(--app-panel-muted);
-  border-color: var(--app-border-strong);
-}
-
-.image-lightbox-btn.secondary {
-  border-color: var(--app-border-strong);
-  background: transparent;
-  color: var(--app-text-soft);
+  @apply cursor-not-allowed;
 }
 
 .image-lightbox-btn.secondary:hover:not(:disabled) {
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .image-lightbox-body {
@@ -422,7 +396,7 @@ defineExpose({ open })
   overscroll-behavior: contain;
   overflow-anchor: none;
   min-height: 280px;
-  background: var(--app-chat-canvas);
+  @apply [background:var(--app-chat-canvas)];
   scrollbar-gutter: stable both-edges;
   scrollbar-width: thin;
   scrollbar-color: var(--app-border-strong) transparent;
@@ -434,8 +408,7 @@ defineExpose({ open })
 }
 
 .image-lightbox-body::-webkit-scrollbar-thumb {
-  background: var(--app-border-strong);
-  border-radius: 999px;
+  @apply [background:var(--app-border-strong)] rounded-[999px];
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -457,10 +430,9 @@ defineExpose({ open })
   display: block;
   max-width: none;
   max-height: none;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
-  cursor: default;
+  @apply [background:var(--app-panel-strong)] cursor-default;
   transition: border-color 0.18s ease;
   user-select: none;
 }
@@ -475,7 +447,7 @@ defineExpose({ open })
   padding: 10px 14px 12px;
   overflow-x: auto;
   border-top: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
 }
 
 .image-lightbox-thumb {
@@ -483,28 +455,19 @@ defineExpose({ open })
   width: 56px;
   height: 56px;
   padding: 3px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
 .image-lightbox-thumb:hover {
   transform: translateY(-1px);
-  border-color: var(--app-accent-glow);
-}
-
-.image-lightbox-thumb.active {
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-glow);
 }
 
 .image-lightbox-thumb-image {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 8px;
+  @apply rounded-sm;
 }
 
 @media (max-width: 860px) {

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock } from '../types'
@@ -33,7 +35,7 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
 </script>
 
 <template>
-  <button
+  <UiButton variant="ghost" size="row"
     type="button"
     class="file-preview-row"
     :class="[props.block.active ? 'running' : 'completed']"
@@ -45,11 +47,13 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
     <span class="fp-title">{{ props.block.active ? $t('chatUi.filePreviewWriting') : $t('chatUi.filePreviewWritten') }}</span>
     <span v-if="changeLabel" class="fp-meta">{{ changeLabel }}</span>
     <span class="fp-detail">{{ fileName }}</span>
-    <span class="fp-open" aria-hidden="true">↗</span>
-  </button>
+    <span class="fp-open" aria-hidden="true"><UiIcon name="arrow-up-right" /></span>
+  </UiButton>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .file-preview-row {
   box-sizing: border-box;
   width: min(100%, var(--chat-event-card-max, 1080px));
@@ -60,37 +64,25 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
   gap: 7px;
   min-height: 32px;
   padding: 6px 9px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font: inherit;
-  font-size: 0.78em;
-  line-height: 1.45;
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
-.file-preview-row:disabled { cursor: default; }
-.file-preview-row:hover:not(:disabled) {
-  border-color: var(--app-border-strong);
-  background: color-mix(in srgb, var(--app-panel) 78%, transparent);
-}
+.file-preview-row:disabled { @apply cursor-default; }
 .file-preview-row:hover:not(:disabled) .fp-detail,
-.file-preview-row:focus-visible .fp-detail { color: var(--app-accent); text-decoration: underline; }
+.file-preview-row:focus-visible .fp-detail { @apply text-ui-accent; text-decoration: underline; }
 
 .fp-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   flex: 0 0 auto;
-  background: var(--app-border-strong);
+  @apply [background:var(--app-border-strong)];
 }
 .file-preview-row.running .fp-dot {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
   animation: fp-dot-pulse 1.15s ease-in-out infinite;
 }
-.file-preview-row.completed .fp-dot { background: var(--app-success); }
+.file-preview-row.completed .fp-dot { @apply [background:var(--app-success)]; }
 
 @keyframes fp-dot-pulse {
   0%, 100% { transform: scale(0.85); opacity: 0.7; }
@@ -107,16 +99,12 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
   flex: 0 0 auto;
   max-width: 42%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-strong);
-  font-weight: 600;
+  @apply text-ellipsis whitespace-nowrap text-(--app-text-strong) font-semibold;
 }
 
 .fp-meta {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
-  white-space: nowrap;
+  @apply text-muted-foreground whitespace-nowrap;
   font-family: 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
 }
 .fp-meta::before { content: '·'; margin-right: 7px; }
@@ -126,17 +114,14 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--app-text-muted);
+  @apply text-ellipsis whitespace-nowrap text-muted-foreground;
 }
 
 .fp-open {
   flex: 0 0 auto;
   margin-left: auto;
-  color: var(--app-text-faint);
-  font-size: 1.05em;
+  @apply text-(--app-text-faint) text-ui-section;
   opacity: 0.75;
 }
-.file-preview-row:hover:not(:disabled) .fp-open { opacity: 1; color: var(--app-accent); }
+.file-preview-row:hover:not(:disabled) .fp-open { opacity: 1; @apply text-ui-accent; }
 </style>

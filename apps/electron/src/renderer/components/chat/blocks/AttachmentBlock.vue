@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import type { ChatMessageBlock } from '../types'
 
 const props = defineProps<{
@@ -9,7 +10,7 @@ const props = defineProps<{
 <template>
   <div class="message-event-card attachment-card">
     <div class="attachment-card-header">
-      <span class="attachment-card-icon">📎</span>
+      <span class="attachment-card-icon"><UiIcon name="paperclip" /></span>
       <div class="attachment-card-meta">
         <div class="attachment-card-name">{{ props.block.fileName }}</div>
         <div class="attachment-card-detail">{{ props.block.fileType.toUpperCase() }} · {{ props.block.fileSizeLabel }}</div>
@@ -20,12 +21,14 @@ const props = defineProps<{
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
   border: 1px solid var(--app-border-strong);
-  border-radius: 18px;
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.05);
+  @apply rounded-[18px];
+  background: var(--ui-surface);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -45,8 +48,7 @@ const props = defineProps<{
   justify-content: center;
   width: 38px;
   height: 38px;
-  border-radius: 12px;
-  background: var(--app-accent-soft);
+  @apply rounded-md [background:var(--app-accent-soft)];
   flex-shrink: 0;
 }
 
@@ -55,22 +57,18 @@ const props = defineProps<{
 }
 
 .attachment-card-name {
-  color: var(--app-text-strong);
-  font-weight: 600;
-  white-space: nowrap;
+  @apply text-(--app-text-strong) font-semibold whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .attachment-card-detail {
-  font-size: 0.78em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .attachment-card-preview {
   margin-top: 10px;
-  color: var(--app-text-soft);
-  font-size: 0.86em;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.6;
   word-break: break-word;
 }

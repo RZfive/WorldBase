@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
@@ -119,8 +122,8 @@ onUnmounted(() => {
 
 <template>
   <Teleport to="body">
-    <div
-      v-if="props.state"
+    <UiFloatingSurface v-if="props.state"><div
+
       ref="popoverRef"
       class="quick-ask-popover"
       :style="positionStyle"
@@ -144,7 +147,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <textarea
+      <UiTextarea as-child><textarea
         ref="inputRef"
         v-model="question"
         class="quick-ask-input"
@@ -152,10 +155,10 @@ onUnmounted(() => {
         :placeholder="$t('chatUi.quickAskQuestionPlaceholder')"
         :disabled="isGenerating"
         @keydown="handleInputKeydown"
-      ></textarea>
+      ></textarea></UiTextarea>
 
       <div class="quick-ask-toolbar">
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="option in modeOptions"
           :key="option.value"
           type="button"
@@ -166,8 +169,8 @@ onUnmounted(() => {
           @click="submit(option.value)"
         >
           {{ option.label }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="secondary" size="sm"
           class="quick-ask-send"
           type="button"
           :disabled="isGenerating || !question.trim()"
@@ -176,13 +179,15 @@ onUnmounted(() => {
         >
           <span v-if="isGenerating" class="quick-ask-send-spinner" aria-hidden="true"></span>
           <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-        </button>
+        </UiButton>
       </div>
-    </div>
+    </div></UiFloatingSurface>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 /* Mini composer: frosted glass card (same recipe as the main composer),
    borderless textarea, state-pill mode buttons and the accent send key. */
 .quick-ask-popover {
@@ -191,17 +196,17 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--app-input-border, var(--app-border));
-  border-radius: 14px;
+  @apply rounded-[14px];
   background: color-mix(in srgb, var(--app-panel) 80%, transparent);
-  backdrop-filter: blur(18px) saturate(150%);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.18);
+  backdrop-filter: none;
+  box-shadow: none;
   overflow: hidden;
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
 .quick-ask-popover:focus-within {
   border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
-  box-shadow: 0 0 0 2px var(--app-accent-soft), 0 16px 36px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
 }
 
 .quick-ask-head {
@@ -209,16 +214,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 9px 12px 0;
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  @apply text-(--app-text-faint) text-ui-caption font-bold;
+  letter-spacing: normal;
   user-select: none;
 }
 
 .quick-ask-head-spark {
-  color: var(--app-accent);
-  font-size: 0.72rem;
+  @apply text-ui-accent text-ui-caption;
   line-height: 1;
 }
 
@@ -235,7 +237,7 @@ onUnmounted(() => {
 
 .quick-ask-thread::-webkit-scrollbar { width: 5px; }
 .quick-ask-thread::-webkit-scrollbar-track { background: transparent; }
-.quick-ask-thread::-webkit-scrollbar-thumb { background: var(--app-scrollbar); border-radius: 3px; }
+.quick-ask-thread::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[3px]; }
 
 .quick-ask-turn + .quick-ask-turn {
   margin-top: 8px;
@@ -245,16 +247,14 @@ onUnmounted(() => {
 
 .quick-ask-turn-question {
   margin: 0 0 3px;
-  font-size: 0.74em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
   line-height: 1.5;
 }
 
 .quick-ask-turn-answer {
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.6;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .quick-ask-turn-answer :deep(p) { margin: 0.3em 0; }
@@ -267,14 +267,13 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.74em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .quick-ask-spinner,
 .quick-ask-send-spinner {
   display: inline-block;
-  border-radius: 50%;
+  @apply rounded-[50%];
   animation: quick-ask-spin 1s linear infinite;
 }
 
@@ -299,30 +298,17 @@ onUnmounted(() => {
 
 .quick-ask-error {
   margin: 0;
-  font-size: 0.74em;
-  color: var(--app-danger);
+  @apply text-ui-caption text-(--app-danger);
 }
 
 .quick-ask-input {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  min-height: 42px;
-  max-height: 120px;
-  padding: 9px 12px 5px;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--app-text);
-  font-size: 0.86em;
-  line-height: 1.5;
-  font-family: inherit;
   resize: none;
   scrollbar-width: thin;
   scrollbar-color: var(--app-scrollbar) transparent;
 }
-
-.quick-ask-input::placeholder { color: var(--app-text-faint); }
 
 .quick-ask-toolbar {
   display: flex;
@@ -336,53 +322,34 @@ onUnmounted(() => {
 .quick-ask-pill {
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel-strong) 60%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
+  @apply whitespace-nowrap cursor-pointer;
   transition: none;
 }
 
 .quick-ask-pill:hover:not(:disabled) {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .quick-ask-pill.active {
-  color: var(--app-accent-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 38%, var(--app-border));
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong);
 }
 
 .quick-ask-pill:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 /* Miniature of the composer's accent send key. */
 .quick-ask-send {
   display: flex;
-  align-items: center;
-  justify-content: center;
   width: 26px;
-  height: 26px;
   margin-left: auto;
-  border: none;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #ffffff;
-  cursor: pointer;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--app-accent) 32%, transparent);
+  @apply cursor-pointer;
   transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, opacity 0.2s ease;
 }
 
 .quick-ask-send:hover:not(:disabled) {
   transform: translateY(-1px) scale(1.05);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--app-accent) 42%, transparent);
 }
 
 .quick-ask-send:active:not(:disabled) {
@@ -391,6 +358,6 @@ onUnmounted(() => {
 
 .quick-ask-send:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 </style>

@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIcon from './renderer/components/ui/icon/UiIcon.vue'
+import UiIconText from './renderer/components/ui/icon/UiIconText.vue'
+import UiFloatingSurface from './renderer/components/ui/popover/FloatingSurface.vue'
+import UiDialogFrame from './renderer/components/ui/dialog/DialogFrame.vue'
+import UiDialogSurface from './renderer/components/ui/dialog/DialogSurface.vue'
+import UiButton from './renderer/components/ui/button/Button.vue'
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
@@ -2524,6 +2530,7 @@ onUnmounted(() => {
       </div>
 
       <TitleBar
+        floating
         :view-label="titleViewLabel"
         :context-title="titleContextTitle"
         @minimize="minimizeWindow"
@@ -2554,7 +2561,7 @@ onUnmounted(() => {
             <template v-for="[appId, appState] in embeddedApps" :key="appId">
               <div v-show="activeEmbeddedProjectId === appId" class="embedded-slot">
                 <div v-if="appState.loading" class="embedded-loading">
-                  <span class="embedded-spinner">⏳</span>
+                  <span class="embedded-spinner"><UiIcon name="hourglass" /></span>
                   <p>{{ $t('appShell.embeddedAppStarting') }}</p>
                 </div>
                 <BrowserWebView
@@ -2573,8 +2580,8 @@ onUnmounted(() => {
                 />
                 <div v-else class="embedded-unavailable">
                   <p>{{ $t('appShell.embeddedAppStartFailed') }}</p>
-                  <button v-if="appState.kind === 'project'" class="embedded-retry-btn" @click="openEmbeddedProject(appId)">🔄 {{ $t('common.retry') }}</button>
-                  <button v-else class="embedded-retry-btn" @click="openChat">{{ $t('appShell.returnToChat') }}</button>
+                  <UiButton variant="secondary" size="sm" v-if="appState.kind === 'project'" class="embedded-retry-btn" @click="openEmbeddedProject(appId)"><UiIcon name="refresh" /> {{ $t('common.retry') }}</UiButton>
+                  <UiButton variant="secondary" size="sm" v-else class="embedded-retry-btn" @click="openChat"><UiIconText :text="$t('appShell.returnToChat')" /></UiButton>
                 </div>
               </div>
             </template>
@@ -2588,7 +2595,7 @@ onUnmounted(() => {
                   <span class="chat-overlay-title">{{ activeEmbeddedPageSurface.title }}</span>
                   <span class="chat-overlay-subtitle">{{ activeEmbeddedPageSurface.origin || activeEmbeddedPageSurface.url || $t('appShell.currentAppPage') }}</span>
                 </div>
-                <button class="chat-overlay-collapse-btn" type="button" @click="collapsePageChatToBubble">{{ $t('appShell.collapseToBubble') }}</button>
+                <UiButton variant="secondary" size="sm" class="chat-overlay-collapse-btn" type="button" @click="collapsePageChatToBubble">{{ $t('appShell.collapseToBubble') }}</UiButton>
               </div>
 
               <div class="chat-shell-panel">
@@ -2665,74 +2672,75 @@ onUnmounted(() => {
       </div>
 
       <Teleport to="body">
-        <div
-          v-if="dockCtx.visible && dockCtx.app"
+        <UiFloatingSurface v-if="dockCtx.visible && dockCtx.app"><div
+
           class="dock-ctx-menu"
           :style="{ left: dockCtx.x + 'px', top: dockCtx.y + 'px' }"
           @click.stop
         >
           <template v-if="dockCtx.app?.kind === 'project'">
-            <div class="dock-ctx-item" @click="dockOpenWindow(dockCtx.app!)">{{ $t('appShell.dockOpenIndependentWindow') }}</div>
-            <div class="dock-ctx-item" @click="dockOpenSource(dockCtx.app!)">{{ $t('appShell.dockOpenSource') }}</div>
-            <div class="dock-ctx-item" @click="dockOptimizeInChat(dockCtx.app!)">{{ $t('appShell.dockContinueOptimize') }}</div>
-            <div class="dock-ctx-item" @click="dockShowLanAccess(dockCtx.app!)">{{ $t('appShell.dockLanAccess') }}</div>
+            <div class="dock-ctx-item" @click="dockOpenWindow(dockCtx.app!)"><UiIconText :text="$t('appShell.dockOpenIndependentWindow')" /></div>
+            <div class="dock-ctx-item" @click="dockOpenSource(dockCtx.app!)"><UiIconText :text="$t('appShell.dockOpenSource')" /></div>
+            <div class="dock-ctx-item" @click="dockOptimizeInChat(dockCtx.app!)"><UiIconText :text="$t('appShell.dockContinueOptimize')" /></div>
+            <div class="dock-ctx-item" @click="dockShowLanAccess(dockCtx.app!)"><UiIconText :text="$t('appShell.dockLanAccess')" /></div>
             <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-divider"></div>
-            <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-item dock-ctx-danger" @click="dockStopApp(dockCtx.app!)">{{ $t('appShell.dockStop') }}</div>
+            <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-item dock-ctx-danger" @click="dockStopApp(dockCtx.app!)"><UiIconText :text="$t('appShell.dockStop')" /></div>
             <div class="dock-ctx-divider"></div>
-            <div class="dock-ctx-item" @click="toggleDockPin(dockCtx.app!)">{{ isDockAppPinned(dockCtx.app!) ? $t('appShell.dockUnpin') : $t('appShell.dockPin') }}</div>
+            <div class="dock-ctx-item" @click="toggleDockPin(dockCtx.app!)"><UiIconText :text="isDockAppPinned(dockCtx.app!) ? $t('appShell.dockUnpin') : $t('appShell.dockPin')" /></div>
           </template>
           <template v-else>
-            <div class="dock-ctx-item" @click="dockSaveBrowserApp(dockCtx.app!)">{{ dockCtx.app?.savedToLaunchpad ? $t('appShell.dockUpdateLaunchpadItem') : $t('appShell.dockAddToLaunchpad') }}</div>
-            <div v-if="dockCtx.app?.savedToLaunchpad" class="dock-ctx-item" @click="dockRemoveBrowserApp(dockCtx.app!)">{{ $t('appShell.dockRemoveFromLaunchpad') }}</div>
+            <div class="dock-ctx-item" @click="dockSaveBrowserApp(dockCtx.app!)"><UiIconText :text="dockCtx.app?.savedToLaunchpad ? $t('appShell.dockUpdateLaunchpadItem') : $t('appShell.dockAddToLaunchpad')" /></div>
+            <div v-if="dockCtx.app?.savedToLaunchpad" class="dock-ctx-item" @click="dockRemoveBrowserApp(dockCtx.app!)"><UiIconText :text="$t('appShell.dockRemoveFromLaunchpad')" /></div>
             <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-divider"></div>
-            <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-item dock-ctx-danger" @click="closeDockApp(dockCtx.app!.id)">{{ $t('appShell.dockCloseWebPage') }}</div>
+            <div v-if="isDockAppRunning(dockCtx.app!)" class="dock-ctx-item dock-ctx-danger" @click="closeDockApp(dockCtx.app!.id)"><UiIconText :text="$t('appShell.dockCloseWebPage')" /></div>
             <div class="dock-ctx-divider"></div>
-            <div class="dock-ctx-item" @click="toggleDockPin(dockCtx.app!)">{{ isDockAppPinned(dockCtx.app!) ? $t('appShell.dockUnpin') : $t('appShell.dockPin') }}</div>
+            <div class="dock-ctx-item" @click="toggleDockPin(dockCtx.app!)"><UiIconText :text="isDockAppPinned(dockCtx.app!) ? $t('appShell.dockUnpin') : $t('appShell.dockPin')" /></div>
           </template>
-        </div>
+        </div></UiFloatingSurface>
       </Teleport>
       <Teleport to="body">
-        <div
+        <UiDialogFrame :escape-dismiss="false" :open="Boolean(lanModal.visible)" @close="closeLanModal"><template #title v-if="lanModal.visible">WorldBase</template><div
           v-if="lanModal.visible"
           class="lan-modal-overlay"
           @click.self="closeLanModal"
         >
-          <div class="lan-modal">
+          <UiDialogSurface><div class="lan-modal">
             <div class="lan-modal-header">
-              <span>{{ $t('appShell.lanAccessTitle', { name: lanModal.appName }) }}</span>
-              <button class="lan-modal-close" @click="closeLanModal">✕</button>
+              <span><UiIconText :text="$t('appShell.lanAccessTitle', { name: lanModal.appName })" /></span>
+              <UiButton variant="ghost" size="icon-sm" class="lan-modal-close" @click="closeLanModal">✕</UiButton>
             </div>
             <div class="lan-modal-body">
               <img v-if="lanModal.qrDataUrl" :src="lanModal.qrDataUrl" class="lan-qr-img" alt="QR Code" />
               <p class="lan-modal-hint">{{ $t('appShell.lanAccessHint') }}</p>
               <div class="lan-url-row">
                 <code class="lan-url-text" @click="copyLanUrl">{{ lanModal.lanUrl || lanModal.proxyUrl }}</code>
-                <button class="lan-copy-btn" @click="copyLanUrl">{{ lanModal.copied ? $t('appShell.copied') : $t('appShell.copy') }}</button>
+                <UiButton variant="secondary" size="sm" class="lan-copy-btn" @click="copyLanUrl"><UiIconText :text="lanModal.copied ? $t('appShell.copied') : $t('appShell.copy')" /></UiButton>
               </div>
             </div>
-          </div>
-        </div>
+          </div></UiDialogSurface>
+        </div></UiDialogFrame>
       </Teleport>
     </template>
   </div>
 </template>
 
 <style scoped>
+@reference './tailwind.css';
+
 .app-root {
   --dock-accent: var(--app-accent);
   --dock-accent-soft: var(--app-accent-soft);
   --dock-accent-glow: var(--app-accent-glow);
   --dock-width: 56px;
+  --dock-top-inset: 86px;
   --app-frame-corner-radius: 16px;
   display: flex;
+  position: relative;
   flex-direction: column;
   height: 100vh;
   background:
-    radial-gradient(circle at top left, var(--app-shell-tint-1), transparent 22%),
-    radial-gradient(circle at bottom left, var(--app-shell-tint-2), transparent 18%),
-    var(--app-shell-bg);
-  color: var(--app-text);
-  border-radius: 10px;
+    var(--ui-canvas);
+  @apply text-foreground rounded-[10px];
   overflow: hidden;
 }
 
@@ -2765,13 +2773,16 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-/*
- * Fuse the TitleBar (window-control row) and the DockBar into one continuous
- * panel surface. The pseudo-element sits behind `.main-content` at the inner
- * corner where the two frame strips meet and fills the gap left by the rounded
- * content corner, so the panel wraps the curve seamlessly instead of meeting
- * at a hard 90° seam.
- */
+.main-content {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+  @apply [background:var(--app-main-surface)];
+  border: 0;
+  border-radius: var(--app-frame-corner-radius) 0 0 0;
+}
+
 .app-layout::before {
   content: '';
   position: absolute;
@@ -2779,19 +2790,22 @@ onUnmounted(() => {
   left: var(--dock-width);
   width: var(--app-frame-corner-radius);
   height: var(--app-frame-corner-radius);
-  background: var(--app-panel);
+  background: var(--ui-surface);
   pointer-events: none;
 }
 
-.main-content {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  position: relative;
-  background: var(--app-main-surface);
-  border-top: 1px solid var(--app-border-strong);
-  border-left: 1px solid var(--app-border-strong);
-  border-top-left-radius: var(--app-frame-corner-radius);
+/* Paint the tiny outer corner above composited scroll/blur layers. This
+   avoids an ancestor mask interfering with the header's backdrop fade. */
+.app-layout::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: var(--dock-width);
+  width: var(--app-frame-corner-radius);
+  height: var(--app-frame-corner-radius);
+  z-index: 50;
+  background: radial-gradient(circle at bottom right, transparent 0 calc(var(--app-frame-corner-radius) - 0.5px), var(--ui-surface) var(--app-frame-corner-radius));
+  pointer-events: none;
 }
 
 .chat-shell {
@@ -2831,7 +2845,7 @@ onUnmounted(() => {
   display: flex;
   padding: 18px clamp(16px, 2.6vw, 28px) 22px;
   background: color-mix(in srgb, var(--app-shell-bg) 28%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 .chat-shell-overlay .chat-shell-body {
@@ -2841,12 +2855,12 @@ onUnmounted(() => {
   flex-direction: column;
   flex: 1;
   border: 1px solid var(--app-border-strong);
-  border-radius: 24px;
+  @apply rounded-[24px];
   overflow: hidden;
   background:
     radial-gradient(circle at top left, var(--app-shell-tint-1), transparent 32%),
     var(--app-panel-strong);
-  box-shadow: 0 28px 70px color-mix(in srgb, var(--app-shadow) 86%, transparent);
+  box-shadow: none;
 }
 
 .chat-shell-overlay .chat-shell-panel {
@@ -2896,43 +2910,29 @@ onUnmounted(() => {
 .chat-overlay-subtitle {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .chat-overlay-kicker {
-  color: var(--app-accent-strong);
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  @apply text-(--app-accent-strong) text-ui-caption font-bold uppercase;
+  letter-spacing: normal;
 }
 
 .chat-overlay-title {
-  color: var(--app-text-strong);
-  font-size: 0.94rem;
-  font-weight: 700;
+  @apply text-(--app-text-strong) text-ui-body font-bold;
 }
 
 .chat-overlay-subtitle {
-  color: var(--app-text-muted);
-  font-size: 0.78rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .chat-overlay-collapse-btn {
   flex-shrink: 0;
-  padding: 9px 14px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
 }
 
 .chat-overlay-collapse-btn:hover {
-  background: var(--app-accent-soft);
-  border-color: color-mix(in srgb, var(--app-border-strong) 46%, var(--app-accent-glow));
   transform: translateY(-1px);
 }
 
@@ -2943,7 +2943,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--app-shell-bg);
+  @apply [background:var(--app-shell-bg)];
 }
 
 .embedded-slot {
@@ -2959,11 +2959,11 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .embedded-spinner {
-  font-size: 2em;
+  @apply text-ui-title;
   animation: spin 1.2s linear infinite;
 }
 
@@ -2972,71 +2972,55 @@ onUnmounted(() => {
   to { transform: rotate(360deg); }
 }
 
-.embedded-loading p { margin: 0; font-size: 0.9em; }
+.embedded-loading p { margin: 0; @apply text-ui-caption; }
 
 .embedded-unavailable {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
-.embedded-unavailable p { margin: 0; font-size: 0.95em; }
+.embedded-unavailable p { margin: 0; @apply text-ui-body; }
 
 .embedded-retry-btn {
-  padding: 8px 18px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  cursor: pointer;
-  font-size: 0.85em;
+  @apply cursor-pointer;
   transition: all 0.12s;
-}
-
-.embedded-retry-btn:hover {
-  background: rgba(56, 189, 248, 0.14);
-  border-color: rgba(56, 189, 248, 0.3);
 }
 
 /* Dock context menu */
 .dock-ctx-menu {
   position: fixed;
   z-index: 10000;
-  background: var(--app-panel-strong);
-  backdrop-filter: blur(20px);
+  @apply [background:var(--app-panel-strong)];
+  backdrop-filter: none;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
+  @apply rounded-[14px];
   padding: 4px 0;
   min-width: 180px;
-  box-shadow: var(--app-shadow);
 }
 
 .dock-ctx-item {
   padding: 9px 16px;
-  font-size: 0.85em;
-  color: var(--app-text-soft);
-  cursor: pointer;
-  white-space: nowrap;
+  @apply text-ui-caption text-(--app-text-soft) cursor-pointer whitespace-nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .dock-ctx-item:hover {
-  background: var(--dock-accent-soft);
-  color: var(--app-text-strong);
+  @apply [background:var(--dock-accent-soft)] text-(--app-text-strong);
 }
 
-.dock-ctx-item.dock-ctx-danger { color: var(--app-danger); }
+.dock-ctx-item.dock-ctx-danger { @apply text-(--app-danger); }
 
 .dock-ctx-item.dock-ctx-danger:hover {
   background: rgba(220, 38, 38, 0.92);
-  color: #fff;
+  @apply text-[#fff];
 }
 
 .dock-ctx-divider {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 4px 0;
 }
 
@@ -3049,14 +3033,13 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 
 .lan-modal {
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border);
-  border-radius: 18px;
-  box-shadow: var(--app-shadow);
+  @apply rounded-[18px];
   width: 340px;
   overflow: hidden;
 }
@@ -3066,25 +3049,17 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px;
-  font-size: 0.92em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
   border-bottom: 1px solid var(--app-border);
 }
 
 .lan-modal-close {
-  background: none;
-  border: none;
-  color: var(--app-text-muted);
-  font-size: 1em;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 8px;
+  @apply cursor-pointer;
   transition: background 0.12s;
 }
 
 .lan-modal-close:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .lan-modal-body {
@@ -3096,15 +3071,14 @@ onUnmounted(() => {
 }
 
 .lan-qr-img {
-  border-radius: 12px;
+  @apply rounded-md;
   background: #fff;
   padding: 6px;
 }
 
 .lan-modal-hint {
   margin: 0;
-  font-size: 0.82em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .lan-url-row {
@@ -3119,15 +3093,11 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.82em;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
   padding: 8px 12px;
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  color: var(--app-accent);
-  cursor: pointer;
+  @apply rounded-[10px] text-ui-accent cursor-pointer;
   transition: background 0.12s;
 }
 
@@ -3137,20 +3107,8 @@ onUnmounted(() => {
 
 .lan-copy-btn {
   flex-shrink: 0;
-  padding: 8px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.82em;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
   transition: all 0.12s;
-}
-
-.lan-copy-btn:hover {
-  background: var(--dock-accent-soft);
-  border-color: rgba(56, 189, 248, 0.3);
 }
 
 @media (max-width: 720px) {

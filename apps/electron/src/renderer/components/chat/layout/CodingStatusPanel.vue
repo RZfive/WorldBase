@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -169,7 +170,7 @@ function togglePanel(): void {
 <template>
   <section class="coding-status-shell" :aria-label="$t('chatUi.codingStatusAria')">
     <div class="coding-status-panel">
-      <button
+      <UiButton variant="ghost" size="row"
         class="coding-status-strip"
         type="button"
         :aria-expanded="isExpanded"
@@ -225,7 +226,7 @@ function togglePanel(): void {
             <polyline points="6 15 12 9 18 15" />
           </svg>
         </span>
-      </button>
+      </UiButton>
 
       <div v-if="isExpanded" id="coding-status-body" class="coding-status-body">
         <div class="coding-status-command-row">
@@ -271,21 +272,21 @@ function togglePanel(): void {
         </div>
 
         <div class="coding-status-actions">
-          <button
+          <UiButton variant="ghost" size="sm"
             class="coding-status-action"
             type="button"
             @click.stop="emit('openDiagnostics')"
           >
             {{ $t('chatUi.codingOpenDiagnostics') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="ghost" size="sm"
             class="coding-status-action"
             type="button"
             @click.stop="emit('openDiff')"
           >
             {{ $t('chatUi.codingOpenDiff') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="ghost" size="sm"
             v-if="props.isLoading"
             class="coding-status-action"
             type="button"
@@ -294,8 +295,8 @@ function togglePanel(): void {
             @click.stop="emit('cancel')"
           >
             {{ $t('chatUi.codingCancelRun') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="ghost" size="sm"
             v-else-if="canRetry"
             class="coding-status-action"
             type="button"
@@ -304,7 +305,7 @@ function togglePanel(): void {
             @click.stop="emit('retry')"
           >
             {{ $t('chatUi.codingRetryRun') }}
-          </button>
+          </UiButton>
         </div>
       </div>
     </div>
@@ -312,6 +313,8 @@ function togglePanel(): void {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .coding-status-shell {
   /* The phase strip is the primary status surface; keep it above the
      passive todo capsule if an older layout ever overlaps them. */
@@ -341,10 +344,10 @@ function togglePanel(): void {
   flex-direction: column-reverse;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  border-radius: 11px;
+  @apply rounded-[11px];
   /* The strip sits above the composer; a translucent muted fill let the chat
      text behind it bleed through, so use the solid panel surface. */
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   box-sizing: border-box;
 }
 
@@ -358,31 +361,17 @@ function togglePanel(): void {
   align-items: center;
   gap: 10px;
   padding: 0 10px;
-  border: 0;
-  background: transparent;
-  color: var(--app-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background var(--duration-fast) var(--ease-out);
-}
-
-.coding-status-strip:hover {
-  background: color-mix(in srgb, var(--app-accent) 5%, transparent);
-}
-
-.coding-status-strip:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: -2px;
 }
 
 .coding-status-dot {
   --coding-dot-tone: var(--app-text-faint);
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   border: 1px solid color-mix(in srgb, var(--coding-dot-tone) 48%, transparent);
-  background: var(--coding-dot-tone);
+  @apply [background:var(--coding-dot-tone)];
 }
 
 .coding-status-dot.is-active {
@@ -423,11 +412,9 @@ function togglePanel(): void {
 }
 
 .coding-status-phase-label {
-  color: var(--app-text-strong);
-  font-size: 0.74rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
   line-height: 1;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .coding-status-rail {
@@ -440,8 +427,7 @@ function togglePanel(): void {
   width: 5px;
   height: 5px;
   flex: none;
-  border-radius: 1px;
-  background: var(--app-border-strong);
+  @apply rounded-[1px] [background:var(--app-border-strong)];
 }
 
 .coding-status-tick + .coding-status-tick {
@@ -456,55 +442,51 @@ function togglePanel(): void {
   top: 2px;
   width: 8px;
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
 }
 
 .coding-status-tick.is-active {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .coding-status-tick.is-passed {
-  background: var(--app-success);
+  @apply [background:var(--app-success)];
 }
 
 .coding-status-tick.is-warning {
-  background: var(--app-warning);
+  @apply [background:var(--app-warning)];
 }
 
 .coding-status-tick.is-danger {
-  background: var(--app-danger);
+  @apply [background:var(--app-danger)];
 }
 
 .coding-status-summary {
   min-width: 0;
   overflow: hidden;
-  color: var(--app-text-muted);
-  font-size: 0.76rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .coding-status-summary.is-command {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .coding-status-diff {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--app-accent);
-  font-size: 0.72rem;
-  font-weight: 600;
-  white-space: nowrap;
+  @apply text-ui-accent text-ui-caption font-semibold whitespace-nowrap;
 }
 
 .coding-status-diff-count {
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.7rem;
+  @apply text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  font-variant-numeric: tabular-nums;
 }
 
 .coding-status-chevron {
@@ -513,7 +495,7 @@ function togglePanel(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   transition: transform var(--duration-fast) var(--ease-out);
 }
 
@@ -540,9 +522,7 @@ function togglePanel(): void {
 }
 
 .coding-status-label {
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
-  white-space: nowrap;
+  @apply text-muted-foreground text-ui-caption whitespace-nowrap;
 }
 
 .coding-status-command-line {
@@ -556,25 +536,23 @@ function togglePanel(): void {
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .coding-status-duration {
   flex: none;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.7rem;
+  @apply text-ui-caption;
 }
 
 .coding-status-repair {
   margin-top: 7px;
-  color: var(--app-warning);
+  @apply text-(--app-warning);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .coding-status-stop {
@@ -582,11 +560,11 @@ function togglePanel(): void {
   align-items: baseline;
   gap: 8px;
   margin-top: 7px;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .coding-status-stop-value {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .coding-status-diagnostics {
@@ -615,30 +593,28 @@ function togglePanel(): void {
 
 .coding-status-diagnostic-location {
   display: block;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.7rem;
+  @apply text-ui-caption;
   line-height: 1.25;
 }
 
 .coding-status-diagnostic.severity-error .coding-status-diagnostic-location {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .coding-status-diagnostic.severity-warning .coding-status-diagnostic-location {
-  color: var(--app-warning);
+  @apply text-(--app-warning);
 }
 
 .coding-status-diagnostic-message {
   margin: 2px 0 0;
-  color: var(--app-text);
-  font-size: 0.74rem;
+  @apply text-foreground text-ui-caption;
   line-height: 1.35;
 }
 
 .coding-status-muted {
-  color: var(--app-text-muted);
-  font-size: 0.73rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .coding-status-actions {
@@ -651,31 +627,17 @@ function togglePanel(): void {
 }
 
 .coding-status-action {
-  appearance: none;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--app-accent);
-  font: inherit;
-  font-size: 0.74rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .coding-status-action:hover:not(:disabled) {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: underline;
 }
 
 .coding-status-action:disabled {
-  color: var(--app-text-muted);
-  cursor: not-allowed;
+  @apply text-muted-foreground cursor-not-allowed;
   opacity: 0.55;
-}
-
-.coding-status-action:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-  border-radius: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

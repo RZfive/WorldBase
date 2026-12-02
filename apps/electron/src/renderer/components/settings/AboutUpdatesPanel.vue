@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -289,19 +291,19 @@ async function refreshUpdateState (revision: number) {
 
     <div class="au-hero">
       <div class="au-product">
-        <span class="au-mark">🌍</span>
+        <span class="au-mark"><UiIcon name="globe" /></span>
         <div class="au-product-copy">
           <strong class="au-name">{{ aboutInfo?.productName || 'WorldBase' }}</strong>
           <span class="au-version">{{ $t('settings.about.version', { version: aboutInfo?.version || '—' }) }}</span>
         </div>
       </div>
-      <button
+      <UiButton variant="default" size="sm"
         class="au-check"
         :disabled="loading || isChecking"
         @click="checkForUpdates"
       >
         {{ isChecking ? $t('settings.about.checking') : $t('settings.about.check') }}
-      </button>
+      </UiButton>
     </div>
 
     <p v-if="statusLabel" class="au-status" :data-tone="statusTone">{{ statusLabel }}</p>
@@ -315,7 +317,7 @@ async function refreshUpdateState (revision: number) {
     </section>
 
     <div v-if="canStartDownload || canInstall || updateState?.status === 'unsupported_platform'" class="au-actions">
-      <button
+      <UiButton variant="default" size="sm"
         v-if="canStartDownload && supportsInAppInstall"
         class="au-primary"
         type="button"
@@ -323,8 +325,8 @@ async function refreshUpdateState (revision: number) {
         @click="downloadAndInstallUpdate"
       >
         {{ isUpdating ? $t('settings.about.updating') : $t('settings.about.downloadAndInstall') }}
-      </button>
-      <button
+      </UiButton>
+      <UiButton variant="default" size="sm"
         v-else-if="canInstall && supportsInAppInstall && isHotApplied"
         class="au-primary"
         type="button"
@@ -332,8 +334,8 @@ async function refreshUpdateState (revision: number) {
         @click="installUpdate"
       >
         {{ isUpdating ? $t('settings.about.installing') : $t('settings.about.restartNow') }}
-      </button>
-      <button
+      </UiButton>
+      <UiButton variant="default" size="sm"
         v-else-if="canInstall && supportsInAppInstall"
         class="au-primary"
         type="button"
@@ -341,15 +343,15 @@ async function refreshUpdateState (revision: number) {
         @click="installUpdate"
       >
         {{ isUpdating ? $t('settings.about.installing') : $t('settings.about.installAndRestart') }}
-      </button>
-      <button
+      </UiButton>
+      <UiButton variant="secondary" size="sm"
         v-else
         class="au-secondary"
         type="button"
         @click="openDownloadsPage"
       >
         {{ $t('settings.about.openDownloads') }}
-      </button>
+      </UiButton>
     </div>
 
     <section v-if="releaseNotes.length > 0" class="au-release">
@@ -365,6 +367,8 @@ async function refreshUpdateState (revision: number) {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .au-root {
   display: flex;
   flex-direction: column;
@@ -372,7 +376,7 @@ async function refreshUpdateState (revision: number) {
   height: 100%;
   padding: 22px 24px;
   overflow: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .au-hero {
@@ -382,9 +386,8 @@ async function refreshUpdateState (revision: number) {
   gap: 16px;
   padding: 20px 22px;
   border: 1px solid var(--app-border);
-  border-radius: 18px;
+  @apply rounded-[18px];
   background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
-  box-shadow: var(--app-shadow);
 }
 
 .au-product {
@@ -395,7 +398,7 @@ async function refreshUpdateState (revision: number) {
 }
 
 .au-mark {
-  font-size: 1.6em;
+  @apply text-ui-title;
   line-height: 1;
 }
 
@@ -407,16 +410,13 @@ async function refreshUpdateState (revision: number) {
 }
 
 .au-name {
-  font-size: 1.1em;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply text-ui-dialog text-(--app-text-strong) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .au-version {
-  color: var(--app-text-muted);
-  font-size: 0.86em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .au-opensource {
@@ -425,8 +425,7 @@ async function refreshUpdateState (revision: number) {
   gap: 14px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel);
+  @apply rounded-[14px] [background:var(--app-panel)];
 }
 
 .au-opensource-icon {
@@ -436,9 +435,7 @@ async function refreshUpdateState (revision: number) {
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply rounded-md [background:var(--app-accent-soft)] text-(--app-text-strong);
 }
 
 .au-opensource-copy {
@@ -449,14 +446,12 @@ async function refreshUpdateState (revision: number) {
 }
 
 .au-opensource-copy strong {
-  color: var(--app-text-strong);
-  font-size: 0.96em;
+  @apply text-(--app-text-strong) text-ui-body;
 }
 
 .au-opensource-copy p {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.86em;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.55;
 }
 
@@ -465,15 +460,14 @@ async function refreshUpdateState (revision: number) {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  color: var(--app-accent-strong);
-  font-size: 0.84em;
+  @apply text-(--app-accent-strong) text-ui-caption;
   text-decoration: none;
 }
 
 .au-repo span {
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .au-repo:hover {
@@ -482,57 +476,45 @@ async function refreshUpdateState (revision: number) {
 
 .au-check {
   flex: 0 0 auto;
-  padding: 10px 18px;
-  border: 1px solid var(--app-accent);
-  border-radius: 12px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
-  font-size: 0.9em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
 }
 
 .au-check:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--app-accent) 28%, transparent);
-  border-color: var(--app-accent-strong);
   transform: translateY(-1px);
 }
 
 .au-check:disabled {
   opacity: 0.58;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   transform: none;
 }
 
 .au-status {
   margin: 0;
-  font-size: 0.9em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
-.au-status[data-tone='ok'] { color: var(--app-success); }
-.au-status[data-tone='busy'] { color: var(--app-text-soft); }
-.au-status[data-tone='danger'] { color: var(--app-danger); }
+.au-status[data-tone='ok'] { @apply text-(--app-success); }
+.au-status[data-tone='busy'] { @apply text-(--app-text-soft); }
+.au-status[data-tone='danger'] { @apply text-(--app-danger); }
 
 .au-error {
   margin: 0;
-  font-size: 0.86em;
-  color: var(--app-danger);
+  @apply text-ui-caption text-(--app-danger);
 }
 
 .au-progress {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.84em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .au-progress-bar {
   height: 8px;
   overflow: hidden;
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[999px] [background:var(--app-panel-subtle)];
   border: 1px solid var(--app-border);
 }
 
@@ -540,7 +522,7 @@ async function refreshUpdateState (revision: number) {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
   transition: width 0.18s ease;
 }
 
@@ -552,24 +534,8 @@ async function refreshUpdateState (revision: number) {
 
 .au-primary,
 .au-secondary {
-  min-height: 38px;
-  padding: 9px 16px;
-  border-radius: 10px;
-  font-size: 0.88em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
-}
-
-.au-primary {
-  border: 1px solid var(--app-accent-strong);
-  background: var(--app-accent);
-  color: var(--app-button-text, #fff);
-}
-
-.au-secondary {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  color: var(--app-text-strong);
 }
 
 .au-primary:hover:not(:disabled),
@@ -580,7 +546,7 @@ async function refreshUpdateState (revision: number) {
 .au-primary:disabled,
 .au-secondary:disabled {
   opacity: 0.58;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   transform: none;
 }
 
@@ -590,8 +556,7 @@ async function refreshUpdateState (revision: number) {
   gap: 10px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel);
+  @apply rounded-[14px] [background:var(--app-panel)];
 }
 
 .au-release-head {
@@ -602,14 +567,12 @@ async function refreshUpdateState (revision: number) {
 }
 
 .au-release-head strong {
-  color: var(--app-text-strong);
-  font-size: 0.96em;
+  @apply text-(--app-text-strong) text-ui-body;
 }
 
 .au-release-head span {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
-  font-size: 0.82em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .au-release-list {
@@ -618,8 +581,7 @@ async function refreshUpdateState (revision: number) {
   gap: 8px;
   margin: 0;
   padding-left: 18px;
-  color: var(--app-text);
-  font-size: 0.9em;
+  @apply text-foreground text-ui-caption;
   line-height: 1.55;
 }
 

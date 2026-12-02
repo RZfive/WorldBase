@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -235,7 +239,7 @@ watch(open, (isOpen) => {
 <template>
   <div class="multi-select-root" :class="{ disabled: props.disabled }">
     <span class="multi-select-label">{{ props.label }}</span>
-    <button
+    <UiButton as-child variant="secondary" size="sm"><button
       ref="triggerRef"
       class="multi-select-trigger"
       :class="{ open }"
@@ -250,11 +254,11 @@ watch(open, (isOpen) => {
           <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </span>
-    </button>
+    </button></UiButton>
 
     <Teleport to="body">
-      <div
-        v-if="open"
+      <UiFloatingSurface v-if="open"><div
+
         ref="panelRef"
         class="multi-select-panel"
         :style="panelStyle"
@@ -262,15 +266,15 @@ watch(open, (isOpen) => {
         @keydown="handlePanelKeydown"
       >
         <div class="multi-select-panel-head">
-          <input
+          <UiInput as-child><input
             ref="searchRef"
             v-model="query"
             class="multi-select-search"
             :placeholder="searchPlaceholderText"
-          >
+          ></UiInput>
           <div class="multi-select-actions">
-            <button type="button" class="multi-select-action" @click.prevent="selectAll">{{ $t('settings.multiSelect.selectAll') }}</button>
-            <button type="button" class="multi-select-action" @click.prevent="clearAll">{{ $t('settings.multiSelect.clearAll') }}</button>
+            <UiButton variant="ghost" size="sm" type="button" class="multi-select-action" @click.prevent="selectAll">{{ $t('settings.multiSelect.selectAll') }}</UiButton>
+            <UiButton variant="ghost" size="sm" type="button" class="multi-select-action" @click.prevent="clearAll">{{ $t('settings.multiSelect.clearAll') }}</UiButton>
           </div>
         </div>
 
@@ -287,11 +291,11 @@ watch(open, (isOpen) => {
             :class="{ selected: selectedValues.has(option.value), active: idx === activeIndex }"
             @mouseenter="activeIndex = idx"
           >
-            <input
+            <UiCheckbox as-child><input
               :checked="selectedValues.has(option.value)"
               type="checkbox"
               @change="toggleOption(option.value)"
-            >
+            ></UiCheckbox>
             <div class="multi-select-option-copy">
               <span class="multi-select-option-label">{{ option.label }}</span>
               <span v-if="option.description" class="multi-select-option-description">{{ option.description }}</span>
@@ -300,12 +304,14 @@ watch(open, (isOpen) => {
         </div>
 
         <div v-else class="multi-select-empty">{{ emptyText }}</div>
-      </div>
+      </div></UiFloatingSurface>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .multi-select-root {
   display: flex;
   flex-direction: column;
@@ -318,8 +324,7 @@ watch(open, (isOpen) => {
 }
 
 .multi-select-label {
-  color: var(--app-text-soft);
-  font-size: 0.88rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .multi-select-trigger {
@@ -329,29 +334,26 @@ watch(open, (isOpen) => {
   gap: 12px;
   width: 100%;
   border: 1px solid var(--app-input-border);
-  border-radius: 12px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  cursor: pointer;
+  @apply rounded-md [background:var(--app-input-bg)] text-foreground cursor-pointer;
   padding: 10px 12px;
-  text-align: left;
+  @apply text-left;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
 
 .multi-select-trigger:hover:not(:disabled),
 .multi-select-trigger.open {
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .multi-select-trigger:focus {
   outline: none;
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .multi-select-trigger:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .multi-select-trigger-meta {
@@ -363,11 +365,9 @@ watch(open, (isOpen) => {
 
 .multi-select-summary-text {
   min-width: 0;
-  color: var(--app-text);
-  font-size: 0.88rem;
-  white-space: nowrap;
+  @apply text-foreground text-ui-caption whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .multi-select-summary-count {
@@ -375,13 +375,11 @@ watch(open, (isOpen) => {
   min-width: 22px;
   height: 22px;
   padding: 0 6px;
-  border-radius: 999px;
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
+  @apply rounded-[999px] [background:var(--app-panel-strong)] text-muted-foreground;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.76rem;
+  @apply text-ui-caption;
 }
 
 .multi-select-caret {
@@ -399,11 +397,9 @@ watch(open, (isOpen) => {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 16px;
-  background-color: var(--app-panel-strong);
+  @apply rounded-lg bg-popover;
   background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
-  backdrop-filter: blur(20px);
-  box-shadow: var(--app-shadow);
+  backdrop-filter: none;
 }
 
 .multi-select-panel-head {
@@ -424,20 +420,10 @@ watch(open, (isOpen) => {
 .multi-select-search {
   flex: 1;
   min-width: 160px;
-  border: 1px solid var(--app-input-border);
-  background: var(--app-panel);
-  color: var(--app-text);
-  border-radius: 10px;
-  padding: 8px 10px;
 }
 
 .multi-select-action {
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text);
-  border-radius: 10px;
-  padding: 8px 10px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .multi-select-panel-summary {
@@ -446,8 +432,7 @@ watch(open, (isOpen) => {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px 0;
-  color: var(--app-text-soft);
-  font-size: 0.76rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .multi-select-options {
@@ -473,8 +458,7 @@ watch(open, (isOpen) => {
 }
 
 .multi-select-options::-webkit-scrollbar-thumb {
-  background: var(--app-scrollbar);
-  border-radius: 999px;
+  @apply [background:var(--app-scrollbar)] rounded-[999px];
 }
 
 .multi-select-option {
@@ -482,8 +466,7 @@ watch(open, (isOpen) => {
   align-items: flex-start;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--app-panel);
+  @apply rounded-[10px] [background:var(--app-panel)];
   border: 1px solid var(--app-border);
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -506,21 +489,18 @@ watch(open, (isOpen) => {
 }
 
 .multi-select-option-label {
-  color: var(--app-text);
-  font-size: 0.84rem;
+  @apply text-foreground text-ui-caption;
   word-break: break-word;
 }
 
 .multi-select-option-description {
-  color: var(--app-text-soft);
-  font-size: 0.76rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.45;
 }
 
 .multi-select-empty {
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   padding: 18px 12px;
-  text-align: center;
+  @apply text-center;
 }
 </style>

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -258,12 +261,12 @@ function isAlive (status: string): boolean {
         <h3 class="pm-title">{{ $t('settings.processManager.title') }}</h3>
         <p class="pm-desc">{{ $t('settings.processManager.description') }}</p>
       </div>
-      <button class="pm-btn" :disabled="loading" @click="loadData">{{ $t('settings.processManager.refresh') }}</button>
+      <UiButton variant="secondary" size="sm" class="pm-btn" :disabled="loading" @click="loadData">{{ $t('settings.processManager.refresh') }}</UiButton>
     </div>
 
     <div v-if="error" class="pm-alert">
       {{ error }}
-      <button class="pm-alert-close" @click="error = null">✕</button>
+      <UiButton variant="ghost" size="icon-sm" class="pm-alert-close" @click="error = null">✕</UiButton>
     </div>
 
     <div v-if="loading && !snapshot" class="pm-empty">{{ $t('settings.processManager.loading') }}</div>
@@ -327,34 +330,34 @@ function isAlive (status: string): boolean {
                 <td class="pm-mono">{{ formatBytes(process.memoryRssBytes || 0) }}</td>
                 <td>{{ formatDuration(process.uptimeSeconds) }}</td>
                 <td class="pm-actions">
-                  <button
+                  <UiButton variant="ghost" size="sm"
                     v-if="isAlive(process.status)"
                     class="pm-action-btn pm-action-restart"
                     :disabled="!!actionInProgress"
                     :title="actionInProgress === `restart:${process.projectId}` ? $t('settings.processManager.restartBusy') : $t('settings.processManager.restart')"
                     @click="doRestart(process.projectId)"
                   >
-                    {{ actionInProgress === `restart:${process.projectId}` ? '⏳' : '🔄' }}
-                  </button>
-                  <button
+                    <UiIconText :text="actionInProgress === `restart:${process.projectId}` ? 'svg:hourglass' : 'svg:refresh'" />
+                  </UiButton>
+                  <UiButton variant="ghost" size="sm"
                     v-if="isAlive(process.status)"
                     class="pm-action-btn pm-action-stop"
                     :disabled="!!actionInProgress"
                     :title="actionInProgress === `stop:${process.projectId}` ? $t('settings.processManager.stopBusy') : $t('settings.processManager.stop')"
                     @click="doStop(process.projectId)"
                   >
-                    {{ actionInProgress === `stop:${process.projectId}` ? '⏳' : '⏹' }}
-                  </button>
-                  <button
+                    <UiIconText :text="actionInProgress === `stop:${process.projectId}` ? 'svg:hourglass' : 'svg:stop'" />
+                  </UiButton>
+                  <UiButton variant="destructive" size="sm"
                     v-if="isAlive(process.status)"
                     class="pm-action-btn pm-action-kill"
                     :disabled="!!actionInProgress"
                     :title="actionInProgress === `kill:${process.projectId}` ? $t('settings.processManager.killBusy') : $t('settings.processManager.forceKill')"
                     @click="doForceKill(process.projectId)"
                   >
-                    {{ actionInProgress === `kill:${process.projectId}` ? '⏳' : '💀' }}
-                  </button>
-                  <span v-if="!isAlive(process.status) && process.error" class="pm-error-hint" :title="process.error">⚠ {{ process.error.slice(0, 40) }}</span>
+                    <UiIconText :text="actionInProgress === `kill:${process.projectId}` ? 'svg:hourglass' : 'svg:skull'" />
+                  </UiButton>
+                  <span v-if="!isAlive(process.status) && process.error" class="pm-error-hint" :title="process.error"><UiIcon name="alert" /> {{ process.error.slice(0, 40) }}</span>
                 </td>
               </tr>
             </tbody>
@@ -386,14 +389,14 @@ function isAlive (status: string): boolean {
                 <td class="pm-mono">{{ formatBytes(process.memoryRssBytes) }}</td>
                 <td class="pm-cmd" :title="process.commandLine"><span class="pm-cmdline">{{ process.commandLine }}</span></td>
                 <td class="pm-actions">
-                  <button
+                  <UiButton variant="destructive" size="sm"
                     class="pm-action-btn pm-action-kill"
                     :disabled="!!actionInProgress"
                     :title="actionInProgress === `orphan:${process.pid}` ? $t('settings.processManager.killBusy') : $t('settings.processManager.kill')"
                     @click="doKillOrphan(process.pid)"
                   >
-                    {{ actionInProgress === `orphan:${process.pid}` ? '⏳' : '💀' }}
-                  </button>
+                    <UiIconText :text="actionInProgress === `orphan:${process.pid}` ? 'svg:hourglass' : 'svg:skull'" />
+                  </UiButton>
                 </td>
               </tr>
             </tbody>
@@ -411,6 +414,8 @@ function isAlive (status: string): boolean {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .pm-root {
   height: 100%;
   padding: 24px;
@@ -442,33 +447,27 @@ function isAlive (status: string): boolean {
 
 .pm-title {
   margin: 0;
-  font-size: 1.1rem;
+  @apply text-ui-dialog;
 }
 
 .pm-desc {
   margin: 6px 0 0;
-  color: var(--app-text-soft);
-  font-size: 0.9rem;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .pm-btn,
 .pm-action-btn {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pm-btn {
-  border-radius: 10px;
-  padding: 8px 14px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .pm-btn:disabled,
 .pm-action-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .pm-alert {
@@ -478,23 +477,16 @@ function isAlive (status: string): boolean {
   margin-bottom: 16px;
   background: rgba(255, 69, 58, 0.1);
   border: 1px solid rgba(255, 69, 58, 0.3);
-  border-radius: 10px;
-  color: #ff453a;
-  font-size: 0.9rem;
+  @apply rounded-[10px] text-[#ff453a] text-ui-caption;
 }
 
 .pm-alert-close {
-  background: none;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-  font-size: 0.85rem;
+  @apply cursor-pointer;
 }
 
 .pm-empty,
 .pm-empty-inline {
-  color: var(--app-text-muted);
-  font-size: 0.88rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .pm-content {
@@ -510,9 +502,7 @@ function isAlive (status: string): boolean {
 }
 
 .pm-section-title {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--app-text-soft);
+  @apply text-ui-caption font-semibold text-(--app-text-soft);
 }
 
 .pm-summary-grid,
@@ -532,13 +522,12 @@ function isAlive (status: string): boolean {
 .pm-card,
 .pm-resource-block {
   border: 1px solid var(--app-border);
-  background: var(--app-panel);
-  border-radius: 14px;
+  @apply [background:var(--app-panel)] rounded-[14px];
   padding: 16px;
 }
 
 .summary-card {
-  text-align: center;
+  @apply text-center;
 }
 
 .summary-ok {
@@ -556,34 +545,28 @@ function isAlive (status: string): boolean {
 .pm-card-header {
   align-items: baseline;
   gap: 10px;
-  color: var(--app-text-soft);
-  font-size: 0.85rem;
-  font-weight: 600;
+  @apply text-(--app-text-soft) text-ui-caption font-semibold;
   margin-bottom: 12px;
 }
 
 .pm-card-header-hint {
-  font-weight: 400;
-  font-size: 0.78rem;
+  @apply font-normal text-ui-caption;
   opacity: 0.7;
 }
 
 .pm-card-label,
 .pm-resource-title {
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   margin-bottom: 8px;
 }
 
 .pm-card-value {
-  font-size: 1.2rem;
-  font-weight: 700;
+  @apply text-ui-dialog font-bold;
 }
 
 .pm-card-detail {
   margin-top: 8px;
-  font-size: 0.78rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.5;
 }
 
@@ -594,12 +577,12 @@ function isAlive (status: string): boolean {
 }
 
 .pm-kv dt {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .pm-kv dd {
   margin: 0;
-  text-align: right;
+  @apply text-right;
   word-break: break-word;
 }
 
@@ -610,21 +593,18 @@ function isAlive (status: string): boolean {
 .pm-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.88rem;
+  @apply text-ui-caption;
 }
 
 .pm-table th,
 .pm-table td {
   padding: 10px 8px;
   border-bottom: 1px solid var(--app-border);
-  text-align: left;
-  white-space: nowrap;
+  @apply text-left whitespace-nowrap;
 }
 
 .pm-table th {
-  color: var(--app-text-soft);
-  font-weight: 600;
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) font-semibold text-ui-caption;
 }
 
 .pm-mono,
@@ -633,7 +613,7 @@ function isAlive (status: string): boolean {
 }
 
 .pm-mono {
-  font-size: 0.82rem;
+  @apply text-ui-caption;
 }
 
 .pm-app-name {
@@ -644,8 +624,7 @@ function isAlive (status: string): boolean {
 .pm-cmdline {
   display: block;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .pm-cmd {
@@ -653,32 +632,28 @@ function isAlive (status: string): boolean {
 }
 
 .pm-cmdline {
-  font-size: 0.78rem;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .pm-status-badge {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  background: var(--app-panel-subtle);
+  @apply rounded-[6px] text-ui-caption font-semibold [background:var(--app-panel-subtle)];
 }
 
 .pm-status-badge.tone-ok {
   background: rgba(52, 199, 89, 0.15);
-  color: #34c759;
+  @apply text-[#34c759];
 }
 
 .pm-status-badge.tone-busy {
   background: rgba(255, 159, 10, 0.15);
-  color: #ff9f0a;
+  @apply text-[#ff9f0a];
 }
 
 .pm-status-badge.tone-error {
   background: rgba(255, 69, 58, 0.15);
-  color: #ff453a;
+  @apply text-[#ff453a];
 }
 
 .pm-actions {
@@ -688,35 +663,29 @@ function isAlive (status: string): boolean {
 
 .pm-action-btn {
   width: 30px;
-  height: 30px;
-  border-radius: 8px;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .pm-action-restart:hover:not(:disabled) {
-  color: #0a84ff;
+  @apply text-[#0a84ff];
 }
 
 .pm-action-stop:hover:not(:disabled) {
-  color: #ff9f0a;
+  @apply text-[#ff9f0a];
 }
 
 .pm-action-kill:hover:not(:disabled) {
-  color: #ff453a;
+  @apply text-[#ff453a];
 }
 
 .pm-error-hint {
-  color: #ff9f0a;
-  font-size: 0.78rem;
+  @apply text-[#ff9f0a] text-ui-caption;
 }
 
 .pm-footer {
   flex-wrap: wrap;
   gap: 16px;
-  color: var(--app-text-muted);
-  font-size: 0.78rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 @media (max-width: 800px) {

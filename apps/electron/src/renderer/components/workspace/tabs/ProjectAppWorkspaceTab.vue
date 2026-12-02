@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BrowserWebView, { type BrowserContextAddPayload } from '../../app/BrowserWebView.vue'
 import { workspaceBrowserSurfaces } from '../workspace-store'
@@ -249,7 +251,7 @@ defineExpose({
     </template>
 
     <div v-else-if="phase === 'starting'" class="project-app-state">
-      <span class="project-app-spinner">⏳</span>
+      <span class="project-app-spinner"><UiIcon name="hourglass" /></span>
       <p>{{ $t('chatUi.projectAppStarting', { name: projectName }) }}</p>
     </div>
 
@@ -260,21 +262,22 @@ defineExpose({
           : $t('chatUi.projectAppStartFailed', { name: projectName }) }}
       </p>
       <p v-if="errorMessage" class="project-app-error">{{ errorMessage }}</p>
-      <button class="project-app-retry-btn" type="button" @click="resolveRuntime(true)">
-        🔄 {{ $t('common.retry') }}
-      </button>
+      <UiButton variant="secondary" size="sm" class="project-app-retry-btn" type="button" @click="resolveRuntime(true)"> <UiIcon name="refresh" /> {{ $t('common.retry') }}
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .project-app-workspace-tab {
   height: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -286,27 +289,21 @@ defineExpose({
   justify-content: center;
   gap: 10px;
   padding: 24px;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply text-muted-foreground text-center;
 }
 
 .project-app-spinner {
-  font-size: 1.6rem;
+  @apply text-ui-title;
 }
 
 .project-app-error {
   max-width: 80%;
   overflow-wrap: anywhere;
-  font-size: 0.78rem;
+  @apply text-ui-caption;
   opacity: 0.75;
 }
 
 .project-app-retry-btn {
-  padding: 8px 16px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 </style>

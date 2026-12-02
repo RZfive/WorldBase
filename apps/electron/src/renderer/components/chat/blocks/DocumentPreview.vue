@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -61,13 +62,13 @@ function getNodeStyle (node: DocumentNode) {
 
 function getTypeIcon (type: DocumentNode['type']): string {
   switch (type) {
-    case 'heading': return '📌'
+    case 'heading': return 'svg:pin'
     case 'paragraph': return ''
-    case 'table': return '📊'
+    case 'table': return 'svg:table'
     case 'table_row': return ''
-    case 'slide': return '🎞️'
-    case 'page': return '📄'
-    case 'sheet': return '📋'
+    case 'slide': return 'svg:layers'
+    case 'page': return 'svg:document'
+    case 'sheet': return 'svg:clipboard'
     default: return ''
   }
 }
@@ -143,7 +144,7 @@ function handleTextSelection () {
             :class="getNodeClasses(node)"
             :style="getNodeStyle(node)"
           >
-            <span v-if="getTypeIcon(node.type)" class="node-icon">{{ getTypeIcon(node.type) }}</span>
+            <span v-if="getTypeIcon(node.type)" class="node-icon"><UiIconText :text="getTypeIcon(node.type)" /></span>
             <span class="node-text">{{ node.text }}</span>
           </div>
           <div class="excel-table-wrap">
@@ -178,7 +179,7 @@ function handleTextSelection () {
             :class="getNodeClasses(node)"
             :style="getNodeStyle(node)"
           >
-            <span v-if="getTypeIcon(node.type)" class="node-icon">{{ getTypeIcon(node.type) }}</span>
+            <span v-if="getTypeIcon(node.type)" class="node-icon"><UiIconText :text="getTypeIcon(node.type)" /></span>
             <span class="node-text">{{ node.text }}</span>
           </div>
 
@@ -201,8 +202,10 @@ function handleTextSelection () {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .document-preview {
-  font-size: 0.88em;
+  @apply text-ui-caption;
   line-height: 1.6;
   user-select: text;
 }
@@ -215,7 +218,7 @@ function handleTextSelection () {
 
 .document-node {
   padding: 6px 10px;
-  border-radius: 6px;
+  @apply rounded-[6px];
   border-left: 3px solid transparent;
   transition: background 0.15s, border-left-color 0.15s;
   cursor: text;
@@ -223,7 +226,7 @@ function handleTextSelection () {
 }
 
 .document-node:hover {
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .document-node.node-highlighted {
@@ -240,19 +243,18 @@ function handleTextSelection () {
 }
 
 .node-text {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
-.node-heading { font-weight: 600; }
-.heading-level-1 { font-size: 1.2em; }
-.heading-level-2 { font-size: 1.1em; }
-.heading-level-3 { font-size: 1.0em; }
+.node-heading { @apply font-semibold; }
+.heading-level-1 { @apply text-ui-dialog; }
+.heading-level-2 { @apply text-ui-dialog; }
+.heading-level-3 { @apply text-ui-body; }
 
 .node-sheet,
 .node-slide,
 .node-page {
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply font-semibold text-(--app-text-strong);
   padding-top: 10px;
   margin-top: 6px;
   border-top: 1px solid var(--app-border);
@@ -260,8 +262,7 @@ function handleTextSelection () {
 
 .node-table_row {
   font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 0.88em;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .excel-table-wrap {
@@ -274,7 +275,7 @@ function handleTextSelection () {
 
 .excel-table {
   border-collapse: collapse;
-  font-size: 0.82em;
+  @apply text-ui-caption;
   width: max-content;
   min-width: 100%;
 }
@@ -283,17 +284,14 @@ function handleTextSelection () {
 .excel-table td {
   border: 1px solid var(--app-border);
   padding: 4px 10px;
-  text-align: left;
-  white-space: nowrap;
+  @apply text-left whitespace-nowrap;
   max-width: 300px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .excel-table th {
-  background: var(--app-panel-subtle);
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply [background:var(--app-panel-subtle)] font-semibold text-(--app-text-strong);
   position: sticky;
   top: 0;
   z-index: 1;
@@ -302,10 +300,7 @@ function handleTextSelection () {
 .excel-table .row-num-col {
   width: 40px;
   min-width: 40px;
-  text-align: center;
-  color: var(--app-text-faint);
-  font-size: 0.85em;
-  background: var(--app-panel-subtle);
+  @apply text-center text-(--app-text-faint) text-ui-caption [background:var(--app-panel-subtle)];
 }
 
 .excel-row {
@@ -314,7 +309,7 @@ function handleTextSelection () {
 }
 
 .excel-row:hover {
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .excel-row.node-highlighted {

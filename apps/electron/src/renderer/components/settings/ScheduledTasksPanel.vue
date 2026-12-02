@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiRadio from '../ui/radio/Radio.vue'
+import UiButtonGroup from '../ui/button-group/ButtonGroup.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ScheduledTaskReportPanel from './ScheduledTaskReportPanel.vue'
-import ProviderModelDropdown from '../chat/layout/ProviderModelDropdown.vue'
 import { renderMarkdown } from '../chat/markdown'
 
 interface ScheduledTaskReportRequest {
@@ -53,10 +60,6 @@ const skills = ref<SkillInfo[]>([])
 const mcpServers = ref<MCPServerConfig[]>([])
 const providers = ref<AIProviderConfig[]>([])
 const activeProviderId = ref('')
-const globalModel = ref<{ providerId: string | null; modelId: string | null }>({
-  providerId: null,
-  modelId: null
-})
 const selectedTaskId = ref('')
 const editing = ref(false)
 const draft = ref<ScheduledTaskDraft | null>(null)
@@ -196,36 +199,6 @@ const draftModelOptions = computed(() => {
   if (!providerId) return []
   return providers.value.find(provider => provider.id === providerId)?.models || []
 })
-
-/** 聊天页同款多层选择：首位伪供应商 = 「跟随默认」（无模型，点击即清除钉扎）。 */
-const schedulerProviderOptions = computed(() => [
-  { id: '__follow__', name: t('settings.scheduledTasks.followDefault'), models: [] as string[] },
-  ...providers.value
-])
-
-function onExecutionModelSelect (selection: { providerId: string; model: string }) {
-  if (selection.providerId === '__follow__') {
-    globalModel.value = { providerId: null, modelId: null }
-  } else {
-    globalModel.value = {
-      providerId: selection.providerId,
-      modelId: selection.model || null
-    }
-  }
-  void saveModelSettings()
-}
-
-async function saveModelSettings () {
-  if (!window.electronAPI?.setScheduledTaskModelSettings) return
-  try {
-    await window.electronAPI.setScheduledTaskModelSettings({
-      providerId: globalModel.value.providerId,
-      modelId: globalModel.value.modelId
-    })
-  } catch (error) {
-    setStatus(t('settings.scheduledTasks.modelSettingsFailed', { message: (error as Error).message }))
-  }
-}
 
 function taskModelLabel (task: ScheduledTaskDefinition): string {
   const provider = providerDisplayName(task.providerId)
@@ -927,22 +900,14 @@ onMounted(async () => {
   void (async () => {
     if (!window.electronAPI) return
     try {
-      const [config, modelSettings] = await Promise.all([
-        window.electronAPI.getProviders?.() || Promise.resolve(null),
-        window.electronAPI.getScheduledTaskModelSettings?.() || Promise.resolve(null)
-      ])
+      const config = await window.electronAPI.getProviders?.()
       if (config) {
         providers.value = config.providers || []
         activeProviderId.value = config.activeProviderId || ''
       }
-      if (modelSettings) {
-        globalModel.value = {
-          providerId: modelSettings.providerId || null,
-          modelId: modelSettings.modelId || null
-        }
-      }
+
     } catch {
-      // 供应商/执行模型加载失败不阻塞面板；下拉会退化为空列表。
+      // 供应商加载失败不阻塞面板；任务编辑器仍可使用默认模型。
     }
   })()
   if (window.electronAPI?.onScheduledTasksChanged) {
@@ -986,76 +951,57 @@ onUnmounted(() => {
 
 <template>
   <div class="st-root">
-    <header class="st-hero">
-      <div class="st-hero-copy">
-        <h2>{{ $t('settings.scheduledTasks.heroTitle') }}</h2>
-        <p class="st-hero-summary">
-          {{ $t('settings.scheduledTasks.activeTasks') }} {{ enabledTaskCount }}/{{ tasks.length }}
-          <span aria-hidden="true">·</span>
-          {{ $t('settings.scheduledTasks.runningTasks') }} {{ runningTaskCount }}
-          <span aria-hidden="true">·</span>
-          {{ $t('settings.scheduledTasks.todayRuns') }} {{ todayRunCount }}
-          <template v-if="successRate !== null">
-            <span aria-hidden="true">·</span>
-            {{ $t('settings.scheduledTasks.successRate') }} {{ successRate }}%
-          </template>
-        </p>
-        <div class="st-hero-meta">
-          <div class="st-hero-model">
-            <span class="st-hero-model-label">{{ $t('settings.scheduledTasks.executionModel') }}</span>
-            <ProviderModelDropdown
-              class="st-model-picker"
-              :providers="schedulerProviderOptions"
-              :active-provider-id="globalModel.providerId || ''"
-              :selected-model="globalModel.modelId || ''"
-              :title="$t('settings.scheduledTasks.followDefault')"
-              @select="onExecutionModelSelect"
-            />
-          </div>
-        </div>
-      </div>
-      <div class="st-hero-actions">
-        <button v-if="!editing" class="st-primary-btn st-hero-create" type="button" @click="startAdd">
-          <span class="st-hero-create-plus">＋</span>{{ $t('settings.scheduledTasks.createTask') }}
-        </button>
-      </div>
-    </header>
-
     <div class="st-body" :class="{ 'is-editing': editing, 'has-report': reportPanelOpen }">
     <aside class="st-sidebar">
+      <header class="st-hero">
+        <div class="st-hero-copy">
+          <h2>{{ $t('settings.scheduledTasks.heroTitle') }}</h2>
+          <p class="st-hero-summary">
+            {{ $t('settings.scheduledTasks.activeTasks') }} {{ enabledTaskCount }}/{{ tasks.length }}
+            <span aria-hidden="true">·</span>
+            {{ $t('settings.scheduledTasks.runningTasks') }} {{ runningTaskCount }}
+            <span aria-hidden="true">·</span>
+            {{ $t('settings.scheduledTasks.todayRuns') }} {{ todayRunCount }}
+            <template v-if="successRate !== null">
+              <span aria-hidden="true">·</span>
+              {{ $t('settings.scheduledTasks.successRate') }} {{ successRate }}%
+            </template>
+          </p>
+        </div>
+      </header>
+
       <div class="st-sidebar-header">
         <div class="st-list-heading">
           <span class="st-list-kicker">QUEUE</span>
           <h3>{{ $t('settings.scheduledTasks.taskListTitle') }}</h3>
           <p>{{ $t('settings.scheduledTasks.taskListDescription') }}</p>
         </div>
-        <span class="st-list-count">{{ filteredTasks.length }}</span>
+        <div class="st-list-tools">
+          <span class="st-list-count">{{ filteredTasks.length }}</span>
+          <UiButton v-if="tasks.length > 0 && !editing" variant="ghost" size="icon-sm" type="button" :aria-label="$t('settings.scheduledTasks.createTask')" @click="startAdd"><UiIcon name="plus" /></UiButton>
+        </div>
       </div>
 
-      <div class="st-search">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
-          <circle cx="7" cy="7" r="4.4" />
-          <path d="m10.4 10.4 3 3" stroke-linecap="round" />
-        </svg>
+      <UiInput variant="search" as-child class="st-search">
         <input v-model="searchQuery" type="search" :placeholder="$t('settings.scheduledTasks.searchPlaceholder')" />
-        <button v-if="searchQuery" class="st-search-clear" type="button" @click="searchQuery = ''">×</button>
-      </div>
+        <template #trailing><UiButton variant="ghost" size="icon-sm" v-if="searchQuery" class="st-search-clear" type="button" :aria-label="$t('common.clear')" @click="searchQuery = ''">×</UiButton></template>
+      </UiInput>
 
-      <div class="st-filter-row">
-        <button
+      <UiButtonGroup variant="segmented" size="sm" class="st-filter-row" :aria-label="$t('settings.scheduledTasks.title')">
+        <UiButton variant="ghost" size="row"
           v-for="option in statusFilterOptions"
           :key="option.id"
           type="button"
           class="st-filter-chip"
-          :class="{ active: statusFilter === option.id }"
+          :class="{ active: statusFilter === option.id }" :aria-pressed="statusFilter === option.id"
           @click="statusFilter = option.id"
         >
           {{ $t(option.labelKey) }}<span>{{ option.count }}</span>
-        </button>
-      </div>
+        </UiButton>
+      </UiButtonGroup>
 
       <div class="st-task-list">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="task in filteredTasks"
         :key="task.id"
         type="button"
@@ -1081,14 +1027,11 @@ onUnmounted(() => {
           </span>
           <span class="st-task-origin">{{ task.createdBy === 'ai' ? 'AI' : 'MANUAL' }}</span>
         </div>
-      </button>
+      </UiButton>
       </div>
 
-      <div v-if="filteredTasks.length === 0" class="st-list-empty">
-        <span class="st-list-empty-mark">{{ tasks.length === 0 ? '✦' : '⌕' }}</span>
-        <strong>{{ tasks.length === 0 ? $t('settings.scheduledTasks.emptyPageTitle') : $t('settings.scheduledTasks.filteredEmptyTitle') }}</strong>
-        <p>{{ tasks.length === 0 ? $t('settings.scheduledTasks.emptyPageHint') : $t('settings.scheduledTasks.filteredEmptyDescription') }}</p>
-        <button v-if="tasks.length === 0" class="st-primary-btn" type="button" @click="startAdd">{{ $t('settings.scheduledTasks.createTask') }}</button>
+      <div v-if="tasks.length > 0 && filteredTasks.length === 0" class="st-filtered-empty">
+        {{ $t('settings.scheduledTasks.filteredEmptyDescription') }}
       </div>
     </aside>
 
@@ -1109,19 +1052,19 @@ onUnmounted(() => {
         </div>
 
         <div v-if="editing" class="st-main-actions">
-          <button class="st-ghost-btn" type="button" @click="cancelEdit">{{ $t('common.cancel') }}</button>
-          <button class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving">
+          <UiButton variant="ghost" size="sm" class="st-ghost-btn" type="button" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
+          <UiButton variant="default" size="sm" class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving">
             {{ saving ? $t('common.saving') : $t('settings.scheduledTasks.saveTask') }}
-          </button>
+          </UiButton>
         </div>
 
         <div v-else-if="selectedTask" class="st-main-actions">
-          <button class="st-ghost-btn st-task-toggle-btn" type="button" @click="toggleSelectedTaskEnabled">
+          <UiButton variant="ghost" size="row" class="st-ghost-btn st-task-toggle-btn" type="button" @click="toggleSelectedTaskEnabled">
             {{ selectedTask.enabled ? $t('settings.scheduledTasks.disable') : $t('settings.scheduledTasks.enable') }}
-          </button>
-          <button class="st-primary-btn st-task-run-btn" type="button" @click="runSelectedTaskNow">▶ {{ $t('settings.scheduledTasks.runNow') }}</button>
-          <button class="st-ghost-btn st-task-edit-btn" type="button" @click="startEdit">{{ $t('settings.scheduledTasks.edit') }}</button>
-          <button class="st-danger-btn st-task-delete-btn" type="button" @click="deleteSelectedTask">{{ $t('common.delete') }}</button>
+          </UiButton>
+          <UiButton variant="default" size="sm" class="st-primary-btn st-task-run-btn" type="button" @click="runSelectedTaskNow"><UiIcon name="play" /> {{ $t('settings.scheduledTasks.runNow') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="st-ghost-btn st-task-edit-btn" type="button" @click="startEdit">{{ $t('settings.scheduledTasks.edit') }}</UiButton>
+          <UiButton variant="destructive" size="sm" class="st-danger-btn st-task-delete-btn" type="button" @click="deleteSelectedTask">{{ $t('common.delete') }}</UiButton>
         </div>
       </div>
 
@@ -1133,18 +1076,18 @@ onUnmounted(() => {
             <h4>{{ $t('settings.scheduledTasks.aiDraftSection') }}</h4>
             <span>{{ $t('settings.scheduledTasks.aiDraftSectionHint') }}</span>
           </div>
-          <textarea
+          <UiTextarea as-child><textarea
             v-model="aiDraftPrompt"
             rows="5"
             class="st-textarea"
             :aria-label="$t('settings.scheduledTasks.aiDraftPromptLabel')"
             :placeholder="$t('settings.scheduledTasks.aiDraftPlaceholder')"
-          />
+          /></UiTextarea>
           <div class="st-editor-actions">
-            <button class="st-ghost-btn" type="button" @click="aiDraftPrompt = ''">{{ $t('settings.scheduledTasks.clear') }}</button>
-            <button class="st-primary-btn" type="button" @click="generateDraftWithAi" :disabled="aiGenerating">
+            <UiButton variant="ghost" size="sm" class="st-ghost-btn" type="button" @click="aiDraftPrompt = ''">{{ $t('settings.scheduledTasks.clear') }}</UiButton>
+            <UiButton variant="default" size="sm" class="st-primary-btn" type="button" @click="generateDraftWithAi" :disabled="aiGenerating">
               {{ aiGenerating ? $t('settings.scheduledTasks.generating') : $t('settings.scheduledTasks.generateDraft') }}
-            </button>
+            </UiButton>
           </div>
         </section>
 
@@ -1157,24 +1100,24 @@ onUnmounted(() => {
           <div class="st-form-grid">
             <label class="st-field">
               <span>{{ $t('settings.scheduledTasks.taskName') }}</span>
-              <input v-model="draft.title" type="text" :placeholder="$t('settings.scheduledTasks.taskNamePlaceholder')" />
+              <UiInput as-child><input v-model="draft.title" type="text" :placeholder="$t('settings.scheduledTasks.taskNamePlaceholder')" /></UiInput>
             </label>
 
             <label class="st-field checkbox-field">
-              <input v-model="draft.enabled" type="checkbox" />
+              <UiCheckbox as-child><input v-model="draft.enabled" type="checkbox" /></UiCheckbox>
               <span>{{ $t('settings.scheduledTasks.enableAfterSave') }}</span>
             </label>
 
             <label class="st-field full-span">
               <span>{{ $t('settings.scheduledTasks.prompt') }}</span>
-              <textarea v-model="draft.prompt" rows="7" class="st-textarea" :placeholder="$t('settings.scheduledTasks.promptPlaceholder')" />
+              <UiTextarea as-child><textarea v-model="draft.prompt" rows="7" class="st-textarea" :placeholder="$t('settings.scheduledTasks.promptPlaceholder')" /></UiTextarea>
               <small class="st-field-hint">{{ $t('settings.scheduledTasks.contentSectionHint') }}</small>
             </label>
 
             <div class="st-schedule-block full-span">
               <span class="st-field-label">{{ $t('settings.scheduledTasks.scheduleMode') }}</span>
               <div class="st-mode-grid">
-                <button
+                <UiButton variant="ghost" size="row"
                   v-for="mode in scheduleModeOptions"
                   :key="mode.id"
                   type="button"
@@ -1185,14 +1128,14 @@ onUnmounted(() => {
                   <span class="st-mode-icon" v-html="scheduleModeIcons[mode.id]"></span>
                   <strong>{{ $t(mode.labelKey) }}</strong>
                   <span>{{ $t(mode.detailKey) }}</span>
-                </button>
+                </UiButton>
               </div>
 
               <div class="st-schedule-panel" :class="{ 'is-interval': draft.scheduleKind === 'interval' }">
                 <template v-if="draft.scheduleKind === 'daily'">
                   <label class="st-field">
                     <span>{{ $t('settings.scheduledTasks.dailyTime') }}</span>
-                    <input v-model="draft.timeOfDayInput" type="time" />
+                    <UiInput as-child><input v-model="draft.timeOfDayInput" type="time" /></UiInput>
                   </label>
                 </template>
 
@@ -1200,7 +1143,7 @@ onUnmounted(() => {
                   <div class="st-field full-span">
                     <span>{{ $t('settings.scheduledTasks.weekday') }}</span>
                     <div class="st-weekday-grid">
-                      <button
+                      <UiButton variant="ghost" size="row"
                         v-for="weekday in weekdayOptions"
                         :key="weekday.value"
                         type="button"
@@ -1209,12 +1152,12 @@ onUnmounted(() => {
                         @click="toggleWeekday(weekday.value)"
                       >
                         {{ $t(weekday.labelKey) }}
-                      </button>
+                      </UiButton>
                     </div>
                   </div>
                   <label class="st-field">
                     <span>{{ $t('settings.scheduledTasks.runTime') }}</span>
-                    <input v-model="draft.timeOfDayInput" type="time" />
+                    <UiInput as-child><input v-model="draft.timeOfDayInput" type="time" /></UiInput>
                   </label>
                 </template>
 
@@ -1223,20 +1166,20 @@ onUnmounted(() => {
                     <div class="st-interval-row" :class="{ 'has-custom': draft.intervalPreset === 'custom' }">
                       <label class="st-field">
                         <span>{{ $t('settings.scheduledTasks.intervalTime') }}</span>
-                        <select v-model="draft.intervalPreset" @change="applyIntervalPreset">
+                        <UiNativeSelect as-child><select v-model="draft.intervalPreset" @change="applyIntervalPreset">
                           <option v-for="option in intervalPresetOptions" :key="option.value" :value="option.value">
                             {{ $t(option.labelKey) }}
                           </option>
-                        </select>
+                        </select></UiNativeSelect>
                       </label>
                       <label v-if="draft.intervalPreset === 'custom'" class="st-field">
                         <span>{{ $t('settings.scheduledTasks.minutes') }}</span>
-                        <input v-model.number="draft.everyMinutes" type="number" min="1" step="1" @input="markIntervalCustom" />
+                        <UiInput as-child><input v-model.number="draft.everyMinutes" type="number" min="1" step="1" @input="markIntervalCustom" /></UiInput>
                       </label>
                     </div>
                     <label class="st-field">
                       <span>{{ $t('settings.scheduledTasks.startTime') }}</span>
-                      <input v-model="draft.startAtInput" type="datetime-local" />
+                      <UiInput as-child><input v-model="draft.startAtInput" type="datetime-local" /></UiInput>
                     </label>
                   </div>
                 </template>
@@ -1244,7 +1187,7 @@ onUnmounted(() => {
                 <template v-else-if="draft.scheduleKind === 'once'">
                   <label class="st-field">
                     <span>{{ $t('settings.scheduledTasks.runTime') }}</span>
-                    <input v-model="draft.runAtInput" type="datetime-local" />
+                    <UiInput as-child><input v-model="draft.runAtInput" type="datetime-local" /></UiInput>
                   </label>
                 </template>
 
@@ -1252,11 +1195,11 @@ onUnmounted(() => {
                   <div class="st-field full-span">
                     <span>{{ $t('settings.scheduledTasks.specificDates') }}</span>
                     <div class="st-date-row">
-                      <input v-model="draft.nextDateInput" type="datetime-local" />
-                      <button class="st-ghost-btn" type="button" @click="addDateInput">{{ $t('settings.scheduledTasks.addDate') }}</button>
+                      <UiInput as-child><input v-model="draft.nextDateInput" type="datetime-local" /></UiInput>
+                      <UiButton variant="ghost" size="sm" class="st-ghost-btn" type="button" @click="addDateInput">{{ $t('settings.scheduledTasks.addDate') }}</UiButton>
                     </div>
                     <div v-if="draft.dateInputs.length > 0" class="st-tag-list compact">
-                      <button
+                      <UiButton variant="ghost" size="row"
                         v-for="dateInput in draft.dateInputs"
                         :key="dateInput"
                         type="button"
@@ -1264,7 +1207,7 @@ onUnmounted(() => {
                         @click="removeDateInput(dateInput)"
                       >
                         {{ dateInput.replace('T', ' ') }} ×
-                      </button>
+                      </UiButton>
                     </div>
                   </div>
                 </template>
@@ -1276,11 +1219,11 @@ onUnmounted(() => {
               <div class="st-retry-fields">
                 <label class="st-field">
                   <span>{{ $t('settings.scheduledTasks.retryCount') }}</span>
-                  <input v-model.number="draft.maxRetries" type="number" min="0" step="1" />
+                  <UiInput as-child><input v-model.number="draft.maxRetries" type="number" min="0" step="1" /></UiInput>
                 </label>
                 <label class="st-field">
                   <span>{{ $t('settings.scheduledTasks.retryDelay') }}</span>
-                  <input v-model.number="draft.retryDelayMinutes" type="number" min="1" step="1" />
+                  <UiInput as-child><input v-model.number="draft.retryDelayMinutes" type="number" min="1" step="1" /></UiInput>
                 </label>
               </div>
             </div>
@@ -1290,17 +1233,17 @@ onUnmounted(() => {
               <div class="st-retry-fields">
                 <label class="st-field">
                   <span>{{ $t('settings.scheduledTasks.taskProvider') }}</span>
-                  <select v-model="draft.providerId" @change="draft.modelId = ''">
+                  <UiNativeSelect as-child><select v-model="draft.providerId" @change="draft.modelId = ''">
                     <option value="">{{ $t('settings.scheduledTasks.followExecutionModel') }}</option>
                     <option v-for="provider in providers" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-                  </select>
+                  </select></UiNativeSelect>
                 </label>
                 <label class="st-field">
                   <span>{{ $t('settings.scheduledTasks.taskModel') }}</span>
-                  <select v-model="draft.modelId" :disabled="!draft.providerId">
+                  <UiNativeSelect as-child><select v-model="draft.modelId" :disabled="!draft.providerId">
                     <option value="">{{ $t('settings.scheduledTasks.followProviderDefault') }}</option>
                     <option v-for="model in draftModelOptions" :key="model" :value="model">{{ model }}</option>
-                  </select>
+                  </select></UiNativeSelect>
                 </label>
               </div>
               <small class="st-model-hint">{{ $t('settings.scheduledTasks.taskModelHint') }}</small>
@@ -1315,7 +1258,7 @@ onUnmounted(() => {
                   class="st-check-item"
                   :class="{ active: draft.toolPolicy === option.value }"
                 >
-                  <input v-model="draft.toolPolicy" type="radio" :value="option.value" />
+                  <UiRadio as-child><input v-model="draft.toolPolicy" type="radio" :value="option.value" /></UiRadio>
                   <span>
                     <strong>{{ $t(option.labelKey) }}</strong>
                     <small>{{ $t(option.detailKey) }}</small>
@@ -1333,7 +1276,7 @@ onUnmounted(() => {
               </div>
               <div v-if="skills.length === 0" class="st-empty-inline">{{ $t('settings.scheduledTasks.noSkills') }}</div>
               <label v-for="skill in skills" :key="skill.id" class="st-check-item">
-                <input v-model="draft.selectedSkillIds" type="checkbox" :value="skill.id" />
+                <UiCheckbox as-child><input v-model="draft.selectedSkillIds" type="checkbox" :value="skill.id" /></UiCheckbox>
                 <span>
                   <strong>{{ skill.name }}</strong>
                   <small>{{ skill.description || skill.id }}</small>
@@ -1348,7 +1291,7 @@ onUnmounted(() => {
               </div>
               <div v-if="mcpServers.length === 0" class="st-empty-inline">{{ $t('settings.scheduledTasks.noMcp') }}</div>
               <label v-for="server in mcpServers" :key="server.id" class="st-check-item">
-                <input v-model="draft.selectedMcpServerIds" type="checkbox" :value="server.id" />
+                <UiCheckbox as-child><input v-model="draft.selectedMcpServerIds" type="checkbox" :value="server.id" /></UiCheckbox>
                 <span>
                   <strong>{{ server.name }}</strong>
                   <small>{{ server.id }} · {{ server.enabled ? $t('settings.scheduledTasks.enabled') : $t('settings.scheduledTasks.disabled') }}</small>
@@ -1358,32 +1301,32 @@ onUnmounted(() => {
           </div>
 
           <div class="st-editor-actions">
-            <button class="st-ghost-btn" type="button" @click="cancelEdit">{{ $t('common.cancel') }}</button>
-            <button class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving">
+            <UiButton variant="ghost" size="sm" class="st-ghost-btn" type="button" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
+            <UiButton variant="default" size="sm" class="st-primary-btn" type="button" @click="saveDraft" :disabled="saving">
               {{ saving ? $t('common.saving') : $t('settings.scheduledTasks.saveTask') }}
-            </button>
+            </UiButton>
           </div>
         </section>
       </div>
 
       <div v-else-if="selectedTask" class="st-detail">
         <div class="st-detail-tabs">
-          <button
+          <UiButton variant="secondary" size="sm"
             type="button"
             class="st-detail-tab"
             :class="{ active: activeDetailTab === 'details' }"
             @click="activeDetailTab = 'details'"
           >
             {{ $t('settings.scheduledTasks.detailsTab') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="secondary" size="sm"
             type="button"
             class="st-detail-tab"
             :class="{ active: activeDetailTab === 'logs' }"
             @click="activeDetailTab = 'logs'"
           >
             {{ $t('settings.scheduledTasks.logsTab') }}<span v-if="selectedTaskReports.length > 0" class="st-detail-tab-count">{{ selectedTaskReports.length }}</span>
-          </button>
+          </UiButton>
         </div>
 
         <section v-show="activeDetailTab === 'details'" class="st-summary-card">
@@ -1454,7 +1397,7 @@ onUnmounted(() => {
               <strong>{{ $t('settings.scheduledTasks.noReports') }}</strong>
               <p>{{ $t('settings.scheduledTasks.runHistoryEmpty') }}</p>
             </div>
-            <button
+            <UiButton variant="ghost" size="row"
               v-for="report in selectedTaskReports"
               :key="report.id"
               type="button"
@@ -1473,7 +1416,7 @@ onUnmounted(() => {
                 <span>{{ $t('settings.scheduledTasks.attemptCount', { count: report.attempt }) }}</span>
                 <span class="st-report-open">{{ $t('settings.scheduledTasks.viewReport') }} →</span>
               </div>
-            </button>
+            </UiButton>
           </div>
         </section>
       </div>
@@ -1498,9 +1441,9 @@ onUnmounted(() => {
           <span>{{ $t('settings.scheduledTasks.retryTitle') }}</span>
           <span>{{ $t('settings.scheduledTasks.logsTab') }}</span>
         </div>
-        <button v-if="tasks.length === 0" class="st-primary-btn st-onboarding-cta" type="button" @click="startAdd">
+        <UiButton variant="default" size="sm" v-if="tasks.length === 0" class="st-primary-btn st-onboarding-cta" type="button" @click="startAdd">
           ＋ {{ $t('settings.scheduledTasks.createTask') }}
-        </button>
+        </UiButton>
         <small v-if="tasks.length === 0">{{ $t('settings.scheduledTasks.emptyPageHint') }}</small>
       </div>
     </section>
@@ -1516,13 +1459,19 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .st-root {
+  --app-main-surface: var(--ui-content-surface);
+  --ui-surface: var(--ui-content-surface);
+  --app-panel: var(--ui-content-surface);
+  --app-panel-strong: var(--ui-content-surface);
   display: grid;
   grid-template-columns: minmax(248px, 284px) minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .st-root * {
@@ -1535,7 +1484,7 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   padding: 14px;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   overflow-y: auto;
 }
 
@@ -1580,7 +1529,7 @@ onUnmounted(() => {
 .st-task-card strong,
 .st-metric strong {
   margin: 0;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 /* 分类头：accent 竖条锚点 + 标题/说明基线对齐 */
@@ -1592,9 +1541,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.92rem;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  @apply text-ui-caption font-semibold;
+  letter-spacing: normal;
 }
 
 .st-section-head h4::before {
@@ -1602,7 +1550,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 3px;
   height: 14px;
-  border-radius: 2px;
+  @apply rounded-[2px];
   background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
@@ -1619,8 +1567,7 @@ onUnmounted(() => {
 .st-metric span,
 .st-summary-block p {
   margin: 0;
-  color: var(--app-text-soft);
-  font-size: 0.82rem;
+  @apply text-(--app-text-soft) text-ui-caption;
   line-height: 1.55;
 }
 
@@ -1630,8 +1577,6 @@ onUnmounted(() => {
 .st-task-card,
 .st-report-item,
 .st-tag.removable {
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
@@ -1639,39 +1584,7 @@ onUnmounted(() => {
 .st-ghost-btn,
 .st-danger-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 34px;
-  padding: 7px 11px;
-  font-size: 0.82rem;
-  line-height: 1.2;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.st-primary-btn {
-  color: #f8fbff;
-  background: linear-gradient(135deg, #0284c7, #0ea5e9);
-  border-color: transparent;
-}
-
-.st-ghost-btn {
-  color: var(--app-text);
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.st-danger-btn {
-  color: #b91c1c;
-  background: rgba(239, 68, 68, 0.08);
-}
-
-.st-primary-btn:hover,
-.st-ghost-btn:hover,
-.st-danger-btn:hover,
-.st-task-card:hover,
-.st-report-item:hover,
-.st-tag.removable:hover {
-  border-color: rgba(14, 165, 233, 0.35);
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .st-feedback,
@@ -1680,10 +1593,10 @@ onUnmounted(() => {
 .st-editor-card,
 .st-summary-card,
 .st-report-card {
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  @apply rounded-sm;
+  border: 0;
   background: rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 .st-feedback,
@@ -1694,7 +1607,7 @@ onUnmounted(() => {
 
 .st-feedback {
   margin: 0;
-  color: #075985;
+  @apply text-[#075985];
   background: rgba(14, 165, 233, 0.12);
   border-color: rgba(14, 165, 233, 0.24);
 }
@@ -1703,14 +1616,7 @@ onUnmounted(() => {
 .st-report-item {
   width: 100%;
   padding: 11px 12px;
-  background: rgba(255, 255, 255, 0.03);
-  text-align: left;
-  cursor: pointer;
-}
-
-.st-task-card.active {
-  border-color: rgba(14, 165, 233, 0.45);
-  background: rgba(14, 165, 233, 0.1);
+  @apply cursor-pointer;
 }
 
 .st-status-pill,
@@ -1719,34 +1625,30 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 0.76rem;
 }
 
 .st-status-pill.is-completed {
-  color: #166534;
+  @apply text-[#166534];
   background: rgba(34, 197, 94, 0.12);
 }
 
 .st-status-pill.is-failed {
-  color: #b91c1c;
+  @apply text-[#b91c1c];
   background: rgba(239, 68, 68, 0.12);
 }
 
 .st-status-pill.is-retrying {
-  color: #92400e;
+  @apply text-[#92400e];
   background: rgba(250, 204, 21, 0.16);
 }
 
 .st-status-pill.is-running {
-  color: #155e75;
+  @apply text-[#155e75];
   background: rgba(45, 212, 191, 0.15);
 }
 
 .st-status-pill.is-idle {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .st-task-card-meta,
@@ -1786,8 +1688,8 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   padding: 4px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border);
+  @apply rounded-[10px];
+  border: 0;
   background: rgba(255, 255, 255, 0.03);
 }
 
@@ -1795,29 +1697,16 @@ onUnmounted(() => {
   position: relative;
   flex: 1 1 0;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 7px 12px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.84rem;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
 .st-detail-tab:hover {
-  color: var(--app-text);
-  background: rgba(255, 255, 255, 0.04);
+  @apply text-foreground;
 }
 
 .st-detail-tab.active {
-  color: #f8fbff;
-  background: linear-gradient(135deg, #0284c7, #0ea5e9);
-  border-color: transparent;
+  @apply text-[#f8fbff];
 }
 
 .st-detail-tab-count {
@@ -1827,9 +1716,9 @@ onUnmounted(() => {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.18);
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   line-height: 1;
 }
 
@@ -1863,10 +1752,9 @@ onUnmounted(() => {
 }
 
 .st-section-head span {
-  color: var(--app-text-faint);
-  font-size: 0.76rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.4;
-  text-align: right;
+  @apply text-right;
 }
 
 .full-span {
@@ -1877,8 +1765,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 0.84rem;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
 }
 
 .st-field-label {
@@ -1886,10 +1773,9 @@ onUnmounted(() => {
   align-items: center;
   gap: 7px;
   margin-bottom: 10px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--app-text);
+  @apply text-ui-caption font-semibold;
+  letter-spacing: normal;
+  @apply text-foreground;
 }
 
 .st-field-label::before {
@@ -1897,7 +1783,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 3px;
   height: 12px;
-  border-radius: 2px;
+  @apply rounded-[2px];
   background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
@@ -1912,7 +1798,6 @@ onUnmounted(() => {
 .st-check-item input {
   flex: 0 0 auto;
   width: 16px;
-  height: 16px;
   margin-top: 2px;
 }
 
@@ -1920,12 +1805,6 @@ onUnmounted(() => {
 .st-field select,
 .st-textarea {
   width: 100%;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--app-text);
-  padding: 10px 12px;
-  font: inherit;
   box-sizing: border-box;
 }
 
@@ -1973,8 +1852,8 @@ onUnmounted(() => {
 
 .st-retry-block {
   padding: 12px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  @apply rounded-sm;
+  border: 0;
   background: rgba(255, 255, 255, 0.025);
 }
 
@@ -2000,13 +1879,12 @@ onUnmounted(() => {
 .st-add-btn {
   flex: 0 0 auto;
   padding: 5px 10px;
-  font-size: 0.8rem;
-  white-space: nowrap;
+  @apply text-ui-caption whitespace-nowrap;
 }
 
 .st-model-hint {
   display: block;
-  font-size: 12px;
+  @apply text-ui-caption;
   opacity: 0.65;
   line-height: 1.5;
 }
@@ -2024,18 +1902,13 @@ onUnmounted(() => {
 
 .st-mode-option,
 .st-weekday-chip {
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--app-text);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
 .st-mode-option {
   min-height: 56px;
   padding: 9px 10px;
-  text-align: left;
 }
 
 .st-mode-option strong,
@@ -2045,20 +1918,17 @@ onUnmounted(() => {
 
 .st-mode-option strong {
   margin-bottom: 4px;
-  font-size: 0.86rem;
+  @apply text-ui-caption;
 }
 
 .st-mode-option span {
-  color: var(--app-text-faint);
-  font-size: 0.74rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.35;
 }
 
 .st-mode-option.active,
 .st-weekday-chip.active {
-  border-color: rgba(14, 165, 233, 0.55);
-  background: rgba(14, 165, 233, 0.12);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .st-schedule-panel {
@@ -2066,8 +1936,8 @@ onUnmounted(() => {
   align-items: end;
   margin-top: 10px;
   padding: 12px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  @apply rounded-sm;
+  border: 0;
   background: rgba(255, 255, 255, 0.025);
 }
 
@@ -2082,8 +1952,6 @@ onUnmounted(() => {
 .st-weekday-chip {
   min-height: 34px;
   padding: 7px 8px;
-  font: inherit;
-  font-size: 0.8rem;
 }
 
 .st-check-item {
@@ -2091,7 +1959,7 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 10px;
   padding: 10px 0;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 0;
 }
 
 .st-tool-policy-options {
@@ -2102,10 +1970,10 @@ onUnmounted(() => {
 
 .st-tool-policy-options .st-check-item {
   padding: 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border: 0;
+  @apply rounded-sm;
   background: rgba(255, 255, 255, 0.03);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .st-tool-policy-options .st-check-item.active {
@@ -2114,7 +1982,7 @@ onUnmounted(() => {
 }
 
 .st-check-item:last-child {
-  border-bottom: none;
+  border-bottom: 0;
 }
 
 .st-check-item span {
@@ -2132,15 +2000,14 @@ onUnmounted(() => {
 }
 
 .st-tag.removable {
-  cursor: pointer;
-  background: rgba(255, 255, 255, 0.04);
+  @apply cursor-pointer;
 }
 
 .st-summary-block,
 .st-metric,
 .st-scope-card {
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  @apply rounded-sm;
+  border: 0;
   background: rgba(255, 255, 255, 0.03);
 }
 
@@ -2158,19 +2025,17 @@ onUnmounted(() => {
   margin: 10px 0 0;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--app-text);
-  font-size: 0.82rem;
+  @apply text-foreground text-ui-caption;
   line-height: 1.6;
 }
 
 .st-prompt-md {
   margin-top: 10px;
   padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  @apply rounded-sm;
+  border: 0;
   background: rgba(255, 255, 255, 0.025);
-  color: var(--app-text);
-  font-size: 0.82rem;
+  @apply text-foreground text-ui-caption;
   line-height: 1.6;
   overflow-x: auto;
 }
@@ -2191,8 +2056,8 @@ onUnmounted(() => {
   }
 
   .st-sidebar {
-    border-right: none;
-    border-bottom: 1px solid var(--app-border);
+    border-right: 0;
+    border-bottom: 0;
     max-height: 240px;
   }
 
@@ -2204,15 +2069,31 @@ onUnmounted(() => {
     grid-template-columns: 1fr;
   }
 }
+
+.st-root .st-filter-row[data-slot="button-group"] { display:flex; width:100%; gap:2px; }
+.st-root .st-filter-row[data-slot="button-group"] > button { flex:1 1 0; padding:0 6px; }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
 </style>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* Final cascade: keep the compact workspace authoritative. */
 .st-root .st-hero {
   align-items: center;
   gap: 14px;
   padding: 10px 18px;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .st-root .st-hero-copy {
@@ -2226,9 +2107,9 @@ onUnmounted(() => {
 
 .st-root .st-hero h2 {
   margin: 0;
-  font-size: 1rem;
+  @apply text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   line-height: 1.2;
 }
 
@@ -2239,8 +2120,7 @@ onUnmounted(() => {
   gap: 5px;
   max-width: none;
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.3;
 }
 
@@ -2250,20 +2130,8 @@ onUnmounted(() => {
   flex-wrap: nowrap;
 }
 
-.st-root .st-hero-model {
-  height: 31px;
-  padding: 2px 3px 2px 9px;
-}
-
 .st-root .st-hero-actions {
   padding: 0;
-}
-
-.st-root .st-hero-create {
-  min-height: 32px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 0.73rem;
 }
 
 .st-root .st-body {
@@ -2276,9 +2144,9 @@ onUnmounted(() => {
   gap: 8px;
   padding: 10px 12px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -2289,15 +2157,11 @@ onUnmounted(() => {
 
 .st-root .st-sidebar-header h3 {
   margin: 0;
-  font-size: 0.87rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-sidebar-header p {
   display: none;
-}
-
-.st-root .st-search {
-  height: 31px;
 }
 
 .st-root .st-filter-row {
@@ -2310,7 +2174,6 @@ onUnmounted(() => {
 .st-root .st-filter-chip {
   min-height: 24px;
   padding: 2px 5px;
-  font-size: 0.63rem;
 }
 
 .st-root .st-task-list {
@@ -2321,23 +2184,22 @@ onUnmounted(() => {
 
 .st-root .st-task-card {
   padding: 9px 9px 8px 13px;
-  border-radius: 9px;
 }
 
 .st-root .st-task-card strong {
-  font-size: 0.81rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-task-schedule {
   margin-top: 4px;
-  font-size: 0.69rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-main {
   padding: 13px 18px;
   border: 0;
   border-radius: 0;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .st-root .st-main-header {
@@ -2347,27 +2209,19 @@ onUnmounted(() => {
 
 .st-root .st-main-header h3 {
   margin-top: 0;
-  font-size: 1.04rem;
+  @apply text-ui-section;
   font-weight: 650;
   line-height: 1.25;
 }
 
 .st-root .st-main-header p {
   margin-top: 2px;
-  font-size: 0.68rem;
+  @apply text-ui-caption;
   line-height: 1.4;
 }
 
 .st-root .st-main-actions {
   gap: 5px;
-}
-
-.st-root .st-main-actions .st-primary-btn,
-.st-root .st-main-actions .st-ghost-btn,
-.st-root .st-main-actions .st-danger-btn {
-  min-height: 30px;
-  padding: 5px 10px;
-  font-size: 0.69rem;
 }
 
 .st-root .st-detail {
@@ -2376,25 +2230,19 @@ onUnmounted(() => {
 
 .st-root .st-detail-tabs {
   padding: 2px;
-  border-radius: 8px;
-}
-
-.st-root .st-detail-tab {
-  min-height: 24px;
-  padding: 3px 10px;
-  font-size: 0.66rem;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-card,
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  border-radius: 9px;
+  @apply rounded-[9px];
 }
 
 .st-root .st-detail-runway-copy {
@@ -2404,36 +2252,36 @@ onUnmounted(() => {
 }
 
 .st-root .st-detail-runway-copy span {
-  font-size: 0.62rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-detail-runway-copy strong {
-  font-size: 0.93rem;
-  letter-spacing: -0.01em;
+  @apply text-ui-body;
+  letter-spacing: normal;
 }
 
 .st-root .st-detail-runway-copy small {
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-status-pill {
   padding: 3px 8px;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-metrics-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
+  border: 0;
+  @apply rounded-[9px];
 }
 
 .st-root .st-metric {
   gap: 2px;
   padding: 7px 9px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
   background: transparent;
 }
@@ -2443,26 +2291,26 @@ onUnmounted(() => {
 }
 
 .st-root .st-section-head h4 {
-  font-size: 0.78rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-section-head > span {
-  font-size: 0.61rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-summary-block {
   padding: 8px 10px;
-  border-radius: 8px;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-block > strong {
   margin-bottom: 3px;
-  font-size: 0.64rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-prompt-md {
   padding: 8px 10px;
-  font-size: 0.71rem;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 
@@ -2478,7 +2326,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-form-grid {
@@ -2498,10 +2346,6 @@ onUnmounted(() => {
 .st-root .st-scope-card {
   max-height: 196px;
   padding: 9px;
-}
-
-.st-root .st-editor-card.ai-card .st-textarea {
-  min-height: 72px;
 }
 
 .st-root .st-body.is-editing {
@@ -2553,7 +2397,7 @@ onUnmounted(() => {
   .st-root .st-sidebar {
     max-height: 250px;
     border-right: 0;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-main {
@@ -2582,15 +2426,28 @@ onUnmounted(() => {
     grid-template-columns: 1fr;
   }
 }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
 </style>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* ── Compact workspace pass (ZCode-like density) ────────────────────── */
 .st-root .st-hero {
   align-items: center;
   gap: 14px;
   padding: 10px 18px;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .st-root .st-hero::after,
@@ -2610,9 +2467,9 @@ onUnmounted(() => {
 
 .st-root .st-hero h2 {
   margin: 0;
-  font-size: 1rem;
+  @apply text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   line-height: 1.2;
 }
 
@@ -2623,8 +2480,7 @@ onUnmounted(() => {
   gap: 5px;
   max-width: none;
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.3;
 }
 
@@ -2638,36 +2494,18 @@ onUnmounted(() => {
   flex-wrap: nowrap;
 }
 
-.st-root .st-hero-model {
-  height: 31px;
-  padding: 2px 3px 2px 9px;
-}
-
 .st-root .st-hero-model-label {
-  font-size: 0.61rem;
-}
-
-.st-root .st-hero-model :deep(.provider-model-trigger) {
-  height: 23px;
-  font-size: 0.67rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-hero-next {
   min-height: 27px;
   padding: 0 10px;
-  font-size: 0.65rem;
-  white-space: nowrap;
+  @apply text-ui-caption whitespace-nowrap;
 }
 
 .st-root .st-hero-actions {
   padding: 0;
-}
-
-.st-root .st-hero-create {
-  min-height: 32px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 0.73rem;
 }
 
 .st-root .st-stats {
@@ -2684,9 +2522,9 @@ onUnmounted(() => {
   gap: 8px;
   padding: 10px 12px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -2701,15 +2539,11 @@ onUnmounted(() => {
 
 .st-root .st-sidebar-header h3 {
   margin: 0;
-  font-size: 0.87rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-sidebar-header p {
   display: none;
-}
-
-.st-root .st-search {
-  height: 31px;
 }
 
 .st-root .st-filter-row {
@@ -2722,7 +2556,6 @@ onUnmounted(() => {
 .st-root .st-filter-chip {
   min-height: 24px;
   padding: 2px 5px;
-  font-size: 0.63rem;
 }
 
 .st-root .st-filter-chip span {
@@ -2737,16 +2570,15 @@ onUnmounted(() => {
 
 .st-root .st-task-card {
   padding: 9px 9px 8px 13px;
-  border-radius: 9px;
 }
 
 .st-root .st-task-card strong {
-  font-size: 0.81rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-task-schedule {
   margin-top: 4px;
-  font-size: 0.69rem;
+  @apply text-ui-caption;
 }
 
 .st-task-card-footer {
@@ -2757,7 +2589,7 @@ onUnmounted(() => {
   padding: 13px 18px;
   border: 0;
   border-radius: 0;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .st-root .st-main-header {
@@ -2771,27 +2603,19 @@ onUnmounted(() => {
 
 .st-root .st-main-header h3 {
   margin-top: 0;
-  font-size: 1.04rem;
+  @apply text-ui-section;
   font-weight: 650;
   line-height: 1.25;
 }
 
 .st-root .st-main-header p {
   margin-top: 2px;
-  font-size: 0.68rem;
+  @apply text-ui-caption;
   line-height: 1.4;
 }
 
 .st-root .st-main-actions {
   gap: 5px;
-}
-
-.st-root .st-main-actions .st-primary-btn,
-.st-root .st-main-actions .st-ghost-btn,
-.st-root .st-main-actions .st-danger-btn {
-  min-height: 30px;
-  padding: 5px 10px;
-  font-size: 0.69rem;
 }
 
 .st-root .st-detail {
@@ -2800,25 +2624,19 @@ onUnmounted(() => {
 
 .st-root .st-detail-tabs {
   padding: 2px;
-  border-radius: 8px;
-}
-
-.st-root .st-detail-tab {
-  min-height: 24px;
-  padding: 3px 10px;
-  font-size: 0.66rem;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-card,
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  border-radius: 9px;
+  @apply rounded-[9px];
 }
 
 .st-detail-runway-copy {
@@ -2828,36 +2646,36 @@ onUnmounted(() => {
 }
 
 .st-detail-runway-copy span {
-  font-size: 0.62rem;
+  @apply text-ui-caption;
 }
 
 .st-detail-runway-copy strong {
-  font-size: 0.93rem;
-  letter-spacing: -0.01em;
+  @apply text-ui-body;
+  letter-spacing: normal;
 }
 
 .st-detail-runway-copy small {
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-status-pill {
   padding: 3px 8px;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-metrics-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
+  border: 0;
+  @apply rounded-[9px];
 }
 
 .st-root .st-metric {
   gap: 2px;
   padding: 7px 9px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
   background: transparent;
 }
@@ -2867,34 +2685,34 @@ onUnmounted(() => {
 }
 
 .st-root .st-metric span {
-  font-size: 0.57rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-metric strong {
-  font-size: 0.67rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-section-head h4 {
-  font-size: 0.78rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-section-head > span {
-  font-size: 0.61rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-summary-block {
   padding: 8px 10px;
-  border-radius: 8px;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-block > strong {
   margin-bottom: 3px;
-  font-size: 0.64rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-prompt-md {
   padding: 8px 10px;
-  font-size: 0.71rem;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 
@@ -2907,7 +2725,7 @@ onUnmounted(() => {
 }
 
 .st-root .st-resources-head h4 {
-  font-size: 0.7rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-editor-layout {
@@ -2948,11 +2766,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  border-radius: 11px;
-}
-
-.st-root .st-editor-card.ai-card .st-textarea {
-  min-height: 72px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-form-grid {
@@ -2999,7 +2813,7 @@ onUnmounted(() => {
   .st-root .st-sidebar {
     max-height: 250px;
     border-right: 0;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-main {
@@ -3036,9 +2850,22 @@ onUnmounted(() => {
     grid-template-columns: 1fr;
   }
 }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
 </style>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* ── Automation workbench ───────────────────────────────────────────── */
 .st-root {
   display: flex;
@@ -3046,17 +2873,9 @@ onUnmounted(() => {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  color: var(--app-text);
+  @apply text-foreground;
   background:
-    radial-gradient(95% 62% at 100% 0%, color-mix(in srgb, var(--app-accent) 10%, transparent), transparent 62%),
-    var(--app-main-surface);
-}
-
-.st-root button,
-.st-root input,
-.st-root textarea,
-.st-root select {
-  font-family: inherit;
+    var(--ui-surface);
 }
 
 .st-root :focus-visible {
@@ -3073,10 +2892,9 @@ onUnmounted(() => {
   gap: 24px;
   padding: 22px 26px 34px;
   overflow: hidden;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 0;
   background:
-    linear-gradient(118deg, color-mix(in srgb, var(--app-accent) 11%, transparent), transparent 42%),
-    linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
+    var(--ui-surface);
 }
 
 .st-hero::after {
@@ -3097,7 +2915,7 @@ onUnmounted(() => {
   right: 4%;
   width: 390px;
   height: 390px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   pointer-events: none;
   background: radial-gradient(circle, var(--app-accent-glow), transparent 66%);
   filter: blur(8px);
@@ -3116,11 +2934,11 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: var(--app-accent-strong);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.64rem;
-  font-weight: 700;
-  letter-spacing: 0.17em;
+  @apply text-(--app-accent-strong);
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-hero-spark {
@@ -3129,27 +2947,24 @@ onUnmounted(() => {
   justify-content: center;
   width: 18px;
   height: 18px;
-  border-radius: 6px;
-  color: var(--app-text-strong);
-  background: var(--app-sig);
-  box-shadow: 0 0 18px var(--app-accent-glow);
-  font-size: 0.66rem;
+  @apply rounded-[6px] text-(--app-text-strong) [background:var(--app-sig)];
+  box-shadow: none;
+  @apply text-ui-caption;
 }
 
 .st-hero h2 {
   margin: 9px 0 0;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
   font-size: clamp(1.55rem, 2.4vw, 2rem);
   font-weight: 650;
-  letter-spacing: -0.025em;
+  letter-spacing: normal;
   line-height: 1.1;
 }
 
 .st-hero-copy > p {
   max-width: 640px;
   margin: 8px 0 0;
-  color: var(--app-text-muted);
-  font-size: 0.84rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.6;
 }
 
@@ -3161,33 +2976,9 @@ onUnmounted(() => {
   margin-top: 14px;
 }
 
-.st-hero-model {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 5px 4px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
-  backdrop-filter: blur(14px);
-}
-
 .st-hero-model-label {
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.st-hero-model :deep(.provider-model-trigger) {
-  height: 26px;
-  max-width: 250px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 999px;
-  color: var(--app-text-soft);
-  background: var(--app-panel-muted);
-  font-size: 0.72rem;
+  @apply text-(--app-text-faint) text-ui-caption font-semibold;
+  letter-spacing: normal;
 }
 
 .st-hero-next {
@@ -3196,25 +2987,23 @@ onUnmounted(() => {
   gap: 7px;
   min-height: 30px;
   padding: 0 12px;
-  border: 1px solid color-mix(in srgb, var(--app-success) 24%, var(--app-border));
-  border-radius: 999px;
-  color: var(--app-text-soft);
+  border: 0;
+  @apply rounded-[999px] text-(--app-text-soft);
   background: color-mix(in srgb, var(--app-success-soft) 58%, transparent);
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .st-hero-next.is-muted {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
   border-color: var(--app-border);
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .st-hero-next-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--app-success);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-success) 12%, transparent);
+  @apply rounded-[50%] [background:var(--app-success)];
+  box-shadow: none;
 }
 
 .st-hero-actions {
@@ -3228,72 +3017,29 @@ onUnmounted(() => {
 .st-root .st-ghost-btn,
 .st-root .st-danger-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 8px 14px;
-  border-radius: 10px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  line-height: 1.2;
-  white-space: nowrap;
-  cursor: pointer;
+  @apply whitespace-nowrap cursor-pointer;
   transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.st-root .st-primary-btn {
-  color: #fff;
-  border: 1px solid color-mix(in srgb, var(--app-accent-strong) 55%, transparent);
-  background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
-  box-shadow: 0 8px 22px var(--app-accent-glow);
 }
 
 .st-root .st-primary-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 11px 26px var(--app-accent-glow);
 }
 
 .st-root .st-primary-btn:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.55;
-  box-shadow: none;
-}
-
-.st-root .st-ghost-btn {
-  color: var(--app-text-soft);
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
 }
 
 .st-root .st-ghost-btn:hover {
-  color: var(--app-text-strong);
-  border-color: var(--app-border-strong);
-  background: var(--app-panel-subtle);
-}
-
-.st-root .st-danger-btn {
-  color: var(--app-danger);
-  border: 1px solid color-mix(in srgb, var(--app-danger) 24%, var(--app-border));
-  background: var(--app-danger-soft);
+  @apply text-(--app-text-strong);
 }
 
 .st-root .st-danger-btn:hover {
-  color: var(--app-text-strong);
-  border-color: var(--app-danger);
-  background: color-mix(in srgb, var(--app-danger) 22%, transparent);
-}
-
-.st-root .st-hero-create {
-  min-height: 40px;
-  padding: 10px 17px;
-  border-radius: 11px;
-  font-size: 0.82rem;
+  @apply text-(--app-text-strong);
 }
 
 .st-hero-create-plus {
-  font-size: 1rem;
-  font-weight: 400;
+  @apply text-ui-body font-normal;
   line-height: 1;
 }
 
@@ -3312,11 +3058,10 @@ onUnmounted(() => {
   gap: 11px;
   min-height: 86px;
   padding: 14px 15px;
-  border: 1px solid var(--app-border);
-  border-radius: 14px;
+  border: 0;
+  @apply rounded-[14px];
   background: color-mix(in srgb, var(--app-panel-strong) 82%, transparent);
-  box-shadow: var(--shadow-1);
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
 }
 
 .st-stat-icon {
@@ -3326,9 +3071,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 33px;
   height: 33px;
-  border-radius: 10px;
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply rounded-[10px] text-(--app-accent-strong) [background:var(--app-accent-soft)];
 }
 
 .st-stat-icon :deep(svg) {
@@ -3337,18 +3080,17 @@ onUnmounted(() => {
 }
 
 .st-stat-icon.is-running {
-  color: #2dd4bf;
+  @apply text-[#2dd4bf];
   background: rgba(45, 212, 191, 0.12);
 }
 
 .st-stat-icon.is-today {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
   background: rgba(251, 191, 36, 0.12);
 }
 
 .st-stat-icon.is-success {
-  color: var(--app-success);
-  background: var(--app-success-soft);
+  @apply text-(--app-success) [background:var(--app-success-soft)];
 }
 
 .st-stat-body {
@@ -3359,10 +3101,8 @@ onUnmounted(() => {
 }
 
 .st-stat-label {
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0.035em;
+  @apply text-muted-foreground text-ui-caption font-semibold;
+  letter-spacing: normal;
 }
 
 .st-stat-value {
@@ -3370,23 +3110,19 @@ onUnmounted(() => {
   align-items: baseline;
   gap: 3px;
   margin-top: 3px;
-  color: var(--app-text-strong);
-  font-size: 1.32rem;
+  @apply text-(--app-text-strong) text-ui-dialog;
   font-weight: 650;
-  letter-spacing: -0.02em;
+  letter-spacing: normal;
   line-height: 1.2;
 }
 
 .st-stat-value small {
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
-  font-weight: 500;
+  @apply text-(--app-text-faint) text-ui-caption font-medium;
 }
 
 .st-stat-note {
   margin-top: 3px;
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-stat-track {
@@ -3395,15 +3131,14 @@ onUnmounted(() => {
   height: 3px;
   margin-top: 7px;
   overflow: hidden;
-  border-radius: 999px;
-  background: var(--app-border);
+  @apply rounded-[999px] [background:var(--app-border)];
 }
 
 .st-stat-track i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--app-sig);
+  @apply [background:var(--app-sig)];
   transition: width 0.35s ease;
 }
 
@@ -3424,10 +3159,9 @@ onUnmounted(() => {
   min-height: 0;
   padding: 14px;
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 16px;
-  background: var(--app-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+  border: 0;
+  @apply rounded-lg [background:var(--app-panel)];
+  box-shadow: none;
 }
 
 .st-root .st-sidebar-header {
@@ -3445,27 +3179,25 @@ onUnmounted(() => {
 }
 
 .st-list-kicker {
-  color: var(--app-text-faint);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  @apply text-(--app-text-faint);
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-root .st-sidebar-header h3 {
   margin-top: 4px;
-  color: var(--app-text-strong);
-  font-size: 0.98rem;
+  @apply text-(--app-text-strong) text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
 }
 
 .st-root .st-sidebar-header p {
   display: -webkit-box;
   margin-top: 3px;
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.68rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.45;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -3478,83 +3210,29 @@ onUnmounted(() => {
   min-width: 23px;
   height: 23px;
   padding: 0 7px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-muted);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.62rem;
-}
-
-.st-root .st-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 9px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.st-root .st-search:focus-within {
-  border-color: color-mix(in srgb, var(--app-accent) 52%, var(--app-border));
-  background: var(--app-panel-subtle);
-}
-
-.st-search > svg {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  color: var(--app-text-faint);
-}
-
-.st-root .st-search input {
-  width: 100%;
-  height: 100%;
-  padding: 0;
   border: 0;
-  outline: 0;
-  color: var(--app-text);
-  background: transparent;
-  font-size: 0.76rem;
-}
-
-.st-search input::placeholder {
-  color: var(--app-text-faint);
-}
-
-.st-search input::-webkit-search-cancel-button {
-  display: none;
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)];
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-search-clear {
   width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  color: var(--app-text-faint);
-  background: transparent;
-  font-size: 0.9rem;
-  line-height: 1;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .st-search-clear:hover {
-  color: var(--app-text);
-  background: var(--app-panel-muted);
+  @apply text-foreground;
 }
 
 .st-root .st-filter-row {
   display: flex;
   gap: 3px;
   padding: 3px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-subtle);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-subtle)];
 }
 
 .st-filter-chip {
@@ -3565,42 +3243,32 @@ onUnmounted(() => {
   gap: 5px;
   min-height: 26px;
   padding: 3px 6px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--app-text-muted);
-  background: transparent;
-  font-size: 0.66rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
+  @apply whitespace-nowrap cursor-pointer;
   transition: background 0.13s ease, color 0.13s ease, border-color 0.13s ease;
 }
 
 .st-filter-chip span {
   min-width: 15px;
   padding: 0 4px;
-  border-radius: 999px;
-  color: var(--app-text-faint);
-  background: var(--app-panel-muted);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.57rem;
+  @apply rounded-[999px] text-(--app-text-faint) [background:var(--app-panel-muted)];
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
   line-height: 15px;
-  text-align: center;
+  @apply text-center;
+  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-filter-chip:hover {
-  color: var(--app-text);
-  background: var(--app-panel-muted);
+  @apply text-foreground;
 }
 
 .st-filter-chip.active {
-  color: var(--app-accent-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 26%, transparent);
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong);
 }
 
 .st-filter-chip.active span {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   background: color-mix(in srgb, var(--app-accent) 14%, transparent);
 }
 
@@ -3620,25 +3288,8 @@ onUnmounted(() => {
   display: block;
   width: 100%;
   padding: 10px 10px 9px 14px;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  color: var(--app-text);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
-}
-
-.st-root .st-task-card:hover {
-  border-color: var(--app-border);
-  background: var(--app-panel-muted);
-}
-
-.st-root .st-task-card.active {
-  border-color: color-mix(in srgb, var(--app-accent) 25%, var(--app-border));
-  background:
-    linear-gradient(110deg, color-mix(in srgb, var(--app-accent) 11%, transparent), transparent 72%),
-    var(--app-panel-subtle);
 }
 
 .st-task-rail {
@@ -3647,22 +3298,22 @@ onUnmounted(() => {
   bottom: 11px;
   left: 3px;
   width: 2px;
-  border-radius: 3px;
+  @apply rounded-[3px];
   background: transparent;
 }
 
 .st-task-rail.is-running,
 .st-task-rail.is-retrying {
   background: #2dd4bf;
-  box-shadow: 0 0 8px rgba(45, 212, 191, 0.4);
+  box-shadow: none;
 }
 
 .st-task-rail.is-completed {
-  background: var(--app-success);
+  @apply [background:var(--app-success)];
 }
 
 .st-task-rail.is-failed {
-  background: var(--app-danger);
+  @apply [background:var(--app-danger)];
 }
 
 .st-root .st-task-card-top {
@@ -3675,12 +3326,9 @@ onUnmounted(() => {
 
 .st-root .st-task-card strong {
   overflow: hidden;
-  color: var(--app-text-strong);
-  font-size: 0.8rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
   line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .st-task-status {
@@ -3688,30 +3336,28 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
-  color: var(--app-text-faint);
-  font-size: 0.59rem;
-  font-weight: 600;
+  @apply text-(--app-text-faint) text-ui-caption font-semibold;
 }
 
 .st-task-status::before {
   content: '';
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 
 .st-task-status.is-running,
 .st-task-status.is-retrying {
-  color: #2dd4bf;
+  @apply text-[#2dd4bf];
 }
 
 .st-task-status.is-completed {
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .st-task-status.is-failed {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .st-root .st-task-schedule {
@@ -3720,18 +3366,16 @@ onUnmounted(() => {
   gap: 5px;
   margin-top: 5px;
   overflow: hidden;
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .st-task-schedule svg {
   width: 12px;
   height: 12px;
   flex: 0 0 auto;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .st-task-card-footer {
@@ -3743,8 +3387,7 @@ onUnmounted(() => {
 }
 
 .st-task-next {
-  color: var(--app-text-faint);
-  font-size: 0.63rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-task-next.is-off {
@@ -3753,13 +3396,12 @@ onUnmounted(() => {
 
 .st-task-origin {
   padding: 1px 4px;
-  border: 1px solid var(--app-border);
-  border-radius: 4px;
-  color: var(--app-text-faint);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.5rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  border: 0;
+  @apply rounded-[4px] text-(--app-text-faint);
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-semibold;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-list-empty {
@@ -3769,33 +3411,26 @@ onUnmounted(() => {
   gap: 5px;
   margin-top: 8px;
   padding: 20px 12px;
-  border: 1px dashed var(--app-border-strong);
-  border-radius: 12px;
-  text-align: center;
+  border: 0;
+  @apply rounded-md text-center;
 }
 
 .st-list-empty-mark {
-  color: var(--app-accent-strong);
-  font-size: 1.15rem;
+  @apply text-(--app-accent-strong) text-ui-dialog;
 }
 
 .st-list-empty strong {
-  color: var(--app-text);
-  font-size: 0.76rem;
+  @apply text-foreground text-ui-caption;
 }
 
 .st-list-empty p {
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.67rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
 }
 
 .st-list-empty .st-primary-btn {
   margin-top: 6px;
-  min-height: 30px;
-  padding: 6px 10px;
-  font-size: 0.7rem;
 }
 
 .st-root .st-main {
@@ -3805,9 +3440,9 @@ onUnmounted(() => {
   min-height: 0;
   padding: 18px 20px;
   overflow-y: auto;
-  border: 1px solid var(--app-border);
-  border-radius: 16px;
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-strong));
+  border: 0;
+  @apply rounded-lg;
+  background: var(--ui-surface);
   container-type: inline-size;
 }
 
@@ -3817,7 +3452,7 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: 18px;
   padding-bottom: 13px;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 0;
 }
 
 .st-main-heading {
@@ -3827,27 +3462,25 @@ onUnmounted(() => {
 }
 
 .st-main-kicker {
-  color: var(--app-text-faint);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  @apply text-(--app-text-faint);
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-root .st-main-header h3 {
   margin-top: 4px;
-  color: var(--app-text-strong);
-  font-size: 1.22rem;
+  @apply text-(--app-text-strong) text-ui-dialog;
   font-weight: 650;
-  letter-spacing: -0.02em;
+  letter-spacing: normal;
   line-height: 1.25;
 }
 
 .st-root .st-main-header p {
   max-width: 620px;
   margin-top: 4px;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.55;
 }
 
@@ -3859,23 +3492,12 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.st-root .st-main-actions .st-primary-btn,
-.st-root .st-main-actions .st-ghost-btn,
-.st-root .st-main-actions .st-danger-btn {
-  min-height: 33px;
-  padding: 6px 11px;
-  font-size: 0.73rem;
-}
-
 .st-root .st-feedback {
   align-self: flex-start;
   margin: 0;
   padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
-  border-radius: 9px;
-  color: var(--app-text-soft);
-  background: var(--app-accent-soft);
-  font-size: 0.73rem;
+  border: 0;
+  @apply rounded-[9px] text-(--app-text-soft) [background:var(--app-accent-soft)] text-ui-caption;
   line-height: 1.45;
 }
 
@@ -3901,17 +3523,15 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 14px;
   padding: 17px;
-  border: 1px solid var(--app-border);
-  border-radius: 15px;
-  background: var(--app-panel-subtle);
-  backdrop-filter: blur(10px);
+  border: 0;
+  @apply rounded-[15px] [background:var(--app-panel-subtle)];
+  backdrop-filter: none;
 }
 
 .st-root .st-editor-card.ai-card {
   border-color: color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
   background:
-    radial-gradient(100% 100% at 100% 0%, color-mix(in srgb, var(--app-accent) 15%, transparent), transparent 66%),
-    var(--app-panel-subtle);
+    var(--ui-surface);
 }
 
 .st-root .st-section-head {
@@ -3925,24 +3545,22 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: var(--app-text-strong);
-  font-size: 0.84rem;
+  @apply text-(--app-text-strong) text-ui-caption;
   font-weight: 650;
-  letter-spacing: 0;
+  letter-spacing: normal;
 }
 
 .st-root .st-section-head h4::before {
   width: 2px;
   height: 12px;
-  background: var(--app-sig);
+  @apply [background:var(--app-sig)];
 }
 
 .st-root .st-section-head > span {
   max-width: 56%;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.4;
-  text-align: right;
+  @apply text-right;
 }
 
 .st-root .st-form-grid {
@@ -3954,10 +3572,8 @@ onUnmounted(() => {
 .st-root .st-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  color: var(--app-text-soft);
-  font-size: 0.72rem;
-  font-weight: 500;
+  gap: 8px;
+  @apply text-(--app-text-soft) text-ui-caption font-medium;
 }
 
 .st-root .st-field-full,
@@ -3970,44 +3586,17 @@ onUnmounted(() => {
 .st-root .st-field textarea,
 .st-root .st-textarea {
   width: 100%;
-  min-height: 35px;
-  padding: 8px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  outline: 0;
-  color: var(--app-text);
-  background: var(--app-input-bg);
-  font: inherit;
-  font-size: 0.76rem;
   transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
-}
-
-.st-root .st-field input:focus,
-.st-root .st-field select:focus,
-.st-root .st-field textarea:focus,
-.st-root .st-textarea:focus {
-  border-color: color-mix(in srgb, var(--app-accent) 52%, var(--app-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 10%, transparent);
 }
 
 .st-root .st-field textarea,
 .st-root .st-textarea {
-  min-height: 88px;
   resize: vertical;
-  line-height: 1.6;
 }
 
 .st-field-hint {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
-  font-weight: 400;
+  @apply text-(--app-text-faint) text-ui-caption font-normal;
   line-height: 1.45;
-}
-
-.st-root .st-editor-card.ai-card .st-textarea {
-  min-height: 148px;
-  border-color: color-mix(in srgb, var(--app-accent) 18%, var(--app-border));
-  background: color-mix(in srgb, var(--app-panel-strong) 58%, transparent);
 }
 
 .st-root .st-field.checkbox-field {
@@ -4018,18 +3607,13 @@ onUnmounted(() => {
   min-height: 35px;
   margin-top: 19px;
   padding: 7px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  color: var(--app-text-soft);
-  background: var(--app-panel-subtle);
-  font-size: 0.7rem;
-  cursor: pointer;
+  border: 0;
+  @apply rounded-[9px] text-(--app-text-soft) [background:var(--app-panel-subtle)] text-ui-caption cursor-pointer;
 }
 
 .st-root .st-field.checkbox-field input,
 .st-root .st-check-item input {
   width: 14px;
-  height: 14px;
   flex: 0 0 auto;
   margin: 0;
   accent-color: var(--app-accent);
@@ -4040,15 +3624,13 @@ onUnmounted(() => {
   align-items: center;
   gap: 7px;
   margin: 0 0 8px;
-  color: var(--app-text-soft);
-  font-size: 0.72rem;
-  font-weight: 600;
+  @apply text-(--app-text-soft) text-ui-caption font-semibold;
 }
 
 .st-root .st-field-label::before {
   width: 2px;
   height: 11px;
-  background: var(--app-sig);
+  @apply [background:var(--app-sig)];
 }
 
 .st-root .st-mode-grid {
@@ -4064,24 +3646,12 @@ onUnmounted(() => {
   gap: 2px;
   min-height: 74px;
   padding: 9px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  color: var(--app-text-soft);
-  background: var(--app-panel-subtle);
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
-.st-root .st-mode-option:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-panel-muted);
-}
-
 .st-root .st-mode-option.active {
-  border-color: color-mix(in srgb, var(--app-accent) 54%, var(--app-border));
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong);
 }
 
 .st-root .st-mode-option .st-mode-icon {
@@ -4089,11 +3659,11 @@ onUnmounted(() => {
   width: 16px;
   height: 16px;
   margin-bottom: 3px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .st-root .st-mode-option.active .st-mode-icon {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .st-mode-icon :deep(svg) {
@@ -4104,19 +3674,15 @@ onUnmounted(() => {
 .st-root .st-mode-option strong {
   display: block;
   margin: 0;
-  color: inherit;
-  font-size: 0.73rem;
-  font-weight: 600;
+  @apply text-inherit text-ui-caption font-semibold;
 }
 
 .st-root .st-mode-option > span:not(.st-mode-icon) {
   display: block;
   overflow: hidden;
-  color: var(--app-text-faint);
-  font-size: 0.59rem;
+  @apply text-(--app-text-faint) text-[length:0.59rem];
   line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .st-root .st-schedule-panel {
@@ -4126,8 +3692,8 @@ onUnmounted(() => {
   gap: 10px;
   margin-top: 9px;
   padding: 11px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border: 0;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-panel-strong) 42%, transparent);
 }
 
@@ -4144,20 +3710,12 @@ onUnmounted(() => {
 .st-root .st-weekday-chip {
   min-height: 31px;
   padding: 5px 4px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-subtle);
-  font: inherit;
-  font-size: 0.67rem;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 
 .st-root .st-weekday-chip.active {
-  border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong);
 }
 
 .st-root .st-interval-fields,
@@ -4180,9 +3738,8 @@ onUnmounted(() => {
 
 .st-root .st-retry-block {
   padding: 11px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-subtle);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-scope-grid {
@@ -4195,9 +3752,8 @@ onUnmounted(() => {
   max-height: 238px;
   padding: 12px;
   overflow-y: auto;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-subtle);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-check-item {
@@ -4205,8 +3761,8 @@ onUnmounted(() => {
   align-items: flex-start;
   gap: 9px;
   padding: 8px 0;
-  border-bottom: 1px solid var(--app-border);
-  cursor: pointer;
+  border-bottom: 0;
+  @apply cursor-pointer;
 }
 
 .st-root .st-check-item span {
@@ -4216,14 +3772,11 @@ onUnmounted(() => {
 }
 
 .st-root .st-check-item strong {
-  color: var(--app-text-soft);
-  font-size: 0.7rem;
-  font-weight: 600;
+  @apply text-(--app-text-soft) text-ui-caption font-semibold;
 }
 
 .st-root .st-check-item small {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.45;
 }
 
@@ -4234,19 +3787,17 @@ onUnmounted(() => {
 
 .st-root .st-tool-policy-options .st-check-item {
   padding: 9px 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  background: var(--app-panel-subtle);
+  border: 0;
+  @apply rounded-[9px] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-tool-policy-options .st-check-item.active {
   border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  background: var(--app-accent-soft);
+  @apply [background:var(--app-accent-soft)];
 }
 
 .st-root .st-model-hint {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.5;
 }
 
@@ -4282,11 +3833,6 @@ onUnmounted(() => {
 
 .st-root .st-tag {
   padding: 3px 8px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-soft);
-  background: var(--app-panel-muted);
-  font-size: 0.63rem;
 }
 
 .st-root .st-detail {
@@ -4301,49 +3847,30 @@ onUnmounted(() => {
   align-self: flex-start;
   gap: 2px;
   padding: 3px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-muted)];
 }
 
 .st-root .st-detail-tab {
   flex: none;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 5px 12px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--app-text-muted);
-  background: transparent;
-  font-size: 0.71rem;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .st-root .st-detail-tab:hover {
-  color: var(--app-text);
-  background: var(--app-panel-subtle);
+  @apply text-foreground;
 }
 
 .st-root .st-detail-tab.active {
-  color: var(--app-text-strong);
-  border-color: var(--app-border);
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-1);
+  @apply text-(--app-text-strong);
 }
 
 .st-root .st-detail-tab-count {
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 999px;
-  color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
-  font-size: 0.57rem;
+  @apply rounded-[999px] text-(--app-accent-strong) [background:var(--app-accent-soft)] text-ui-caption;
   line-height: 16px;
 }
 
@@ -4353,10 +3880,9 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 13px;
   padding: 16px;
-  border: 1px solid var(--app-border);
-  border-radius: 15px;
-  background: var(--app-panel-subtle);
-  backdrop-filter: blur(10px);
+  border: 0;
+  @apply rounded-[15px] [background:var(--app-panel-subtle)];
+  backdrop-filter: none;
 }
 
 .st-root .st-detail-runway {
@@ -4367,12 +3893,10 @@ onUnmounted(() => {
   gap: 16px;
   overflow: hidden;
   padding: 17px 18px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 25%, var(--app-border));
-  border-radius: 13px;
+  border: 0;
+  @apply rounded-[13px];
   background:
-    radial-gradient(110% 160% at 100% 0%, var(--app-accent-soft), transparent 58%),
-    linear-gradient(120deg, color-mix(in srgb, var(--app-accent) 9%, transparent), transparent 52%),
-    var(--app-panel-strong);
+    var(--ui-surface);
 }
 
 .st-detail-runway::after {
@@ -4382,7 +3906,7 @@ onUnmounted(() => {
   bottom: -75px;
   width: 200px;
   height: 200px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   pointer-events: none;
   background: radial-gradient(circle, var(--app-accent-glow), transparent 66%);
 }
@@ -4396,23 +3920,19 @@ onUnmounted(() => {
 }
 
 .st-detail-runway-copy span {
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+  @apply text-muted-foreground text-ui-caption font-semibold;
+  letter-spacing: normal;
 }
 
 .st-detail-runway-copy strong {
-  color: var(--app-text-strong);
-  font-size: 1.33rem;
+  @apply text-(--app-text-strong) text-ui-dialog;
   font-weight: 650;
-  letter-spacing: -0.02em;
+  letter-spacing: normal;
   line-height: 1.2;
 }
 
 .st-detail-runway-copy small {
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-root .st-status-pill {
@@ -4422,42 +3942,38 @@ onUnmounted(() => {
   align-items: center;
   gap: 5px;
   padding: 4px 9px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-muted);
-  font-size: 0.64rem;
-  font-weight: 600;
+  border: 0;
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption font-semibold;
 }
 
 .st-root .st-status-pill::before {
   content: '';
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: currentColor;
 }
 
 .st-root .st-status-pill.is-completed {
-  color: var(--app-success);
+  @apply text-(--app-success);
   border-color: color-mix(in srgb, var(--app-success) 24%, var(--app-border));
-  background: var(--app-success-soft);
+  @apply [background:var(--app-success-soft)];
 }
 
 .st-root .st-status-pill.is-failed {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
   border-color: color-mix(in srgb, var(--app-danger) 24%, var(--app-border));
-  background: var(--app-danger-soft);
+  @apply [background:var(--app-danger-soft)];
 }
 
 .st-root .st-status-pill.is-retrying {
-  color: var(--app-warning);
+  @apply text-(--app-warning);
   border-color: color-mix(in srgb, var(--app-warning) 24%, var(--app-border));
-  background: var(--app-warning-soft);
+  @apply [background:var(--app-warning-soft)];
 }
 
 .st-root .st-status-pill.is-running {
-  color: #2dd4bf;
+  @apply text-[#2dd4bf];
   border-color: rgba(45, 212, 191, 0.26);
   background: rgba(45, 212, 191, 0.12);
 }
@@ -4473,56 +3989,45 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 5px;
   padding: 10px 11px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-strong);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-strong)];
 }
 
 .st-root .st-metric span {
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.35;
 }
 
 .st-root .st-metric strong {
   overflow: hidden;
-  color: var(--app-text-strong);
-  font-size: 0.73rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
   line-height: 1.4;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .st-root .st-summary-block {
   padding: 11px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-strong);
+  border: 0;
+  @apply rounded-[10px] [background:var(--app-panel-strong)];
 }
 
 .st-root .st-summary-block > strong {
   display: block;
   margin-bottom: 5px;
-  color: var(--app-text-soft);
-  font-size: 0.68rem;
-  font-weight: 600;
+  @apply text-(--app-text-soft) text-ui-caption font-semibold;
 }
 
 .st-root .st-summary-block p {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.71rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.55;
 }
 
 .st-root .st-prompt-md {
   margin-top: 2px;
   padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
-  color: var(--app-text);
-  background: var(--app-panel-subtle);
-  font-size: 0.75rem;
+  border: 0;
+  @apply rounded-[9px] text-foreground [background:var(--app-panel-subtle)] text-ui-caption;
   line-height: 1.65;
   overflow-x: auto;
 }
@@ -4546,7 +4051,7 @@ onUnmounted(() => {
 }
 
 .st-root .st-resources-head h4 {
-  font-size: 0.74rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-report-card {
@@ -4559,18 +4064,11 @@ onUnmounted(() => {
   gap: 5px;
   width: 100%;
   padding: 11px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
-  color: var(--app-text);
-  background: var(--app-panel-strong);
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
 }
 
 .st-root .st-report-item:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-panel-muted);
   transform: translateY(-1px);
 }
 
@@ -4595,22 +4093,18 @@ onUnmounted(() => {
 }
 
 .st-root .st-report-item-top strong {
-  color: var(--app-text-strong);
-  font-size: 0.73rem;
-  font-weight: 600;
+  @apply text-(--app-text-strong) text-ui-caption font-semibold;
 }
 
 .st-root .st-report-item-top span {
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-root .st-report-item p {
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -4620,13 +4114,12 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--app-text-faint);
-  font-size: 0.62rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-report-open {
   margin-left: auto;
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .st-report-empty {
@@ -4635,26 +4128,21 @@ onUnmounted(() => {
   align-items: center;
   gap: 4px;
   padding: 22px 16px;
-  border: 1px dashed var(--app-border-strong);
-  border-radius: 12px;
-  text-align: center;
+  border: 0;
+  @apply rounded-md text-center;
 }
 
 .st-report-empty span {
-  color: var(--app-accent-strong);
-  font-size: 1.25rem;
+  @apply text-(--app-accent-strong) text-ui-dialog;
 }
 
 .st-report-empty strong {
-  color: var(--app-text);
-  font-size: 0.75rem;
-  font-weight: 600;
+  @apply text-foreground text-ui-caption font-semibold;
 }
 
 .st-report-empty p {
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-root .st-onboarding {
@@ -4667,12 +4155,11 @@ onUnmounted(() => {
   min-height: 380px;
   padding: 34px 24px;
   overflow: hidden;
-  border: 1px dashed var(--app-border-strong);
-  border-radius: 15px;
+  border: 0;
+  @apply rounded-[15px];
   background:
-    radial-gradient(60% 70% at 50% 30%, color-mix(in srgb, var(--app-accent) 8%, transparent), transparent 72%),
-    var(--app-panel-subtle);
-  text-align: center;
+    var(--ui-surface);
+  @apply text-center;
 }
 
 .st-onboarding-art {
@@ -4687,8 +4174,8 @@ onUnmounted(() => {
 
 .st-onboarding-ring {
   position: absolute;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 22%, transparent);
-  border-radius: 50%;
+  border: 0;
+  @apply rounded-[50%];
 }
 
 .ring-one {
@@ -4717,12 +4204,11 @@ onUnmounted(() => {
   justify-content: center;
   width: 58px;
   height: 58px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  border-radius: 18px;
-  color: var(--app-accent-strong);
+  border: 0;
+  @apply rounded-[18px] text-(--app-accent-strong);
   background: color-mix(in srgb, var(--app-panel-strong) 74%, transparent);
-  box-shadow: 0 14px 32px var(--app-accent-glow);
-  backdrop-filter: blur(12px);
+  box-shadow: none;
+  backdrop-filter: none;
 }
 
 .st-onboarding-core svg {
@@ -4731,26 +4217,24 @@ onUnmounted(() => {
 }
 
 .st-onboarding-kicker {
-  color: var(--app-text-faint);
-  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 0.56rem;
-  font-weight: 700;
-  letter-spacing: 0.16em;
+  @apply text-(--app-text-faint);
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .st-root .st-onboarding h3 {
   margin: 4px 0 0;
-  color: var(--app-text-strong);
-  font-size: 1.18rem;
+  @apply text-(--app-text-strong) text-ui-dialog;
   font-weight: 650;
-  letter-spacing: -0.015em;
+  letter-spacing: normal;
 }
 
 .st-root .st-onboarding p {
   max-width: 460px;
   margin: 2px 0 0;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.6;
 }
 
@@ -4764,23 +4248,17 @@ onUnmounted(() => {
 
 .st-onboarding-points span {
   padding: 3px 9px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-muted);
-  font-size: 0.62rem;
+  border: 0;
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption;
 }
 
 .st-root .st-onboarding-cta {
-  min-height: 36px;
   margin-top: 9px;
-  padding: 8px 14px;
 }
 
 .st-onboarding small {
   margin-top: 1px;
-  color: var(--app-text-faint);
-  font-size: 0.64rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .st-root .st-task-list::-webkit-scrollbar,
@@ -4792,8 +4270,7 @@ onUnmounted(() => {
 .st-root .st-task-list::-webkit-scrollbar-thumb,
 .st-root .st-main::-webkit-scrollbar-thumb,
 .st-root .st-scope-card::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: var(--app-scrollbar);
+  @apply rounded-[999px] [background:var(--app-scrollbar)];
 }
 
 @media (max-width: 1220px) {
@@ -4835,7 +4312,7 @@ onUnmounted(() => {
 
   .st-root .st-sidebar {
     max-height: 290px;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-main {
@@ -4924,9 +4401,22 @@ onUnmounted(() => {
     padding-top: 11px;
   }
 }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
 </style>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* Authoritative compact layout. Keep this block last. */
 .st-root .st-detail-runway-copy {
   flex-direction: row;
@@ -4935,44 +4425,44 @@ onUnmounted(() => {
 }
 
 .st-root .st-detail-runway-copy span {
-  font-size: 0.62rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-detail-runway-copy strong {
-  font-size: 0.93rem;
-  letter-spacing: -0.01em;
+  @apply text-ui-body;
+  letter-spacing: normal;
 }
 
 .st-root .st-detail-runway-copy small {
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-status-pill {
   padding: 3px 8px;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-section-head h4 {
-  font-size: 0.78rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-section-head > span {
-  font-size: 0.61rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-summary-block {
   padding: 8px 10px;
-  border-radius: 8px;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-block > strong {
   margin-bottom: 3px;
-  font-size: 0.64rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-prompt-md {
   padding: 8px 10px;
-  font-size: 0.71rem;
+  @apply text-ui-caption;
   line-height: 1.55;
 }
 
@@ -5003,7 +4493,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 14px;
   padding: 10px 18px;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .st-root .st-hero-copy {
@@ -5017,9 +4507,9 @@ onUnmounted(() => {
 
 .st-root .st-hero h2 {
   margin: 0;
-  font-size: 1rem;
+  @apply text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   line-height: 1.2;
 }
 
@@ -5030,8 +4520,7 @@ onUnmounted(() => {
   gap: 5px;
   max-width: none;
   margin: 0;
-  color: var(--app-text-faint);
-  font-size: 0.66rem;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.3;
 }
 
@@ -5041,20 +4530,8 @@ onUnmounted(() => {
   flex-wrap: nowrap;
 }
 
-.st-root .st-hero-model {
-  height: 31px;
-  padding: 2px 3px 2px 9px;
-}
-
 .st-root .st-hero-actions {
   padding: 0;
-}
-
-.st-root .st-hero-create {
-  min-height: 32px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  font-size: 0.73rem;
 }
 
 .st-root .st-body {
@@ -5068,9 +4545,9 @@ onUnmounted(() => {
   gap: 8px;
   padding: 10px 12px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -5081,15 +4558,11 @@ onUnmounted(() => {
 
 .st-root .st-sidebar-header h3 {
   margin: 0;
-  font-size: 0.87rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-sidebar-header p {
   display: none;
-}
-
-.st-root .st-search {
-  height: 31px;
 }
 
 .st-root .st-filter-row {
@@ -5102,7 +4575,6 @@ onUnmounted(() => {
 .st-root .st-filter-chip {
   min-height: 24px;
   padding: 2px 5px;
-  font-size: 0.63rem;
 }
 
 .st-root .st-task-list {
@@ -5113,23 +4585,22 @@ onUnmounted(() => {
 
 .st-root .st-task-card {
   padding: 9px 9px 8px 13px;
-  border-radius: 9px;
 }
 
 .st-root .st-task-card strong {
-  font-size: 0.81rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-task-schedule {
   margin-top: 4px;
-  font-size: 0.69rem;
+  @apply text-ui-caption;
 }
 
 .st-root .st-main {
   padding: 13px 18px;
   border: 0;
   border-radius: 0;
-  background: var(--app-main-surface);
+  @apply [background:var(--app-main-surface)];
 }
 
 .st-root .st-main-header {
@@ -5139,27 +4610,19 @@ onUnmounted(() => {
 
 .st-root .st-main-header h3 {
   margin-top: 0;
-  font-size: 1.04rem;
+  @apply text-ui-section;
   font-weight: 650;
   line-height: 1.25;
 }
 
 .st-root .st-main-header p {
   margin-top: 2px;
-  font-size: 0.68rem;
+  @apply text-ui-caption;
   line-height: 1.4;
 }
 
 .st-root .st-main-actions {
   gap: 5px;
-}
-
-.st-root .st-main-actions .st-primary-btn,
-.st-root .st-main-actions .st-ghost-btn,
-.st-root .st-main-actions .st-danger-btn {
-  min-height: 30px;
-  padding: 5px 10px;
-  font-size: 0.69rem;
 }
 
 .st-root .st-detail {
@@ -5168,40 +4631,34 @@ onUnmounted(() => {
 
 .st-root .st-detail-tabs {
   padding: 2px;
-  border-radius: 8px;
-}
-
-.st-root .st-detail-tab {
-  min-height: 24px;
-  padding: 3px 10px;
-  font-size: 0.66rem;
+  @apply rounded-sm;
 }
 
 .st-root .st-summary-card,
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  border-radius: 11px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  border-radius: 9px;
+  @apply rounded-[9px];
 }
 
 .st-root .st-metrics-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
   overflow: hidden;
-  border: 1px solid var(--app-border);
-  border-radius: 9px;
+  border: 0;
+  @apply rounded-[9px];
 }
 
 .st-root .st-metric {
   gap: 2px;
   padding: 7px 9px;
   border: 0;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
   border-radius: 0;
   background: transparent;
 }
@@ -5218,11 +4675,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  border-radius: 11px;
-}
-
-.st-root .st-editor-card.ai-card .st-textarea {
-  min-height: 72px;
+  @apply rounded-[11px];
 }
 
 .st-root .st-body.is-editing {
@@ -5275,7 +4728,7 @@ onUnmounted(() => {
   .st-root .st-sidebar {
     max-height: 250px;
     border-right: 0;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-main {
@@ -5314,9 +4767,22 @@ onUnmounted(() => {
     padding: 0;
   }
 }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
 </style>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* Report panel opens as a third column: the task list and run history stay
    visible, so switching between runs never drops the user into a modal. */
 .st-root .st-body.has-report {
@@ -5335,14 +4801,12 @@ onUnmounted(() => {
 
 .st-root .st-body.has-report .st-main-header h3 {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .st-root .st-body.has-report .st-main-header p {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .st-root .st-body.has-report .st-main-actions {
@@ -5422,14 +4886,8 @@ onUnmounted(() => {
   margin-top: 6px;
 }
 
-.st-root .st-report-item.is-selected {
-  border-color: color-mix(in srgb, var(--app-accent) 46%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-panel));
-  box-shadow: inset 2px 0 0 var(--app-accent);
-}
-
 .st-root .st-report-item.is-selected .st-report-open {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 /* While editing, the report may still be requested from a notification. Keep
@@ -5451,7 +4909,7 @@ onUnmounted(() => {
   min-height: 0;
   padding: 13px 18px;
   overflow-y: auto;
-  border-right: 1px solid var(--app-border);
+  border-right: 0;
 }
 
 .st-root .st-body.is-editing.has-report .st-editor-layout {
@@ -5468,10 +4926,6 @@ onUnmounted(() => {
     padding: 8px 9px;
   }
 
-  .st-root .st-body.has-report .st-search {
-    height: 28px;
-  }
-
   .st-root .st-body.has-report .st-filter-row {
     display: none;
   }
@@ -5486,13 +4940,13 @@ onUnmounted(() => {
   }
 
   .st-root .st-body.has-report .st-task-card strong {
-    font-size: 0.75rem;
+    @apply text-ui-caption;
     line-height: 1.35;
   }
 
   .st-root .st-body.has-report .st-task-status {
     padding: 2px 6px;
-    font-size: 0.56rem;
+    @apply text-ui-caption;
   }
 
   .st-root .st-body.has-report .st-main-header p {
@@ -5501,14 +4955,6 @@ onUnmounted(() => {
 
   .st-root .st-body.has-report .st-main-actions {
     gap: 4px;
-  }
-
-  .st-root .st-body.has-report .st-main-actions .st-primary-btn,
-  .st-root .st-body.has-report .st-main-actions .st-ghost-btn,
-  .st-root .st-body.has-report .st-main-actions .st-danger-btn {
-    min-height: 28px;
-    padding: 4px 8px;
-    font-size: 0.66rem;
   }
 }
 
@@ -5529,13 +4975,13 @@ onUnmounted(() => {
     display: flex;
     max-height: 210px;
     border-right: 0;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-body.has-report .st-main {
     min-height: 360px;
     border-right: 0;
-    border-bottom: 1px solid var(--app-border);
+    border-bottom: 0;
   }
 
   .st-root .st-body.has-report .task-report-panel {
@@ -5557,4 +5003,47 @@ onUnmounted(() => {
     min-height: 440px;
   }
 }
+
+.st-root .st-hero-model { display:flex; align-items:center; gap:8px; height:36px; padding:0 0 0 12px; border:0; border-radius:10px; background:var(--ui-field); }
+.st-root .st-hero-model :deep(.provider-model-trigger) { height:36px; max-width:250px; border:0; border-radius:10px; padding:0 12px 0 4px; background:transparent; font-size:13px; color:var(--ui-ink); }
+.st-root .st-hero-model:hover { background:var(--ui-field-hover); }
+.st-root .st-search { flex-shrink:0; width:100%; }
+.st-root .st-search input { min-width:0; }
+.st-root .st-onboarding, .st-root .st-sidebar-onboarding { border:0; background:var(--ui-surface); }
+.st-root .st-task-card { border:0; background:var(--ui-field); }
+.st-root .st-task-card.active { background:color-mix(in srgb,var(--ui-primary) 9%,var(--ui-surface)); }
+.st-root .st-list-count, .st-root .st-filter-chip span { border:0; font-family:var(--font-ui); font-variant-numeric:tabular-nums; font-variant-numeric: tabular-nums; }
+/* The workbench reads as one inset surface with breathing room. */
+.st-root .st-main {
+  margin: 12px;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-main .st-onboarding {
+  background: transparent;
+  border-radius: 0;
+}
+
+/* Two full-height bento cells; the overview belongs to the task list. */
+.st-root { background: var(--ui-canvas); }
+.st-root .st-body { padding: 16px; gap: 12px; }
+.st-root .st-sidebar {
+  padding: 16px 12px;
+  border-radius: 16px;
+  background: var(--ui-content-inset);
+}
+.st-root .st-sidebar .st-hero {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 0 0 16px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.st-root .st-sidebar .st-hero-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.st-root .st-sidebar .st-hero-summary { margin: 0; white-space: normal; line-height: 1.5; }
+.st-root .st-main { margin: 0; }
+.st-list-tools { display: flex; align-items: center; gap: 6px; }
+.st-filtered-empty { padding: 20px 8px; color: var(--ui-muted); font-size: 13px; }
 </style>

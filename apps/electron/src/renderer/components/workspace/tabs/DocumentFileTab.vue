@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DocumentRenderHost from '../../chat/blocks/DocumentRenderHost.vue'
@@ -858,11 +859,11 @@ defineExpose({
           class="selection-tag-card"
           :style="{ '--tag-color': selection.color }"
         >
-          <button class="selection-tag" type="button" @click="insertSelectionTag(selection)">
+          <UiButton variant="secondary" size="sm" class="selection-tag" type="button" @click="insertSelectionTag(selection)">
             <span class="tag-dot"></span>
             <span class="tag-label">#{{ selection.label }}</span>
-          </button>
-          <button class="tag-remove" type="button" :title="$t('chatUi.deleteTag')" @click.stop="removeSelection(selection.id)">×</button>
+          </UiButton>
+          <UiButton variant="ghost" size="icon-sm" class="tag-remove" type="button" :title="$t('chatUi.deleteTag')" @click.stop="removeSelection(selection.id)">×</UiButton>
           <div class="selection-tooltip">{{ getSelectionTooltip(selection) }}</div>
         </div>
         <span v-if="importError" class="doc-context-error" :title="importError">{{ importError }}</span>
@@ -871,12 +872,12 @@ defineExpose({
       <!-- Disk staleness: the file changed outside the draft flow. -->
       <div v-if="diskChange" class="doc-stale-banner" role="alert">
         <span class="doc-stale-text">{{ $t('chatUi.documentFileChangedBanner') }}</span>
-        <button class="doc-stale-btn primary" type="button" @click="reloadFromDisk">
+        <UiButton variant="default" size="sm" class="doc-stale-btn primary" type="button" @click="reloadFromDisk">
           {{ $t('chatUi.documentFileChangedReload') }}
-        </button>
-        <button class="doc-stale-btn" type="button" @click="dismissDiskChange">
+        </UiButton>
+        <UiButton variant="secondary" size="sm" class="doc-stale-btn" type="button" @click="dismissDiskChange">
           {{ $t('chatUi.documentFileChangedDismiss') }}
-        </button>
+        </UiButton>
       </div>
 
       <!-- Pending AI draft: floating decision bar above the previewed draft file. -->
@@ -889,7 +890,7 @@ defineExpose({
         <div v-if="draftDataLoss" class="doc-draft-loss-warning">
           {{ $t('chatUi.documentDraftDataLossWarning', { count: draftDataLoss.mediaCount }) }}
         </div>
-        <button
+        <UiButton variant="ghost" size="row"
           v-if="draftChangesCounts && draftChangesCounts.total > 0"
           class="doc-draft-changes-toggle"
           type="button"
@@ -902,9 +903,9 @@ defineExpose({
             removed: draftChangesCounts.removed,
             modified: draftChangesCounts.modified
           }) }}
-        </button>
+        </UiButton>
         <div v-if="draftChangesExpanded && draftChanges" class="doc-draft-change-list">
-          <button
+          <UiButton variant="ghost" size="row"
             v-for="(item, index) in draftChanges.items"
             :key="index"
             class="doc-draft-change-item"
@@ -914,7 +915,7 @@ defineExpose({
           >
             <span class="doc-draft-change-kind">{{ $t(`chatUi.documentDraftChange_${item.kind}`) }}</span>
             <span class="doc-draft-change-text">{{ item.before || item.after || item.anchor }}</span>
-          </button>
+          </UiButton>
           <div v-if="draftChanges.truncated" class="doc-draft-change-truncated">
             {{ $t('chatUi.documentDraftChangesTruncated') }}
           </div>
@@ -922,7 +923,7 @@ defineExpose({
         <div v-if="draftError" class="doc-draft-error">{{ draftError }}</div>
         <div v-else-if="draftNotice" class="doc-draft-notice">{{ draftNotice }}</div>
         <div class="doc-draft-actions">
-          <button
+          <UiButton variant="default" size="sm"
             class="doc-draft-btn primary"
             :class="{ danger: confirmingDataLoss }"
             type="button"
@@ -932,43 +933,45 @@ defineExpose({
             {{ confirmingDataLoss
               ? $t('chatUi.documentDraftApplyConfirmLoss', { count: draftDataLoss?.mediaCount ?? 0 })
               : $t('chatUi.documentDraftApply') }}
-          </button>
-          <button class="doc-draft-btn" type="button" :disabled="draftBusy" @click="saveDraftAsCopy">
+          </UiButton>
+          <UiButton variant="secondary" size="sm" class="doc-draft-btn" type="button" :disabled="draftBusy" @click="saveDraftAsCopy">
             {{ $t('chatUi.documentDraftSaveAs') }}
-          </button>
-          <button class="doc-draft-btn ghost" type="button" :disabled="draftBusy" @click="discardDraft">
+          </UiButton>
+          <UiButton variant="ghost" size="sm" class="doc-draft-btn ghost" type="button" :disabled="draftBusy" @click="discardDraft">
             {{ $t('chatUi.documentDraftDiscard') }}
-          </button>
+          </UiButton>
         </div>
       </div>
 
       <div class="doc-zoom-cluster">
-        <button class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomOut')" @click="zoomOut">
+        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomOut')" @click="zoomOut">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
-        <button class="doc-zoom-value" type="button" :title="$t('chatUi.workspaceZoomReset')" @click="zoomReset">{{ zoomPercent }}</button>
-        <button class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomIn')" @click="zoomIn">
+        </UiButton>
+        <UiButton variant="secondary" size="sm" class="doc-zoom-value" type="button" :title="$t('chatUi.workspaceZoomReset')" @click="zoomReset">{{ zoomPercent }}</UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomIn')" @click="zoomIn">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </button>
+        </UiButton>
         <span class="doc-zoom-divider"></span>
-        <button class="doc-zoom-btn doc-zoom-fit" type="button" :title="$t('chatUi.workspaceZoomFit')" @click="zoomFit">
+        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn doc-zoom-fit" type="button" :title="$t('chatUi.workspaceZoomFit')" @click="zoomFit">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 3H4v5"/><path d="M15 3h5v5"/><path d="M9 21H4v-5"/><path d="M15 21h5v-5"/>
           </svg>
-        </button>
+        </UiButton>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .document-file-tab {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   height: 100%;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -992,11 +995,11 @@ defineExpose({
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 14px;
+  @apply rounded-[14px];
   border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.22);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .doc-stale-banner {
@@ -1009,50 +1012,34 @@ defineExpose({
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid color-mix(in srgb, #f59e0b 42%, transparent);
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.22);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .doc-stale-text {
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: #92400e;
+  @apply text-ui-caption font-semibold text-[#92400e];
 }
 
 .doc-stale-btn {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text);
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.doc-stale-btn.primary {
-  color: #fff;
-  background: #d97706;
-  border-color: transparent;
+  @apply cursor-pointer;
 }
 
 .doc-draft-summary {
-  font-size: 0.76rem;
+  @apply text-ui-caption;
   line-height: 1.55;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   word-break: break-word;
 }
 
 .doc-draft-loss-warning {
-  font-size: 0.76rem;
+  @apply text-ui-caption;
   line-height: 1.55;
-  border-radius: 8px;
+  @apply rounded-sm;
   padding: 7px 9px;
-  color: #b91c1c;
+  @apply text-[#b91c1c];
   background: color-mix(in srgb, #ef4444 14%, transparent);
   border: 1px solid color-mix(in srgb, #ef4444 30%, transparent);
   word-break: break-word;
@@ -1063,22 +1050,12 @@ defineExpose({
   align-items: center;
   gap: 6px;
   align-self: flex-start;
-  border: none;
-  background: color-mix(in srgb, var(--app-accent-soft) 40%, transparent);
-  color: var(--app-text-strong);
-  border-radius: 999px;
   padding: 4px 11px;
-  font-size: 0.74rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.doc-draft-changes-toggle:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 70%, transparent);
+  @apply cursor-pointer;
 }
 
 .doc-draft-changes-arrow {
-  font-size: 0.7rem;
+  @apply text-ui-caption;
 }
 
 .doc-draft-change-list {
@@ -1094,40 +1071,28 @@ defineExpose({
   display: flex;
   align-items: baseline;
   gap: 8px;
-  text-align: left;
-  border: 1px solid color-mix(in srgb, var(--app-border) 70%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 90%, transparent);
-  border-radius: 8px;
   padding: 5px 9px;
-  cursor: pointer;
-}
-
-.doc-draft-change-item:hover,
-.doc-draft-change-item.active {
-  border-color: color-mix(in srgb, var(--app-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--app-accent-soft) 30%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 .doc-draft-change-kind {
   flex: 0 0 auto;
-  font-size: 0.68rem;
-  font-weight: 700;
-  border-radius: 6px;
+  @apply text-ui-caption font-bold rounded-[6px];
   padding: 1px 6px;
 }
 
 .doc-draft-change-item.insert .doc-draft-change-kind {
-  color: #065f46;
+  @apply text-[#065f46];
   background: color-mix(in srgb, #10b981 18%, transparent);
 }
 
 .doc-draft-change-item.delete .doc-draft-change-kind {
-  color: #991b1b;
+  @apply text-[#991b1b];
   background: color-mix(in srgb, #ef4444 18%, transparent);
 }
 
 .doc-draft-change-item.modify .doc-draft-change-kind {
-  color: #92400e;
+  @apply text-[#92400e];
   background: color-mix(in srgb, #f59e0b 20%, transparent);
 }
 
@@ -1137,15 +1102,14 @@ defineExpose({
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   line-height: 1.5;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   word-break: break-word;
 }
 
 .doc-draft-change-truncated {
-  font-size: 0.7rem;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   padding: 2px 4px;
 }
 
@@ -1158,34 +1122,29 @@ defineExpose({
 
 .doc-draft-badge {
   padding: 2px 10px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply rounded-[999px] text-ui-caption font-bold text-(--app-text-strong);
   background: color-mix(in srgb, var(--app-accent-soft) 62%, transparent);
   border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
 }
 
 .doc-draft-meta {
-  color: var(--app-text-muted);
-  font-size: 0.76rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .doc-draft-error,
 .doc-draft-notice {
-  font-size: 0.76rem;
-  border-radius: 8px;
+  @apply text-ui-caption rounded-sm;
   padding: 6px 9px;
   word-break: break-all;
 }
 
 .doc-draft-error {
-  color: #b91c1c;
+  @apply text-[#b91c1c];
   background: color-mix(in srgb, #ef4444 12%, transparent);
 }
 
 .doc-draft-notice {
-  color: #166534;
+  @apply text-[#166534];
   background: color-mix(in srgb, #22c55e 14%, transparent);
 }
 
@@ -1196,48 +1155,12 @@ defineExpose({
 }
 
 .doc-draft-btn {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text);
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.doc-draft-btn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
-}
-
-.doc-draft-btn.primary {
-  color: #fff;
-  background: var(--app-accent, #2563eb);
-  border-color: transparent;
-}
-
-.doc-draft-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--app-accent, #2563eb) 86%, #000);
-}
-
-.doc-draft-btn.danger {
-  background: #dc2626;
-}
-
-.doc-draft-btn.danger:hover:not(:disabled) {
-  background: #b91c1c;
-}
-
-.doc-draft-btn.ghost {
-  background: transparent;
-  color: var(--app-text-muted);
+  @apply cursor-pointer;
 }
 
 .doc-draft-btn:disabled {
   opacity: 0.5;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .doc-viewport {
@@ -1264,10 +1187,10 @@ defineExpose({
   width: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   border: 1px solid color-mix(in srgb, var(--app-border) 76%, transparent);
-  border-radius: 14px;
-  box-shadow: 0 14px 40px rgba(15, 23, 42, 0.10);
+  @apply rounded-[14px];
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -1284,24 +1207,22 @@ defineExpose({
   align-items: center;
   gap: 6px;
   padding: 7px 9px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 88%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .doc-context-error {
   max-width: 100%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
   align-self: center;
   padding: 3px 8px;
-  border-radius: 8px;
-  color: var(--app-danger);
+  @apply rounded-sm text-(--app-danger);
   background: color-mix(in srgb, var(--app-danger) 10%, transparent);
-  font-size: 0.72em;
+  @apply text-ui-caption;
 }
 
 .selection-tag-card {
@@ -1314,27 +1235,15 @@ defineExpose({
 
 .selection-tag {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
   max-width: 240px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--tag-color, #3b82f6) 32%, transparent);
-  background: color-mix(in srgb, var(--tag-color, #3b82f6) 12%, var(--app-panel));
-  color: var(--app-text);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.selection-tag:hover {
-  border-color: color-mix(in srgb, var(--tag-color, #3b82f6) 52%, transparent);
-  background: color-mix(in srgb, var(--tag-color, #3b82f6) 20%, var(--app-panel));
 }
 
 .tag-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: var(--tag-color, #3b82f6);
   flex: 0 0 auto;
 }
@@ -1342,19 +1251,12 @@ defineExpose({
 .tag-label {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.74em;
-  font-weight: 600;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-semibold;
 }
 
 .tag-remove {
   flex: 0 0 auto;
-  border: none;
-  background: none;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  line-height: 1;
+  @apply cursor-pointer;
 }
 
 /* Hover reveals the full excerpt below the pill; click-through disabled so it
@@ -1367,12 +1269,11 @@ defineExpose({
   z-index: 8;
   max-width: 400px;
   padding: 8px 11px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 98%, transparent);
-  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.22);
-  color: var(--app-text);
-  font-size: 0.74em;
+  box-shadow: none;
+  @apply text-foreground text-ui-caption;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1392,43 +1293,28 @@ defineExpose({
   align-items: center;
   gap: 2px;
   padding: 4px;
-  border-radius: 11px;
+  @apply rounded-[11px];
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 90%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+  backdrop-filter: none;
+  box-shadow: none;
 }
 
 .doc-zoom-btn,
 .doc-zoom-value {
-  height: 26px;
   min-width: 26px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .doc-zoom-btn:hover,
 .doc-zoom-value:hover {
-  background: color-mix(in srgb, var(--app-accent-soft) 46%, transparent);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .doc-zoom-value {
   min-width: 48px;
-  padding: 0 6px;
-  font-size: 0.72rem;
-  font-weight: 700;
   font-variant-numeric: tabular-nums;
-}
-
-.doc-zoom-fit {
-  padding: 0 6px;
 }
 
 .doc-zoom-divider {
@@ -1449,31 +1335,27 @@ defineExpose({
 }
 
 .preview-state-card.warning {
-  color: #92400e;
+  @apply text-[#92400e];
 }
 
 .preview-state-title {
-  font-size: 0.98em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-body font-bold text-(--app-text-strong);
   word-break: break-all;
-  text-align: center;
+  @apply text-center;
 }
 
 .preview-state-detail {
   margin-top: 8px;
   max-width: 420px;
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.6;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply text-muted-foreground text-center;
 }
 
 .preview-state-path {
   margin-top: 12px;
-  font-size: 0.76em;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
   word-break: break-all;
-  text-align: center;
+  @apply text-center;
 }
 </style>

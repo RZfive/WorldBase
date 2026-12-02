@@ -714,7 +714,20 @@ function appendFootnotesSection (root: Element, orderedIds: string[], footnotes:
     backReference.className = 'md-footnote-backref'
     backReference.href = `#fnref-${slug}`
     backReference.setAttribute('aria-label', `Back to footnote reference ${index + 1}`)
-    backReference.textContent = '↩'
+    const backIcon = doc.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    backIcon.setAttribute('viewBox', '0 0 24 24')
+    backIcon.setAttribute('width', '1em')
+    backIcon.setAttribute('height', '1em')
+    backIcon.setAttribute('fill', 'none')
+    backIcon.setAttribute('stroke', 'currentColor')
+    backIcon.setAttribute('stroke-width', '1.8')
+    backIcon.setAttribute('stroke-linecap', 'round')
+    backIcon.setAttribute('stroke-linejoin', 'round')
+    backIcon.setAttribute('aria-hidden', 'true')
+    const backPath = doc.createElementNS('http://www.w3.org/2000/svg', 'path')
+    backPath.setAttribute('d', 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3')
+    backIcon.appendChild(backPath)
+    backReference.appendChild(backIcon)
     item.appendChild(backReference)
 
     list.appendChild(item)

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github-dark.css'
@@ -1084,9 +1087,9 @@ defineExpose({
     <div class="workspace-shell">
       <div v-if="!currentRootPath" class="workspace-empty">
         <div class="workspace-empty-title">{{ $t('chatUi.noWorkspaceSelected') }}</div>
-        <button class="choose-folder-btn" type="button" :disabled="isPickingFolder" @click="chooseFolder">
+        <UiButton variant="secondary" size="sm" class="choose-folder-btn" type="button" :disabled="isPickingFolder" @click="chooseFolder">
           {{ isPickingFolder ? $t('chatUi.opening') : $t('chatUi.chooseFolder') }}
-        </button>
+        </UiButton>
         <div v-if="workspaceError" class="workspace-error">{{ workspaceError }}</div>
       </div>
 
@@ -1096,18 +1099,18 @@ defineExpose({
             <span class="tree-root-name">{{ currentRootName }}</span>
           </div>
           <div class="file-search">
-            <input
+            <UiInput as-child><input
               ref="fileSearchInputRef"
               v-model="fileSearchQuery"
               class="file-search-input"
               type="search"
               :placeholder="$t('chatUi.searchFilesPlaceholder')"
               @keydown="handleSearchKeydown"
-            >
-            <button v-if="fileSearchQuery" class="file-search-clear" type="button" :title="$t('common.clear')" @click="clearFileSearch">×</button>
+            ></UiInput>
+            <UiButton variant="ghost" size="icon-sm" v-if="fileSearchQuery" class="file-search-clear" type="button" :title="$t('common.clear')" @click="clearFileSearch">×</UiButton>
           </div>
           <div v-if="hasFileSearch" class="file-search-results">
-            <button
+            <UiButton variant="secondary" size="sm"
               v-for="(item, index) in searchResults"
               :key="item.path"
               class="file-search-result"
@@ -1116,18 +1119,18 @@ defineExpose({
               :title="item.path"
               @mousedown.prevent="openSearchResult(item)"
             >
-              <span class="file-search-result-icon">{{ getFileIcon(item) }}</span>
+              <span class="file-search-result-icon"><UiIconText :text="getFileIcon(item)" /></span>
               <span class="file-search-result-copy">
                 <strong>{{ item.name }}</strong>
                 <small>{{ item.path }}</small>
               </span>
-            </button>
+            </UiButton>
             <div v-if="searchResults.length === 0" class="file-search-empty">{{ $t('chatUi.noFileSearchMatches') }}</div>
           </div>
           <div v-if="workspaceError" class="workspace-error inline">{{ workspaceError }}</div>
           <div v-if="isLoadingTree" class="tree-loading">{{ $t('chatUi.loadingPlain') }}</div>
           <div v-else ref="treeListRef" class="tree-list">
-            <button
+            <UiButton variant="ghost" size="row"
               v-for="item in flatFileTree"
               :key="item.path"
               class="tree-item"
@@ -1142,14 +1145,14 @@ defineExpose({
               </span>
               <span class="tree-name">{{ item.name }}</span>
               <span class="tree-badge">{{ getFileBadge(item) }}</span>
-            </button>
+            </UiButton>
             <div v-if="flatFileTree.length === 0" class="tree-empty">{{ $t('chatUi.noPreviewableFiles') }}</div>
           </div>
         </aside>
 
         <main class="workspace-preview">
           <div class="preview-header">
-            <button
+            <UiButton variant="ghost" size="row"
               class="workspace-icon-btn tree-toggle"
               :class="{ active: isTreeExpanded }"
               type="button"
@@ -1158,7 +1161,7 @@ defineExpose({
               @click="toggleFileTree"
             >
               <SidebarIcon name="panel" :size="14" />
-            </button>
+            </UiButton>
             <div class="preview-path">
               <span v-if="currentRootName" class="path-root" :title="currentRootPath || undefined">{{ currentRootName }}</span>
               <span v-if="currentRootName && selectedFile" class="path-sep" aria-hidden="true">›</span>
@@ -1170,20 +1173,20 @@ defineExpose({
               role="group"
               aria-label="SVG"
             >
-              <button
+              <UiButton variant="secondary" size="sm"
                 type="button"
                 :class="{ active: svgPreviewMode === 'preview' }"
                 @click="svgPreviewMode = 'preview'"
               >
                 {{ $t('chatUi.svgPreview') }}
-              </button>
-              <button
+              </UiButton>
+              <UiButton variant="secondary" size="sm"
                 type="button"
                 :class="{ active: svgPreviewMode === 'source' }"
                 @click="svgPreviewMode = 'source'"
               >
                 {{ $t('chatUi.svgSource') }}
-              </button>
+              </UiButton>
             </div>
             <div v-if="selectedFile" class="preview-meta">
               <span>{{ formatFileSize(selectedFile.size) }}</span>
@@ -1223,14 +1226,14 @@ defineExpose({
                   :class="{ selected: isCodeLineSelected(line.number), pending: codeSelectionStart === line.number && codeSelectionEnd === null }"
                   :data-line-number="line.number"
                 >
-                  <button
+                  <UiButton variant="ghost" size="inline"
                     class="line-number"
                     type="button"
                     :title="$t('chatUi.selectCodeLine', { line: line.number })"
                     @click="selectCodeLine(line.number)"
                   >
                     {{ line.number }}
-                  </button>
+                  </UiButton>
                   <code class="code-line-content hljs" v-html="line.html || '&nbsp;'"></code>
                 </div>
               </div>
@@ -1243,8 +1246,8 @@ defineExpose({
               >
                 <span class="code-selection-range" :title="codeSelectionLabel">{{ $t('chatUi.codeSelectionReady', { range: codeSelectionLabel }) }}</span>
                 <div class="code-selection-popover-actions">
-                  <button class="code-selection-insert" type="button" @mousedown.prevent @click="insertCodeSelectionTag">{{ $t('chatUi.insertCodeSelectionTag') }}</button>
-                  <button class="code-selection-cancel" type="button" :title="$t('common.cancel')" @mousedown.prevent @click="resetCodeSelection">×</button>
+                  <UiButton variant="secondary" size="sm" class="code-selection-insert" type="button" @mousedown.prevent @click="insertCodeSelectionTag">{{ $t('chatUi.insertCodeSelectionTag') }}</UiButton>
+                  <UiButton variant="secondary" size="sm" class="code-selection-cancel" type="button" :title="$t('common.cancel')" @mousedown.prevent @click="resetCodeSelection">×</UiButton>
                 </div>
               </div>
             </div>
@@ -1260,14 +1263,15 @@ defineExpose({
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .folder-workspace-tab {
   height: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--app-bg);
-  color: var(--app-text);
+  @apply [background:var(--app-bg)] text-foreground;
   overflow: hidden;
 }
 
@@ -1282,31 +1286,23 @@ defineExpose({
 .workspace-icon-btn {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
 .workspace-icon-btn:hover {
-  color: var(--app-text-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 38%, var(--app-panel));
+  @apply text-(--app-text-strong);
 }
 
 /* 左上角目录树开关：展开态用强调色标出当前树可见。 */
 .workspace-icon-btn.tree-toggle.active {
   color: var(--app-accent-strong, var(--app-accent));
-  border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 55%, var(--app-panel));
 }
 
 .workspace-icon-btn:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   opacity: 0.45;
 }
 
@@ -1327,21 +1323,11 @@ defineExpose({
 }
 
 .workspace-empty-title {
-  color: var(--app-text-muted);
-  font-size: 0.88rem;
-  font-weight: 700;
+  @apply text-muted-foreground text-ui-caption font-bold;
 }
 
 .choose-folder-btn {
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.82rem;
-  font-weight: 800;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .choose-folder-btn:disabled {
@@ -1386,16 +1372,14 @@ defineExpose({
   display: flex;
   align-items: center;
   border-bottom: 1px solid color-mix(in srgb, var(--app-border) 72%, transparent);
-  color: var(--app-text-strong);
-  font-size: 0.78rem;
+  @apply text-(--app-text-strong) text-ui-caption;
   font-weight: 800;
 }
 
 .tree-root-name {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .file-search {
@@ -1407,19 +1391,6 @@ defineExpose({
 
 .file-search-input {
   width: 100%;
-  height: 32px;
-  padding: 0 30px 0 10px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 76%, transparent);
-  border-radius: 9px;
-  outline: none;
-  background: color-mix(in srgb, var(--app-input-bg) 88%, transparent);
-  color: var(--app-text);
-  font-size: 0.76rem;
-}
-
-.file-search-input:focus {
-  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent-soft) 48%, transparent);
 }
 
 .file-search-clear {
@@ -1427,17 +1398,11 @@ defineExpose({
   right: 14px;
   top: 14px;
   width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .file-search-clear:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .file-search-results {
@@ -1455,20 +1420,7 @@ defineExpose({
   width: 100%;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text);
-  text-align: left;
-  cursor: pointer;
-}
-
-.file-search-result:hover,
-.file-search-result.active {
-  background: color-mix(in srgb, var(--app-accent-soft) 56%, transparent);
+  @apply cursor-pointer;
 }
 
 .file-search-result-icon {
@@ -1478,10 +1430,9 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  @apply rounded-[7px];
   background: color-mix(in srgb, var(--app-panel-muted) 84%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.58rem;
+  @apply text-muted-foreground text-[length:0.58rem];
   font-weight: 900;
 }
 
@@ -1496,25 +1447,20 @@ defineExpose({
 .file-search-result-copy small {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .file-search-result-copy strong {
-  color: var(--app-text-strong);
-  font-size: 0.74rem;
+  @apply text-(--app-text-strong) text-ui-caption;
 }
 
 .file-search-result-copy small {
-  color: var(--app-text-muted);
-  font-size: 0.64rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .file-search-empty {
   padding: 12px 8px 6px;
-  color: var(--app-text-muted);
-  font-size: 0.74rem;
-  text-align: center;
+  @apply text-muted-foreground text-ui-caption text-center;
 }
 
 .tree-list {
@@ -1533,7 +1479,7 @@ defineExpose({
 .tree-list::-webkit-scrollbar-thumb,
 .file-search-results::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-scrollbar) 78%, transparent);
   background-clip: padding-box;
 }
@@ -1548,56 +1494,38 @@ defineExpose({
   width: 100%;
   min-width: 0;
   height: 30px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text);
   display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.tree-item:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
+  @apply cursor-pointer;
 }
 
 .tree-item.active {
-  background: color-mix(in srgb, var(--app-accent-soft) 58%, transparent);
-  color: var(--app-text-strong);
-}
-
-.tree-item.disabled {
-  color: var(--app-text-faint);
+  @apply text-(--app-text-strong);
 }
 
 .tree-chevron {
   width: 12px;
   flex: 0 0 12px;
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .tree-name {
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.76rem;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
 }
 
 .tree-badge {
   flex: 0 0 auto;
   max-width: 48px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
   padding: 2px 5px;
-  border-radius: 6px;
+  @apply rounded-[6px];
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.58rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
 }
 
@@ -1606,8 +1534,7 @@ defineExpose({
 .workspace-error,
 .preview-placeholder,
 .preview-error {
-  color: var(--app-text-muted);
-  font-size: 0.8rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .workspace-error {
@@ -1620,7 +1547,7 @@ defineExpose({
 
 .tree-empty {
   padding: 20px 8px;
-  text-align: center;
+  @apply text-center;
 }
 
 .tree-loading {
@@ -1644,7 +1571,7 @@ defineExpose({
   gap: 10px;
   padding: 6px 12px 6px 8px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-  color: #dbeafe;
+  @apply text-[#dbeafe];
 }
 
 .preview-path {
@@ -1655,7 +1582,7 @@ defineExpose({
   min-width: 0;
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.78rem;
+  @apply text-ui-caption;
 }
 
 /* 项目/文件夹名作为面包屑第一级，收起目录树时也始终可见。 */
@@ -1663,22 +1590,18 @@ defineExpose({
   flex-shrink: 0;
   max-width: 36%;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  color: var(--app-text-muted);
+  @apply text-ellipsis whitespace-nowrap font-semibold text-muted-foreground;
 }
 
 .path-sep {
   flex-shrink: 0;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .path-file {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .preview-meta {
@@ -1686,8 +1609,7 @@ defineExpose({
   align-items: center;
   gap: 8px;
   flex: 0 0 auto;
-  color: #94a3b8;
-  font-size: 0.7rem;
+  @apply text-[#94a3b8] text-ui-caption;
 }
 
 .preview-mode-toggle {
@@ -1696,34 +1618,20 @@ defineExpose({
   gap: 2px;
   padding: 2px;
   border: 1px solid rgba(148, 163, 184, 0.24);
-  border-radius: 7px;
+  @apply rounded-[7px];
   background: rgba(15, 23, 42, 0.72);
 }
 
 .preview-mode-toggle button {
-  appearance: none;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: #94a3b8;
-  padding: 3px 8px;
-  font: inherit;
-  font-size: 0.7rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .preview-mode-toggle button:hover {
-  color: #e2e8f0;
+  @apply text-[#e2e8f0];
 }
 
 .preview-mode-toggle button.active {
-  background: rgba(56, 189, 248, 0.16);
-  color: #e0f2fe;
-}
-
-.preview-mode-toggle button:focus-visible {
-  outline: 2px solid rgba(56, 189, 248, 0.7);
-  outline-offset: 1px;
+  @apply text-[#e0f2fe];
 }
 
 .code-preview {
@@ -1749,23 +1657,19 @@ defineExpose({
   gap: 8px;
   padding: 4px 5px 4px 10px;
   border: 1px solid rgba(56, 189, 248, 0.34);
-  border-radius: 8px;
+  @apply rounded-sm;
   background:
-    linear-gradient(90deg, rgba(14, 165, 233, 0.24), rgba(34, 197, 94, 0.12)),
-    rgba(8, 13, 22, 0.96);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.34);
-  color: #dbeafe;
-  backdrop-filter: blur(10px);
+    var(--ui-surface);
+  box-shadow: none;
+  @apply text-[#dbeafe];
+  backdrop-filter: none;
 }
 
 .code-selection-range {
   min-width: 0;
   max-width: 190px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #bfdbfe;
-  font-size: 0.68rem;
+  @apply text-ellipsis whitespace-nowrap text-[#bfdbfe] text-ui-caption;
   font-weight: 750;
 }
 
@@ -1777,31 +1681,11 @@ defineExpose({
 }
 
 .code-selection-popover button {
-  height: 24px;
-  border: 1px solid rgba(148, 163, 184, 0.22);
-  border-radius: 7px;
-  color: #e2e8f0;
-  font-size: 0.68rem;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.code-selection-insert {
-  padding: 0 9px;
-  background: rgba(14, 165, 233, 0.26);
+  @apply cursor-pointer;
 }
 
 .code-selection-cancel {
   width: 24px;
-  padding: 0;
-  background: rgba(255, 255, 255, 0.06);
-  font-size: 1rem;
-  line-height: 1;
-}
-
-.code-selection-popover button:hover {
-  border-color: rgba(125, 211, 252, 0.56);
-  background: rgba(14, 165, 233, 0.34);
 }
 
 .code-preview::-webkit-scrollbar {
@@ -1815,7 +1699,7 @@ defineExpose({
 
 .code-preview::-webkit-scrollbar-thumb {
   border: 3px solid rgba(15, 23, 42, 0.86);
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(71, 85, 105, 0.9);
   background-clip: padding-box;
 }
@@ -1834,9 +1718,9 @@ defineExpose({
   min-width: 100%;
   margin: 0;
   padding: 0;
-  color: #e2e8f0;
+  @apply text-[#e2e8f0];
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
+  @apply text-ui-caption;
   line-height: 1.55;
   white-space: pre;
 }
@@ -1865,40 +1749,26 @@ defineExpose({
 }
 
 .line-number {
+  font: inherit;
+  line-height: inherit;
+  background: var(--ui-canvas);
   position: sticky;
   left: 0;
   z-index: 2;
   width: 58px;
   min-height: 18.6px;
   padding: 0 10px 0 8px;
-  border: none;
   border-right: 1px solid rgba(148, 163, 184, 0.16);
-  background:
-    linear-gradient(90deg, rgba(15, 23, 42, 0.98), rgba(15, 23, 42, 0.92));
-  color: #64748b;
-  text-align: right;
-  font: inherit;
-  line-height: inherit;
   user-select: none;
   cursor: crosshair;
 }
 
 .code-line:hover .line-number {
-  color: #93c5fd;
-  background:
-    linear-gradient(90deg, rgba(20, 30, 48, 1), rgba(20, 30, 48, 0.96));
+  @apply text-[#93c5fd];
 }
 
 .code-line.selected .line-number {
-  color: #dbeafe;
-  background:
-    linear-gradient(90deg, rgba(3, 105, 161, 0.96), rgba(14, 116, 144, 0.88));
-}
-
-.code-line.pending .line-number {
-  color: #fef3c7;
-  background:
-    linear-gradient(90deg, rgba(146, 64, 14, 0.96), rgba(133, 77, 14, 0.88));
+  @apply text-[#dbeafe];
 }
 
 .code-line-content {
@@ -1937,8 +1807,8 @@ defineExpose({
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  border-radius: 6px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  @apply rounded-[6px];
+  box-shadow: none;
   user-select: none;
 }
 
@@ -1948,7 +1818,7 @@ defineExpose({
   overflow: auto;
   padding: 18px 22px 28px;
   background: color-mix(in srgb, var(--app-panel) 96%, #ffffff);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .preview-placeholder,

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 
 interface DropdownOption {
@@ -106,7 +109,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <button
+  <UiButton as-child variant="secondary" size="sm"><button
     ref="triggerRef"
     class="provider-dropdown-trigger"
     :class="{ open, disabled }"
@@ -114,21 +117,21 @@ onBeforeUnmount(() => {
     :disabled="disabled"
     @click="toggleOpen"
   >
-    <span class="provider-dropdown-title">{{ title }}</span>
+    <span class="provider-dropdown-title"><UiIconText :text="title" /></span>
     <svg class="provider-dropdown-caret" width="10" height="10" viewBox="0 0 16 16" fill="none">
       <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
-  </button>
+  </button></UiButton>
 
   <Teleport to="body">
-    <div
-      v-if="open"
+    <UiFloatingSurface v-if="open"><div
+
       class="provider-dropdown-panel"
       :style="panelStyle"
       @click.stop
       @keydown="handlePanelKeydown"
     >
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="(opt, idx) in options"
         :key="opt.value"
         class="provider-dropdown-item"
@@ -137,31 +140,30 @@ onBeforeUnmount(() => {
         @click="selectOption(opt.value)"
         @mouseenter="activeIndex = idx"
       >
-        <span class="provider-dropdown-item-label">{{ opt.label }}</span>
+        <span class="provider-dropdown-item-label"><UiIconText :text="opt.label" /></span>
         <svg v-if="opt.value === modelValue" class="provider-dropdown-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="20 6 9 17 4 12" />
         </svg>
-      </button>
-    </div>
+      </UiButton>
+    </div></UiFloatingSurface>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .provider-dropdown-trigger {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 28px;
   padding: 0 8px;
-  border-radius: 6px;
+  @apply rounded-[6px];
   border: 1px solid var(--app-input-border);
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font-size: 0.76em;
-  cursor: pointer;
+  @apply [background:var(--app-input-bg)] text-foreground text-ui-caption cursor-pointer;
   transition: border-color 0.15s, background 0.15s;
   max-width: 180px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .provider-dropdown-trigger:hover:not(:disabled) {
@@ -171,22 +173,22 @@ onBeforeUnmount(() => {
 .provider-dropdown-trigger:focus {
   outline: none;
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .provider-dropdown-trigger.open {
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .provider-dropdown-trigger.disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .provider-dropdown-title {
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .provider-dropdown-caret {
@@ -201,22 +203,21 @@ onBeforeUnmount(() => {
 
 .provider-dropdown-panel {
   z-index: 10000;
-  background: var(--app-panel-strong);
-  backdrop-filter: blur(20px);
+  @apply [background:var(--app-panel-strong)];
+  backdrop-filter: none;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
+  @apply rounded-[10px];
   padding: 4px 0;
   max-height: 280px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  box-shadow: var(--app-shadow);
   scrollbar-width: thin;
   scrollbar-color: var(--app-scrollbar) transparent;
 }
 
 .provider-dropdown-panel::-webkit-scrollbar { width: 5px; }
 .provider-dropdown-panel::-webkit-scrollbar-track { background: transparent; }
-.provider-dropdown-panel::-webkit-scrollbar-thumb { background: var(--app-scrollbar); border-radius: 3px; }
+.provider-dropdown-panel::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[3px]; }
 
 .provider-dropdown-item {
   display: flex;
@@ -225,34 +226,26 @@ onBeforeUnmount(() => {
   gap: 8px;
   width: 100%;
   padding: 7px 12px;
-  border: none;
-  background: transparent;
-  color: var(--app-text);
-  font-size: 0.8em;
-  cursor: pointer;
-  text-align: left;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
   transition: background 0.1s ease, color 0.1s ease;
 }
 
 .provider-dropdown-item:hover,
 .provider-dropdown-item.active {
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .provider-dropdown-item.selected {
-  color: var(--app-accent-strong);
-  font-weight: 600;
+  @apply text-(--app-accent-strong);
 }
 
 .provider-dropdown-item-label {
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .provider-dropdown-check {
   flex-shrink: 0;
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 </style>

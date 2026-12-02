@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -97,20 +103,20 @@ defineExpose({ onOpen })
 
 <template>
   <Teleport to="body">
-    <div v-if="props.visible" class="opt-overlay" @click.self="emit('close')">
-      <div class="opt-dialog">
+    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.visible)" @close="emit('close')"><template #title v-if="props.visible"><UiIcon name="sparkles" /> {{ $t('studioUi.aiPromptOptimize') }}</template><div v-if="props.visible" class="opt-overlay" @click.self="emit('close')">
+      <UiDialogSurface><div class="opt-dialog">
         <header class="opt-header">
-          <h3>✨ {{ $t('studioUi.aiPromptOptimize') }}</h3>
+          <h3><UiIcon name="sparkles" /> {{ $t('studioUi.aiPromptOptimize') }}</h3>
           <span class="opt-type-badge">{{ isNegative ? $t('studioUi.negativePrompt') : $t('studioUi.positivePrompt') }}</span>
-          <button class="opt-close" type="button" @click="emit('close')" :title="$t('common.close')">✕</button>
+          <UiButton variant="ghost" size="icon-sm" class="opt-close" type="button" @click="emit('close')" :title="$t('common.close')">✕</UiButton>
         </header>
 
         <div class="opt-body">
           <div class="opt-section">
             <span class="opt-label">{{ $t('studioUi.optimizeModel') }}</span>
-            <select v-model="selectedValue" class="opt-select" :disabled="optimizing || props.modelOptions.length === 0">
+            <UiNativeSelect as-child><select v-model="selectedValue" class="opt-select" :disabled="optimizing || props.modelOptions.length === 0">
               <option v-for="option in props.modelOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
+            </select></UiNativeSelect>
             <span class="opt-hint">{{ $t('studioUi.optimizeModelHint') }}</span>
           </div>
 
@@ -120,46 +126,48 @@ defineExpose({ onOpen })
           </div>
 
           <div v-if="optimizing" class="opt-loading">
-            <span class="opt-spinner">⏳</span>
+            <span class="opt-spinner"><UiIcon name="hourglass" /></span>
             <p>{{ $t('studioUi.optimizingPrompt') }}</p>
           </div>
 
           <div v-else-if="errorMsg" class="opt-error">
             <p>{{ errorMsg }}</p>
-            <button class="opt-btn" type="button" @click="doOptimize">{{ $t('common.retry') }}</button>
+            <UiButton variant="secondary" size="sm" class="opt-btn" type="button" @click="doOptimize">{{ $t('common.retry') }}</UiButton>
           </div>
 
           <div v-else-if="optimizedPrompt" class="opt-section">
             <span class="opt-label">{{ $t('studioUi.optimizedPrompt') }} <span class="opt-hint">{{ $t('studioUi.editableApplyHint') }}</span></span>
-            <textarea
+            <UiTextarea as-child><textarea
               v-model="editablePrompt"
               class="opt-textarea"
               rows="6"
               :placeholder="$t('studioUi.optimizedPromptPlaceholder')"
-            ></textarea>
+            ></textarea></UiTextarea>
           </div>
         </div>
 
         <footer class="opt-footer">
-          <button class="opt-btn" type="button" @click="emit('close')">{{ $t('common.cancel') }}</button>
-          <button class="opt-btn opt-btn-retry" type="button" :disabled="optimizing || !props.originalPrompt.trim()" @click="doOptimize">
+          <UiButton variant="secondary" size="sm" class="opt-btn" type="button" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="opt-btn opt-btn-retry" type="button" :disabled="optimizing || !props.originalPrompt.trim()" @click="doOptimize">
             ↻ {{ $t('studioUi.optimizeWithSelectedModel') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="default" size="sm"
             class="opt-btn opt-btn-primary"
             type="button"
             :disabled="!editablePrompt.trim()"
             @click="applyPrompt"
           >
             ✓ {{ $t('studioUi.applyToPrompt') }}
-          </button>
+          </UiButton>
         </footer>
-      </div>
-    </div>
+      </div></UiDialogSurface>
+    </div></UiDialogFrame>
   </Teleport>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .opt-overlay {
   position: fixed;
   inset: 0;
@@ -168,7 +176,7 @@ defineExpose({ onOpen })
   align-items: center;
   justify-content: center;
   background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   padding: 24px;
 }
 
@@ -177,10 +185,9 @@ defineExpose({ onOpen })
   max-height: 80vh;
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  @apply rounded-lg;
   border: 1px solid var(--app-border);
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply [background:var(--app-panel-strong)];
   overflow: hidden;
 }
 
@@ -194,30 +201,21 @@ defineExpose({ onOpen })
 
 .opt-header h3 {
   margin: 0;
-  font-size: 1rem;
-  color: var(--app-text-strong);
+  @apply text-ui-body text-(--app-text-strong);
   flex: 1;
 }
 
 .opt-type-badge {
-  font-size: 0.72em;
+  @apply text-ui-caption;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong);
 }
 
 .opt-close {
   width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  cursor: pointer;
-  font-size: 0.9em;
+  @apply cursor-pointer;
 }
-.opt-close:hover { background: var(--app-accent-soft); color: var(--app-text-strong); }
+.opt-close:hover { @apply text-(--app-text-strong); }
 
 .opt-body {
   flex: 1;
@@ -229,16 +227,13 @@ defineExpose({ onOpen })
 }
 
 .opt-section { display: flex; flex-direction: column; gap: 6px; }
-.opt-label { font-size: 0.82em; font-weight: 600; color: var(--app-text-soft); }
-.opt-hint { font-weight: 400; color: var(--app-text-faint); font-size: 0.9em; }
+.opt-label { @apply text-ui-caption font-semibold text-(--app-text-soft); }
+.opt-hint { @apply font-normal text-(--app-text-faint) text-ui-caption; }
 
 .opt-original {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.86em;
+  @apply rounded-[9px] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -246,37 +241,12 @@ defineExpose({ onOpen })
 .opt-textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.86em;
-  font-family: inherit;
   resize: vertical;
-}
-
-.opt-textarea:focus {
-  outline: none;
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
 }
 
 .opt-select {
   width: 100%;
   box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  font-size: 0.86em;
-}
-
-.opt-select:focus {
-  outline: none;
-  border-color: var(--app-accent);
-  box-shadow: 0 0 0 2px var(--app-accent-glow);
 }
 
 .opt-loading {
@@ -285,10 +255,10 @@ defineExpose({ onOpen })
   align-items: center;
   gap: 10px;
   padding: 30px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
-.opt-loading p { margin: 0; font-size: 0.86em; }
-.opt-spinner { display: inline-block; animation: opt-spin 1.2s linear infinite; font-size: 1.4em; }
+.opt-loading p { margin: 0; @apply text-ui-caption; }
+.opt-spinner { display: inline-block; animation: opt-spin 1.2s linear infinite; @apply text-ui-dialog; }
 @keyframes opt-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 
 .opt-error {
@@ -297,11 +267,11 @@ defineExpose({ onOpen })
   align-items: center;
   gap: 10px;
   padding: 20px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: rgba(220, 38, 38, 0.08);
   border: 1px solid rgba(220, 38, 38, 0.25);
 }
-.opt-error p { margin: 0; color: var(--app-danger); font-size: 0.86em; }
+.opt-error p { margin: 0; @apply text-(--app-danger) text-ui-caption; }
 
 .opt-footer {
   display: flex;
@@ -312,25 +282,11 @@ defineExpose({ onOpen })
 }
 
 .opt-btn {
-  padding: 8px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.84em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
 
-.opt-btn:hover:not(:disabled) { background: var(--app-accent-soft); color: var(--app-text-strong); }
-.opt-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-
-.opt-btn-retry { border-color: var(--app-accent-glow); }
-
-.opt-btn-primary {
-  background: var(--app-accent);
-  border-color: var(--app-accent);
-  color: #fff;
-}
+.opt-btn:hover:not(:disabled) { @apply text-(--app-text-strong); }
+.opt-btn:disabled { opacity: 0.45; @apply cursor-not-allowed; }
 .opt-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 </style>

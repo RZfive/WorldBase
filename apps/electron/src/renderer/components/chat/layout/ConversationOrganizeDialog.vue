@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -58,11 +59,11 @@ function confirm (): void {
       <div class="org-dialog" role="dialog" aria-modal="true" :aria-label="$t('chatUi.organizeDialogTitle')">
         <div class="org-head">
           <span class="org-title">{{ $t('chatUi.organizeDialogTitle') }}</span>
-          <button class="org-close" type="button" :aria-label="$t('common.close')" @click="emit('close')">
+          <UiButton variant="ghost" size="icon-sm" class="org-close" type="button" :aria-label="$t('common.close')" @click="emit('close')">
             <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
             </svg>
-          </button>
+          </UiButton>
         </div>
 
         <div v-if="loading" class="org-progress-block">
@@ -95,7 +96,7 @@ function confirm (): void {
               <div class="org-group-rows">
                 <div v-for="row in group.conversations" :key="row.id" class="org-row">
                   <span class="org-row-title" :title="row.title">{{ row.title }}</span>
-                  <button
+                  <UiButton variant="ghost" size="row"
                     class="org-row-remove"
                     type="button"
                     :aria-label="$t('chatUi.organizeExclude')"
@@ -104,7 +105,7 @@ function confirm (): void {
                     <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
                       <path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
                     </svg>
-                  </button>
+                  </UiButton>
                 </div>
               </div>
             </section>
@@ -114,8 +115,8 @@ function confirm (): void {
         <div class="org-foot">
           <span class="org-foot-hint">{{ $t('chatUi.organizeDefaultProviderHint') }}</span>
           <div class="org-foot-actions">
-            <button class="org-btn" type="button" @click="emit('close')">{{ $t('common.cancel') }}</button>
-            <button
+            <UiButton variant="secondary" size="sm" class="org-btn" type="button" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
+            <UiButton variant="default" size="sm"
               v-if="!loading && localGroups.length > 0"
               class="org-btn org-btn-primary"
               type="button"
@@ -123,7 +124,7 @@ function confirm (): void {
               @click="confirm"
             >
               {{ $t('chatUi.organizeApply') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </div>
@@ -132,6 +133,8 @@ function confirm (): void {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .org-overlay {
   position: fixed;
   inset: 0;
@@ -147,10 +150,9 @@ function confirm (): void {
   max-height: min(560px, calc(100vh - 80px));
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-md);
+  @apply rounded-md;
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-3);
+  @apply [background:var(--app-panel-strong)];
   overflow: hidden;
 }
 
@@ -164,28 +166,19 @@ function confirm (): void {
 
 .org-title {
   flex: 1;
-  font-size: 0.86rem;
+  @apply text-ui-caption;
   font-weight: 650;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .org-close {
   width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .org-close:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .org-close svg {
@@ -204,15 +197,13 @@ function confirm (): void {
 .org-progress {
   width: 200px;
   height: 6px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
+  @apply rounded-[999px] [background:var(--app-panel-muted)];
   overflow: hidden;
 }
 
 .org-progress-bar {
   height: 100%;
-  border-radius: 999px;
-  background: var(--app-sig);
+  @apply rounded-[999px] [background:var(--app-sig)];
   transition: width 0.25s ease;
 }
 
@@ -232,25 +223,18 @@ function confirm (): void {
 
 .org-stage {
   margin: 0;
-  font-size: 0.76rem;
-  color: var(--app-text-muted);
-  text-align: center;
+  @apply text-ui-caption text-muted-foreground text-center;
 }
 
 .org-error {
   margin: 14px;
   padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
-  font-size: 0.78rem;
+  @apply rounded-sm [background:var(--app-danger-soft)] text-(--app-danger) text-ui-caption;
 }
 
 .org-empty {
   padding: 26px 16px;
-  text-align: center;
-  color: var(--app-text-faint);
-  font-size: 0.8rem;
+  @apply text-center text-(--app-text-faint) text-ui-caption;
 }
 
 .org-body {
@@ -265,8 +249,7 @@ function confirm (): void {
 
 .org-hint {
   margin: 0;
-  font-size: 0.72rem;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .org-group {
@@ -285,28 +268,22 @@ function confirm (): void {
 .org-group-name {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.78rem;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
   font-weight: 650;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .org-group-new {
   flex-shrink: 0;
-  font-size: 0.6rem;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
   padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-accent-strong);
 }
 
 .org-group-count {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 0.66rem;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   font-variant-numeric: tabular-nums;
 }
 
@@ -324,21 +301,18 @@ function confirm (): void {
   gap: 6px;
   min-height: 26px;
   padding: 2px 6px;
-  border-radius: 6px;
+  @apply rounded-[6px];
 }
 
 .org-row:hover {
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .org-row-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.74rem;
-  color: var(--app-text-soft);
+  @apply text-ellipsis whitespace-nowrap text-ui-caption text-(--app-text-soft);
 }
 
 .org-row-remove {
@@ -346,11 +320,7 @@ function confirm (): void {
   width: 18px;
   height: 18px;
   padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -363,8 +333,7 @@ function confirm (): void {
 }
 
 .org-row-remove:hover {
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .org-row-remove svg {
@@ -383,8 +352,7 @@ function confirm (): void {
 .org-foot-hint {
   flex: 1;
   min-width: 0;
-  font-size: 0.68rem;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .org-foot-actions {
@@ -395,31 +363,11 @@ function confirm (): void {
 }
 
 .org-btn {
-  padding: 5px 14px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font-size: 0.76rem;
-  cursor: pointer;
-}
-
-.org-btn:hover {
-  border-color: var(--app-border-strong);
-}
-
-.org-btn-primary {
-  border: none;
-  background: var(--app-accent);
-  color: var(--app-on-accent);
-}
-
-.org-btn-primary:hover {
-  background: var(--app-accent-strong);
+  @apply cursor-pointer;
 }
 
 .org-btn-primary:disabled {
   opacity: 0.5;
-  cursor: default;
+  @apply cursor-default;
 }
 </style>

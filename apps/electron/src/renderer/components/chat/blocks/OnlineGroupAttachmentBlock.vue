@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { ref } from 'vue'
 import type { ChatMessageBlock } from '../types'
 
@@ -40,18 +42,20 @@ async function download (): Promise<void> {
 
 <template>
   <div class="online-attachment-block">
-    <button class="online-attachment-card" type="button" :disabled="downloading" @click="download">
-      <span class="online-attachment-icon" aria-hidden="true">📎</span>
+    <UiButton variant="ghost" size="row" class="online-attachment-card" type="button" :disabled="downloading" @click="download">
+      <span class="online-attachment-icon" aria-hidden="true"><UiIcon name="paperclip" /></span>
       <span class="online-attachment-copy">
         <strong>{{ block.attachment.name }}</strong>
         <small>{{ formatSize(block.attachment.size) }} · {{ downloading ? $t('onlineGroups.downloading') : $t('onlineGroups.download') }}</small>
       </span>
-    </button>
+    </UiButton>
     <p v-if="error" class="online-attachment-error">{{ error }}</p>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .online-attachment-block {
   display: flex;
   flex-direction: column;
@@ -63,16 +67,7 @@ async function download (): Promise<void> {
   gap: 9px;
   max-width: 360px;
   padding: 9px 11px;
-  border: 1px solid var(--app-border);
-  border-radius: 11px;
-  background: var(--app-panel);
-  color: var(--app-text);
-  text-align: left;
-  cursor: pointer;
-}
-.online-attachment-card:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--app-accent) 44%, var(--app-border));
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 .online-attachment-card:disabled {
   opacity: 0.65;
@@ -85,8 +80,7 @@ async function download (): Promise<void> {
   width: 28px;
   height: 28px;
   flex: 0 0 28px;
-  border-radius: 9px;
-  background: var(--app-panel-muted);
+  @apply rounded-[9px] [background:var(--app-panel-muted)];
 }
 .online-attachment-copy {
   display: flex;
@@ -96,17 +90,13 @@ async function download (): Promise<void> {
 }
 .online-attachment-copy strong {
   overflow: hidden;
-  font-size: 0.8em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 .online-attachment-copy small {
-  color: var(--app-text-faint);
-  font-size: 0.68em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 .online-attachment-error {
   margin: 0;
-  color: var(--app-danger);
-  font-size: 0.72em;
+  @apply text-(--app-danger) text-ui-caption;
 }
 </style>

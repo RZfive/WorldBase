@@ -24,13 +24,15 @@ const contentHtml = computed(() => renderMarkdown(reply.value.content, { mention
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .direct-reply-card {
   width: 100%;
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-accent) 6%, var(--app-panel));
-  color: var(--app-text);
+  @apply text-foreground;
 }
 .direct-reply-header {
   display: flex;
@@ -40,24 +42,20 @@ const contentHtml = computed(() => renderMarkdown(reply.value.content, { mention
   margin-bottom: 8px;
 }
 .direct-reply-badge {
-  font-size: 0.68em;
+  @apply text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--app-accent-strong);
+  letter-spacing: normal;
+  @apply uppercase text-(--app-accent-strong);
 }
 .direct-reply-agent {
-  font-size: 0.86em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
 }
 .direct-reply-unsupported {
-  font-size: 0.68em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   font-style: italic;
 }
 .direct-reply-body {
-  font-size: 0.88em;
+  @apply text-ui-caption;
   line-height: 1.6;
 }
 </style>

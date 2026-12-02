@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cacheHitRate as calculateCacheHitRate, totalInputTokens } from '../../../main/settings/usage-store'
@@ -438,15 +441,15 @@ onBeforeUnmount(() => {
         <p class="usage-desc">{{ $t('settings.usage.description') }}</p>
       </div>
       <div class="usage-actions">
-        <select v-model="rangePreset" class="usage-select">
+        <UiNativeSelect as-child><select v-model="rangePreset" class="usage-select">
           <option value="today">{{ $t('settings.usage.rangeToday') }}</option>
           <option value="7">{{ $t('settings.usage.range7') }}</option>
           <option value="30">{{ $t('settings.usage.range30') }}</option>
           <option value="90">{{ $t('settings.usage.range90') }}</option>
           <option value="all">{{ $t('settings.usage.rangeAll') }}</option>
-        </select>
-        <button class="usage-btn" :disabled="loading" @click="loadUsage">↻ {{ $t('settings.usage.refresh') }}</button>
-        <button class="usage-btn usage-btn-danger" @click="clearAll">{{ $t('settings.usage.clear') }}</button>
+        </select></UiNativeSelect>
+        <UiButton variant="secondary" size="sm" class="usage-btn" :disabled="loading" @click="loadUsage">↻ {{ $t('settings.usage.refresh') }}</UiButton>
+        <UiButton variant="destructive" size="sm" class="usage-btn usage-btn-danger" @click="clearAll">{{ $t('settings.usage.clear') }}</UiButton>
       </div>
     </header>
 
@@ -471,18 +474,18 @@ onBeforeUnmount(() => {
         <div class="chart-toolbar">
           <div class="chart-filter-group">
             <span class="chart-filter-label">{{ $t('settings.usage.chartFilterProvider') }}</span>
-            <button
+            <UiButton variant="ghost" size="row"
               class="chart-chip"
               :class="{ active: chartSelectedProviders.size === 0 }"
               @click="selectAllChartProviders"
-            >{{ $t('settings.usage.filterAll') }}</button>
-            <button
+            >{{ $t('settings.usage.filterAll') }}</UiButton>
+            <UiButton variant="ghost" size="row"
               v-for="s in summaries"
               :key="s.providerId"
               class="chart-chip"
               :class="{ active: chartSelectedProviders.has(s.providerId) }"
               @click="toggleChartProvider(s.providerId)"
-            >{{ s.providerName }}</button>
+            >{{ s.providerName }}</UiButton>
             <span class="chart-filter-count">{{ providerFilterLabel }}</span>
           </div>
         </div>
@@ -615,7 +618,7 @@ onBeforeUnmount(() => {
             @click="toggleProvider(group.providerId)"
           >
             <span class="col-provider">
-              <span class="provider-chevron" :class="{ expanded: expandedProviders.has(group.providerId) }">▶</span>
+              <span class="provider-chevron" :class="{ expanded: expandedProviders.has(group.providerId) }"><UiIcon name="play" /></span>
               <span class="provider-name">{{ group.providerName }}</span>
               <span class="provider-model-count">{{ $t('settings.usage.modelCount', { count: group.models.length }) }}</span>
             </span>
@@ -650,6 +653,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 /* 20px 28px padding matches sibling panels (CostSettingsPanel etc.) so the
    panel sits inside the content area instead of touching the edges. */
 .usage-panel {
@@ -664,7 +669,7 @@ onBeforeUnmount(() => {
   gap: 16px;
   padding: 20px 28px;
   overflow-y: auto;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 /* Flex column children default to flex-shrink:1 + min-height:auto, which makes
@@ -675,41 +680,25 @@ onBeforeUnmount(() => {
 .usage-panel > * { flex-shrink: 0; }
 
 .usage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.usage-title { margin: 0; font-size: 1.02rem; }
-.usage-desc { margin: 4px 0 0; color: var(--app-text-muted); font-size: 0.84rem; }
+.usage-title { margin: 0; @apply text-ui-section; }
+.usage-desc { margin: 4px 0 0; @apply text-muted-foreground text-ui-caption; }
 
 .usage-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .usage-select, .usage-btn {
-  padding: 6px 12px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  font-size: 0.82em;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 /* select 用更实的输入框背景 + 主题强调色 focus，与 .pp-select 一致；原 .usage-panel-muted
    几乎全透明(rgba 0.04)，在深色下看起来"没填色"。option 显式着色让弹出层跟随主题。 */
-.usage-select {
-  background: var(--app-input-bg);
-  border-color: var(--app-input-border);
-  outline: none;
-}
-.usage-select:focus { border-color: var(--app-accent); }
 .usage-select option {
-  background: var(--app-panel-strong);
-  color: var(--app-text);
+  @apply [background:var(--app-panel-strong)] text-foreground;
 }
-.usage-btn:disabled { opacity: 0.5; cursor: default; }
-.usage-btn-danger:hover { background: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.4); }
+.usage-btn:disabled { opacity: 0.5; @apply cursor-default; }
 
 .usage-error, .usage-empty {
   padding: 24px 12px;
-  text-align: center;
-  color: var(--app-text-muted);
-  font-size: 0.88em;
+  @apply text-center text-muted-foreground text-ui-caption;
 }
-.usage-error { color: var(--app-danger); }
+.usage-error { @apply text-(--app-danger); }
 
 .usage-totals {
   display: grid;
@@ -722,12 +711,11 @@ onBeforeUnmount(() => {
   gap: 4px;
   padding: 12px 14px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel);
+  @apply rounded-[10px] [background:var(--app-panel)];
 }
 .totals-highlight { border-color: var(--app-accent-glow, var(--app-accent)); background: var(--app-accent-soft, var(--app-panel-muted)); }
-.totals-label { font-size: 0.74em; color: var(--app-text-muted); }
-.totals-value { font-size: 1.06em; font-weight: 600; color: var(--app-text-strong); }
+.totals-label { @apply text-ui-caption text-muted-foreground; }
+.totals-value { @apply text-ui-section font-semibold text-(--app-text-strong); }
 
 /* ── Charts ── */
 .chart-section { display: flex; flex-direction: column; gap: 14px; }
@@ -739,37 +727,30 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel);
+  @apply rounded-[10px] [background:var(--app-panel)];
 }
 .chart-filter-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.chart-filter-label { font-size: 0.78em; color: var(--app-text-muted); margin-right: 2px; }
+.chart-filter-label { @apply text-ui-caption text-muted-foreground; margin-right: 2px; }
 .chart-chip {
   padding: 4px 10px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-soft);
-  font-size: 0.78em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.12s ease;
 }
-.chart-chip:hover { border-color: var(--app-accent); color: var(--app-text); }
-.chart-chip.active { background: var(--app-accent); border-color: var(--app-accent); color: #fff; }
-.chart-filter-count { margin-left: 6px; font-size: 0.74em; color: var(--app-text-faint); }
+.chart-chip:hover { @apply text-foreground; }
+.chart-chip.active { @apply text-[#fff]; }
+.chart-filter-count { margin-left: 6px; @apply text-ui-caption text-(--app-text-faint); }
 
 .chart-card {
   padding: 14px 16px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-panel);
+  @apply rounded-md [background:var(--app-panel)];
 }
 .chart-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.chart-title { margin: 0; font-size: 0.9rem; font-weight: 600; color: var(--app-text-strong); }
+.chart-title { margin: 0; @apply text-ui-caption font-semibold text-(--app-text-strong); }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 10px; }
-.legend-item { display: flex; align-items: center; gap: 5px; font-size: 0.76em; color: var(--app-text-soft); }
-.legend-swatch { width: 12px; height: 3px; border-radius: 2px; flex-shrink: 0; }
-.legend-label { white-space: nowrap; }
+.legend-item { display: flex; align-items: center; gap: 5px; @apply text-ui-caption text-(--app-text-soft); }
+.legend-swatch { width: 12px; height: 3px; @apply rounded-[2px]; flex-shrink: 0; }
+.legend-label { @apply whitespace-nowrap; }
 
 .line-chart, .rate-chart { width: 100%; height: auto; display: block; }
 /* 高度不再封顶：max-height 会在内容超过上限时触发 meet 等比缩放（文字变小、
@@ -778,7 +759,7 @@ onBeforeUnmount(() => {
 .line-chart { height: 220px; }
 
 .chart-grid { stroke: var(--app-border); stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.6; }
-.chart-axis-label { font-size: 9px; fill: var(--app-text-faint); }
+.chart-axis-label { @apply text-ui-caption; fill: var(--app-text-faint); }
 /* stroke/fill come from inline style (per-series color); base sets geometry only. */
 .chart-line { stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .chart-point { stroke: var(--app-panel, #fff); stroke-width: 1.5; transition: r 0.12s ease; }
@@ -791,76 +772,69 @@ onBeforeUnmount(() => {
 .chart-point-hover { stroke: var(--app-panel-strong); stroke-width: 2; pointer-events: none; }
 .chart-tooltip { pointer-events: none; }
 .tooltip-bg { fill: var(--app-panel-strong); stroke: var(--app-border-strong); stroke-width: 1; }
-.tooltip-header { font-size: 10px; font-weight: 600; fill: var(--app-text-strong); }
-.tooltip-row { font-size: 10px; fill: var(--app-text-soft); }
-.tooltip-rate { font-weight: 600; fill: var(--app-success, #2faa5e); }
+.tooltip-header { @apply text-ui-caption font-semibold; fill: var(--app-text-strong); }
+.tooltip-row { @apply text-ui-caption; fill: var(--app-text-soft); }
+.tooltip-rate { @apply font-semibold; fill: var(--app-success, #2faa5e); }
 
 .rate-track { fill: var(--app-panel-subtle); }
 .rate-bar { fill: var(--app-success, #2faa5e); transition: fill 0.12s ease; }
 .rate-bar.rate-low { fill: var(--app-text-faint, #9aa3b2); }
-.rate-label { font-size: 11px; fill: var(--app-text-soft); }
-.rate-pct { font-size: 11px; font-weight: 600; fill: var(--app-success, #2faa5e); }
+.rate-label { @apply text-ui-caption; fill: var(--app-text-soft); }
+.rate-pct { @apply text-ui-caption font-semibold; fill: var(--app-success, #2faa5e); }
 .rate-pct.pct-low { fill: var(--app-text-muted); }
-.chart-empty { padding: 28px 12px; text-align: center; color: var(--app-text-muted); font-size: 0.84em; }
-.chart-range-label, .chart-hint { margin: 6px 0 0; font-size: 0.76em; color: var(--app-text-faint); }
+.chart-empty { padding: 28px 12px; @apply text-center text-muted-foreground text-ui-caption; }
+.chart-range-label, .chart-hint { margin: 6px 0 0; @apply text-ui-caption text-(--app-text-faint); }
 
-.usage-range-label { margin: 0; color: var(--app-text-muted); font-size: 0.8em; }
+.usage-range-label { margin: 0; @apply text-muted-foreground text-ui-caption; }
 
-.usage-table { border: 1px solid var(--app-border); border-radius: 10px; overflow: hidden; }
+.usage-table { border: 1px solid var(--app-border); @apply rounded-[10px]; overflow: hidden; }
 .usage-row {
   display: grid;
   grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));
   gap: 8px;
   padding: 9px 12px;
   align-items: center;
-  font-size: 0.83em;
+  @apply text-ui-caption;
 }
 .usage-row-header {
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-weight: 600;
-  font-size: 0.78em;
+  @apply [background:var(--app-panel-muted)] text-muted-foreground font-semibold text-ui-caption;
 }
 .usage-row-provider {
   border-top: 1px solid var(--app-border);
-  cursor: pointer;
-  font-weight: 500;
+  @apply cursor-pointer font-medium;
 }
-.usage-row-provider:hover { background: var(--app-panel-muted); }
-.usage-row-provider.expanded { background: var(--app-panel-muted); }
+.usage-row-provider:hover { @apply [background:var(--app-panel-muted)]; }
+.usage-row-provider.expanded { @apply [background:var(--app-panel-muted)]; }
 .usage-row-model {
   border-top: 1px solid var(--app-border);
   padding-left: 32px;
-  color: var(--app-text-soft);
-  font-size: 0.8em;
+  @apply text-(--app-text-soft) text-ui-caption;
 }
 
 .col-provider { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .provider-chevron {
-  font-size: 0.7em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   transition: transform 140ms ease;
   flex-shrink: 0;
 }
 .provider-chevron.expanded { transform: rotate(90deg); }
-.provider-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-name { overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
 .provider-model-count {
   margin-left: 4px;
-  font-size: 0.88em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   flex-shrink: 0;
 }
-.col-model-name { color: var(--app-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-bullet { color: var(--app-text-faint); }
+.col-model-name { @apply text-muted-foreground; overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
+.model-bullet { @apply text-(--app-text-faint); }
 
-.col-num { text-align: right; font-variant-numeric: tabular-nums; }
-.col-rate { font-weight: 500; }
-.rate-good { color: var(--app-success); }
+.col-num { @apply text-right; font-variant-numeric: tabular-nums; }
+.col-rate { @apply font-medium; }
+.rate-good { @apply text-(--app-success); }
 
 @media (max-width: 720px) {
   .usage-panel { padding: 14px 16px; }
   .usage-head { flex-direction: column; }
-  .usage-row { grid-template-columns: minmax(0, 1.6fr) repeat(5, minmax(0, 1fr)); font-size: 0.76em; }
+  .usage-row { grid-template-columns: minmax(0, 1.6fr) repeat(5, minmax(0, 1fr)); @apply text-ui-caption; }
   .line-chart { height: 180px; }
 }
 </style>

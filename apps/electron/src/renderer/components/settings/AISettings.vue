@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../ui/button/Button.vue'
 import { ref, watch } from 'vue'
 import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
 import { appUpdateState } from '../../utils/app-update-state'
@@ -86,7 +87,7 @@ watch(() => props.initialCategory, (category) => {
   <div class="settings-root">
     <!-- Left category nav -->
     <nav class="cat-nav">
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="cat in categories"
         :key="cat.id"
         :class="['cat-item', { active: activeCategoryId === cat.id }]"
@@ -99,7 +100,7 @@ watch(() => props.initialCategory, (category) => {
           class="cat-update-dot"
           :title="$t('appShell.updateAvailable')"
         />
-      </button>
+      </UiButton>
     </nav>
 
     <!-- Right content -->
@@ -126,11 +127,12 @@ watch(() => props.initialCategory, (category) => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .settings-root {
   display: flex;
   height: 100%;
-  background: var(--app-main-surface);
-  color: var(--app-text);
+  @apply [background:var(--app-main-surface)] text-foreground;
 }
 
 /* ── Left category nav ── */
@@ -151,25 +153,16 @@ watch(() => props.initialCategory, (category) => {
   gap: 10px;
   width: 100%;
   padding: 10px 14px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.88em;
-  cursor: pointer;
-  text-align: left;
+  @apply cursor-pointer;
   transition: background 0.12s, color 0.12s;
 }
 
 .cat-item:hover {
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .cat-item.active {
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-  font-weight: 600;
+  @apply text-ui-accent;
 }
 
 .cat-icon {
@@ -185,9 +178,9 @@ watch(() => props.initialCategory, (category) => {
 }
 
 .cat-label {
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 /* "update available" badge on the About nav entry */
@@ -196,9 +189,8 @@ watch(() => props.initialCategory, (category) => {
   height: 8px;
   margin-left: auto;
   flex-shrink: 0;
-  border-radius: 999px;
-  background: var(--app-success);
-  box-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
+  @apply rounded-[999px] [background:var(--app-success)];
+  box-shadow: none;
 }
 
 /* ── Right content area ── */

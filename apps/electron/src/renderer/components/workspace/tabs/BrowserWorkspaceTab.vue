@@ -124,13 +124,15 @@ defineExpose({
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .browser-workspace-tab {
   height: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   overflow: hidden;
 }
 </style>

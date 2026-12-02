@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -339,7 +340,7 @@ const stopReasonLabel = computed(() => {
                   <code v-if="diagnostic.code" class="diag-code">{{ diagnostic.code }}</code>
                   <span class="diag-location">{{ diagnosticLocation(diagnostic) }}</span>
                   <span class="diag-message">{{ diagnostic.message }}</span>
-                  <button
+                  <UiButton variant="ghost" size="sm"
                     v-if="diffFileForDiagnostic(diagnostic)"
                     type="button"
                     class="diag-action"
@@ -348,7 +349,7 @@ const stopReasonLabel = computed(() => {
                     @click="openDiffForDiagnostic(diagnostic)"
                   >
                     {{ t('chatUi.codingOpenDiff') }}
-                  </button>
+                  </UiButton>
                   <span
                     v-if="diagnostic.confidence != null"
                     class="diag-confidence"
@@ -379,22 +380,22 @@ const stopReasonLabel = computed(() => {
 
       <aside class="summary-panel">
         <div v-if="showRunActions" class="run-actions">
-          <button
+          <UiButton variant="ghost" size="sm"
             type="button"
             class="run-action"
             :disabled="!canCancelRun"
             @click="cancelRun"
           >
             {{ t('chatUi.codingCancelRun') }}
-          </button>
-          <button
+          </UiButton>
+          <UiButton variant="ghost" size="sm"
             type="button"
             class="run-action"
             :disabled="!canRetryRun"
             @click="retryRun"
           >
             {{ t('chatUi.codingRetryRun') }}
-          </button>
+          </UiButton>
         </div>
 
         <dl class="summary-definitions">
@@ -429,21 +430,21 @@ const stopReasonLabel = computed(() => {
                 <li v-for="(command, index) in status.commands" :key="`${command.program}-${index}`">
                   <div class="command-head">
                     <code class="command-line">{{ formatCommand(command) }}</code>
-                    <button
+                    <UiButton variant="ghost" size="sm"
                       type="button"
                       class="inline-action"
                       :aria-label="t('chatUi.codingCopyCommand')"
                       @click="copyText(formatCommand(command), `command-${index}`)"
                     >
                       {{ isCopied(`command-${index}`) ? t('chatUi.codingCopied') : t('chatUi.codingCopyCommand') }}
-                    </button>
+                    </UiButton>
                   </div>
                   <div class="command-meta">
                     <span>exit {{ formatExitCode(command) }}</span>
                     <span>{{ formatDuration(command.durationMs) }}</span>
                   </div>
                   <template v-if="hasCommandOutput(command)">
-                    <button
+                    <UiButton variant="ghost" size="row"
                       type="button"
                       class="raw-toggle"
                       :aria-expanded="isLogOpen(commandLogId(index))"
@@ -451,7 +452,7 @@ const stopReasonLabel = computed(() => {
                       @click="toggleLog(commandLogId(index))"
                     >
                       {{ t('chatUi.codingRawOutput') }}
-                    </button>
+                    </UiButton>
                     <pre
                       v-if="isLogOpen(commandLogId(index))"
                       :id="commandLogId(index)"
@@ -508,6 +509,8 @@ const stopReasonLabel = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .coding-status {
   display: flex;
   flex-direction: column;
@@ -515,8 +518,7 @@ const stopReasonLabel = computed(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--app-panel);
-  color: var(--app-text);
+  @apply [background:var(--app-panel)] text-foreground;
 }
 
 .cs-header {
@@ -526,7 +528,7 @@ const stopReasonLabel = computed(() => {
   gap: 16px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .cs-title {
@@ -535,19 +537,16 @@ const stopReasonLabel = computed(() => {
 
 .cs-title h1 {
   margin: 0;
-  font-size: 0.95rem;
+  @apply text-ui-body;
   font-weight: 650;
-  letter-spacing: -0.01em;
-  color: var(--app-text-strong);
+  letter-spacing: normal;
+  @apply text-(--app-text-strong);
 }
 
 .cs-summary-line {
   margin: 4px 0 0;
   overflow: hidden;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-muted-foreground text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .cs-header-meta {
@@ -565,31 +564,28 @@ const stopReasonLabel = computed(() => {
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.67rem;
-  font-weight: 600;
-  white-space: nowrap;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-semibold whitespace-nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .phase-badge[data-phase='complete'] {
   border-color: color-mix(in srgb, var(--app-success) 38%, var(--app-border));
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .phase-badge[data-phase='blocked'] {
   border-color: color-mix(in srgb, var(--app-danger) 38%, var(--app-border));
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .count-pill.danger {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .count-pill.warning {
-  color: var(--app-warning);
+  @apply text-(--app-warning);
 }
 
 .cs-empty {
@@ -599,8 +595,7 @@ const stopReasonLabel = computed(() => {
   justify-content: center;
   min-height: 0;
   padding: 28px;
-  color: var(--app-text-muted);
-  font-size: 0.82rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .cs-empty p {
@@ -621,7 +616,7 @@ const stopReasonLabel = computed(() => {
   padding: 16px 14px;
   overflow: auto;
   border-right: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .phase-list {
@@ -641,7 +636,7 @@ const stopReasonLabel = computed(() => {
      15px tick / 2). Keep the connector on that axis instead of left of it. */
   left: 11px;
   width: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   content: '';
 }
 
@@ -652,8 +647,7 @@ const stopReasonLabel = computed(() => {
   gap: 9px;
   min-height: 30px;
   padding: 2px 4px;
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .phase-tick {
@@ -663,27 +657,26 @@ const stopReasonLabel = computed(() => {
   width: 15px;
   height: 15px;
   border: 1px solid var(--app-border);
-  border-radius: 50%;
-  background: var(--app-panel-muted);
+  @apply rounded-[50%] [background:var(--app-panel-muted)];
 }
 
 .phase-item[data-state='completed'] .phase-tick {
   border-color: var(--app-success);
-  background: var(--app-success);
+  @apply [background:var(--app-success)];
 }
 
 .phase-item[data-state='completed'] .phase-label {
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .phase-item[data-state='current'] .phase-tick {
   border-color: var(--app-accent);
-  background: var(--app-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 16%, transparent);
+  @apply [background:var(--app-accent)];
+  box-shadow: none;
 }
 
 .phase-item[data-state='current'] .phase-label {
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
   font-weight: 650;
 }
 
@@ -697,8 +690,7 @@ const stopReasonLabel = computed(() => {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--app-border);
-  color: var(--app-text-muted);
-  font-size: 0.71rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .phase-meta-row {
@@ -709,9 +701,9 @@ const stopReasonLabel = computed(() => {
 }
 
 .phase-meta-row strong {
-  color: var(--app-text);
+  @apply text-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-weight: 600;
+  @apply font-semibold;
 }
 
 .diagnostics-panel {
@@ -723,19 +715,16 @@ const stopReasonLabel = computed(() => {
 
 .diagnostics-panel h2 {
   margin: 0 0 9px;
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  @apply text-muted-foreground text-ui-caption font-bold;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .panel-empty {
   margin: 0;
   padding: 14px 0;
   border-top: 1px solid var(--app-border);
-  color: var(--app-text-muted);
-  font-size: 0.78rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .diagnostic-group {
@@ -746,12 +735,11 @@ const stopReasonLabel = computed(() => {
   margin: 0;
   padding: 10px 0 4px;
   overflow: hidden;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .diagnostic-list {
@@ -771,7 +759,7 @@ const stopReasonLabel = computed(() => {
   align-items: start;
   padding: 6px 0;
   border-top: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  font-size: 0.76rem;
+  @apply text-ui-caption;
 }
 
 /* Low-confidence findings are advisory. Keep them visually separate from
@@ -782,7 +770,7 @@ const stopReasonLabel = computed(() => {
 }
 
 .diagnostic-row.is-suggestion .diag-message {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .suggestion-badge {
@@ -791,31 +779,28 @@ const stopReasonLabel = computed(() => {
   height: 17px;
   padding: 0 6px;
   border: 1px dashed color-mix(in srgb, var(--app-warning) 58%, transparent);
-  border-radius: 999px;
-  color: var(--app-warning);
-  font-size: 0.62rem;
+  @apply rounded-[999px] text-(--app-warning) text-ui-caption;
   font-weight: 650;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .severity-dot {
   width: 7px;
   height: 7px;
   margin-top: 5px;
-  border-radius: 50%;
-  background: var(--app-text-muted);
+  @apply rounded-[50%] [background:var(--app-text-muted)];
 }
 
 .severity-dot[data-severity='error'] {
-  background: var(--app-danger);
+  @apply [background:var(--app-danger)];
 }
 
 .severity-dot[data-severity='warning'] {
-  background: var(--app-warning);
+  @apply [background:var(--app-warning)];
 }
 
 .severity-dot[data-severity='info'] {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .diag-code,
@@ -828,49 +813,39 @@ const stopReasonLabel = computed(() => {
 .diag-code {
   padding: 1px 5px;
   border: 1px solid var(--app-border);
-  border-radius: 4px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
+  @apply rounded-[4px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
 }
 
 .diag-location {
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
-  white-space: nowrap;
+  @apply text-muted-foreground text-ui-caption whitespace-nowrap;
 }
 
 .diag-message {
   min-width: 0;
-  color: var(--app-text);
+  @apply text-foreground;
   overflow-wrap: anywhere;
 }
 
 .diag-confidence {
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
-  white-space: nowrap;
+  @apply text-muted-foreground text-ui-caption whitespace-nowrap;
 }
 
 .diag-confidence.is-suggestion {
-  color: var(--app-warning);
-  font-weight: 600;
+  @apply text-(--app-warning) font-semibold;
 }
 
 .diag-confidence.is-confident {
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .diag-raw {
   margin: 2px 0 0 16px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .diag-raw summary {
   width: fit-content;
-  cursor: pointer;
-  font-size: 0.69rem;
+  @apply cursor-pointer text-ui-caption;
 }
 
 .diag-raw pre {
@@ -879,10 +854,9 @@ const stopReasonLabel = computed(() => {
   padding: 8px;
   overflow: auto;
   border: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply [background:var(--app-panel-muted)] text-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.68rem;
+  @apply text-ui-caption;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -898,7 +872,7 @@ const stopReasonLabel = computed(() => {
   padding: 16px 14px 24px;
   overflow: auto;
   border-left: 1px solid var(--app-border);
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
 }
 
 .run-actions {
@@ -911,32 +885,16 @@ const stopReasonLabel = computed(() => {
 }
 
 .run-action {
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel);
-  color: var(--app-accent);
-  font: inherit;
-  font-size: 0.68rem;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .run-action:hover:not(:disabled) {
-  border-color: var(--app-accent);
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .run-action:disabled {
-  color: var(--app-text-muted);
-  cursor: not-allowed;
+  @apply text-muted-foreground cursor-not-allowed;
   opacity: 0.5;
-}
-
-.run-action:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 1px;
 }
 
 .summary-definitions {
@@ -962,8 +920,7 @@ const stopReasonLabel = computed(() => {
   display: flex;
   align-items: flex-start;
   gap: 5px;
-  color: var(--app-text-muted);
-  font-size: 0.64rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 650;
   line-height: 1.45;
 }
@@ -974,8 +931,7 @@ const stopReasonLabel = computed(() => {
 }
 
 .definition-row dd.mono {
-  color: var(--app-text);
-  font-size: 0.7rem;
+  @apply text-foreground text-ui-caption;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -988,18 +944,16 @@ const stopReasonLabel = computed(() => {
   height: 18px;
   padding: 0 5px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-panel);
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.63rem;
-  letter-spacing: 0;
+  @apply rounded-[999px] [background:var(--app-panel)] text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-value {
   margin: 0;
-  color: var(--app-text);
-  font-size: 0.75rem;
+  @apply text-foreground text-ui-caption;
   overflow-wrap: anywhere;
 }
 
@@ -1016,10 +970,7 @@ const stopReasonLabel = computed(() => {
 
 .path-list li {
   overflow: hidden;
-  color: var(--app-text-muted);
-  font-size: 0.69rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-muted-foreground text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .command-list li,
@@ -1028,7 +979,7 @@ const stopReasonLabel = computed(() => {
   gap: 4px;
   padding: 7px 0;
   border-top: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .command-list li:first-child,
@@ -1049,9 +1000,9 @@ const stopReasonLabel = computed(() => {
   display: block;
   flex: 1 1 auto;
   min-width: 0;
-  color: var(--app-text);
+  @apply text-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.69rem;
+  @apply text-ui-caption;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -1060,29 +1011,14 @@ const stopReasonLabel = computed(() => {
 .diag-action,
 .raw-toggle {
   flex: 0 0 auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--app-accent);
-  font: inherit;
-  font-size: 0.66rem;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .inline-action:hover,
 .diag-action:hover,
 .raw-toggle:hover {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: underline;
-}
-
-.inline-action:focus-visible,
-.diag-action:focus-visible,
-.raw-toggle:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-  border-radius: 2px;
 }
 
 .raw-toggle {
@@ -1096,11 +1032,9 @@ const stopReasonLabel = computed(() => {
   padding: 8px;
   overflow: auto;
   border: 1px solid var(--app-border);
-  border-radius: 5px;
-  background: var(--app-panel);
-  color: var(--app-text);
+  @apply rounded-[5px] [background:var(--app-panel)] text-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.67rem;
+  @apply text-ui-caption;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1109,9 +1043,9 @@ const stopReasonLabel = computed(() => {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.64rem;
+  @apply text-ui-caption;
 }
 
 .dependency-head {
@@ -1119,26 +1053,23 @@ const stopReasonLabel = computed(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .dependency-kind {
-  color: var(--app-text-muted);
-  font-size: 0.62rem;
+  @apply text-muted-foreground text-ui-caption;
   text-transform: lowercase;
 }
 
 .dependency-message {
   margin: 0;
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
   overflow-wrap: anywhere;
 }
 
 .repair-list {
   padding-left: 17px;
-  color: var(--app-text);
-  font-size: 0.72rem;
+  @apply text-foreground text-ui-caption;
   list-style: decimal;
 }
 

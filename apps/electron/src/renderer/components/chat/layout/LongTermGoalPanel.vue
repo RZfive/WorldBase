@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
@@ -821,7 +827,7 @@ watch(
     <div v-if="!goal" class="goal-empty">
       <h2>{{ $t('chatUi.longTermGoals') }}</h2>
       <p>{{ $t('chatUi.longTermGoalEmptyDetail') }}</p>
-      <button type="button" class="goal-primary-btn" @click="openCreateDialog">{{ $t('chatUi.newLongTermGoal') }}</button>
+      <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="openCreateDialog">{{ $t('chatUi.newLongTermGoal') }}</UiButton>
     </div>
 
     <template v-else>
@@ -834,17 +840,17 @@ watch(
             <span>{{ $t('chatUi.nextReview') }} {{ formatTime(goal.nextReviewAt) }}</span>
           </div>
           <div class="goal-title-row">
-            <input
-              v-if="editingTitle"
+            <UiInput as-child v-if="editingTitle"><input
+
               v-model="titleDraft"
               class="goal-title-input"
               type="text"
               @keydown.enter.prevent="commitTitle"
               @keydown.escape.prevent="editingTitle = false; titleDraft = goal.title"
               @blur="commitTitle"
-            >
+            ></UiInput>
             <h1 v-else>{{ goal.title }}</h1>
-            <button type="button" class="goal-icon-btn" :title="$t('chatUi.editGoalTitle')" @click="startTitleEdit">✎</button>
+            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-icon-btn" :title="$t('chatUi.editGoalTitle')" @click="startTitleEdit"><UiIcon name="pencil" /></UiButton>
           </div>
         </div>
         <div class="goal-actions">
@@ -856,26 +862,26 @@ watch(
             :title="$t('chatUi.executionProvider')"
             @select="handleProviderModelSelect"
           />
-          <button type="button" class="goal-ghost-btn" @click="activeDialog = 'adjust'">{{ $t('chatUi.quickAdjustGoal') }}</button>
-          <button type="button" class="goal-ghost-btn" @click="activeDialog = 'memory'">{{ $t('chatUi.goalMemory') }}</button>
-          <button type="button" class="goal-ghost-btn" @click="openProjectsDialog()">{{ $t('chatUi.bindProjects') }}<span v-if="(goal.targetProjectIds || []).length" class="goal-btn-badge">{{ (goal.targetProjectIds || []).length }}</span></button>
-          <button type="button" class="goal-ghost-btn" @click="openSkillsDialog()">{{ $t('chatUi.bindSkills') }}<span v-if="(goal.selectedSkillIds || []).length" class="goal-btn-badge">{{ (goal.selectedSkillIds || []).length }}</span></button>
-          <button type="button" class="goal-ghost-btn" @click="emit('runNow', goal.id)">{{ $t('chatUi.runNowOnce') }}</button>
-          <button v-if="goal.status === 'paused'" type="button" class="goal-ghost-btn" @click="emit('resume', goal)">{{ $t('chatUi.resumeContinuousGoal') }}</button>
-          <button v-else type="button" class="goal-ghost-btn" @click="emit('pause', goal)">{{ $t('chatUi.pauseGoal') }}</button>
-          <button type="button" class="goal-danger-btn" @click="confirmDeleteGoal">{{ $t('chatUi.deleteLongTermGoal') }}</button>
+          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="activeDialog = 'adjust'">{{ $t('chatUi.quickAdjustGoal') }}</UiButton>
+          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="activeDialog = 'memory'">{{ $t('chatUi.goalMemory') }}</UiButton>
+          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="openProjectsDialog()">{{ $t('chatUi.bindProjects') }}<span v-if="(goal.targetProjectIds || []).length" class="goal-btn-badge">{{ (goal.targetProjectIds || []).length }}</span></UiButton>
+          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="openSkillsDialog()">{{ $t('chatUi.bindSkills') }}<span v-if="(goal.selectedSkillIds || []).length" class="goal-btn-badge">{{ (goal.selectedSkillIds || []).length }}</span></UiButton>
+          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="emit('runNow', goal.id)">{{ $t('chatUi.runNowOnce') }}</UiButton>
+          <UiButton variant="ghost" size="sm" v-if="goal.status === 'paused'" type="button" class="goal-ghost-btn" @click="emit('resume', goal)">{{ $t('chatUi.resumeContinuousGoal') }}</UiButton>
+          <UiButton variant="ghost" size="sm" v-else type="button" class="goal-ghost-btn" @click="emit('pause', goal)">{{ $t('chatUi.pauseGoal') }}</UiButton>
+          <UiButton variant="destructive" size="sm" type="button" class="goal-danger-btn" @click="confirmDeleteGoal">{{ $t('chatUi.deleteLongTermGoal') }}</UiButton>
         </div>
       </header>
 
       <main class="goal-content">
         <section class="goal-overview-grid">
-          <button type="button" class="goal-summary-card" @click="activeDialog = 'report'">
+          <UiButton variant="ghost" size="row" type="button" class="goal-summary-card" @click="activeDialog = 'report'">
             <div class="goal-section-head">
               <h2>{{ $t('chatUi.latestTaskReport') }}</h2>
               <span>{{ $t('chatUi.openFullMarkdown') }}</span>
             </div>
             <p>{{ reportPreview }}</p>
-          </button>
+          </UiButton>
 
           <section class="goal-summary-card goal-next-card">
             <div class="goal-section-head">
@@ -897,7 +903,7 @@ watch(
               <span>{{ openInterventions.length }}</span>
             </div>
             <div v-if="openInterventions.length > 0" class="goal-intervention-list">
-              <button
+              <UiButton variant="ghost" size="row"
                 v-for="intervention in openInterventions"
                 :key="intervention.id"
                 type="button"
@@ -906,7 +912,7 @@ watch(
               >
                 <strong>{{ intervention.title }}</strong>
                 <span>{{ priorityLabel(priorityForIntervention(intervention)) }} · {{ intervention.summary }}</span>
-              </button>
+              </UiButton>
             </div>
             <p v-else class="goal-muted">{{ $t('chatUi.noNeedToAct') }}</p>
           </section>
@@ -920,14 +926,14 @@ watch(
               <span>{{ filteredRuns.length }} / {{ runs.length }}</span>
             </div>
             <div class="goal-activity-tools">
-              <button type="button" class="goal-ghost-btn compact" @click="runDateFilter = ''">{{ $t('chatUi.activityFilterAll') }}</button>
-              <button type="button" class="goal-ghost-btn compact" @click="runDateFilter = todayKey()">{{ $t('chatUi.activityFilterToday') }}</button>
-              <input
+              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" @click="runDateFilter = ''">{{ $t('chatUi.activityFilterAll') }}</UiButton>
+              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" @click="runDateFilter = todayKey()">{{ $t('chatUi.activityFilterToday') }}</UiButton>
+              <UiInput as-child><input
                 v-model="runDateFilter"
                 class="goal-date-input"
                 type="date"
                 :list="allDateKeys.length > 0 ? 'goal-activity-dates' : undefined"
-              >
+              ></UiInput>
               <datalist id="goal-activity-dates">
                 <option v-for="date in allDateKeys" :key="date" :value="date" />
               </datalist>
@@ -936,7 +942,7 @@ watch(
           <div v-if="runs.length === 0" class="goal-muted">{{ $t('chatUi.noGoalActivity') }}</div>
           <div v-else-if="filteredRuns.length === 0" class="goal-muted">{{ $t('chatUi.noGoalActivityForDate') }}</div>
           <div v-else class="goal-activity-list">
-            <button
+            <UiButton variant="ghost" size="row"
               v-for="run in pagedRuns"
               :key="run.id"
               type="button"
@@ -946,12 +952,12 @@ watch(
               <time>{{ formatTime(run.startedAt) }}</time>
               <strong>{{ runTitle(run) }}</strong>
               <span>{{ runSummary(run) }}</span>
-            </button>
+            </UiButton>
           </div>
           <div v-if="filteredRuns.length > RUN_PAGE_SIZE" class="goal-pagination">
-            <button type="button" class="goal-ghost-btn compact" :disabled="runPage <= 1" @click="runPage -= 1">{{ $t('chatUi.previousPage') }}</button>
+            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" :disabled="runPage <= 1" @click="runPage -= 1">{{ $t('chatUi.previousPage') }}</UiButton>
             <span>{{ runPage }} / {{ runPageCount }}</span>
-            <button type="button" class="goal-ghost-btn compact" :disabled="runPage >= runPageCount" @click="runPage += 1">{{ $t('chatUi.nextPage') }}</button>
+            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" :disabled="runPage >= runPageCount" @click="runPage += 1">{{ $t('chatUi.nextPage') }}</UiButton>
           </div>
         </section>
 
@@ -980,8 +986,8 @@ watch(
           <article v-for="change in draftChangeSets" :key="change.id" class="goal-change">
             <p>{{ change.summary }}</p>
             <div>
-              <button type="button" class="goal-primary-btn" @click="emit('applyChangeSet', change.id)">{{ $t('chatUi.applyChange') }}</button>
-              <button type="button" class="goal-ghost-btn" @click="emit('cancelChangeSet', change.id)">{{ $t('common.cancel') }}</button>
+              <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="emit('applyChangeSet', change.id)">{{ $t('chatUi.applyChange') }}</UiButton>
+              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="emit('cancelChangeSet', change.id)">{{ $t('common.cancel') }}</UiButton>
             </div>
           </article>
         </section>
@@ -1011,14 +1017,14 @@ watch(
         @close="closeDialog"
       >
         <template #header-actions>
-          <button
+          <UiButton variant="ghost" size="sm"
             type="button"
             class="goal-ghost-btn compact goal-memory-compact-btn"
             :disabled="memoryCompacting"
             @click="compactMemory"
           >
             {{ memoryCompacting ? $t('chatUi.goalMemoryCompacting') : $t('chatUi.compactGoalMemory') }}
-          </button>
+          </UiButton>
         </template>
         <template #messages>
           <div class="goal-memory-panel">
@@ -1063,7 +1069,7 @@ watch(
                 <pre v-else class="goal-memory-card-full">{{ memoryDetailText(memory) }}</pre>
                 <footer>
                   <span>{{ formatTime(memory.updatedAt) }}</span>
-                  <button
+                  <UiButton variant="destructive" size="sm"
                     type="button"
                     class="goal-memory-delete-btn"
                     @click.stop="deleteMemory(memory)"
@@ -1071,7 +1077,7 @@ watch(
                     @keydown.space.stop
                   >
                     {{ $t('common.delete') }}
-                  </button>
+                  </UiButton>
                 </footer>
               </article>
             </div>
@@ -1117,7 +1123,7 @@ watch(
           <div v-for="question in selectedIntervention.questions" :key="question.id" class="goal-question">
             <strong>{{ question.question }}</strong>
             <div>
-              <button
+              <UiButton variant="secondary" size="sm"
                 v-for="option in question.options"
                 :key="option"
                 type="button"
@@ -1125,30 +1131,30 @@ watch(
                 @click="chooseAnswer(question.id, option)"
               >
                 {{ option }}
-              </button>
+              </UiButton>
             </div>
-            <input
+            <UiInput as-child><input
               :value="customAnswers[question.id] || ''"
               type="text"
               :placeholder="$t('chatUi.goalCustomAnswer')"
               @input="updateCustomAnswer(question.id, ($event.target as HTMLInputElement).value)"
-            >
+            ></UiInput>
           </div>
-          <button type="button" class="goal-primary-btn" @click="submitIntervention">{{ $t('chatUi.submitDecision') }}</button>
+          <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="submitIntervention">{{ $t('chatUi.submitDecision') }}</UiButton>
         </div>
       </GoalConversationDialog>
     </template>
 
     <!-- Bind projects dialog (multi-select) -->
     <Teleport to="body">
-      <div v-if="activeDialog === 'projects'" class="goal-dialog-backdrop" @click.self="closeDialog">
-        <section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
+      <UiDialogFrame :escape-dismiss="false" :open="Boolean(activeDialog === 'projects')" @close="closeDialog"><template #title v-if="activeDialog === 'projects'">{{ $t('chatUi.bindProjects') }}</template><div v-if="activeDialog === 'projects'" class="goal-dialog-backdrop" @click.self="closeDialog">
+        <UiDialogSurface><section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
           <header class="goal-dialog-head">
             <div>
               <h2>{{ $t('chatUi.bindProjects') }}</h2>
               <p>{{ $t('chatUi.bindProjectsHint') }}</p>
             </div>
-            <button type="button" class="goal-dialog-close" @click="closeDialog">×</button>
+            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-dialog-close" @click="closeDialog">×</UiButton>
           </header>
           <div class="goal-projects-list">
             <div v-if="projectsLoading" class="goal-projects-empty">{{ $t('common.loading') }}</div>
@@ -1159,33 +1165,33 @@ watch(
               class="goal-project-item"
               :class="{ active: selectedProjectIds.has(p.id) }"
             >
-              <input
+              <UiCheckbox as-child><input
                 type="checkbox"
                 :checked="selectedProjectIds.has(p.id)"
                 @change="toggleProjectBinding(p.id)"
-              >
+              ></UiCheckbox>
               <span class="goal-project-name">{{ p.name }}</span>
               <span class="goal-project-id">{{ p.id }}</span>
             </label>
           </div>
           <footer class="goal-projects-foot">
-            <button type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</button>
-            <button type="button" class="goal-primary-btn" @click="saveProjectBindings">{{ $t('common.save') }}</button>
+            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</UiButton>
+            <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="saveProjectBindings">{{ $t('common.save') }}</UiButton>
           </footer>
-        </section>
-      </div>
+        </section></UiDialogSurface>
+      </div></UiDialogFrame>
     </Teleport>
 
     <!-- Bind skills dialog (multi-select) -->
     <Teleport to="body">
-      <div v-if="activeDialog === 'skills'" class="goal-dialog-backdrop" @click.self="closeDialog">
-        <section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
+      <UiDialogFrame :escape-dismiss="false" :open="Boolean(activeDialog === 'skills')" @close="closeDialog"><template #title v-if="activeDialog === 'skills'">{{ $t('chatUi.bindSkills') }}</template><div v-if="activeDialog === 'skills'" class="goal-dialog-backdrop" @click.self="closeDialog">
+        <UiDialogSurface><section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
           <header class="goal-dialog-head">
             <div>
               <h2>{{ $t('chatUi.bindSkills') }}</h2>
               <p>{{ $t('chatUi.bindSkillsHint') }}</p>
             </div>
-            <button type="button" class="goal-dialog-close" @click="closeDialog">×</button>
+            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-dialog-close" @click="closeDialog">×</UiButton>
           </header>
           <div class="goal-projects-list">
             <div v-if="skillsLoading" class="goal-projects-empty">{{ $t('common.loading') }}</div>
@@ -1196,21 +1202,21 @@ watch(
               class="goal-project-item"
               :class="{ active: selectedSkillIds.has(s.id) }"
             >
-              <input
+              <UiCheckbox as-child><input
                 type="checkbox"
                 :checked="selectedSkillIds.has(s.id)"
                 @change="toggleSkillBinding(s.id)"
-              >
+              ></UiCheckbox>
               <span class="goal-project-name">{{ s.name }}</span>
               <span v-if="s.description" class="goal-project-id">{{ s.description }}</span>
             </label>
           </div>
           <footer class="goal-projects-foot">
-            <button type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</button>
-            <button type="button" class="goal-primary-btn" @click="saveSkillBindings">{{ $t('common.save') }}</button>
+            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</UiButton>
+            <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="saveSkillBindings">{{ $t('common.save') }}</UiButton>
           </footer>
-        </section>
-      </div>
+        </section></UiDialogSurface>
+      </div></UiDialogFrame>
     </Teleport>
 
     <GoalConversationDialog
@@ -1242,6 +1248,8 @@ watch(
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .goal-panel {
   height: 100%;
   min-height: 0;
@@ -1250,8 +1258,7 @@ watch(
   display: flex;
   flex-direction: column;
   padding: 18px;
-  background: var(--app-chat-canvas);
-  color: var(--app-text);
+  @apply [background:var(--app-chat-canvas)] text-foreground;
 }
 
 .goal-empty {
@@ -1261,7 +1268,7 @@ watch(
   justify-content: center;
   gap: 12px;
   flex-direction: column;
-  text-align: center;
+  @apply text-center;
 }
 
 .goal-titlebar,
@@ -1294,20 +1301,13 @@ watch(
 .goal-title-row h1 {
   min-width: 0;
   margin: 0;
-  font-size: 1.38rem;
-  letter-spacing: 0;
+  @apply text-ui-dialog;
+  letter-spacing: normal;
   overflow-wrap: anywhere;
 }
 
 .goal-title-input {
   width: min(560px, 100%);
-  height: 36px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  padding: 0 10px;
-  font-size: 1rem;
 }
 
 .goal-kicker,
@@ -1316,12 +1316,11 @@ watch(
 .goal-next-list small,
 .goal-activity-list time,
 .goal-pagination {
-  color: var(--app-text-muted);
-  font-size: 0.78rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .goal-next-list small {
-  font-size: 0.71rem;
+  @apply text-ui-caption;
   line-height: 1.25;
 }
 
@@ -1335,7 +1334,7 @@ watch(
 .goal-status-dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: #16a34a;
 }
 
@@ -1379,9 +1378,6 @@ watch(
 .goal-summary-card,
 .goal-card {
   min-width: 0;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
   padding: 10px;
 }
 
@@ -1393,28 +1389,20 @@ watch(
 }
 
 button.goal-summary-card {
-  text-align: left;
-  color: var(--app-text);
-  cursor: pointer;
-}
-
-button.goal-summary-card:hover,
-.goal-intervention-item:hover,
-.goal-activity-list button:hover {
-  border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border));
+  @apply cursor-pointer;
 }
 
 .goal-summary-card p,
 .goal-change p {
   margin: 0;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   line-height: 1.42;
   flex: 1;
   display: -webkit-box;
   -webkit-line-clamp: 6;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  font-size: 0.79rem;
+  @apply text-ui-caption;
 }
 
 .goal-section-head {
@@ -1427,8 +1415,8 @@ button.goal-summary-card:hover,
 
 .goal-section-head h2 {
   margin: 0;
-  font-size: 0.94rem;
-  letter-spacing: 0;
+  @apply text-ui-body;
+  letter-spacing: normal;
 }
 
 .goal-next-list {
@@ -1445,7 +1433,7 @@ button.goal-summary-card:hover,
 
 .goal-next-list span {
   display: block;
-  font-size: 0.76rem;
+  @apply text-ui-caption;
   line-height: 1.35;
 }
 
@@ -1459,14 +1447,9 @@ button.goal-summary-card:hover,
 }
 
 .goal-intervention-item {
-  border: 1px solid var(--app-border);
   border-left-width: 4px;
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  text-align: left;
   padding: 6px 8px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .goal-intervention-item strong,
@@ -1477,13 +1460,12 @@ button.goal-summary-card:hover,
 
 .goal-intervention-item span {
   margin-top: 3px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.3;
 }
 
 .goal-intervention-item strong {
-  font-size: 0.82rem;
+  @apply text-ui-caption;
   line-height: 1.3;
 }
 
@@ -1519,16 +1501,6 @@ button.goal-summary-card:hover,
   gap: 6px;
 }
 
-.goal-date-input {
-  height: 30px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  padding: 0 8px;
-  font-size: 0.78rem;
-}
-
 .goal-activity-list {
   display: flex;
   flex-direction: column;
@@ -1540,33 +1512,13 @@ button.goal-summary-card:hover,
 .goal-activity-list button {
   display: grid;
   grid-template-columns: 118px 132px minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-  min-height: 44px;
-  text-align: left;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--app-panel-muted) 48%, transparent);
-  color: var(--app-text);
-  cursor: pointer;
-  padding: 8px 10px;
-}
-
-.goal-activity-list button.running {
-  border-color: color-mix(in srgb, #2563eb 42%, var(--app-border));
-  background: color-mix(in srgb, #2563eb 8%, var(--app-panel-muted));
-}
-
-.goal-activity-list button.failed {
-  border-color: color-mix(in srgb, #dc2626 36%, var(--app-border));
-  background: color-mix(in srgb, #dc2626 7%, var(--app-panel-muted));
+  @apply cursor-pointer;
 }
 
 .goal-activity-list span {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .goal-pagination {
@@ -1581,41 +1533,18 @@ button.goal-summary-card:hover,
 .goal-ghost-btn,
 .goal-danger-btn,
 .goal-icon-btn {
-  min-height: 32px;
-  border-radius: 8px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  cursor: pointer;
-  font-size: 0.82rem;
-}
-
-.goal-primary-btn {
-  color: #fff;
-  background: var(--app-accent);
-}
-
-.goal-ghost-btn,
-.goal-icon-btn {
-  color: var(--app-text);
-  background: color-mix(in srgb, var(--app-panel) 86%, transparent);
-  border-color: var(--app-border);
-}
-
-.goal-ghost-btn.compact {
-  min-height: 30px;
-  padding: 0 8px;
-  font-size: 0.76rem;
+  @apply cursor-pointer;
 }
 
 .goal-primary-btn:disabled,
 .goal-ghost-btn:disabled {
   opacity: 0.45;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .goal-memory-compact-btn {
   flex: 0 0 auto;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .goal-memory-panel {
@@ -1642,10 +1571,10 @@ button.goal-summary-card:hover,
   flex-direction: column;
   gap: 8px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  @apply rounded-sm;
   padding: 10px;
   background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
 }
 
@@ -1664,7 +1593,7 @@ button.goal-summary-card:hover,
   grid-column: span 2;
   min-height: 260px;
   border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+  box-shadow: none;
 }
 
 .goal-memory-card header,
@@ -1674,43 +1603,38 @@ button.goal-summary-card:hover,
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .goal-memory-card header span {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .goal-memory-card header strong {
   flex: 0 0 auto;
-  color: var(--app-accent);
-  font-size: 0.72rem;
+  @apply text-ui-accent text-ui-caption;
 }
 
 .goal-memory-card h3 {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.9rem;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
   line-height: 1.35;
-  letter-spacing: 0;
+  letter-spacing: normal;
 }
 
 .goal-memory-card p {
   margin: 0;
   flex: 1 1 auto;
   overflow: hidden;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   display: -webkit-box;
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
-  font-size: 0.78rem;
+  @apply text-ui-caption;
   line-height: 1.45;
 }
 
@@ -1722,13 +1646,13 @@ button.goal-summary-card:hover,
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--app-text);
+  @apply text-foreground;
   font: inherit;
-  font-size: 0.82rem;
+  @apply text-ui-caption;
   line-height: 1.55;
   background: color-mix(in srgb, var(--app-chat-canvas) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--app-border) 78%, transparent);
-  border-radius: 8px;
+  @apply rounded-sm;
   padding: 10px;
 }
 
@@ -1739,24 +1663,12 @@ button.goal-summary-card:hover,
 .goal-memory-card footer span {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .goal-memory-delete-btn {
   flex: 0 0 auto;
-  border: 1px solid color-mix(in srgb, #dc2626 30%, var(--app-border));
-  border-radius: 8px;
-  background: color-mix(in srgb, #dc2626 7%, var(--app-panel));
-  color: #b91c1c;
-  padding: 4px 8px;
-  font-size: 0.72rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.goal-memory-delete-btn:hover {
-  background: color-mix(in srgb, #dc2626 12%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 @media (max-width: 860px) {
@@ -1770,8 +1682,7 @@ button.goal-summary-card:hover,
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--app-text-muted);
-  font-size: 0.86rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .goal-memory-compacting {
@@ -1786,10 +1697,10 @@ button.goal-summary-card:hover,
 .goal-memory-progress-card {
   width: min(520px, 100%);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  @apply rounded-sm;
   background: color-mix(in srgb, var(--app-panel) 94%, transparent);
   padding: 16px;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+  box-shadow: none;
 }
 
 .goal-memory-progress-head {
@@ -1798,27 +1709,26 @@ button.goal-summary-card:hover,
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
-  font-size: 0.86rem;
+  @apply text-ui-caption;
 }
 
 .goal-memory-progress-head strong {
   min-width: 0;
-  color: var(--app-text);
+  @apply text-foreground;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .goal-memory-progress-head span {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-variant-numeric: tabular-nums;
 }
 
 .goal-memory-progress-track {
   height: 8px;
   overflow: hidden;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-border) 68%, transparent);
 }
 
@@ -1832,8 +1742,7 @@ button.goal-summary-card:hover,
 
 .goal-memory-progress-card p {
   margin: 12px 0 0;
-  color: var(--app-text-muted);
-  font-size: 0.82rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.45;
 }
 
@@ -1849,15 +1758,8 @@ button.goal-summary-card:hover,
   background: #dc2626;
 }
 
-.goal-danger-btn {
-  color: #b91c1c;
-  border-color: color-mix(in srgb, #dc2626 36%, var(--app-border));
-  background: color-mix(in srgb, #dc2626 8%, var(--app-panel));
-}
-
 .goal-icon-btn {
   width: 32px;
-  padding: 0;
 }
 
 .goal-change {
@@ -1903,28 +1805,12 @@ button.goal-summary-card:hover,
 }
 
 .goal-question button {
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  padding: 6px 10px;
-  cursor: pointer;
-}
-
-.goal-question button.active {
-  border-color: var(--app-accent-strong);
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .goal-question input {
   width: 100%;
   box-sizing: border-box;
-  height: 34px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  padding: 0 10px;
 }
 
 @media (max-width: 1120px) {
@@ -1973,9 +1859,8 @@ button.goal-summary-card:hover,
   display: flex;
   flex-direction: column;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-chat-canvas);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.36);
+  @apply rounded-[10px] [background:var(--app-chat-canvas)];
+  box-shadow: none;
 }
 .goal-projects-dialog .goal-dialog-head {
   display: flex;
@@ -1985,15 +1870,11 @@ button.goal-summary-card:hover,
   padding: 16px 18px;
   border-bottom: 1px solid var(--app-border);
 }
-.goal-projects-dialog .goal-dialog-head h2 { margin: 0; font-size: 1.02rem; }
-.goal-projects-dialog .goal-dialog-head p { margin: 4px 0 0; color: var(--app-text-muted); font-size: 0.82rem; }
+.goal-projects-dialog .goal-dialog-head h2 { margin: 0; @apply text-ui-section; }
+.goal-projects-dialog .goal-dialog-head p { margin: 4px 0 0; @apply text-muted-foreground text-ui-caption; }
 .goal-dialog-close {
-  width: 32px; height: 32px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  cursor: pointer;
+  width: 32px;
+  @apply cursor-pointer;
 }
 .goal-projects-list {
   flex: 1;
@@ -2004,22 +1885,21 @@ button.goal-summary-card:hover,
   flex-direction: column;
   gap: 6px;
 }
-.goal-projects-empty { padding: 24px 8px; text-align: center; color: var(--app-text-muted); }
+.goal-projects-empty { padding: 24px 8px; @apply text-center text-muted-foreground; }
 .goal-project-item {
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  cursor: pointer;
+  @apply rounded-sm cursor-pointer;
   transition: all 0.12s ease;
 }
-.goal-project-item:hover { background: var(--app-panel-muted); }
+.goal-project-item:hover { @apply [background:var(--app-panel-muted)]; }
 .goal-project-item.active { border-color: var(--app-accent); background: var(--app-accent-soft, var(--app-panel-muted)); }
 .goal-project-item input { flex-shrink: 0; }
-.goal-project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.goal-project-id { font-size: 0.74em; color: var(--app-text-faint); font-family: var(--app-font-mono, monospace); }
+.goal-project-name { flex: 1; min-width: 0; overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
+.goal-project-id { @apply text-ui-caption text-(--app-text-faint); font-family: var(--app-font-mono, monospace); }
 .goal-projects-foot {
   display: flex;
   justify-content: flex-end;
@@ -2028,23 +1908,15 @@ button.goal-summary-card:hover,
   border-top: 1px solid var(--app-border);
 }
 .goal-primary-btn {
-  padding: 7px 16px;
-  border: none;
-  border-radius: 8px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.86em;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 .goal-primary-btn:hover { filter: brightness(1.08); }
 .goal-btn-badge {
   margin-left: 5px;
   padding: 0 6px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: var(--app-accent-soft, var(--app-panel-muted));
-  color: var(--app-accent);
-  font-size: 0.82em;
-  font-weight: 600;
+  @apply text-ui-accent text-ui-caption font-semibold;
 }
 
 /* ── Activity + 24h schedule row ── */
@@ -2064,7 +1936,7 @@ button.goal-summary-card:hover,
 }
 .goal-upcoming {
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  @apply rounded-sm;
   background: color-mix(in srgb, var(--app-panel) 92%, transparent);
   padding: 10px;
   min-width: 0;
@@ -2074,8 +1946,7 @@ button.goal-summary-card:hover,
   overflow: hidden;
 }
 .goal-upcoming-replan {
-  color: var(--app-accent);
-  font-size: 0.76rem;
+  @apply text-ui-accent text-ui-caption;
   margin-bottom: 6px;
 }
 .goal-upcoming-list {
@@ -2099,17 +1970,15 @@ button.goal-summary-card:hover,
   border-left-color: var(--app-border);
 }
 .goal-upcoming-list time {
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 .goal-upcoming-list strong {
-  font-size: 0.78rem;
+  @apply text-ui-caption;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
 .goal-upcoming-list small {
-  color: var(--app-text-muted);
-  font-size: 0.7rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.25;
 }
 </style>

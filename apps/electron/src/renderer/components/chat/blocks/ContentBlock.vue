@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
@@ -775,7 +776,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
 
-          <button
+          <UiButton variant="ghost" size="row"
             v-else-if="part.type === 'image_url' && part.image_url?.url"
             class="message-image-card"
             type="button"
@@ -783,35 +784,35 @@ onBeforeUnmount(() => {
           >
             <img :src="part.image_url.url" class="message-image" v-stable-image />
             <span class="message-image-action">{{ $t('chatUi.viewLargeImage') }}</span>
-          </button>
+          </UiButton>
         </template>
       </div>
 
       <div v-if="canExport" class="message-export-bar" data-export-ignore="true">
-        <button
+        <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
           :disabled="copyExportState === 'pending'"
           @click="copyMessageContent"
         >
           {{ getExportLabel('copy') }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
           :disabled="markdownExportState === 'pending'"
           @click="exportMarkdown"
         >
           {{ getExportLabel('md') }}
-        </button>
-        <button
+        </UiButton>
+        <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
           :disabled="imageExportState === 'pending'"
           @click="exportLongImage"
         >
           {{ getExportLabel('image') }}
-        </button>
+        </UiButton>
       </div>
     </template>
     <div v-else class="message-placeholder">
@@ -831,7 +832,7 @@ onBeforeUnmount(() => {
       <div class="chat-annotation-bubble-head">
         <span class="chat-annotation-bubble-badge">{{ activeAnnotationTurn?.mode === 'detailed' ? $t('chatUi.quickAskModeDetailed') : $t('chatUi.quickAskModeQuick') }}</span>
         <span class="chat-annotation-bubble-hint">{{ activeAnnotationTurn?.status === 'generating' ? $t('chatUi.quickAskThinking') : $t('chatUi.quickAskThreadHint') }}</span>
-        <button class="chat-annotation-bubble-remove" type="button" @click.stop="removeActiveAnnotation" :title="$t('chatUi.removeAnnotation')">✕</button>
+        <UiButton variant="ghost" size="icon-sm" class="chat-annotation-bubble-remove" type="button" @click.stop="removeActiveAnnotation" :title="$t('chatUi.removeAnnotation')">✕</UiButton>
       </div>
       <p class="chat-annotation-bubble-question">{{ activeAnnotationTurn?.question }}</p>
       <div v-if="activeAnnotationTurn?.status === 'generating'" class="chat-annotation-bubble-loading">
@@ -845,14 +846,17 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-output {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
   max-width: 100%;
   padding: 0;
-  color: var(--app-text-soft);
-  font-size: 1em;
+  @apply text-(--app-text-soft) text-ui-body;
+  color: color-mix(in srgb, var(--app-text-soft) 86%, var(--app-text-muted));
+  font-weight: 480;
   line-height: 1.68;
   overflow-wrap: anywhere;
 }
@@ -862,10 +866,9 @@ onBeforeUnmount(() => {
   max-width: min(100%, var(--chat-user-bubble-max, 640px));
   margin-left: auto;
   padding: 7px 11px;
-  border: 1px solid var(--chat-bubble-user-border);
-  border-radius: 13px 13px 4px 13px;
-  background: var(--chat-bubble-user-bg);
-  color: var(--app-text-strong);
+  border: 0;
+  border-radius: 12px 12px 4px 12px;
+  @apply [background:var(--ui-chat-bubble)] text-(--app-text-strong);
   box-shadow: none;
 }
 
@@ -874,7 +877,7 @@ onBeforeUnmount(() => {
 }
 
 .message-placeholder {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   min-width: 160px;
 }
 
@@ -901,9 +904,8 @@ onBeforeUnmount(() => {
   height: 1em;
   margin-left: 3px;
   vertical-align: -0.15em;
-  border-radius: 2px;
-  background: var(--app-sig);
-  box-shadow: 0 0 10px var(--app-accent-glow), 0 0 4px var(--app-accent-glow);
+  @apply rounded-[2px] [background:var(--app-sig)];
+  box-shadow: none;
   animation: stream-caret-breathe 1.1s ease-in-out infinite;
 }
 
@@ -916,8 +918,7 @@ onBeforeUnmount(() => {
   left: 50%;
   width: 3px;
   height: 3px;
-  border-radius: 50%;
-  background: var(--app-accent);
+  @apply rounded-[50%] [background:var(--app-accent)];
   /* No `filter: blur()` here: a filter on a transform-animated element adds a
      GPU filter pass per frame for a 3px dot nobody can see sharpened. */
   pointer-events: none;
@@ -930,7 +931,7 @@ onBeforeUnmount(() => {
 .message-text :deep(.stream-caret)::after {
   width: 2px;
   height: 2px;
-  background: var(--app-accent-strong);
+  @apply [background:var(--app-accent-strong)];
   animation: stream-spark-b 1.4s ease-out infinite;
   animation-delay: 0.3s;
 }
@@ -986,12 +987,12 @@ onBeforeUnmount(() => {
 .message-stream-preview {
   margin: 0;
   padding: 12px 14px;
-  border-radius: 14px;
+  @apply rounded-[14px];
   border: 1px solid var(--app-border-strong);
   background: color-mix(in srgb, var(--app-panel-muted) 78%, transparent);
-  color: var(--app-text);
+  @apply text-foreground;
   font-family: inherit;
-  font-size: 0.84em;
+  @apply text-ui-caption;
   line-height: 1.58;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1009,17 +1010,12 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   max-width: min(420px, 100%);
   padding: 8px;
-  background: var(--app-panel);
-  border: 1px solid var(--app-border-strong);
-  border-radius: 16px;
   cursor: zoom-in;
   transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .message-image-card:hover {
   transform: translateY(-1px);
-  border-color: var(--app-accent-glow);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.12);
 }
 
 .message-image {
@@ -1028,14 +1024,13 @@ onBeforeUnmount(() => {
   max-width: 404px;
   max-height: 404px;
   object-fit: cover;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
 }
 
 .message-image-action {
-  font-size: 0.78em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .message-export-bar {
@@ -1053,25 +1048,13 @@ onBeforeUnmount(() => {
 }
 
 .message-export-action {
-  appearance: none;
-  border: 1px solid color-mix(in srgb, var(--app-border-strong) 80%, transparent);
-  background: color-mix(in srgb, var(--app-panel-subtle) 72%, transparent);
-  color: var(--app-text-muted);
-  border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 0.72em;
-  line-height: 1.2;
-  letter-spacing: 0.01em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
 
 .message-export-action:hover:not(:disabled),
 .message-export-action:focus-visible {
-  color: var(--app-text);
-  border-color: var(--app-border-strong);
-  background: color-mix(in srgb, var(--app-panel) 84%, transparent);
-  outline: none;
+  @apply text-foreground;
 }
 
 .message-export-action:disabled {
@@ -1085,26 +1068,25 @@ onBeforeUnmount(() => {
 .message-output :deep(p:last-child) { margin-bottom: 0; }
 
 .message-output :deep(pre) {
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  border-radius: 9px;
+  @apply rounded-[9px];
   padding: 9px 10px;
   overflow-x: auto;
-  font-size: 0.85em;
+  @apply text-ui-caption;
   line-height: 1.55;
   margin: 8px 0;
 }
 
 .message-output :deep(code) {
   font-family: inherit;
-  font-size: 0.9em;
+  @apply text-ui-caption;
 }
 
 .message-output :deep(:not(pre) > code) {
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
   padding: 2px 6px;
-  border-radius: 6px;
-  color: var(--app-accent-strong);
+  @apply rounded-[6px] text-(--app-accent-strong);
 }
 
 .message-output :deep(ul),
@@ -1123,14 +1105,14 @@ onBeforeUnmount(() => {
   line-height: 1.35;
 }
 
-.message-output :deep(h1) { font-size: 1.34em; }
-.message-output :deep(h2) { font-size: 1.18em; }
-.message-output :deep(h3) { font-size: 1em; }
+.message-output :deep(h1) { @apply text-ui-dialog; }
+.message-output :deep(h2) { @apply text-ui-dialog; }
+.message-output :deep(h3) { @apply text-ui-body; }
 
 .message-output :deep(blockquote) {
   border-left: 2px solid var(--app-accent);
   padding-left: 11px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: inherit;
   margin: 0.55em 0;
 }
@@ -1139,23 +1121,22 @@ onBeforeUnmount(() => {
   border-collapse: collapse;
   width: 100%;
   margin: 0.55em 0;
-  font-size: 0.9em;
+  @apply text-ui-caption;
 }
 
 .message-output :deep(th),
 .message-output :deep(td) {
   border: 1px solid var(--app-border-strong);
   padding: 6px 10px;
-  text-align: left;
+  @apply text-left;
 }
 
 .message-output :deep(th) {
-  background: var(--app-panel-muted);
-  font-weight: 600;
+  @apply [background:var(--app-panel-muted)] font-semibold;
 }
 
 .message-output :deep(a) {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: none;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -1174,7 +1155,7 @@ onBeforeUnmount(() => {
 .message-output :deep(img) {
   max-width: 100%;
   height: auto;
-  border-radius: 12px;
+  @apply rounded-md;
 }
 
 /* Quick-ask annotation: a light wash marks annotated text at rest; the hover
@@ -1182,10 +1163,10 @@ onBeforeUnmount(() => {
 .message-output :deep(.chat-annotation-mark) {
   background: color-mix(in srgb, var(--app-accent) 13%, transparent);
   border-bottom: 1px dashed color-mix(in srgb, var(--app-accent) 45%, transparent);
-  border-radius: 3px;
+  @apply rounded-[3px];
   padding: 0 1px;
   margin: 0 -1px;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.15s ease;
 }
 
@@ -1208,7 +1189,7 @@ onBeforeUnmount(() => {
   text-decoration-style: dotted;
   text-decoration-color: color-mix(in srgb, var(--app-accent) 55%, transparent);
   text-underline-offset: 2px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .message-output :deep(a.chat-file-link:hover) {
@@ -1222,12 +1203,12 @@ onBeforeUnmount(() => {
   max-width: min(340px, calc(100vw - 16px));
   padding: 12px 14px;
   border: 1px solid var(--app-input-border, var(--app-border-strong));
-  border-radius: 14px;
+  @apply rounded-[14px];
   /* Same frosted-glass recipe as the composer and the quick-ask popover. */
   background: color-mix(in srgb, var(--app-panel) 84%, transparent);
   backdrop-filter: blur(18px) saturate(150%);
   box-shadow: 0 16px 36px rgba(0, 0, 0, 0.18);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -1244,42 +1225,28 @@ onBeforeUnmount(() => {
 }
 
 .chat-annotation-bubble-badge {
-  font-size: 0.68em;
+  @apply text-[length:0.68em];
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong);
 }
 
 .chat-annotation-bubble-hint {
   flex: 1;
-  font-size: 0.68em;
-  color: var(--app-text-faint);
+  @apply text-[length:0.68em] text-(--app-text-faint);
 }
 
 .chat-annotation-bubble-remove {
   width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  font-size: 0.72em;
-  line-height: 1;
-  padding: 0;
+  @apply cursor-pointer;
 }
 
 .chat-annotation-bubble-remove:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .chat-annotation-bubble-question {
   margin: 0 0 8px;
-  font-size: 0.8em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-[length:0.8em] font-bold text-(--app-text-strong);
   line-height: 1.5;
 }
 
@@ -1287,15 +1254,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.78em;
+  @apply text-muted-foreground text-[length:0.78em];
 }
 
 .chat-annotation-bubble-spinner {
   display: inline-block;
   width: 14px;
   height: 14px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   border: 2px solid var(--app-border-strong);
   border-top-color: var(--app-accent);
   animation: chat-annotation-spin 1s linear infinite;
@@ -1308,14 +1274,13 @@ onBeforeUnmount(() => {
 
 .chat-annotation-bubble-errorline {
   margin: 0;
-  font-size: 0.78em;
-  color: var(--app-danger);
+  @apply text-[length:0.78em] text-(--app-danger);
 }
 
 .chat-annotation-bubble-answer {
-  font-size: 0.8em;
+  @apply text-[length:0.8em];
   line-height: 1.6;
-  color: var(--app-text);
+  @apply text-foreground;
   max-height: 240px;
   overflow-y: auto;
 }

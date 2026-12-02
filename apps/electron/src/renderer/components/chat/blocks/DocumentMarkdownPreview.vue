@@ -107,6 +107,8 @@ function preventNavigation (event: MouseEvent): void {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .document-markdown-preview {
   min-height: 240px;
   padding: 18px;
@@ -114,7 +116,7 @@ function preventNavigation (event: MouseEvent): void {
   background:
     linear-gradient(180deg, rgba(15, 23, 42, 0.02), rgba(15, 23, 42, 0.06)),
     #d8dee9;
-  border-radius: 10px;
+  @apply rounded-[10px];
   user-select: text;
 }
 
@@ -142,9 +144,9 @@ function preventNavigation (event: MouseEvent): void {
   margin: 0 auto;
   padding: 40px 48px;
   background: #fff;
-  color: #111827;
+  @apply text-[#111827];
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
-  border-radius: 6px;
+  @apply rounded-[6px];
 }
 
 .markdown-page-surface :deep(img) {

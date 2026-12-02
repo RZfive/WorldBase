@@ -135,9 +135,11 @@ const summaryText = computed(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .group-progress-card {
   width: 100%;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .group-progress-header {
@@ -153,8 +155,7 @@ const summaryText = computed(() => {
 
 .group-progress-title {
   margin: 0;
-  font-size: 0.9em;
-  color: var(--app-text-strong);
+  @apply text-ui-caption text-(--app-text-strong);
 }
 
 .group-progress-meta {
@@ -162,8 +163,7 @@ const summaryText = computed(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.76em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .group-progress-counters {
@@ -182,44 +182,40 @@ const summaryText = computed(() => {
 .group-progress-request-label {
   display: inline-flex;
   align-items: center;
-  color: #0369a1;
-  font-size: 0.72em;
+  @apply text-[#0369a1] text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .group-progress-request p {
   margin: 8px 0 0;
-  color: var(--app-text);
-  font-size: 0.8em;
+  @apply text-foreground text-ui-caption;
   line-height: 1.55;
   white-space: pre-wrap;
 }
 
 .group-progress-counter {
   padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 0.74em;
-  font-weight: 700;
+  @apply rounded-[999px] text-ui-caption font-bold;
   background: transparent;
   border: 1px solid var(--app-border);
 }
 
 .group-progress-counter.running {
-  color: #0369a1;
+  @apply text-[#0369a1];
 }
 
 .group-progress-counter.queued {
-  color: #6b7280;
+  @apply text-[#6b7280];
 }
 
 .group-progress-counter.completed {
-  color: #0f766e;
+  @apply text-[#0f766e];
 }
 
 .group-progress-counter.failed {
-  color: #b91c1c;
+  @apply text-[#b91c1c];
 }
 
 .group-progress-list {
@@ -261,46 +257,41 @@ const summaryText = computed(() => {
 }
 
 .group-progress-item-name {
-  font-size: 0.84em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
 }
 
 .group-progress-item-meta {
   margin-top: 4px;
-  font-size: 0.75em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .group-progress-item-status {
   flex-shrink: 0;
   padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 0.72em;
-  font-weight: 700;
+  @apply rounded-[999px] text-ui-caption font-bold;
   background: transparent;
   border: 1px solid var(--app-border);
 }
 
 .group-progress-item-status.running {
-  color: #0369a1;
+  @apply text-[#0369a1];
 }
 
 .group-progress-item-status.queued {
-  color: #6b7280;
+  @apply text-[#6b7280];
 }
 
 .group-progress-item-status.completed {
-  color: #0f766e;
+  @apply text-[#0f766e];
 }
 
 .group-progress-item-status.failed {
-  color: #b91c1c;
+  @apply text-[#b91c1c];
 }
 
 .group-progress-track {
   height: 7px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: color-mix(in srgb, var(--app-border) 64%, transparent);
   overflow: hidden;
 }
@@ -313,20 +304,18 @@ const summaryText = computed(() => {
 }
 
 .group-progress-stage {
-  font-size: 0.78em;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
 }
 
 .group-progress-summary,
 .group-progress-recent {
-  font-size: 0.77em;
+  @apply text-ui-caption;
   line-height: 1.55;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .group-progress-recent {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 @media (max-width: 760px) {

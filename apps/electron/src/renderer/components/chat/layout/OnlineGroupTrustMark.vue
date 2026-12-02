@@ -91,6 +91,8 @@ const hint = computed<string>(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 /* How well a device is known: a marker for one still to be judged, and the code to compare it by. */
 .trust-mark {
   display: inline-flex;
@@ -98,18 +100,14 @@ const hint = computed<string>(() => {
   align-items: center;
   gap: 3px 7px;
   min-width: 0;
-  color: var(--app-text-muted);
-  font-size: 0.66rem;
+  @apply text-muted-foreground text-ui-caption;
   line-height: 1.5;
 }
 .trust-mark-badge {
   flex: none;
   padding: 0 6px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-size: 0.92em;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
   font-weight: 650;
 }
 /*
@@ -119,24 +117,23 @@ const hint = computed<string>(() => {
  */
 .trust-mark.warning .trust-mark-badge:not(.relayed) {
   border-color: color-mix(in srgb, var(--app-warning) 46%, transparent);
-  background: var(--app-warning-soft);
-  color: var(--app-warning);
+  @apply [background:var(--app-warning-soft)] text-(--app-warning);
 }
 /* The code is read a digit at a time against another screen, and copied: it stays on one line and can be selected. */
 .trust-mark-code {
   min-width: 0;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   user-select: text;
 }
 .trust-mark code {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 1.04em;
-  letter-spacing: 0.02em;
+  @apply text-ui-section;
+  letter-spacing: normal;
 }
 /* This machine's own code is the one to read out to someone, so it is the darkest. */
 .trust-mark.own code {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 /*
  * Who passed the request on, after the code: the code is their word, and not
@@ -147,8 +144,7 @@ const hint = computed<string>(() => {
 .trust-mark-relayed {
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  @apply whitespace-nowrap text-ellipsis;
 }
 /*
  * One line, whatever the width of the column. Flex boxes share out a shortage
@@ -165,7 +161,7 @@ const hint = computed<string>(() => {
   align-items: baseline;
   gap: 0;
   overflow: hidden;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 .trust-mark.inline .trust-mark-words {
   display: flex;
@@ -189,7 +185,7 @@ const hint = computed<string>(() => {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 .trust-mark.inline .trust-mark-sep {
   margin-right: 5px;
@@ -206,7 +202,7 @@ const hint = computed<string>(() => {
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 /* With no “安全码” after it, as in English, the marker is all that stands before the code, so it stands further off. */
 .trust-mark.inline .trust-mark-words > .trust-mark-badge:last-child {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AuthRequestPayload } from '../panel/types'
@@ -70,24 +71,24 @@ function toggleCollapsed (): void {
           <pre class="auth-detail-body">{{ translatedDetail }}</pre>
 
           <div class="auth-actions">
-            <button class="auth-btn deny" type="button" @click="deny">
+            <UiButton variant="destructive" size="sm" class="auth-btn deny" type="button" @click="deny">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
               </svg>
               {{ $t('chatUi.deny') }}
-            </button>
-            <button class="auth-btn allow" type="button" @click="approve">
+            </UiButton>
+            <UiButton variant="default" size="sm" class="auth-btn allow" type="button" @click="approve">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="20 6 9 17 4 12"/>
               </svg>
               {{ $t('chatUi.allowExecution') }}
-            </button>
+            </UiButton>
           </div>
         </div>
       </Transition>
 
-      <button
+      <UiButton variant="ghost" size="row"
         class="auth-strip"
         type="button"
         :aria-expanded="!collapsed"
@@ -110,12 +111,14 @@ function toggleCollapsed (): void {
             <polyline points="6 9 12 15 18 9" />
           </svg>
         </span>
-      </button>
+      </UiButton>
     </div>
   </section>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .auth-shell {
   --auth-panel-max-width: 560px;
   position: static;
@@ -155,18 +158,7 @@ function toggleCollapsed (): void {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
-  border: 1px solid color-mix(in srgb, var(--app-warning) 38%, var(--app-border-strong));
-  border-radius: 13px;
-  background: var(--app-panel);
-  box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16);
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.auth-strip:hover {
-  border-color: color-mix(in srgb, #f59e0b 56%, var(--app-border-strong));
-  background: color-mix(in srgb, rgba(245, 158, 11, 0.18) 60%, var(--app-panel));
+  @apply cursor-pointer;
 }
 
 @keyframes auth-strip-pulse {
@@ -179,27 +171,23 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid color-mix(in srgb, #f59e0b 36%, var(--app-border-strong));
   background: rgba(245, 158, 11, 0.16);
-  color: #b45309;
-  font-size: 0.68rem;
+  @apply text-[#b45309] text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 :global(:root[data-theme='dark'] .auth-strip-status) {
-  color: #fbbf24;
+  @apply text-[#fbbf24];
 }
 
 .auth-strip-title {
   min-width: 0;
-  color: var(--app-text-strong);
-  white-space: nowrap;
+  @apply text-(--app-text-strong) whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.8rem;
-  font-weight: 700;
+  @apply text-ellipsis text-ui-caption font-bold;
 }
 
 .auth-strip-count {
@@ -207,13 +195,11 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
-  font-size: 0.68rem;
+  @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .auth-toggle {
@@ -222,10 +208,9 @@ function toggleCollapsed (): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  @apply rounded-[7px];
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text-muted);
+  @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
     transform 0.18s ease,
     color 0.18s ease,
@@ -239,9 +224,7 @@ function toggleCollapsed (): void {
 .auth-detail {
   padding: 12px;
   border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
-  border-radius: 12px;
-  background: var(--app-panel);
-  box-shadow: var(--app-shadow);
+  @apply rounded-md [background:var(--app-panel)];
   overflow: hidden;
 }
 
@@ -251,17 +234,14 @@ function toggleCollapsed (): void {
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
-  color: var(--app-text-muted);
-  font-size: 0.72rem;
+  @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  letter-spacing: normal;
+  @apply uppercase;
 }
 
 .auth-detail-title {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
   line-height: 1.5;
   margin-bottom: 8px;
 }
@@ -270,10 +250,7 @@ function toggleCollapsed (): void {
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  font-size: 0.78rem;
+  @apply rounded-[10px] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -295,40 +272,13 @@ function toggleCollapsed (): void {
 
 .auth-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   min-width: 96px;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 8px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.15s ease;
-  border: 1px solid var(--app-border-strong);
-}
-
-.auth-btn.deny {
-  background: var(--app-panel);
-  color: var(--app-text);
 }
 
 .auth-btn.deny:hover {
-  border-color: var(--app-danger, #ef4444);
   color: var(--app-danger, #ef4444);
-  background: rgba(239, 68, 68, 0.08);
-}
-
-.auth-btn.allow {
-  background: var(--app-accent);
-  border-color: var(--app-accent);
-  color: #ffffff;
-}
-
-.auth-btn.allow:hover {
-  background: var(--app-accent-strong);
-  border-color: var(--app-accent-strong);
 }
 
 .auth-expand-enter-active,

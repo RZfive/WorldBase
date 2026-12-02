@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
+import UiButton from '../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -196,7 +198,7 @@ watch(open, (isOpen) => {
 
 <template>
   <div class="effort-select-root" :class="{ disabled: props.disabled }">
-    <button
+    <UiButton as-child variant="secondary" size="sm"><button
       ref="triggerRef"
       type="button"
       class="effort-select-trigger"
@@ -213,11 +215,11 @@ watch(open, (isOpen) => {
           <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </span>
-    </button>
+    </button></UiButton>
 
     <Teleport to="body">
-      <div
-        v-if="open"
+      <UiFloatingSurface v-if="open"><div
+
         ref="panelRef"
         class="effort-select-panel"
         :style="panelStyle"
@@ -228,13 +230,13 @@ watch(open, (isOpen) => {
       >
         <div class="effort-select-panel-head">
           <span class="effort-select-panel-title">{{ $t('settings.provider.reasoningLevelLabel') }}</span>
-          <button type="button" class="effort-select-action" @click.prevent="selectAll">
+          <UiButton variant="ghost" size="sm" type="button" class="effort-select-action" @click.prevent="selectAll">
             {{ $t('settings.provider.effortSelectAll') }}
-          </button>
+          </UiButton>
         </div>
 
         <div class="effort-select-options">
-          <button
+          <UiButton variant="ghost" size="row"
             v-for="(level, idx) in props.universe"
             :key="level"
             type="button"
@@ -254,18 +256,20 @@ watch(open, (isOpen) => {
             <span v-if="level === props.defaultLevel" class="effort-select-default-tag">
               {{ $t('settings.provider.effortDefaultTag') }}
             </span>
-          </button>
+          </UiButton>
         </div>
 
         <div class="effort-select-panel-foot">
           <span>{{ $t('settings.provider.effortSelectedCount', { count: selectedCount, total: props.universe.length }) }}</span>
         </div>
-      </div>
+      </div></UiFloatingSurface>
     </Teleport>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .effort-select-root {
   display: flex;
   flex-direction: column;
@@ -283,13 +287,9 @@ watch(open, (isOpen) => {
   gap: 8px;
   width: 100%;
   border: 1px solid var(--app-input-border);
-  border-radius: 7px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  cursor: pointer;
+  @apply rounded-[7px] [background:var(--app-input-bg)] text-foreground cursor-pointer;
   padding: 5px 7px;
-  font-size: 0.8em;
-  text-align: left;
+  @apply text-ui-caption text-left;
   outline: none;
   min-width: 0;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -298,11 +298,11 @@ watch(open, (isOpen) => {
 .effort-select-trigger:hover:not(:disabled),
 .effort-select-trigger.open {
   border-color: var(--app-accent);
-  box-shadow: 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
 
 .effort-select-trigger:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .effort-select-trigger.restricting:not(:disabled) {
@@ -312,8 +312,7 @@ watch(open, (isOpen) => {
 .effort-select-summary {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .effort-select-meta {
@@ -327,13 +326,13 @@ watch(open, (isOpen) => {
   min-width: 18px;
   height: 17px;
   padding: 0 4px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: var(--app-panel-strong, var(--app-panel));
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
 }
 
 .effort-select-caret {
@@ -351,11 +350,9 @@ watch(open, (isOpen) => {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 14px;
-  background-color: var(--app-panel-strong);
+  @apply rounded-[14px] bg-popover;
   background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
-  backdrop-filter: blur(20px);
-  box-shadow: var(--app-shadow);
+  backdrop-filter: none;
 }
 
 .effort-select-panel-head {
@@ -369,23 +366,15 @@ watch(open, (isOpen) => {
 }
 
 .effort-select-panel-title {
-  font-size: 0.8rem;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .effort-select-action {
-  border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  color: var(--app-text);
-  border-radius: 9px;
-  padding: 5px 10px;
-  font-size: 0.78rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .effort-select-action:hover {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .effort-select-options {
@@ -411,8 +400,7 @@ watch(open, (isOpen) => {
 }
 
 .effort-select-options::-webkit-scrollbar-thumb {
-  background: var(--app-scrollbar);
-  border-radius: 999px;
+  @apply [background:var(--app-scrollbar)] rounded-[999px];
 }
 
 .effort-select-option {
@@ -420,25 +408,9 @@ watch(open, (isOpen) => {
   align-items: center;
   gap: 9px;
   width: 100%;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 9px;
-  color: var(--app-text);
   padding: 7px 9px;
-  font-size: 0.84rem;
-  cursor: pointer;
-  text-align: left;
+  @apply cursor-pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
-}
-
-.effort-select-option.active {
-  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 76%, var(--app-panel));
-}
-
-.effort-select-option.selected {
-  border-color: color-mix(in srgb, var(--app-accent) 65%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 88%, var(--app-panel));
 }
 
 .effort-select-check {
@@ -446,17 +418,16 @@ watch(open, (isOpen) => {
   height: 16px;
   flex-shrink: 0;
   border: 1.5px solid var(--app-border-strong);
-  border-radius: 5px;
+  @apply rounded-[5px];
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  background: var(--app-panel);
+  @apply text-[#fff] [background:var(--app-panel)];
   transition: background 0.12s ease, border-color 0.12s ease;
 }
 
 .effort-select-check.on {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
   border-color: var(--app-accent);
 }
 
@@ -470,16 +441,14 @@ watch(open, (isOpen) => {
   flex-shrink: 0;
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
   background: color-mix(in srgb, var(--app-accent-soft) 60%, var(--app-panel));
-  color: var(--app-text-soft);
-  border-radius: 999px;
+  @apply text-(--app-text-soft) rounded-[999px];
   padding: 1px 7px;
-  font-size: 0.7rem;
+  @apply text-ui-caption;
 }
 
 .effort-select-panel-foot {
   padding: 8px 12px;
   border-top: 1px solid var(--app-border);
-  color: var(--app-text-faint);
-  font-size: 0.74rem;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 </style>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ChatMessageBlock } from '../types'
@@ -20,7 +22,7 @@ const translatedDetail = computed(() => translateAuthDetail(props.block.detail, 
 const statusText = computed(() => {
   if (props.block.status === 'approved') return `✓ ${t('chatUi.allowed')}`
   if (props.block.status === 'denied') return `✕ ${t('chatUi.denied')}`
-  return `⏳ ${t('chatUi.waitingAuth')}`
+  return `svg:hourglass ${t('chatUi.waitingAuth')}`
 })
 </script>
 
@@ -47,37 +49,39 @@ const statusText = computed(() => {
       <div class="auth-request-label-group">
         <span class="auth-request-badge">{{ $t('chatUi.operationAuth') }}</span>
         <span class="auth-request-status" :class="props.block.status">
-          {{ statusText }}
+          <UiIconText :text="statusText" />
         </span>
       </div>
     </div>
     <div class="auth-request-title">{{ translatedTitle }}</div>
     <pre class="auth-request-detail">{{ translatedDetail }}</pre>
     <div v-if="props.block.status === 'pending'" class="auth-request-actions">
-      <button class="auth-request-btn deny" type="button" @click="emit('respondAuth', props.block.requestId, false)">
+      <UiButton variant="destructive" size="sm" class="auth-request-btn deny" type="button" @click="emit('respondAuth', props.block.requestId, false)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <line x1="18" y1="6" x2="6" y2="18"/>
           <line x1="6" y1="6" x2="18" y2="18"/>
         </svg>
         {{ $t('chatUi.deny') }}
-      </button>
-      <button class="auth-request-btn allow" type="button" @click="emit('respondAuth', props.block.requestId, true)">
+      </UiButton>
+      <UiButton variant="default" size="sm" class="auth-request-btn allow" type="button" @click="emit('respondAuth', props.block.requestId, true)">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="20 6 9 17 4 12"/>
         </svg>
         {{ $t('chatUi.allowExecution') }}
-      </button>
+      </UiButton>
     </div>
   </div>
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
   border: 1px solid var(--app-border-strong);
-  border-radius: 13px;
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.05);
+  @apply rounded-[13px];
+  background: var(--ui-surface);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -85,13 +89,13 @@ const statusText = computed(() => {
   position: relative;
   padding: 10px 12px;
   border-color: rgba(245, 158, 11, 0.35);
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
+  background: var(--ui-surface);
   transition: border-color 0.3s ease;
 }
 
 .auth-request-card.pending {
   border-color: rgba(245, 158, 11, 0.45);
-  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.08), 0 12px 30px rgba(15, 23, 42, 0.08);
+  box-shadow: none;
 }
 
 /* Pulse ring: animates opacity on a static inset ring instead of `box-shadow`,
@@ -101,7 +105,7 @@ const statusText = computed(() => {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 2px rgba(245, 158, 11, 0.14);
+  box-shadow: none;
   pointer-events: none;
   animation: auth-pulse 2s ease-in-out infinite;
 }
@@ -133,7 +137,7 @@ const statusText = computed(() => {
 .auth-request-icon {
   width: 42px;
   height: 42px;
-  border-radius: 9px;
+  @apply rounded-[9px];
   display: flex;
   align-items: center;
   justify-content: center;
@@ -142,17 +146,17 @@ const statusText = computed(() => {
 
 .auth-request-icon.pending {
   background: rgba(245, 158, 11, 0.12);
-  color: #f59e0b;
+  @apply text-[#f59e0b];
 }
 
 .auth-request-icon.approved {
   background: rgba(34, 197, 94, 0.12);
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .auth-request-icon.denied {
   background: rgba(239, 68, 68, 0.12);
-  color: #ef4444;
+  @apply text-[#ef4444];
 }
 
 .auth-request-label-group {
@@ -164,32 +168,27 @@ const statusText = computed(() => {
 .auth-request-badge {
   display: inline-flex;
   align-items: center;
-  font-size: 0.82em;
-  font-weight: 700;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-bold text-(--app-text-strong);
 }
 
 .auth-request-status {
-  font-size: 0.74em;
+  @apply text-ui-caption;
 }
 
-.auth-request-status.pending { color: #f59e0b; font-weight: 600; }
-.auth-request-status.approved { color: var(--app-success); }
-.auth-request-status.denied { color: #ef4444; }
+.auth-request-status.pending { @apply text-[#f59e0b] font-semibold; }
+.auth-request-status.approved { @apply text-(--app-success); }
+.auth-request-status.denied { @apply text-[#ef4444]; }
 
 .auth-request-title {
   margin-top: 14px;
-  font-size: 0.88em;
+  @apply text-ui-caption;
 }
 
 .auth-request-detail {
   margin: 10px 0 0;
   padding: 12px 14px;
   border: 1px solid var(--app-border);
-  border-radius: 9px;
-  background: var(--app-panel-subtle);
-  color: var(--app-text-soft);
-  font-size: 0.82em;
+  @apply rounded-[9px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.65;
   white-space: pre-wrap;
@@ -207,40 +206,12 @@ const statusText = computed(() => {
 
 .auth-request-btn {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   min-width: 100px;
-  height: 40px;
-  padding: 0 18px;
-  border: none;
-  border-radius: 9px;
-  font-size: 0.86em;
-  font-weight: 600;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: all 0.15s ease;
 }
 
-.auth-request-btn.deny {
-  background: var(--app-panel-muted);
-  color: var(--app-text-soft);
-  border: 1px solid var(--app-border-strong);
-}
-
 .auth-request-btn.deny:hover {
-  background: rgba(239, 68, 68, 0.1);
-  color: #ef4444;
-  border-color: rgba(239, 68, 68, 0.3);
-}
-
-.auth-request-btn.allow {
-  background: linear-gradient(135deg, #3b82f6, #6366f1);
-  color: #ffffff;
-  border: 1px solid transparent;
-}
-
-.auth-request-btn.allow:hover {
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
-  box-shadow: 0 4px 15px rgba(99, 102, 241, 0.35);
+  @apply text-[#ef4444];
 }
 </style>

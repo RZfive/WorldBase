@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ModelPricing } from '../../../main/ai-harness/cost-tracker'
@@ -1373,12 +1379,12 @@ function formatContextWindow (value: number): string {
   <div class="pp-root">
     <div class="pp-list">
       <div class="pp-list-top">
-        <input v-model="searchQuery" type="text" class="pp-search" :placeholder="$t('settings.provider.searchPlaceholder')" />
+        <UiInput as-child><input v-model="searchQuery" type="text" class="pp-search" :placeholder="$t('settings.provider.searchPlaceholder')" /></UiInput>
       </div>
 
       <div class="pp-providers">
         <div class="pp-group-label">{{ $t('settings.provider.sections.mine') }}</div>
-        <button
+        <UiButton variant="ghost" size="row"
           v-for="provider in filteredProviders"
           :key="provider.id"
           :class="['pp-item', { active: selectedProviderId === provider.id && !selectedTemplateId }]"
@@ -1390,7 +1396,7 @@ function formatContextWindow (value: number): string {
             <span v-if="isEnabled(provider.id)" class="pp-on-badge">{{ $t('settings.provider.on') }}</span>
             <span v-if="isDefault(provider.id)" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
           </span>
-        </button>
+        </UiButton>
         <p v-if="providers.length === 0" class="pp-group-empty">{{ $t('settings.provider.mineEmpty') }}</p>
 
         <div class="pp-group-label">{{ $t('settings.provider.sections.templates') }}</div>
@@ -1406,7 +1412,7 @@ function formatContextWindow (value: number): string {
           <span class="pp-item-name">{{ template.name }}</span>
           <span class="pp-item-badges">
             <span v-if="template.recommended" class="pp-default-badge">{{ $t('settings.provider.templates.recommended') }}</span>
-            <button
+            <UiButton variant="secondary" size="sm"
               type="button"
               class="pp-use-btn"
               :disabled="editing"
@@ -1414,12 +1420,12 @@ function formatContextWindow (value: number): string {
               @click.stop="useTemplate(template)"
             >
               {{ $t('settings.provider.templates.use') }}
-            </button>
+            </UiButton>
           </span>
         </div>
       </div>
 
-      <button class="pp-add-btn" :disabled="editing" @click="startAdd">{{ $t('settings.provider.customProvider') }}</button>
+      <UiButton variant="secondary" size="sm" class="pp-add-btn" :disabled="editing" @click="startAdd">{{ $t('settings.provider.customProvider') }}</UiButton>
     </div>
 
     <div class="pp-detail">
@@ -1437,7 +1443,7 @@ function formatContextWindow (value: number): string {
             <span class="pp-row-label">{{ $t('settings.provider.budgetLimit') }}</span>
             <div class="pp-budget-input-wrap">
               <span class="pp-budget-prefix">$</span>
-              <input
+              <UiInput as-child><input
                 v-model="budgetLimit"
                 type="number"
                 step="0.01"
@@ -1445,7 +1451,7 @@ function formatContextWindow (value: number): string {
                 :placeholder="$t('settings.provider.unlimited')"
                 class="pp-budget-input"
                 @change="saveBudgetOnly"
-              >
+              ></UiInput>
             </div>
           </div>
 
@@ -1460,7 +1466,7 @@ function formatContextWindow (value: number): string {
               <span class="pp-template-badge">{{ $t('settings.provider.templates.badge') }}</span>
               <span v-if="selectedTemplate.recommended" class="pp-default-badge">{{ $t('settings.provider.templates.recommended') }}</span>
             </h3>
-            <button class="pp-btn-primary pp-btn-small" type="button" @click="useTemplate(selectedTemplate)">{{ $t('settings.provider.templates.useThis') }}</button>
+            <UiButton variant="default" size="sm" class="pp-btn-primary pp-btn-small" type="button" @click="useTemplate(selectedTemplate)">{{ $t('settings.provider.templates.useThis') }}</UiButton>
           </div>
           <p v-if="templateTagline(selectedTemplate)" class="pp-hint">{{ templateTagline(selectedTemplate) }}</p>
           <p class="pp-hint">{{ $t('settings.provider.templates.readOnlyHint') }}</p>
@@ -1502,9 +1508,9 @@ function formatContextWindow (value: number): string {
           <div class="pp-row">
             <span class="pp-row-label">{{ $t('settings.provider.links.title') }}</span>
             <span class="pp-row-value pp-link-row">
-              <button type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.homepage)">{{ $t('settings.provider.links.homepage') }}</button>
-              <button v-if="selectedTemplate.links.console" type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.console)">{{ $t('settings.provider.links.console') }}</button>
-              <button v-if="selectedTemplate.links.pricing" type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.pricing)">{{ $t('settings.provider.links.pricing') }}</button>
+              <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.homepage)">{{ $t('settings.provider.links.homepage') }}</UiButton>
+              <UiButton variant="ghost" size="sm" v-if="selectedTemplate.links.console" type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.console)">{{ $t('settings.provider.links.console') }}</UiButton>
+              <UiButton variant="ghost" size="sm" v-if="selectedTemplate.links.pricing" type="button" class="pp-link" @click="openProviderLink(selectedTemplate.links.pricing)">{{ $t('settings.provider.links.pricing') }}</UiButton>
             </span>
           </div>
 
@@ -1527,8 +1533,8 @@ function formatContextWindow (value: number): string {
             <li><span class="pp-guide-step">3</span><span>{{ $t('settings.provider.guide.step3') }}</span></li>
           </ol>
           <div class="pp-actions">
-            <button class="pp-btn-primary" type="button" @click="useTemplate(recommendedTemplate)">{{ $t('settings.provider.guide.useRecommended', { name: recommendedTemplate.name }) }}</button>
-            <button class="pp-btn-ghost" type="button" @click="startAdd">{{ $t('settings.provider.customProvider') }}</button>
+            <UiButton variant="default" size="sm" class="pp-btn-primary" type="button" @click="useTemplate(recommendedTemplate)">{{ $t('settings.provider.guide.useRecommended', { name: recommendedTemplate.name }) }}</UiButton>
+            <UiButton variant="ghost" size="sm" class="pp-btn-ghost" type="button" @click="startAdd">{{ $t('settings.provider.customProvider') }}</UiButton>
           </div>
           <p v-if="templateTagline(recommendedTemplate)" class="pp-hint">{{ templateTagline(recommendedTemplate) }}</p>
         </div>
@@ -1541,17 +1547,17 @@ function formatContextWindow (value: number): string {
 
           <div class="pp-field">
             <label>{{ $t('settings.provider.name') }}</label>
-            <input v-model="editDraft.name" type="text" :placeholder="$t('settings.provider.namePlaceholder')" />
+            <UiInput as-child><input v-model="editDraft.name" type="text" :placeholder="$t('settings.provider.namePlaceholder')" /></UiInput>
           </div>
 
           <div class="pp-separator" />
 
           <div class="pp-field">
             <label>{{ $t('settings.provider.apiUrl') }}</label>
-            <input v-model="editDraft.baseUrl" type="text" :placeholder="$t('settings.provider.apiUrlPlaceholder')" />
+            <UiInput as-child><input v-model="editDraft.baseUrl" type="text" :placeholder="$t('settings.provider.apiUrlPlaceholder')" /></UiInput>
             <span v-if="driftedFromTemplate" class="pp-hint pp-drift">
               {{ $t('settings.provider.driftedFromTemplate') }}
-              <button type="button" class="pp-link" @click="restoreTemplateDefaults">{{ $t('settings.provider.restoreTemplate') }}</button>
+              <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="restoreTemplateDefaults">{{ $t('settings.provider.restoreTemplate') }}</UiButton>
             </span>
           </div>
 
@@ -1559,15 +1565,15 @@ function formatContextWindow (value: number): string {
 
           <div class="pp-field">
             <label>{{ $t('settings.provider.apiProtocol') }}</label>
-            <select v-model="editApiProtocol" class="pp-select">
+            <UiNativeSelect as-child><select v-model="editApiProtocol" class="pp-select">
               <option value="">{{ $t('settings.provider.apiProtocolAuto') }}</option>
               <option value="openai-chat">{{ $t('settings.provider.apiProtocolOpenAIChat') }}</option>
               <option value="openai-responses">{{ $t('settings.provider.apiProtocolOpenAIResponses') }}</option>
               <option value="anthropic">{{ $t('settings.provider.apiProtocolAnthropic') }}</option>
-            </select>
+            </select></UiNativeSelect>
             <span class="pp-hint">{{ $t('settings.provider.apiProtocolHint') }}</span>
             <div v-if="editApiProtocol === ''" class="pp-protocol-detect">
-              <button
+              <UiButton variant="ghost" size="sm"
                 class="pp-btn-ghost pp-btn-small"
                 type="button"
                 :disabled="detectionBusy"
@@ -1578,7 +1584,7 @@ function formatContextWindow (value: number): string {
                   : (editDraft?.detectedApiProtocol
                       ? $t('settings.provider.redetect')
                       : $t('settings.provider.detectNow')) }}
-              </button>
+              </UiButton>
               <span
                 v-if="detectionStatusMessage"
                 class="pp-detect-status"
@@ -1595,16 +1601,16 @@ function formatContextWindow (value: number): string {
             <div v-if="clipboardKeyCandidate" class="pp-clip-banner" role="status">
               <span>{{ $t('settings.provider.clipboardKeyDetected') }}</span>
               <span class="pp-clip-actions">
-                <button type="button" class="pp-btn-primary pp-btn-small" @click="fillClipboardKey">{{ $t('settings.provider.clipboardKeyFill') }}</button>
-                <button type="button" class="pp-btn-ghost pp-btn-small" @click="ignoreClipboardKey">{{ $t('settings.provider.clipboardKeyIgnore') }}</button>
+                <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="fillClipboardKey">{{ $t('settings.provider.clipboardKeyFill') }}</UiButton>
+                <UiButton variant="ghost" size="sm" type="button" class="pp-btn-ghost pp-btn-small" @click="ignoreClipboardKey">{{ $t('settings.provider.clipboardKeyIgnore') }}</UiButton>
               </span>
             </div>
-            <input ref="keyInputRef" v-model="editDraft.apiKey" type="password" :placeholder="editKeyPlaceholder" />
+            <UiInput as-child><input ref="keyInputRef" v-model="editDraft.apiKey" type="password" :placeholder="editKeyPlaceholder" /></UiInput>
             <div v-if="editLinks" class="pp-key-links">
-              <button type="button" class="pp-btn-primary pp-btn-small" @click="openKeyPage">{{ $t('settings.provider.getKeyFromWebsite') }}</button>
-              <button v-if="editLinks.signup" type="button" class="pp-link" @click="openProviderLink(editLinks.signup)">{{ $t('settings.provider.links.signup') }}</button>
-              <button v-if="editLinks.billing" type="button" class="pp-link" @click="openProviderLink(editLinks.billing)">{{ $t('settings.provider.links.billing') }}</button>
-              <button v-if="editLinks.pricing" type="button" class="pp-link" @click="openProviderLink(editLinks.pricing)">{{ $t('settings.provider.links.pricing') }}</button>
+              <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="openKeyPage">{{ $t('settings.provider.getKeyFromWebsite') }}</UiButton>
+              <UiButton variant="ghost" size="sm" v-if="editLinks.signup" type="button" class="pp-link" @click="openProviderLink(editLinks.signup)">{{ $t('settings.provider.links.signup') }}</UiButton>
+              <UiButton variant="ghost" size="sm" v-if="editLinks.billing" type="button" class="pp-link" @click="openProviderLink(editLinks.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
+              <UiButton variant="ghost" size="sm" v-if="editLinks.pricing" type="button" class="pp-link" @click="openProviderLink(editLinks.pricing)">{{ $t('settings.provider.links.pricing') }}</UiButton>
             </div>
             <span class="pp-hint">{{ $t('settings.provider.apiKeyHint') }}</span>
           </div>
@@ -1627,22 +1633,22 @@ function formatContextWindow (value: number): string {
               <span v-else-if="remoteModels.length > 0" class="pp-hint">{{ $t('settings.provider.remoteModelsLoaded', { count: remoteModels.length, available: remoteModelOptions.length }) }}</span>
               <span v-else class="pp-hint">{{ $t('settings.provider.remoteModelsHint') }}</span>
               <div class="pp-remote-model-buttons">
-                <button
+                <UiButton variant="ghost" size="sm"
                   class="pp-btn-ghost pp-btn-small"
                   type="button"
                   :disabled="remoteModelsLoading || !editDraft.baseUrl.trim() || !editDraft.apiKey.trim()"
                   @click="fetchRemoteModels"
                 >
                   {{ $t('settings.provider.remoteModelsRefresh') }}
-                </button>
-                <button
+                </UiButton>
+                <UiButton variant="default" size="sm"
                   class="pp-btn-primary pp-btn-small"
                   type="button"
                   :disabled="selectedRemoteModels.length === 0"
                   @click="addSelectedRemoteModels"
                 >
                   {{ $t('settings.provider.remoteModelsAdd', { count: selectedRemoteModels.length }) }}
-                </button>
+                </UiButton>
               </div>
             </div>
           </div>
@@ -1652,7 +1658,7 @@ function formatContextWindow (value: number): string {
           <div class="pp-field">
             <div class="pp-models-head-row">
               <label class="pp-models-select-all">
-                <input
+                <UiCheckbox as-child><input
                   type="checkbox"
                   class="pp-model-check"
                   :checked="allModelsSelected"
@@ -1660,23 +1666,23 @@ function formatContextWindow (value: number): string {
                   :disabled="editDraft.models.length === 0"
                   :aria-label="$t('settings.provider.selectAllModels')"
                   @change="toggleAllModels"
-                >
+                ></UiCheckbox>
                 <span>{{ $t('settings.provider.modelsAndPricing') }}</span>
                 <small v-if="editDraft.models.length > 0">{{ editDraft.models.length }}</small>
               </label>
               <div class="pp-models-head-controls">
                 <span v-if="editDraft.models.length > 0" class="pp-models-default-pick">
                   <span class="pp-thinking-label">{{ $t('settings.provider.defaultModel') }}</span>
-                  <select v-model="editDraft.activeModel" class="pp-select pp-models-default-select">
+                  <UiNativeSelect as-child><select v-model="editDraft.activeModel" class="pp-select pp-models-default-select">
                     <option v-for="model in editDraft.models" :key="model" :value="model">{{ model }}</option>
-                  </select>
+                  </select></UiNativeSelect>
                 </span>
-                <button
+                <UiButton variant="ghost" size="sm"
                   v-if="!modelDraftActive"
                   class="pp-btn-ghost pp-btn-small"
                   type="button"
                   @click="beginModelDraft"
-                >{{ $t('settings.provider.addModelAction') }}</button>
+                >{{ $t('settings.provider.addModelAction') }}</UiButton>
               </div>
             </div>
             <div v-if="selectedModelNames.length > 0" class="pp-model-batch-bar">
@@ -1690,27 +1696,27 @@ function formatContextWindow (value: number): string {
                     @update:model-value="batchEffortSelection = $event"
                   />
                 </div>
-                <button
+                <UiButton variant="default" size="sm"
                   class="pp-btn-primary pp-btn-small"
                   type="button"
                   @click="applyBatchAllowedEfforts"
-                >{{ $t('settings.provider.batchEffortApply') }}</button>
-                <button class="pp-btn-danger pp-btn-small" type="button" @click="removeSelectedModels">{{ $t('settings.provider.batchDeleteModels') }}</button>
-                <button class="pp-btn-ghost pp-btn-small" type="button" @click="clearModelSelection">{{ $t('settings.provider.batchClearSelection') }}</button>
+                >{{ $t('settings.provider.batchEffortApply') }}</UiButton>
+                <UiButton variant="destructive" size="sm" class="pp-btn-danger pp-btn-small" type="button" @click="removeSelectedModels">{{ $t('settings.provider.batchDeleteModels') }}</UiButton>
+                <UiButton variant="ghost" size="sm" class="pp-btn-ghost pp-btn-small" type="button" @click="clearModelSelection">{{ $t('settings.provider.batchClearSelection') }}</UiButton>
               </div>
             </div>
             <div class="pp-model-table">
               <div v-for="(model, index) in editDraft.models" :key="model" class="pp-model-row" :class="{ checked: selectedModelNames.includes(model) }">
                 <div class="pp-model-row-top">
-                  <input
+                  <UiCheckbox as-child><input
                     type="checkbox"
                     class="pp-model-check"
                     :value="model"
                     :aria-label="$t('settings.provider.selectModelForBatch')"
                     v-model="selectedModelNames"
-                  >
-                  <input
-                    v-if="renamingModelIndex === index"
+                  ></UiCheckbox>
+                  <UiInput as-child v-if="renamingModelIndex === index"><input
+
                     ref="renameInputRef"
                     v-model="renamingModelName"
                     class="pp-model-rename-input"
@@ -1718,14 +1724,14 @@ function formatContextWindow (value: number): string {
                     @keydown.enter.prevent="confirmRenameModel(index)"
                     @keydown.esc.prevent="cancelRenameModel"
                     @blur="confirmRenameModel(index)"
-                  >
+                  ></UiInput>
                   <span v-else class="pp-model-name" :title="model">{{ model }}</span>
                   <span v-if="model === editDraft.activeModel" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
                   <div class="pp-model-row-chips">
-                    <button class="pp-capability-chip" type="button" :class="{ on: getModelCapabilities(editDraft, model).imageGeneration }" @click="toggleModelCapability(model, 'imageGeneration')">
+                    <UiButton variant="ghost" size="row" class="pp-capability-chip" type="button" :class="{ on: getModelCapabilities(editDraft, model).imageGeneration }" @click="toggleModelCapability(model, 'imageGeneration')">
                       <span>{{ $t('settings.provider.imageGeneration') }}</span>
-                    </button>
-                    <button
+                    </UiButton>
+                    <UiButton variant="ghost" size="row"
                       class="pp-capability-chip"
                       type="button"
                       :class="{ on: getModelCapabilities(editDraft, model).imageEditing }"
@@ -1733,70 +1739,70 @@ function formatContextWindow (value: number): string {
                       @click="toggleModelCapability(model, 'imageEditing')"
                     >
                       <span>{{ $t('settings.provider.imageEditing') }}</span>
-                    </button>
+                    </UiButton>
                   </div>
                   <div class="pp-model-row-actions">
-                    <button
+                    <UiButton variant="ghost" size="row"
                       class="pp-row-action"
                       type="button"
                       :title="$t('settings.provider.renameModelAction')"
                       :aria-label="$t('settings.provider.renameModelAction')"
                       :disabled="renamingModelIndex >= 0"
                       @click="startRenameModel(index)"
-                    >✎</button>
-                    <button
+                    ><UiIcon name="pencil" /></UiButton>
+                    <UiButton variant="destructive" size="row"
                       class="pp-row-action pp-row-action-danger"
                       type="button"
                       :title="$t('common.delete')"
                       :aria-label="$t('common.delete')"
                       @click="removeModel(index)"
-                    >×</button>
+                    >×</UiButton>
                   </div>
                 </div>
                 <div class="pp-model-row-fields">
                   <label class="pp-model-field pp-model-field-context">
                     <span>{{ $t('settings.provider.contextWindow') }}</span>
-                    <input
+                    <UiInput as-child><input
                       :value="getCtxInK(editDraft, model)"
                       type="number"
                       min="1"
                       step="1"
                       :aria-label="$t('settings.provider.contextWindow')"
                       @input="handleCtxInput(model, $event)"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.inputPrice') }}</span>
-                    <input
+                    <UiInput as-child><input
                       :value="getPricing(editDraft, model).inputPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.inputPrice')"
                       @input="handlePricingInput(model, 'inputPerMillion', $event)"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.outputPrice') }}</span>
-                    <input
+                    <UiInput as-child><input
                       :value="getPricing(editDraft, model).outputPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.outputPrice')"
                       @input="handlePricingInput(model, 'outputPerMillion', $event)"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.cacheRead') }}</span>
-                    <input
+                    <UiInput as-child><input
                       :value="getPricing(editDraft, model).cacheReadPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.cacheRead')"
                       @input="handlePricingInput(model, 'cacheReadPerMillion', $event)"
-                    >
+                    ></UiInput>
                   </label>
                   <div class="pp-model-field pp-model-field-effort">
                     <span>{{ $t('settings.provider.reasoningLevelLabel') }}</span>
@@ -1817,7 +1823,7 @@ function formatContextWindow (value: number): string {
                    a pending row too. -->
               <div v-if="modelDraftActive" class="pp-model-row pp-model-draft-row">
                 <div class="pp-model-row-top">
-                  <input
+                  <UiInput as-child><input
                     ref="modelDraftNameInputRef"
                     v-model="modelDraft.name"
                     class="pp-model-rename-input"
@@ -1826,7 +1832,7 @@ function formatContextWindow (value: number): string {
                     :aria-label="$t('settings.provider.modelColumnLabel')"
                     @keydown.enter.prevent="confirmModelDraft"
                     @keydown.esc.prevent="cancelModelDraft"
-                  >
+                  ></UiInput>
                   <div class="pp-model-row-chips">
                     <span
                       v-if="declaredReasoningLevels(editDraft, modelDraft.name.trim()).length > 0"
@@ -1837,55 +1843,55 @@ function formatContextWindow (value: number): string {
                     </span>
                   </div>
                   <div class="pp-model-row-actions">
-                    <button
+                    <UiButton variant="destructive" size="row"
                       class="pp-row-action pp-row-action-danger"
                       type="button"
                       :title="$t('common.cancel')"
                       :aria-label="$t('common.cancel')"
                       @click="cancelModelDraft"
-                    >×</button>
+                    >×</UiButton>
                   </div>
                 </div>
                 <div class="pp-model-row-fields">
                   <label class="pp-model-field pp-model-field-context">
                     <span>{{ $t('settings.provider.contextWindow') }}</span>
-                    <input
+                    <UiInput as-child><input
                       v-model="modelDraft.contextK"
                       type="number"
                       min="1"
                       step="1"
                       :aria-label="$t('settings.provider.contextWindow')"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.inputPrice') }}</span>
-                    <input
+                    <UiInput as-child><input
                       v-model="modelDraft.inputPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.inputPrice')"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.outputPrice') }}</span>
-                    <input
+                    <UiInput as-child><input
                       v-model="modelDraft.outputPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.outputPrice')"
-                    >
+                    ></UiInput>
                   </label>
                   <label class="pp-model-field">
                     <span>{{ $t('settings.provider.cacheRead') }}</span>
-                    <input
+                    <UiInput as-child><input
                       v-model="modelDraft.cacheReadPerMillion"
                       type="number"
                       min="0"
                       step="0.01"
                       :aria-label="$t('settings.provider.cacheRead')"
-                    >
+                    ></UiInput>
                   </label>
                   <div class="pp-model-field pp-model-field-effort">
                     <span>{{ $t('settings.provider.reasoningLevelLabel') }}</span>
@@ -1912,12 +1918,12 @@ function formatContextWindow (value: number): string {
               <div v-for="(row, index) in editDraft.embeddingModels" :key="row.id" class="pp-model-card pp-embedding-card">
                 <div class="pp-model-card-head">
                   <span class="pp-model-name">{{ row.id }}</span>
-                  <button class="pp-model-rm" @click="removeEmbeddingModel(index)">×</button>
+                  <UiButton variant="ghost" size="icon-sm" class="pp-model-rm" @click="removeEmbeddingModel(index)">×</UiButton>
                 </div>
                 <div class="pp-model-fields">
                   <label class="pp-inline-field">
                     <span>{{ $t('settings.provider.embeddingDimensions') }}</span>
-                    <input
+                    <UiInput as-child><input
                       :value="row.dimensions"
                       type="number"
                       min="1"
@@ -1925,7 +1931,7 @@ function formatContextWindow (value: number): string {
                       class="pp-inline-input"
                       :placeholder="$t('settings.provider.embeddingDimensionsPlaceholder')"
                       @input="handleEmbeddingDimensionsInput(row.id, $event)"
-                    >
+                    ></UiInput>
                   </label>
                   <div class="pp-inline-field pp-embedding-test">
                     <span>{{ $t('settings.provider.embeddingDistance') }}</span>
@@ -1933,14 +1939,14 @@ function formatContextWindow (value: number): string {
                   </div>
                 </div>
                 <div class="pp-embedding-test-row">
-                  <button
+                  <UiButton variant="ghost" size="sm"
                     class="pp-btn-ghost pp-btn-small"
                     type="button"
                     :disabled="embeddingTestState[row.id]?.running"
                     @click="testEmbeddingModel(row.id)"
                   >
                     {{ embeddingTestState[row.id]?.running ? $t('settings.provider.embeddingTesting') : $t('settings.provider.embeddingTestButton') }}
-                  </button>
+                  </UiButton>
                   <span
                     v-if="embeddingTestState[row.id] && !embeddingTestState[row.id].running"
                     :class="['pp-embedding-test-result', embeddingTestState[row.id].ok ? 'ok' : 'error']"
@@ -1956,8 +1962,8 @@ function formatContextWindow (value: number): string {
             <p v-else class="pp-hint pp-embedding-empty">{{ $t('settings.provider.embeddingEmpty') }}</p>
 
             <div class="pp-model-add">
-              <input v-model="newEmbeddingModelInput" type="text" :placeholder="$t('settings.provider.embeddingAddPlaceholder')" @keydown.enter.prevent="addEmbeddingModel" />
-              <input
+              <UiInput as-child><input v-model="newEmbeddingModelInput" type="text" :placeholder="$t('settings.provider.embeddingAddPlaceholder')" @keydown.enter.prevent="addEmbeddingModel" /></UiInput>
+              <UiInput as-child><input
                 v-model="newEmbeddingDimensionsInput"
                 type="number"
                 min="1"
@@ -1965,8 +1971,8 @@ function formatContextWindow (value: number): string {
                 class="pp-embedding-dims-input"
                 :placeholder="$t('settings.provider.embeddingDimensions')"
                 @keydown.enter.prevent="addEmbeddingModel"
-              />
-              <button @click="addEmbeddingModel">{{ $t('settings.provider.embeddingAddButton') }}</button>
+              /></UiInput>
+              <UiButton variant="secondary" size="sm" @click="addEmbeddingModel">{{ $t('settings.provider.embeddingAddButton') }}</UiButton>
             </div>
           </div>
 
@@ -1990,7 +1996,7 @@ function formatContextWindow (value: number): string {
           <div class="pp-field">
             <label>{{ $t('settings.provider.temperature') }}</label>
             <div class="pp-temp-row">
-              <input
+              <UiInput as-child><input
                 class="pp-temp-slider"
                 type="range"
                 min="0"
@@ -1998,8 +2004,8 @@ function formatContextWindow (value: number): string {
                 step="0.1"
                 :value="editDraft.temperature ?? 0.3"
                 @input="handleTemperatureSlider"
-              >
-              <input
+              ></UiInput>
+              <UiInput as-child><input
                 class="pp-temp-number"
                 type="number"
                 min="0"
@@ -2008,15 +2014,15 @@ function formatContextWindow (value: number): string {
                 placeholder="0.3"
                 :value="editDraft.temperature ?? ''"
                 @input="handleTemperatureNumber"
-              >
-              <button v-if="editDraft.temperature !== undefined" class="pp-temp-reset" type="button" @click="clearTemperature">{{ $t('settings.provider.reset') }}</button>
+              ></UiInput>
+              <UiButton variant="secondary" size="sm" v-if="editDraft.temperature !== undefined" class="pp-temp-reset" type="button" @click="clearTemperature">{{ $t('settings.provider.reset') }}</UiButton>
             </div>
-            <span class="pp-hint">{{ $t('settings.provider.temperatureHint') }}</span>
+            <span class="pp-hint"><UiIconText :text="$t('settings.provider.temperatureHint')" /></span>
           </div>
 
           <div class="pp-actions">
-            <button class="pp-btn-primary" @click="saveEdit">{{ $t('settings.provider.save') }}</button>
-            <button class="pp-btn-ghost" @click="cancelEdit">{{ $t('common.cancel') }}</button>
+            <UiButton variant="default" size="sm" class="pp-btn-primary" @click="saveEdit">{{ $t('settings.provider.save') }}</UiButton>
+            <UiButton variant="ghost" size="sm" class="pp-btn-ghost" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
           </div>
 
           <span v-if="statusMsg" class="pp-status">{{ statusMsg }}</span>
@@ -2029,13 +2035,13 @@ function formatContextWindow (value: number): string {
               <span v-if="selectedProvider.templateId" class="pp-template-badge" :title="$t('settings.provider.templates.badgeHint')">{{ $t('settings.provider.templates.badge') }}</span>
             </h3>
             <div class="pp-detail-head-actions">
-              <button
+              <UiButton variant="ghost" size="sm"
                 v-if="!isDefault(selectedProvider.id)"
                 class="pp-btn-ghost pp-btn-small"
                 @click="setDefault(selectedProvider.id)"
               >
                 {{ $t('settings.provider.setDefault') }}
-              </button>
+              </UiButton>
               <span v-else class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
               <span
                 :class="['pp-toggle', { on: isEnabled(selectedProvider.id) }]"
@@ -2061,8 +2067,8 @@ function formatContextWindow (value: number): string {
             <span class="pp-row-value pp-link-row">
               {{ selectedProvider.baseUrl }}
               <template v-if="selectedProvider.links">
-                <button type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.homepage)">{{ $t('settings.provider.links.homepage') }}</button>
-                <button v-if="selectedProvider.links.console" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.console)">{{ $t('settings.provider.links.console') }}</button>
+                <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.homepage)">{{ $t('settings.provider.links.homepage') }}</UiButton>
+                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.console" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.console)">{{ $t('settings.provider.links.console') }}</UiButton>
               </template>
             </span>
           </div>
@@ -2072,8 +2078,8 @@ function formatContextWindow (value: number): string {
             <div class="pp-row">
               <span class="pp-row-label">{{ $t('settings.provider.quickActions') }}</span>
               <span class="pp-row-value pp-link-row">
-                <button v-if="selectedProvider.links.apiKeys" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.apiKeys)">{{ $t('settings.provider.links.apiKeys') }}</button>
-                <button v-if="selectedProvider.links.billing" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.billing)">{{ $t('settings.provider.links.billing') }}</button>
+                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.apiKeys" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.apiKeys)">{{ $t('settings.provider.links.apiKeys') }}</UiButton>
+                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.billing" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
               </span>
             </div>
           </template>
@@ -2129,8 +2135,8 @@ function formatContextWindow (value: number): string {
           </div>
 
           <div class="pp-actions">
-            <button class="pp-btn-primary" @click="startEdit">{{ $t('settings.provider.edit') }}</button>
-            <button class="pp-btn-danger" @click="deleteProvider(selectedProvider.id)">{{ $t('common.delete') }}</button>
+            <UiButton variant="default" size="sm" class="pp-btn-primary" @click="startEdit">{{ $t('settings.provider.edit') }}</UiButton>
+            <UiButton variant="destructive" size="sm" class="pp-btn-danger" @click="deleteProvider(selectedProvider.id)">{{ $t('common.delete') }}</UiButton>
           </div>
 
           <span v-if="statusMsg" class="pp-status">{{ statusMsg }}</span>
@@ -2141,10 +2147,12 @@ function formatContextWindow (value: number): string {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .pp-root {
   display: flex;
   height: 100%;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .pp-list {
@@ -2167,22 +2175,6 @@ function formatContextWindow (value: number): string {
 .pp-budget-input,
 .pp-inline-input {
   width: 100%;
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-input-border);
-  border-radius: 8px;
-  color: var(--app-text);
-  padding: 8px 12px;
-  font-size: 0.86em;
-  outline: none;
-}
-
-.pp-search:focus,
-.pp-field input:focus,
-.pp-select:focus,
-.pp-model-add input:focus,
-.pp-budget-input:focus,
-.pp-inline-input:focus {
-  border-color: var(--app-accent);
 }
 
 .pp-remote-model-actions,
@@ -2202,8 +2194,7 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-remote-model-error {
-  color: #ef4444;
-  font-size: 0.8em;
+  @apply text-[#ef4444] text-ui-caption;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -2217,41 +2208,34 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-detect-status {
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.5;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   overflow-wrap: anywhere;
 }
 
 .pp-detect-status-failed {
-  color: #ef4444;
+  @apply text-[#ef4444];
 }
 
 .pp-remote-model-buttons button:disabled {
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   opacity: 0.5;
 }
 
 .pp-capability-chip {
-  border: 1px solid var(--app-input-border);
-  background: var(--app-panel);
-  color: var(--app-text-muted);
-  border-radius: 999px;
   padding: 6px 12px;
-  font-size: 0.78em;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: border-color 0.15s, background 0.15s, color 0.15s, opacity 0.15s;
 }
 
 .pp-capability-chip.on {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .pp-capability-chip:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .pp-temp-row {
@@ -2263,38 +2247,22 @@ function formatContextWindow (value: number): string {
 .pp-temp-slider {
   flex: 1;
   accent-color: var(--app-accent);
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pp-temp-number {
   width: 76px;
   flex-shrink: 0;
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-input-border);
-  border-radius: 8px;
-  color: var(--app-text);
-  padding: 8px 10px;
-  font-size: 0.86em;
-  outline: none;
-}
-
-.pp-temp-number:focus {
-  border-color: var(--app-accent);
 }
 
 .pp-temp-reset {
   flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: var(--app-text-muted);
-  font-size: 0.78em;
-  cursor: pointer;
+  @apply cursor-pointer;
   text-decoration: underline;
-  padding: 4px 6px;
 }
 
 .pp-temp-reset:hover {
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .pp-providers {
@@ -2309,99 +2277,65 @@ function formatContextWindow (value: number): string {
   justify-content: space-between;
   width: 100%;
   padding: 10px 16px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-soft);
-  font-size: 0.88em;
-  cursor: pointer;
-  text-align: left;
-}
-
-.pp-item:hover {
-  background: var(--app-panel-subtle);
+  @apply cursor-pointer;
 }
 
 .pp-item.active {
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
-  font-weight: 600;
+  @apply text-(--app-text-strong);
 }
 
 .pp-item-name {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 /* ── Template section ────────────────────────────────────────────────── */
 .pp-group-label {
   padding: 10px 16px 4px;
-  font-size: 0.7em;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--app-text-faint);
+  @apply text-ui-caption font-bold;
+  letter-spacing: normal;
+  @apply uppercase text-(--app-text-faint);
 }
 
 .pp-group-empty {
   margin: 0;
   padding: 6px 16px 10px;
-  font-size: 0.8em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .pp-item-template {
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pp-template-badge {
   flex-shrink: 0;
-  font-size: 0.68em;
-  font-weight: 600;
-  color: var(--app-text-muted);
-  background: var(--app-panel-subtle);
+  @apply text-ui-caption font-semibold text-muted-foreground [background:var(--app-panel-subtle)];
   border: 1px solid var(--app-border);
   padding: 1px 7px;
-  border-radius: 6px;
-  white-space: nowrap;
+  @apply rounded-[6px] whitespace-nowrap;
   vertical-align: middle;
 }
 
 .pp-section-title-main .pp-template-badge,
 .pp-section-title-main .pp-default-badge {
   margin-left: 8px;
-  font-size: 0.6em;
+  @apply text-ui-caption;
   vertical-align: middle;
 }
 
 .pp-use-btn {
   flex-shrink: 0;
-  padding: 3px 10px;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 50%, var(--app-border));
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-accent);
-  font-size: 0.76em;
-  cursor: pointer;
-}
-
-.pp-use-btn:hover:not(:disabled) {
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .pp-use-btn:disabled,
 .pp-add-btn:disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .pp-link {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--app-accent);
-  font-size: inherit;
-  cursor: pointer;
+  @apply cursor-pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -2418,7 +2352,7 @@ function formatContextWindow (value: number): string {
   display: inline-flex;
   gap: 8px;
   align-items: center;
-  color: #d97706;
+  @apply text-[#d97706];
 }
 
 .pp-key-links {
@@ -2427,7 +2361,7 @@ function formatContextWindow (value: number): string {
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 8px;
-  font-size: 0.8em;
+  @apply text-ui-caption;
 }
 
 .pp-clip-banner {
@@ -2439,9 +2373,7 @@ function formatContextWindow (value: number): string {
   margin-bottom: 8px;
   padding: 8px 12px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
-  border-radius: 8px;
-  background: var(--app-accent-soft);
-  font-size: 0.82em;
+  @apply rounded-sm [background:var(--app-accent-soft)] text-ui-caption;
 }
 
 .pp-clip-actions {
@@ -2455,8 +2387,7 @@ function formatContextWindow (value: number): string {
 
 .pp-guide-title {
   margin: 0 0 14px;
-  font-size: 1.02em;
-  color: var(--app-text-strong);
+  @apply text-ui-section text-(--app-text-strong);
 }
 
 .pp-guide-steps {
@@ -2472,8 +2403,7 @@ function formatContextWindow (value: number): string {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 0.88em;
-  color: var(--app-text-soft);
+  @apply text-ui-caption text-(--app-text-soft);
 }
 
 .pp-guide-step {
@@ -2483,11 +2413,7 @@ function formatContextWindow (value: number): string {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
-  background: var(--app-accent);
-  color: #fff;
-  font-size: 0.72em;
-  font-weight: 700;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold;
 }
 
 .pp-item-badges,
@@ -2500,22 +2426,17 @@ function formatContextWindow (value: number): string {
 
 .pp-on-badge {
   flex-shrink: 0;
-  font-size: 0.68em;
-  font-weight: 700;
-  color: #fff;
+  @apply text-ui-caption font-bold text-[#fff];
   background: #22c55e;
   padding: 1px 7px;
-  border-radius: 6px;
-  letter-spacing: 0.04em;
+  @apply rounded-[6px];
+  letter-spacing: normal;
 }
 
 .pp-default-badge {
-  font-size: 0.68em;
-  color: var(--app-accent);
-  background: var(--app-accent-soft);
+  @apply text-ui-caption text-ui-accent [background:var(--app-accent-soft)];
   padding: 1px 7px;
-  border-radius: 6px;
-  white-space: nowrap;
+  @apply rounded-[6px] whitespace-nowrap;
 }
 
 .pp-add-btn,
@@ -2523,24 +2444,16 @@ function formatContextWindow (value: number): string {
 .pp-btn-ghost,
 .pp-btn-danger,
 .pp-model-add button {
-  border-radius: 8px;
-  font-size: 0.84em;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
   flex-shrink: 0;
 }
 
 .pp-add-btn {
   margin: 8px 12px 12px;
-  padding: 8px 0;
-  border: 1px dashed var(--app-border);
-  background: transparent;
-  color: var(--app-text-muted);
 }
 
 .pp-add-btn:hover {
-  color: var(--app-accent);
-  border-color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .pp-detail {
@@ -2557,8 +2470,7 @@ function formatContextWindow (value: number): string {
 
 .pp-global-card {
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel);
+  @apply rounded-[14px] [background:var(--app-panel)];
   padding: 16px;
   margin-bottom: 18px;
 }
@@ -2578,8 +2490,7 @@ function formatContextWindow (value: number): string {
 .pp-detail-title,
 .pp-section-title-main {
   margin: 0;
-  font-size: 1.08em;
-  color: var(--app-text-strong);
+  @apply text-ui-dialog text-(--app-text-strong);
 }
 
 .pp-section-title-main {
@@ -2593,14 +2504,14 @@ function formatContextWindow (value: number): string {
 .pp-model-view-meta,
 .pp-field label,
 .pp-section-label {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
 
 .pp-global-hint,
 .pp-global-note,
 .pp-hint,
 .pp-model-view-meta {
-  font-size: 0.8em;
+  @apply text-ui-caption;
   line-height: 1.6;
 }
 
@@ -2615,8 +2526,7 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-budget-prefix {
-  color: var(--app-text-faint);
-  font-size: 0.9em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .pp-budget-input {
@@ -2625,8 +2535,7 @@ function formatContextWindow (value: number): string {
 
 .pp-saving,
 .pp-status {
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
 }
 
 .pp-empty {
@@ -2634,13 +2543,12 @@ function formatContextWindow (value: number): string {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--app-text-faint);
-  font-size: 0.9em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 .pp-separator {
   height: 1px;
-  background: var(--app-border);
+  @apply [background:var(--app-border)];
   margin: 16px 0;
 }
 
@@ -2649,8 +2557,7 @@ function formatContextWindow (value: number): string {
   flex-direction: column;
   gap: 6px;
   border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-panel-subtle);
+  @apply rounded-md [background:var(--app-panel-subtle)];
   padding: 12px;
 }
 
@@ -2673,31 +2580,30 @@ function formatContextWindow (value: number): string {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pp-thinking-label {
-  font-size: 0.85em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .pp-effort-chip {
-  cursor: default;
+  @apply cursor-default;
 }
 
 .pp-effort-chip.declared-default {
   border-color: var(--app-accent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .pp-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .pp-field label {
-  font-size: 0.85em;
+  @apply text-ui-caption;
 }
 
 .pp-model-list {
@@ -2722,8 +2628,7 @@ function formatContextWindow (value: number): string {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[10px] [background:var(--app-panel-subtle)];
 }
 
 .pp-model-row.checked {
@@ -2747,23 +2652,11 @@ function formatContextWindow (value: number): string {
 .pp-model-row input:not([type='checkbox']),
 .pp-model-row .pp-select {
   width: 100%;
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-input-border);
-  border-radius: 7px;
-  color: var(--app-text);
-  padding: 5px 8px;
-  font-size: 0.8em;
-  outline: none;
   min-width: 0;
 }
 
-.pp-model-row input:not([type='checkbox']):focus,
-.pp-model-row .pp-select:focus {
-  border-color: var(--app-accent);
-}
-
 .pp-model-row .pp-model-name {
-  font-size: 0.86em;
+  @apply text-ui-caption;
   flex: 1 1 140px;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -2784,11 +2677,10 @@ function formatContextWindow (value: number): string {
 .pp-model-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   min-width: 0;
   flex: 1 1 84px;
-  font-size: 0.7em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .pp-model-field-context {
@@ -2800,9 +2692,9 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-model-field > span {
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .pp-model-row-chips {
@@ -2815,8 +2707,7 @@ function formatContextWindow (value: number): string {
 
 .pp-model-row .pp-capability-chip {
   padding: 2px 7px;
-  font-size: 0.7em;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   flex: none;
 }
 
@@ -2829,15 +2720,9 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-row-action {
-  border: 1px solid var(--app-input-border);
-  background: var(--app-panel);
-  color: var(--app-text-muted);
-  border-radius: 7px;
   width: 24px;
   height: 24px;
-  line-height: 1;
-  font-size: 0.85em;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2846,24 +2731,15 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-row-action:hover:not(:disabled) {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .pp-row-action-danger:hover:not(:disabled) {
-  border-color: #ff453a;
-  color: #ff453a;
+  @apply text-[#ff453a];
 }
 
 .pp-model-rename-input {
   width: 100%;
-  background: var(--app-input-bg);
-  border: 1px solid var(--app-accent);
-  border-radius: 7px;
-  color: var(--app-text);
-  padding: 5px 8px;
-  font-size: 0.84em;
-  outline: none;
   min-width: 0;
 }
 
@@ -2888,26 +2764,23 @@ function formatContextWindow (value: number): string {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .pp-models-default-select {
   max-width: 220px;
-  padding: 4px 8px;
-  font-size: 0.8em;
 }
 
 .pp-models-select-all {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
+  @apply cursor-pointer;
   user-select: none;
 }
 
 .pp-models-select-all small {
-  color: var(--app-text-faint);
-  font-size: 0.78em;
+  @apply text-(--app-text-faint) text-ui-caption;
 }
 
 /* cc-switch-style batch bar: appears once at least one model card is
@@ -2921,13 +2794,12 @@ function formatContextWindow (value: number): string {
   margin: 8px 0;
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  border-radius: 10px;
+  @apply rounded-[10px];
   background: color-mix(in srgb, var(--app-accent-soft) 45%, var(--app-panel));
 }
 
 .pp-model-batch-count {
-  font-size: 0.8em;
-  color: var(--app-text);
+  @apply text-ui-caption text-foreground;
 }
 
 .pp-model-batch-actions {
@@ -2946,15 +2818,14 @@ function formatContextWindow (value: number): string {
 
 .pp-model-card {
   border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-panel-subtle);
+  @apply rounded-md [background:var(--app-panel-subtle)];
   padding: 12px;
 }
 
 .pp-model-name,
 .pp-model-view-name,
 .pp-row-value {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .pp-model-fields {
@@ -2967,21 +2838,16 @@ function formatContextWindow (value: number): string {
 .pp-inline-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  font-size: 0.78em;
-  color: var(--app-text-faint);
+  gap: 8px;
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .pp-model-rm {
-  border: none;
-  background: none;
-  color: var(--app-text-faint);
-  font-size: 1.1em;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pp-model-rm:hover {
-  color: #ff453a;
+  @apply text-[#ff453a];
 }
 
 .pp-model-add {
@@ -2989,60 +2855,33 @@ function formatContextWindow (value: number): string {
   gap: 8px;
 }
 
-.pp-model-add button,
-.pp-btn-primary {
-  padding: 8px 16px;
-  border: none;
-  background: var(--app-accent);
-  color: #fff;
-}
-
-.pp-btn-ghost,
-.pp-btn-danger {
-  padding: 8px 16px;
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-}
-
-.pp-btn-danger {
-  color: #ff453a;
-  border-color: rgba(255, 69, 58, 0.28);
-}
-
-.pp-btn-small {
-  padding: 6px 12px;
-  font-size: 0.8em;
-}
-
 .pp-row {
   align-items: baseline;
 }
 
 .pp-row-label {
-  font-size: 0.86em;
+  @apply text-ui-caption;
   flex-shrink: 0;
 }
 
 .pp-row-value {
-  font-size: 0.88em;
-  text-align: right;
+  @apply text-ui-caption text-right;
   word-break: break-all;
 }
 
 .pp-row-value.mono {
   font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .pp-section-label {
-  font-size: 0.84em;
+  @apply text-ui-caption;
   margin-bottom: 8px;
 }
 
 .pp-section-label small {
   margin-left: 6px;
-  color: var(--app-text-faint);
+  @apply text-(--app-text-faint);
 }
 
 .pp-model-view-row {
@@ -3075,15 +2914,14 @@ function formatContextWindow (value: number): string {
   display: inline-block;
   width: 38px;
   height: 22px;
-  background: var(--app-border-strong);
-  border-radius: 11px;
+  @apply [background:var(--app-border-strong)] rounded-[11px];
   position: relative;
-  cursor: pointer;
+  @apply cursor-pointer;
   flex-shrink: 0;
 }
 
 .pp-toggle.on {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .pp-toggle-thumb {
@@ -3091,7 +2929,7 @@ function formatContextWindow (value: number): string {
   width: 18px;
   height: 18px;
   background: #fff;
-  border-radius: 50%;
+  @apply rounded-[50%];
   position: absolute;
   top: 2px;
   left: 2px;
@@ -3120,7 +2958,7 @@ function formatContextWindow (value: number): string {
 
 /* Embedding model catalog */
 .pp-embedding-card .pp-embedding-distance {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
   padding: 6px 0;
 }
 
@@ -3133,7 +2971,7 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-embedding-test-result {
-  font-size: 0.8rem;
+  @apply text-ui-caption;
 }
 
 .pp-embedding-test-result.ok {
@@ -3150,6 +2988,6 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-embedding-empty {
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 </style>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
@@ -431,7 +432,7 @@ function selectFile (index: number): void {
         <header ref="fileListRef" class="active-file-header">
           <div class="file-title">
             <h2 :title="activeFile.filePath">{{ activeFile.filePath }}</h2>
-            <button
+            <UiButton variant="ghost" size="row"
               type="button"
               class="file-list-toggle"
               :aria-expanded="fileListOpen"
@@ -450,11 +451,11 @@ function selectFile (index: number): void {
                   stroke-linejoin="round"
                 />
               </svg>
-            </button>
+            </UiButton>
           </div>
           <div class="active-file-actions">
             <span class="change-count">{{ activeFile.changes.length }}</span>
-            <button
+            <UiButton variant="ghost" size="icon-sm"
               type="button"
               class="file-action"
               :disabled="!canOpenActiveFile"
@@ -463,23 +464,23 @@ function selectFile (index: number): void {
               @click="openActiveFile"
             >
               {{ t('chatUi.codingOpenFile') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="ghost" size="icon-sm"
               type="button"
               class="file-action"
               :aria-label="t('chatUi.codingCopyPath')"
               @click="copyActivePath"
             >
               {{ isCopied('path') ? t('chatUi.codingCopied') : t('chatUi.codingCopyPath') }}
-            </button>
-            <button
+            </UiButton>
+            <UiButton variant="ghost" size="icon-sm"
               type="button"
               class="file-action"
               :aria-label="t('chatUi.codingCopyDiff')"
               @click="copyActiveDiff"
             >
               {{ isCopied('diff') ? t('chatUi.codingCopied') : t('chatUi.codingCopyDiff') }}
-            </button>
+            </UiButton>
           </div>
           <div
             v-if="fileListOpen"
@@ -488,7 +489,7 @@ function selectFile (index: number): void {
             role="listbox"
             :aria-label="t('chatUi.codingDiffFileCount', { count: files.length })"
           >
-            <button
+            <UiButton variant="ghost" size="row"
               v-for="(file, index) in files"
               :key="file.filePath"
               type="button"
@@ -501,7 +502,7 @@ function selectFile (index: number): void {
             >
               <span class="file-path">{{ file.filePath }}</span>
               <span class="file-operation-count">{{ file.operationCount }}</span>
-            </button>
+            </UiButton>
           </div>
         </header>
 
@@ -550,6 +551,8 @@ function selectFile (index: number): void {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .coding-diff {
   display: flex;
   flex-direction: column;
@@ -557,8 +560,7 @@ function selectFile (index: number): void {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--app-panel);
-  color: var(--app-text);
+  @apply [background:var(--app-panel)] text-foreground;
 }
 
 .diff-empty {
@@ -568,8 +570,7 @@ function selectFile (index: number): void {
   justify-content: center;
   min-height: 0;
   padding: 28px;
-  color: var(--app-text-muted);
-  font-size: 0.82rem;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .diff-empty p {
@@ -606,24 +607,12 @@ function selectFile (index: number): void {
   gap: 4px;
   height: 20px;
   padding: 0 6px;
-  border: 1px solid var(--app-border);
-  border-radius: 5px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.62rem;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .file-list-toggle:hover,
 .file-list-toggle[aria-expanded='true'] {
-  border-color: var(--app-accent);
-  color: var(--app-text-strong);
-}
-
-.file-list-toggle:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 1px;
+  @apply text-(--app-text-strong);
 }
 
 .file-list-toggle svg {
@@ -652,9 +641,8 @@ function selectFile (index: number): void {
   padding: 4px;
   overflow-y: auto;
   border: 1px solid var(--app-border);
-  border-radius: 6px;
-  background: var(--app-panel);
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 28%, transparent);
+  @apply rounded-[6px] [background:var(--app-panel)];
+  box-shadow: none;
   scrollbar-width: thin;
 }
 
@@ -665,28 +653,15 @@ function selectFile (index: number): void {
   gap: 8px;
   min-width: 0;
   padding: 5px 7px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  text-align: left;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .file-list-item:hover {
-  background: var(--app-panel-muted);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .file-list-item.active {
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
-}
-
-.file-list-item:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: -1px;
+  @apply text-(--app-text-strong);
 }
 
 .file-list-item .file-path {
@@ -697,9 +672,7 @@ function selectFile (index: number): void {
   min-width: 0;
   overflow: hidden;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.69rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
 .file-operation-count {
@@ -707,11 +680,10 @@ function selectFile (index: number): void {
   min-width: 18px;
   padding: 1px 5px;
   border: 1px solid var(--app-border);
-  border-radius: 999px;
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.62rem;
-  text-align: center;
+  @apply rounded-[999px] text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption text-center;
+  font-variant-numeric: tabular-nums;
 }
 
 .diff-main {
@@ -737,7 +709,7 @@ function selectFile (index: number): void {
   min-width: 0;
   padding: 10px 16px 9px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
 }
 
 .active-file-actions {
@@ -750,33 +722,18 @@ function selectFile (index: number): void {
 }
 
 .file-action {
-  appearance: none;
   flex: 0 0 auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--app-accent);
-  font: inherit;
-  font-size: 0.66rem;
-  cursor: pointer;
-  white-space: nowrap;
+  @apply cursor-pointer whitespace-nowrap;
 }
 
 .file-action:hover:not(:disabled) {
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
   text-decoration: underline;
 }
 
 .file-action:disabled {
-  color: var(--app-text-muted);
-  cursor: not-allowed;
+  @apply text-muted-foreground cursor-not-allowed;
   opacity: 0.55;
-}
-
-.file-action:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-  border-radius: 2px;
 }
 
 .active-file-header h2 {
@@ -784,19 +741,19 @@ function selectFile (index: number): void {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.74rem;
+  @apply text-ui-caption;
   font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .change-count {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.66rem;
+  @apply text-muted-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption;
+  font-variant-numeric: tabular-nums;
 }
 
 .change-block {
@@ -829,18 +786,16 @@ function selectFile (index: number): void {
   height: 18px;
   padding: 0 6px;
   border: 1px solid var(--app-border);
-  border-radius: 4px;
-  background: var(--app-panel-muted);
-  color: var(--app-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.6rem;
-  font-weight: 600;
+  @apply rounded-[4px] [background:var(--app-panel-muted)] text-foreground;
+  font-family: var(--font-ui);
+  @apply text-ui-caption font-semibold;
+  font-variant-numeric: tabular-nums;
 }
 
 .byte-range {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.6rem;
+  @apply text-ui-caption;
 }
 
 .change-stats {
@@ -849,16 +804,16 @@ function selectFile (index: number): void {
   gap: 7px;
   margin-left: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.62rem;
+  @apply text-ui-caption;
   font-variant-numeric: tabular-nums;
 }
 
 .stat-add {
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 .stat-del {
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .change-diff {
@@ -866,10 +821,9 @@ function selectFile (index: number): void {
   max-width: 100%;
   overflow: auto;
   border: 1px solid var(--app-border);
-  border-radius: 5px;
-  background: var(--app-panel);
+  @apply rounded-[5px] [background:var(--app-panel)];
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72rem;
+  @apply text-ui-caption;
   line-height: 1.5;
   tab-size: 2;
 }
@@ -890,23 +844,21 @@ function selectFile (index: number): void {
 
 .diff-line.added {
   border-left-color: var(--app-success);
-  background: var(--app-success-soft);
-  color: var(--app-success);
+  @apply [background:var(--app-success-soft)] text-(--app-success);
 }
 
 .diff-line.removed {
   border-left-color: var(--app-danger);
-  background: var(--app-danger-soft);
-  color: var(--app-danger);
+  @apply [background:var(--app-danger-soft)] text-(--app-danger);
 }
 
 .diff-line.context {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .diff-gutter {
   flex: 0 0 auto;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -914,13 +866,13 @@ function selectFile (index: number): void {
 .diff-marker {
   width: 17px;
   padding-right: 4px;
-  text-align: center;
+  @apply text-center;
 }
 
 .diff-line-number {
   width: 38px;
   padding-right: 7px;
-  text-align: right;
+  @apply text-right;
 }
 
 .diff-line-number.new {
@@ -929,7 +881,7 @@ function selectFile (index: number): void {
 
 .diff-line.added .diff-gutter,
 .diff-line.removed .diff-gutter {
-  color: inherit;
+  @apply text-inherit;
   opacity: 0.72;
 }
 

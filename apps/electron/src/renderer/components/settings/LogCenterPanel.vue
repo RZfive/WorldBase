@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiCheckbox from '../ui/checkbox/Checkbox.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import VirtualJsonTree from './VirtualJsonTree.vue'
@@ -133,9 +136,9 @@ onMounted(async () => {
           <h3 class="lc-title">{{ $t('settings.logCenter.title') }}</h3>
           <p class="lc-desc">{{ $t('settings.logCenter.description') }}</p>
         </div>
-        <button class="lc-refresh" :disabled="loading" @click="loadConversations">
+        <UiButton variant="secondary" size="sm" class="lc-refresh" :disabled="loading" @click="loadConversations">
           {{ $t('settings.logCenter.refresh') }}
-        </button>
+        </UiButton>
       </div>
 
       <div class="lc-status" :class="{ disabled: !executionPreferences.enableAiLogging }">
@@ -144,13 +147,13 @@ onMounted(async () => {
             <strong>{{ executionPreferences.enableAiLogging ? $t('settings.logCenter.loggingEnabled') : $t('settings.logCenter.loggingDisabled') }}</strong>
             <span>{{ executionPreferences.enableAiLogging ? $t('settings.logCenter.loggingEnabledDesc') : $t('settings.logCenter.loggingDisabledDesc') }}</span>
           </div>
-          <input
+          <UiCheckbox as-child><input
             type="checkbox"
             class="lc-toggle-input"
             :checked="executionPreferences.enableAiLogging"
             :disabled="savingPreferences"
             @change="savePreferences(($event.target as HTMLInputElement).checked)"
-          >
+          ></UiCheckbox>
         </div>
         <span class="lc-status-tip">{{ $t('settings.logCenter.statusTip') }}</span>
       </div>
@@ -161,7 +164,7 @@ onMounted(async () => {
         {{ $t('settings.logCenter.empty') }}
       </div>
 
-      <button
+      <UiButton variant="ghost" size="row"
         v-for="conversation in conversations"
         :key="conversation.id"
         :class="['lc-item', { active: conversation.id === activeConversationId }]"
@@ -176,7 +179,7 @@ onMounted(async () => {
           <span>{{ $t('settings.logCenter.sessionCount', { count: conversation.sessionCount }) }}</span>
           <span>{{ $t('settings.logCenter.errorCount', { count: conversation.errorCount }) }}</span>
         </div>
-      </button>
+      </UiButton>
     </aside>
 
     <section class="lc-detail">
@@ -188,9 +191,9 @@ onMounted(async () => {
               {{ $t('settings.logCenter.detailMeta', { createdAt: formatTime(activeConversation.createdAt), updatedAt: formatTime(activeConversation.updatedAt) }) }}
             </p>
           </div>
-          <button class="lc-delete" :disabled="deleting" @click="deleteConversationLog">
+          <UiButton variant="secondary" size="sm" class="lc-delete" :disabled="deleting" @click="deleteConversationLog">
             {{ $t('settings.logCenter.deleteLog') }}
-          </button>
+          </UiButton>
         </header>
 
         <div class="lc-session-list">
@@ -258,10 +261,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .lc-root {
   display: flex;
   height: 100%;
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .lc-sidebar {
@@ -287,8 +292,7 @@ onMounted(async () => {
 .lc-title,
 .lc-detail-title {
   margin: 0;
-  font-size: 1.05em;
-  color: var(--app-text-strong);
+  @apply text-ui-section text-(--app-text-strong);
 }
 
 .lc-desc,
@@ -296,19 +300,13 @@ onMounted(async () => {
 .lc-item-meta,
 .lc-session-meta {
   margin: 4px 0 0;
-  font-size: 0.8em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   line-height: 1.5;
 }
 
 .lc-refresh,
 .lc-delete {
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  color: var(--app-text);
-  border-radius: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .lc-status {
@@ -316,10 +314,7 @@ onMounted(async () => {
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border-radius: 12px;
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
-  font-size: 0.82em;
+  @apply rounded-md [background:var(--app-accent-soft)] text-ui-accent text-ui-caption;
 }
 
 .lc-status-header {
@@ -336,26 +331,21 @@ onMounted(async () => {
 }
 
 .lc-status.disabled {
-  background: var(--app-panel-subtle);
-  color: var(--app-text-muted);
+  @apply [background:var(--app-panel-subtle)] text-muted-foreground;
 }
 
 .lc-toggle-input {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--app-accent);
   flex-shrink: 0;
 }
 
 .lc-status-tip {
-  color: inherit;
+  @apply text-inherit;
   opacity: 0.82;
 }
 
 .lc-feedback {
   margin: 0;
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
 }
 
 .lc-empty,
@@ -363,24 +353,14 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--app-text-muted);
-  font-size: 0.86em;
+  @apply text-muted-foreground text-ui-caption;
   min-height: 120px;
 }
 
 .lc-item {
   width: 100%;
-  border: 1px solid var(--app-border);
-  background: var(--app-panel-subtle);
-  border-radius: 12px;
   padding: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.lc-item.active {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .lc-item-title-row,
@@ -394,26 +374,23 @@ onMounted(async () => {
 
 .lc-item-title,
 .lc-session-title {
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply font-semibold text-(--app-text-strong);
 }
 
 .lc-item-status {
-  font-size: 0.75em;
-  text-transform: uppercase;
-  color: var(--app-text-muted);
+  @apply text-ui-caption uppercase text-muted-foreground;
 }
 
 .lc-item-status[data-status='failed'] {
-  color: #d9534f;
+  @apply text-[#d9534f];
 }
 
 .lc-item-status[data-status='completed'] {
-  color: #2f855a;
+  @apply text-[#2f855a];
 }
 
 .lc-item-status[data-status='running'] {
-  color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .lc-detail {
@@ -432,8 +409,7 @@ onMounted(async () => {
 
 .lc-session-card {
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[14px] [background:var(--app-panel-subtle)];
   padding: 16px;
 }
 
@@ -443,26 +419,20 @@ onMounted(async () => {
 
 .lc-tag {
   padding: 4px 8px;
-  border-radius: 999px;
-  background: var(--app-main-surface);
-  font-size: 0.75em;
-  color: var(--app-text-muted);
+  @apply rounded-[999px] [background:var(--app-main-surface)] text-ui-caption text-muted-foreground;
 }
 
 .lc-section {
   margin-top: 12px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
-  background: var(--app-main-surface);
+  @apply rounded-[10px] [background:var(--app-main-surface)];
   overflow: hidden;
 }
 
 .lc-section summary {
-  cursor: pointer;
+  @apply cursor-pointer;
   padding: 10px 12px;
-  font-size: 0.82em;
-  font-weight: 600;
-  color: var(--app-text-soft);
+  @apply text-ui-caption font-semibold text-(--app-text-soft);
 }
 
 .lc-section-body {

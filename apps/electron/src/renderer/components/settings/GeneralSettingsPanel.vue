@@ -1,14 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
-import { computerUsePermissions as permissionState } from '../../utils/computer-use-permissions'
-import type { ComputerUsePermissionTarget } from '../../../shared/computer-use-permissions'
-import { loadAIExecutionPreferences, persistAIExecutionPreferences } from '../../utils/ai-execution-preferences'
-import type { ThemePreference } from '../../utils/theme'
-import { applyThemePreference, resolveThemePreference, watchSystemThemeChange } from '../../utils/theme'
-import { setLocale } from '../../i18n'
-import { loadLocalePreference, persistLocalePreference } from '../../utils/locale'
-import type { LanguagePreference } from '../../../locales'
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiIconText from '../ui/icon/UiIconText.vue'
+import UiSwitch from "../ui/switch/Switch.vue";
+import UiButton from "../ui/button/Button.vue";
+import UiInput from "../ui/input/Input.vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
+import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
+import type { ComputerUsePermissionTarget } from "../../../shared/computer-use-permissions";
+import {
+  loadAIExecutionPreferences,
+  persistAIExecutionPreferences,
+} from "../../utils/ai-execution-preferences";
+import type { ThemePreference } from "../../utils/theme";
+import {
+  applyThemePreference,
+  resolveThemePreference,
+  watchSystemThemeChange,
+} from "../../utils/theme";
+import { setLocale } from "../../i18n";
+import {
+  loadLocalePreference,
+  persistLocalePreference,
+} from "../../utils/locale";
+import type { LanguagePreference } from "../../../locales";
 import {
   applyChatFontPreferences,
   CHAT_FONT_SIZE_MAX,
@@ -21,502 +36,605 @@ import {
   loadChatFontPreferences,
   loadSystemFonts,
   persistChatFontPreferences,
-  resolveChatFontFamilyValue
-} from '../../utils/chat-font-preferences'
-import { DEFAULT_CHAT_FONT_SIZE } from '../../../shared/chat-font-preferences'
+  resolveChatFontFamilyValue,
+} from "../../utils/chat-font-preferences";
+import { DEFAULT_CHAT_FONT_SIZE } from "../../../shared/chat-font-preferences";
 
-type GeneralSectionId = 'appearance' | 'font' | 'execution' | 'transfer' | 'language'
+type GeneralSectionId =
+  "appearance" | "font" | "execution" | "transfer" | "language";
 
 interface ThemeOption {
-  id: ThemePreference
-  labelKey: string
-  descKey: string
-  previewTone: 'light' | 'dark' | 'system'
+  id: ThemePreference;
+  labelKey: string;
+  descKey: string;
+  previewTone: "light" | "dark" | "system";
 }
 
 interface LanguageOption {
-  id: LanguagePreference
-  labelKey: string
-  descKey: string
-  glyphs: readonly [string, string]
-  displayName: string
-  sample: string
-  localeCode: string
-  tone: 'zh' | 'en' | 'auto'
+  id: LanguagePreference;
+  labelKey: string;
+  descKey: string;
+  glyphs: readonly [string, string];
+  displayName: string;
+  sample: string;
+  localeCode: string;
+  tone: "zh" | "en" | "auto";
 }
 
 interface GeneralSection {
-  id: GeneralSectionId
-  icon: string
-  label: string
-  summary: string
-  status: string
-  title: string
-  description: string
+  id: GeneralSectionId;
+  icon: string;
+  label: string;
+  summary: string;
+  status: string;
+  title: string;
+  description: string;
 }
 
-const FEEDBACK_DISPLAY_DURATION_MS = 2200
-const { t } = useI18n()
+const FEEDBACK_DISPLAY_DURATION_MS = 2200;
+const { t } = useI18n();
 
 const themeOptions: ThemeOption[] = [
-  { id: 'system', labelKey: 'settings.general.appearance.themeSystem', descKey: 'settings.general.appearance.themeSystemDesc', previewTone: 'system' },
-  { id: 'light', labelKey: 'settings.general.appearance.themeLight', descKey: 'settings.general.appearance.themeLightDesc', previewTone: 'light' },
-  { id: 'dark', labelKey: 'settings.general.appearance.themeDark', descKey: 'settings.general.appearance.themeDarkDesc', previewTone: 'dark' }
-]
+  {
+    id: "system",
+    labelKey: "settings.general.appearance.themeSystem",
+    descKey: "settings.general.appearance.themeSystemDesc",
+    previewTone: "system",
+  },
+  {
+    id: "light",
+    labelKey: "settings.general.appearance.themeLight",
+    descKey: "settings.general.appearance.themeLightDesc",
+    previewTone: "light",
+  },
+  {
+    id: "dark",
+    labelKey: "settings.general.appearance.themeDark",
+    descKey: "settings.general.appearance.themeDarkDesc",
+    previewTone: "dark",
+  },
+];
 
 const languageOptions: LanguageOption[] = [
-  { id: 'zh-CN', labelKey: 'settings.general.language.zhCN', descKey: 'settings.general.language.zhCNDesc', glyphs: ['中', '文'], displayName: '中文', sample: '你好，世界', localeCode: 'ZH-CN', tone: 'zh' },
-  { id: 'en-US', labelKey: 'settings.general.language.enUS', descKey: 'settings.general.language.enUSDesc', glyphs: ['E', 'N'], displayName: 'English', sample: 'Hello, world', localeCode: 'EN-US', tone: 'en' },
-  { id: 'system', labelKey: 'settings.general.language.system', descKey: 'settings.general.language.systemDesc', glyphs: ['中', 'A'], displayName: 'Auto', sample: '跟随系统 / System', localeCode: 'AUTO', tone: 'auto' }
-]
+  {
+    id: "zh-CN",
+    labelKey: "settings.general.language.zhCN",
+    descKey: "settings.general.language.zhCNDesc",
+    glyphs: ["中", "文"],
+    displayName: "中文",
+    sample: "你好，世界",
+    localeCode: "ZH-CN",
+    tone: "zh",
+  },
+  {
+    id: "en-US",
+    labelKey: "settings.general.language.enUS",
+    descKey: "settings.general.language.enUSDesc",
+    glyphs: ["E", "N"],
+    displayName: "English",
+    sample: "Hello, world",
+    localeCode: "EN-US",
+    tone: "en",
+  },
+  {
+    id: "system",
+    labelKey: "settings.general.language.system",
+    descKey: "settings.general.language.systemDesc",
+    glyphs: ["中", "A"],
+    displayName: "Auto",
+    sample: "跟随系统 / System",
+    localeCode: "AUTO",
+    tone: "auto",
+  },
+];
 
-const activeSectionId = ref<GeneralSectionId>('appearance')
-const themePreference = ref<ThemePreference>('system')
-const languagePreference = ref<LanguagePreference>('system')
+const activeSectionId = ref<GeneralSectionId>("appearance");
+const themePreference = ref<ThemePreference>("system");
+const languagePreference = ref<LanguagePreference>("system");
 const executionPreferences = ref<AIExecutionPreferences>({
   notifyOnTaskComplete: true,
-  enableAiLogging: false
-})
-const savingTheme = ref(false)
-const savingLanguage = ref(false)
-const savingExecution = ref(false)
-const savingFont = ref(false)
-const exporting = ref(false)
-const importing = ref(false)
-const feedback = ref('')
+  enableAiLogging: false,
+});
+const savingTheme = ref(false);
+const savingLanguage = ref(false);
+const savingExecution = ref(false);
+const savingFont = ref(false);
+const exporting = ref(false);
+const importing = ref(false);
+const feedback = ref("");
 
 const chatFontPreferences = ref<ChatFontPreferences>({
-  fontFamily: '',
-  fontSize: DEFAULT_CHAT_FONT_SIZE
-})
-const systemFonts = ref<string[]>([])
-const fontsLoading = ref(false)
-const fontsUnavailable = ref(false)
-const fontDropdownOpen = ref(false)
-const fontSearch = ref('')
-const fontTriggerRef = ref<HTMLButtonElement | null>(null)
-const fontPanelRef = ref<HTMLDivElement | null>(null)
-const fontPanelStyle = ref<Record<string, string>>({ display: 'none' })
+  fontFamily: "",
+  fontSize: DEFAULT_CHAT_FONT_SIZE,
+});
+const systemFonts = ref<string[]>([]);
+const fontsLoading = ref(false);
+const fontsUnavailable = ref(false);
+const fontDropdownOpen = ref(false);
+const fontSearch = ref("");
+const fontTriggerRef = ref<HTMLButtonElement | null>(null);
+const fontPanelRef = ref<HTMLDivElement | null>(null);
+const fontPanelStyle = ref<Record<string, string>>({ display: "none" });
 
-let stopThemeWatcher: (() => void) | null = null
+let stopThemeWatcher: (() => void) | null = null;
 
-const fontSizeTicks = CHAT_FONT_SIZE_TICKS
-const fontSliderMin = CHAT_FONT_SIZE_MIN
-const fontSliderMax = CHAT_FONT_SIZE_MAX
+const fontSizeTicks = CHAT_FONT_SIZE_TICKS;
+const fontSliderMin = CHAT_FONT_SIZE_MIN;
+const fontSliderMax = CHAT_FONT_SIZE_MAX;
 const fontSliderStyle = computed(() => ({
   // Position the filled portion of the track and the thumb via a CSS var the
   // webkit slider pseudo-elements read, so the track reflects the live value.
-  '--gs-font-slider-progress': `${chatFontSizeToPercent(chatFontPreferences.value.fontSize)}%`
-}))
+  "--gs-font-slider-progress": `${chatFontSizeToPercent(chatFontPreferences.value.fontSize)}%`,
+}));
 
 const filteredSystemFonts = computed(() => {
-  const query = fontSearch.value.trim().toLowerCase()
-  if (!query) return systemFonts.value
-  return systemFonts.value.filter(font => getChatFontSearchText(font).includes(query))
-})
+  const query = fontSearch.value.trim().toLowerCase();
+  if (!query) return systemFonts.value;
+  return systemFonts.value.filter((font) =>
+    getChatFontSearchText(font).includes(query),
+  );
+});
 
 const currentFontFamilyLabel = computed(() => {
   return chatFontPreferences.value.fontFamily.trim()
     ? getChatFontDisplayName(chatFontPreferences.value.fontFamily.trim())
-    : t('settings.general.font.systemDefault')
-})
+    : t("settings.general.font.systemDefault");
+});
 
-const currentFontFamilyStyle = computed(() => resolveChatFontFamilyValue(chatFontPreferences.value.fontFamily))
+const currentFontFamilyStyle = computed(() =>
+  resolveChatFontFamilyValue(chatFontPreferences.value.fontFamily),
+);
 
 const currentThemeOption = computed(() => {
-  return themeOptions.find(option => option.id === themePreference.value) || themeOptions[0]
-})
+  return (
+    themeOptions.find((option) => option.id === themePreference.value) ||
+    themeOptions[0]
+  );
+});
 
 const currentLanguageOption = computed(() => {
-  return languageOptions.find(option => option.id === languagePreference.value) || languageOptions[0]
-})
+  return (
+    languageOptions.find((option) => option.id === languagePreference.value) ||
+    languageOptions[0]
+  );
+});
 
 const effectiveThemeLabel = computed(() => {
-  const resolved = resolveThemePreference(themePreference.value)
-  return resolved === 'dark' ? t('settings.general.appearance.statusDark') : t('settings.general.appearance.statusLight')
-})
+  const resolved = resolveThemePreference(themePreference.value);
+  return resolved === "dark"
+    ? t("settings.general.appearance.statusDark")
+    : t("settings.general.appearance.statusLight");
+});
 
 const sections = computed<GeneralSection[]>(() => {
-  const themeSummary = t('settings.general.appearance.summary', { label: currentThemeOption.value ? t(currentThemeOption.value.labelKey) : '' })
-  const fontSummary = currentFontFamilyLabel.value
-  const fontStatusKey = 'settings.general.font.sizeStatus'
+  const themeSummary = t("settings.general.appearance.summary", {
+    label: currentThemeOption.value ? t(currentThemeOption.value.labelKey) : "",
+  });
+  const fontSummary = currentFontFamilyLabel.value;
+  const fontStatusKey = "settings.general.font.sizeStatus";
   const executionSummary = executionPreferences.value.notifyOnTaskComplete
-    ? t('settings.general.execution.summaryOn')
-    : t('settings.general.execution.summaryOff')
+    ? t("settings.general.execution.summaryOn")
+    : t("settings.general.execution.summaryOff");
   const transferSummary = exporting.value
-    ? t('settings.general.transfer.summaryExporting')
+    ? t("settings.general.transfer.summaryExporting")
     : importing.value
-      ? t('settings.general.transfer.summaryImporting')
-      : t('settings.general.transfer.summaryIdle')
-  const languageSummary = t('settings.general.language.summary', { label: t(currentLanguageOption.value.labelKey) })
+      ? t("settings.general.transfer.summaryImporting")
+      : t("settings.general.transfer.summaryIdle");
+  const languageSummary = t("settings.general.language.summary", {
+    label: t(currentLanguageOption.value.labelKey),
+  });
 
   return [
     {
-      id: 'appearance',
-      icon: '◐',
-      label: t('settings.general.appearance.navLabel'),
+      id: "appearance",
+      icon: "◐",
+      label: t("settings.general.appearance.navLabel"),
       summary: themeSummary,
       status: effectiveThemeLabel.value,
-      title: t('settings.general.appearance.title'),
-      description: t('settings.general.appearance.description')
+      title: t("settings.general.appearance.title"),
+      description: t("settings.general.appearance.description"),
     },
     {
-      id: 'font',
-      icon: 'Aa',
-      label: t('settings.general.font.navLabel'),
+      id: "font",
+      icon: "Aa",
+      label: t("settings.general.font.navLabel"),
       summary: fontSummary,
       status: t(fontStatusKey),
-      title: t('settings.general.font.title'),
-      description: t('settings.general.font.description')
+      title: t("settings.general.font.title"),
+      description: t("settings.general.font.description"),
     },
     {
-      id: 'execution',
-      icon: '◎',
-      label: t('settings.general.execution.navLabel'),
+      id: "execution",
+      icon: "◎",
+      label: t("settings.general.execution.navLabel"),
       summary: executionSummary,
-      status: t('settings.general.execution.status'),
-      title: t('settings.general.execution.title'),
-      description: t('settings.general.execution.description')
+      status: t("settings.general.execution.status"),
+      title: t("settings.general.execution.title"),
+      description: t("settings.general.execution.description"),
     },
     {
-      id: 'language',
-      icon: '文/A',
-      label: t('settings.general.language.navLabel'),
+      id: "language",
+      icon: "文/A",
+      label: t("settings.general.language.navLabel"),
       summary: languageSummary,
-      status: t('settings.general.language.status'),
-      title: t('settings.general.language.title'),
-      description: t('settings.general.language.description')
+      status: t("settings.general.language.status"),
+      title: t("settings.general.language.title"),
+      description: t("settings.general.language.description"),
     },
     {
-      id: 'transfer',
-      icon: '⇄',
-      label: t('settings.general.transfer.navLabel'),
+      id: "transfer",
+      icon: "⇄",
+      label: t("settings.general.transfer.navLabel"),
       summary: transferSummary,
-      status: t('settings.general.transfer.status'),
-      title: t('settings.general.transfer.title'),
-      description: t('settings.general.transfer.description')
-    }
-  ]
-})
+      status: t("settings.general.transfer.status"),
+      title: t("settings.general.transfer.title"),
+      description: t("settings.general.transfer.description"),
+    },
+  ];
+});
 
 const activeSection = computed(() => {
-  return sections.value.find(section => section.id === activeSectionId.value) || sections.value[0]
-})
+  return (
+    sections.value.find((section) => section.id === activeSectionId.value) ||
+    sections.value[0]
+  );
+});
 
-function setFeedback (message: string) {
-  feedback.value = message
+function setFeedback(message: string) {
+  feedback.value = message;
   window.setTimeout(() => {
     if (feedback.value === message) {
-      feedback.value = ''
+      feedback.value = "";
     }
-  }, FEEDBACK_DISPLAY_DURATION_MS)
+  }, FEEDBACK_DISPLAY_DURATION_MS);
 }
 
-async function loadSettings () {
+async function loadSettings() {
   try {
-    const nextPreference = await window.electronAPI?.getThemePreference?.()
-    themePreference.value = nextPreference || 'system'
+    const nextPreference = await window.electronAPI?.getThemePreference?.();
+    themePreference.value = nextPreference || "system";
   } catch {
-    themePreference.value = 'system'
+    themePreference.value = "system";
   }
 
-  executionPreferences.value = await loadAIExecutionPreferences()
+  executionPreferences.value = await loadAIExecutionPreferences();
 
-  languagePreference.value = await loadLocalePreference()
+  languagePreference.value = await loadLocalePreference();
 
   try {
-    chatFontPreferences.value = await loadChatFontPreferences()
-    applyChatFontPreferences(chatFontPreferences.value)
+    chatFontPreferences.value = await loadChatFontPreferences();
+    applyChatFontPreferences(chatFontPreferences.value);
   } catch {
     // Keep CSS defaults on failure.
   }
 
-  applyThemePreference(themePreference.value)
+  applyThemePreference(themePreference.value);
 }
 
-async function ensureSystemFonts () {
-  if (systemFonts.value.length > 0 || fontsLoading.value) return
-  fontsLoading.value = true
+async function ensureSystemFonts() {
+  if (systemFonts.value.length > 0 || fontsLoading.value) return;
+  fontsLoading.value = true;
   try {
-    const fonts = await loadSystemFonts()
-    systemFonts.value = fonts
-    fontsUnavailable.value = fonts.length === 0
+    const fonts = await loadSystemFonts();
+    systemFonts.value = fonts;
+    fontsUnavailable.value = fonts.length === 0;
   } catch {
-    fontsUnavailable.value = true
+    fontsUnavailable.value = true;
   } finally {
-    fontsLoading.value = false
+    fontsLoading.value = false;
   }
 }
 
 /** Live preview while dragging: update the value + CSS immediately, no IPC. */
-function onFontSizeInput (event: Event) {
-  const target = event.target as HTMLInputElement
-  const px = Number.parseInt(target.value, 10)
-  if (!Number.isFinite(px)) return
-  chatFontPreferences.value = { ...chatFontPreferences.value, fontSize: px }
-  applyChatFontPreferences(chatFontPreferences.value)
+function onFontSizeInput(event: Event) {
+  const target = event.target as HTMLInputElement;
+  const px = Number.parseInt(target.value, 10);
+  if (!Number.isFinite(px)) return;
+  chatFontPreferences.value = { ...chatFontPreferences.value, fontSize: px };
+  applyChatFontPreferences(chatFontPreferences.value);
 }
 
 /** Persist on release (change fires once when the drag ends). */
-async function onFontSizeChange (event: Event) {
-  const target = event.target as HTMLInputElement
-  const px = Number.parseInt(target.value, 10)
-  if (!Number.isFinite(px) || savingFont.value) return
+async function onFontSizeChange(event: Event) {
+  const target = event.target as HTMLInputElement;
+  const px = Number.parseInt(target.value, 10);
+  if (!Number.isFinite(px) || savingFont.value) return;
 
   // Sync the source of truth in case the input rounded/clamped.
-  chatFontPreferences.value = { ...chatFontPreferences.value, fontSize: px }
-  applyChatFontPreferences(chatFontPreferences.value)
+  chatFontPreferences.value = { ...chatFontPreferences.value, fontSize: px };
+  applyChatFontPreferences(chatFontPreferences.value);
 
-  savingFont.value = true
-  feedback.value = ''
+  savingFont.value = true;
+  feedback.value = "";
 
   try {
-    await persistChatFontPreferences(chatFontPreferences.value)
-    setFeedback(t('common.saved'))
+    await persistChatFontPreferences(chatFontPreferences.value);
+    setFeedback(t("common.saved"));
   } catch (err) {
-    setFeedback(t('common.saveFailed', { message: (err as Error).message }))
+    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
-    savingFont.value = false
+    savingFont.value = false;
   }
 }
 
-async function selectFontFamily (family: string) {
-  if (savingFont.value) return
+async function selectFontFamily(family: string) {
+  if (savingFont.value) return;
 
-  const previous = chatFontPreferences.value.fontFamily
-  const normalized = family.trim()
+  const previous = chatFontPreferences.value.fontFamily;
+  const normalized = family.trim();
   if (previous === normalized) {
-    fontDropdownOpen.value = false
-    return
+    fontDropdownOpen.value = false;
+    return;
   }
 
-  chatFontPreferences.value = { ...chatFontPreferences.value, fontFamily: normalized }
-  applyChatFontPreferences(chatFontPreferences.value)
-  fontDropdownOpen.value = false
+  chatFontPreferences.value = {
+    ...chatFontPreferences.value,
+    fontFamily: normalized,
+  };
+  applyChatFontPreferences(chatFontPreferences.value);
+  fontDropdownOpen.value = false;
 
-  savingFont.value = true
-  feedback.value = ''
+  savingFont.value = true;
+  feedback.value = "";
 
   try {
-    await persistChatFontPreferences(chatFontPreferences.value)
-    setFeedback(t('common.saved'))
+    await persistChatFontPreferences(chatFontPreferences.value);
+    setFeedback(t("common.saved"));
   } catch (err) {
-    chatFontPreferences.value = { ...chatFontPreferences.value, fontFamily: previous }
-    applyChatFontPreferences(chatFontPreferences.value)
-    setFeedback(t('common.saveFailed', { message: (err as Error).message }))
+    chatFontPreferences.value = {
+      ...chatFontPreferences.value,
+      fontFamily: previous,
+    };
+    applyChatFontPreferences(chatFontPreferences.value);
+    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
-    savingFont.value = false
+    savingFont.value = false;
   }
 }
 
-function updateFontPanelPosition () {
+function updateFontPanelPosition() {
   if (!fontDropdownOpen.value || !fontTriggerRef.value) {
-    fontPanelStyle.value = { display: 'none' }
-    return
+    fontPanelStyle.value = { display: "none" };
+    return;
   }
 
-  const rect = fontTriggerRef.value.getBoundingClientRect()
-  const viewportPadding = 10
-  const panelGap = 6
-  const preferredWidth = Math.max(rect.width, 280)
-  const maxWidth = Math.max(220, window.innerWidth - viewportPadding * 2)
-  const width = Math.min(preferredWidth, maxWidth)
+  const rect = fontTriggerRef.value.getBoundingClientRect();
+  const viewportPadding = 10;
+  const panelGap = 6;
+  const preferredWidth = Math.max(rect.width, 280);
+  const maxWidth = Math.max(220, window.innerWidth - viewportPadding * 2);
+  const width = Math.min(preferredWidth, maxWidth);
   const left = Math.min(
     Math.max(rect.left, viewportPadding),
-    window.innerWidth - viewportPadding - width
-  )
-  const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - panelGap - viewportPadding)
-  const spaceAbove = Math.max(0, rect.top - panelGap - viewportPadding)
-  const measuredHeight = fontPanelRef.value?.offsetHeight || 320
-  const desiredHeight = Math.min(measuredHeight, 320)
-  const placeAbove = spaceBelow < desiredHeight && spaceAbove > spaceBelow
-  const availableHeight = placeAbove ? spaceAbove : spaceBelow
+    window.innerWidth - viewportPadding - width,
+  );
+  const spaceBelow = Math.max(
+    0,
+    window.innerHeight - rect.bottom - panelGap - viewportPadding,
+  );
+  const spaceAbove = Math.max(0, rect.top - panelGap - viewportPadding);
+  const measuredHeight = fontPanelRef.value?.offsetHeight || 320;
+  const desiredHeight = Math.min(measuredHeight, 320);
+  const placeAbove = spaceBelow < desiredHeight && spaceAbove > spaceBelow;
+  const availableHeight = placeAbove ? spaceAbove : spaceBelow;
   const maxHeight = Math.min(
     320,
     Math.max(120, availableHeight),
-    Math.max(120, window.innerHeight - viewportPadding * 2)
-  )
-  const topLimit = Math.max(viewportPadding, window.innerHeight - viewportPadding - maxHeight)
-  const preferredTop = placeAbove ? rect.top - panelGap - maxHeight : rect.bottom + panelGap
-  const top = Math.min(Math.max(preferredTop, viewportPadding), topLimit)
+    Math.max(120, window.innerHeight - viewportPadding * 2),
+  );
+  const topLimit = Math.max(
+    viewportPadding,
+    window.innerHeight - viewportPadding - maxHeight,
+  );
+  const preferredTop = placeAbove
+    ? rect.top - panelGap - maxHeight
+    : rect.bottom + panelGap;
+  const top = Math.min(Math.max(preferredTop, viewportPadding), topLimit);
 
   fontPanelStyle.value = {
-    position: 'fixed',
+    position: "fixed",
     left: `${left}px`,
     top: `${top}px`,
     width: `${width}px`,
-    maxHeight: `${maxHeight}px`
-  }
+    maxHeight: `${maxHeight}px`,
+  };
 }
 
-async function toggleFontDropdown () {
-  if (savingFont.value) return
-  fontDropdownOpen.value = !fontDropdownOpen.value
+async function toggleFontDropdown() {
+  if (savingFont.value) return;
+  fontDropdownOpen.value = !fontDropdownOpen.value;
   if (fontDropdownOpen.value) {
-    fontSearch.value = ''
+    fontSearch.value = "";
     // Position immediately so the panel pops in (showing a loading state) while
     // fonts enumerate in the background, rather than waiting for queryLocalFonts.
-    updateFontPanelPosition()
-    void ensureSystemFonts()
+    updateFontPanelPosition();
+    void ensureSystemFonts();
     await nextTick(() => {
-      updateFontPanelPosition()
-      const searchEl = document.querySelector<HTMLInputElement>('.gs-font-search')
-      searchEl?.focus()
-    })
+      updateFontPanelPosition();
+      const searchEl =
+        document.querySelector<HTMLInputElement>(".gs-font-search");
+      searchEl?.focus();
+    });
   }
 }
 
-function closeFontDropdown () {
-  fontDropdownOpen.value = false
+function closeFontDropdown() {
+  fontDropdownOpen.value = false;
 }
 
-function handleFontSearchKeydown (event: KeyboardEvent) {
-  if (event.key !== 'Enter') return
-  const match = filteredSystemFonts.value[0]
-  if (match) void selectFontFamily(match)
+function handleFontSearchKeydown(event: KeyboardEvent) {
+  if (event.key !== "Enter") return;
+  const match = filteredSystemFonts.value[0];
+  if (match) void selectFontFamily(match);
 }
 
-async function selectTheme (nextPreference: ThemePreference) {
-  if (savingTheme.value) return
+async function selectTheme(nextPreference: ThemePreference) {
+  if (savingTheme.value) return;
 
-  const previousPreference = themePreference.value
-  themePreference.value = nextPreference
-  applyThemePreference(nextPreference)
+  const previousPreference = themePreference.value;
+  themePreference.value = nextPreference;
+  applyThemePreference(nextPreference);
 
-  savingTheme.value = true
-  feedback.value = ''
+  savingTheme.value = true;
+  feedback.value = "";
 
   try {
-    await window.electronAPI?.saveThemePreference?.(nextPreference)
-    setFeedback(t('common.saved'))
+    await window.electronAPI?.saveThemePreference?.(nextPreference);
+    setFeedback(t("common.saved"));
   } catch (err) {
-    themePreference.value = previousPreference
-    applyThemePreference(previousPreference)
-    setFeedback(t('common.saveFailed', { message: (err as Error).message }))
+    themePreference.value = previousPreference;
+    applyThemePreference(previousPreference);
+    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
-    savingTheme.value = false
+    savingTheme.value = false;
   }
 }
 
-async function selectLanguage (nextPreference: LanguagePreference) {
-  if (savingLanguage.value) return
+async function selectLanguage(nextPreference: LanguagePreference) {
+  if (savingLanguage.value) return;
 
-  const previousPreference = languagePreference.value
-  languagePreference.value = nextPreference
-  setLocale(nextPreference)
+  const previousPreference = languagePreference.value;
+  languagePreference.value = nextPreference;
+  setLocale(nextPreference);
 
-  savingLanguage.value = true
-  feedback.value = ''
+  savingLanguage.value = true;
+  feedback.value = "";
 
   try {
-    await persistLocalePreference(nextPreference)
-    setFeedback(t('settings.general.language.saved'))
+    await persistLocalePreference(nextPreference);
+    setFeedback(t("settings.general.language.saved"));
   } catch (err) {
-    languagePreference.value = previousPreference
-    setLocale(previousPreference)
-    setFeedback(t('common.saveFailed', { message: (err as Error).message }))
+    languagePreference.value = previousPreference;
+    setLocale(previousPreference);
+    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
-    savingLanguage.value = false
+    savingLanguage.value = false;
   }
 }
 
-async function saveTaskNotificationPreference (notifyOnTaskComplete: boolean) {
-  if (savingExecution.value) return
+async function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
+  if (savingExecution.value) return;
 
-  const previousValue = executionPreferences.value.notifyOnTaskComplete
+  const previousValue = executionPreferences.value.notifyOnTaskComplete;
   executionPreferences.value = {
     ...executionPreferences.value,
-    notifyOnTaskComplete
-  }
+    notifyOnTaskComplete,
+  };
 
-  savingExecution.value = true
-  feedback.value = ''
+  savingExecution.value = true;
+  feedback.value = "";
 
   try {
-    await persistAIExecutionPreferences(executionPreferences.value)
-    setFeedback(t('common.saved'))
+    await persistAIExecutionPreferences(executionPreferences.value);
+    setFeedback(t("common.saved"));
   } catch (err) {
     executionPreferences.value = {
       ...executionPreferences.value,
-      notifyOnTaskComplete: previousValue
-    }
-    setFeedback(t('common.saveFailed', { message: (err as Error).message }))
+      notifyOnTaskComplete: previousValue,
+    };
+    setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
-    savingExecution.value = false
+    savingExecution.value = false;
   }
 }
 
-function toggleTaskNotificationPreference () {
-  void saveTaskNotificationPreference(!executionPreferences.value.notifyOnTaskComplete)
+function toggleTaskNotificationPreference() {
+  void saveTaskNotificationPreference(
+    !executionPreferences.value.notifyOnTaskComplete,
+  );
 }
 
-async function exportConfig () {
-  if (!window.electronAPI?.exportAppConfig || exporting.value || importing.value) return
+async function exportConfig() {
+  if (
+    !window.electronAPI?.exportAppConfig ||
+    exporting.value ||
+    importing.value
+  )
+    return;
 
-  exporting.value = true
-  feedback.value = ''
+  exporting.value = true;
+  feedback.value = "";
   try {
-    const result = await window.electronAPI.exportAppConfig()
-    if (result.canceled) return
-    setFeedback(result.success
-      ? t('settings.general.transfer.exportDone', { path: result.filePath || t('settings.general.transfer.targetFile') })
-      : t('settings.general.transfer.exportIncomplete'))
+    const result = await window.electronAPI.exportAppConfig();
+    if (result.canceled) return;
+    setFeedback(
+      result.success
+        ? t("settings.general.transfer.exportDone", {
+            path: result.filePath || t("settings.general.transfer.targetFile"),
+          })
+        : t("settings.general.transfer.exportIncomplete"),
+    );
   } catch (error) {
-    setFeedback(t('settings.general.transfer.exportFailed', { message: (error as Error).message }))
+    setFeedback(
+      t("settings.general.transfer.exportFailed", {
+        message: (error as Error).message,
+      }),
+    );
   } finally {
-    exporting.value = false
+    exporting.value = false;
   }
 }
 
-async function importConfig () {
-  if (!window.electronAPI?.importAppConfig || exporting.value || importing.value) return
-  if (!window.confirm(t('settings.general.transfer.importConfirm'))) return
+async function importConfig() {
+  if (
+    !window.electronAPI?.importAppConfig ||
+    exporting.value ||
+    importing.value
+  )
+    return;
+  if (!window.confirm(t("settings.general.transfer.importConfirm"))) return;
 
-  importing.value = true
-  feedback.value = ''
+  importing.value = true;
+  feedback.value = "";
   try {
-    const result = await window.electronAPI.importAppConfig()
-    if (result.canceled) return
-    setFeedback(t('settings.general.transfer.importDone'))
+    const result = await window.electronAPI.importAppConfig();
+    if (result.canceled) return;
+    setFeedback(t("settings.general.transfer.importDone"));
     if (result.requiresReload) {
       window.setTimeout(() => {
-        window.location.reload()
-      }, 500)
+        window.location.reload();
+      }, 500);
     }
   } catch (error) {
-    setFeedback(t('settings.general.transfer.importFailed', { message: (error as Error).message }))
+    setFeedback(
+      t("settings.general.transfer.importFailed", {
+        message: (error as Error).message,
+      }),
+    );
   } finally {
-    importing.value = false
+    importing.value = false;
   }
 }
 
 onMounted(() => {
-  void loadSettings()
+  void loadSettings();
   stopThemeWatcher = watchSystemThemeChange(() => {
-    if (themePreference.value === 'system') {
-      applyThemePreference('system')
+    if (themePreference.value === "system") {
+      applyThemePreference("system");
     }
-  })
-  window.addEventListener('resize', handleFontReposition)
-  window.addEventListener('scroll', handleFontReposition, true)
-})
+  });
+  window.addEventListener("resize", handleFontReposition);
+  window.addEventListener("scroll", handleFontReposition, true);
+});
 
 onUnmounted(() => {
-  stopThemeWatcher?.()
-  window.removeEventListener('resize', handleFontReposition)
-  window.removeEventListener('scroll', handleFontReposition, true)
-})
+  stopThemeWatcher?.();
+  window.removeEventListener("resize", handleFontReposition);
+  window.removeEventListener("scroll", handleFontReposition, true);
+});
 
 // Opening General/Appearance must not run synchronous macOS TCC probes.
-const computerUsePermissions = permissionState.status
-const requestingComputerUse = permissionState.requesting
+const computerUsePermissions = permissionState.status;
+const requestingComputerUse = permissionState.requesting;
 
-async function requestComputerUsePermissions (target?: ComputerUsePermissionTarget) {
-  await permissionState.request(target)
+async function requestComputerUsePermissions(
+  target?: ComputerUsePermissionTarget,
+) {
+  await permissionState.request(target);
 }
 
-function handleFontReposition () {
-  if (fontDropdownOpen.value) updateFontPanelPosition()
+function handleFontReposition() {
+  if (fontDropdownOpen.value) updateFontPanelPosition();
 }
 </script>
 
@@ -524,19 +642,21 @@ function handleFontReposition () {
   <div class="gs-root">
     <aside class="gs-nav">
       <div class="gs-nav-list">
-        <button
+        <UiButton
+          variant="ghost"
+          size="row"
           v-for="section in sections"
           :key="section.id"
           :class="['gs-nav-item', { active: activeSectionId === section.id }]"
           @click="activeSectionId = section.id"
         >
-          <span class="gs-nav-icon">{{ section.icon }}</span>
+          <span class="gs-nav-icon"><UiIconText :text="section.icon" /></span>
           <div class="gs-nav-copy">
             <span class="gs-nav-label">{{ section.label }}</span>
             <span class="gs-nav-summary">{{ section.summary }}</span>
           </div>
           <span class="gs-nav-status">{{ section.status }}</span>
-        </button>
+        </UiButton>
       </div>
     </aside>
 
@@ -544,10 +664,16 @@ function handleFontReposition () {
       <div class="gs-detail-shell">
         <template v-if="activeSectionId === 'appearance'">
           <div class="gs-theme-grid">
-            <button
+            <UiButton
+              variant="ghost"
+              size="row"
               v-for="option in themeOptions"
               :key="option.id"
-              :class="['gs-theme-card', `tone-${option.previewTone}`, { active: themePreference === option.id }]"
+              :class="[
+                'gs-theme-card',
+                `tone-${option.previewTone}`,
+                { active: themePreference === option.id },
+              ]"
               @click="selectTheme(option.id)"
             >
               <div class="gs-theme-card-top">
@@ -556,71 +682,122 @@ function handleFontReposition () {
                   <span class="gs-theme-orb orb-b" />
                   <span class="gs-theme-orb orb-c" />
                 </div>
-                <span v-if="themePreference === option.id" class="gs-theme-badge">{{ $t('common.current') }}</span>
+                <span
+                  v-if="themePreference === option.id"
+                  class="gs-theme-badge"
+                  >{{ $t("common.current") }}</span
+                >
               </div>
               <div class="gs-theme-card-body">
                 <span class="gs-theme-label">{{ $t(option.labelKey) }}</span>
                 <span class="gs-theme-hint">{{ $t(option.descKey) }}</span>
               </div>
-            </button>
+            </UiButton>
           </div>
         </template>
 
         <template v-else-if="activeSectionId === 'font'">
           <section class="gs-control-card gs-font-family-card">
             <div class="gs-control-copy">
-              <span class="gs-control-title">{{ $t('settings.general.font.familyTitle') }}</span>
-              <p class="gs-control-hint">{{ $t('settings.general.font.familyHint') }}</p>
+              <span class="gs-control-title">{{
+                $t("settings.general.font.familyTitle")
+              }}</span>
+              <p class="gs-control-hint">
+                {{ $t("settings.general.font.familyHint") }}
+              </p>
             </div>
             <div class="gs-font-picker">
-              <button
-                ref="fontTriggerRef"
-                type="button"
-                class="gs-font-trigger"
-                :disabled="savingFont"
-                @click="toggleFontDropdown"
+              <UiButton as-child variant="secondary" size="sm"
+                ><button
+                  ref="fontTriggerRef"
+                  type="button"
+                  class="gs-font-trigger"
+                  :disabled="savingFont"
+                  @click="toggleFontDropdown"
+                >
+                  <span
+                    class="gs-font-trigger-name"
+                    :style="{ fontFamily: currentFontFamilyStyle }"
+                    >{{ currentFontFamilyLabel }}</span
+                  >
+                  <span class="gs-font-trigger-caret" aria-hidden="true"
+                    >▾</span
+                  >
+                </button></UiButton
               >
-                <span class="gs-font-trigger-name" :style="{ fontFamily: currentFontFamilyStyle }">{{ currentFontFamilyLabel }}</span>
-                <span class="gs-font-trigger-caret" aria-hidden="true">▾</span>
-              </button>
               <Teleport to="body">
                 <template v-if="fontDropdownOpen">
                   <div class="gs-font-backdrop" @click="closeFontDropdown" />
-                  <div ref="fontPanelRef" class="gs-font-panel" :style="fontPanelStyle" @click.stop>
-                    <input
-                      v-model="fontSearch"
-                      class="gs-font-search"
-                      type="text"
-                      :placeholder="$t('settings.general.font.searchPlaceholder')"
-                      @keydown.esc.prevent="closeFontDropdown"
-                      @keydown="handleFontSearchKeydown"
-                    />
-                    <div v-if="fontsLoading" class="gs-font-status">{{ $t('settings.general.font.loading') }}</div>
-                    <div v-else-if="fontsUnavailable" class="gs-font-status">{{ $t('settings.general.font.unavailable') }}</div>
+                  <div
+                    ref="fontPanelRef"
+                    class="gs-font-panel"
+                    :style="fontPanelStyle"
+                    @click.stop
+                  >
+                    <UiInput as-child
+                      ><input
+                        v-model="fontSearch"
+                        class="gs-font-search"
+                        type="text"
+                        :placeholder="
+                          $t('settings.general.font.searchPlaceholder')
+                        "
+                        @keydown.esc.prevent="closeFontDropdown"
+                        @keydown="handleFontSearchKeydown"
+                    /></UiInput>
+                    <div v-if="fontsLoading" class="gs-font-status">
+                      {{ $t("settings.general.font.loading") }}
+                    </div>
+                    <div v-else-if="fontsUnavailable" class="gs-font-status">
+                      {{ $t("settings.general.font.unavailable") }}
+                    </div>
                     <div v-else class="gs-font-list">
-                      <button
+                      <UiButton
+                        variant="ghost"
+                        size="row"
                         type="button"
                         class="gs-font-item"
-                        :class="{ active: chatFontPreferences.fontFamily === '' }"
+                        :class="{
+                          active: chatFontPreferences.fontFamily === '',
+                        }"
                         @click="selectFontFamily('')"
                       >
-                        <span class="gs-font-item-name gs-font-item-default">{{ $t('settings.general.font.systemDefault') }}</span>
-                      </button>
-                      <button
+                        <span class="gs-font-item-name gs-font-item-default">{{
+                          $t("settings.general.font.systemDefault")
+                        }}</span>
+                      </UiButton>
+                      <UiButton
+                        variant="ghost"
+                        size="row"
                         v-for="font in filteredSystemFonts"
                         :key="font"
                         type="button"
                         class="gs-font-item"
-                        :class="{ active: chatFontPreferences.fontFamily === font }"
-                        :style="{ fontFamily: resolveChatFontFamilyValue(font) }"
+                        :class="{
+                          active: chatFontPreferences.fontFamily === font,
+                        }"
+                        :style="{
+                          fontFamily: resolveChatFontFamilyValue(font),
+                        }"
                         @click="selectFontFamily(font)"
                       >
                         <span class="gs-font-item-copy">
-                          <span class="gs-font-item-name">{{ getChatFontDisplayName(font) }}</span>
-                          <span v-if="getChatFontSecondaryName(font)" class="gs-font-item-meta">{{ getChatFontSecondaryName(font) }}</span>
+                          <span class="gs-font-item-name">{{
+                            getChatFontDisplayName(font)
+                          }}</span>
+                          <span
+                            v-if="getChatFontSecondaryName(font)"
+                            class="gs-font-item-meta"
+                            >{{ getChatFontSecondaryName(font) }}</span
+                          >
                         </span>
-                      </button>
-                      <div v-if="filteredSystemFonts.length === 0" class="gs-font-status">{{ $t('settings.general.font.noMatch') }}</div>
+                      </UiButton>
+                      <div
+                        v-if="filteredSystemFonts.length === 0"
+                        class="gs-font-status"
+                      >
+                        {{ $t("settings.general.font.noMatch") }}
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -628,24 +805,35 @@ function handleFontReposition () {
             </div>
           </section>
 
-          <div class="gs-font-preview" :style="{ fontSize: `${chatFontPreferences.fontSize}px`, fontFamily: currentFontFamilyStyle }">
-            <span class="gs-font-preview-text">{{ $t('settings.general.font.previewSample') }}</span>
-            <span class="gs-font-size-value">{{ chatFontPreferences.fontSize }}px</span>
+          <div
+            class="gs-font-preview"
+            :style="{
+              fontSize: `${chatFontPreferences.fontSize}px`,
+              fontFamily: currentFontFamilyStyle,
+            }"
+          >
+            <span class="gs-font-preview-text">{{
+              $t("settings.general.font.previewSample")
+            }}</span>
+            <span class="gs-font-size-value"
+              >{{ chatFontPreferences.fontSize }}px</span
+            >
           </div>
 
           <div class="gs-font-slider" :style="fontSliderStyle">
-            <input
-              class="gs-font-slider-input"
-              type="range"
-              :min="fontSliderMin"
-              :max="fontSliderMax"
-              step="1"
-              :value="chatFontPreferences.fontSize"
-              :disabled="savingFont"
-              :aria-label="$t('settings.general.font.sizeTitle')"
-              @input="onFontSizeInput"
-              @change="onFontSizeChange"
-            />
+            <UiInput as-child
+              ><input
+                class="gs-font-slider-input"
+                type="range"
+                :min="fontSliderMin"
+                :max="fontSliderMax"
+                step="1"
+                :value="chatFontPreferences.fontSize"
+                :disabled="savingFont"
+                :aria-label="$t('settings.general.font.sizeTitle')"
+                @input="onFontSizeInput"
+                @change="onFontSizeChange"
+            /></UiInput>
             <div class="gs-font-slider-ticks" aria-hidden="true">
               <span
                 v-for="tick in fontSizeTicks"
@@ -655,7 +843,9 @@ function handleFontReposition () {
                 :style="{ left: `${chatFontSizeToPercent(tick.px)}%` }"
               >
                 <span class="gs-font-slider-tick-mark" />
-                <span class="gs-font-slider-tick-label">{{ $t(tick.labelKey) }}</span>
+                <span class="gs-font-slider-tick-label">{{
+                  $t(tick.labelKey)
+                }}</span>
               </span>
             </div>
             <div class="gs-font-slider-scale">
@@ -668,73 +858,122 @@ function handleFontReposition () {
         <template v-else-if="activeSectionId === 'execution'">
           <section class="gs-control-card">
             <div class="gs-control-copy">
-              <span class="gs-control-title">{{ $t('settings.general.execution.notifyTitle') }}</span>
-              <p class="gs-control-hint">{{ $t('settings.general.execution.notifyHint') }}</p>
+              <span class="gs-control-title">{{
+                $t("settings.general.execution.notifyTitle")
+              }}</span>
+              <p class="gs-control-hint">
+                {{ $t("settings.general.execution.notifyHint") }}
+              </p>
             </div>
-            <button
-              type="button"
-              class="gs-switch-row"
+            <UiSwitch
               :disabled="savingExecution"
-              role="switch"
-              :aria-checked="executionPreferences.notifyOnTaskComplete"
-              :aria-label="executionPreferences.notifyOnTaskComplete ? $t('settings.general.execution.notifyOff') : $t('settings.general.execution.notifyOn')"
-              @click="toggleTaskNotificationPreference"
-            >
-              <span class="gs-switch-track" :class="{ on: executionPreferences.notifyOnTaskComplete }">
-                <span class="gs-switch-thumb" />
-              </span>
-            </button>
+              :model-value="executionPreferences.notifyOnTaskComplete"
+              :aria-label="
+                executionPreferences.notifyOnTaskComplete
+                  ? $t('settings.general.execution.notifyOff')
+                  : $t('settings.general.execution.notifyOn')
+              "
+              @update:model-value="toggleTaskNotificationPreference"
+            />
           </section>
-
 
           <section class="gs-control-card">
             <div class="gs-control-copy">
-              <span class="gs-control-title">{{ $t('settings.general.execution.computerUseTitle') }}</span>
-              <p class="gs-control-hint">{{ $t('settings.general.execution.computerUseHint') }}</p>
-              <div v-if="computerUsePermissions && !computerUsePermissions.granted" class="gs-control-hint computer-use-perm-hint">
-                <button type="button" class="gs-permission-link" :disabled="requestingComputerUse" @click="requestComputerUsePermissions('screen')">
-                  <span class="perm-dot" :class="{ ok: computerUsePermissions.screen === 'granted' }" />
-                  {{ $t('settings.general.execution.computerUseScreen') }} ↗
-                </button>
-                <button type="button" class="gs-permission-link" :disabled="requestingComputerUse" @click="requestComputerUsePermissions('accessibility')">
-                  <span class="perm-dot" :class="{ ok: computerUsePermissions.accessibility }" />
-                  {{ $t('settings.general.execution.computerUseAccessibility') }} ↗
-                </button>
+              <span class="gs-control-title">{{
+                $t("settings.general.execution.computerUseTitle")
+              }}</span>
+              <p class="gs-control-hint">
+                {{ $t("settings.general.execution.computerUseHint") }}
+              </p>
+              <div
+                v-if="computerUsePermissions && !computerUsePermissions.granted"
+                class="gs-control-hint computer-use-perm-hint"
+              >
+                <UiButton
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  class="gs-permission-link"
+                  :disabled="requestingComputerUse"
+                  @click="requestComputerUsePermissions('screen')"
+                >
+                  <span
+                    class="perm-dot"
+                    :class="{ ok: computerUsePermissions.screen === 'granted' }"
+                  />
+                  {{ $t("settings.general.execution.computerUseScreen") }} <UiIcon name="arrow-up-right" /> </UiButton>
+                <UiButton
+                  variant="ghost"
+                  size="sm"
+                  type="button"
+                  class="gs-permission-link"
+                  :disabled="requestingComputerUse"
+                  @click="requestComputerUsePermissions('accessibility')"
+                >
+                  <span
+                    class="perm-dot"
+                    :class="{ ok: computerUsePermissions.accessibility }"
+                  />
+                  {{
+                    $t("settings.general.execution.computerUseAccessibility")
+                  }} <UiIcon name="arrow-up-right" /> </UiButton>
               </div>
-              <template v-if="computerUsePermissions?.platform === 'darwin' && computerUsePermissions.isPackaged && !computerUsePermissions.granted">
-                <p class="gs-control-hint">{{ $t('settings.general.execution.computerUsePackagedHint') }}</p>
+              <template
+                v-if="
+                  computerUsePermissions?.platform === 'darwin' &&
+                  computerUsePermissions.isPackaged &&
+                  !computerUsePermissions.granted
+                "
+              >
+                <p class="gs-control-hint">
+                  {{ $t("settings.general.execution.computerUsePackagedHint") }}
+                </p>
                 <p class="gs-control-hint computer-use-app-path">
-                  {{ $t('settings.general.execution.computerUseAppPath') }}
+                  {{ $t("settings.general.execution.computerUseAppPath") }}
                   <code>{{ computerUsePermissions.appPath }}</code>
                 </p>
               </template>
             </div>
-            <button
+            <UiButton
+              variant="secondary"
+              size="sm"
               type="button"
               class="gs-permission-btn"
               :class="{ granted: computerUsePermissions?.granted }"
-              :disabled="requestingComputerUse || computerUsePermissions?.granted"
+              :disabled="
+                requestingComputerUse || computerUsePermissions?.granted
+              "
               @click="requestComputerUsePermissions()"
             >
-              {{ computerUsePermissions?.granted
-                ? $t('settings.general.execution.computerUseGranted')
-                : $t('settings.general.execution.computerUseGrant') }}
-            </button>
+              {{
+                computerUsePermissions?.granted
+                  ? $t("settings.general.execution.computerUseGranted")
+                  : $t("settings.general.execution.computerUseGrant")
+              }}
+            </UiButton>
           </section>
-
         </template>
 
         <template v-else-if="activeSectionId === 'language'">
           <div class="gs-language-grid">
-            <button
+            <UiButton
+              variant="ghost"
+              size="row"
               v-for="option in languageOptions"
               :key="option.id"
-              :class="['gs-language-card', `lang-card-${option.tone}`, { active: languagePreference === option.id }]"
+              :class="[
+                'gs-language-card',
+                `lang-card-${option.tone}`,
+                { active: languagePreference === option.id },
+              ]"
               :disabled="savingLanguage"
               @click="selectLanguage(option.id)"
             >
               <div class="gs-language-card-top">
-                <div :class="['gs-language-visual', `lang-${option.tone}`]" aria-hidden="true">
+                <div
+                  :class="['gs-language-visual', `lang-${option.tone}`]"
+                  aria-hidden="true"
+                >
                   <span class="gs-language-code">{{ option.localeCode }}</span>
                   <span class="gs-language-glyphs">
                     <span
@@ -745,45 +984,86 @@ function handleFontReposition () {
                       {{ glyph }}
                     </span>
                   </span>
-                  <span class="gs-language-display">{{ option.displayName }}</span>
+                  <span class="gs-language-display">{{
+                    option.displayName
+                  }}</span>
                   <span class="gs-language-sample">{{ option.sample }}</span>
                 </div>
-                <span v-if="languagePreference === option.id" class="gs-language-badge">{{ $t('common.current') }}</span>
+                <span
+                  v-if="languagePreference === option.id"
+                  class="gs-language-badge"
+                  >{{ $t("common.current") }}</span
+                >
               </div>
               <div class="gs-language-card-body">
                 <span class="gs-language-label">{{ $t(option.labelKey) }}</span>
                 <span class="gs-language-hint">{{ $t(option.descKey) }}</span>
               </div>
-            </button>
+            </UiButton>
           </div>
         </template>
 
         <template v-else>
-
           <div class="gs-transfer-grid">
-            <button class="gs-transfer-card primary" :disabled="exporting || importing" @click="exportConfig">
-              <span class="gs-transfer-kicker">{{ $t('settings.general.transfer.exportKicker') }}</span>
-              <strong class="gs-transfer-title">{{ $t('settings.general.transfer.exportTitle') }}</strong>
-              <p class="gs-transfer-text">{{ $t('settings.general.transfer.exportText') }}</p>
-              <span class="gs-transfer-action">{{ exporting ? $t('settings.general.transfer.exportActionBusy') : $t('settings.general.transfer.exportAction') }}</span>
-            </button>
+            <UiButton
+              variant="default"
+              size="row"
+              class="gs-transfer-card primary"
+              :disabled="exporting || importing"
+              @click="exportConfig"
+            >
+              <span class="gs-transfer-kicker">{{
+                $t("settings.general.transfer.exportKicker")
+              }}</span>
+              <strong class="gs-transfer-title">{{
+                $t("settings.general.transfer.exportTitle")
+              }}</strong>
+              <p class="gs-transfer-text">
+                {{ $t("settings.general.transfer.exportText") }}
+              </p>
+              <span class="gs-transfer-action">{{
+                exporting
+                  ? $t("settings.general.transfer.exportActionBusy")
+                  : $t("settings.general.transfer.exportAction")
+              }}</span>
+            </UiButton>
 
-            <button class="gs-transfer-card secondary" :disabled="exporting || importing" @click="importConfig">
-              <span class="gs-transfer-kicker">{{ $t('settings.general.transfer.importKicker') }}</span>
-              <strong class="gs-transfer-title">{{ $t('settings.general.transfer.importTitle') }}</strong>
-              <p class="gs-transfer-text">{{ $t('settings.general.transfer.importText') }}</p>
-              <span class="gs-transfer-action">{{ importing ? $t('settings.general.transfer.importActionBusy') : $t('settings.general.transfer.importAction') }}</span>
-            </button>
+            <UiButton
+              variant="ghost"
+              size="row"
+              class="gs-transfer-card secondary"
+              :disabled="exporting || importing"
+              @click="importConfig"
+            >
+              <span class="gs-transfer-kicker">{{
+                $t("settings.general.transfer.importKicker")
+              }}</span>
+              <strong class="gs-transfer-title">{{
+                $t("settings.general.transfer.importTitle")
+              }}</strong>
+              <p class="gs-transfer-text">
+                {{ $t("settings.general.transfer.importText") }}
+              </p>
+              <span class="gs-transfer-action">{{
+                importing
+                  ? $t("settings.general.transfer.importActionBusy")
+                  : $t("settings.general.transfer.importAction")
+              }}</span>
+            </UiButton>
           </div>
 
           <div class="gs-note-grid">
             <article class="gs-note-card">
-              <span class="gs-note-title">{{ $t('settings.general.transfer.noteIncludedTitle') }}</span>
-              <p>{{ $t('settings.general.transfer.noteIncludedText') }}</p>
+              <span class="gs-note-title">{{
+                $t("settings.general.transfer.noteIncludedTitle")
+              }}</span>
+              <p>{{ $t("settings.general.transfer.noteIncludedText") }}</p>
             </article>
             <article class="gs-note-card">
-              <span class="gs-note-title">{{ $t('settings.general.transfer.noteExcludedTitle') }}</span>
-              <p>{{ $t('settings.general.transfer.noteExcludedText') }}</p>
+              <span class="gs-note-title">{{
+                $t("settings.general.transfer.noteExcludedTitle")
+              }}</span>
+              <p>{{ $t("settings.general.transfer.noteExcludedText") }}</p>
             </article>
           </div>
         </template>
@@ -793,13 +1073,16 @@ function handleFontReposition () {
 </template>
 
 <style scoped>
+@reference '../../../tailwind.css';
+
 .gs-root {
+  --ui-surface: var(--ui-content-surface);
+  --app-panel: var(--ui-content-surface);
+  --app-panel-strong: var(--ui-content-surface);
   display: flex;
   height: 100%;
-  color: var(--app-text);
-  background:
-    radial-gradient(circle at top right, rgba(95, 130, 255, 0.08), transparent 30%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 22%);
+  @apply text-foreground;
+  background: var(--ui-surface);
 }
 
 .gs-nav {
@@ -825,20 +1108,19 @@ function handleFontReposition () {
 .gs-detail-meta-label,
 .gs-overview-label,
 .gs-footnote-title {
-  font-size: 0.72em;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--app-text-faint);
+  @apply text-ui-caption;
+  letter-spacing: normal;
+  @apply uppercase text-(--app-text-faint);
 }
 
 .gs-title,
 .gs-detail-title {
   margin: 0;
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .gs-title {
-  font-size: 1.1em;
+  @apply text-ui-dialog;
 }
 
 .gs-desc,
@@ -853,13 +1135,12 @@ function handleFontReposition () {
 .gs-nav-footnote p,
 .gs-transfer-text {
   margin: 0;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   line-height: 1.6;
 }
 
 .gs-feedback {
-  font-size: 0.8em;
-  color: var(--app-accent);
+  @apply text-ui-caption text-ui-accent;
 }
 
 .gs-nav-list {
@@ -875,24 +1156,15 @@ function handleFontReposition () {
   align-items: start;
   width: 100%;
   padding: 12px;
-  border: 1px solid transparent;
-  border-radius: 14px;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+  @apply cursor-pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease,
+    transform 0.14s ease;
 }
 
 .gs-nav-item:hover {
-  background: var(--app-panel-subtle);
-  border-color: rgba(255, 255, 255, 0.04);
   transform: translateX(2px);
-}
-
-.gs-nav-item.active {
-  background: linear-gradient(180deg, rgba(94, 123, 255, 0.16), rgba(94, 123, 255, 0.08));
-  border-color: rgba(94, 123, 255, 0.3);
 }
 
 .gs-nav-icon {
@@ -901,10 +1173,9 @@ function handleFontReposition () {
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: 8px;
+  @apply rounded-sm;
   background: rgba(255, 255, 255, 0.05);
-  color: var(--app-text-soft);
-  font-size: 0.9em;
+  @apply text-(--app-text-soft) text-[length:0.9em];
 }
 
 .gs-nav-copy {
@@ -922,32 +1193,29 @@ function handleFontReposition () {
 .gs-transfer-title,
 .gs-detail-meta-value,
 .gs-overview-value {
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .gs-nav-label,
 .gs-control-title,
 .gs-transfer-title {
-  font-size: 0.9em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
 }
 
 .gs-nav-summary {
-  font-size: 0.77em;
+  @apply text-ui-caption;
 }
 
 .gs-nav-status {
   grid-column: 2;
-  font-size: 0.74em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
 }
 
 .gs-nav-footnote {
   margin-top: auto;
   padding: 14px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[14px] [background:var(--app-panel-subtle)];
 }
 
 .gs-detail {
@@ -971,8 +1239,8 @@ function handleFontReposition () {
   gap: 16px;
   padding: 18px 20px;
   border: 1px solid var(--app-border);
-  border-radius: 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.03), rgba(255, 255, 255, 0.01));
+  @apply rounded-[18px];
+  background: var(--ui-surface);
 }
 
 .gs-detail-copy {
@@ -982,22 +1250,20 @@ function handleFontReposition () {
 }
 
 .gs-detail-title {
-  font-size: 1.35em;
+  @apply text-ui-dialog;
 }
 
 .gs-detail-meta {
   min-width: 180px;
   padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--app-panel-subtle);
+  @apply rounded-[14px] [background:var(--app-panel-subtle)];
   border: 1px solid rgba(255, 255, 255, 0.04);
 }
 
 .gs-detail-meta-value {
   display: block;
   margin-top: 4px;
-  font-size: 0.92em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
 }
 
 .gs-overview-grid,
@@ -1020,16 +1286,6 @@ function handleFontReposition () {
 }
 
 .gs-overview-card,
-.gs-control-card,
-.gs-note-card,
-.gs-note-panel,
-.gs-transfer-card {
-  border: 1px solid var(--app-border);
-  border-radius: 18px;
-  background: var(--app-panel);
-}
-
-.gs-overview-card,
 .gs-note-card,
 .gs-note-panel,
 .gs-transfer-card,
@@ -1037,22 +1293,15 @@ function handleFontReposition () {
   padding: 18px;
 }
 
-.gs-overview-card.emphasis,
-.gs-transfer-card.primary {
-  background:
-    radial-gradient(circle at top left, rgba(102, 140, 255, 0.18), transparent 42%),
-    var(--app-panel);
-}
-
 .gs-overview-value {
   display: block;
   margin-top: 8px;
-  font-size: 1.18em;
+  @apply text-ui-dialog;
 }
 
 .gs-overview-text {
   margin-top: 8px;
-  font-size: 0.82em;
+  @apply text-ui-caption;
 }
 
 .gs-theme-grid,
@@ -1066,24 +1315,16 @@ function handleFontReposition () {
   flex-direction: column;
   gap: 14px;
   padding: 18px;
-  border: 1px solid var(--app-border);
-  border-radius: 18px;
-  background: var(--app-panel);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+  @apply cursor-pointer;
+  transition:
+    border-color 0.14s ease,
+    transform 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
 .gs-theme-card:hover,
 .gs-language-card:hover {
   transform: translateY(-2px);
-}
-
-.gs-theme-card.active,
-.gs-language-card.active {
-  border-color: rgba(94, 123, 255, 0.42);
-  box-shadow: 0 14px 28px rgba(24, 28, 48, 0.18);
 }
 
 .gs-theme-card-top,
@@ -1101,7 +1342,7 @@ function handleFontReposition () {
 }
 
 .gs-language-card::before {
-  content: '';
+  content: "";
   position: absolute;
   inset: 0;
   opacity: 0.62;
@@ -1109,22 +1350,15 @@ function handleFontReposition () {
 }
 
 .lang-card-zh::before {
-  background:
-    radial-gradient(circle at 18% 12%, rgba(255, 187, 104, 0.28), transparent 36%),
-    radial-gradient(circle at 82% 10%, rgba(255, 91, 91, 0.12), transparent 34%);
+  background: var(--ui-surface);
 }
 
 .lang-card-en::before {
-  background:
-    radial-gradient(circle at 20% 10%, rgba(111, 165, 255, 0.22), transparent 38%),
-    radial-gradient(circle at 86% 22%, rgba(78, 215, 183, 0.1), transparent 34%);
+  background: var(--ui-surface);
 }
 
 .lang-card-auto::before {
-  background:
-    radial-gradient(circle at 18% 12%, rgba(255, 184, 105, 0.22), transparent 36%),
-    radial-gradient(circle at 82% 16%, rgba(111, 165, 255, 0.18), transparent 36%),
-    radial-gradient(circle at 52% 88%, rgba(78, 215, 183, 0.12), transparent 30%);
+  background: var(--ui-surface);
 }
 
 .gs-language-card > * {
@@ -1134,7 +1368,7 @@ function handleFontReposition () {
 .gs-theme-visual {
   width: 72px;
   height: 72px;
-  border-radius: 18px;
+  @apply rounded-[18px];
   position: relative;
   overflow: hidden;
 }
@@ -1145,49 +1379,72 @@ function handleFontReposition () {
   width: 132px;
   min-height: 126px;
   padding: 12px;
-  border-radius: 22px;
+  @apply rounded-[22px];
   border: 1px solid rgba(255, 255, 255, 0.18);
   overflow: hidden;
   position: relative;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 16px 28px rgba(16, 24, 40, 0.16);
+  box-shadow: none;
 }
 
 .gs-language-visual::after {
-  content: '';
+  content: "";
   position: absolute;
   right: -24px;
   bottom: -28px;
   width: 82px;
   height: 82px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.2);
   pointer-events: none;
 }
 
 .lang-zh {
   background:
-    radial-gradient(circle at 85% 16%, rgba(255, 255, 255, 0.58), transparent 26%),
-    linear-gradient(135deg, rgba(255, 240, 210, 0.98), rgba(245, 156, 78, 0.96)),
+    radial-gradient(
+      circle at 85% 16%,
+      rgba(255, 255, 255, 0.58),
+      transparent 26%
+    ),
+    linear-gradient(
+      135deg,
+      rgba(255, 240, 210, 0.98),
+      rgba(245, 156, 78, 0.96)
+    ),
     #f59c4e;
-  color: #642400;
+  @apply text-[#642400];
 }
 
 .lang-en {
   background:
-    radial-gradient(circle at 86% 16%, rgba(255, 255, 255, 0.56), transparent 26%),
-    linear-gradient(135deg, rgba(232, 246, 255, 0.98), rgba(62, 151, 222, 0.92)),
+    radial-gradient(
+      circle at 86% 16%,
+      rgba(255, 255, 255, 0.56),
+      transparent 26%
+    ),
+    linear-gradient(
+      135deg,
+      rgba(232, 246, 255, 0.98),
+      rgba(62, 151, 222, 0.92)
+    ),
     #3e97de;
-  color: #09284a;
+  @apply text-[#09284a];
 }
 
 .lang-auto {
   background:
-    radial-gradient(circle at 86% 16%, rgba(255, 255, 255, 0.58), transparent 26%),
-    linear-gradient(135deg, rgba(255, 238, 201, 0.98), rgba(221, 239, 255, 0.96) 52%, rgba(212, 248, 232, 0.92)),
+    radial-gradient(
+      circle at 86% 16%,
+      rgba(255, 255, 255, 0.58),
+      transparent 26%
+    ),
+    linear-gradient(
+      135deg,
+      rgba(255, 238, 201, 0.98),
+      rgba(221, 239, 255, 0.96) 52%,
+      rgba(212, 248, 232, 0.92)
+    ),
     #ddefef;
-  color: #1d2c44;
+  @apply text-[#1d2c44];
 }
 
 .gs-language-code {
@@ -1195,12 +1452,12 @@ function handleFontReposition () {
   position: relative;
   z-index: 1;
   padding: 4px 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.48);
-  font-size: 0.66em;
+  @apply text-ui-caption;
   line-height: 1;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: normal;
 }
 
 .gs-language-glyphs {
@@ -1218,47 +1475,47 @@ function handleFontReposition () {
   justify-content: center;
   min-width: 0;
   aspect-ratio: 1;
-  border-radius: 15px;
+  @apply rounded-[15px];
   background: rgba(255, 255, 255, 0.46);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
-  font-size: 1.52em;
+  box-shadow: none;
+  @apply text-[length:1.52em];
   line-height: 1;
   font-weight: 800;
   letter-spacing: -0.04em;
 }
 
 .lang-en .gs-language-glyph {
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: 1.42em;
+  font-family: Georgia, "Times New Roman", serif;
+  @apply text-[length:1.42em];
   letter-spacing: 0;
 }
 
 .lang-auto .gs-language-glyph {
-  color: #1d2c44;
+  @apply text-[#1d2c44];
 }
 
 .gs-language-display {
   position: relative;
   z-index: 1;
   margin-top: 10px;
-  font-size: 0.84em;
+  @apply text-ui-caption;
   line-height: 1;
   font-weight: 800;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
 }
 
 .gs-language-sample {
   position: relative;
   z-index: 1;
   margin-top: 7px;
-  font-size: 0.78em;
+  @apply text-ui-caption;
   line-height: 1.2;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  @apply font-bold;
+  letter-spacing: normal;
 }
 
 .lang-auto .gs-language-sample {
-  color: #1d2c44;
+  @apply text-[#1d2c44];
 }
 
 .tone-light .gs-theme-visual {
@@ -1276,7 +1533,7 @@ function handleFontReposition () {
 .gs-theme-orb {
   position: absolute;
   display: block;
-  border-radius: 999px;
+  @apply rounded-[999px];
 }
 
 .orb-a {
@@ -1300,7 +1557,7 @@ function handleFontReposition () {
   height: 12px;
   left: 14px;
   bottom: 12px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(255, 255, 255, 0.3);
 }
 
@@ -1310,11 +1567,9 @@ function handleFontReposition () {
   align-items: center;
   justify-content: center;
   padding: 4px 8px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(94, 123, 255, 0.14);
-  color: var(--app-accent);
-  font-size: 0.74em;
-  font-weight: 600;
+  @apply text-ui-accent text-ui-caption font-semibold;
 }
 
 .gs-theme-card-body,
@@ -1326,13 +1581,12 @@ function handleFontReposition () {
 
 .gs-theme-label,
 .gs-language-label {
-  font-size: 0.96em;
-  font-weight: 600;
+  @apply text-ui-body font-semibold;
 }
 
 .gs-theme-hint,
 .gs-language-hint {
-  font-size: 0.8em;
+  @apply text-ui-caption;
 }
 
 .gs-control-card {
@@ -1349,51 +1603,7 @@ function handleFontReposition () {
 }
 
 .gs-control-hint {
-  font-size: 0.82em;
-}
-
-.gs-switch-row {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.gs-switch-row:disabled {
-  cursor: default;
-  opacity: 0.72;
-}
-
-.gs-switch-track {
-  width: 54px;
-  height: 30px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  position: relative;
-  transition: background 0.16s ease;
-}
-
-.gs-switch-track.on {
-  background: rgba(94, 123, 255, 0.9);
-}
-
-.gs-switch-thumb {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  background: #fff;
-  transition: transform 0.16s ease;
-}
-
-.gs-switch-track.on .gs-switch-thumb {
-  transform: translateX(24px);
+  @apply text-ui-caption;
 }
 
 .gs-harness-card {
@@ -1408,8 +1618,7 @@ function handleFontReposition () {
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-panel-subtle);
+  @apply rounded-sm [background:var(--app-panel-subtle)];
 }
 
 .gs-harness-option {
@@ -1419,26 +1628,24 @@ function handleFontReposition () {
   gap: 3px;
   padding: 8px 9px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  @apply rounded-[5px];
   background: transparent;
-  color: var(--app-text-muted);
-  text-align: left;
-  cursor: pointer;
+  @apply text-muted-foreground text-left cursor-pointer;
 }
 
 .gs-harness-option:hover:not(:disabled) {
-  color: var(--app-text);
+  @apply text-foreground;
   background: rgba(255, 255, 255, 0.04);
 }
 
 .gs-harness-option.active {
   border-color: rgba(94, 123, 255, 0.4);
   background: rgba(94, 123, 255, 0.16);
-  color: var(--app-text);
+  @apply text-foreground;
 }
 
 .gs-harness-option:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.7;
 }
 
@@ -1451,24 +1658,15 @@ function handleFontReposition () {
 
 .gs-permission-link {
   display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
+  @apply cursor-pointer;
 }
 
 .gs-permission-link:hover:not(:disabled) {
-  color: var(--app-accent);
-  border-color: var(--app-accent);
+  @apply text-ui-accent;
 }
 
 .gs-permission-link:disabled {
-  cursor: default;
+  @apply cursor-default;
   opacity: 0.6;
 }
 
@@ -1481,7 +1679,7 @@ function handleFontReposition () {
 .perm-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  @apply rounded-[50%];
   background: rgba(255, 159, 10, 0.85);
   flex: none;
 }
@@ -1493,38 +1691,22 @@ function handleFontReposition () {
 .gs-permission-btn {
   flex: none;
   align-self: center;
-  padding: 7px 14px;
-  border: 1px solid rgba(94, 123, 255, 0.4);
-  border-radius: 6px;
-  background: rgba(94, 123, 255, 0.16);
-  color: var(--app-text);
-  font-size: 0.8em;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.gs-permission-btn:hover:not(:disabled) {
-  background: rgba(94, 123, 255, 0.28);
+  @apply cursor-pointer;
 }
 
 .gs-permission-btn.granted {
-  border-color: rgba(48, 209, 88, 0.4);
-  background: rgba(48, 209, 88, 0.14);
-  color: var(--app-text);
-  cursor: default;
+  @apply cursor-default;
 }
 
 .gs-harness-option span {
   overflow-wrap: anywhere;
-  font-size: 0.79em;
-  font-weight: 600;
+  @apply text-ui-caption font-semibold;
   line-height: 1.25;
 }
 
 .gs-harness-option small {
   overflow-wrap: anywhere;
-  color: var(--app-text-faint);
-  font-size: 0.69em;
+  @apply text-(--app-text-faint) text-ui-caption;
   line-height: 1.3;
 }
 
@@ -1532,34 +1714,24 @@ function handleFontReposition () {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.gs-transfer-card.secondary {
-  background:
-    radial-gradient(circle at bottom right, rgba(84, 206, 170, 0.12), transparent 38%),
-    var(--app-panel);
+  @apply cursor-pointer;
 }
 
 .gs-transfer-card:disabled {
   opacity: 0.65;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .gs-transfer-action {
   margin-top: auto;
-  color: var(--app-accent);
-  font-size: 0.82em;
-  font-weight: 600;
+  @apply text-ui-accent text-ui-caption font-semibold;
 }
 
 .gs-note-card p,
 .gs-note-panel p,
 .gs-transfer-text,
 .gs-control-hint {
-  font-size: 0.82em;
+  @apply text-ui-caption;
 }
 
 @media (max-width: 980px) {
@@ -1604,11 +1776,10 @@ function handleFontReposition () {
   min-width: 190px;
   padding: 9px 12px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 12px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  @apply rounded-md [background:var(--app-input-bg)] text-foreground cursor-pointer;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
 }
 
 .gs-font-trigger:hover:not(:disabled) {
@@ -1617,31 +1788,26 @@ function handleFontReposition () {
 
 .gs-font-trigger:disabled {
   opacity: 0.7;
-  cursor: default;
+  @apply cursor-default;
 }
 
 .gs-font-trigger-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.9em;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
 }
 
 .gs-font-trigger-caret {
-  color: var(--app-text-muted);
-  font-size: 0.8em;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .gs-font-size-value {
   flex-shrink: 0;
   min-width: 56px;
-  text-align: right;
+  @apply text-right;
   font-variant-numeric: tabular-nums;
-  font-size: 0.82em;
-  font-weight: 600;
-  color: var(--app-text-muted);
+  @apply text-ui-caption font-semibold text-muted-foreground;
 }
 
 .gs-font-preview {
@@ -1651,13 +1817,10 @@ function handleFontReposition () {
   gap: 14px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-strong);
+  @apply rounded-[14px] [background:var(--app-panel-muted)] text-(--app-text-strong);
   line-height: 1.5;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
   /* font-size + font-family are bound inline so the preview reflects the live
      slider value and chosen family in real time. */
 }
@@ -1666,7 +1829,7 @@ function handleFontReposition () {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 /* Slider — macOS-style: a thin track with a filled portion, a circular thumb,
@@ -1684,7 +1847,7 @@ function handleFontReposition () {
   width: 100%;
   height: 28px;
   background: transparent;
-  cursor: pointer;
+  @apply cursor-pointer;
   margin: 0;
 }
 
@@ -1694,7 +1857,7 @@ function handleFontReposition () {
 
 .gs-font-slider-input::-webkit-slider-runnable-track {
   height: 4px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -1706,14 +1869,13 @@ function handleFontReposition () {
 
 .gs-font-slider-input::-moz-range-track {
   height: 4px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: rgba(148, 163, 184, 0.28);
 }
 
 .gs-font-slider-input::-moz-range-progress {
   height: 4px;
-  border-radius: 999px;
-  background: var(--app-accent);
+  @apply rounded-[999px] [background:var(--app-accent)];
 }
 
 .gs-font-slider-input::-webkit-slider-thumb {
@@ -1722,10 +1884,10 @@ function handleFontReposition () {
   width: 18px;
   height: 18px;
   margin-top: -7px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: #fff;
   border: 1px solid rgba(148, 163, 184, 0.4);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
   transition: transform 0.12s ease;
 }
 
@@ -1736,15 +1898,15 @@ function handleFontReposition () {
 .gs-font-slider-input::-moz-range-thumb {
   width: 18px;
   height: 18px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: #fff;
   border: 1px solid rgba(148, 163, 184, 0.4);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 
 .gs-font-slider-input:disabled {
   opacity: 0.6;
-  cursor: default;
+  @apply cursor-default;
 }
 
 /* Tick marks sit on the track; labels hang below. Only the recommended points
@@ -1769,32 +1931,28 @@ function handleFontReposition () {
 .gs-font-slider-tick-mark {
   width: 2px;
   height: 7px;
-  border-radius: 1px;
+  @apply rounded-[1px];
   background: rgba(148, 163, 184, 0.5);
   transition: background 0.12s ease;
 }
 
 .gs-font-slider-tick.active .gs-font-slider-tick-mark {
-  background: var(--app-accent);
+  @apply [background:var(--app-accent)];
 }
 
 .gs-font-slider-tick-label {
-  font-size: 0.74em;
-  color: var(--app-text-muted);
-  white-space: nowrap;
+  @apply text-ui-caption text-muted-foreground whitespace-nowrap;
 }
 
 .gs-font-slider-tick.active .gs-font-slider-tick-label {
-  color: var(--app-accent);
-  font-weight: 600;
+  @apply text-ui-accent font-semibold;
 }
 
 .gs-font-slider-scale {
   display: flex;
   justify-content: space-between;
   margin-top: 22px;
-  font-size: 0.72em;
-  color: var(--app-text-faint);
+  @apply text-ui-caption text-(--app-text-faint);
   font-variant-numeric: tabular-nums;
 }
 </style>
@@ -1803,6 +1961,8 @@ function handleFontReposition () {
      not be scoped or they would not match the teleported nodes. Class names are
      prefixed (gs-font-*) to avoid collisions. -->
 <style>
+@reference '../../../tailwind.css';
+
 .gs-font-backdrop {
   position: fixed;
   inset: 0;
@@ -1816,24 +1976,11 @@ function handleFontReposition () {
   max-height: 320px;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  border-radius: 14px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--app-shadow);
+  @apply rounded-[14px] [background:var(--app-panel-strong)];
 }
 
 .gs-font-search {
   margin: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--app-input-border);
-  border-radius: 10px;
-  background: var(--app-input-bg);
-  color: var(--app-text);
-  font-size: 0.88em;
-  outline: none;
-}
-
-.gs-font-search:focus {
-  border-color: var(--app-accent-glow);
 }
 
 .gs-font-list {
@@ -1849,30 +1996,15 @@ function handleFontReposition () {
   align-items: center;
   width: 100%;
   padding: 8px 10px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--app-text);
-  text-align: left;
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: background 0.12s ease;
-}
-
-.gs-font-item:hover {
-  background: var(--app-panel-muted);
-}
-
-.gs-font-item.active {
-  background: rgba(94, 123, 255, 0.16);
 }
 
 .gs-font-item-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.9em;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption;
 }
 
 .gs-font-item-copy {
@@ -1885,22 +2017,17 @@ function handleFontReposition () {
 
 .gs-font-item-meta {
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.72em;
-  color: var(--app-text-faint);
+  @apply text-ellipsis whitespace-nowrap text-ui-caption text-(--app-text-faint);
   line-height: 1.2;
 }
 
 .gs-font-item-default {
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
   font-style: italic;
 }
 
 .gs-font-status {
   padding: 12px;
-  color: var(--app-text-muted);
-  font-size: 0.84em;
-  text-align: center;
+  @apply text-muted-foreground text-ui-caption text-center;
 }
 </style>

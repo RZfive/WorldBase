@@ -12,7 +12,7 @@ export const ONLINE_GROUP_BACKGROUNDS: Array<{
   { id: 'rose', label: 'Rose' }
 ]
 
-export const ONLINE_GROUP_AVATARS = ['🙂', '👩‍💻', '🧑‍🚀', '🦊', '🐼', '🌸', '⚡', '🎯']
+export const ONLINE_GROUP_AVATARS = ['svg:smile', 'svg:code', 'svg:rocket', 'svg:cat', 'svg:paw', 'svg:flower', 'svg:zap', 'svg:target']
 export const ONLINE_GROUP_TAG_PRESETS = ['产品', '研发', '设计', 'AI', '项目', '远程', '创业', '学生']
 export const ONLINE_GROUP_MAX_TAGS = 6
 

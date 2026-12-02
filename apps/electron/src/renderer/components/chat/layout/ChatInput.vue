@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
+import UiButton from '../../ui/button/Button.vue'
+import UiInput from '../../ui/input/Input.vue'
+import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useId, watch, type CSSProperties } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { findGroupMentionQuery, normalizeMentionToken } from '../../../../shared/group-mentions'
@@ -116,6 +122,11 @@ const inputFocused = ref(false)
 const dragDepth = ref(0)
 const dragActive = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+function openAttachmentPicker(event: MouseEvent) {
+  // Resolve the composed native control locally; the Primitive owns its ref.
+  const button = event.currentTarget as HTMLElement
+  button.parentElement?.querySelector<HTMLInputElement>('input[type="file"]')?.click()
+}
 const composerSkillSelectorRef = ref<HTMLElement | null>(null)
 const pendingImageLightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const pendingImageLightboxActive = ref(false)
@@ -674,7 +685,7 @@ function createPastedTextAttachment (text: string): File {
 }
 
 function handleAttachmentSelection (e: Event) {
-  if (props.isLoading || props.isUploadingFiles) return
+  if (props.isLoading || props.isUploadingFiles || props.isSending) return
   const input = e.target as HTMLInputElement
   if (!input.files || input.files.length === 0) return
 
@@ -892,17 +903,17 @@ onUnmounted(() => {
       <!-- Image preview inside input -->
       <div v-if="props.pendingFiles.length > 0" class="file-preview-bar">
         <div v-for="file in props.pendingFiles" :key="file.id" class="file-preview-item">
-          <div class="file-preview-icon">📎</div>
+          <div class="file-preview-icon"><UiIcon name="paperclip" /></div>
           <div class="file-preview-meta">
             <div class="file-preview-name">{{ file.name }}</div>
             <div class="file-preview-detail">{{ file.fileType.toUpperCase() }} · {{ file.fileSizeLabel }}</div>
           </div>
-          <button class="file-remove" @click="emit('removeFile', file.id)">×</button>
+          <UiButton variant="ghost" size="icon-sm" class="file-remove" @click="emit('removeFile', file.id)">×</UiButton>
         </div>
       </div>
       <div v-if="props.pendingImages.length > 0" class="image-preview-bar">
         <div v-for="(img, idx) in props.pendingImages" :key="idx" class="image-preview-item">
-          <button
+          <UiButton variant="ghost" size="row"
             class="image-preview-button"
             type="button"
             :title="$t('chatUi.imagePreview')"
@@ -910,47 +921,47 @@ onUnmounted(() => {
             @click="openPendingImagePreview(idx)"
           >
             <img :src="img.base64" class="image-thumb" />
-          </button>
-          <button class="image-remove" type="button" @click.stop="emit('removeImage', idx)">×</button>
+          </UiButton>
+          <UiButton variant="ghost" size="icon-sm" class="image-remove" type="button" @click.stop="emit('removeImage', idx)">×</UiButton>
         </div>
       </div>
       <div v-if="projectTags.length > 0" class="project-tag-bar">
         <div v-for="tag in projectTags" :key="tag.projectId" class="project-tag-chip">
-          <span class="project-tag-chip-prefix">📦</span>
+          <span class="project-tag-chip-prefix"><UiIcon name="package" /></span>
           <span class="project-tag-chip-label">{{ tag.name }}</span>
-          <button class="project-tag-chip-remove" @click="removeProjectTag(tag.projectId)" :title="$t('chatUi.removeProjectTag')">×</button>
+          <UiButton variant="ghost" size="row" class="project-tag-chip-remove" @click="removeProjectTag(tag.projectId)" :title="$t('chatUi.removeProjectTag')">×</UiButton>
         </div>
       </div>
       <div v-if="documentTags.length > 0" class="document-tag-bar">
         <div v-for="tag in documentTags" :key="tag.regionId" class="document-tag-chip">
           <span class="document-tag-chip-prefix">#</span>
           <span class="document-tag-chip-label">{{ tag.label }}</span>
-          <button class="document-tag-chip-remove" @click="removeDocumentTag(tag.regionId)" :title="$t('chatUi.removeDocumentTag')">×</button>
+          <UiButton variant="ghost" size="row" class="document-tag-chip-remove" @click="removeDocumentTag(tag.regionId)" :title="$t('chatUi.removeDocumentTag')">×</UiButton>
         </div>
       </div>
       <div v-if="codeTags.length > 0" class="code-tag-bar">
         <div v-for="tag in codeTags" :key="tag.id" class="code-tag-chip">
           <span class="code-tag-chip-prefix">&lt;/&gt;</span>
           <span class="code-tag-chip-label">{{ tag.label }}</span>
-          <button class="code-tag-chip-remove" @click="removeCodeTag(tag.id)" :title="$t('chatUi.removeCodeTag')">×</button>
+          <UiButton variant="ghost" size="row" class="code-tag-chip-remove" @click="removeCodeTag(tag.id)" :title="$t('chatUi.removeCodeTag')">×</UiButton>
         </div>
       </div>
       <div v-if="quoteTags.length > 0" class="quote-tag-bar">
         <div v-for="tag in quoteTags" :key="tag.id" class="quote-tag-chip">
-          <span class="quote-tag-chip-prefix">💬</span>
+          <span class="quote-tag-chip-prefix"><UiIcon name="message" /></span>
           <span class="quote-tag-chip-label">{{ tag.label }}</span>
-          <button class="quote-tag-chip-remove" @click="removeQuoteTag(tag.id)" :title="$t('chatUi.removeSelectionQuote')">×</button>
+          <UiButton variant="ghost" size="row" class="quote-tag-chip-remove" @click="removeQuoteTag(tag.id)" :title="$t('chatUi.removeSelectionQuote')">×</UiButton>
         </div>
       </div>
       <div v-if="webQuoteTags.length > 0" class="quote-tag-bar">
         <div v-for="tag in webQuoteTags" :key="tag.id" class="quote-tag-chip">
-          <span class="quote-tag-chip-prefix">🌐</span>
+          <span class="quote-tag-chip-prefix"><UiIcon name="globe" /></span>
           <span class="quote-tag-chip-label">{{ tag.label }}</span>
-          <button class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :title="$t('chatUi.removeWebQuote')">×</button>
+          <UiButton variant="ghost" size="row" class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :title="$t('chatUi.removeWebQuote')">×</UiButton>
         </div>
       </div>
       <div class="textarea-shell">
-        <textarea
+        <UiTextarea as-child><textarea
           ref="textareaRef"
           :value="plainDraftText"
           :class="{ busy: props.isLoading && !canInject }"
@@ -970,11 +981,11 @@ onUnmounted(() => {
           @focus="handleTextareaFocus"
           @blur="handleTextareaBlur"
           rows="3"
-        />
+        /></UiTextarea>
       </div>
       <Teleport to="body">
-        <div v-if="showMentionDropdown" :id="mentionListId" class="mention-dropdown" role="listbox" :aria-label="$t('chatUi.roomMentionMembers')" :style="mentionDropdownStyle">
-          <button
+        <UiFloatingSurface v-if="showMentionDropdown"><div  :id="mentionListId" class="mention-dropdown" role="listbox" :aria-label="$t('chatUi.roomMentionMembers')" :style="mentionDropdownStyle">
+          <UiButton variant="ghost" size="row"
             v-for="(hint, hintIndex) in mentionOptions"
             :id="`${mentionListId}-${hintIndex}`"
             :key="hint.token"
@@ -993,34 +1004,24 @@ onUnmounted(() => {
               <span v-if="hint.note" :class="['mention-option-note', hint.kind]">{{ hint.note }}</span>
             </span>
             <span v-if="hint.token !== `@${hint.label}`" class="mention-option-token">{{ hint.token }}</span>
-          </button>
-        </div>
+          </UiButton>
+        </div></UiFloatingSurface>
       </Teleport>
       <div class="input-actions">
         <!-- design v1.7: high-frequency actions stay icons and lead the row —
              attachment / code workspace / document center. The agent switcher
              lives in the header next to the agent name. -->
         <div class="tooltip-container">
-          <label class="action-btn upload-btn" :class="{ disabled: props.isLoading || props.isUploadingFiles || props.isSending }" :aria-disabled="props.isLoading || props.isUploadingFiles || props.isSending">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 115.66 5.66l-9.2 9.2a2 2 0 01-2.82-2.83l8.49-8.48"/></svg>
-            <input type="file" multiple hidden :disabled="props.isLoading || props.isUploadingFiles || props.isSending" @change="handleAttachmentSelection" />
-          </label>
+          <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button" :disabled="props.isLoading || props.isUploadingFiles || props.isSending" :aria-label="$t('chatUi.addAttachment')" @click="openAttachmentPicker">
+            <svg class="size-[18px]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 115.66 5.66l-9.2 9.2a2 2 0 01-2.82-2.83l8.49-8.48"/></svg>
+          </UiButton>
+          <UiInput as-child><input type="file" multiple hidden :disabled="props.isLoading || props.isUploadingFiles || props.isSending" @change="handleAttachmentSelection" /></UiInput>
           <span class="tooltip-text">{{ $t('chatUi.addAttachment') }}</span>
         </div>
-        <div v-if="!props.onlineGroupMode" class="tooltip-container">
-          <button class="action-btn workspace-btn" :class="{ active: props.workspaceVisible }" type="button" @click="emit('toggleWorkspace')">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2.5"/>
-              <path d="M14.5 4v16"/>
-              <path d="m11 9.5-2 2 2 2"/>
-              <path d="m17.5 12h-3"/>
-            </svg>
-          </button>
-          <span class="tooltip-text">{{ $t('chatUi.workspace') }}</span>
-        </div>
+
         <!-- Readable state pills follow (design v1.7): 技能 / 计划 / 电脑使用 / 授权模式. -->
         <div v-if="!props.onlineGroupMode && props.availableSkills && props.availableSkills.length > 0" ref="composerSkillSelectorRef" class="composer-skill-selector">
-            <button
+            <UiButton variant="destructive" size="row"
               class="action-btn state-pill skills-pill"
               :class="{ active: (props.activeSkillIds?.size || 0) > 0 }"
               type="button"
@@ -1028,14 +1029,14 @@ onUnmounted(() => {
             >
               <span class="skills-pill-spark" aria-hidden="true">✦</span>
               {{ $t('chatUi.skillsLabel') }}{{ (props.activeSkillIds?.size || 0) > 0 ? ` (${props.activeSkillIds?.size})` : '' }}
-            </button>
+            </UiButton>
             <Teleport to="body">
-              <div v-if="props.showSkillPicker" class="composer-skill-dropdown" :style="composerSkillDropdownStyle" @mousedown.stop.prevent @click.stop @contextmenu.prevent>
+              <UiFloatingSurface v-if="props.showSkillPicker"><div  class="composer-skill-dropdown" :style="composerSkillDropdownStyle" @mousedown.stop.prevent @click.stop @contextmenu.prevent>
               <div class="composer-skill-actions">
-                <button type="button" :disabled="props.activeSkillIds?.size === props.availableSkills.length" @click="emit('selectAllSkills')">{{ $t('common.selectAll') }}</button>
-                <button type="button" :disabled="(props.activeSkillIds?.size || 0) === 0" @click="emit('clearSkills')">{{ $t('common.clear') }}</button>
+                <UiButton variant="secondary" size="sm" type="button" :disabled="props.activeSkillIds?.size === props.availableSkills.length" @click="emit('selectAllSkills')">{{ $t('common.selectAll') }}</UiButton>
+                <UiButton variant="secondary" size="sm" type="button" :disabled="(props.activeSkillIds?.size || 0) === 0" @click="emit('clearSkills')">{{ $t('common.clear') }}</UiButton>
               </div>
-              <button
+              <UiButton variant="destructive" size="row"
                 v-for="skill in props.availableSkills"
                 :key="skill.id"
                 type="button"
@@ -1045,13 +1046,13 @@ onUnmounted(() => {
               >
                 <span class="composer-skill-check" aria-hidden="true">{{ props.activeSkillIds?.has(skill.id) ? '✓' : '' }}</span>
                 <span>{{ skill.name }}</span>
-              </button>
-            </div>
+              </UiButton>
+            </div></UiFloatingSurface>
             </Teleport>
           </div>
           <!-- Plan mode: readable text pill (design v1.7) -->
           <div v-if="!props.isGroupConversation" class="tooltip-container">
-            <button
+            <UiButton variant="ghost" size="row"
               class="action-btn state-pill plan-mode-btn"
               :class="{ active: props.planModeActive }"
               type="button"
@@ -1062,11 +1063,11 @@ onUnmounted(() => {
                 <polyline points="3 6 4 7 6 5"/><polyline points="3 12 4 13 6 11"/><polyline points="3 18 4 19 6 17"/>
               </svg>
               {{ $t('chatUi.planModeLabel') }}
-            </button>
+            </UiButton>
             <span class="tooltip-text">{{ props.planModeActive ? $t('chatUi.exitPlanMode') : $t('chatUi.enterPlanMode') }}</span>
           </div>
           <div v-if="!props.onlineGroupMode" class="tooltip-container">
-            <button
+            <UiButton variant="ghost" size="row"
               class="action-btn state-pill computer-use-btn"
               :class="{ active: props.computerUseEnabled, 'permission-locked': props.computerUsePermissionGranted === false }"
               type="button"
@@ -1077,7 +1078,7 @@ onUnmounted(() => {
               <span v-if="props.computerUseEnabled" class="pill-dot live" aria-hidden="true"></span>
               <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m9 10 2 2 4-4"/></svg>
               {{ props.computerUseEnabled ? $t('chatUi.computerUseActiveLabel') : $t('chatUi.computerUseLabel') }}
-            </button>
+            </UiButton>
             <span class="tooltip-text">{{ props.computerUsePermissionGranted === false
               ? $t('chatUi.computerUsePermissionNeeded')
               : (props.computerUseEnabled ? $t('chatUi.disableComputerUse') : $t('chatUi.enableComputerUse')) }}</span>
@@ -1085,7 +1086,7 @@ onUnmounted(() => {
           <!-- Auth mode: breathing-dot pill (design v1.7 — auto green / strict amber,
                等待授权 while a request is pending in strict mode). -->
           <div v-if="!props.isGroupConversation" class="tooltip-container">
-            <button
+            <UiButton variant="ghost" size="row"
               class="action-btn state-pill auth-mode-btn"
               :class="{ auto: props.authMode === 'auto', strict: props.authMode === 'strict' }"
               type="button"
@@ -1093,13 +1094,13 @@ onUnmounted(() => {
             >
               <span class="pill-dot" aria-hidden="true"></span>
               {{ authModeLabel }}
-            </button>
+            </UiButton>
             <span class="tooltip-text">{{ props.authMode === 'strict' ? $t('chatUi.strictAuthTooltip') : $t('chatUi.autoAuthTooltip') }}</span>
           </div>
           <!-- In an online group this also names people: whoever is @-named
                sees it in the chat list. -->
           <template v-if="props.isGroupConversation && props.selectedGroupId">
-            <button
+            <UiButton variant="ghost" size="icon-sm"
               class="action-btn room-mention-btn"
               :class="{ active: showMentionDropdown }"
               type="button"
@@ -1116,9 +1117,9 @@ onUnmounted(() => {
                 <circle cx="12" cy="12" r="4" />
                 <path d="M16 8v5a2 2 0 0 0 4 0v-1a8 8 0 1 0-3.2 6.4" />
               </svg>
-            </button>
+            </UiButton>
           </template>
-          <button
+          <UiButton variant="default" size="icon"
             class="action-btn send-btn"
             :class="{ stopping: props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
             type="button"
@@ -1129,28 +1130,28 @@ onUnmounted(() => {
           >
             <svg v-if="!props.isLoading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
             <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          </button>
+          </UiButton>
       </div>
     </div>
     <Teleport to="body">
-      <div
-        v-if="inputContextMenu.visible"
+      <UiFloatingSurface v-if="inputContextMenu.visible"><div
+
         class="chat-input-context-menu"
         :style="{ left: `${inputContextMenu.x}px`, top: `${inputContextMenu.y}px` }"
         @mousedown.prevent.stop
         @click.stop
         @contextmenu.prevent
       >
-        <button class="chat-input-context-action" type="button" :disabled="plainDraftText.length === 0" @click.stop="copyInputText">
-          {{ inputContextMenu.copied ? $t('chatUi.copied') : $t('common.copy') }}
-        </button>
-        <button class="chat-input-context-action" type="button" :disabled="!canCompose" @click.stop="pasteInputText">
+        <UiButton variant="ghost" size="sm" class="chat-input-context-action" type="button" :disabled="plainDraftText.length === 0" @click.stop="copyInputText">
+          <UiIconText :text="inputContextMenu.copied ? $t('chatUi.copied') : $t('common.copy')" />
+        </UiButton>
+        <UiButton variant="ghost" size="sm" class="chat-input-context-action" type="button" :disabled="!canCompose" @click.stop="pasteInputText">
           {{ $t('common.paste') }}
-        </button>
-        <button class="chat-input-context-action" type="button" :disabled="plainDraftText.length === 0" @click.stop="selectAllInputText">
+        </UiButton>
+        <UiButton variant="ghost" size="sm" class="chat-input-context-action" type="button" :disabled="plainDraftText.length === 0" @click.stop="selectAllInputText">
           {{ $t('common.selectAll') }}
-        </button>
-      </div>
+        </UiButton>
+      </div></UiFloatingSurface>
     </Teleport>
     <div v-if="injectFeedback !== 'idle'" class="upload-feedback" :class="{ 'room-inject-sent': injectFeedback === 'sent' }" role="status">
       {{ $t(injectFeedback === 'sent' ? 'chatUi.groupInjectSent' : 'chatUi.groupInjectFailed') }}
@@ -1168,17 +1169,28 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .chat-input {
   position: relative;
   z-index: 6;
   flex: 0 0 auto;
-  padding: 0px var(--chat-input-gutter, 16px) 18px;
+  padding: 0 var(--chat-input-gutter, 16px) 18px;
   /* The composer is a floating dock, but its footer paints an opaque
      boundary so scrolled text is clipped at the composer edge instead of
      showing through underneath the input card. */
-  background: var(--app-chat-canvas);
-  isolation: isolate;
+  background: transparent;
 }
+
+.chat-input::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  background: var(--app-chat-canvas);
+}
+.chat-input::after { bottom: 0; height: 18px; }
 
 .chat-input > * {
   position: relative;
@@ -1207,13 +1219,12 @@ onUnmounted(() => {
   --chat-input-radius: 15px;
   position: relative;
   box-sizing: border-box;
-  background: var(--chat-input-surface);
-  backdrop-filter: blur(18px) saturate(150%);
+  @apply [background:var(--chat-input-surface)];
+  backdrop-filter: none;
   border: 1px solid var(--chat-input-border);
   border-radius: var(--chat-input-radius);
   transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
   overflow: visible;
-  box-shadow: var(--chat-input-shadow);
 }
 
 /* --- design v1.7 motion: while the agent works, a comet arc of the accent
@@ -1302,23 +1313,20 @@ onUnmounted(() => {
 
 .input-container.focused {
   border-color: var(--app-accent);
-  box-shadow: var(--chat-input-focus-shadow);
 }
 
 .input-container.dragging {
   border-color: var(--app-accent);
-  box-shadow: var(--chat-input-focus-shadow);
   background: color-mix(in srgb, var(--app-accent) 8%, var(--chat-input-surface));
 }
 
 .input-container.busy {
   border-color: color-mix(in srgb, var(--app-accent-glow) 72%, transparent);
-  box-shadow: var(--chat-input-busy-shadow), 0 0 28px color-mix(in srgb, var(--app-accent) 18%, transparent);
+  box-shadow: none;
 }
 
 .input-container.waitingAuth {
   border-color: rgba(245, 158, 11, 0.42);
-  box-shadow: var(--chat-input-waiting-shadow);
   background: color-mix(in srgb, rgb(245, 158, 11) 6%, var(--chat-input-surface));
 }
 
@@ -1344,9 +1352,9 @@ onUnmounted(() => {
   min-width: 180px;
   max-width: 280px;
   padding: 10px 12px;
-  border-radius: 10px;
+  @apply rounded-[10px];
   border: 1px solid var(--chat-input-control-border);
-  background: var(--chat-input-control-surface);
+  @apply [background:var(--chat-input-control-surface)];
 }
 
 .file-preview-icon {
@@ -1355,8 +1363,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: var(--app-accent-soft);
+  @apply rounded-[10px] [background:var(--app-accent-soft)];
   flex-shrink: 0;
 }
 
@@ -1366,17 +1373,14 @@ onUnmounted(() => {
 }
 
 .file-preview-name {
-  font-size: 0.84em;
-  color: var(--app-text);
-  white-space: nowrap;
+  @apply text-ui-caption text-foreground whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
 }
 
 .file-preview-detail {
   margin-top: 2px;
-  font-size: 0.72em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .image-preview-item {
@@ -1387,16 +1391,7 @@ onUnmounted(() => {
 .image-preview-button {
   display: block;
   padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  line-height: 0;
   cursor: zoom-in;
-}
-
-.image-preview-button:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
 }
 
 .image-thumb {
@@ -1404,7 +1399,7 @@ onUnmounted(() => {
   width: 56px;
   height: 56px;
   object-fit: cover;
-  border-radius: 8px;
+  @apply rounded-sm;
   border: 1px solid var(--chat-input-control-border);
 }
 
@@ -1413,17 +1408,8 @@ onUnmounted(() => {
   top: -5px;
   right: -5px;
   width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--app-danger);
-  color: var(--app-on-accent);
-  border: none;
-  font-size: 0.7em;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
   opacity: 0;
   transition: opacity 0.15s;
 }
@@ -1436,17 +1422,8 @@ onUnmounted(() => {
   top: -5px;
   right: -5px;
   width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--app-danger);
-  color: var(--app-on-accent);
-  border: none;
-  font-size: 0.7em;
-  cursor: pointer;
+  @apply cursor-pointer;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
   opacity: 0;
   transition: opacity 0.15s;
 }
@@ -1471,10 +1448,10 @@ onUnmounted(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
-  border-radius: 12px;
+  @apply rounded-md;
   border: 1px solid var(--app-border-strong);
-  background: var(--app-panel-strong);
-  box-shadow: 0 16px 36px rgb(15 23 42 / 20%);
+  @apply [background:var(--app-panel-strong)];
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1488,17 +1465,7 @@ onUnmounted(() => {
   width: 100%;
   flex-shrink: 0;
   padding: 8px 10px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--app-text);
-  cursor: pointer;
-  text-align: left;
-}
-
-.mention-option:hover,
-.mention-option.active {
-  background: var(--app-accent-soft);
+  @apply cursor-pointer;
 }
 
 .mention-option-label {
@@ -1507,9 +1474,7 @@ onUnmounted(() => {
   gap: 6px;
   min-width: 0;
   width: 100%;
-  font-size: 0.82em;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-caption font-semibold text-(--app-text-strong);
 }
 
 .mention-option-name {
@@ -1522,24 +1487,18 @@ onUnmounted(() => {
 .mention-option-note {
   flex: 0 0 auto;
   padding: 0 5px;
-  border-radius: 999px;
-  background: var(--app-panel-muted);
-  color: var(--app-text-muted);
-  font-size: 0.72em;
-  font-weight: 500;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption font-medium;
   line-height: 1.55;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
 }
 
 .mention-option-note.human {
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply [background:var(--app-accent-soft)] text-(--app-accent-strong);
 }
 
 .mention-option-token {
   width: 100%;
-  font-size: 0.72em;
-  color: var(--app-text-muted);
+  @apply text-ui-caption text-muted-foreground;
   white-space: normal;
   word-break: break-word;
 }
@@ -1549,41 +1508,32 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent);
   background: color-mix(in srgb, var(--app-accent) 12%, transparent);
-  color: var(--app-text-soft);
+  @apply text-(--app-text-soft);
 }
 
 .project-tag-chip-prefix {
-  font-size: 0.82em;
+  @apply text-ui-caption;
 }
 
 .project-tag-chip-label {
   max-width: 220px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.8em;
-  font-weight: 600;
-  color: var(--app-accent);
+  @apply text-ellipsis text-ui-caption font-semibold text-ui-accent;
 }
 
 .project-tag-chip-remove {
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  line-height: 1;
+  @apply cursor-pointer;
   padding: 0;
 }
 
 .project-tag-chip-remove:hover {
-  background: var(--chat-input-chip-remove-hover);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .document-tag-bar {
@@ -1605,41 +1555,31 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   border: 1px solid var(--app-accent-glow);
-  background: var(--app-accent-soft);
-  color: var(--app-text-soft);
+  @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
 }
 
 .document-tag-chip-prefix {
-  color: var(--app-accent);
-  font-weight: 700;
+  @apply text-ui-accent font-bold;
 }
 
 .document-tag-chip-label {
   max-width: 220px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.8em;
-  font-weight: 600;
+  @apply text-ellipsis text-ui-caption font-semibold;
 }
 
 .document-tag-chip-remove {
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  line-height: 1;
+  @apply cursor-pointer;
   padding: 0;
 }
 
 .document-tag-chip-remove:hover {
-  background: var(--chat-input-chip-remove-hover);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .code-tag-chip {
@@ -1647,44 +1587,36 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  border-radius: var(--radius-pill);
+  @apply rounded-[999px];
   border: 1px solid color-mix(in srgb, var(--app-success) 38%, transparent);
-  background: var(--app-success-soft);
-  color: var(--app-text-soft);
+  @apply [background:var(--app-success-soft)] text-(--app-text-soft);
 }
 
 .code-tag-chip-prefix {
-  color: var(--app-success);
+  @apply text-(--app-success);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.72em;
+  @apply text-ui-caption;
   font-weight: 900;
 }
 
 .code-tag-chip-label {
   max-width: 320px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  @apply text-ellipsis;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.76em;
-  font-weight: 700;
+  @apply text-ui-caption font-bold;
 }
 
 .code-tag-chip-remove {
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  line-height: 1;
+  @apply cursor-pointer;
   padding: 0;
 }
 
 .code-tag-chip-remove:hover {
-  background: var(--chat-input-chip-remove-hover);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .quote-tag-bar {
@@ -1700,66 +1632,44 @@ onUnmounted(() => {
   gap: 7px;
   max-width: 100%;
   padding: 6px 10px;
-  border-radius: var(--radius-pill);
+  @apply rounded-[999px];
   border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
-  background: var(--app-accent-soft);
-  color: var(--app-text-soft);
+  @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
 }
 
 .quote-tag-chip-prefix {
-  font-size: 0.78em;
+  @apply text-ui-caption;
   line-height: 1;
 }
 
 .quote-tag-chip-label {
   max-width: 320px;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 0.76em;
-  font-weight: 700;
+  @apply text-ellipsis text-ui-caption font-bold;
 }
 
 .quote-tag-chip-remove {
   width: 18px;
   height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
-  line-height: 1;
+  @apply cursor-pointer;
   padding: 0;
 }
 
 .quote-tag-chip-remove:hover {
-  background: var(--chat-input-chip-remove-hover);
-  color: var(--app-danger);
+  @apply text-(--app-danger);
 }
 
 .input-container textarea {
   display: block;
   width: 100%;
-  background: transparent;
-  border: none;
-  color: var(--app-text);
-  min-height: 66px;
-  max-height: 176px;
-  padding: 13px 12px 6px;
-  font-size: 0.92em;
-  line-height: 1.5;
   resize: none;
-  font-family: inherit;
-  outline: none;
   box-sizing: border-box;
   scrollbar-width: thin;
   scrollbar-color: var(--app-scrollbar) transparent;
 }
 
 .input-container textarea::-webkit-scrollbar { width: 5px; }
-.input-container textarea::-webkit-scrollbar-track { background: transparent; }
-.input-container textarea::-webkit-scrollbar-thumb { background: var(--app-scrollbar); border-radius: 3px; }
-.input-container textarea::placeholder { color: var(--app-text-faint); }
 
 .input-container textarea.busy {
   opacity: 0.8;
@@ -1772,31 +1682,17 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel);
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+  @apply rounded-[10px] [background:var(--app-panel)];
+  box-shadow: none;
 }
 
 .chat-input-context-action {
   width: 100%;
-  height: 32px;
-  padding: 0 12px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--app-text-strong);
-  font-size: 0.86rem;
-  cursor: pointer;
-  text-align: left;
-}
-
-.chat-input-context-action:hover:not(:disabled) {
-  background: var(--app-panel-subtle);
+  @apply cursor-pointer;
 }
 
 .chat-input-context-action:disabled {
-  cursor: not-allowed;
-  color: var(--app-text-faint);
+  @apply cursor-not-allowed text-(--app-text-faint);
 }
 
 /* design v1.7: one left-flowing toolbar — high-frequency icons lead,
@@ -1811,34 +1707,23 @@ onUnmounted(() => {
 
 .action-btn.room-mention-btn:hover:not(:disabled),
 .action-btn.room-mention-btn.active {
-  background: var(--app-accent-soft);
-  color: var(--app-accent-strong);
+  @apply text-(--app-accent-strong);
 }
 
 .action-btn.room-mention-btn:disabled {
-  background: transparent;
-  color: var(--app-text-faint);
-  cursor: not-allowed;
+  @apply text-(--app-text-faint) cursor-not-allowed;
 }
 
 .plan-mode-btn.active {
-  color: var(--app-warning);
-  background: var(--app-warning-soft);
+  @apply text-(--app-warning);
 }
 
 .plan-mode-btn.active:hover {
-  background: color-mix(in srgb, var(--app-warning) 18%, transparent);
-  color: var(--app-warning-strong);
-}
-
-.auth-mode-btn.auto {
-  color: var(--app-success);
-  background: var(--app-success-soft);
+  @apply text-(--app-warning-strong);
 }
 
 .auth-mode-btn.auto:hover {
-  background: color-mix(in srgb, var(--app-success) 16%, transparent);
-  color: var(--app-success);
+  @apply text-(--app-success);
 }
 
 /* design v1.7: auth pill = breathing dot, auto green / strict amber. */
@@ -1846,19 +1731,12 @@ onUnmounted(() => {
   animation: runtime-pulse 2s ease-in-out infinite;
 }
 
-.auth-mode-btn.strict {
-  color: var(--app-warning-strong);
-  background: var(--app-warning-soft);
-  border-color: color-mix(in srgb, var(--app-warning) 32%, var(--app-border));
-}
-
 .auth-mode-btn.strict .pill-dot {
-  background: var(--app-warning);
+  @apply [background:var(--app-warning)];
 }
 
 .auth-mode-btn.strict:hover {
-  background: color-mix(in srgb, var(--app-warning) 16%, transparent);
-  color: var(--app-warning-strong);
+  @apply text-(--app-warning-strong);
 }
 
 
@@ -1873,14 +1751,11 @@ onUnmounted(() => {
 }
 
 .skills-pill-spark {
-  color: var(--app-accent-strong);
-  font-size: 0.78rem;
+  @apply text-(--app-accent-strong) text-ui-caption;
 }
 
 .skills-pill.active {
-  color: var(--app-accent-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  background: var(--app-accent-soft);
+  @apply text-(--app-accent-strong);
 }
 
 .composer-skill-dropdown {
@@ -1891,9 +1766,7 @@ onUnmounted(() => {
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: var(--app-panel-strong);
-  box-shadow: var(--shadow-2);
+  @apply rounded-[10px] [background:var(--app-panel-strong)];
 }
 
 .composer-skill-actions {
@@ -1906,20 +1779,12 @@ onUnmounted(() => {
 
 .composer-skill-actions button,
 .composer-skill-option {
-  border: 0;
-  background: transparent;
-  color: var(--app-text-soft);
-  cursor: pointer;
-}
-
-.composer-skill-actions button {
-  padding: 4px 6px;
-  font-size: 0.68rem;
+  @apply cursor-pointer;
 }
 
 .composer-skill-actions button:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
 }
 
 .composer-skill-option {
@@ -1928,35 +1793,22 @@ onUnmounted(() => {
   gap: 7px;
   width: 100%;
   padding: 7px 6px;
-  border-radius: 7px;
-  text-align: left;
-  font-size: 0.74rem;
 }
 
 .composer-skill-option:hover,
 .composer-skill-option.selected {
-  background: var(--app-accent-soft);
-  color: var(--app-text-strong);
+  @apply text-(--app-text-strong);
 }
 
 .composer-skill-check {
   width: 15px;
-  color: var(--app-accent);
-  font-weight: 700;
-  text-align: center;
+  @apply text-ui-accent font-bold text-center;
 }
 
 .action-btn {
   display: flex;
-  align-items: center;
-  justify-content: center;
   width: 30px;
-  height: 24px;
-  border-radius: 8px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-muted);
-  cursor: pointer;
+  @apply cursor-pointer;
   transition: none;
   flex-shrink: 0;
 }
@@ -1974,15 +1826,12 @@ onUnmounted(() => {
   transform: translateX(-50%) translateY(4px);
   opacity: 0;
   pointer-events: none;
-  white-space: nowrap;
+  @apply whitespace-nowrap;
   padding: 5px 9px;
-  border-radius: 8px;
-  font-size: 0.76em;
+  @apply rounded-sm text-ui-caption;
   line-height: 1.3;
-  color: var(--app-text-soft);
-  background: var(--chat-input-floating-surface);
+  @apply text-(--app-text-soft) [background:var(--chat-input-floating-surface)];
   border: 1px solid var(--chat-input-control-border);
-  box-shadow: var(--chat-input-popover-shadow);
   transition: opacity 0.16s ease, transform 0.16s ease;
   z-index: 10;
 }
@@ -2003,23 +1852,14 @@ onUnmounted(() => {
   border-top-color: var(--chat-input-floating-surface);
 }
 
-.action-btn:hover { background: var(--chat-input-hover-surface); color: var(--app-text); }
-.action-btn.workspace-btn.active { color: var(--app-accent); background: var(--app-accent-soft); }
-.action-btn.upload-btn { cursor: pointer; }
+.action-btn:hover { @apply text-foreground; }
+.action-btn.workspace-btn.active { @apply text-ui-accent; }
+.action-btn.upload-btn { @apply cursor-pointer; }
 
 /* Labeled state pills (design v1.7): plan / auth / computer-use read their
    state without hover. */
 .action-btn.state-pill {
   width: auto;
-  height: 24px;
-  padding: 0 9px;
-  gap: 5px;
-  border-radius: 999px;
-  border: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel-strong) 60%, transparent);
-  color: var(--app-text-muted);
-  font-size: 0.62rem;
-  font-weight: 600;
 }
 
 .action-btn.state-pill svg {
@@ -2030,8 +1870,7 @@ onUnmounted(() => {
 .pill-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--app-success);
+  @apply rounded-[50%] [background:var(--app-success)];
   flex-shrink: 0;
 }
 
@@ -2041,50 +1880,25 @@ onUnmounted(() => {
 }
 
 .plan-mode-btn.active {
-  color: var(--app-accent-strong);
-  border-color: color-mix(in srgb, var(--app-accent) 38%, var(--app-border));
-  background: var(--app-accent-soft);
-}
-
-.computer-use-btn.active {
-  color: var(--app-on-accent);
-  border-color: transparent;
-  background: var(--app-accent);
+  @apply text-(--app-accent-strong);
 }
 /* macOS permission gate: grayed out until Screen Recording + Accessibility are granted. */
-.computer-use-btn.permission-locked { opacity: 0.38; cursor: not-allowed; }
-.computer-use-btn.permission-locked:hover { background: transparent; color: var(--app-text-muted); }
+.computer-use-btn.permission-locked { opacity: 0.38; @apply cursor-not-allowed; }
+.computer-use-btn.permission-locked:hover { @apply text-muted-foreground; }
 .action-btn.disabled {
   opacity: 0.5;
-  cursor: not-allowed;
+  @apply cursor-not-allowed;
   pointer-events: none;
 }
 
 .upload-feedback {
   margin-top: 8px;
   padding: 0 4px;
-  color: var(--app-danger);
-  font-size: 0.78em;
+  @apply text-(--app-danger) text-ui-caption;
   line-height: 1.5;
 }
 
-.upload-feedback.room-inject-sent { color: var(--app-success); }
-
-.action-btn.send-btn {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  margin-left: auto;
-  border-radius: 999px;
-  overflow: hidden;
-  isolation: isolate;
-  background: var(--app-accent);
-  color: #ffffff;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--app-accent) 32%, transparent);
-  transition:
-    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.2s ease;
-}
+.upload-feedback.room-inject-sent { @apply text-(--app-success); }
 
 .action-btn.send-btn > svg {
   position: relative;
@@ -2094,86 +1908,14 @@ onUnmounted(() => {
 /* Gradient sheet: 220% wide so the signature gradient can swing across the
    key. It is moved with `transform` (compositor-only) instead of animating
    `background-position`, which repainted the button every frame. */
-.action-btn.send-btn::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  width: 220%;
-  z-index: 0;
-  background: var(--app-sig);
-  transform: translateX(0);
-}
 
 /* Breathing halo: opacity/scale on a pre-rasterised ring instead of animating
    `box-shadow`, which re-blurs the shadow on the CPU every frame. */
-.action-btn.send-btn::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 2px var(--app-accent-soft);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.action-btn.send-btn:hover:not(:disabled) {
-  transform: translateY(-1px) scale(1.05);
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--app-accent) 42%, transparent);
-}
-
-.action-btn.send-btn:active:not(:disabled) {
-  transform: scale(0.94);
-}
 
 /* Running: the icon becomes a stop square, the gradient flows and the glow
    breathes (design v1.7 — 状态即形状). */
-.action-btn.send-btn.stopping {
-  box-shadow: 0 5px 18px color-mix(in srgb, var(--app-accent) 40%, transparent);
-}
-
-.action-btn.send-btn.stopping::before {
-  animation: send-gradient-swing 2.6s ease-in-out infinite;
-}
-
-.action-btn.send-btn.stopping::after {
-  animation: send-glow-pulse 2.4s ease-in-out infinite;
-}
 
 /* Waiting for authorization tints the key amber and slows the breath. */
-.action-btn.send-btn.stopping.waitingAuth {
-  background: var(--app-warning);
-  box-shadow: 0 5px 18px color-mix(in srgb, var(--app-warning) 38%, transparent);
-}
-
-.action-btn.send-btn.stopping.waitingAuth::before {
-  animation: none;
-  background: var(--app-warning);
-}
-
-.action-btn.send-btn.stopping.waitingAuth::after {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--app-warning) 45%, transparent);
-  animation: send-amber-glow-pulse 2.2s ease-in-out infinite;
-}
-
-.action-btn.send-btn.stopping.waitingAuth:hover:not(:disabled) {
-  background: var(--app-warning-strong);
-}
-
-.action-btn.send-btn.stopping.waitingAuth:hover:not(:disabled)::before {
-  background: var(--app-warning-strong);
-}
-
-.action-btn.send-btn:disabled {
-  background: var(--chat-input-disabled-surface);
-  color: var(--app-text-faint);
-  cursor: not-allowed;
-}
-
-.action-btn.send-btn:disabled::before,
-.action-btn.send-btn:disabled::after {
-  display: none;
-}
 
 @keyframes send-gradient-swing {
   /* Sheet is 220% of the button; sliding by its extra width sweeps the gradient. */
@@ -2217,26 +1959,26 @@ onUnmounted(() => {
       var(--app-warning)
     );
   }
-
-  .action-btn.send-btn.stopping::before,
-  .action-btn.send-btn.stopping::after,
-  .action-btn.send-btn.stopping.waitingAuth::before,
-  .action-btn.send-btn.stopping.waitingAuth::after {
-    animation: none;
-  }
-
-  .action-btn.send-btn.stopping::after {
-    opacity: 1;
-  }
-
-  .action-btn.send-btn {
-    transition: none;
-  }
 }
 
 @keyframes runtime-pulse {
   0%, 100% { transform: scale(0.9); opacity: 0.72; }
   50% { transform: scale(1.2); opacity: 1; }
 }
+
+
+/* One quiet composer surface; the inner field never draws another ring. */
+.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 78%,transparent); border:1px solid var(--ui-stroke); background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:none; border-radius:14px; }
+.chat-input .input-container.focused, .chat-input .input-container:focus-within { border-color:color-mix(in srgb,var(--ui-check-border) 38%,transparent); box-shadow:none; }
+.chat-input .input-ring { display:none; }
+.chat-input .input-container textarea { border:0; border-radius:0; outline:none; box-shadow:none; background:transparent; padding:12px 14px; font-family:var(--font-ui); font-size:13px; line-height:20px; }
+.chat-input .input-container textarea:focus-visible, .chat-input .input-container textarea:hover { background:transparent; outline:none; box-shadow:none; }
+.chat-input .input-actions { border-top:0; background:transparent; padding:8px 10px; gap:8px; }
+.chat-input .action-btn.send-btn { width:36px; height:36px; min-height:36px; padding:0; margin-left:auto; border:0; border-radius:10px; transform:none; }
+.chat-input .action-btn.send-btn::before, .chat-input .action-btn.send-btn::after { display:none; }
+.chat-input .action-btn.send-btn:hover:not(:disabled), .chat-input .action-btn.send-btn:active:not(:disabled) { transform:none; }
+.chat-input .action-btn.send-btn:disabled { color:var(--ui-muted); background:var(--ui-field); opacity:.6; cursor:not-allowed; }
+.chat-input .action-btn.send-btn svg { width:18px; height:18px; }
+.chat-input .action-btn.upload-btn {width:36px;height:36px;min-height:36px;padding:0;align-items:center;justify-content:center;border-radius:8px;}
 
 </style>

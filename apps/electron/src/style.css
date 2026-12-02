@@ -1,7 +1,11 @@
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+@import './tailwind.css';
+
+@layer base {
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 }
 
 :root {
@@ -142,17 +146,61 @@
   color-scheme: dark;
 }
 
+/* Business surfaces now share the flat component palette in both themes. */
+:root, :root[data-theme='light'] {
+  --app-bg: var(--ui-canvas);
+  --app-shell-bg: var(--ui-canvas);
+  --app-shell-tint-1: transparent;
+  --app-shell-tint-2: transparent;
+  --app-sig: var(--ui-primary);
+  --app-shadow: none;
+  --shadow-1: none;
+  --shadow-2: var(--ui-shadow-floating);
+  --shadow-3: var(--ui-shadow-floating);
+  --app-main-surface: var(--ui-canvas);
+  --app-chat-canvas: var(--ui-canvas);
+  --app-panel: var(--ui-surface);
+  --app-panel-strong: var(--ui-surface);
+  --app-panel-muted: var(--ui-field);
+  --app-panel-subtle: var(--ui-hover);
+  --app-input-bg: var(--ui-field);
+  --app-input-border: var(--ui-stroke);
+  --app-border: var(--ui-stroke);
+  --app-border-strong: var(--ui-stroke);
+  --app-text: var(--ui-ink);
+  --app-text-strong: var(--ui-ink);
+  --app-text-soft: var(--ui-ink);
+  --app-text-muted: var(--ui-muted);
+  --app-text-faint: var(--ui-muted);
+  --app-accent: var(--ui-primary);
+  --app-accent-strong: var(--ui-accent-ink);
+  --app-accent-soft: color-mix(in srgb, var(--ui-primary) 12%, transparent);
+  --app-accent-glow: transparent;
+  --app-accent-wash: color-mix(in srgb, var(--ui-primary) 16%, transparent);
+}
+
+label:has(> input.ui-native-check), label:has(> input.ui-native-radio) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
 html, body, #app {
   height: 100%;
   width: 100%;
   overflow: hidden;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen,
-    Ubuntu, Cantarell, 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
+  font-family: var(--font-ui);
+  line-height: 20px;
+  letter-spacing: normal;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background: transparent;
   color: var(--app-text);
 }
+
+body, #app { font-size: 13px; }
 
 .markdown-body {
   font-family: var(--chat-font-family);
@@ -480,3 +528,12 @@ html, body, #app {
 .chat-card-status.danger::before { background: var(--app-danger); }
 .chat-card-status.warning::before { background: var(--app-warning); }
 .chat-card-status.success::before { background: var(--app-success); }
+
+/* Local selected state remains visible after removing legacy button skins. */
+button[data-slot='button']:is(.active, .selected, .on, [aria-selected='true'], [aria-pressed='true']) {
+  background-color: color-mix(in srgb, var(--ui-primary) 12%, var(--ui-surface));
+  color: var(--ui-accent-ink);
+}
+label.mcp-switch { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; }
+
+dialog[data-slot='native-dialog'][data-slot='native-dialog'] { background: var(--ui-floating); color: var(--ui-ink); border: 0; border-radius: 14px; box-shadow: var(--ui-shadow-floating); font-family: var(--font-ui); }

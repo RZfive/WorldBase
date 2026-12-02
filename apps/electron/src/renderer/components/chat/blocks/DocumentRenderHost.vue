@@ -180,6 +180,8 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
+
 .document-render-host {
   display: flex;
   flex: 1;
@@ -203,19 +205,16 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
   justify-content: center;
   min-height: 240px;
   padding: 18px;
-  color: var(--app-text-muted);
-  background: var(--app-panel-subtle);
-  border-radius: 10px;
+  @apply text-muted-foreground [background:var(--app-panel-subtle)] rounded-[10px];
 }
 
 .render-warning {
   margin-bottom: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
-  color: #92400e;
+  @apply rounded-[10px] text-[#92400e];
   background: color-mix(in srgb, #f59e0b 14%, var(--app-panel-subtle));
   border: 1px solid color-mix(in srgb, #f59e0b 28%, transparent);
-  font-size: 0.82em;
+  @apply text-ui-caption;
 }
 
 .image-render-surface {
@@ -223,7 +222,7 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
   justify-content: center;
   overflow: auto;
   padding: 18px;
-  background-color: var(--app-panel-subtle);
+  @apply bg-muted;
   background-image:
     linear-gradient(45deg, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 25%, transparent 25%),
     linear-gradient(-45deg, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 25%, transparent 25%),
@@ -238,8 +237,8 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  border-radius: 8px;
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  @apply rounded-sm;
+  box-shadow: none;
   user-select: none;
 }
 </style>

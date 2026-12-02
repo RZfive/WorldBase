@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import UiIcon from '../ui/icon/UiIcon.vue'
+import UiButton from '../ui/button/Button.vue'
+import UiInput from '../ui/input/Input.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ContextMenu from './ContextMenu.vue'
@@ -409,7 +412,7 @@ function openTypedUrl () {
     type: 'browser',
     name: getWebAppNameFromUrl(url),
     url,
-    icon: '🌐',
+    icon: 'svg:globe',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   })
@@ -1138,8 +1141,8 @@ onUnmounted(() => {
       <div class="lp-search-bar">
         <div class="lp-toolbar">
           <div class="lp-search-box">
-            <span class="lp-search-icon">🔍</span>
-            <input
+            <span class="lp-search-icon"><UiIcon name="search" /></span>
+            <UiInput as-child><input
               ref="searchRef"
               v-model="searchQuery"
               type="text"
@@ -1147,29 +1150,29 @@ onUnmounted(() => {
               class="lp-search-input"
               @click.stop
               @keydown.enter.prevent="handleSearchEnter"
-            />
+            /></UiInput>
           </div>
-          <button class="lp-import-btn" type="button" :disabled="isPackageActionPending" @click="importProjectPackagesFromDialog">
+          <UiButton variant="secondary" size="sm" class="lp-import-btn" type="button" :disabled="isPackageActionPending" @click="importProjectPackagesFromDialog">
             {{ isPackageActionPending ? $t('launchpad.processing') : $t('launchpad.importApp') }}
-          </button>
+          </UiButton>
         </div>
       </div>
 
-      <button
+      <UiButton variant="ghost" size="sm"
         v-if="searchUrlCandidate"
         class="lp-search-action"
         type="button"
         @click="openTypedUrl"
       >
-        <span class="lp-search-action-icon">🌐</span>
+        <span class="lp-search-action-icon"><UiIcon name="globe" /></span>
         <span class="lp-search-action-copy">{{ $t('launchpad.openWebUrl', { url: searchUrlCandidate }) }}</span>
-      </button>
+      </UiButton>
 
       <!-- Loading -->
       <div v-if="isLoading && projects.length === 0" class="lp-status">
-        <span class="lp-spinner">⏳</span> {{ $t('common.loading') }}
+        <span class="lp-spinner"><UiIcon name="hourglass" /></span> {{ $t('common.loading') }}
       </div>
-      <div v-else-if="error" class="lp-status lp-error">❌ {{ error }}</div>
+      <div v-else-if="error" class="lp-status lp-error"><UiIcon name="error" /> {{ error }}</div>
 
       <!-- Grid -->
       <div
@@ -1188,7 +1191,7 @@ onUnmounted(() => {
         </div>
 
         <div v-if="gridItems.length === 0" class="lp-empty">
-          <div class="lp-empty-icon">🚀</div>
+          <div class="lp-empty-icon"><UiIcon name="rocket" /></div>
           <p>{{ $t('launchpad.emptyTitle') }}</p>
           <p class="lp-empty-hint">{{ $t('launchpad.emptyHint') }}</p>
         </div>
@@ -1291,6 +1294,8 @@ onUnmounted(() => {
 </template>
 
 <style>
+@reference '../../../tailwind.css';
+
 .lp-overlay {
   --lp-accent: var(--app-accent);
   --lp-accent-soft: var(--app-accent-soft);
@@ -1304,7 +1309,7 @@ onUnmounted(() => {
      at the rounded top-left corner. */
   border-top-left-radius: var(--app-frame-corner-radius, 16px);
   z-index: 20;
-  color: var(--app-text);
+  @apply text-foreground;
   /* Solid base layer instead of a full-screen 40px backdrop-filter: the
      overlay already covers the window, so blurring what is underneath
      bought nothing visible while re-running a screen-sized blur on every
@@ -1340,28 +1345,19 @@ onUnmounted(() => {
   flex-shrink: 0;
   width: min(520px, calc(100% - 32px));
   display: flex;
-  align-items: center;
-  gap: 10px;
   margin-bottom: 16px;
-  padding: 12px 14px;
-  border-radius: 16px;
-  border: 1px solid var(--app-border-strong);
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
-  color: var(--app-text-strong);
-  cursor: pointer;
-  box-shadow: var(--app-shadow);
+  @apply cursor-pointer;
 }
 
 .lp-search-action-icon {
-  font-size: 1rem;
+  @apply text-[length:1rem];
   line-height: 1;
 }
 
 .lp-search-action-copy {
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .lp-search-bar {
@@ -1379,52 +1375,33 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--app-input-bg);
+  @apply [background:var(--app-input-bg)];
   border: 1px solid var(--app-input-border);
-  border-radius: 14px;
+  @apply rounded-[14px];
   padding: 8px 16px;
   width: 300px;
-  box-shadow: var(--app-shadow);
   transition: all 0.2s ease;
 }
 .lp-search-box:focus-within {
   border-color: var(--lp-accent-strong);
-  background: var(--app-panel);
+  @apply [background:var(--app-panel)];
   width: 360px;
-  box-shadow: var(--app-shadow), 0 0 0 1px var(--lp-accent-soft);
+  box-shadow: none;
 }
 .lp-search-icon {
-  font-size: 0.85em;
-  color: var(--app-text-faint);
+  @apply text-[length:0.85em] text-(--app-text-faint);
 }
 .lp-search-input {
   flex: 1;
-  background: none;
-  border: none;
-  color: var(--app-text);
-  font-size: 0.9em;
-  outline: none;
 }
-.lp-search-input::placeholder { color: var(--app-text-faint); }
 
 .lp-import-btn {
-  height: 42px;
-  padding: 0 16px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 14px;
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
-  color: var(--app-text-strong);
-  font-size: 0.85em;
-  font-weight: 600;
-  cursor: pointer;
-  box-shadow: var(--app-shadow);
+  @apply cursor-pointer;
   transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
 .lp-import-btn:hover:not(:disabled) {
   transform: translateY(-1px);
-  border-color: var(--lp-accent-strong);
-  background: linear-gradient(180deg, var(--app-panel), var(--app-panel-muted));
 }
 
 .lp-import-btn:disabled {
@@ -1434,21 +1411,20 @@ onUnmounted(() => {
 
 /* ============ Status / empty ============ */
 .lp-status {
-  color: var(--app-text-muted);
-  font-size: 0.92em;
+  @apply text-muted-foreground text-ui-caption;
   margin-top: 40px;
 }
-.lp-error { color: var(--app-danger); }
+.lp-error { @apply text-(--app-danger); }
 .lp-spinner { animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .lp-empty {
-  text-align: center;
+  @apply text-center;
   margin-top: 40px;
-  color: var(--app-text-muted);
+  @apply text-muted-foreground;
 }
-.lp-empty-icon { font-size: 3em; margin-bottom: 16px; }
-.lp-empty-hint { font-size: 0.82em; color: var(--app-text-faint); margin-top: 8px; }
+.lp-empty-icon { @apply text-[length:3em]; margin-bottom: 16px; }
+.lp-empty-hint { @apply text-ui-caption text-(--app-text-faint); margin-top: 8px; }
 
 /* ============ Grid container ============ */
 .lp-grid-container {
@@ -1461,7 +1437,7 @@ onUnmounted(() => {
   overflow-x: hidden;
 }
 .lp-grid-container::-webkit-scrollbar { width: 4px; }
-.lp-grid-container::-webkit-scrollbar-thumb { background: var(--app-scrollbar); border-radius: 2px; }
+.lp-grid-container::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[2px]; }
 
 .lp-import-drop-overlay {
   position: absolute;
@@ -1472,19 +1448,16 @@ onUnmounted(() => {
   justify-content: center;
   padding: 24px;
   background: color-mix(in srgb, var(--app-shell-bg) 46%, transparent);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   pointer-events: none;
 }
 
 .lp-import-drop-card {
   padding: 18px 22px;
-  border-radius: 18px;
+  @apply rounded-[18px];
   border: 1px dashed var(--lp-accent-strong);
-  background: linear-gradient(180deg, var(--app-panel-strong), var(--app-panel));
-  color: var(--app-text-strong);
-  font-size: 0.95em;
-  font-weight: 600;
-  box-shadow: var(--app-shadow);
+  background: var(--ui-surface);
+  @apply text-(--app-text-strong) text-ui-body font-semibold;
 }
 
 .lp-grid {
@@ -1500,16 +1473,16 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
+  @apply cursor-pointer;
   padding: 12px 8px;
-  border-radius: 16px;
+  @apply rounded-lg;
   transition: all 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
   user-select: none;
   position: relative;
   width: 96px;
 }
 .lp-cell:hover {
-  background: var(--app-panel-muted);
+  @apply [background:var(--app-panel-muted)];
   transform: translateY(-3px) scale(1.06);
 }
 .lp-cell:active {
@@ -1517,8 +1490,8 @@ onUnmounted(() => {
 }
 .lp-cell.drop-merge,
 .lp-cell.drop-into-folder {
-  background: var(--lp-accent-soft);
-  box-shadow: 0 0 0 2px var(--lp-accent-strong);
+  @apply [background:var(--lp-accent-soft)];
+  box-shadow: none;
   transform: scale(1.08);
 }
 .lp-cell.drop-before::before,
@@ -1528,9 +1501,9 @@ onUnmounted(() => {
   top: 10px;
   bottom: 10px;
   width: 4px;
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: linear-gradient(180deg, var(--app-accent), var(--app-accent-strong));
-  box-shadow: 0 0 0 1px var(--app-accent-soft), 0 0 14px var(--app-accent-glow);
+  box-shadow: none;
 }
 .lp-cell.drop-before::before {
   left: -8px;
@@ -1546,28 +1519,27 @@ onUnmounted(() => {
   height: 64px;
   background: linear-gradient(135deg, var(--app-panel) 0%, var(--app-panel-subtle) 100%);
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  @apply rounded-lg;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16), inset 0 1px 0 var(--app-border);
+  box-shadow: none;
   transition: all 0.18s;
 }
 .lp-cell:hover .lp-app-icon {
   border-color: var(--app-accent-glow);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.22), 0 0 0 1px var(--app-accent-soft);
+  box-shadow: none;
 }
-.lp-app-emoji { font-size: 1.8em; }
+.lp-app-emoji { @apply text-[length:1.8em]; }
 .lp-running-badge {
   position: absolute;
   bottom: -2px;
   right: -2px;
   width: 10px;
   height: 10px;
-  border-radius: 50%;
-  background: var(--app-success);
+  @apply rounded-[50%] [background:var(--app-success)];
   border: 2px solid var(--app-panel-strong);
-  box-shadow: 0 0 8px var(--app-success);
+  box-shadow: none;
 }
 .lp-ai-upgrade-badge {
   position: absolute;
@@ -1581,26 +1553,22 @@ onUnmounted(() => {
   height: 18px;
   padding: 0 5px;
   border: 2px solid var(--app-panel-strong);
-  border-radius: 999px;
+  @apply rounded-[999px];
   background: linear-gradient(135deg, #f59e0b, #f97316);
-  color: #fff;
-  font-size: 9px;
+  @apply text-[#fff] text-ui-caption;
   font-weight: 750;
   line-height: 1;
-  letter-spacing: -0.02em;
-  box-shadow: 0 3px 10px rgba(249, 115, 22, 0.38);
+  letter-spacing: normal;
+  box-shadow: none;
   pointer-events: none;
 }
 
 .lp-cell-name {
-  font-size: 0.75em;
-  color: var(--app-text);
-  text-align: center;
+  @apply text-ui-caption text-foreground text-center;
   max-width: 90px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+  @apply text-ellipsis whitespace-nowrap;
+  text-shadow: none;
 }
 
 /* ============ Folder icon ============ */
@@ -1609,17 +1577,17 @@ onUnmounted(() => {
   height: 64px;
   background: linear-gradient(135deg, rgba(245, 158, 11, 0.18) 0%, var(--app-panel-subtle) 100%);
   border: 1px solid var(--lp-folder-border);
-  border-radius: 16px;
+  @apply rounded-lg;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 8px;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  box-shadow: none;
   transition: all 0.18s;
 }
 .lp-cell:hover .lp-folder-icon {
   border-color: rgba(245, 158, 11, 0.36);
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.2), 0 0 0 1px var(--lp-folder-glow);
+  box-shadow: none;
 }
 
 .folder-mini-grid {
@@ -1630,7 +1598,7 @@ onUnmounted(() => {
   height: 100%;
 }
 .folder-mini {
-  font-size: 0.7em;
+  @apply text-ui-caption;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1638,15 +1606,14 @@ onUnmounted(() => {
 .folder-mini.empty { opacity: 0; }
 
 .lp-rename-input {
-  background: var(--app-input-bg);
+  @apply [background:var(--app-input-bg)];
   border: 1px solid var(--lp-accent-strong);
-  border-radius: 6px;
-  color: var(--app-text-strong);
+  @apply rounded-[6px] text-(--app-text-strong);
   padding: 3px 8px;
-  font-size: 0.75em;
+  @apply text-ui-caption;
   outline: none;
   width: 80px;
-  text-align: center;
+  @apply text-center;
 }
 
 /* ============ Page dots ============ */
@@ -1660,10 +1627,9 @@ onUnmounted(() => {
 .lp-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
-  background: var(--app-panel-muted);
+  @apply rounded-[50%] [background:var(--app-panel-muted)];
 }
-.lp-dot.active { background: var(--app-text-muted); }
+.lp-dot.active { @apply [background:var(--app-text-muted)]; }
 
 /* ============ Folder popup bubble ============ */
 .folder-bubble-overlay {
@@ -1682,15 +1648,15 @@ onUnmounted(() => {
   position: relative;
   /* --app-panel-strong is already ~opaque; the 30px blur underneath it was
      invisible but re-ran on every frame of the pop-in/out animation. */
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  border-radius: 24px;
+  @apply rounded-[24px];
   width: 420px;
   max-height: 50vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  box-shadow: var(--app-shadow), 0 0 0 1px var(--app-border);
+  box-shadow: none;
   transform-origin: var(--anchor-x, 50%) var(--anchor-y, 50%);
 }
 
@@ -1708,7 +1674,7 @@ onUnmounted(() => {
   display: block;
   width: 12px;
   height: 12px;
-  background: var(--app-panel-strong);
+  @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
   transform: rotate(45deg);
   margin: 4px auto 0;
@@ -1723,20 +1689,17 @@ onUnmounted(() => {
 }
 .folder-bubble-title {
   margin: 0;
-  font-size: 0.95em;
-  font-weight: 600;
-  color: var(--app-text-strong);
+  @apply text-ui-body font-semibold text-(--app-text-strong);
   cursor: text;
 }
 .folder-rename-input {
-  background: var(--app-input-bg);
+  @apply [background:var(--app-input-bg)];
   border: 1px solid var(--lp-accent-strong);
-  border-radius: 8px;
-  color: var(--app-text-strong);
+  @apply rounded-sm text-(--app-text-strong);
   padding: 6px 12px;
-  font-size: 0.95em;
+  @apply text-ui-body;
   outline: none;
-  text-align: center;
+  @apply text-center;
 }
 
 .folder-bubble-body {
@@ -1744,9 +1707,7 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 .folder-empty {
-  text-align: center;
-  color: var(--app-text-muted);
-  font-size: 0.85em;
+  @apply text-center text-muted-foreground text-ui-caption;
   padding: 20px 0;
 }
 .folder-bubble-grid {
