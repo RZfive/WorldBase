@@ -885,7 +885,7 @@ onBeforeUnmount(() => {
 }
 
 .message-output.assistant .message-content-body {
-  max-width: min(100%, 80ch);
+  max-width: min(100%, var(--chat-assistant-content-max, 80ch));
 }
 
 .message-content-body > * + * {

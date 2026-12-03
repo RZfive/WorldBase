@@ -956,6 +956,24 @@ try {
   const reportRow = "document.querySelector('[data-message-id=report-message]')";
   const reportOutput = `${reportRow}?.querySelector('.message-flow > .message-content-line > .message-output[data-block-index="1"]')`;
   await waitFor(`${reportOutput}?.matches('.streaming') && ${reportOutput}.querySelector('table')`);
+  for (const width of [1440, 740]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+    const layout = await evaluate(`(() => {
+      const viewport = ${reportRow}.closest('.chat-messages');
+      const viewportBounds = viewport.getBoundingClientRect();
+      const row = ${reportRow}.querySelector('.message-row').getBoundingClientRect();
+      const body = ${reportOutput}.querySelector('.message-content-body').getBoundingClientRect();
+      return {
+        width: body.width,
+        centered: Math.abs((row.left - viewportBounds.left) - (viewportBounds.right - row.right)) < 1,
+        fillsRow: Math.abs(body.left - row.left) < 1 && Math.abs(body.right - row.right) < 1,
+        fitsViewport: viewport.scrollWidth <= viewport.clientWidth
+      };
+    })()`);
+    assert.ok(layout.centered && layout.fillsRow && layout.fitsViewport, `direct chat fits and centers its full reply at ${width}px`);
+    if (width === 1440) assert.ok(layout.width > 1000, 'direct chat uses more of a wide window');
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
   await evaluate(`window.__reportOutput = ${reportOutput}; window.__businessTest.addReportTool()`);
   await waitFor(`${reportRow}.querySelectorAll('.message-flow > .tool-group').length === 2`);
   assert.ok(await evaluate(`${reportOutput} === window.__reportOutput && !window.__reportOutput.matches('.streaming') && window.__reportOutput.querySelector('.message-export-bar')`));
