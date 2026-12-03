@@ -39,6 +39,7 @@ const props = defineProps<{
   assistantName?: string
   editingMessageId?: string | null
   readonly?: boolean
+  animateEntrance?: boolean
 }>()
 
 const { t } = useI18n()
@@ -196,6 +197,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       <template v-else>
         <div class="message-flow" :class="props.msg.role">
           <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" @click="emit('jumpReply',msg.online.reply.messageId)">
+            <svg class="online-reply-quote" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path transform="rotate(180 12 12)" d="M5 5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2H5Zm11 0a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2h-3Z" /></svg>
             <strong>{{ msg.online.reply.author }}</strong><span>{{ msg.online.reply.text }}</span>
           </UiButton>
           <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
@@ -305,6 +307,9 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 v-else-if="segment.block.kind === 'content' && (hasRenderableBlock(segment.block) || (isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex))"
                 :block="segment.block"
                 :role="isHumanMessage ? 'user' : props.msg.role"
+                :bubble-outgoing="isUserMessage"
+                :animate-entrance="isHumanMessage && props.animateEntrance"
+                :bubble-key="`${props.msg.id || props.index}:${segment.blockIndex}`"
                 :message-index="props.index"
                 :block-index="segment.blockIndex"
                 :is-streaming-block="isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex"
@@ -353,7 +358,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; border-left:3px solid var(--ui-primary); max-width:100%; padding:8px 12px; background:var(--ui-field); }
+.online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; position:relative;border:0; max-width:100%; padding:10px 12px 10px 34px; background:var(--ui-field); }
+.online-reply-quote {position:absolute;top:11px;left:11px;color:var(--ui-muted);opacity:.65;}
 .online-reply-preview span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-align:left; font-size:12px; color:var(--ui-muted); }
 .online-message-footer {display:flex;align-items:center;gap:8px;margin-top:-8px;min-height:28px;}
 .online-message-actions {display:flex;gap:2px;opacity:0;transition:opacity 180ms ease;}
@@ -366,7 +372,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 }
 
 .message-row.remote-human .message-column {width:min(78%,var(--chat-user-message-max,820px));margin-left:0;}
-.message-row.remote-human :deep(.content-block.user), .message-row.remote-human :deep(.message-output.user) {align-self:flex-start;margin-left:0;border-radius:var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-xs);}
+
 .message-row.user {
   display: flex;
   justify-content: flex-end;

@@ -44,6 +44,12 @@ import { EMOJI_ICON_NAMES, UI_ICON_CHOICES } from '../../src/renderer/lib/ui-ico
 const headerGroup: AgentGroupDefinition = {id:'header-group',name:'群聊',coordinatorAgentId:'',memberAgentIds:[],maxRounds:0,maxParallelWorkers:0,sharedMemoryScopes:[],visibility:'summary_only',createdAt:'',updatedAt:''};
 const settingsGroup: OnlineGroup = {id:'ui-policy',name:'群聊设置',description:'',ownerPeerId:'ui-self',ownerName:'我',accessRole:'owner',joinPolicy:'open',createdAt:'',updatedAt:'',members:[],messages:[],delegations:[]};
 const settingsIdentity: OnlineGroupIdentity = {instanceId:'ui-self',displayName:'我',role:'',discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''};
+const rosterGroup: OnlineGroup = {...settingsGroup,members:[
+ {id:'self',peerId:'ui-self',peerName:'我的设计工作室',kind:'human',role:'',avatar:'svg:paw',background:'aurora',tags:['产品设计'],accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'remote',peerId:'peer-ui',peerName:'marin',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['研发'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'cli',peerId:'peer-ui',peerName:'marin',kind:'agent',role:'Claude Code',agentName:'Claude Code CLI',agentRuntime:'local-cli',agentDescription:'负责开发与调试',agentIcon:'svg:code',accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''}
+]};
+const memberEditCount=ref(0);
 const iconPickerOpen = ref(false);
 const savedProjectIcon = ref('');
 const pickerIcon = ref('🤖');
@@ -65,16 +71,23 @@ const sidebarItem = {id:'ui-conversation',title:'你好',subtitle:'',searchText:
 const groupReply=ref<{author:string;text:string}|null>(null);
 const messageGroupMode=ref(true);
 const visibleReadIds=ref<string[]>([]);
+const groupComposer=ref<InstanceType<typeof ChatInput>|null>(null);
 const groupMessageList=ref<InstanceType<typeof MessageList>|null>(null);
 const groupMessages=ref<ChatMessage[]>([
  ...Array.from({length:8},(_,index)=>({role:'assistant',speakerKind:'agent' as const,id:`history-${index}`,content:'历史 Agent 消息，用于验证滚动定位。'.repeat(8)})),
  {role:'assistant',id:'online:remote',speakerKind:'human',speakerName:'远端成员',content:'真人消息气泡',online:{groupId:'ui-group',messageId:'remote',senderPeerId:'peer-ui',receipts:[]},blocks:[{id:'remote-content',kind:'content',content:'真人消息气泡'},{id:'remote-image',kind:'online_group_attachment',groupId:'ui-group',attachment:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}}]},
  {role:'assistant',id:'online:agent',speakerKind:'agent',speakerName:'Agent',content:'Agent 分析结果',online:{groupId:'ui-group',messageId:'agent',senderPeerId:'peer-ui',receipts:[]}},
- {role:'user',id:'online:self',speakerKind:'human',speakerName:'我',content:'我的消息',online:{groupId:'ui-group',messageId:'self',senderPeerId:'ui-self',receipts:[{peerId:'peer-ui',name:'远端成员',status:'read'},{peerId:'offline-peer',name:'离线成员',status:'failed',error:'network unavailable'}]}}
+ {role:'user',id:'online:self',speakerKind:'human',speakerName:'我',content:'我的消息',online:{groupId:'ui-group',messageId:'self',senderPeerId:'ui-self',reply:{messageId:'remote',author:'远端成员',text:'真人消息气泡'},receipts:[{peerId:'peer-ui',name:'远端成员',status:'read'},{peerId:'offline-peer',name:'离线成员',status:'failed',error:'network unavailable'}]}}
 ]);
 const category = ref("general");
 const execution = ref(false);
 const confirm = ref(false);
+async function sendPopMessage() {
+  // Online groups reconcile by replacing the timeline, not pushing into it.
+  groupMessages.value=[...groupMessages.value,{role:'user',id:`pop-${groupMessages.value.length}`,content:draft.value,speakerKind:'human'}];
+  draft.value='';groupReply.value=null;
+  await nextTick();groupComposer.value?.collapseAfterSend();groupMessageList.value?.scrollToBottom();
+}
 onMounted(() => {
   Object.assign(window, {
     __businessTest: {
@@ -89,6 +102,10 @@ onMounted(() => {
       attachmentNames: () => [...attachmentNames.value],
       events: () => ({...events.value}),
       loading: (value: boolean) => { composerLoading.value = value },
+      popSend:async(text:string)=>{draft.value=text;await nextTick();await sendPopMessage()},
+      cancelPop:()=>window.dispatchEvent(new WheelEvent('wheel',{deltaY:-100})),
+      appendIncomingHuman:()=>{groupMessages.value.splice(groupMessages.value.length-1,0,{role:'assistant',id:`incoming-${groupMessages.value.length}`,speakerKind:'human',speakerName:'远端成员',content:'按时间排序插入的新消息也从左下展开'})},
+      memberEdits:()=>memberEditCount.value,
       groupBottom:()=>groupMessageList.value?.scrollToBottom(),
       appendGroupMessage:(sent=false)=>{
         groupMessages.value.push({role:sent?'user':'assistant',id:`appended-${groupMessages.value.length}`,content:sent?'新发出的消息':'后台新消息',speakerKind:sent?'human':'agent'});
@@ -119,11 +136,11 @@ onMounted(() => {
   <div v-if="polishPage==='group-header'" class="group-header-fixture">
     <div class="header-underlay">{{ '透明渐变模糊 · ABCDEFGH · '.repeat(300) }}</div>
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
-    <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="settingsGroup" :online-identity="settingsIdentity" />
+    <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" :online-user-ids="['peer-ui']" @edit-identity="memberEditCount++" />
   </div>
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
     <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @reply-message="message=>{groupReply={author:message.speakerName||'',text:String(message.content)}}" @read-online-messages="ids=>visibleReadIds=ids" />
-    <ChatInput v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
+    <ChatInput ref="groupComposer" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>

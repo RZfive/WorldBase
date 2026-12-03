@@ -780,12 +780,27 @@ try {
   for(const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(220);
     const modal=await evaluate(`(() => {const el=document.querySelector('.online-groups-dialog'),r=el.getBoundingClientRect(),identity=getComputedStyle(el.querySelector('.identity-card'));return {fits:r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,gradient:identity.backgroundImage,identityBorder:identity.borderTopWidth,panels:[...el.querySelectorAll('.online-panel')].map(p=>getComputedStyle(p).borderTopWidth)}})()`);
-    assert.deepEqual(modal,{fits:true,gradient:'none',identityBorder:'0px',panels:['0px','0px']});
+    assert.deepEqual(modal,{fits:true,gradient:'none',identityBorder:'0px',panels:['0px']});
     const peerCard=await evaluate(`(()=>{const row=document.querySelector('.online-peer-select'),identity=row.querySelector('.identity-card'),meta=row.nextElementSibling;return {row:row.getBoundingClientRect().toJSON(),identity:identity.getBoundingClientRect().toJSON(),meta:meta.getBoundingClientRect().toJSON()}})()`);
     assert.ok(peerCard.identity.top>=peerCard.row.top&&peerCard.identity.bottom<=peerCard.row.bottom,'identity fits discovery card header');
     assert.ok(peerCard.meta.top>=peerCard.row.bottom,'peer address stays below its identity');
+    const discoveryLayout=await evaluate("(()=>{const root=document.querySelector('.online-groups-dialog'),body=root.querySelector('.online-discover'),list=root.querySelector('.online-peer-list'),status=root.querySelector('.online-status-card');return {pinned:!body.contains(status),listOverflow:getComputedStyle(list).overflowY,scrollers:[...root.querySelectorAll('*')].filter(e=>['auto','scroll'].includes(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight+1).length,formVisible:Boolean(root.querySelector('input[placeholder]'))}})()");
+    assert.deepEqual(discoveryLayout,{pinned:true,listOverflow:'visible',scrollers:1,formVisible:false});
     await capturePolish(`online-${theme}`);
   }
+  await clickElement("document.querySelector('.online-peer-select')");
+  await clickElement("document.querySelector('.online-create-trigger')");
+  await waitFor("Boolean(document.querySelector('.online-create-dialog'))");
+  assert.ok(await evaluate("document.querySelector('.online-create-dialog').textContent.includes('已选择 1 个世界')"));
+  assert.equal(await evaluate("document.querySelector('.online-create-dialog .primary').disabled"),true);
+  await evaluate("(()=>{const field=document.querySelector('.online-create-dialog input[maxlength=\"80\"]');field.value='测试创建表单';field.dispatchEvent(new Event('input',{bubbles:true}))})()");
+  await pause(60);
+  assert.equal(await evaluate("document.querySelector('.online-create-dialog .primary').disabled"),false);
+  await capturePolish('online-create-dialog');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await waitFor("!document.querySelector('.online-create-dialog')");
+  assert.equal(await evaluate("Boolean(document.querySelector('.online-groups-dialog')) && Boolean(document.querySelector('.online-selection-actions'))"),true);
   await clickElement("document.querySelector('.online-groups-close')");await waitFor("!document.querySelector('.online-groups-dialog')");
   await evaluate("window.__businessTest.polish('icons')");
   await waitFor("Boolean(document.querySelector('.legacy-icon svg'))");
@@ -933,9 +948,28 @@ try {
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
   const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
   assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'4px',filter:'none',layers:true});
+  for (const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(80);
+    const memberStyle=await evaluate("(()=>{const row=document.querySelector('.fixture-members .identity-card.list'),edit=row.querySelector('.identity-edit-hint'),presence=row.querySelector('.identity-presence');return {border:getComputedStyle(row).borderTopWidth,height:row.getBoundingClientRect().height,avatar:row.querySelector('.identity-avatar').getBoundingClientRect().width,editBackground:getComputedStyle(edit).backgroundColor,editBorder:getComputedStyle(edit).borderTopWidth,badgeBackground:getComputedStyle(presence).backgroundColor,secondRow:presence.getBoundingClientRect().top>row.querySelector('.identity-name').getBoundingClientRect().bottom}})()");
+    assert.equal(memberStyle.border,'0px');assert.ok(memberStyle.height<=60);assert.equal(memberStyle.avatar,32);
+    assert.equal(memberStyle.editBorder,'0px');assert.equal(memberStyle.editBackground,'rgba(0, 0, 0, 0)');
+    assert.notEqual(memberStyle.badgeBackground,'rgba(0, 0, 0, 0)');assert.equal(memberStyle.secondRow,true);
+    await capturePolish(`member-list-${theme}`);
+  }
+  await clickElement("document.querySelector('.fixture-members .identity-edit-hint')");
+  assert.equal(await evaluate('window.__businessTest.memberEdits()'),1);
+  assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
   await evaluate("window.__businessTest.polish('group-messages')");
   await waitFor("document.querySelector('.online-image-preview img')?.naturalWidth>0");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.online-reply-preview')).borderLeftWidth"),'0px');
+  assert.equal(await evaluate("document.querySelector('.online-reply-preview .online-reply-quote')?.getAttribute('aria-hidden')"),'true');
+  assert.equal(await evaluate("document.querySelector('.online-reply-quote path').getAttribute('transform')"),'rotate(180 12 12)');
+  await evaluate("document.querySelector('.online-reply-preview').click()");
+  await waitFor("Boolean(document.querySelector('.message-item.jump-highlight'))");
+  await pause(300); // Let the focus background fade in before sampling its color.
+  const jumpStyle=await evaluate("(()=>{const style=getComputedStyle(document.querySelector('.message-item.jump-highlight'));return {outline:style.outlineStyle,border:style.borderTopWidth,background:getComputedStyle(document.querySelector('.message-item.jump-highlight'),'::before').backgroundColor}})()");
+  assert.equal(jumpStyle.outline,'none');assert.equal(jumpStyle.border,'0px');assert.notEqual(jumpStyle.background,'rgba(0, 0, 0, 0)');
   assert.equal(await evaluate("!!document.querySelector('.question-outline')"),false,'group chat has no outline');
   const humanBubble=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="online:remote"]');return {bubble:!!row.querySelector('.message-output.user'),exports:row.querySelectorAll('.message-export-bar').length,left:getComputedStyle(row.querySelector('.message-output.user')).marginLeft}})()`);
   assert.deepEqual(humanBubble,{bubble:true,exports:0,left:'0px'});
@@ -946,6 +980,8 @@ try {
   assert.ok(await evaluate("document.querySelector('.receipt-list').textContent.includes('远端成员') && document.querySelector('.receipt-list').textContent.includes('已读') && document.querySelector('.receipt-list').textContent.includes('未触达')"));
   await clickElement("document.querySelector('[data-message-id=\"online:agent\"] button[aria-label=回复]')");
   await waitFor("document.querySelector('.composer-reply-preview')?.textContent.includes('Agent 分析结果')");
+  // Wait for expansion before clicking the moving cancel control.
+  await pause(700);
   await clickElement("document.querySelector('button[aria-label=取消回复]')");
   await waitFor("!document.querySelector('.composer-reply-preview')");
   assert.equal(await evaluate("document.querySelectorAll('.online-message-actions button[aria-label=引用]').length"),0);
@@ -966,6 +1002,43 @@ try {
   assert.equal(await evaluate("document.querySelector('.group-messages-fixture .chat-messages').scrollTop"),0,'reading older messages is not interrupted');
   await capturePolish('group-messages');
   console.log('Group chat: human bubbles, left icon-only agent actions, own member receipts, reply-only composer, image preview and hidden outline passed');
+  await evaluate('window.__businessTest.groupBottom()');
+  await evaluate("window.__businessTest.popSend('原位放大的新消息')");
+  await waitFor("document.querySelector('[data-send-pop]')");
+  const popState=await evaluate("(()=>{const target=document.querySelector('[data-send-pop]');const animation=target.getAnimations()[0];return {start:animation.effect.getKeyframes()[0].transform,origin:animation.effect.getKeyframes()[0].transformOrigin,hidden:target.style.visibility,draft:document.querySelector('.group-messages-fixture textarea').value,overlays:document.querySelectorAll('[data-send-hero]').length}})()");
+  assert.deepEqual(popState,{start:'scale(0.6)',origin:'100% 100%',hidden:'',draft:'',overlays:0});
+  assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[1].transform"),'scale(1.07)');
+  await evaluate("window.__bubbleUnderTest=document.querySelector('[data-send-pop]');window.__bubbleAnimation=window.__bubbleUnderTest.getAnimations()[0];window.__businessTest.reconcileGroupMessages()");
+  await pause(60);
+  assert.equal(await evaluate("window.__bubbleUnderTest.isConnected && window.__bubbleUnderTest.getAnimations()[0]===window.__bubbleAnimation"),true,'group reconciliation preserves the same bubble and running bounce');
+  assert.equal(await evaluate("window.__bubbleUnderTest.hasAttribute('data-message-bubble')"),true);
+  await capturePolish('send-bubble-pop');
+  await waitFor("!document.querySelector('[data-send-pop]')");
+  assert.equal(await evaluate("[...document.querySelectorAll('.message-item')].at(-1).querySelector('.message-output.user').style.visibility"),'');
+  await evaluate('window.__businessTest.reconcileGroupMessages()');await pause(80);
+  assert.equal(await evaluate("document.querySelectorAll('[data-send-pop]').length"),0,'receipt reconciliation never replays the entrance');
+  await evaluate("window.__businessTest.popSend('连续发送第一条')");
+  await evaluate("window.__businessTest.popSend('连续发送第二条')");
+  await waitFor("document.querySelectorAll('[data-send-pop]').length===2");
+  await evaluate("window.dispatchEvent(new WheelEvent('wheel',{deltaY:-100}))");
+  assert.equal(await evaluate("document.querySelectorAll('[data-send-pop]').length"),0);
+  assert.equal(await evaluate("[...document.querySelectorAll('.message-output.user')].filter(e=>e.style.visibility==='hidden').length"),0);
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  await evaluate("window.__businessTest.popSend('减少动态效果直接显示')");await pause(80);
+  assert.equal(await evaluate("document.querySelectorAll('[data-send-pop]').length"),0);
+  await call('Emulation.setEmulatedMedia',{features:[]});
+  await evaluate('window.__businessTest.appendIncomingHuman()');
+  await waitFor("document.querySelector('[data-send-pop]')");
+  assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[0].transformOrigin"),'0% 100%');
+  await evaluate('window.__businessTest.cancelPop()');
+  await evaluate('window.__businessTest.messageGroupMode(false)');
+  await evaluate("window.__businessTest.popSend('个人聊天共用相同气泡')");
+  await waitFor("document.querySelector('[data-send-pop]')");
+  assert.equal(await evaluate("document.querySelector('[data-send-pop]').hasAttribute('data-message-bubble')"),true);
+  assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[1].transform"),'scale(1.07)');
+  await evaluate('window.__businessTest.cancelPop();window.__businessTest.messageGroupMode(true)');
+  console.log('Send bubble: in-place scale, no flight overlay, immediate draft release, continuous sends, interruption and reduced-motion fallback passed');
+
   await evaluate("window.__businessTest.polish('workspace-motion')");
   await waitFor("document.querySelector('.workspace-motion')");
   for (const open of [true, false]) {

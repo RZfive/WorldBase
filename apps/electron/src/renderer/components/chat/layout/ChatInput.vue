@@ -140,6 +140,16 @@ watch(() => props.isLoading, loading => {
     inputFocused.value = false
   }
 })
+function collapseAfterSend(): void {
+  // Never steal focus from a new draft typed during an asynchronous send.
+  if (plainDraftText.value.trim()) return
+  const focused = document.activeElement
+  if (focused instanceof HTMLElement && composerRootRef.value?.contains(focused)) focused.blur()
+  composerFocused.value = false
+  inputFocused.value = false
+}
+defineExpose({collapseAfterSend})
+
 const composerState = computed(() => hasMultilineDraft.value ? 'multiline' : composerExpanded.value ? 'focused' : 'compact')
 
 function handleComposerFocusIn(event: FocusEvent) {

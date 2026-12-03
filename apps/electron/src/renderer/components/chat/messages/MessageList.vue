@@ -8,6 +8,7 @@ import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../messa
 import { copyTextToClipboard } from '../export-utils'
 import type { ChatMessage, ChatMessageBlock, GalleryImage, FilePreviewState, MessageAnnotation, MessageAnnotationLocator, QuestionAnnotationNavigationEntry, QuestionNavigationEntry } from '../types'
 import MessageRow from './MessageRow.vue'
+import { messageBubbleContext } from './message-bubble-context'
 import ImageLightbox from '../media/ImageLightbox.vue'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import QuestionOutline from './QuestionOutline.vue'
@@ -44,6 +45,19 @@ const emit = defineEmits<{
 }>()
 
 const messagesContainer = ref<HTMLElement | null>(null)
+const enteringMessageIds = ref(new Set<string>())
+const seenMessageIds = new Set(props.messages.flatMap(message => message.id ? [message.id] : []))
+provide(messageBubbleContext, {played: new Set<string>(), lastStartedAt: -Infinity})
+watch(() => props.messages.map(message => message.id), (ids, previous) => {
+  const entering = new Set([...enteringMessageIds.value].filter(id => ids.includes(id)))
+  // Compare identities, not the previous tail: LAN reconciliation can reorder rows.
+  const historyLoad = previous.length === 0 && ids.length > 2 && !props.isLoading
+  for (const id of ids) {
+    if (id && !seenMessageIds.has(id) && !historyLoad) entering.add(id)
+    if (id) seenMessageIds.add(id)
+  }
+  enteringMessageIds.value = entering
+}, {flush: 'sync'})
 const messageStream = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
@@ -766,6 +780,7 @@ onUnmounted(() => {
         >
           <MessageRow
             :msg="msg"
+            :animate-entrance="Boolean(msg.id && enteringMessageIds.has(msg.id)) || (props.isLoading && props.messages.length <= 2 && msg.role === 'user')"
             :index="index"
             :is-loading="props.isLoading"
             :latest-assistant-message-index="latestAssistantMessageIndex"
@@ -906,19 +921,29 @@ onUnmounted(() => {
 }
 
 .message-item.jump-highlight {
-  @apply rounded-[var(--ui-radius-card)];
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
-  outline-offset: 4px;
-  animation: jump-highlight-fade 1.5s ease forwards;
+  position: relative;
+  outline: none;
+  border: 0;
+  box-shadow: none;
 }
+.message-item.jump-highlight::before {
+  content: '';
+  position: absolute;
+  inset: -12px -16px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--ui-radius-card);
+  animation: jump-highlight-fade 1.5s cubic-bezier(.2, .8, .3, 1) forwards;
+}
+.message-item.jump-highlight > .message-row { position:relative; z-index:1; }
 
 @keyframes jump-highlight-fade {
-  0%, 55% {
-    outline-color: color-mix(in srgb, var(--app-accent) 55%, transparent);
-  }
-  100% {
-    outline-color: transparent;
-  }
+  0% { background-color: transparent; }
+  18%, 55% { background-color: var(--app-warning-soft, rgba(221, 154, 46, 0.14)); }
+  100% { background-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-item.jump-highlight::before { animation:none; background-color:var(--app-warning-soft, rgba(221, 154, 46, 0.14)); }
 }
 
 .message-spacer {

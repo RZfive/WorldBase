@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiIconText from '../../ui/icon/UiIconText.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -256,8 +257,8 @@ function openAgentPicker (): void {
         <section class="group-members-section group-member-list-section">
           <div class="group-section-heading">
             <h4>
-              {{ $t('onlineGroups.memberPanelTitle') }}
-              <span class="group-section-count">{{ memberCount }}</span>
+              <template v-if="onlineGroup">{{ $t('onlineGroups.memberRosterSummary', {humans: humanSections.length, agents: onlineGroup.members.filter(member => member.kind === 'agent').length}) }}</template>
+              <template v-else>{{ $t('onlineGroups.memberPanelTitle') }}<span class="group-section-count">{{ memberCount }}</span></template>
               <span
                 v-if="approvalCount"
                 class="group-members-alert"
@@ -293,6 +294,7 @@ function openAgentPicker (): void {
             >
               <OnlineIdentityCard
                 class="group-member-identity"
+                tone="list"
                 compact
                 :toggleable="section.agents.length > 0"
                 :agent-count="section.agents.length"
@@ -317,29 +319,26 @@ function openAgentPicker (): void {
                 <div v-for="agent in section.agents" :key="agent.id" class="group-agent-row">
                   <span class="group-member-avatar agent"><UiIconText :text="agent.agentIcon || 'svg:bot'" /></span>
                   <div class="group-member-copy">
-                    <strong :title="agent.agentName">{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
-                    <!-- What its owner wrote when adding it: one line here, all of it on hover. -->
-                    <small
-                      v-if="agent.agentRuntime === 'local-cli' && agent.agentDescription"
-                      class="group-agent-description"
-                      :title="agent.agentDescription"
-                    >{{ agent.agentDescription }}</small>
+                    <strong :title="[agent.agentName, agent.agentDescription].filter(Boolean).join(' · ')">{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
                   </div>
                   <!-- Runs as a command-line Agent on its owner's computer, not inside WorldBase. -->
                   <span
                     v-if="agent.agentRuntime === 'local-cli'"
-                    class="group-agent-kind"
+                    class="group-agent-platform"
                     :title="cliKindTitle(agent)"
-                  >CLI</span>
+                  ><UiIcon name="code" /></span>
                   <span
                     v-if="latestAgentDelegation(agent)"
-                    class="group-agent-status"
+                    class="group-agent-status-icon"
+                    :title="$t('onlineGroups.agentTaskStatus', { status: delegationStatusLabel(latestAgentDelegation(agent)!) })"
+                    role="img"
+                    :aria-label="delegationStatusLabel(latestAgentDelegation(agent)!)"
                     :class="latestAgentDelegation(agent)?.status"
                   >
-                    {{ delegationStatusLabel(latestAgentDelegation(agent)!) }}
+                    <UiIcon :name="['failed', 'rejected'].includes(latestAgentDelegation(agent)!.status) ? 'alert' : 'clock'" />
                   </span>
-                  <UiButton variant="secondary" size="sm" v-if="isOwnAgent(agent)" type="button" :disabled="busy" @click="emit('remove-agent', agent.id)">
-                    {{ $t('onlineGroups.remove') }}
+                  <UiButton variant="ghost" size="icon-xs" class="group-remove-agent" v-if="isOwnAgent(agent)" type="button" :title="$t('onlineGroups.remove')" :aria-label="`${$t('onlineGroups.remove')} ${agent.agentName}`" :disabled="busy" @click="emit('remove-agent', agent.id)">
+                    <UiIcon name="trash" />
                   </UiButton>
                 </div>
               </div>
@@ -349,6 +348,7 @@ function openAgentPicker (): void {
             <div class="group-human-block" :class="{ folded: isAgentBranchCollapsed(LOCAL_BRANCH_KEY) }">
               <OnlineIdentityCard
                 class="group-member-identity"
+                tone="list"
                 compact
                 :toggleable="localAgentCount > 0"
                 :agent-count="localAgentCount"
@@ -426,6 +426,7 @@ function openAgentPicker (): void {
           <article v-for="item in joinRequests" :key="item.id" class="group-join-item">
             <OnlineIdentityCard
               class="group-join-requester"
+              tone="list"
               compact
               :profile="{
                 displayName: item.fromName,
@@ -684,33 +685,6 @@ function openAgentPicker (): void {
   line-height: 1.3;
   @apply text-ellipsis whitespace-nowrap;
 }
-.group-agent-status {
-  flex: 0 0 auto;
-  max-width: 88px;
-  overflow: hidden;
-  padding: 1px 5px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: color-mix(in srgb, var(--app-accent-soft) 72%, transparent);
-  @apply text-(--app-accent-strong) text-ui-caption text-ellipsis whitespace-nowrap;
-}
-.group-agent-status.pending_owner_approval {
-  background: color-mix(in srgb, var(--app-warning, #b78022) 13%, transparent);
-  color: color-mix(in srgb, var(--app-warning, #b78022) 88%, var(--app-text));
-}
-.group-agent-status.failed,
-.group-agent-status.rejected {
-  background: color-mix(in srgb, var(--app-danger, #d33d49) 11%, transparent);
-  color: var(--app-danger, #d33d49);
-}
-.group-agent-status.approved,
-.group-agent-status.queued,
-.group-agent-status.running {
-  animation: group-agent-status-pulse 1.7s ease-in-out infinite;
-}
-@keyframes group-agent-status-pulse {
-  0%, 100% { opacity: 0.72; }
-  50% { opacity: 1; }
-}
 .group-agent-kind {
   flex: 0 0 auto;
   max-width: 84px;
@@ -788,4 +762,20 @@ button:disabled {
 .group-join-item .group-approval-actions {
   margin-top: 1px;
 }
+.group-members-section { border:0; }
+.group-member-tree { gap:4px; }
+.group-agent-branch { margin:0 0 4px 16px; padding:0 0 0 22px; gap:0; }
+.group-agent-branch::before { display:none; }
+.group-agent-row { min-height:36px; padding:5px 4px; gap:7px; }
+.group-member-copy strong { font-weight:500; }
+.group-agent-platform, .group-agent-status-icon { display:inline-flex; align-items:center; justify-content:center; flex:none; width:16px; height:18px; color:var(--ui-muted); }
+.group-agent-platform svg, .group-agent-status-icon svg { width:13px; height:13px; }
+.group-agent-status-icon.failed, .group-agent-status-icon.rejected { color:var(--app-danger); }
+.group-agent-status-icon.pending_owner_approval { color:var(--app-warning,#b78022); }
+.group-agent-status-icon.running, .group-agent-status-icon.queued, .group-agent-status-icon.approved { color:var(--ui-primary); }
+.group-remove-agent, .group-remove-agent:hover { background:transparent; border:0; box-shadow:none; }
+.group-remove-agent { opacity:0; }
+.group-agent-row:hover .group-remove-agent, .group-agent-row:focus-within .group-remove-agent { opacity:1; }
+.group-members-panel .group-member-avatar { border:0; }
+
 </style>

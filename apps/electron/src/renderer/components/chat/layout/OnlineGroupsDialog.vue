@@ -54,6 +54,7 @@ const activeTab = ref<TabKey>('discover')
 const selectedPeerIds = ref<string[]>([])
 const inviteTargetGroupId = ref('')
 const identityEditorOpen = ref(false)
+const createDialogOpen = ref(false)
 
 const identityForm = reactive({
   displayName: '',
@@ -352,6 +353,7 @@ async function createGroup (): Promise<void> {
       const result = await api.inviteOnlineGroupPeers(group.id, invitedPeers)
       if (result.errors.length > 0) error.value = result.errors.join('\n')
     }
+    createDialogOpen.value = false
     createForm.name = ''
     createForm.description = ''
     createForm.joinPolicy = 'approval'
@@ -519,6 +521,7 @@ watch(
       changeCleanup = api.onOnlineGroupsChanged?.(() => { void loadState(true) }) || null
     } else {
       identityEditorOpen.value = false
+      createDialogOpen.value = false
       if (pollTimer) clearInterval(pollTimer)
       pollTimer = null
       changeCleanup?.()
@@ -609,11 +612,7 @@ onBeforeUnmount(() => {
           </UiButton>
         </UiButtonGroup>
 
-        <div v-if="loading" class="online-loading">{{ $t('onlineGroups.loading') }}</div>
-
-        <main v-else class="online-content">
-          <section v-if="activeTab === 'discover'" class="online-discover">
-            <div class="online-status-card">
+            <div v-if="!loading && activeTab === 'discover'" class="online-status-card">
               <div class="online-status-copy">
                 <span class="online-status-dot" :class="{ live: discoveryLive }" />
                 <strong>{{ discoveryStatusLabel }}</strong>
@@ -629,51 +628,30 @@ onBeforeUnmount(() => {
               <OnlineGroupTrustMark v-if="localSafetyCode" class="online-status-code" own :safety-code="localSafetyCode" />
               <div class="online-status-meta">
                 <span>{{ $t('onlineGroups.multicast', { address: state?.discovery.multicastAddress || '239.255.76.87' }) }}</span>
+                <UiButton variant="default" size="sm" class="online-create-trigger" type="button" :disabled="busy" @click="createDialogOpen = true">{{ $t('onlineGroups.createAction') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="online-btn small" type="button" :disabled="busy" @click="refresh">{{ $t('onlineGroups.refresh') }}</UiButton>
               </div>
             </div>
-            <p v-if="discoveryFailure" class="online-status-error">
+            <p v-if="!loading && activeTab === 'discover' && discoveryFailure" class="online-status-error">
               <span>{{ discoveryFailure }}</span>
               <small v-if="state?.discovery.error">{{ state.discovery.error }}</small>
             </p>
 
+        <div v-if="loading" class="online-loading">{{ $t('onlineGroups.loading') }}</div>
+
+        <main v-else class="online-content">
+          <section v-if="activeTab === 'discover'" class="online-discover">
             <div class="online-discover-grid">
               <section class="online-panel">
-                <h3>{{ $t('onlineGroups.createTitle') }}</h3>
-                <div class="online-form-grid">
-                  <label class="online-field icon">
-                    <span>{{ $t('onlineGroups.icon') }}</span>
-                    <UiIconPicker v-model="createForm.icon" />
-                  </label>
-                  <label class="online-field grow">
-                    <span>{{ $t('onlineGroups.groupName') }}</span>
-                    <UiInput as-child><input v-model="createForm.name" maxlength="80" :placeholder="$t('onlineGroups.groupNamePlaceholder')" /></UiInput>
-                  </label>
+                <div class="online-panel-title-row">
+                  <h3>{{ $t('onlineGroups.peersTitle') }}</h3>
+                  <span class="online-panel-count">{{ peers.length }}</span>
                 </div>
-                <label class="online-field">
-                  <span>{{ $t('onlineGroups.description') }}</span>
-                  <UiTextarea as-child><textarea v-model="createForm.description" rows="2" maxlength="1000" /></UiTextarea>
-                </label>
-                <!-- Chosen here, and changeable later by the owner in the group settings. -->
-                <label class="online-field">
-                  <span>{{ $t('onlineGroups.joinPolicy') }}</span>
-                  <UiNativeSelect as-child><select v-model="createForm.joinPolicy">
-                    <option v-for="option in ONLINE_GROUP_JOIN_POLICY_OPTIONS" :key="option.id" :value="option.id">
-                      {{ $t(option.label) }}
-                    </option>
-                  </select></UiNativeSelect>
-                </label>
-                <p class="online-join-hint">{{ createJoinPolicyHint }}</p>
-                <div class="online-selected-peers">
-                  <span>{{ $t('onlineGroups.selectedPeers', { count: selectedPeerIds.length }) }}</span>
-                  <UiButton variant="ghost" size="sm" class="online-link" type="button" :disabled="selectedPeerIds.length === 0" @click="selectedPeerIds = []">
-                    {{ $t('onlineGroups.clearSelection') }}
-                  </UiButton>
-                </div>
-                <UiButton variant="default" size="sm" class="online-btn primary wide" type="button" :disabled="busy || !createForm.name.trim()" @click="createGroup">
-                  {{ $t('onlineGroups.createGroup') }}
-                </UiButton>
-
+                <div v-if="selectedPeerIds.length > 0" class="online-selection-actions">
+                  <div class="online-selected-peers">
+                    <span>{{ $t('onlineGroups.selectedPeers', { count: selectedPeerIds.length }) }}</span>
+                    <UiButton variant="ghost" size="sm" type="button" @click="selectedPeerIds = []">{{ $t('onlineGroups.clearSelection') }}</UiButton>
+                  </div>
                 <div v-if="manageableGroups.length > 0" class="online-invite-existing">
                   <h4>{{ $t('onlineGroups.inviteToExisting') }}</h4>
                   <UiNativeSelect as-child><select v-model="inviteTargetGroupId">
@@ -690,12 +668,6 @@ onBeforeUnmount(() => {
                     {{ $t('onlineGroups.inviteSelected', { count: selectedPeerIds.length }) }}
                   </UiButton>
                 </div>
-              </section>
-
-              <section class="online-panel">
-                <div class="online-panel-title-row">
-                  <h3>{{ $t('onlineGroups.peersTitle') }}</h3>
-                  <span class="online-panel-count">{{ peers.length }}</span>
                 </div>
                 <div v-if="peers.length === 0" class="online-empty">
                   <span>◎</span>
@@ -891,7 +863,59 @@ onBeforeUnmount(() => {
           </section>
         </main>
       </section></UiDialogSurface>
-    </div></UiDialogFrame>
+    </div>
+    <UiDialogFrame :open="props.open && createDialogOpen" :escape-dismiss="!busy" @close="createDialogOpen = false">
+      <template #title>{{ $t('onlineGroups.createTitle') }}</template>
+      <div v-if="props.open && createDialogOpen" class="online-create-backdrop" @click.self="!busy && (createDialogOpen = false)">
+        <UiDialogSurface>
+          <form class="online-create-dialog" @submit.prevent="createGroup">
+            <header class="online-panel-title-row">
+              <h3>{{ $t('onlineGroups.createTitle') }}</h3>
+              <UiButton variant="ghost" size="icon-sm" type="button" :disabled="busy" :aria-label="$t('common.close')" @click="createDialogOpen = false"><span aria-hidden="true">✕</span></UiButton>
+            </header>
+            <p v-if="error" class="online-create-error" role="alert">{{ error }}</p>
+
+
+                <div class="online-form-grid">
+                  <label class="online-field icon">
+                    <span>{{ $t('onlineGroups.icon') }}</span>
+                    <UiIconPicker v-model="createForm.icon" />
+                  </label>
+                  <label class="online-field grow">
+                    <span>{{ $t('onlineGroups.groupName') }}</span>
+                    <UiInput as-child><input v-model="createForm.name" maxlength="80" :placeholder="$t('onlineGroups.groupNamePlaceholder')" /></UiInput>
+                  </label>
+                </div>
+                <label class="online-field">
+                  <span>{{ $t('onlineGroups.description') }}</span>
+                  <UiTextarea as-child><textarea v-model="createForm.description" rows="2" maxlength="1000" /></UiTextarea>
+                </label>
+                <!-- Chosen here, and changeable later by the owner in the group settings. -->
+                <label class="online-field">
+                  <span>{{ $t('onlineGroups.joinPolicy') }}</span>
+                  <UiNativeSelect as-child><select v-model="createForm.joinPolicy">
+                    <option v-for="option in ONLINE_GROUP_JOIN_POLICY_OPTIONS" :key="option.id" :value="option.id">
+                      {{ $t(option.label) }}
+                    </option>
+                  </select></UiNativeSelect>
+                </label>
+                <p class="online-join-hint">{{ createJoinPolicyHint }}</p>
+                <div class="online-selected-peers">
+                  <span>{{ $t('onlineGroups.selectedPeers', { count: selectedPeerIds.length }) }}</span>
+                  <UiButton variant="ghost" size="sm" class="online-link" type="button" :disabled="selectedPeerIds.length === 0" @click="selectedPeerIds = []">
+                    {{ $t('onlineGroups.clearSelection') }}
+                  </UiButton>
+                </div>
+                <UiButton variant="default" size="sm" class="online-btn primary wide" type="button" :disabled="busy || !createForm.name.trim()" @click="createGroup">
+                  {{ $t('onlineGroups.createGroup') }}
+                </UiButton>
+
+
+          </form>
+        </UiDialogSurface>
+      </div>
+    </UiDialogFrame>
+    </UiDialogFrame>
   </Teleport>
 </template>
 
@@ -1266,8 +1290,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  max-height: 510px;
-  overflow-y: auto;
+  max-height: none;
+  overflow: visible;
 }
 .online-peer-card {
   /* Keeps its own height: squeezed to fit the list, it clips its last lines, the trust button among them. */
@@ -1530,10 +1554,10 @@ onBeforeUnmount(() => {
 .online-groups-dialog .online-tabs { align-self:flex-start; margin:0 24px 16px; padding:3px; }
 .online-groups-dialog .online-content { background:var(--ui-canvas); border-radius: 0 0 var(--ui-radius-card) var(--ui-radius-card); }
 .online-groups-dialog .online-discover, .online-groups-dialog .online-inbox { padding:20px 24px 24px; }
-.online-groups-dialog .online-status-card { padding:12px 16px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-surface); gap:12px; }
+.online-groups-dialog .online-status-card { flex:none; margin:0 24px 16px; padding:12px 16px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-surface); gap:12px; }
 .online-groups-dialog .online-status-card .online-status-code { border:0; background:var(--ui-field); }
 .online-groups-dialog .online-status-meta > span { display:none; }
-.online-groups-dialog .online-discover-grid { grid-template-columns:minmax(280px,.85fr) minmax(0,1.15fr); gap:20px; margin-top:20px; }
+.online-groups-dialog .online-discover-grid { display:block; margin-top:0; }
 .online-groups-dialog .online-panel { padding:20px; gap:12px; border:0; background:var(--ui-surface); border-radius: var(--ui-radius-panel); }
 .online-groups-dialog .online-panel h3 { font-size:14px; line-height:20px; font-weight:600; }
 .online-groups-dialog .online-field > span { font-size:12px; line-height:18px; font-weight:500; text-transform:none; color:var(--ui-ink); }
@@ -1543,5 +1567,18 @@ onBeforeUnmount(() => {
 .online-groups-dialog .online-empty p { line-height:20px; }
 .online-groups-dialog .online-join-hint { margin-top:-8px; line-height:18px; }
 @media(max-width:760px) { .online-groups-dialog .online-profile-strip { align-items:stretch; flex-direction:column; } .online-groups-dialog .online-profile-strip > :first-child { flex:auto; max-width:none; } .online-groups-dialog .online-discover-grid { grid-template-columns:1fr; } .online-groups-dialog .online-profile-controls { margin-left:0; justify-content:space-between; } }
+
+.online-create-backdrop { position:fixed; inset:0; z-index:12010; display:flex; align-items:center; justify-content:center; padding:24px; background:rgb(0 0 0 / .25); }
+.online-create-dialog { display:flex; flex-direction:column; gap:16px; width:min(460px,calc(100vw - 48px)); max-height:calc(100vh - 64px); overflow-y:auto; overscroll-behavior:contain; padding:24px; @apply bg-background text-foreground rounded-[var(--ui-radius-dialog)]; }
+.online-create-dialog h3 { margin:0; font-size:16px; line-height:24px; font-weight:600; }
+.online-create-dialog .online-field textarea { min-height:80px; }
+.online-create-dialog .online-join-hint { margin:0; }
+.online-create-error { margin:0; color:var(--app-danger); }
+.online-selection-actions { padding:12px 16px; background:var(--ui-field); border-radius:var(--ui-radius-control); }
+.online-selection-actions .online-invite-existing { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:8px; }
+.online-selection-actions .online-invite-existing h4 { flex-basis:100%; }
+.online-selection-actions .online-invite-existing .wide { width:auto; }
+.online-groups-dialog > .online-status-error { flex:none; margin:0 24px 12px; }
+.online-discover { overscroll-behavior:contain; }
 
 </style>

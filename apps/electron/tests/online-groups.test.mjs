@@ -489,7 +489,7 @@ test('a blocked discovery is explained where the user looks and is not announced
   const source = await readFile(new URL('../src/renderer/components/chat/layout/OnlineGroupsDialog.vue', import.meta.url), 'utf8')
   // The status row and the empty peer list both explain the failure instead of
   // claiming discovery is broadcasting or blaming the other side.
-  assert.match(source, /v-if="discoveryFailure" class="online-status-error"/)
+  assert.match(source, /v-if="[^"]*discoveryFailure" class="online-status-error"/)
   assert.match(source, /:class="\{ live: discoveryLive \}"/)
   assert.match(source, /<strong>\{\{ discoveryStatusLabel \}\}<\/strong>/)
   assert.match(source, /\{\{ discoveryFailure \|\| \$t\('onlineGroups\.noPeersHint'\) \}\}/)
@@ -1586,7 +1586,7 @@ test('the form a CLI platform joins from asks for its name first, and sends that
   // Nothing goes across while the name or the note is missing.
   assert.match(form, /tried\.value = true\n  if \(!ready\.value\) \{/)
   // The member list says on hover which platform an Agent its owner named runs on.
-  assert.match(members, /class="group-agent-kind"\s+:title="cliKindTitle\(agent\)"/)
+  assert.match(members, /class="group-agent-platform"\s+:title="cliKindTitle\(agent\)"/)
 })
 
 test('every state read replaces the marked groups, so a mark cleared in the main process leaves the list', () => {
@@ -2372,6 +2372,7 @@ test('offline peers never lock the composer, late completions preserve later dra
   calls[1].reject(new Error('network unavailable'));await flush();await flush()
   assert.equal(inputText.value,'third draft');assert.equal(pendingFiles.value[0].id,'keep');assert.equal(uploadFeedback.value,'')
   assert.equal(timeline.value.length,2);assert.equal(timeline.value.find(m=>m.online.messageId===id).online.receipts[0].status,'read')
+  assert.equal(timeline.value.find(m=>m.online.messageId===id).blocks.find(block=>block.kind==='content').id,first.blocks.find(block=>block.kind==='content').id,'receipt updates preserve the mounted content block')
   assert.match(timeline.value.find(m=>m.online.messageId===calls[1].options.messageId).online.error,/network unavailable/)
   chat.replyToOnlineMessage(first);assert.equal(chat.onlineReply.value.messageId,id)
   inputText.value='reply body';pendingFiles.value=[]

@@ -213,3 +213,18 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 Sending releases the composer immediately; delivery failures belong to each message. Only outgoing human messages show per-member delivered/read receipts. Read acknowledgements require the active, focused conversation and a visible message. Images render inline with a lightbox; replies retain a source preview. Group chats omit the question outline and quote action. Human messages use bubbles; Agent copy/export actions use left-aligned icon buttons.
 
 The chat header is 44px tall with progressive masked backdrop layers. Neither the app root nor the main content uses an ancestor rounded clip: native window corners and the content corner overlay own the silhouette. This avoids Chromium clipping the header fade. Group-member headings use a compact 24px row.
+
+
+### Sent message entrance
+
+A locally accepted text bubble scales from 0.6 to 1 and fades in at its final position, anchored at the bottom right for outgoing messages and bottom left for newly appended incoming human messages. The animation takes 660ms, shortening to 520ms for successive messages. Nonlinear segments give a 1.07 overshoot, a 0.98 return, a smaller 1.008 rebound, then a slow settle to 1. Initial history loads never animate. Personal and group chats render human text through the same MessageBubble component, which owns bubble geometry and the entire entrance animation. The list marks new message identities regardless of insertion position. Online content blocks keep deterministic IDs across receipt updates, preserving the actual mounted bubble and its running animation; reconciliation does not replay it. Only transform and opacity animate, preserving layout space. Delivery and the next draft remain independent. Interruption restores the real bubble immediately; reduced motion renders directly. There is no composer-to-bubble flight or overlay clone.
+
+
+### Online group discovery layout
+
+The discovery status, local safety code, Create group and Refresh actions sit above the scrolling content. The discovery list occupies the full body width and uses one scroll container; peer cards and the peer list grow naturally without nested scrolling. Creation fields open in a focused dialog, preserving selected peers and draft values on cancel. Inviting selected peers to an existing group remains available above the list.
+
+
+### Member list and reply previews
+
+Member trees use borderless rows, colored avatars, a secondary line for role/tag/presence badges, and background-free edit icons. Agent names have priority over platform and task-status icons; descriptions remain in tooltips. Reply previews use a decorative opening quote instead of a side border. Jumping to the original message highlights its background temporarily without an outline.

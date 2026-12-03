@@ -109,7 +109,7 @@ function mapOnlineMessages (
       : undefined
     const isSelfHuman = message.kind === 'human' && message.senderPeerId === selfPeerId
     const blocks = []
-    if (message.content.trim()) blocks.push(createContentBlock(message.content))
+    if (message.content.trim()) blocks.push({...createContentBlock(message.content), id: `online-content:${message.id}`})
     for (const attachment of message.attachments) {
       blocks.push({
         id: `online-attachment:${message.id}:${attachment.id}`,

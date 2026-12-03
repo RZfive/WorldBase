@@ -20,7 +20,7 @@ const props = defineProps<{
   profile: IdentityProfile
   editable?: boolean
   compact?: boolean
-  tone?: 'profile' | 'plain'
+  tone?: 'profile' | 'plain' | 'list'
   badge?: string
   badgeKind?: 'you' | 'owner' | 'admin' | 'agent'
   presence?: 'online' | 'offline'
@@ -42,7 +42,7 @@ const emit = defineEmits<{
 // reached through the pencil alone instead of the avatar and name.
 const editOnClick = computed(() => Boolean(props.editable) && !props.toggleable)
 
-const background = computed(() => props.tone === 'plain' ? 'var(--ui-field)' : onlineGroupBackgroundGradient(props.profile.background))
+const background = computed(() => props.tone === 'list' ? 'transparent' : props.tone === 'plain' ? 'var(--ui-field)' : onlineGroupBackgroundGradient(props.profile.background))
 const avatarText = computed(() => props.profile.avatar?.trim() || profileInitial(props.profile.displayName))
 const visibleTags = computed(() => (props.profile.tags || []).slice(0, props.compact ? 2 : 4))
 const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).length - visibleTags.value.length))
@@ -53,6 +53,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
     class="identity-card"
     :class="{
       compact: props.compact,
+      list: props.tone === 'list',
       plain: props.tone === 'plain',
       toggleable: props.toggleable,
       folded: props.toggleable && !props.expanded
@@ -68,8 +69,9 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
     <component
       :is="editOnClick ? 'button' : 'span'"
       class="identity-avatar"
+      :style="props.tone === 'list' ? {background: onlineGroupBackgroundGradient(props.profile.background)} : undefined"
       :type="editOnClick ? 'button' : undefined"
-      :title="editOnClick ? $t('onlineGroups.editIdentity') : undefined"
+      :title="props.tone === 'list' ? props.profile.displayName : editOnClick ? $t('onlineGroups.editIdentity') : undefined"
       @click="editOnClick && emit('edit')"
     >
       <img v-if="avatarText.startsWith('data:image/')" :src="avatarText" alt="" />
@@ -81,16 +83,21 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
           :is="editOnClick ? 'button' : 'span'"
           class="identity-name"
           :type="editOnClick ? 'button' : undefined"
-          :title="editOnClick ? $t('onlineGroups.editIdentity') : undefined"
+          :title="props.tone === 'list' ? props.profile.displayName : editOnClick ? $t('onlineGroups.editIdentity') : undefined"
           @click="editOnClick && emit('edit')"
         >{{ props.profile.displayName }}</component>
-        <span v-if="props.badge" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
-        <span v-if="props.presence" class="identity-presence" :class="props.presence">
+        <span v-if="props.badge && props.tone !== 'list'" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
+        <span v-if="props.presence && props.tone !== 'list'" class="identity-presence" :class="props.presence">
           <span aria-hidden="true" />
           {{ $t(`onlineGroups.${props.presence}`) }}
         </span>
       </div>
-      <div v-if="visibleTags.length || (props.editable && !props.toggleable)" class="identity-tags">
+      <div v-if="props.tone === 'list'" class="identity-details">
+        <span v-if="props.badge" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
+        <span v-if="visibleTags.length" class="identity-list-tag" :title="(props.profile.tags || []).join(' · ')">{{ visibleTags[0] }}</span>
+        <span v-if="props.presence" class="identity-presence" :class="props.presence"><span aria-hidden="true" />{{ $t(`onlineGroups.${props.presence}`) }}</span>
+      </div>
+      <div v-if="props.tone !== 'list' && (visibleTags.length || (props.editable && !props.toggleable))" class="identity-tags">
         <span v-for="tag in visibleTags" :key="tag" class="identity-tag">{{ tag }}</span>
         <span v-if="extraTagCount > 0" class="identity-tag more">+{{ extraTagCount }}</span>
         <span v-if="props.editable && !props.toggleable && visibleTags.length === 0" class="identity-tag add">{{ $t('onlineGroups.addTags') }}</span>
@@ -113,7 +120,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
         <path d="M4.5 6.25L8 9.75l3.5-3.5" />
       </svg>
     </span>
-    <UiButton variant="secondary" size="sm"
+    <UiButton variant="ghost" size="icon-xs"
       v-if="props.editable"
       type="button"
       class="identity-edit-hint"
@@ -319,4 +326,19 @@ button.identity-name {
 .identity-card.plain .identity-avatar { border:0; background:var(--ui-surface); color:var(--ui-ink); border-radius: var(--ui-radius-control); }
 .identity-card.plain .identity-tag { background:transparent; border:0; padding-left:0; color:var(--ui-muted); }
 .identity-card.plain .identity-edit-hint { width:28px; height:28px; padding:0; background:transparent; }
+.identity-card.list { min-height:56px; border:0; padding:8px 4px; border-radius:var(--ui-radius-control); gap:10px; transition:background-color 180ms ease; }
+.identity-card.list:hover { background:var(--ui-field) !important; }
+.identity-card.list .identity-avatar { width:32px; height:32px; flex-basis:32px; border:0; font-size:16px; }
+.identity-card.list .identity-main { gap:4px; }
+.identity-card.list .identity-name { font-weight:600; }
+.identity-details { display:flex; align-items:center; gap:5px; min-width:0; }
+.identity-card.list .identity-badge { font-size:10px; line-height:16px; padding:0 5px; background:var(--ui-field); color:var(--ui-muted); font-weight:500; }
+.identity-list-tag { min-width:0; max-width:64px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color:var(--ui-muted); }
+.identity-card.list .identity-presence { padding:0 6px; min-height:18px; border-radius:var(--ui-radius-pill,999px); corner-shape:round; font-size:10px; line-height:16px; background:var(--ui-field); color:var(--ui-muted); }
+.identity-card.list .identity-presence.online { background:color-mix(in srgb,#27a768 16%,transparent); color:light-dark(#197a49,#81dca9); }
+.identity-card.list .identity-fold { gap:3px; font-size:10px; color:var(--ui-muted); }
+.identity-card.list .identity-fold-count { background:transparent; padding:0; min-width:10px; font-size:10px; font-weight:500; }
+.identity-card .identity-edit-hint, .identity-card .identity-edit-hint:hover { width:24px; min-width:24px; height:24px; min-height:24px; padding:0; border:0; background:transparent; box-shadow:none; color:var(--ui-muted); }
+.identity-card .identity-edit-hint:hover { color:var(--ui-primary); }
+
 </style>

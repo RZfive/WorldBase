@@ -122,3 +122,12 @@
 Validated immediate composer release, concurrent drafts, optimistic/server reconciliation, individual delivery errors, authenticated read receipts, image previews, reply cancellation, human bubbles, Agent icon actions, and absence of group outlines/quote actions. Scroll checks cover send, reconciliation, image growth, and preserving manual upward scrolling. Header checks cover 44px height, compact member headings, progressive masks, and an actual running Electron window after removing the app-root rounded clip.
 
 Renderer styles hot-reload. The new preload and Rust receipt protocol require restarting Electron; remote peers also need the updated receipt protocol for read acknowledgements.
+
+
+Sent bubble regression: verified in-place scale from the bottom right, absence of flight overlays, immediate draft release, completion cleanup, independent consecutive sends, interruption without hidden messages, and reduced-motion fallback. Online sends collapse the composer only when the next draft is still empty.
+
+
+Unified bubble regression: personal and group views use MessageBubble with identical bounce keyframes. Tests verify sorted incoming insertion, same DOM node and animation surviving a complete timeline reconciliation, no replay on receipt updates, and deterministic online content block identities.
+
+
+Discovery layout regression covers a populated list with one scrolling viewport, fixed status actions, full-width peer cards in both themes, selected peers carried into the create dialog, required-name validation, and Escape closing only the create dialog while retaining the underlying discovery view.
