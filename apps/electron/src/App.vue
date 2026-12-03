@@ -2538,15 +2538,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <TitleBar
-        floating
-        :view-label="titleViewLabel"
-        :context-title="titleContextTitle"
-        @minimize="minimizeWindow"
-        @maximize="maximizeWindow"
-        @close="closeWindow"
-      />
-
       <div class="app-layout">
         <DockBar
           :current-view="currentView"
@@ -2731,6 +2722,15 @@ onUnmounted(() => {
           </div></UiDialogSurface>
         </div></UiDialogFrame>
       </Teleport>
+
+      <TitleBar
+        floating
+        :view-label="titleViewLabel"
+        :context-title="titleContextTitle"
+        @minimize="minimizeWindow"
+        @maximize="maximizeWindow"
+        @close="closeWindow"
+      />
     </template>
   </div>
 </template>

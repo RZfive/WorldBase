@@ -79,7 +79,8 @@ function appInitial (app: RunningApp): string {
 </script>
 
 <template>
-  <aside class="dock-bar ui-window-drag">
+  <aside class="dock-bar">
+    <div class="dock-drag-surface ui-window-drag" aria-hidden="true"></div>
     <!-- design v1.7: core workbench entries = chat / studio / automation -->
     <div class="dock-top">
       <div
@@ -252,6 +253,9 @@ function appInitial (app: RunningApp): string {
   --dock-accent-soft: var(--app-accent-soft);
   --dock-accent-glow: var(--app-accent-glow);
   box-sizing: border-box;
+  position: relative;
+  isolation: isolate;
+  user-select: none;
   width: var(--dock-width);
   flex-shrink: 0;
   display: flex;
@@ -260,6 +264,12 @@ function appInitial (app: RunningApp): string {
   gap: 6px;
   padding: calc(7px + var(--dock-top-inset, 0px)) calc((var(--dock-width) - var(--dock-slot-size)) / 2) 7px;
   background: var(--ui-surface);
+}
+
+.dock-drag-surface {
+  position: absolute;
+  inset: var(--dock-top-inset, 0px) 0 0;
+  z-index: -1;
 }
 
 .dock-top,

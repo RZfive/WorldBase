@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
         v-for="(question, index) in props.questions"
         :key="question.key"
         class="question-outline-item"
-        :class="{ hovered: hoveredIndex === index, selected: selectedKey === question.key }"
+        :class="{ hovered: hoveredIndex === index, selected: hoveredIndex == null && selectedKey === question.key }"
         type="button"
         :aria-label="question.excerpt || `Question ${index + 1}`"
         :aria-current="selectedKey === question.key ? 'true' : undefined"
@@ -280,8 +280,8 @@ onBeforeUnmount(() => {
   padding: 8px 0;
   box-sizing: border-box;
   background: transparent;
-  /* The whole transparent Dock, including gaps, owns the hover interaction. */
-  pointer-events: auto;
+  /* Keep the transparent rail click-through; marks opt back into hit testing. */
+  pointer-events: none;
   --question-fade-height: 64px;
 }
 
@@ -323,12 +323,13 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
   justify-content: flex-start;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: none;
+  pointer-events: none;
 }
 
 .question-outline-list::-webkit-scrollbar {
@@ -339,13 +340,16 @@ onBeforeUnmount(() => {
   position: relative;
   flex: 0 0 var(--question-row-height);
   height: var(--question-row-height);
-  width: 100%;
-  min-width: 0;
+  width: max-content;
+  min-width: 12px;
+  max-width: 100%;
+  min-height: var(--question-row-height);
   box-sizing: border-box;
   padding: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  pointer-events: auto;
   @apply cursor-pointer;
 }
 

@@ -830,11 +830,50 @@ try {
 
   const dragStrip=await evaluate("(() => {const bar=document.querySelector('.titlebar.floating'),strip=bar.querySelector('.titlebar-drag');return {height:strip.offsetHeight,region:getComputedStyle(strip).webkitAppRegion,overlayHeight:bar.offsetHeight,buttons:[...bar.querySelectorAll('button')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')}})()");
   assert.deepEqual(dragStrip,{height:8,region:'drag',overlayHeight:0,buttons:true});
+  assert.ok(await evaluate(`(() => {
+    const dock = document.querySelector('.island-regression .dock-bar');
+    const drag = dock.querySelector('.dock-drag-surface');
+    const controls = document.querySelector('.titlebar-controls');
+    return getComputedStyle(dock).webkitAppRegion !== 'drag' && getComputedStyle(drag).webkitAppRegion === 'drag'
+      && drag.getBoundingClientRect().top >= controls.getBoundingClientRect().bottom;
+  })()`), 'native Dock drag surface does not overlap window controls');
 
   for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-traffic.${action}')`);
   await clickElement("document.querySelector('.island-underlay')");
   assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
+  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic.close, .titlebar-win-button.close')].every(e=>e.type==='button'&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
   console.log('Window controls: removed floating notch, preserved vertical traffic actions and pointer pass-through');
+  await evaluate("window.__businessTest.polish('outline')");
+  await waitFor("document.querySelectorAll('.question-outline-item').length === 8");
+  const outlineGeometry=await evaluate(`(()=>{const rail=document.querySelector('.question-outline'),list=rail.querySelector('.question-outline-list'),item=rail.querySelector('.question-outline-item'),line=item.querySelector('.question-outline-line'),r=rail.getBoundingClientRect(),i=item.getBoundingClientRect(),l=line.getBoundingClientRect();return {rail:r.width,item:i.width,line:l.width,row:i.height,railPointer:getComputedStyle(rail).pointerEvents,listPointer:getComputedStyle(list).pointerEvents,itemPointer:getComputedStyle(item).pointerEvents}})()`);
+  assert.equal(outlineGeometry.rail,84);
+  assert.ok(outlineGeometry.item<52&&outlineGeometry.line<34,'only the mark and annotation area is interactive');
+  assert.equal(outlineGeometry.row,16);
+  assert.deepEqual([outlineGeometry.railPointer,outlineGeometry.listPointer,outlineGeometry.itemPointer],['none','none','auto']);
+  const firstMark=await evaluate(`(()=>{const r=document.querySelector('.question-outline-line').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',...firstMark});
+  await waitFor("document.querySelector('.question-outline-item.hovered') === document.querySelector('.question-outline-item')");
+  assert.ok(await evaluate("parseFloat(document.querySelector('.question-outline-line').style.transform.match(/[0-9.]+/)[0]) > 1"));
+  await clickElement("document.querySelector('.question-outline-item')", false);
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: firstMark.x, y: firstMark.y + 16 });
+  await waitFor("document.querySelector('.question-outline-item.hovered') === document.querySelectorAll('.question-outline-item')[1]");
+  assert.equal(await evaluate("document.querySelector('.question-outline-item.selected')"), null);
+  const outlineCopyPoint = await evaluate(`(() => {
+    const text = document.querySelector('.polish-outline-copy').getBoundingClientRect();
+    const rail = document.querySelector('.question-outline').getBoundingClientRect();
+    return { x: rail.left + 10, y: text.top + text.height / 2 };
+  })()`);
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...outlineCopyPoint });
+  await waitFor("!document.querySelector('.question-outline-item.hovered') && document.querySelector('.question-outline-item.selected')");
+  assert.ok(await evaluate(`(() => {
+    const text = document.querySelector('.polish-outline-copy');
+    const right = document.caretRangeFromPoint(${outlineCopyPoint.x}, ${outlineCopyPoint.y});
+    const left = document.caretRangeFromPoint(${outlineCopyPoint.x - 55}, ${outlineCopyPoint.y});
+    return document.elementFromPoint(${outlineCopyPoint.x}, ${outlineCopyPoint.y}) === text
+      && text.contains(right?.startContainer) && text.contains(left?.startContainer)
+      && right.startOffset > left.startOffset;
+  })()`), 'the outline margin passes text selection hit testing through to the message');
+  console.log('Question outline: line-following highlight with narrow click targets passed');
   await evaluate("window.__businessTest.polish('group-policy')");
   await waitFor("document.querySelectorAll('.group-settings-radio input').length === 3");
   for(const theme of ['light','dark']) {

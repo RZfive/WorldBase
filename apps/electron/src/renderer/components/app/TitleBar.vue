@@ -55,7 +55,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 <template>
   <div class="titlebar" :class="{ windows: isWindows, floating: props.floating }">
     <div v-if="!isWindows" class="titlebar-controls traffic-controls">
-      <UiButton variant="ghost" size="window" class="titlebar-traffic close" @click="emit('close')" :title="$t('common.close')">
+      <UiButton variant="ghost" size="window" class="titlebar-traffic close" type="button" @click.stop="emit('close')" :title="$t('common.close')">
         <XIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
       </UiButton>
       <UiButton variant="ghost" size="window" class="titlebar-traffic minimize" @click="emit('minimize')" :title="$t('appShell.minimize')">
@@ -95,7 +95,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
       <UiButton variant="ghost" size="row" class="titlebar-win-button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
         <span class="titlebar-win-glyph" :class="props.isMaximized ? 'restore' : 'maximize'"></span>
       </UiButton>
-      <UiButton variant="ghost" size="row" class="titlebar-win-button close" @click="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
+      <UiButton variant="ghost" size="row" class="titlebar-win-button close" type="button" @click.stop="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
         <span class="titlebar-win-close">×</span>
       </UiButton>
     </div>

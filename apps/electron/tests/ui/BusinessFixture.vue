@@ -4,6 +4,7 @@ import AISettings from "../../src/renderer/components/settings/AISettings.vue";
 import ExecutionPanel from "../../src/renderer/components/settings/ExecutionPanel.vue";
 import ConfirmDialog from "../../src/renderer/components/launchpad/ConfirmDialog.vue";
 import EmptyStateSuggestions from "../../src/renderer/components/chat/messages/EmptyStateSuggestions.vue";
+import QuestionOutline from "../../src/renderer/components/chat/messages/QuestionOutline.vue";
 import { DEFAULT_DAILY_SUGGESTION_PREFERENCES, type DailySuggestionSnapshot, type WorkSuggestion } from "../../src/shared/daily-suggestion-types";
 const suggestions = ref(false);
 const picked = ref('');
@@ -39,6 +40,7 @@ import OnlineGroupSettingsDialog from '../../src/renderer/components/chat/layout
 import type { OnlineGroup, OnlineGroupIdentity } from '../../src/shared/online-group-types';
 import ProviderModelDropdown from '../../src/renderer/components/chat/layout/ProviderModelDropdown.vue';
 import TitleBar from '../../src/renderer/components/app/TitleBar.vue';
+import DockBar from '../../src/renderer/components/app/DockBar.vue';
 import WorkspacePanel from '../../src/renderer/components/workspace/WorkspacePanel.vue';
 import { EMOJI_ICON_NAMES, UI_ICON_CHOICES } from '../../src/renderer/lib/ui-icons';
 const headerGroup: AgentGroupDefinition = {id:'header-group',name:'群聊',coordinatorAgentId:'',memberAgentIds:[],maxRounds:0,maxParallelWorkers:0,sharedMemoryScopes:[],visibility:'summary_only',createdAt:'',updatedAt:''};
@@ -68,6 +70,11 @@ const sidebarItems = Array.from({ length: 60 }, (_, index) => ({
   id: `ui-conversation-${index}`,
   title: `Conversation ${index + 1}`,
   isActive: index === 0,
+}));
+const outlineQuestions = Array.from({ length: 8 }, (_, index) => ({
+  key: `outline-${index}`,
+  messageIndex: index,
+  excerpt: `问题 ${index + 1}`,
 }));
 const groupReply=ref<{author:string;text:string}|null>(null);
 const messageGroupMode=ref(true);
@@ -134,12 +141,17 @@ onMounted(() => {
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy-member'" :open="true" :group="memberSettingsGroup" :identity="settingsIdentity" />
+  <div v-else-if="polishPage === 'outline'" class="polish-outline">
+    <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>
+    <QuestionOutline :questions="outlineQuestions" />
+  </div>
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
     <div class="motion-chat"><div class="motion-header">工具栏</div><div class="motion-text" :style="{width: `calc(100vw - ${drawerOpen ? 360 : 0}px - 40px)`}">{{ '聊天内容 '.repeat(80) }}</div><div class="motion-composer">输入框</div></div>
     <WorkspacePanel :visible="drawerOpen" :tabs="[]" :workspace-width="360" @close="drawerOpen=false" />
   </div>
   <div v-else-if="polishPage === 'island'" class="island-regression">
+    <DockBar current-view="chat" :show-launchpad="false" :running-apps="new Map()" :pinned-apps="[]" :embedded-project-id="null" />
     <TitleBar floating view-label="对话" :context-title="longIslandTitle ? '很长的对话标题'.repeat(30) : '新对话'" @close="windowEvents.close++" @minimize="windowEvents.minimize++" @maximize="windowEvents.maximize++" />
     <div class="island-body"><button class="island-underlay" @click="windowEvents.underlay++">底层操作</button></div>
   </div>
@@ -190,6 +202,7 @@ onMounted(() => {
 </style>
 
 <style>.polish-full-sidebar {display:flex;width:260px;height:100%;background:var(--ui-canvas);}</style>
+<style>.polish-outline {position:relative;width:100%;height:100%;background:var(--ui-canvas);}.polish-outline-copy {position:absolute;right:30px;top:50%;transform:translateY(-50%);color:var(--ui-ink);user-select:text;}</style>
 <style>.icon-regression {display:flex;flex-wrap:wrap;gap:16px;padding:32px;align-content:start;background:var(--ui-canvas);height:100%;color:var(--ui-ink);}.svg-choice {font-size:24px;}.legacy-icon {font-size:13px;}.icon-user-content {width:100%;}</style>
-<style>.island-regression {position:relative;height:100%;background:var(--ui-canvas);}.island-body {position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
+<style>.island-regression {--dock-width:56px;--dock-top-inset:86px;display:flex;position:relative;height:100%;background:var(--ui-canvas);}.island-body {flex:1;position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
 <style>.workspace-motion {position:relative;display:grid;grid-template-columns:minmax(640px,1fr) minmax(0,auto);height:100%;overflow:hidden;background:var(--ui-canvas);}.workspace-motion .motion-chat {grid-column:1;grid-row:1;min-width:0;overflow:hidden;}.motion-header,.motion-composer {width:100%;height:48px;background:var(--ui-composer);}.motion-text {margin:20px;}.motion-composer {position:absolute;bottom:0;width:inherit;}.workspace-motion .workspace-panel {grid-column:2;grid-row:1;justify-self:end;}</style>
