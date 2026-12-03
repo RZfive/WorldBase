@@ -2811,6 +2811,7 @@ const enUS: MessageSchema = {
     inviteMembers: 'Invite members',
     confirmLeave: 'Leave this online group? Local chat and file caches will be removed.',
     toolApprovalsPending: '{count} tool actions are awaiting authorization',
+    imagePreviewLoading: 'Loading image preview…',
     downloading: 'Downloading…',
     download: 'Download',
     displayName: 'Display name',

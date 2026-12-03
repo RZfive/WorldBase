@@ -2809,6 +2809,7 @@ const zhCN = {
     inviteMembers: '邀请成员',
     confirmLeave: '确定退出这个在线群组？本机将删除该群的聊天与附件缓存。',
     toolApprovalsPending: '{count} 项工具操作等待授权',
+    imagePreviewLoading: '图片预览加载中…',
     downloading: '下载中…',
     download: '下载',
     displayName: '我的显示名',
