@@ -27,7 +27,7 @@ import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
 import type { AgentGroupDefinition } from '../../src/shared/agent-workspace-types';
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
-import type { ChatMessage } from '../../src/renderer/components/chat/types';
+import type { ChatMessage, ChatMessageBlock } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
 import ImageStudio from '../../src/renderer/components/studio/ImageStudio.vue';
 import ScheduledTasksPanel from '../../src/renderer/components/settings/ScheduledTasksPanel.vue';
@@ -80,6 +80,16 @@ const groupReply=ref<{author:string;text:string}|null>(null);
 const messageGroupMode=ref(true);
 const visibleReadIds=ref<string[]>([]);
 const groupMessageList=ref<InstanceType<typeof MessageList>|null>(null);
+const reportText = '## 调查结果\n\n| 内容 | 状态 |\n| --- | --- |\n| 报告 | 完成 |';
+const reportToolBlock = (id: string): ChatMessageBlock => ({
+  id, kind: 'tool', toolRun: { id, name: 'write_project_file', status: 'completed', progress: [] },
+});
+const reportMessages = ref<ChatMessage[]>([{
+  id: 'report-message', role: 'assistant', content: reportText,
+  blocks: [reportToolBlock('collect-inputs'), { id: 'report-text', kind: 'content', content: reportText }],
+}]);
+const reportLoading = ref(true);
+const openedReportFile = ref('');
 const groupMessages=ref<ChatMessage[]>([
  ...Array.from({length:8},(_,index)=>({role:'assistant',speakerKind:'agent' as const,id:`history-${index}`,content:'历史 Agent 消息，用于验证滚动定位。'.repeat(8)})),
  {role:'assistant',id:'online:remote',speakerKind:'human',speakerName:'远端成员',content:'真人消息气泡',online:{groupId:'ui-group',messageId:'remote',senderPeerId:'peer-ui',receipts:[]},blocks:[{id:'remote-content',kind:'content',content:'真人消息气泡'},{id:'remote-image',kind:'online_group_attachment',groupId:'ui-group',attachment:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}}]},
@@ -103,6 +113,18 @@ onMounted(() => {
       attachmentNames: () => [...attachmentNames.value],
       events: () => ({...events.value}),
       loading: (value: boolean) => { composerLoading.value = value },
+      addReportTool: () => { reportMessages.value[0].blocks?.push(reportToolBlock('write-report')); },
+      finishReport: () => {
+        const message = reportMessages.value[0];
+        const summary = '## 任务小结\n\n已生成报告。';
+        message.blocks?.push(
+          { id: 'report-file', kind: 'file_preview', filePath: '/tmp/report.md', lineCount: 6, added: 6, removed: 0, active: false },
+          { id: 'report-summary', kind: 'content', content: summary },
+        );
+        message.content = `${reportText}\n\n${summary}`;
+        reportLoading.value = false;
+      },
+      openedReportFile: () => openedReportFile.value,
       groupBottom:()=>groupMessageList.value?.scrollToBottom(),
       appendGroupMessage:(sent=false)=>{
         groupMessages.value.push({role:sent?'user':'assistant',id:`appended-${groupMessages.value.length}`,content:sent?'新发出的消息':'后台新消息',speakerKind:sent?'human':'agent'});
@@ -138,6 +160,9 @@ onMounted(() => {
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
     <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @reply-message="message=>{groupReply={author:message.speakerName||'',text:String(message.content)}}" @read-online-messages="ids=>visibleReadIds=ids" />
     <ChatInput v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
+  </div>
+  <div v-else-if="polishPage === 'report-output'" class="group-messages-fixture chat-main">
+    <MessageList :messages="reportMessages" :is-loading="reportLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" @open-file-path="openedReportFile = $event" />
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy-member'" :open="true" :group="memberSettingsGroup" :identity="settingsIdentity" />

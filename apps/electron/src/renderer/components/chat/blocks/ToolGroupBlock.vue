@@ -2,69 +2,39 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoomReplyStatus } from '../../../../shared/agent-workspace-types.js'
-import type { AnnotationAnchor, ChatMessageBlock, MessageAnnotation } from '../types'
+import type { ChatMessageBlock } from '../types'
 import {
-  collapseWhitespace,
   deriveWorkGroupStatus,
   formatElapsedDuration,
-  getContentText,
   getToolRunDisplayName,
   type WorkGroupToolCounts
 } from '../message-utils'
-import type { WorkBurstEntry } from '../message-segments'
+import type { WorkBurstBlock, WorkBurstEntry } from '../message-segments'
 import { formatProgressEntry } from '../progress-i18n'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ToolRunBlock from './ToolRunBlock.vue'
 import WebSearchBlock from './WebSearchBlock.vue'
 import WebFetchBlock from './WebFetchBlock.vue'
-import FilePreviewBlock from './FilePreviewBlock.vue'
-import ContentBlock from './ContentBlock.vue'
 import WorkActivityTicker from './WorkActivityTicker.vue'
 
 type ThinkingBlockModel = Extract<ChatMessageBlock, { kind: 'thinking' }>
 type ToolBlockModel = Extract<ChatMessageBlock, { kind: 'tool' }>
-type WebSearchBlockModel = Extract<ChatMessageBlock, { kind: 'web_search' }>
-type WebFetchBlockModel = Extract<ChatMessageBlock, { kind: 'web_fetch' }>
-type FilePreviewBlockModel = Extract<ChatMessageBlock, { kind: 'file_preview' }>
-type ContentBlockModel = Extract<ChatMessageBlock, { kind: 'content' }>
-type GroupBlock = ThinkingBlockModel | ToolBlockModel | WebSearchBlockModel | WebFetchBlockModel | FilePreviewBlockModel | ContentBlockModel
 
 const props = withDefaults(defineProps<{
-  /** Work-summary members with their original block index (for image/annotation anchoring). */
   entries: WorkBurstEntry[]
   /** Whether the owning message is the currently streaming one. */
   messageStreaming?: boolean
   roomStatus?: RoomReplyStatus
-  role?: string
-  messageIndex?: number
-  messageText?: string
-  annotations?: MessageAnnotation[]
 }>(), {
-  messageStreaming: false,
-  role: 'assistant',
-  messageIndex: -1,
-  messageText: '',
-  annotations: undefined
+  messageStreaming: false
 })
 
 const emit = defineEmits<{
-  (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
-  (e: 'openMermaidPreview', code: string): void
-  (e: 'removeAnnotation', annotationId: string): void
-  (e: 'openAnnotationThread', payload: { annotationId: string; anchor: AnnotationAnchor }): void
   (e: 'openFilePath', filePath: string): void
 }>()
 
 const { t } = useI18n()
-
-// Codex-style work summary: consecutive thinking + tool + web result runs —
-// plus the narration between tool calls — collapse into ONE row — live
-// seconds while working, frozen total once settled — expanding to the full
-// trace (narration paragraphs, thinking pills, per-tool rows and web result
-// cards) underneath. The collapsed row's only live signal is the activity
-// ticker: the current tool call or the streaming narration text.
-const MAX_ACTIVITY_TEXT_LENGTH = 320
 
 // The parent only marks the trailing group of the streaming message as live,
 // so the whole final work row keeps its live timer until the turn settles.
@@ -108,14 +78,13 @@ onBeforeUnmount(() => {
   }
 })
 
-function getBlockStartedAt (block: GroupBlock): number | undefined {
+function getBlockStartedAt (block: WorkBurstBlock): number | undefined {
   if (block.kind === 'tool') return block.toolRun.startedAt
   if (block.kind === 'thinking') return block.startedAt
-  if (block.kind === 'content') return block.startedAt
   return undefined
 }
 
-function getBlockEndedAt (block: GroupBlock): number | undefined {
+function getBlockEndedAt (block: WorkBurstBlock): number | undefined {
   if (block.kind === 'tool') return block.toolRun.endedAt
   if (block.kind === 'thinking') return block.endedAt
   return undefined
@@ -156,9 +125,6 @@ function toolLabel (block: ToolBlockModel): string {
   return display
 }
 
-// Collapsed-row activity: the running call first, then the freshest narration,
-// then the most recent settled action. Streaming text is capped so a long
-// paragraph does not force a giant marquee.
 const activityText = computed(() => {
   for (let index = props.entries.length - 1; index >= 0; index -= 1) {
     const block = props.entries[index].block
@@ -172,23 +138,9 @@ const activityText = computed(() => {
 
   for (let index = props.entries.length - 1; index >= 0; index -= 1) {
     const block = props.entries[index].block
-    if (block.kind !== 'content') continue
-    const text = collapseWhitespace(getContentText(block.content)).trim()
-    if (!text) continue
-    if (text.length <= MAX_ACTIVITY_TEXT_LENGTH) return text
-    // Live output must keep moving after it passes the cap; settled rows read
-    // better from the beginning of the narration.
-    return isActive.value
-      ? `…${text.slice(-MAX_ACTIVITY_TEXT_LENGTH)}`
-      : `${text.slice(0, MAX_ACTIVITY_TEXT_LENGTH)}…`
-  }
-
-  for (let index = props.entries.length - 1; index >= 0; index -= 1) {
-    const block = props.entries[index].block
-    if (block.kind === 'thinking' || block.kind === 'content') continue
+    if (block.kind === 'thinking') continue
     if (block.kind === 'web_search') return `${t('chatUi.toolVerbWebSearch')} ${block.query}`.trim()
     if (block.kind === 'web_fetch') return `${t('chatUi.toolVerbFetch')} ${block.result.url || block.query || ''}`.trim()
-    if (block.kind === 'file_preview') return `${t('chatUi.toolVerbWrite')} ${block.filePath}`.trim()
     return toolLabel(block)
   }
 
@@ -233,9 +185,6 @@ function isInnerThinkingStreaming (block: ThinkingBlockModel, index: number): bo
   return index === props.entries.length - 1
 }
 
-function isInnerContentStreaming (block: ContentBlockModel, index: number): boolean {
-  return props.messageStreaming && block.kind === 'content' && index === props.entries.length - 1
-}
 </script>
 
 <template>
@@ -272,32 +221,6 @@ function isInnerContentStreaming (block: ContentBlockModel, index: number): bool
             :block="entry.block"
             class="tool-group-item"
           />
-          <FilePreviewBlock
-            v-else-if="entry.block.kind === 'file_preview'"
-            :block="entry.block"
-            class="tool-group-item"
-          />
-          <!-- ContentBlock has a fragment root (output + teleport), so it cannot
-               inherit the narration class directly; wrap it to keep the muted
-               trace styling. -->
-          <div
-            v-else-if="entry.block.kind === 'content'"
-            class="tool-group-item tool-group-narration"
-          >
-            <ContentBlock
-              :block="entry.block"
-              :role="role"
-              :message-index="messageIndex"
-              :block-index="entry.blockIndex"
-              :is-streaming-block="isInnerContentStreaming(entry.block, index)"
-              :message-text="messageText"
-              :annotations="annotations"
-              @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
-              @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
-              @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
-              @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
-            />
-          </div>
           <ToolRunBlock
             v-else-if="entry.block.kind === 'tool'"
             :block="entry.block"
@@ -333,15 +256,4 @@ function isInnerContentStreaming (block: ContentBlockModel, index: number): bool
   min-width: 0;
 }
 
-/* Narration folded into the trace reads as commentary, not as the answer —
-   keep it visually quieter than the trailing content block outside. */
-.tool-group-narration {
-  @apply text-ui-caption text-muted-foreground;
-}
-
-/* Narration snippets are not standalone answers; per-paragraph export
-   actions would clutter the expanded trace. */
-.tool-group-narration :deep(.message-export-bar) {
-  display: none;
-}
 </style>

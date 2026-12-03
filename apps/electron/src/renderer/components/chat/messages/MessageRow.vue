@@ -69,17 +69,6 @@ function isStreamingAssistant (): boolean {
   return !props.msg.roomReplyStatus && props.isLoading && props.msg.role === 'assistant' && props.index === props.latestAssistantMessageIndex
 }
 
-function getLastContentBlockIndex (blocks: ChatMessageBlock[]): number {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    if (blocks[i].kind === 'content') return i
-  }
-  return -1
-}
-
-function isStreamingContentBlock (blockIndex: number, blocks: ChatMessageBlock[]): boolean {
-  return isStreamingAssistant() && blockIndex === getLastContentBlockIndex(blocks)
-}
-
 function hasRenderableBlock (block: ChatMessageBlock): boolean {
   if (block.kind === 'content') return hasRenderableContent(block.content)
   if (block.kind === 'thinking') return block.text.trim().length > 0
@@ -106,7 +95,9 @@ function getMessageText (): string {
 
 const blocks = computed(() => getBlocks())
 const isStreamingAssistantMessage = computed(() => isStreamingAssistant())
-const lastContentBlockIndex = computed(() => getLastContentBlockIndex(blocks.value))
+const streamingContentBlockIndex = computed(() => (
+  isStreamingAssistantMessage.value && blocks.value.at(-1)?.kind === 'content' ? blocks.value.length - 1 : -1
+))
 const messageText = computed(() => getMessageText())
 const roomReplyStatus = computed(() => {
   const status = props.msg.roomReplyStatus
@@ -123,21 +114,7 @@ const roomReplyStatusLabel = computed(() => {
   }
 })
 
-/**
- * Codex-style work summary: consecutive thinking + tool + web result runs plus
- * settled "已写入" file rows collapse into ONE row (live seconds while working,
- * frozen total once settled), expanding to the full trace inside — narration,
- * thinking pills, per-tool rows, web result cards and written-file rows.
- * Assistant narration is folded into the summary while the turn runs and
- * expands to show it from there; trailing output with no work after it is
- * released outside once the turn settles, so the final answer never stays
- * hidden in the group. While the latest assistant message streams, live
- * content defaults into the group so text never appears outside and then jumps
- * into the summary; the group holds live activity. The transform lives in
- * message-segments.ts so it stays unit-testable.
- */
 const renderSegments = computed(() => buildRenderSegments(blocks.value, {
-  streaming: isStreamingAssistantMessage.value,
   roomReply: Boolean(props.msg.roomReplyStatus)
 }))
 const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value === 'running') || isStreamingAssistantMessage.value)
@@ -205,14 +182,6 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               :entries="segment.groupEntries"
               :message-streaming="isWorkStreaming && segmentIndex === lastGroupSegmentIndex"
               :room-status="roomReplyStatus"
-              :role="props.msg.role"
-              :message-index="props.index"
-              :message-text="messageText"
-              :annotations="props.msg.annotations"
-              @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
-              @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
-              @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
-              @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
               @open-file-path="filePath => emit('openFilePath', filePath)"
             />
 
@@ -302,12 +271,12 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               />
 
               <ContentBlock
-                v-else-if="segment.block.kind === 'content' && (hasRenderableBlock(segment.block) || (isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex))"
+                v-else-if="segment.block.kind === 'content' && (hasRenderableBlock(segment.block) || segment.blockIndex === streamingContentBlockIndex)"
                 :block="segment.block"
                 :role="isHumanMessage ? 'user' : props.msg.role"
                 :message-index="props.index"
                 :block-index="segment.blockIndex"
-                :is-streaming-block="isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex"
+                :is-streaming-block="segment.blockIndex === streamingContentBlockIndex"
                 :message-text="messageText"
                 :annotations="props.msg.annotations"
                 @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"

@@ -874,6 +874,23 @@ try {
       && right.startOffset > left.startOffset;
   })()`), 'the outline margin passes text selection hit testing through to the message');
   console.log('Question outline: line-following highlight with narrow click targets passed');
+  await evaluate("window.__businessTest.polish('report-output')");
+  const reportRow = "document.querySelector('[data-message-id=report-message]')";
+  const reportOutput = `${reportRow}?.querySelector('.message-flow > .message-output[data-block-index="1"]')`;
+  await waitFor(`${reportOutput}?.matches('.streaming') && ${reportOutput}.querySelector('table')`);
+  await evaluate(`window.__reportOutput = ${reportOutput}; window.__businessTest.addReportTool()`);
+  await waitFor(`${reportRow}.querySelectorAll('.message-flow > .tool-group').length === 2`);
+  assert.ok(await evaluate(`${reportOutput} === window.__reportOutput && !window.__reportOutput.matches('.streaming') && window.__reportOutput.querySelector('.message-export-bar')`));
+  await evaluate('window.__businessTest.finishReport()');
+  await waitFor(`${reportRow}.querySelector('.message-flow > .file-preview-row:not(:disabled)')`);
+  assert.deepEqual(await evaluate(`Array.from(${reportRow}.querySelector('.message-flow').children, element => element.matches('.tool-group')
+    ? element.querySelector('.execution-summary').getAttribute('aria-expanded')
+    : element.querySelector('h2')?.textContent || element.dataset.filePath)`), ['false', '调查结果', 'false', '/tmp/report.md', '任务小结']);
+  await clickElement(`${reportRow}.querySelector('.file-preview-row')`);
+  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/tmp/report.md');
+  await clickElement(`${reportRow}.querySelector('.tool-group > .execution-summary')`);
+  await waitFor(`${reportRow}.querySelector('.tool-group .execution-body') && ${reportOutput} === window.__reportOutput`);
+  console.log('Chat output: streamed report, collapsed tools, clickable file and final summary passed');
   await evaluate("window.__businessTest.polish('group-policy')");
   await waitFor("document.querySelectorAll('.group-settings-radio input').length === 3");
   for(const theme of ['light','dark']) {

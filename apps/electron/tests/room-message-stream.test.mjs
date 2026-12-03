@@ -194,7 +194,7 @@ test('the room activity stays in one disclosure above the final answer', async c
   const message = fixture.messages.value[1]
   stream.emit(memberStatus('running'))
 
-  const live = buildRenderSegments(message.blocks, { roomReply: true, streaming: true })
+  const live = buildRenderSegments(message.blocks, { roomReply: true })
   assert.equal(live.length, 1)
   assert.equal(live[0].type, 'group')
   assert.equal(live[0].block.endedAt, undefined)

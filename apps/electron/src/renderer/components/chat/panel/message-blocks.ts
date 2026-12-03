@@ -318,9 +318,8 @@ export function appendFinalContentBlock (message: ChatMessage, finalContent: Mes
     }
 
     // Providers can deliver answer text only in the final event. If the last
-    // content block sits before tool/web work, folding the answer into it
-    // would hide the answer inside the work summary — append a new trailing
-    // block so it is released outside after the turn settles.
+    // content block sits before tool/web work, append the answer after that
+    // work to preserve the order of the conversation.
     const lastContentBlock = [...blocks].reverse().find((block): block is Extract<ChatMessageBlock, { kind: 'content' }> => block.kind === 'content')
     if (lastContentBlock) {
       const lastContentIndex = blocks.indexOf(lastContentBlock)
