@@ -2873,9 +2873,9 @@ onUnmounted(() => {
   clip-path: none;
 }
 
-.chat-shell-full :deep(.conversation-sidebar-shell:not(.collapsed)),
-.chat-shell-full :deep(.conv-sidebar) {
+.chat-shell-full :deep(.conversation-sidebar-shell) {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
+  corner-shape: round;
 }
 
 /* Round the message surface and each blur layer separately so the header's

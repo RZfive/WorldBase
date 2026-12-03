@@ -82,8 +82,15 @@ test('chat header identity text keeps its original non-blended styling', async (
   assert.ok(chatHeader.indexOf('class="header-online-group-tag"') < chatHeader.indexOf('class="header-meta-separator"'))
 })
 
-test('collapsed chat keeps its top-left glass corner rounded', async () => {
-  const app = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+test('the sidebar and collapsed chat keep their glass corners rounded', async () => {
+  const [app, chatPanel] = await Promise.all([
+    readFile(new URL('../src/App.vue', import.meta.url), 'utf8'),
+    readFile(chatPanelUrl, 'utf8')
+  ])
+  const shellSelector = '.chat-shell-full :deep(.conversation-sidebar-shell)'
+  assert.match(cssRule(app, shellSelector), /border-radius:\s*var\(--app-frame-corner-radius\)\s+0\s+0\s+var\(--app-frame-corner-radius\)/)
+  assert.match(cssRule(app, shellSelector), /corner-shape:\s*round/)
+  assert.match(cssRule(chatPanel, '.conv-sidebar'), /border-radius:\s*var\(--app-frame-corner-radius,/)
   const selector = '.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .header-backdrop > span)'
   assert.match(cssRule(app, selector), /border-radius:\s*var\(--app-frame-corner-radius\)\s+0\s+0\s+0/)
   assert.match(cssRule(app, selector), /corner-shape:\s*var\(--ui-corner-shape\)/)
@@ -153,10 +160,9 @@ test('the member list has no title bar of its own and folds through the human ca
   // A hairline that takes no width: the folded panel is exactly zero wide.
   assert.doesNotMatch(cssRule(members, '.group-members-panel'), /border-left/)
 
-  // On a fold trigger the pencil edits the identity on its own; a click
-  // anywhere else on the card folds, and the avatar and name are plain text.
-  assert.match(identityCard, /@click\.stop="emit\('edit'\)"/)
-  assert.match(identityCard, /:is="editOnClick \? 'button' : 'span'"/)
+  assert.match(identityCard, /:is="avatarEditable \? 'button' : 'span'"/)
+  assert.match(identityCard, /@click="onAvatarClick"/)
+  assert.match(identityCard, /if \(!avatarEditable\.value\) return\s+event\.stopPropagation\(\)\s+emit\('edit'\)/)
   assert.match(identityCard, /@keydown\.enter\.self\.prevent="props\.toggleable && emit\('toggle'\)"/)
 })
 

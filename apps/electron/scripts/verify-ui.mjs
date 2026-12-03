@@ -1073,14 +1073,36 @@ try {
   assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'12px',filter:'none',layers:true});
   for (const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(80);
-    const memberStyle=await evaluate("(()=>{const row=document.querySelector('.fixture-members .identity-card.list'),edit=row.querySelector('.identity-edit-hint'),presence=row.querySelector('.identity-presence');return {border:getComputedStyle(row).borderTopWidth,height:row.getBoundingClientRect().height,avatar:row.querySelector('.identity-avatar').getBoundingClientRect().width,editBackground:getComputedStyle(edit).backgroundColor,editBorder:getComputedStyle(edit).borderTopWidth,badgeBackground:getComputedStyle(presence).backgroundColor,secondRow:presence.getBoundingClientRect().top>row.querySelector('.identity-name').getBoundingClientRect().bottom}})()");
+    const memberStyle=await evaluate(`(() => {
+      const [ownRow, otherRow] = document.querySelectorAll('.fixture-members .identity-card.list');
+      const presence = ownRow.querySelector('.identity-presence');
+      const ownCaret = ownRow.querySelector('.identity-fold-caret');
+      const otherCaret = otherRow.querySelector('.identity-fold-caret');
+      return {
+        border: getComputedStyle(ownRow).borderTopWidth,
+        height: ownRow.getBoundingClientRect().height,
+        avatar: ownRow.querySelector('button.identity-avatar-edit').getBoundingClientRect().width,
+        alignedCarets: ownCaret.getBoundingClientRect().right === otherCaret.getBoundingClientRect().right,
+        badgeBackground: getComputedStyle(presence).backgroundColor,
+        secondRow: presence.getBoundingClientRect().top > ownRow.querySelector('.identity-name').getBoundingClientRect().bottom
+      };
+    })()`);
     assert.equal(memberStyle.border,'0px');assert.ok(memberStyle.height<=60);assert.equal(memberStyle.avatar,32);
-    assert.equal(memberStyle.editBorder,'0px');assert.equal(memberStyle.editBackground,'rgba(0, 0, 0, 0)');
+    assert.equal(memberStyle.alignedCarets,true);
     assert.notEqual(memberStyle.badgeBackground,'rgba(0, 0, 0, 0)');assert.equal(memberStyle.secondRow,true);
     await capturePolish(`member-list-${theme}`);
   }
-  await clickElement("document.querySelector('.fixture-members .identity-edit-hint')");
+  const memberAvatar = "document.querySelector('.fixture-members .identity-avatar-edit')";
+  const pencilOpacity = `getComputedStyle((${memberAvatar}).querySelector('.identity-avatar-pencil')).opacity`;
+  await hoverElement("document.querySelector('.fixture-members .identity-name')");
+  await waitFor(`${pencilOpacity} === '0'`);
+  await hoverElement(memberAvatar);
+  await waitFor(`${pencilOpacity} === '1'`);
+  await clickElement(memberAvatar);
   assert.equal(await evaluate('window.__businessTest.memberEdits()'),1);
+  assert.equal(await evaluate(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded')`),'true');
+  await clickElement("document.querySelector('.fixture-members .identity-name')");
+  await waitFor(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
   await evaluate("window.__businessTest.polish('group-messages')");
@@ -1275,6 +1297,33 @@ try {
   }
   console.log('Workspace drawer: nonlinear open/close, smooth chat boundary/header and immediate stable text width passed');
   console.log('Polish: sidebar actions, shared groups, composer focus and send, search variant, studio segments/stepper, scheduled fonts/surfaces, online layout and close passed');
+
+  await evaluate('window.__mountChatShell()');
+  await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
+  for (const collapsed of [true, false]) {
+    const frames = await evaluate(`new Promise(resolve => {
+      const shell = document.querySelector('.conversation-sidebar-shell');
+      const frames = [];
+      const start = performance.now();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify('\\')}, metaKey: true }));
+      function sample(time) {
+        const style = getComputedStyle(shell);
+        const list = shell.querySelector('.conv-sidebar');
+        frames.push({
+          width: shell.getBoundingClientRect().width,
+          rounded: parseFloat(style.borderTopLeftRadius) > 0 && parseFloat(style.borderBottomLeftRadius) > 0,
+          listRounded: !list || parseFloat(getComputedStyle(list).borderTopLeftRadius) > 0
+        });
+        if (time - start < 320) requestAnimationFrame(sample);
+        else resolve(frames);
+      }
+      requestAnimationFrame(sample);
+    })`);
+    assert.ok(frames.some(frame => frame.width > 0 && frame.width < 260), 'sidebar resizes across intermediate frames');
+    assert.ok(frames.every(frame => frame.rounded && frame.listRounded), 'sidebar and list keep rounded corners throughout the transition');
+    assert.equal(frames.at(-1).width, collapsed ? 0 : 260);
+  }
+  console.log('Chat sidebar: rounded throughout collapse and expansion');
 
 } catch (error) {
   console.error(error);

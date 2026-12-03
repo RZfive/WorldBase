@@ -38,14 +38,20 @@ const emit = defineEmits<{
   (e: 'toggle'): void
 }>()
 
-// On a toggleable card a click belongs to the fold, so editing the identity is
-// reached through the pencil alone instead of the avatar and name.
-const editOnClick = computed(() => Boolean(props.editable) && !props.toggleable)
+const editOnAvatar = computed(() => Boolean(props.editable) && props.tone === 'list')
+const editOnClick = computed(() => Boolean(props.editable) && !props.toggleable && props.tone !== 'list')
+const avatarEditable = computed(() => editOnAvatar.value || editOnClick.value)
 
 const background = computed(() => props.tone === 'list' ? 'transparent' : props.tone === 'plain' ? 'var(--ui-field)' : onlineGroupBackgroundGradient(props.profile.background))
 const avatarText = computed(() => props.profile.avatar?.trim() || profileInitial(props.profile.displayName))
 const visibleTags = computed(() => (props.profile.tags || []).slice(0, props.compact ? 2 : 4))
 const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).length - visibleTags.value.length))
+
+function onAvatarClick (event: MouseEvent): void {
+  if (!avatarEditable.value) return
+  event.stopPropagation()
+  emit('edit')
+}
 </script>
 
 <template>
@@ -67,15 +73,18 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
     @keydown.space.self.prevent="props.toggleable && emit('toggle')"
   >
     <component
-      :is="editOnClick ? 'button' : 'span'"
+      :is="avatarEditable ? 'button' : 'span'"
       class="identity-avatar"
+      :class="{ 'identity-avatar-edit': editOnAvatar }"
       :style="props.tone === 'list' ? {background: onlineGroupBackgroundGradient(props.profile.background)} : undefined"
-      :type="editOnClick ? 'button' : undefined"
-      :title="props.tone === 'list' ? props.profile.displayName : editOnClick ? $t('onlineGroups.editIdentity') : undefined"
-      @click="editOnClick && emit('edit')"
+      :type="avatarEditable ? 'button' : undefined"
+      :title="avatarEditable ? $t('onlineGroups.editIdentity') : props.tone === 'list' ? props.profile.displayName : undefined"
+      :aria-label="editOnAvatar ? $t('onlineGroups.editIdentity') : undefined"
+      @click="onAvatarClick"
     >
       <img v-if="avatarText.startsWith('data:image/')" :src="avatarText" alt="" />
       <span v-else><UiIconText :text="avatarText" /></span>
+      <span v-if="editOnAvatar" class="identity-avatar-pencil" aria-hidden="true"><UiIcon name="pencil" /></span>
     </component>
     <div class="identity-main">
       <div class="identity-name-row">
@@ -121,7 +130,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
       </svg>
     </span>
     <UiButton variant="ghost" size="icon-xs"
-      v-if="props.editable"
+      v-if="props.editable && props.tone !== 'list'"
       type="button"
       class="identity-edit-hint"
       :title="$t('onlineGroups.editIdentity')"
@@ -221,6 +230,23 @@ button.identity-avatar {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.identity-avatar-edit {
+  position: relative;
+}
+.identity-avatar-pencil {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ui-surface) 85%, transparent);
+  color: var(--ui-ink);
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+.identity-avatar-edit:hover .identity-avatar-pencil,
+.identity-avatar-edit:focus-visible .identity-avatar-pencil {
+  opacity: 1;
 }
 .identity-main {
   display: flex;

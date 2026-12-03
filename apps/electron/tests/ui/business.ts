@@ -33,6 +33,7 @@ Object.assign(window, {
     saveOnlineGroupIdentity: async (value: object) => {Object.assign(onlineState.identity,value);return structuredClone(onlineState)},
     refreshOnlineGroups: async () => structuredClone(onlineState),
     onOnlineGroupsChanged: () => () => {},
+    setOnlineGroupViewed: async () => {},
     listScheduledTasks: async () => [],
     listScheduledTaskReports: async () => [],
     listSkills: async () => [],
@@ -50,4 +51,13 @@ Object.assign(window, {
   },
 });
 i18n.global.locale.value = "zh-CN";
-createApp(BusinessFixture).use(i18n).mount("#app");
+const businessApp = createApp(BusinessFixture).use(i18n);
+businessApp.mount("#app");
+Object.assign(window, {
+  async __mountChatShell() {
+    const { default: App } = await import("../../src/App.vue");
+    localStorage.setItem("chat-conversation-sidebar-collapsed", "false");
+    businessApp.unmount();
+    createApp(App).use(i18n).mount("#app");
+  },
+});

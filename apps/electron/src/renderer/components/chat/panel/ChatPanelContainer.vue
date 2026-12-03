@@ -2587,6 +2587,7 @@ watch(
 }
 
 .conversation-sidebar-shell {
+  --conversation-sidebar-morph-duration: 0.24s;
   position: relative;
   z-index: 20;
   width: 260px;
@@ -2595,7 +2596,8 @@ watch(
   display: flex;
   isolation: isolate;
   @apply [background:var(--app-chat-list-surface)];
-  transition: width 0.22s ease, flex-basis 0.22s ease;
+  transition: width var(--conversation-sidebar-morph-duration) var(--ease-out),
+    flex-basis var(--conversation-sidebar-morph-duration) var(--ease-out);
   /*
    * Own compositing layer, same reason as .chat-header: while a conversation
    * streams, the message list repaints every flush and those GPU layer
@@ -2610,6 +2612,11 @@ watch(
   width: 0;
   flex-basis: 0;
   overflow: visible;
+}
+
+.conv-sidebar {
+  border-radius: var(--app-frame-corner-radius, 0px) 0 0 var(--app-frame-corner-radius, 0px);
+  corner-shape: round;
 }
 
 /* ---- Collapsed state: floating glass capsule (design v1.7) ----
@@ -2658,14 +2665,9 @@ watch(
   width: 260px;
   transform-origin: 30px 50%;
   pointer-events: none;
-}
-
-.conv-sidebar.conv-morph-leave-active {
-  transition: opacity 0.2s ease, transform 0.24s var(--ease-out), border-radius 0.24s var(--ease-out);
-}
-
-.conv-sidebar.conv-morph-enter-active {
-  transition: opacity 0.18s ease, transform 0.24s var(--ease-out), border-radius 0.24s var(--ease-out);
+  transition: opacity 0.18s ease,
+    transform var(--conversation-sidebar-morph-duration) var(--ease-out),
+    border-radius var(--conversation-sidebar-morph-duration) var(--ease-out);
 }
 
 /* Corners round as it squashes — the rectangle literally becomes the capsule. */
@@ -2877,6 +2879,10 @@ watch(
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .conversation-sidebar-shell {
+    transition: none;
+  }
+
   .conv-sidebar.conv-morph-enter-active,
   .conv-sidebar.conv-morph-leave-active,
   .conversation-sidebar-capsule-wrap.conv-morph-enter-active,

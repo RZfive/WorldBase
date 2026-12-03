@@ -57,6 +57,7 @@ const toolOptions = Array.from({ length: 91 }, (_, index) => ({
 }));
 const rosterGroup: OnlineGroup = {...settingsGroup,members:[
  {id:'self',peerId:'ui-self',peerName:'我的设计工作室',kind:'human',role:'',avatar:'svg:paw',background:'aurora',tags:['产品设计'],accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'self-agent',peerId:'ui-self',peerName:'我的设计工作室',kind:'agent',role:'',agentName:'设计助手',accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'remote',peerId:'peer-ui',peerName:'marin',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['研发'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'cli',peerId:'peer-ui',peerName:'marin',kind:'agent',role:'Claude Code',agentName:'Claude Code CLI',agentRuntime:'local-cli',agentDescription:'负责开发与调试',agentIcon:'svg:code',accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''}
 ]};
