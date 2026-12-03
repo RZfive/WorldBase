@@ -2071,8 +2071,8 @@ onUnmounted(() => {
 
 
 /* One quiet composer surface; the inner field never draws another ring. */
-.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 94%,transparent); border:0; background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:none; border-radius: var(--ui-radius-card); }
-.chat-input .input-container.focused, .chat-input .input-container:focus-within { border:0; box-shadow:none; }
+.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 94%,transparent); border:0; background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-check-border) 12%,transparent); border-radius: var(--ui-radius-card); }
+.chat-input .input-container.focused, .chat-input .input-container:focus-within { border:0; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-check-border) 12%,transparent); }
 .chat-input .input-ring { display:none; }
 .chat-input .input-container textarea { border:0; border-radius: 0; outline:none; box-shadow:none; background:transparent; padding:12px 14px; font-family:var(--font-ui); font-size:13px; line-height:20px; }
 .chat-input .input-container textarea:focus-visible, .chat-input .input-container textarea:hover { background:transparent; outline:none; box-shadow:none; }
