@@ -415,7 +415,7 @@ const enUS: MessageSchema = {
     reset: 'Reset',
     downloadLocal: 'Download',
     mermaidPreview: 'Mermaid Diagram Preview',
-    mermaidPreviewHint: 'Scroll to zoom, drag to inspect details',
+    mermaidPreviewHint: 'Two-finger scroll to pan, pinch or Ctrl + wheel to zoom, drag to move',
     mermaidEmpty: 'Mermaid content is empty',
     mermaidRenderFailed: 'Mermaid diagram render failed',
     clickToExpand: 'Click to expand',

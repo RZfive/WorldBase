@@ -1,7 +1,42 @@
 <script setup lang="ts">
 import { onMounted, ref, nextTick } from "vue";
 import { getMessageReplyText } from "../../src/renderer/components/chat/message-utils";
+import ContentBlock from '../../src/renderer/components/chat/blocks/ContentBlock.vue';
+import MermaidPreviewDialog from '../../src/renderer/components/chat/media/MermaidPreviewDialog.vue';
 import BrowserWebView from '../../src/renderer/components/app/BrowserWebView.vue';
+const markdownPreview = ref<{code:string}|null>(null);
+const markdownStreaming = ref(false);
+const streamLoading = ref(true);
+const streamMessages = ref<ChatMessage[]>([{role:'assistant',id:'stream-regression',content:'',blocks:[
+  {id:'stream-thinking',kind:'thinking',text:'思考过程已经结束',startedAt:1000,endedAt:2000},
+  {id:'stream-answer',kind:'content',content:''}
+]}]);
+function updateStreamAnswer(text:string, loading=true) {
+  streamMessages.value[0].content=text;
+  const block=streamMessages.value[0].blocks![1];
+  if(block.kind==='content') block.content=text;
+  streamLoading.value=loading;
+}
+const markdownSample = [
+  '# 把想法，整理成清晰的下一步',
+  '一套适合长时间阅读的消息排版。正文保持克制，让 **重点**、结构与内容本身说话。',
+  '## 从问题到行动',
+  '| 你想做的事 | 可以一起完成的工作 | 状态 |\n| :--- | :--- | :---: |\n| 想法落地成生意 | 商业模式、盈利结构与单位经济模型 | 进行中 |\n| 判断值不值得做 | 市场规模、竞争格局与进入壁垒 | 待验证 |\n| 找到差异化位置 | 定位图、蓝海行动框架与增长路径 | 已整理 |',
+  '> 先找到真正的问题，再决定使用什么工具。\n> 好的方案应当能够被验证。',
+  '### 实现片段',
+  '使用 `Phoenix.Channel` 组织实时消息，让连接与业务逻辑保持清晰。',
+  '```elixir\ndef handle_in("message", payload, socket) do\n  broadcast!(socket, "message", payload)\n  {:noreply, socket}\nend\n```',
+  '- [x] 明确用户与场景\n- [ ] 验证核心假设\n  - 观察使用过程\n  - 收集真实反馈',
+  '### 路径预览',
+  '```mermaid\nflowchart LR\n A[一个想法] --> B{判断阶段}\n B --> C[验证需求<br>与市场]\n B --> D[观察留存]\n B --> E[规划增长]\n```',
+  '数学表达仍然支持：$E = mc^2$。查看 [项目文档](https://example.com/docs)。',
+  '说明支持脚注[^note]。\n\n[^note]: 内容应当保持可追溯。',
+  '```python\nprint("Hello")\n```',
+  '```ts\nconst answer: number = 42\n```',
+  '```text\n' + 'long_line_'.repeat(80) + '\n```',
+  '<img src="javascript:alert(1)" onerror="alert(1)">'
+].join('\n\n');
+
 const browserNavEvents={back:0,forward:0,reload:0,close:0};
 async function prepareBrowserNavigation() {
   await nextTick();await nextTick();
@@ -150,6 +185,8 @@ async function sendPopMessage() {
 onMounted(() => {
   Object.assign(window, {
     __businessTest: {
+      updateStreamAnswer,
+      markdownStreaming:(value:boolean)=>{markdownStreaming.value=value},
       prepareBrowserNavigation,
       browserNavEvents:()=>browserNavEvents,
       outlineJump:()=>outlineJump.value,
@@ -232,7 +269,9 @@ onMounted(() => {
 });
 </script>
 <template>
-  <div v-if="polishPage==='outline'" class="polish-outline">
+  <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" /></div>
+  <div v-if="polishPage==='markdown'" class="markdown-fixture"><ContentBlock :block="{id:'markdown-showcase',kind:'content',content:markdownSample}" role="assistant" :message-index="0" :block-index="0" :is-streaming-block="markdownStreaming" :message-text="markdownSample" @open-mermaid-preview="code=>markdownPreview={code}" /><MermaidPreviewDialog :diagram="markdownPreview" @close="markdownPreview=null" /></div>
+  <div v-else-if="polishPage==='outline'" class="polish-outline">
     <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>
     <QuestionOutline :questions="outlineQuestions" @jump="payload=>outlineJump=payload.messageIndex" />
   </div>
@@ -324,3 +363,8 @@ onMounted(() => {
 <style>.icon-regression {display:flex;flex-wrap:wrap;gap:16px;padding:32px;align-content:start;background:var(--ui-canvas);height:100%;color:var(--ui-ink);}.svg-choice {font-size:24px;}.legacy-icon {font-size:13px;}.icon-user-content {width:100%;}</style>
 <style>.island-regression {--dock-width:56px;--dock-top-inset:86px;display:flex;position:relative;height:100%;background:var(--ui-canvas);}.island-body {flex:1;position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
 <style>.workspace-motion {position:relative;display:grid;grid-template-columns:minmax(640px,1fr) minmax(0,auto);height:100%;overflow:hidden;background:var(--ui-canvas);}.workspace-motion .motion-chat {grid-column:1;grid-row:1;min-width:0;overflow:hidden;}.motion-header,.motion-composer {width:100%;height:48px;background:var(--ui-composer);}.motion-text {margin:20px;}.motion-composer {position:absolute;bottom:0;width:inherit;}.workspace-motion .workspace-panel {grid-column:2;grid-row:1;justify-self:end;}</style>
+
+<style>
+.markdown-fixture {height:100%; overflow:auto; padding:40px max(24px,calc((100% - 860px)/2)); background:var(--app-chat-canvas);}
+.markdown-fixture .message-output {font-size:14px;}
+</style>

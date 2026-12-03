@@ -154,6 +154,15 @@ const inlineReplyBlockIndex = computed(() => {
   return -1
 })
 const inlineReply = computed(() => inlineReplyBlockIndex.value >= 0)
+const lastContentBlockIndex = computed(() => {
+  for (let index = blocks.value.length - 1; index >= 0; index--) {
+    if (blocks.value[index].kind === 'content') return index
+  }
+  return -1
+})
+const combinedActions = computed(() => Boolean(props.msg.online) && !isHumanMessage.value
+  && !isStreamingAssistantMessage.value && lastContentBlockIndex.value >= 0
+  && hasRenderableBlock(blocks.value[lastContentBlockIndex.value]!))
 const isMessageEditable = computed(() => isUserMessage.value && Boolean(props.msg.id) && !props.isLoading)
 const isEditing = computed(() => Boolean(props.msg.id) && props.editingMessageId === props.msg.id)
 const editableText = computed(() => (typeof props.msg.content === 'string' ? props.msg.content : props.msg.content.map(part => part.type === 'text' ? (part.text || '') : '').join('\n\n')))
@@ -328,7 +337,12 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
                   @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
                   @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
-                />
+                >
+                  <template v-if="combinedActions && segment.blockIndex === lastContentBlockIndex" #actions>
+                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage', msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
+                  </template>
+                </ContentBlock>
                 <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
                   <div class="online-message-actions">
                     <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
@@ -341,7 +355,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
           </template>
 
           <MessageReactions v-if="msg.online" :message="msg.online" :outgoing="isUserMessage" @react="payload => emit('reactMessage', {message: msg, ...payload})" />
-          <div v-if="msg.online && !inlineReply" class="online-message-footer">
+          <div v-if="msg.online && !inlineReply && !combinedActions" class="online-message-footer">
             <OnlineMessageStatus v-if="isUserMessage" :message="msg.online" />
             <div class="online-message-actions">
               <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>

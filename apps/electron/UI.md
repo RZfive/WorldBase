@@ -255,3 +255,17 @@ Attachment controls align to the bottom of the attachment card (outgoing left, i
 送达详情通过共享浮层自动避让窗口边缘，默认向上，空间不足时自动调整，并限制面板尺寸及内部滚动。
 
 macOS 橡皮筋滚动由 Electron `webPreferences.scrollBounce` 启用，交给原生滚动处理手势阶段和惯性；消息区仅被动监听向上滚动意图，不阻止 wheel，也不通过定时器猜测松手或 transform 整段历史。送达回执在滚动中限频并只测量可见范围，避免逐帧扫描全部消息。Windows/Linux 保留平台滚动，不模拟 macOS 橡皮筋。
+
+Markdown 消息由独立 `MarkdownBody.vue` 展示，解析和 HTML 清理仍由 `markdown.ts` 负责。排版集中在 `markdown-body.css`，不再在 ContentBlock 中重复覆盖：480 正文字重、递进标题、淡横向表格分隔、可横向滚动表格、等宽代码和独立复制栏。Mermaid 使用明暗两套主题并分别缓存，串行渲染防止全局主题配置串扰；行内图表最高 340px，小窗口最高 280px，点击后仍可打开缩放预览。
+
+在线群聊 Agent 的复制、Markdown 导出、图片导出、回复与表情回应共用 ContentBlock 的单行操作栏。
+
+Markdown 代码块使用带悬停提示的图标复制按钮，成功时短暂显示勾选图标。代码块与表格滚动条厚度为 6px，仅滚动时显示滑块，停止约 900ms 后隐藏。
+
+代码标题栏无分割线，语言名称使用 13px/650 字重并附对应 SVG 语言图标。代码滚动区通过外层保留左右 18px 固定内边距，小窗口为 12px；滚动后边距保持。语言图标路径本地内置，来源与 CC0 许可见 code-language-icons.LICENSE.md。
+
+Mermaid 标题栏与代码块一致：14px SVG 标识、13px/650 标题、无分割线及带提示的放大图标按钮。代码块和图表上下留白收紧，标题栏上下内边距为 8px/4px。
+
+Mermaid 流程图的默认矩形节点在布局后转换为超椭圆 SVG 路径，保留原尺寸、位置、用户样式和连线连接点；菱形、圆形等语义形状不变。起点以轻主题色强调，其余节点使用中性色，标签为 13px/450，连线为 1.25px。
+
+Mermaid 放大预览使用无 Header 画布与底部悬浮图标工具条，支持双指滚动平移、捏合/Ctrl+滚轮围绕指针缩放、带指针捕获的拖动和键盘操作。视图变换以 requestAnimationFrame 合并，关闭 CSS transform 过渡避免跟手延迟。底色略暗并使用静止的淡点格，弹窗有焦点圈定、Escape 关闭与焦点恢复。

@@ -50,7 +50,7 @@ const deadline = setTimeout(() => {
   console.error("UI browser tests timed out\n" + diagnostics);
   electron.kill();
   process.exitCode = 1;
-}, 90000);
+}, 120000);
 try {
   let page;
   for (let attempt = 0; attempt < 200 && !page; attempt++) {
@@ -1105,6 +1105,7 @@ try {
   await waitFor("document.querySelector('.emoji-picker input')===document.activeElement");
   await call('Input.insertText',{text:'smile'});
   await waitFor("document.querySelector('.emoji-grid button[data-emoji=\"😊\"]')");
+  await pause(160); // Filtering repositions the popover before the native click.
   await clickElement("document.querySelector('.emoji-grid button[data-emoji=\"😊\"]')");
   await waitFor("document.querySelector('.chat-input textarea').value==='A😊B' && !document.querySelector('.emoji-picker')");
   assert.equal(await evaluate("document.querySelector('.chat-input textarea').selectionStart"),3,'emoji inserts at the saved UTF-16 caret offset');
@@ -1121,6 +1122,20 @@ try {
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
   const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
   assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'12px',filter:'none',layers:true});
+  await evaluate("window.__businessTest.polish('streaming')");
+  await waitFor("document.querySelector('.streaming-fixture')");
+  for (const text of ['正文第一段', '正文第一段，增量继续出现']) {
+    await evaluate(`window.__businessTest.updateStreamAnswer(${JSON.stringify(text)})`);
+    await waitFor(`document.querySelector('.streaming-fixture .chat-markdown')?.textContent.includes(${JSON.stringify(text)})`);
+    assert.equal(await evaluate("!!document.querySelector('.streaming-fixture .chat-markdown .stream-caret')"),true,'answer renders while still streaming');
+    assert.equal(await evaluate("!!document.querySelector('.streaming-fixture .tool-group .chat-markdown')"),false,'answer stays outside work summary');
+  }
+  await evaluate("window.__streamAnswerNode=document.querySelector('.streaming-fixture .chat-markdown');window.__businessTest.updateStreamAnswer('正文第一段，增量继续出现',false)");
+  await waitFor("!document.querySelector('.streaming-fixture .stream-caret')");
+  assert.equal(await evaluate("window.__streamAnswerNode===document.querySelector('.streaming-fixture .chat-markdown')"),true,'settling keeps the answer mounted');
+  console.log('Streaming answer: visible incremental text after thinking, stable DOM on completion passed');
+  await evaluate("window.__businessTest.polish('group-header')");
+  await waitFor("document.querySelector('.fixture-members .identity-card.list')");
   for (const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(80);
     const memberStyle=await evaluate(`(() => {
@@ -1155,6 +1170,113 @@ try {
   await waitFor(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
+  await evaluate("window.__businessTest.polish('markdown')");
+  await waitFor("document.querySelector('.mermaid-diagram-svg svg')");
+  const diagramShapes=await evaluate(`(()=>{const svg=document.querySelector('.mermaid-diagram-svg svg');return {rounded:svg.querySelectorAll('.node path.md-node-surface').length,decisions:svg.querySelectorAll('.node > polygon, .node > path:not(.md-node-surface)').length,valid:[...svg.querySelectorAll('.md-node-surface')].every(e=>e.getAttribute('d').endsWith('Z')&&Number(e.dataset.nodeWidth)>0&&Number(e.dataset.nodeHeight)>0)}})()`);
+  assert.ok(diagramShapes.rounded>=3&&diagramShapes.decisions>=1&&diagramShapes.valid,'flowcharts with HTML line breaks still receive superellipse nodes and preserve decision diamonds');
+  assert.equal(await evaluate("!!document.querySelector('.mermaid-diagram-svg .node foreignObject br')"),true,'multiline HTML labels survive diagram presentation');
+
+  await clickElement("document.querySelector('.mermaid-diagram-action')");
+  await waitFor("document.querySelector('.mermaid-preview-dialog .mermaid-diagram-svg svg')");
+  assert.equal(await evaluate("new Set([...document.querySelectorAll('.mermaid-diagram-svg svg')].map(e=>e.id)).size"),2,'first inline render and cached preview have independent SVG IDs');
+  await pause(100);
+  assert.equal(await evaluate("!!document.querySelector('.mermaid-preview-title,.mermaid-preview-meta')"),false,'preview has no header');
+  assert.equal(await evaluate("document.querySelector('.mermaid-preview-dialog').getAttribute('role')"),'dialog');
+  await evaluate(`window.__diagramView=()=>{const e=document.querySelector('.mermaid-preview-transform'),m=new DOMMatrix(getComputedStyle(e).transform);return {zoom:m.a,x:m.e+parseFloat(e.style.width)/2,y:m.f+parseFloat(e.style.height)/2}};window.__diagramInitial=window.__diagramView()`);
+  const toolbarBounds=await evaluate(`(()=>{const b=document.querySelector('.mermaid-preview-toolbar').getBoundingClientRect(),d=document.querySelector('.mermaid-preview-dialog').getBoundingClientRect();return {inside:b.left>=d.left&&b.right<=d.right&&b.bottom<=d.bottom,lower:b.top>d.top+d.height/2}})()`);
+  assert.deepEqual(toolbarBounds,{inside:true,lower:true},'toolbar floats at the bottom inside the preview');
+  assert.ok(await evaluate("getComputedStyle(document.querySelector('.mermaid-preview-body')).backgroundImage.includes('radial-gradient')"),'canvas has a subtle dot grid');
+  await capturePolish('mermaid-canvas-light');
+
+  await evaluate(`(()=>{const c=document.querySelector('.mermaid-preview-body'),r=c.getBoundingClientRect();const e=new WheelEvent('wheel',{deltaX:40,deltaY:30,clientX:r.left+r.width/2+60,clientY:r.top+r.height/2+40,bubbles:true,cancelable:true});c.dispatchEvent(e);window.__diagramWheelCancelled=e.defaultPrevented})()`);
+  await waitFor("Math.abs(window.__diagramView().x-window.__diagramInitial.x+40)<.1");
+  const panned=await evaluate('window.__diagramView()');
+  const initial=await evaluate('window.__diagramInitial');
+  assert.ok(Math.abs(panned.zoom-initial.zoom)<.001&&Math.abs(panned.y-initial.y+30)<.1,'two-finger scroll pans both axes without zooming');
+  assert.equal(await evaluate('window.__diagramWheelCancelled'),true);
+  await evaluate(`window.__diagramBeforePinch=window.__diagramView();(()=>{const c=document.querySelector('.mermaid-preview-body'),r=c.getBoundingClientRect();c.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-10,clientX:r.left+r.width/2+60,clientY:r.top+r.height/2+40,bubbles:true,cancelable:true}))})()`);
+  await waitFor("window.__diagramView().zoom>window.__diagramBeforePinch.zoom");
+  const pinch=await evaluate('({before:window.__diagramBeforePinch,after:window.__diagramView()})');
+  assert.ok(Math.abs((60-pinch.before.x)/pinch.before.zoom-(60-pinch.after.x)/pinch.after.zoom)<.1,'pinch keeps the point under the cursor fixed');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.mermaid-preview-transform')).transitionDuration"),'0s','gesture updates do not lag behind a CSS transition');
+  await clickElement("document.querySelector('.mermaid-preview-reset')",false);
+  await waitFor("Math.abs(window.__diagramView().x)<.1&&Math.abs(window.__diagramView().y)<.1");
+  assert.ok(Math.abs(await evaluate('window.__diagramView().zoom')-initial.zoom)<.001,'reset restores the fitted view');
+  const dragPoint=await evaluate("(()=>{const r=document.querySelector('.mermaid-preview-body').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...dragPoint});
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:dragPoint.x+45,y:dragPoint.y+25});
+  await call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:dragPoint.x+45,y:dragPoint.y+25});
+  await waitFor("Math.abs(window.__diagramView().x-45)<1&&Math.abs(window.__diagramView().y-25)<1");
+
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await waitFor("!document.querySelector('.mermaid-preview-dialog')");
+  for(const theme of ['light','dark','light']) {
+    await evaluate("document.querySelector('.markdown-fixture').scrollTop=0");
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    await waitFor("document.querySelector('.mermaid-diagram-svg svg')");
+    await pause(350);
+    const markdown=await evaluate(`(()=>{const md=document.querySelector('.chat-markdown'),table=md.querySelector('table'),cell=table.querySelector('td'),svg=document.querySelector('.mermaid-diagram-svg svg'),node=svg.querySelector('.node .md-node-surface');return {weight:getComputedStyle(md).fontWeight,header:parseFloat(getComputedStyle(md.querySelector('h1')).fontSize),body:parseFloat(getComputedStyle(md).fontSize),verticalGrid:getComputedStyle(cell).borderLeftWidth,tableFrame:!!md.querySelector('.markdown-table-scroll'),diagramHeight:svg.getBoundingClientRect().height,nodeFill:getComputedStyle(node).fill,safe:!md.querySelector('[onerror], [href^="javascript:"], [src^="javascript:"]'),codeFont:getComputedStyle(md.querySelector('pre code')).fontFamily}})()`);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.mermaid-diagram')).display"),'block','inline preview remains a block card despite the Tailwind inline utility');
+    const diagramHeader=await evaluate(`(()=>{const h=document.querySelector('.mermaid-diagram-header'),b=h.querySelector('button'),label=h.querySelector('.mermaid-diagram-badge'),style=getComputedStyle(h);return {border:style.borderBottomWidth,font:getComputedStyle(label).fontSize,weight:getComputedStyle(label).fontWeight,icon:!!label.querySelector('svg'),actionIcon:!!b.querySelector('svg'),label:b.getAttribute('aria-label'),actionText:b.textContent.trim(),padding:style.paddingTop}})()`);
+    assert.deepEqual(diagramHeader,{border:'0px',font:'13px',weight:'650',icon:true,actionIcon:true,label:'展开放大',actionText:'',padding:'8px'});
+    assert.equal(markdown.weight,'480');assert.ok(markdown.header>markdown.body*1.5);assert.equal(markdown.verticalGrid,'0px');assert.equal(markdown.tableFrame,true);assert.equal(markdown.safe,true);assert.ok(markdown.diagramHeight<=341);assert.match(markdown.codeFont,/mono|Menlo|Consolas/i);
+    assert.equal(markdown.nodeFill,theme==='dark'?'rgb(40, 49, 71)':'rgb(238, 241, 251)','diagram follows app theme');
+    assert.equal(await evaluate("!!document.querySelector('.chat-markdown .katex') && !!document.querySelector('.chat-markdown .md-footnotes')"),true,'math and footnotes remain supported');
+    await capturePolish(`markdown-${theme}`);
+    await evaluate("document.querySelector('.mermaid-diagram').scrollIntoView({block:'center'})");
+    await capturePolish(`markdown-diagram-${theme}`);
+    if(theme==='dark') {
+      await clickElement("document.querySelector('.mermaid-diagram-action')");
+      await waitFor("document.querySelector('.mermaid-preview-dialog .mermaid-diagram-svg svg')");
+      await capturePolish('mermaid-canvas-dark');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await waitFor("!document.querySelector('.mermaid-preview-dialog')");
+    }
+
+  }
+  await evaluate("window.__copiedMarkdownCode='';navigator.clipboard.writeText=async text=>{window.__copiedMarkdownCode=text}");
+  await clickElement("document.querySelector('.markdown-code-copy')");
+  await waitFor("window.__copiedMarkdownCode.includes('def handle_in')");
+  assert.equal(await evaluate("document.querySelector('.markdown-code-copy').getAttribute('aria-label')"),'已复制');
+  assert.equal(await evaluate("document.querySelector('.markdown-code-copy svg').dataset.icon"),'check');
+  assert.equal(await evaluate("document.querySelector('.markdown-code-copy').textContent"),'');
+  const codeScroll=await evaluate(`(()=>{const pre=[...document.querySelectorAll('.chat-markdown pre')].at(-1);const button=pre.closest('.markdown-code-block').querySelector('.markdown-code-copy');const before=button.getBoundingClientRect().left;pre.scrollLeft=120;return {overflows:pre.scrollWidth>pre.clientWidth,scrolled:pre.scrollLeft,barHeight:getComputedStyle(pre,'::-webkit-scrollbar').height,headerStable:before===button.getBoundingClientRect().left,icon:!!button.querySelector('svg[data-icon="copy"]'),label:button.getAttribute('aria-label')}})()`);
+  assert.ok(codeScroll.overflows && codeScroll.scrolled>0 && codeScroll.headerStable,JSON.stringify(codeScroll));
+  assert.equal(codeScroll.barHeight,'6px','horizontal scrollbars match the thin vertical scrollbar');
+  assert.equal(codeScroll.icon,true);assert.equal(codeScroll.label,'复制');
+  const codeHeader=await evaluate(`(()=>{const pre=[...document.querySelectorAll('.chat-markdown pre')].at(-1),block=pre.closest('.markdown-code-block'),header=block.querySelector('.markdown-code-header'),label=header.querySelector('.markdown-code-language');const r=block.getBoundingClientRect(),p=pre.getBoundingClientRect(),s=getComputedStyle(header),l=getComputedStyle(label);return {left:p.left-r.left,right:r.right-p.right,border:s.borderBottomWidth,font:parseFloat(s.fontSize),weight:Number(l.fontWeight),python:!!document.querySelector('.markdown-code-language svg[data-language-icon="python"]'),typescript:document.querySelector('.markdown-code-language[data-language="typescript"]')?.textContent}})()`);
+  assert.ok(codeHeader.left>=18&&codeHeader.right>=18,'horizontal scrolling preserves an inset on both edges');
+  assert.equal(codeHeader.border,'0px');assert.ok(codeHeader.font>=13&&codeHeader.weight>=600);
+  assert.equal(codeHeader.python,true);assert.equal(codeHeader.typescript,'TypeScript');
+
+  assert.ok(await evaluate("[...document.querySelectorAll('.markdown-code-block,.markdown-table-scroll,.mermaid-diagram')].every(e=>{const s=getComputedStyle(e);return s.cornerShape==='superellipse(1.5)'&&s.borderTopLeftRadius==='18px'})"),'Markdown cards share the panel superellipse geometry');
+
+  await waitFor("[...document.querySelectorAll('.chat-markdown pre')].at(-1).dataset.scrolling==='true'");
+  await waitFor("![...document.querySelectorAll('.chat-markdown pre')].at(-1).dataset.scrolling");
+  assert.equal(await evaluate("getComputedStyle([...document.querySelectorAll('.chat-markdown pre')].at(-1),'::-webkit-scrollbar-thumb').backgroundColor"),'rgba(0, 0, 0, 0)','scrollbar hides after scrolling stops');
+
+  await clickElement("document.querySelector('.mermaid-diagram-action')");
+  await waitFor("document.querySelector('.mermaid-preview-dialog .mermaid-diagram-svg svg')");
+  assert.equal(await evaluate("new Set([...document.querySelectorAll('.mermaid-diagram-svg svg')].map(e=>e.id)).size"),2,'cached inline and preview diagrams have independent SVG IDs');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await waitFor("!document.querySelector('.mermaid-preview-dialog')");
+  await evaluate('window.__businessTest.markdownStreaming(true)');
+  await waitFor("document.querySelector('.message-stream-preview') && !document.querySelector('.mermaid-diagram')");
+  await evaluate('window.__businessTest.markdownStreaming(false)');
+  await waitFor("document.querySelector('.mermaid-diagram-svg svg')");
+  await call('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:false});
+  await pause(100);
+  assert.ok(await evaluate("document.querySelector('.markdown-fixture').scrollWidth<=innerWidth"),'Markdown stays within a narrow window');
+  await evaluate("document.querySelector('.markdown-fixture').scrollTop=0");
+  await capturePolish('markdown-narrow');
+  await clickElement("document.querySelector('.mermaid-diagram-action')");
+  await waitFor("document.querySelector('.mermaid-preview-dialog .mermaid-diagram-svg svg')");
+  assert.ok(await evaluate("(()=>{const r=document.querySelector('.mermaid-preview-toolbar').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})()"),'floating toolbar fits a narrow window');
+  await capturePolish('mermaid-canvas-narrow');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await waitFor("!document.querySelector('.mermaid-preview-dialog')");
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Markdown: reading typography, responsive tables, code copy, sanitized HTML, themed cached diagrams and streaming fallback passed');
   await evaluate("window.__businessTest.polish('outline-long')");
   await waitFor("document.querySelectorAll('.question-outline-item').length===40");
   assert.ok(await evaluate("[...document.querySelectorAll('.question-outline-item')].every(e=>e.getBoundingClientRect().height===16)"),'outline slots match the 16px pointer calculation');
@@ -1214,10 +1336,15 @@ try {
   const jumpStyle=await evaluate("(()=>{const style=getComputedStyle(document.querySelector('.message-item.jump-highlight'));return {outline:style.outlineStyle,border:style.borderTopWidth,background:getComputedStyle(document.querySelector('.message-item.jump-highlight'),'::before').backgroundColor}})()");
   assert.equal(jumpStyle.outline,'none');assert.equal(jumpStyle.border,'0px');assert.notEqual(jumpStyle.background,'rgba(0, 0, 0, 0)');
   assert.equal(await evaluate("!!document.querySelector('.question-outline')"),false,'group chat has no outline');
+  const combinedAgentActions=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="online:agent"]');const buttons=[...row.querySelectorAll('.message-export-bar button')];return {count:buttons.length,centers:buttons.map(e=>{const r=e.getBoundingClientRect();return r.top+r.height/2}),footers:row.querySelectorAll('.online-message-footer').length}})()`);
+  assert.equal(combinedAgentActions.count,5,'copy, Markdown export, image export, reply and reaction share one toolbar');
+  assert.ok(Math.max(...combinedAgentActions.centers)-Math.min(...combinedAgentActions.centers)<1,'all five actions share the same vertical center');
+  assert.equal(combinedAgentActions.footers,0,'agent actions have no duplicate second row');
+
   const humanBubble=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="online:remote"]');return {bubble:!!row.querySelector('.message-output.user'),exports:row.querySelectorAll('.message-export-bar').length,left:getComputedStyle(row.querySelector('.message-output.user')).marginLeft}})()`);
   assert.deepEqual(humanBubble,{bubble:true,exports:0,left:'0px'});
   const agentActions=await evaluate(`(()=>{const bar=document.querySelector('[data-message-id="online:agent"] .message-export-bar');return {alignment:getComputedStyle(bar).justifyContent,buttons:bar.querySelectorAll('button svg').length,labels:[...bar.querySelectorAll('button')].every(b=>!!b.getAttribute('aria-label')),text:bar.textContent.trim()}})()`);
-  assert.deepEqual(agentActions,{alignment:'flex-start',buttons:3,labels:true,text:''});
+  assert.deepEqual(agentActions,{alignment:'flex-start',buttons:5,labels:true,text:''});
   assert.equal(await evaluate("document.querySelectorAll('.online-message-status').length"),1,'only own messages show receipts');
   const receiptRing=await evaluate(`(() => {
     const summary=document.querySelector('.online-message-status .receipt-trigger');

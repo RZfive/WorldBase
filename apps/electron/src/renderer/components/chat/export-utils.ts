@@ -3,6 +3,7 @@ import { getContentParts } from './message-utils'
 import type { MessageContent } from './types'
 
 const EXPORT_ACTIVE_CLASS = 'the-world-chat-export-active'
+const EXPORT_IMAGE_PADDING = 32
 
 // Injected into <head> during export to switch the captured element to light-theme
 // and fix code-block overflow so the full content is visible.
@@ -181,13 +182,30 @@ export async function renderElementToPngDataUrl (element: HTMLElement): Promise<
   const captureHeight = Math.max(element.scrollHeight, Math.ceil(bounds.height))
 
   try {
-    return await toPng(element, {
+    const pixelRatio = Math.max(2, Math.min(window.devicePixelRatio || 1, 3))
+    const contentUrl = await toPng(element, {
       backgroundColor: '#ffffff',
       cacheBust: true,
-      pixelRatio: Math.max(2, Math.min(window.devicePixelRatio || 1, 3)),
+      pixelRatio,
       width: Math.ceil(bounds.width),
       height: captureHeight
     })
+
+    // Add the frame after capture so export padding cannot squeeze/reflow the
+    // message, or change the layout in the visible conversation.
+    const image = new Image()
+    image.src = contentUrl
+    await image.decode()
+    const padding = Math.round(EXPORT_IMAGE_PADDING * pixelRatio)
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth + padding * 2
+    canvas.height = image.naturalHeight + padding * 2
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Image export canvas is unavailable')
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, padding, padding)
+    return canvas.toDataURL('image/png')
   } finally {
     element.classList.remove(EXPORT_ACTIVE_CLASS)
     exportStyle.remove()
