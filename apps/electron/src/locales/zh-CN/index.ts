@@ -415,7 +415,7 @@ const zhCN = {
     reset: '重置',
     downloadLocal: '下载到本地',
     mermaidPreview: 'Mermaid 图表预览',
-    mermaidPreviewHint: '滚轮缩放，按住拖拽查看细节',
+    mermaidPreviewHint: '双指滑动平移，捏合或 Ctrl + 滚轮缩放，拖拽查看细节',
     mermaidEmpty: 'Mermaid 内容为空',
     mermaidRenderFailed: 'Mermaid 图表渲染失败',
     clickToExpand: '点击展开查看大图',

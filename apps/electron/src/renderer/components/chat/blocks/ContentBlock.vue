@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
+import MarkdownBody from './MarkdownBody.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
 import { emojiOnlyCount } from '../emoji'
 import UiButton from '../../ui/button/Button.vue'
@@ -18,7 +19,7 @@ import {
 } from '../export-utils'
 import type { AnnotationAnchor, ChatMessageBlock, MessageAnnotation, MessageAnnotationLocator } from '../types'
 import MermaidDiagram from '../media/MermaidDiagram.vue'
-import { vStableImages, vStableImage } from '../media/image-stability'
+import { vStableImage } from '../media/image-stability'
 
 type ExportKind = 'md' | 'image' | 'copy'
 type ExportState = 'idle' | 'pending' | 'done' | 'error'
@@ -102,25 +103,6 @@ const canExport = computed(() => {
 
 function getTextSegments (text?: string) {
   return splitMarkdownWithMermaid(text || '')
-}
-
-// design v1.7 motion: the streaming caret lives at the TEXT tail —a 2.5px
-// signature-gradient lightbar with soft glow, injected inline into the last
-// rendered block so it hugs the newest character.
-const STREAM_CARET_HTML = '<span class="stream-caret" aria-hidden="true"></span>'
-
-function withStreamCaret (html: string): string {
-  const trimmed = html.trimEnd()
-  if (!trimmed) return STREAM_CARET_HTML
-  // Raw code/preview surfaces would read the caret as markup —skip them.
-  if (/<\/(pre|code|table)>$/i.test(trimmed)) return trimmed
-  const injected = trimmed.replace(/(<\/(p|li|h[1-6]|blockquote)>\s*)$/, `${STREAM_CARET_HTML}$1`)
-  return injected === trimmed ? `${trimmed}${STREAM_CARET_HTML}` : injected
-}
-
-function renderSegmentHtml (text: string): string {
-  const html = renderMarkdown(text, { mentionNames: chatMentionNames.value })
-  return props.isStreamingBlock ? withStreamCaret(html) : html
 }
 
 function getMermaidPreviewText (code: string): string {
@@ -774,12 +756,13 @@ onBeforeUnmount(() => {
               v-for="(segment, segmentIndex) in getTextSegments(part.text)"
               :key="`${props.block.id}-${partIndex}-${segmentIndex}`"
             >
-              <div
+              <MarkdownBody
                 v-if="segment.type === 'markdown'"
-                class="message-text markdown-body"
-                v-html="renderSegmentHtml(segment.text)"
-                v-stable-images
-              ></div>
+                class="message-text"
+                :text="segment.text"
+                :mention-names="chatMentionNames"
+                :streaming="props.isStreamingBlock"
+              />
 
               <MermaidDiagram
                 v-else-if="!props.isStreamingBlock"
@@ -836,6 +819,7 @@ onBeforeUnmount(() => {
         >
           <UiIcon :name="imageExportState === 'done' ? 'check' : 'image'" />
         </UiButton>
+        <slot name="actions" />
       </div>
     </template>
     <div v-else class="message-placeholder">
@@ -898,6 +882,10 @@ onBeforeUnmount(() => {
   width: 100%;
   min-width: 0;
   max-width: 100%;
+}
+
+.message-output.assistant .message-content-body {
+  max-width: min(100%, 80ch);
 }
 
 .message-content-body > * + * {
@@ -1049,6 +1037,7 @@ onBeforeUnmount(() => {
 .message-export-bar {
   display: flex;
   justify-content: flex-start;
+  align-items: center;
   gap: 6px;
   margin-top: 12px;
   opacity: 0.62;
@@ -1074,102 +1063,6 @@ onBeforeUnmount(() => {
 .message-export-action:disabled {
   cursor: wait;
   opacity: 0.82;
-}
-
-/* Markdown deep styles */
-.message-output :deep(p) { margin: 0.45em 0; }
-.message-output :deep(p:first-child) { margin-top: 0; }
-.message-output :deep(p:last-child) { margin-bottom: 0; }
-
-.message-output :deep(pre) {
-  @apply [background:var(--app-panel-strong)];
-  border: 1px solid var(--app-border-strong);
-  @apply rounded-[var(--ui-radius-control)];
-  padding: 9px 10px;
-  overflow-x: auto;
-  @apply text-ui-caption;
-  line-height: 1.55;
-  margin: 8px 0;
-}
-
-.message-output :deep(code) {
-  font-family: inherit;
-  @apply text-ui-caption;
-}
-
-.message-output :deep(:not(pre) > code) {
-  @apply [background:var(--app-panel-muted)];
-  padding: 2px 6px;
-  @apply rounded-[var(--ui-radius-sm)] text-(--app-accent-strong);
-}
-
-.message-output :deep(ul),
-.message-output :deep(ol) {
-  padding-left: 1.45em;
-  margin: 0.45em 0;
-}
-
-.message-output :deep(li) { margin: 0.24em 0; }
-
-.message-output :deep(h1),
-.message-output :deep(h2),
-.message-output :deep(h3),
-.message-output :deep(h4) {
-  margin: 0.65em 0 0.32em;
-  line-height: 1.35;
-}
-
-.message-output :deep(h1) { @apply text-ui-dialog; }
-.message-output :deep(h2) { @apply text-ui-dialog; }
-.message-output :deep(h3) { @apply text-ui-body; }
-
-.message-output :deep(blockquote) {
-  border-left: 2px solid var(--app-accent);
-  padding-left: 11px;
-  @apply text-muted-foreground;
-  font-family: inherit;
-  margin: 0.55em 0;
-}
-
-.message-output :deep(table) {
-  border-collapse: collapse;
-  width: 100%;
-  margin: 0.55em 0;
-  @apply text-ui-caption;
-}
-
-.message-output :deep(th),
-.message-output :deep(td) {
-  border: 1px solid var(--app-border-strong);
-  padding: 6px 10px;
-  @apply text-left;
-}
-
-.message-output :deep(th) {
-  @apply [background:var(--app-panel-muted)] font-semibold;
-}
-
-.message-output :deep(a) {
-  @apply text-(--app-accent-strong);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.message-output :deep(a:hover) {
-  text-decoration: underline;
-}
-
-.message-output :deep(hr) {
-  border: none;
-  border-top: 1px solid var(--app-border-strong);
-  margin: 0.9em 0;
-}
-
-.message-output :deep(img) {
-  max-width: 100%;
-  height: auto;
-  @apply rounded-md;
 }
 
 /* Quick-ask annotation: a light wash marks annotated text at rest; the hover
