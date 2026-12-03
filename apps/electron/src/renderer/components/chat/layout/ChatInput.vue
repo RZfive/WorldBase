@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { findGroupMentionQuery, normalizeMentionToken } from '../../../../shared/group-mentions'
 import { copyTextToClipboard } from '../export-utils'
 import ImageLightbox from '../media/ImageLightbox.vue'
+import EmojiPicker from './EmojiPicker.vue'
 import { removeSelectionQuote, SELECTION_QUOTE_TAG_PATTERN } from '../panel/selection-quote-state'
 import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
 import type { GroupMentionHint } from '../panel/types'
@@ -122,6 +123,18 @@ const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?
 const COMPOSER_SKILL_DROPDOWN_WIDTH = 220
 
 const inputFocused = ref(false)
+const emojiPickerOpen = ref(false)
+let emojiSelection = { start: 0, end: 0 }
+function captureEmojiSelection() {
+  const textarea = textareaRef.value
+  if (textarea) emojiSelection = { start: textarea.selectionStart, end: textarea.selectionEnd }
+}
+function insertEmoji(emoji: string) {
+  const textarea = textareaRef.value
+  if (!textarea || !canCompose.value) return
+  textarea.setSelectionRange(emojiSelection.start, emojiSelection.end)
+  insertTextIntoInput(emoji)
+}
 const composerFocused = ref(false)
 const composerRootRef = ref<HTMLElement | null>(null)
 const composerMeasureRef = ref<HTMLElement | null>(null)
@@ -131,7 +144,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => composerFocused.value || inputFocused.value || hasMultilineDraft.value
+const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || hasMultilineDraft.value
   || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
@@ -148,7 +161,7 @@ function collapseAfterSend(): void {
   composerFocused.value = false
   inputFocused.value = false
 }
-defineExpose({collapseAfterSend})
+defineExpose({collapseAfterSend, insertMention})
 
 const composerState = computed(() => hasMultilineDraft.value ? 'multiline' : composerExpanded.value ? 'focused' : 'compact')
 
@@ -826,6 +839,24 @@ async function copyInputText () {
   }
 }
 
+function insertMention(token: string): void {
+  const textarea = textareaRef.value
+  if (!textarea || !canCompose.value) return
+  const text = textarea.value
+  const start = textarea.selectionStart ?? text.length
+  const end = textarea.selectionEnd ?? start
+  const query = start === end ? findGroupMentionQuery(text, start) : null
+  const insertionStart = query?.start ?? start
+  const insertionEnd = query?.end ?? end
+  const before = text.slice(0, insertionStart)
+  const after = text.slice(insertionEnd)
+  const prefix = before && !/\s$/.test(before) ? ' ' : ''
+  const suffix = !after || !/^\s/.test(after) ? ' ' : ''
+  textarea.setSelectionRange(insertionStart, insertionEnd)
+  activeMention.value = null
+  insertTextIntoInput(`${prefix}${token}${suffix}`)
+}
+
 function insertTextIntoInput (text: string) {
   if (!text || !canCompose.value) return
 
@@ -1118,6 +1149,10 @@ onUnmounted(() => {
           <span class="tooltip-text">{{ $t('chatUi.addAttachment') }}</span>
         </div>
 
+        <EmojiPicker v-model:open="emojiPickerOpen" :disabled="!canCompose || caretComposing"
+          @capture-selection="captureEmojiSelection" @choose="insertEmoji"
+          @restore-focus="nextTick(() => textareaRef?.focus({ preventScroll: true }))" />
+
         <!-- Readable state pills follow (design v1.7): 技能 / 计划 / 电脑使用 / 授权模式. -->
         <div v-if="!props.onlineGroupMode && props.availableSkills && props.availableSkills.length > 0" ref="composerSkillSelectorRef" class="composer-skill-selector">
             <UiButton variant="destructive" size="row"
@@ -1276,21 +1311,8 @@ onUnmounted(() => {
   z-index: 6;
   flex: 0 0 auto;
   padding: 0 var(--chat-input-gutter, 16px) 12px;
-  /* The composer is a floating dock, but its footer paints an opaque
-     boundary so scrolled text is clipped at the composer edge instead of
-     showing through underneath the input card. */
   background: transparent;
 }
-
-.chat-input::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  pointer-events: none;
-  background: var(--app-chat-canvas);
-}
-.chat-input::after { bottom: 0; height: 12px; }
 
 .chat-input > * {
   position: relative;

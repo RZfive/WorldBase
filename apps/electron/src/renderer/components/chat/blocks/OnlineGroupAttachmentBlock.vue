@@ -6,6 +6,8 @@ import type { ChatMessageBlock } from '../types'
 
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'online_group_attachment' }>
+  outgoing?: boolean
+  thumbnail?: boolean
 }>()
 
 const downloading = ref(false)
@@ -101,12 +103,17 @@ async function download (): Promise<void> {
 </script>
 
 <template>
-  <div ref="imageRoot" class="online-attachment-block">
-    <UiButton v-if="isImage && imageUrl && !imageError" variant="ghost" size="row" class="online-image-preview" :aria-label="$t('onlineGroups.imagePreview')" @click="previewImage">
+  <div ref="imageRoot" class="online-attachment-block" :class="{outgoing, thumbnail}">
+    <template v-if="thumbnail">
+      <img v-if="imageUrl && !imageError" class="reply-thumbnail-image" :src="imageUrl" :alt="block.attachment.name" @error="imageError=$t('onlineGroups.imageLoadFailed')" />
+      <UiIcon v-else name="image" aria-hidden="true" />
+    </template>
+    <UiButton v-if="!thumbnail && isImage && imageUrl && !imageError" variant="ghost" size="row" class="online-image-preview" :aria-label="$t('onlineGroups.imagePreview')" @click="previewImage">
       <img :src="imageUrl" :alt="block.attachment.name" @error="imageError=$t('onlineGroups.imageLoadFailed')" />
     </UiButton>
-    <span v-if="isImage && imageLoading" role="status">{{ $t('onlineGroups.downloading') }}</span>
-    <UiButton v-if="isImage && imageError" variant="ghost" size="row" :title="imageError" @click="loadImage">{{ $t('onlineGroups.imageLoadFailed') }}</UiButton>
+    <span v-if="!thumbnail && isImage && imageLoading" role="status">{{ $t('onlineGroups.downloading') }}</span>
+    <UiButton v-if="!thumbnail && isImage && imageError" variant="ghost" size="row" :title="imageError" @click="loadImage">{{ $t('onlineGroups.imageLoadFailed') }}</UiButton>
+    <div v-if="!thumbnail" class="online-attachment-footer">
     <UiButton variant="ghost" size="row" class="online-attachment-card" type="button" :disabled="downloading" @click="download">
       <span class="online-attachment-icon" aria-hidden="true"><UiIcon name="paperclip" /></span>
       <span class="online-attachment-copy">
@@ -114,7 +121,9 @@ async function download (): Promise<void> {
         <small>{{ formatSize(block.attachment.size) }} · {{ downloading ? $t('onlineGroups.downloading') : $t('onlineGroups.download') }}</small>
       </span>
     </UiButton>
-    <p v-if="error" class="online-attachment-error">{{ error }}</p>
+    <slot name="actions" />
+    </div>
+    <p v-if="!thumbnail && error" class="online-attachment-error">{{ error }}</p>
   </div>
 </template>
 
@@ -128,7 +137,12 @@ async function download (): Promise<void> {
   flex-direction: column;
   gap: 4px;
 }
+.online-attachment-block.thumbnail { display:grid; place-items:center; width:44px; height:44px; flex:0 0 44px; border-radius:8px; overflow:hidden; background:var(--ui-field); }
+.reply-thumbnail-image { display:block; width:100%; height:100%; object-fit:cover; }
+.online-attachment-footer { display:flex; align-items:center; gap:6px; min-width:0; max-width:100%; }
+.online-attachment-block.outgoing { align-items:flex-end; }
 .online-attachment-card {
+  min-width:0;
   display: inline-flex;
   align-items: center;
   gap: 9px;

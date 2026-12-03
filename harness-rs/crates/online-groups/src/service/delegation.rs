@@ -463,6 +463,7 @@ impl Shared {
             return;
         };
         let message = Message {
+            reactions: Vec::new(),
             receipts: Vec::new(),
             reply_to: None,
             id: random_uuid(),
@@ -553,6 +554,7 @@ impl Shared {
         let identity = self.identity();
         let reply = sanitize_str(reply, MAX_MESSAGE_CHARS);
         let message = Message {
+            reactions: Vec::new(),
             receipts: Vec::new(),
             reply_to: None,
             id: random_uuid(),

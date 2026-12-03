@@ -6,6 +6,7 @@ const props = withDefaults(defineProps<{
   enter?: boolean
   outgoing?: boolean
   messageKey: string
+  emojiCount?: number
 }>(), {enter: false, outgoing: true})
 const root = ref<HTMLElement | null>(null)
 const entering = ref(false)
@@ -53,7 +54,7 @@ onBeforeUnmount(finish)
 </script>
 
 <template>
-  <div ref="root" class="message-bubble" :class="{incoming: !outgoing, 'enter-preparing': preparing}" data-message-bubble :data-send-pop="entering ? 'entering' : undefined">
+  <div ref="root" class="message-bubble" :class="{incoming: !outgoing, 'emoji-only': Boolean(emojiCount), 'enter-preparing': preparing}" data-message-bubble :data-send-pop="entering ? 'entering' : undefined">
     <slot />
   </div>
 </template>
@@ -77,5 +78,16 @@ onBeforeUnmount(finish)
   background: var(--ui-chat-bubble);
   margin-left: 0;
   border-radius: var(--ui-radius-xs) var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-panel);
+}
+.message-bubble.message-output.emoji-only {
+  background: transparent;
+  font-size: clamp(36px, calc(var(--chat-font-size, 16px) * 2.5), 52px);
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  line-height: 1.3;
+  padding: 5px 8px;
+}
+.message-bubble.emoji-only :deep(.markdown-body) {
+  font-size: inherit;
+  line-height: inherit;
 }
 </style>

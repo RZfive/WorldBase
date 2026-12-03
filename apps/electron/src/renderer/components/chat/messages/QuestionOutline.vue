@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { QuestionNavigationEntry, QuestionAnnotationNavigationEntry } from '../types'
 
@@ -209,7 +208,7 @@ onBeforeUnmount(() => {
     @focusout="handleFocusOut"
   >
     <div ref="listRef" class="question-outline-list" @scroll.passive="handleListScroll">
-      <UiButton variant="ghost" size="row"
+      <button
         v-for="(question, index) in props.questions"
         :key="question.key"
         class="question-outline-item"
@@ -235,7 +234,7 @@ onBeforeUnmount(() => {
           <span class="question-outline-annotation-dot" aria-hidden="true"></span>
           <span v-if="question.annotations.length > 1" class="question-outline-annotation-count">{{ question.annotations.length }}</span>
         </span>
-      </UiButton>
+      </button>
     </div>
   </aside>
   <Teleport to="body">
@@ -341,6 +340,10 @@ onBeforeUnmount(() => {
   height: var(--question-row-height);
   width: 100%;
   min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   box-sizing: border-box;
   padding: 0;
   display: flex;

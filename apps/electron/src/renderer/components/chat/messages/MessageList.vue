@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -43,7 +44,9 @@ const messageContinuations = computed(() => props.messages.map((message, index) 
 }))
 
 const emit = defineEmits<{
+  (e: 'mentionAuthor', message: ChatMessage): void
   (e: 'replyMessage', message: ChatMessage): void
+  (e: 'reactMessage', payload: {message: ChatMessage; emoji: string; active: boolean}): void
   (e: 'readOnlineMessages', messageIds: string[]): void
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
@@ -76,6 +79,7 @@ watch(() => props.messages.map(message => message.id), (ids, previous) => {
 const messageStream = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
+const gallerySnapshot = ref<GalleryImage[] | null>(null)
 const selectionToolbarRef = ref<HTMLElement | null>(null)
 const collapsedThinking = reactive<Record<string, boolean>>({})
 
@@ -101,6 +105,8 @@ const scrollTop = ref(0)
 const viewportVisible = ref(false)
 const autoStickEnabled = ref(true)
 const nearBottom = ref(true)
+const atBottom = ref(true)
+const newMessageCount = ref(0)
 const selectionCopyMenu = reactive({ visible: false, text: '', x: 0, y: 0, copied: false })
 // Selection toolbar: 加入上下文 / 快速问答 — appears under a mouse selection
 // inside the message list, like the right-click copy menu but committed on
@@ -196,6 +202,7 @@ const lastMessageGrowthKey = computed(() => {
 
 const galleryImages = computed<GalleryImage[]>(() => {
   if (!galleryActive.value) return []
+  if (gallerySnapshot.value) return gallerySnapshot.value
   const images: GalleryImage[] = []
   props.messages.forEach((message, messageIndex) => {
     buildMessageBlocks(message, messageIndex, props.filePreview, latestAssistantMessageIndex.value, props.isLoading)
@@ -231,18 +238,23 @@ async function openLightbox (messageIndex: number, blockIndex: number, partIndex
   attachmentPreviewUrl.value = null
   galleryActive.value = true
   await nextTick()
-  if (props.messages === history) lightboxRef.value?.open(messageIndex, blockIndex, partIndex)
+  if (props.messages === history) {
+    gallerySnapshot.value = [...galleryImages.value]
+    lightboxRef.value?.open(messageIndex, blockIndex, partIndex)
+  }
 }
 
 async function openAttachmentLightbox (imageUrl: string): Promise<void> {
   attachmentPreviewUrl.value = imageUrl
   galleryActive.value = true
   await nextTick()
+  gallerySnapshot.value = [...galleryImages.value]
   lightboxRef.value?.open(-1, -1, -1)
 }
 
 function closeLightbox (): void {
   galleryActive.value = false
+  gallerySnapshot.value = null
   attachmentPreviewUrl.value = null
 }
 
@@ -529,8 +541,10 @@ function syncViewportState (): void {
     return
   }
   viewportVisible.value = true
-  scrollTop.value = element.scrollTop
+  scrollTop.value = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
   nearBottom.value = isNearBottom(element)
+  atBottom.value = isAtBottom(element)
+  if (atBottom.value) newMessageCount.value = 0
 }
 
 function markProgrammaticScroll (): void {
@@ -544,8 +558,10 @@ function setContainerScrollTop (element: HTMLElement, top: number): void {
   if (!hasVisibleViewport()) return
   markProgrammaticScroll()
   element.scrollTop = top
-  scrollTop.value = element.scrollTop
+  scrollTop.value = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
   nearBottom.value = isNearBottom(element)
+  atBottom.value = isAtBottom(element)
+  if (atBottom.value) newMessageCount.value = 0
 }
 
 function flushScrollToBottom (): void {
@@ -554,6 +570,8 @@ function flushScrollToBottom (): void {
   if (!element || !hasVisibleViewport()) return
   setContainerScrollTop(element, element.scrollHeight)
   nearBottom.value = true
+  atBottom.value = true
+  newMessageCount.value = 0
   autoStickEnabled.value = true
 }
 
@@ -568,6 +586,20 @@ function scrollToBottom (): void {
   })
 }
 
+function returnToBottom(): void {
+  const element = messagesContainer.value
+  if (!element) return
+  const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  if (distance <= Math.max(600, element.clientHeight * 1.5) && !reducedMotion) {
+    autoStickEnabled.value = false
+    bottomScrollScheduled = false
+    element.scrollTo({top: element.scrollHeight, behavior: 'smooth'})
+  } else {
+    scrollToBottom()
+  }
+}
+
 const hasOnlineMessages=computed(()=>props.messages.some(message=>Boolean(message.online)))
 function reportVisibleOnlineMessages(): void {
   if(!hasOnlineMessages.value) return
@@ -576,21 +608,43 @@ function reportVisibleOnlineMessages(): void {
   const bounds = element.getBoundingClientRect()
   const headerInset = parseFloat(getComputedStyle(element).getPropertyValue('--chat-header-inset')) || 44
   const composerTop = element.closest('.chat-main')?.querySelector('.input-container')?.getBoundingClientRect().top ?? bounds.bottom
-  const visible = [...element.querySelectorAll<HTMLElement>('[data-message-index]')].filter(row=>{
-    const rect=row.getBoundingClientRect();return rect.bottom>bounds.top+headerInset && rect.top<Math.min(bounds.bottom,composerTop)
-  }).map(row=>props.messages[Number(row.dataset.messageIndex)]).filter(m=>m?.online && m.role!=='user').map(m=>m.online!.messageId)
+  const rows = element.querySelectorAll<HTMLElement>('[data-message-index]')
+  const visibleTop = bounds.top + headerInset
+  const visibleBottom = Math.min(bounds.bottom, composerTop)
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if (rows[middle].getBoundingClientRect().bottom <= visibleTop) low = middle + 1
+    else high = middle
+  }
+  const visible: string[] = []
+  for (let index = low; index < rows.length; index++) {
+    const row = rows[index]
+    if (row.getBoundingClientRect().top >= visibleBottom) break
+    const message = props.messages[Number(row.dataset.messageIndex)]
+    if (message?.online && message.role !== 'user') visible.push(message.online.messageId)
+  }
   if (visible.length) emit('readOnlineMessages',visible)
 }
 let readReportTimer: ReturnType<typeof setInterval> | undefined
+let pendingReadReport: ReturnType<typeof setTimeout> | undefined
+function scheduleVisibleReadReport(): void {
+  if (pendingReadReport) return
+  pendingReadReport = setTimeout(() => {
+    pendingReadReport = undefined
+    reportVisibleOnlineMessages()
+  }, 200)
+}
 onMounted(()=>{
   readReportTimer=setInterval(reportVisibleOnlineMessages,3000)
   window.addEventListener('focus',reportVisibleOnlineMessages)
 })
-onUnmounted(()=>{clearInterval(readReportTimer);window.removeEventListener('focus',reportVisibleOnlineMessages)})
+onUnmounted(()=>{clearInterval(readReportTimer);clearTimeout(pendingReadReport);window.removeEventListener('focus',reportVisibleOnlineMessages)})
 watch(()=>props.messages,()=>{void nextTick(reportVisibleOnlineMessages)},{flush:'post'})
 
 function handleScroll (): void {
-  reportVisibleOnlineMessages()
+  scheduleVisibleReadReport()
   hideSelectionCopyMenu()
   hideSelectionToolbar()
   const element = messagesContainer.value
@@ -599,19 +653,22 @@ function handleScroll (): void {
     syncViewportState()
     return
   }
-  const movingUp = element.scrollTop < scrollTop.value
+  const logicalTop = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
+  const movingUp = logicalTop < scrollTop.value
   syncViewportState()
   // Layout reconciliation and our own bottom-seek can also emit scroll events.
   // Only a genuine manual upward scroll releases the bottom lock.
   if (programmaticScrollFrameId != null || bottomScrollScheduled) return
-  if (movingUp) autoStickEnabled.value = false
-  else if (isAtBottom(element)) autoStickEnabled.value = true
+  if (isAtBottom(element)) autoStickEnabled.value = true
+  else if (movingUp) autoStickEnabled.value = false
 }
 
 function handleWheel (event: WheelEvent): void {
   hideSelectionCopyMenu()
   hideSelectionToolbar()
-  if (event.deltaY < 0) {
+  // Observe upward intent only. The native scroll view owns displacement,
+  // gesture release and momentum; this listener must never block scrolling.
+  if (event.deltaY < 0 && !event.ctrlKey && !galleryActive.value) {
     autoStickEnabled.value = false
     bottomScrollScheduled = false
   }
@@ -674,10 +731,22 @@ watch(
   () => props.messages,
   (messages, previous) => {
     if (messages !== previous) {
-      closeLightbox()
       if (autoStickEnabled.value) markProgrammaticScroll()
       syncViewportState()
       if (autoStickEnabled.value) nextTick(scrollToBottom)
+    }
+  }
+)
+
+watch(
+  () => props.messages.map(getMessageKey),
+  (ids, previous) => {
+    if (!previous.length) return
+    const known = new Set(previous)
+    const firstKnown = ids.findIndex(id => known.has(id))
+    if (firstKnown < 0) { newMessageCount.value = 0; return }
+    if (!autoStickEnabled.value) {
+      newMessageCount.value += ids.filter((id, index) => index > firstKnown && !known.has(id)).length
     }
   }
 )
@@ -712,10 +781,8 @@ onMounted(() => {
   if (props.messages.length > 0) nextTick(scrollToBottom)
   if (typeof ResizeObserver !== 'undefined' && messagesContainer.value) {
     containerObserver = new ResizeObserver(() => {
-      // A composer attachment, textarea resize, or attention panel can change
-      // the viewport height without changing the message array. Preserve the
-      // user's bottom lock across that resize, otherwise the old scrollTop
-      // leaves the newest text stranded below the viewport.
+      // Only message/viewport resizing affects the bottom lock. The floating
+      // composer's animation must not reflow or scroll the history each frame.
       const keepAtBottom = autoStickEnabled.value
       syncViewportState()
       if (keepAtBottom) scrollToBottom()
@@ -811,6 +878,8 @@ onUnmounted(() => {
             @open-attachment-lightbox="openAttachmentLightbox"
             @open-mermaid-preview="openMermaidPreview"
             @request-edit-message="(messageId) => emit('requestEditMessage', messageId)"
+            @react-message="payload => emit('reactMessage', payload)"
+            @mention-author="message => emit('mentionAuthor', message)"
             @reply-message="message => emit('replyMessage', message)"
             @jump-reply="messageId => { const index = props.messages.findIndex(m=>m.online?.messageId===messageId); if(index>=0) jumpToMessageIndex({messageIndex:index}) }"
             @fork-message="(messageId) => emit('forkMessage', messageId)"
@@ -862,6 +931,12 @@ onUnmounted(() => {
         </div>
       </Teleport>
     </div>
+    <Transition name="return-bottom">
+      <button v-if="!atBottom && viewportVisible" type="button" class="return-bottom-button" :class="{ 'has-new-messages': newMessageCount > 0 }" :aria-label="newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : $t('chatUi.backToBottom')" @click="returnToBottom">
+        <UiIcon name="arrow-down-to-line" />
+        <span class="return-bottom-label"><span aria-live="polite">{{ newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : '' }}</span></span>
+      </button>
+    </Transition>
   </div>
 </template>
 
@@ -891,7 +966,7 @@ onUnmounted(() => {
   overflow-x: clip;
   /* This inset belongs to the scrolling content, not the viewport: messages
      start below the header, then pass behind it as the user scrolls. */
-  padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 0px) + 24px);
+  padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 100px) + 12px);
   scroll-padding-top: calc(var(--chat-header-inset, 0px) + 24px);
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
@@ -935,6 +1010,7 @@ onUnmounted(() => {
 }
 
 .message-item.message-continuation { margin-top: 6px; }
+.message-item:last-child > :deep(.message-row) { padding-bottom:0; }
 
 .message-item.jump-highlight {
   position: relative;
@@ -1059,4 +1135,18 @@ onUnmounted(() => {
     width: min(100%, 640px);
   }
 }
+</style>
+
+<style scoped>
+.return-bottom-button { position:absolute; bottom:calc(var(--chat-input-card-inset, 100px) + 12px); right:24px; z-index:8; display:flex; align-items:center; justify-content:center; gap:0; min-width:36px; height:36px; padding:0 9px; border:1px solid color-mix(in srgb,var(--ui-muted) 12%,transparent); border-radius:18px; background:var(--ui-surface); color:var(--ui-accent-ink); cursor:pointer; box-shadow:0 2px 8px rgb(0 0 0 / 5%); transition:padding 440ms cubic-bezier(.22,1,.36,1), background 160ms ease; }
+.return-bottom-button :deep(svg) { width:18px; height:18px; flex-shrink:0; }
+.return-bottom-label { display:grid; grid-template-columns:0fr; opacity:0; transition:grid-template-columns 440ms cubic-bezier(.22,1,.36,1), opacity 220ms ease, margin 440ms cubic-bezier(.22,1,.36,1); margin-left:0; }
+.return-bottom-label > span { min-width:0; overflow:hidden; white-space:nowrap; font-size:12px; }
+.return-bottom-button.has-new-messages { padding-inline:12px; }
+.return-bottom-button.has-new-messages .return-bottom-label { grid-template-columns:1fr; opacity:1; margin-left:7px; }
+.return-bottom-button:hover { background:var(--ui-field); }
+.return-bottom-button:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
+.return-bottom-enter-active, .return-bottom-leave-active { transition:transform 360ms cubic-bezier(.22,1,.36,1),opacity 180ms ease; }
+.return-bottom-enter-from, .return-bottom-leave-to { transform:translateY(8px) scale(.9); opacity:0; }
+@media(prefers-reduced-motion:reduce) { .return-bottom-button, .return-bottom-label, .return-bottom-enter-active, .return-bottom-leave-active { transition:none; } }
 </style>

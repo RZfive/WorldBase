@@ -189,6 +189,10 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 
 ## 全局连续圆角
 
+The shared composer has a lightweight emoji picker with category browsing, Chinese/English keyword search and 24 locally remembered recent choices. Opening its popover preserves the composer expansion and selection; choosing an emoji inserts it at that saved selection and restores text focus. Escape dismisses the picker and returns to the editor. The picker uses native Unicode emoji and does not change the message protocol. Human messages consisting of one to six emoji graphemes display enlarged, with joined families, modifiers, flags and keycaps treated as single graphemes; mixed text keeps normal typography.
+
+Embedded browser pages place their close button at the far left of the page toolbar, followed by back, forward and reload SVG buttons. History availability follows guest navigation, including same-document navigation; empty history disables its button. Closing uses the existing browser-app cleanup path. The Dock retains close/stop controls for projects and independent windows but no longer overlays a close button on embedded browser icons.
+
 所有界面表面（包括 Teleport 菜单和弹窗）统一采用 `corner-shape: superellipse(1.5)`；不支持时保留标准圆角。历史像素圆角已迁移到共享变量，后续调整集中在 `src/tailwind.css`。
 
 | 变量 | 尺寸 | 用途 |
@@ -197,11 +201,11 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 | `--ui-radius-sm` | 12px | 紧凑按钮与内层选项 |
 | `--ui-radius-control` | 14px | 常规按钮与输入框 |
 | `--ui-radius-panel` | 18px | 浮层、菜单与预览区域 |
-| `--ui-radius-card` | 22px | 卡片、便当盒、聊天输入框与内容框架 |
+| `--ui-radius-card` | 22px | 卡片、便当盒与聊天输入框 |
 | `--ui-radius-dialog` | 26px | 弹窗 |
 | `--ui-radius-large` | 30px | 大型容器 |
 
-`rounded-full`、圆点、红绿灯、单选按钮与胶囊仍采用 `corner-shape: round`。聊天区左侧上下圆角由会话侧栏表面负责，底下透出与导航栏相同的原生玻璃背景；禁止在 Header 祖先添加圆角裁剪或 clip-path。
+`rounded-full`、圆点、红绿灯、单选按钮与胶囊仍采用 `corner-shape: round`。内容框架左侧上下圆角采用独立的 16px 标准圆弧，与原生窗口边缘的曲线保持协调。聊天区左侧上下圆角由会话侧栏表面负责，底下透出与导航栏相同的原生玻璃背景；禁止在 Header 祖先添加圆角裁剪或 clip-path。
 
 聊天输入框使用短单行、聚焦长单行、长文本多行三种状态。宽度采用 680ms、高度与附件位移采用 560ms 的 `cubic-bezier(.16, 1, .3, 1)`；底部工具栏在短状态隐藏，附件保持连续位移。消息底部留白固定，输入框伸缩不改变消息区排版。正文编辑区保留独立的 12px/14px 内边距，2px 主题色光标在选中文字和输入法组合期间退回原生行为。
 
@@ -243,3 +247,11 @@ Online attachment previews watch scalar group/attachment IDs and preview URLs, n
 Attachment-only and mixed image messages anchor their reply and receipt controls to the last attachment, with the same incoming/outgoing placement as text. Attachment-only reply excerpts retain filenames. Lightbox images are clipped by an overflow-hidden superellipse frame; the img itself has no separate round radius.
 
 Attachment controls align to the bottom of the attachment card (outgoing left, incoming right); text controls stay centered. The composer has no border in compact or focused states.
+
+消息回应：在线群聊的文字、图片和 Agent 消息支持八种快捷回应；悬停或键盘聚焦消息操作后打开单行表情浮条。消息下方显示表情与人数，自己选择的回应用淡色标记；再次点击取消，悬停可查看回应者。回应按成员保存并同步，离线成员重连后补齐，取消记录不会被旧快照覆盖。
+
+消息滚动：离开底部显示回到底部按钮，新消息按稳定消息 ID 累计，按钮非线性展开计数；接近底部时平滑滚动，远距离直接定位。底部固定预留 focus 状态单行输入框的空间，输入框展开、多行输入都不再挤压消息区。图片预览使用遮罩而无投影，消息快照更新保留当前预览；图片引用显示缩略图。送达详情带淡细边框、向上展开，失焦、点击外部或 Escape 关闭。
+
+送达详情通过共享浮层自动避让窗口边缘，默认向上，空间不足时自动调整，并限制面板尺寸及内部滚动。
+
+macOS 橡皮筋滚动由 Electron `webPreferences.scrollBounce` 启用，交给原生滚动处理手势阶段和惯性；消息区仅被动监听向上滚动意图，不阻止 wheel，也不通过定时器猜测松手或 transform 整段历史。送达回执在滚动中限频并只测量可见范围，避免逐帧扫描全部消息。Windows/Linux 保留平台滚动，不模拟 macOS 橡皮筋。

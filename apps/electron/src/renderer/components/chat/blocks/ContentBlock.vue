@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
+import { emojiOnlyCount } from '../emoji'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -34,6 +35,14 @@ const props = defineProps<{
   messageText: string
   annotations?: MessageAnnotation[]
 }>()
+
+const emojiCount = computed(() => {
+  if (props.role !== 'user') return 0
+  const content = props.block.content
+  if (typeof content === 'string') return emojiOnlyCount(content)
+  return content.every(part => part.type === 'text')
+    ? emojiOnlyCount(content.map(part => part.text || '').join('')) : 0
+})
 
 const emit = defineEmits<{
   (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
@@ -743,7 +752,7 @@ onBeforeUnmount(() => {
   <component
     :is="props.role === 'user' ? MessageBubble : 'div'"
     :ref="setExportCaptureRef"
-    v-bind="props.role === 'user' ? {enter: props.animateEntrance, outgoing: props.bubbleOutgoing ?? true, messageKey: props.bubbleKey || `${props.messageIndex}:${props.blockIndex}`} : {}"
+    v-bind="props.role === 'user' ? {enter: props.animateEntrance, outgoing: props.bubbleOutgoing ?? true, messageKey: props.bubbleKey || `${props.messageIndex}:${props.blockIndex}`, emojiCount} : {}"
     class="message-output"
     :data-block-index="props.blockIndex"
     :class="[props.role, { streaming: props.isStreamingBlock }]"

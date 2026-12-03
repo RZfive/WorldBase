@@ -317,7 +317,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   width: 10px;
   height: 10px;
   flex: 0 0 10px;
-  stroke-width: 2.2;
+  stroke-width: 3;
   opacity: 0;
   @apply text-[rgba(15,_23,_42,_0.78)];
   transition: opacity 0.12s ease;
