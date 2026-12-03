@@ -15,6 +15,7 @@ import type {
 } from '../../../../shared/online-group-types.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../panel/types'
 import OnlineIdentityCard from './OnlineIdentityCard.vue'
+import GroupParticipantCounts from './GroupParticipantCounts.vue'
 import OnlineGroupTrustMark from './OnlineGroupTrustMark.vue'
 import { countGroupMembers, GROUP_MEMBERS_FOLD_MS, GROUP_MEMBERS_WIDTH } from './group-members-state'
 import { forwarderLabel } from './online-group-trust'
@@ -257,7 +258,7 @@ function openAgentPicker (): void {
         <section class="group-members-section group-member-list-section">
           <div class="group-section-heading">
             <h4>
-              <template v-if="onlineGroup">{{ $t('onlineGroups.memberRosterSummary', {humans: humanSections.length, agents: onlineGroup.members.filter(member => member.kind === 'agent').length}) }}</template>
+              <GroupParticipantCounts v-if="onlineGroup" :humans="humanSections.length" :agents="onlineGroup.members.filter(member => member.kind === 'agent').length" />
               <template v-else>{{ $t('onlineGroups.memberPanelTitle') }}<span class="group-section-count">{{ memberCount }}</span></template>
               <span
                 v-if="approvalCount"

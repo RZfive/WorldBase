@@ -2217,6 +2217,7 @@ watch(
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
+        :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human').length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"
         :available-channel-bindings="availableChannelBindings"
         :selected-channel-binding-id="selectedChannelBindingId"
         :providers="providers"

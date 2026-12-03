@@ -15,6 +15,7 @@ import {
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import ProviderDropdown from './ProviderDropdown.vue'
 import SidebarIcon from './SidebarIcon.vue'
+import GroupParticipantCounts from './GroupParticipantCounts.vue'
 
 interface ChannelBindingOption {
   id: string
@@ -40,6 +41,7 @@ const props = defineProps<{
   workspaceVisible?: boolean
   contextLabel: string
   contextDetail: string
+  onlineGroupCounts?: { humans: number; agents: number }
   availableChannelBindings: ChannelBindingOption[]
   selectedChannelBindingId: string
   providers?: ProviderItem[]
@@ -323,7 +325,8 @@ onBeforeUnmount(() => {
            the detail line when it carries unique info (goal/group status). -->
       <template v-if="showContextDetail">
         <span class="header-meta-separator" aria-hidden="true">·</span>
-        <p :title="contextDetail">{{ contextDetail }}</p>
+        <GroupParticipantCounts v-if="onlineGroupCounts" :humans="onlineGroupCounts.humans" :agents="onlineGroupCounts.agents" />
+        <p v-else :title="contextDetail">{{ contextDetail }}</p>
       </template>
     </div>
 
