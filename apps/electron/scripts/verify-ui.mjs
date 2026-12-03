@@ -900,6 +900,28 @@ try {
       && right.startOffset > left.startOffset;
   })()`), 'the outline margin passes text selection hit testing through to the message');
   console.log('Question outline: line-following highlight with narrow click targets passed');
+  await evaluate("window.__businessTest.polish('tool-options')");
+  await clickElement("document.querySelector('.multi-select-trigger')");
+  await waitFor("document.querySelectorAll('.multi-select-option').length === 91");
+  const toolOptionsLayout = await evaluate(`(() => {
+    const list = document.querySelector('.multi-select-options');
+    const rows = [...list.querySelectorAll('.multi-select-option')];
+    return {
+      scrollable: list.scrollHeight > list.clientHeight,
+      contained: rows.every(row => {
+        const bounds = row.getBoundingClientRect();
+        const text = row.querySelector('.multi-select-option-copy');
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return [...range.getClientRects()].every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+          && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1);
+      })
+    };
+  })()`);
+  assert.deepEqual(toolOptionsLayout, { scrollable: true, contained: true });
+  await clickElement("document.querySelector('.multi-select-option:last-child .multi-select-option-label')");
+  await waitFor("document.querySelector('.multi-select-option:last-child input')?.checked && document.querySelector('.multi-select-summary-count')?.textContent === '1/91'");
+  console.log('Tool options: wrapped labels and descriptions stay within rows and scroll to the last option');
   await evaluate("window.__businessTest.polish('report-output')");
   const reportRow = "document.querySelector('[data-message-id=report-message]')";
   const reportOutput = `${reportRow}?.querySelector('.message-flow > .message-content-line > .message-output[data-block-index="1"]')`;

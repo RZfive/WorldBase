@@ -463,6 +463,7 @@ watch(open, (isOpen) => {
 
 .multi-select-option {
   display: flex;
+  flex: 0 0 auto;
   align-items: flex-start;
   gap: 10px;
   padding: 8px 10px;
@@ -483,14 +484,15 @@ watch(open, (isOpen) => {
 
 .multi-select-option-copy {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .multi-select-option-label {
   @apply text-foreground text-ui-caption;
-  word-break: break-word;
 }
 
 .multi-select-option-description {

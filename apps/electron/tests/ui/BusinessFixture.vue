@@ -40,6 +40,7 @@ import UiIconPicker from '../../src/renderer/components/ui/icon/UiIconPicker.vue
 import OnlineGroupSettingsDialog from '../../src/renderer/components/chat/layout/OnlineGroupSettingsDialog.vue';
 import type { OnlineGroup, OnlineGroupIdentity } from '../../src/shared/online-group-types';
 import ProviderModelDropdown from '../../src/renderer/components/chat/layout/ProviderModelDropdown.vue';
+import MultiSelectDropdown from '../../src/renderer/components/settings/MultiSelectDropdown.vue';
 import TitleBar from '../../src/renderer/components/app/TitleBar.vue';
 import DockBar from '../../src/renderer/components/app/DockBar.vue';
 import WorkspacePanel from '../../src/renderer/components/workspace/WorkspacePanel.vue';
@@ -48,6 +49,12 @@ const headerGroup: AgentGroupDefinition = {id:'header-group',name:'群聊',coord
 const settingsGroup: OnlineGroup = {id:'ui-policy',name:'群聊设置',description:'',ownerPeerId:'ui-self',ownerName:'我',accessRole:'owner',joinPolicy:'open',createdAt:'',updatedAt:'',members:[],messages:[],delegations:[]};
 const memberSettingsGroup: OnlineGroup = { ...settingsGroup, ownerPeerId: 'peer-ui', accessRole: 'member' };
 const settingsIdentity: OnlineGroupIdentity = {instanceId:'ui-self',displayName:'我',role:'',discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''};
+const selectedTools = ref<string[]>([]);
+const toolOptions = Array.from({ length: 91 }, (_, index) => ({
+  value: `tool-${index}`,
+  label: index === 1 ? 'long_tool_identifier_'.repeat(7) : `Tool ${index + 1}`,
+  description: `Analyze project data and return a comparison of the results. ${'unbroken_metadata_'.repeat(7)}`,
+}));
 const rosterGroup: OnlineGroup = {...settingsGroup,members:[
  {id:'self',peerId:'ui-self',peerName:'我的设计工作室',kind:'human',role:'',avatar:'svg:paw',background:'aurora',tags:['产品设计'],accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'remote',peerId:'peer-ui',peerName:'marin',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['研发'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
@@ -215,6 +222,9 @@ onMounted(() => {
   <div v-else-if="polishPage === 'outline'" class="polish-outline">
     <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>
     <QuestionOutline :questions="outlineQuestions" />
+  </div>
+  <div v-else-if="polishPage === 'tool-options'" style="width:220px;margin:24px">
+    <MultiSelectDropdown v-model="selectedTools" label="允许使用的工具" :options="toolOptions" />
   </div>
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
