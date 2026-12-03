@@ -214,7 +214,7 @@ function toggleCollapsed(): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
@@ -236,7 +236,7 @@ function toggleCollapsed(): void {
 .todo-live-dot {
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-text-faint)];
 }
@@ -253,7 +253,7 @@ function toggleCollapsed(): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
@@ -298,7 +298,7 @@ function toggleCollapsed(): void {
 
 .todo-progress-track {
   height: 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   overflow: hidden;
   @apply [background:var(--app-panel-muted)];
 }
@@ -351,7 +351,7 @@ function toggleCollapsed(): void {
 .todo-item-index {
   width: 20px;
   height: 20px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -367,7 +367,7 @@ function toggleCollapsed(): void {
   display: inline-flex;
   align-items: center;
   padding: 4px 8px;
-  @apply rounded-[999px] text-ui-caption font-semibold;
+  @apply rounded-[999px] text-ui-caption font-semibold; corner-shape: round;
   border: 1px solid var(--app-border-strong);
   @apply text-muted-foreground [background:var(--app-panel-strong)];
 }

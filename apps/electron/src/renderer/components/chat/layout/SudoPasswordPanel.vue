@@ -193,7 +193,7 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid color-mix(in srgb, #ef4444 40%, var(--app-border-strong));
   background: rgba(239, 68, 68, 0.16);
   @apply text-[#b91c1c] text-ui-caption;
@@ -219,7 +219,7 @@ function toggleCollapsed (): void {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
@@ -232,7 +232,7 @@ function toggleCollapsed (): void {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
@@ -274,7 +274,7 @@ function toggleCollapsed (): void {
   margin: 0 0 12px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.6;
   white-space: pre-wrap;

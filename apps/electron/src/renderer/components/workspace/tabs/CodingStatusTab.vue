@@ -564,7 +564,7 @@ const stopReasonLabel = computed(() => {
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground; corner-shape: round;
   font-family: var(--font-ui);
   @apply text-ui-caption font-semibold whitespace-nowrap;
   font-variant-numeric: tabular-nums;
@@ -657,7 +657,7 @@ const stopReasonLabel = computed(() => {
   width: 15px;
   height: 15px;
   border: 1px solid var(--app-border);
-  @apply rounded-[50%] [background:var(--app-panel-muted)];
+  @apply rounded-[50%] [background:var(--app-panel-muted)]; corner-shape: round;
 }
 
 .phase-item[data-state='completed'] .phase-tick {
@@ -779,7 +779,7 @@ const stopReasonLabel = computed(() => {
   height: 17px;
   padding: 0 6px;
   border: 1px dashed color-mix(in srgb, var(--app-warning) 58%, transparent);
-  @apply rounded-[999px] text-(--app-warning) text-ui-caption;
+  @apply rounded-[999px] text-(--app-warning) text-ui-caption; corner-shape: round;
   font-weight: 650;
   @apply whitespace-nowrap;
 }
@@ -788,7 +788,7 @@ const stopReasonLabel = computed(() => {
   width: 7px;
   height: 7px;
   margin-top: 5px;
-  @apply rounded-[50%] [background:var(--app-text-muted)];
+  @apply rounded-[50%] [background:var(--app-text-muted)]; corner-shape: round;
 }
 
 .severity-dot[data-severity='error'] {
@@ -813,7 +813,7 @@ const stopReasonLabel = computed(() => {
 .diag-code {
   padding: 1px 5px;
   border: 1px solid var(--app-border);
-  @apply rounded-[4px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
+  @apply rounded-[var(--ui-radius-xs)] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
 }
 
 .diag-location {
@@ -944,7 +944,7 @@ const stopReasonLabel = computed(() => {
   height: 18px;
   padding: 0 5px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] [background:var(--app-panel)] text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-panel)] text-muted-foreground; corner-shape: round;
   font-family: var(--font-ui);
   @apply text-ui-caption;
   letter-spacing: normal;
@@ -1032,7 +1032,7 @@ const stopReasonLabel = computed(() => {
   padding: 8px;
   overflow: auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[5px] [background:var(--app-panel)] text-foreground;
+  @apply rounded-[var(--ui-radius-sm)] [background:var(--app-panel)] text-foreground;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   @apply text-ui-caption;
   white-space: pre-wrap;

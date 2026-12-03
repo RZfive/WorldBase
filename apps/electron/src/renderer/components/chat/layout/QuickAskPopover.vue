@@ -196,7 +196,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--app-input-border, var(--app-border));
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   background: color-mix(in srgb, var(--app-panel) 80%, transparent);
   backdrop-filter: none;
   box-shadow: none;
@@ -237,7 +237,7 @@ onUnmounted(() => {
 
 .quick-ask-thread::-webkit-scrollbar { width: 5px; }
 .quick-ask-thread::-webkit-scrollbar-track { background: transparent; }
-.quick-ask-thread::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[3px]; }
+.quick-ask-thread::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[var(--ui-radius-xs)]; }
 
 .quick-ask-turn + .quick-ask-turn {
   margin-top: 8px;
@@ -273,7 +273,7 @@ onUnmounted(() => {
 .quick-ask-spinner,
 .quick-ask-send-spinner {
   display: inline-block;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   animation: quick-ask-spin 1s linear infinite;
 }
 

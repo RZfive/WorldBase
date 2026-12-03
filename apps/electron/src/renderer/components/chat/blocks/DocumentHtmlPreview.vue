@@ -101,7 +101,7 @@ function preventNavigation (event: MouseEvent) {
   background:
     linear-gradient(180deg, rgba(15, 23, 42, 0.02), rgba(15, 23, 42, 0.06)),
     #d8dee9;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   user-select: text;
 }
 
@@ -112,7 +112,7 @@ function preventNavigation (event: MouseEvent) {
   background: #fff;
   @apply text-[#111827];
   box-shadow: none;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
 }
 
 .html-page-surface--wide {

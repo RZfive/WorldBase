@@ -263,7 +263,7 @@ if (typeof window !== 'undefined') {
   max-height: min(720px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  @apply rounded-[18px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-dialog)] [background:var(--app-panel)];
   box-shadow: none;
   @apply text-foreground;
 }
@@ -341,7 +341,7 @@ if (typeof window !== 'undefined') {
 }
 .group-profile-self-role {
   padding: 1px 7px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, #58a6ff 16%, transparent);
   @apply text-(--app-accent-strong) text-ui-caption;
   font-weight: 650;

@@ -291,7 +291,7 @@ if (typeof window !== 'undefined') {
   max-height: min(680px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  @apply rounded-[18px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-dialog)] [background:var(--app-panel)];
   box-shadow: none;
   @apply text-foreground;
 }
@@ -350,7 +350,7 @@ if (typeof window !== 'undefined') {
   justify-content: center;
   width: 30px;
   height: 30px;
-  @apply rounded-[9px] [background:var(--app-panel-muted)] text-[length:0.95rem];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)] text-[length:0.95rem];
 }
 .cli-agent-platform-copy {
   display: flex;
@@ -370,7 +370,7 @@ if (typeof window !== 'undefined') {
 .cli-agent-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
   @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -420,7 +420,7 @@ if (typeof window !== 'undefined') {
   flex: 0 0 auto;
   margin: 0;
   padding: 8px 11px;
-  @apply rounded-[9px] text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] text-ui-caption;
 }
 .cli-agent-banner.error {
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);

@@ -2733,14 +2733,17 @@ onUnmounted(() => {
   --dock-accent-glow: var(--app-accent-glow);
   --dock-width: 56px;
   --dock-top-inset: 86px;
-  --app-frame-corner-radius: 16px;
+  --app-frame-corner-radius: var(--ui-radius-card);
   display: flex;
   position: relative;
   flex-direction: column;
   height: 100vh;
   background:
     var(--ui-canvas);
-  @apply text-foreground rounded-[10px];
+  @apply text-foreground;
+  /* Native window corners own the outer silhouette. An ancestor rounded
+     clip breaks Chromium masked backdrop compositing in the chat header. */
+  border-radius: 0;
   overflow: hidden;
 }
 
@@ -2780,17 +2783,20 @@ onUnmounted(() => {
   position: relative;
   @apply [background:var(--app-main-surface)];
   border: 0;
-  border-radius: var(--app-frame-corner-radius) 0 0 0;
+  /* Corner wedges below paint the outer silhouette. Rounded overflow here
+     adds an ancestor clip mask that breaks Chromium's masked backdrop fade. */
+  border-radius: 0;
 }
 
 .app-layout::before {
   content: '';
   position: absolute;
-  top: 0;
+  bottom: 0;
   left: var(--dock-width);
   width: var(--app-frame-corner-radius);
   height: var(--app-frame-corner-radius);
-  background: var(--ui-surface);
+  z-index: 50;
+  background: radial-gradient(circle at top right, transparent 0 calc(var(--app-frame-corner-radius) - 0.5px), var(--ui-surface) var(--app-frame-corner-radius));
   pointer-events: none;
 }
 
@@ -2806,6 +2812,18 @@ onUnmounted(() => {
   z-index: 50;
   background: radial-gradient(circle at bottom right, transparent 0 calc(var(--app-frame-corner-radius) - 0.5px), var(--ui-surface) var(--app-frame-corner-radius));
   pointer-events: none;
+}
+
+@supports (corner-shape: superellipse(1.5)) {
+  .app-layout::before,
+  .app-layout::after {
+    background: var(--ui-surface);
+    mask-image: var(--ui-corner-cutout);
+    mask-size: 100% 100%;
+    mask-repeat: no-repeat;
+    corner-shape: round;
+  }
+  .app-layout::before { transform: scaleY(-1); }
 }
 
 .chat-shell {
@@ -2855,7 +2873,7 @@ onUnmounted(() => {
   flex-direction: column;
   flex: 1;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[24px];
+  @apply rounded-[var(--ui-radius-large)];
   overflow: hidden;
   background:
     radial-gradient(circle at top left, var(--app-shell-tint-1), transparent 32%),
@@ -2996,7 +3014,7 @@ onUnmounted(() => {
   @apply [background:var(--app-panel-strong)];
   backdrop-filter: none;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   padding: 4px 0;
   min-width: 180px;
 }
@@ -3039,7 +3057,7 @@ onUnmounted(() => {
 .lan-modal {
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border);
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   width: 340px;
   overflow: hidden;
 }
@@ -3097,7 +3115,7 @@ onUnmounted(() => {
   padding: 8px 12px;
   @apply [background:var(--app-panel-muted)];
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] text-ui-accent cursor-pointer;
+  @apply rounded-[var(--ui-radius-control)] text-ui-accent cursor-pointer;
   transition: background 0.12s;
 }
 

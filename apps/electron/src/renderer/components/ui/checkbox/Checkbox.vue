@@ -2,7 +2,9 @@
 import type { CheckboxRootEmits, CheckboxRootProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
 import { Primitive } from "reka-ui";
-import { Check } from "@lucide/vue";
+import { Check as LucideCheck } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const Check = superellipseIcon(LucideCheck)
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import { CheckboxIndicator, CheckboxRoot, useForwardPropsEmits } from "reka-ui";
@@ -32,7 +34,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
     v-bind="forwarded"
     :class="
       cn(
-        `peer relative inline-flex size-[18px] shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-ui-check-border bg-ui-field p-0 leading-none text-primary-foreground transition-colors data-[state=checked]:border-ui-primary data-[state=checked]:bg-ui-primary data-[state=indeterminate]:border-ui-primary data-[state=indeterminate]:bg-ui-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ui-focus aria-invalid:border-destructive disabled:cursor-not-allowed disabled:opacity-50 after:absolute after:-inset-2 after:content-['']`,
+        `peer relative inline-flex size-[18px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--ui-radius-xs)] border border-ui-check-border bg-ui-field p-0 leading-none text-primary-foreground transition-colors data-[state=checked]:border-ui-primary data-[state=checked]:bg-ui-primary data-[state=indeterminate]:border-ui-primary data-[state=indeterminate]:bg-ui-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ui-focus aria-invalid:border-destructive disabled:cursor-not-allowed disabled:opacity-50 after:absolute after:-inset-2 after:content-['']`,
         props.class,
       )
     "
@@ -58,7 +60,7 @@ input.ui-native-check[type="checkbox"] {
   margin: 0;
   padding: 0;
   border: 1px solid var(--ui-check-border);
-  border-radius: 5px;
+  border-radius: var(--ui-radius-xs);
   background: var(--ui-field) center / 12px 12px no-repeat;
   cursor: pointer;
 }

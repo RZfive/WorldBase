@@ -182,7 +182,7 @@ function getLatestProgressText (): string {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  @apply rounded-[999px] text-ui-caption;
+  @apply rounded-[999px] text-ui-caption; corner-shape: round;
   border: 1px solid var(--app-border);
   @apply text-muted-foreground;
   background: transparent;
@@ -233,7 +233,7 @@ function getLatestProgressText (): string {
 .tool-run-step-index {
   width: 18px;
   height: 18px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -36,7 +36,7 @@ const targetLabel = computed(() => {
   padding: 10px 14px;
   border-left: 3px solid var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 8%, var(--app-panel));
-  @apply rounded-[6px] text-foreground;
+  @apply rounded-[var(--ui-radius-sm)] text-foreground;
 }
 .user-injection-header {
   display: flex;

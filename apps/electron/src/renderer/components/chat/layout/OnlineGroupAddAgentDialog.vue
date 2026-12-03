@@ -478,7 +478,7 @@ watch(() => props.open, (open) => {
   max-height: min(720px, 92vh);
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  @apply rounded-[18px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-dialog)] [background:var(--app-panel)];
   box-shadow: none;
   @apply text-foreground;
 }
@@ -531,7 +531,7 @@ watch(() => props.open, (open) => {
   min-height: 34px;
   padding: 0 9px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-input-bg)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-input-bg)];
   cursor: text;
 }
 .add-agent-search:focus-within {
@@ -624,7 +624,7 @@ watch(() => props.open, (open) => {
   justify-content: center;
   width: 32px;
   height: 32px;
-  @apply rounded-[10px] [background:var(--app-panel-muted)] text-[length:1.02rem];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)] text-[length:1.02rem];
 }
 .add-agent-copy {
   display: flex;
@@ -650,7 +650,7 @@ watch(() => props.open, (open) => {
 .add-agent-kind {
   flex: 0 0 auto;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
   @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;

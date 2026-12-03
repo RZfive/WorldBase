@@ -4067,7 +4067,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[9px] [background:var(--app-input-bg)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-input-bg)];
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -4121,7 +4121,7 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
 }
 
 .browser-address-context-action {
@@ -4135,7 +4135,7 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
 }
 
 .browser-page-context-divider {

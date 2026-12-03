@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
-import { ChevronDownIcon } from '@lucide/vue'
+import { ChevronDownIcon as LucideChevronDownIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const ChevronDownIcon = superellipseIcon(LucideChevronDownIcon)
 import UiButton from '../button/Button.vue'
 import UiInput from '../input/Input.vue'
 import UiIcon from './UiIcon.vue'
@@ -35,8 +37,8 @@ function choose(name: string) { emit('update:modelValue', `svg:${name}`); open.v
 </template>
 <style>
 .ui-icon-picker-trigger {min-width:66px;gap:12px;}
-.ui-icon-picker-trigger img {width:20px;height:20px;object-fit:contain;border-radius:4px;}
-.ui-icon-picker-content {width:280px;padding:12px;border-radius:12px;background:var(--ui-floating);color:var(--ui-ink);box-shadow:var(--ui-shadow-floating);z-index:12000;}
+.ui-icon-picker-trigger img {width:20px;height:20px;object-fit:contain;border-radius: var(--ui-radius-xs);}
+.ui-icon-picker-content {width:280px;padding:12px;border-radius: var(--ui-radius-panel);background:var(--ui-floating);color:var(--ui-ink);box-shadow:var(--ui-shadow-floating);z-index:12000;}
 .ui-icon-picker-grid {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-bottom:12px;}
 .ui-icon-picker-grid > button {width:100%;height:36px;font-size:20px;}
 .ui-icon-picker-grid > button.selected {background:var(--ui-field);color:var(--ui-accent-ink);}

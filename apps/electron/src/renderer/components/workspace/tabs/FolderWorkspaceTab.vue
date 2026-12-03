@@ -1430,7 +1430,7 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   background: color-mix(in srgb, var(--app-panel-muted) 84%, transparent);
   @apply text-muted-foreground text-[length:0.58rem];
   font-weight: 900;
@@ -1479,7 +1479,7 @@ defineExpose({
 .tree-list::-webkit-scrollbar-thumb,
 .file-search-results::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-scrollbar) 78%, transparent);
   background-clip: padding-box;
 }
@@ -1523,7 +1523,7 @@ defineExpose({
   overflow: hidden;
   @apply text-ellipsis;
   padding: 2px 5px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
   @apply text-muted-foreground text-ui-caption;
   font-weight: 800;
@@ -1618,7 +1618,7 @@ defineExpose({
   gap: 2px;
   padding: 2px;
   border: 1px solid rgba(148, 163, 184, 0.24);
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   background: rgba(15, 23, 42, 0.72);
 }
 
@@ -1699,7 +1699,7 @@ defineExpose({
 
 .code-preview::-webkit-scrollbar-thumb {
   border: 3px solid rgba(15, 23, 42, 0.86);
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(71, 85, 105, 0.9);
   background-clip: padding-box;
 }
@@ -1807,7 +1807,7 @@ defineExpose({
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   box-shadow: none;
   user-select: none;
 }

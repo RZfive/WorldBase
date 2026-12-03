@@ -465,7 +465,7 @@ onBeforeUnmount(() => {
 .thinking-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[999px] [background:var(--app-accent)];
+  @apply rounded-[999px] [background:var(--app-accent)]; corner-shape: round;
   box-shadow: none;
   flex-shrink: 0;
   animation: thinking-pulse 1.2s ease-in-out infinite;
@@ -475,7 +475,7 @@ onBeforeUnmount(() => {
 .thinking-status-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[999px] [background:var(--app-success)];
+  @apply rounded-[999px] [background:var(--app-success)]; corner-shape: round;
   flex-shrink: 0;
 }
 

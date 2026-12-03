@@ -31,6 +31,7 @@ type OnlineGroupInboxItem = import('./shared/online-group-types.js').OnlineGroup
 type OnlineGroupJoinResult = import('./shared/online-group-types.js').OnlineGroupJoinResult
 type OnlineGroupJoinPolicy = import('./shared/online-group-types.js').OnlineGroupJoinPolicy
 type OnlineGroupFileInput = import('./shared/online-group-types.js').OnlineGroupFileInput
+type OnlineGroupSendOptions = import('./shared/online-group-types.js').OnlineGroupSendOptions
 type OnlineGroupSendResult = import('./shared/online-group-types.js').OnlineGroupSendResult
 type OnlineGroupChangeEvent = import('./shared/online-group-types.js').OnlineGroupChangeEvent
 
@@ -1363,10 +1364,11 @@ interface ElectronAPI {
   /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
   setOnlineGroupViewed: (groupId: string | null) => Promise<void>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroup>
-  sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[]) => Promise<OnlineGroupSendResult>
+  sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[], options?: OnlineGroupSendOptions) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroup>
   decideOnlineGroupDelegation: (groupId: string, delegationId: string, approved: boolean) => Promise<OnlineGroup>
   runOnlineGroupAgentMessage: (groupId: string, agentMemberId: string, prompt: string) => Promise<OnlineGroupSendResult>
+  markOnlineGroupMessagesRead: (groupId: string, messageIds: string[]) => Promise<{ ok: boolean }>
   readOnlineGroupAttachment: (groupId: string, attachmentId: string) => Promise<{ name: string; mimeType: string; dataBase64: string }>
   readOnlineGroupFile: (filePath: string, name?: string, mimeType?: string) => Promise<{ name: string; mimeType: string; size: number; dataBase64: string }>
   leaveOnlineGroup: (groupId: string) => Promise<boolean>

@@ -787,14 +787,14 @@ function slideBackground (slideDoc: XmlDocument | null, ctx: SlideRenderContext)
 const PPTX_PREVIEW_CSS = `
 .wb-pptx{padding:4px 0}
 .wb-pptx-slide{margin:0 auto 26px;max-width:960px}
-.wb-pptx-canvas{position:relative;width:100%;overflow:hidden;border-radius:6px;box-shadow:0 10px 30px rgba(15,23,42,.16);container-type:inline-size}
+.wb-pptx-canvas{position:relative;width:100%;overflow:hidden;border-radius: var(--ui-radius-sm);box-shadow:0 10px 30px rgba(15,23,42,.16);container-type:inline-size}
 .wb-pptx-el{position:absolute;box-sizing:border-box}
 .wb-pptx-text{display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100%;word-break:break-word}
 .wb-pptx-p{margin:0}
 .wb-pptx-ph{display:flex;align-items:center;justify-content:center;color:#475569;background:#f1f5f9;border:1px dashed #cbd5e1;text-align:center}
 .wb-pptx-tbl td{font-size:1.3cqw}
 .wb-pptx-page{text-align:center;color:#64748b;font-size:12px;margin-top:8px}
-.wb-pptx-notice{padding:8px 12px;margin:0 auto 16px;max-width:960px;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;font-size:12px}
+.wb-pptx-notice{padding:8px 12px;margin:0 auto 16px;max-width:960px;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;border-radius: var(--ui-radius-sm);font-size:12px}
 `
 
 /** Builds (or reuses from cache) a self-contained HTML preview of a pptx deck. */

@@ -1334,7 +1334,7 @@ watch(
 .goal-status-dot {
   width: 8px;
   height: 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: #16a34a;
 }
 
@@ -1728,7 +1728,7 @@ button.goal-summary-card {
 .goal-memory-progress-track {
   height: 8px;
   overflow: hidden;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-border) 68%, transparent);
 }
 
@@ -1859,7 +1859,7 @@ button.goal-summary-card {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-chat-canvas)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-chat-canvas)];
   box-shadow: none;
 }
 .goal-projects-dialog .goal-dialog-head {
@@ -1914,7 +1914,7 @@ button.goal-summary-card {
 .goal-btn-badge {
   margin-left: 5px;
   padding: 0 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: var(--app-accent-soft, var(--app-panel-muted));
   @apply text-ui-accent text-ui-caption font-semibold;
 }

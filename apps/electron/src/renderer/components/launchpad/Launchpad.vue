@@ -1377,7 +1377,7 @@ onUnmounted(() => {
   gap: 8px;
   @apply [background:var(--app-input-bg)];
   border: 1px solid var(--app-input-border);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   padding: 8px 16px;
   width: 300px;
   transition: all 0.2s ease;
@@ -1437,7 +1437,7 @@ onUnmounted(() => {
   overflow-x: hidden;
 }
 .lp-grid-container::-webkit-scrollbar { width: 4px; }
-.lp-grid-container::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[2px]; }
+.lp-grid-container::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[var(--ui-radius-xs)]; }
 
 .lp-import-drop-overlay {
   position: absolute;
@@ -1454,7 +1454,7 @@ onUnmounted(() => {
 
 .lp-import-drop-card {
   padding: 18px 22px;
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   border: 1px dashed var(--lp-accent-strong);
   background: var(--ui-surface);
   @apply text-(--app-text-strong) text-ui-body font-semibold;
@@ -1501,7 +1501,7 @@ onUnmounted(() => {
   top: 10px;
   bottom: 10px;
   width: 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: linear-gradient(180deg, var(--app-accent), var(--app-accent-strong));
   box-shadow: none;
 }
@@ -1537,7 +1537,7 @@ onUnmounted(() => {
   right: -2px;
   width: 10px;
   height: 10px;
-  @apply rounded-[50%] [background:var(--app-success)];
+  @apply rounded-[50%] [background:var(--app-success)]; corner-shape: round;
   border: 2px solid var(--app-panel-strong);
   box-shadow: none;
 }
@@ -1553,7 +1553,7 @@ onUnmounted(() => {
   height: 18px;
   padding: 0 5px;
   border: 2px solid var(--app-panel-strong);
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: linear-gradient(135deg, #f59e0b, #f97316);
   @apply text-[#fff] text-ui-caption;
   font-weight: 750;
@@ -1608,7 +1608,7 @@ onUnmounted(() => {
 .lp-rename-input {
   @apply [background:var(--app-input-bg)];
   border: 1px solid var(--lp-accent-strong);
-  @apply rounded-[6px] text-(--app-text-strong);
+  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-strong);
   padding: 3px 8px;
   @apply text-ui-caption;
   outline: none;
@@ -1627,7 +1627,7 @@ onUnmounted(() => {
 .lp-dot {
   width: 7px;
   height: 7px;
-  @apply rounded-[50%] [background:var(--app-panel-muted)];
+  @apply rounded-[50%] [background:var(--app-panel-muted)]; corner-shape: round;
 }
 .lp-dot.active { @apply [background:var(--app-text-muted)]; }
 
@@ -1650,7 +1650,7 @@ onUnmounted(() => {
      invisible but re-ran on every frame of the pop-in/out animation. */
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[24px];
+  @apply rounded-[var(--ui-radius-large)];
   width: 420px;
   max-height: 50vh;
   display: flex;

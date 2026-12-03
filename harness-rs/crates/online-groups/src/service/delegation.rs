@@ -463,6 +463,8 @@ impl Shared {
             return;
         };
         let message = Message {
+            receipts: Vec::new(),
+            reply_to: None,
             id: random_uuid(),
             group_id: latest.id.clone(),
             sender_peer_id: identity.instance_id.clone(),
@@ -551,6 +553,8 @@ impl Shared {
         let identity = self.identity();
         let reply = sanitize_str(reply, MAX_MESSAGE_CHARS);
         let message = Message {
+            receipts: Vec::new(),
+            reply_to: None,
             id: random_uuid(),
             group_id: group.id.clone(),
             sender_peer_id: identity.instance_id.clone(),

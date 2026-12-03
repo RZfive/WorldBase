@@ -30,7 +30,7 @@ const contentHtml = computed(() => renderMarkdown(reply.value.content, { mention
   width: 100%;
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-accent) 6%, var(--app-panel));
   @apply text-foreground;
 }

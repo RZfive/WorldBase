@@ -197,7 +197,7 @@ const summaryText = computed(() => {
 
 .group-progress-counter {
   padding: 3px 9px;
-  @apply rounded-[999px] text-ui-caption font-bold;
+  @apply rounded-[999px] text-ui-caption font-bold; corner-shape: round;
   background: transparent;
   border: 1px solid var(--app-border);
 }
@@ -268,7 +268,7 @@ const summaryText = computed(() => {
 .group-progress-item-status {
   flex-shrink: 0;
   padding: 3px 9px;
-  @apply rounded-[999px] text-ui-caption font-bold;
+  @apply rounded-[999px] text-ui-caption font-bold; corner-shape: round;
   background: transparent;
   border: 1px solid var(--app-border);
 }
@@ -291,7 +291,7 @@ const summaryText = computed(() => {
 
 .group-progress-track {
   height: 7px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-border) 64%, transparent);
   overflow: hidden;
 }

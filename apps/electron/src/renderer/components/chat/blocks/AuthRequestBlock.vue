@@ -79,7 +79,7 @@ const statusText = computed(() => {
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[13px];
+  @apply rounded-[var(--ui-radius-card)];
   background: var(--ui-surface);
   box-shadow: none;
   overflow: hidden;
@@ -137,7 +137,7 @@ const statusText = computed(() => {
 .auth-request-icon {
   width: 42px;
   height: 42px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   display: flex;
   align-items: center;
   justify-content: center;
@@ -188,7 +188,7 @@ const statusText = computed(() => {
   margin: 10px 0 0;
   padding: 12px 14px;
   border: 1px solid var(--app-border);
-  @apply rounded-[9px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.65;
   white-space: pre-wrap;

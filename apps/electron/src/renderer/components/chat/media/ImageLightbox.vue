@@ -351,7 +351,7 @@ defineExpose({ open })
 
 .image-lightbox-counter {
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption; corner-shape: round;
   font-variant-numeric: tabular-nums;
 }
 
@@ -408,7 +408,7 @@ defineExpose({ open })
 }
 
 .image-lightbox-body::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-border-strong)] rounded-[999px];
+  @apply [background:var(--app-border-strong)] rounded-[999px]; corner-shape: round;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
@@ -430,7 +430,7 @@ defineExpose({ open })
   display: block;
   max-width: none;
   max-height: none;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border);
   @apply [background:var(--app-panel-strong)] cursor-default;
   transition: border-color 0.18s ease;

@@ -386,7 +386,7 @@ async function refreshUpdateState (revision: number) {
   gap: 16px;
   padding: 20px 22px;
   border: 1px solid var(--app-border);
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   background: linear-gradient(180deg, var(--app-panel), var(--app-panel-subtle));
 }
 
@@ -425,7 +425,7 @@ async function refreshUpdateState (revision: number) {
   gap: 14px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
 }
 
 .au-opensource-icon {
@@ -514,7 +514,7 @@ async function refreshUpdateState (revision: number) {
 .au-progress-bar {
   height: 8px;
   overflow: hidden;
-  @apply rounded-[999px] [background:var(--app-panel-subtle)];
+  @apply rounded-[999px] [background:var(--app-panel-subtle)]; corner-shape: round;
   border: 1px solid var(--app-border);
 }
 
@@ -556,7 +556,7 @@ async function refreshUpdateState (revision: number) {
   gap: 10px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
 }
 
 .au-release-head {

@@ -377,8 +377,8 @@ function cancelRenameConversation () {
 </script>
 
 <template>
-  <div class="conv-sidebar">
-    <div class="conv-toolbar">
+  <div class="conv-sidebar ui-window-drag">
+    <div class="conv-toolbar ui-window-drag">
       <div class="conv-toolbar-row">
         <UiButton variant="secondary" size="sm"
           class="conv-tool-btn"
@@ -957,7 +957,7 @@ function cancelRenameConversation () {
   font-family: inherit;
   @apply text-ui-caption text-(--app-text-faint);
   border: 1px solid var(--app-border);
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
   padding: 1px 4px;
   line-height: 1.3;
 }
@@ -1092,7 +1092,7 @@ function cancelRenameConversation () {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid transparent;
   background: transparent;
   @apply text-muted-foreground;
@@ -1147,7 +1147,7 @@ function cancelRenameConversation () {
   right: 12px;
   bottom: 0;
   height: 2px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: transparent;
   pointer-events: none;
   transition: background 0.18s ease, opacity 0.18s ease;
@@ -1164,7 +1164,7 @@ function cancelRenameConversation () {
   padding: 20px 12px;
   margin: 0 8px;
   border: 1px dashed color-mix(in srgb, var(--app-border) 68%, transparent);
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel-muted) 42%, transparent);
 }
 
@@ -1182,7 +1182,7 @@ function cancelRenameConversation () {
 .conv-online-btn-count {
   min-width: 14px;
   padding: 0 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-accent-strong) 18%, transparent);
   @apply text-ui-caption text-center;
 }
@@ -1207,7 +1207,7 @@ function cancelRenameConversation () {
   width: 100%;
   min-height: 22px;
   padding: 1px 4px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: none;
   background: transparent;
   @apply cursor-pointer text-(--app-text-faint) text-left;
@@ -1239,7 +1239,7 @@ function cancelRenameConversation () {
   flex-shrink: 0;
   width: 16px;
   height: 16px;
-  @apply rounded-[5px];
+  @apply rounded-[var(--ui-radius-sm)];
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1322,7 +1322,7 @@ function cancelRenameConversation () {
   min-width: 168px;
   max-width: 220px;
   padding: 5px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)];
 }
@@ -1361,7 +1361,7 @@ function cancelRenameConversation () {
   flex-shrink: 0;
   width: 15px;
   height: 15px;
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1407,7 +1407,7 @@ function cancelRenameConversation () {
   z-index: 45;
   @apply whitespace-nowrap;
   padding: 4px 9px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-foreground text-ui-caption font-normal;
   letter-spacing: normal;

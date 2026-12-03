@@ -347,7 +347,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(15, 23, 42, 0.8);
   backdrop-filter: none;
 }

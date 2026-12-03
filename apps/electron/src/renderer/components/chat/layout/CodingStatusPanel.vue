@@ -344,7 +344,7 @@ function togglePanel(): void {
   flex-direction: column-reverse;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
   /* The strip sits above the composer; a translucent muted fill let the chat
      text behind it bleed through, so use the solid panel surface. */
   @apply [background:var(--app-panel)];
@@ -369,7 +369,7 @@ function togglePanel(): void {
   --coding-dot-tone: var(--app-text-faint);
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--coding-dot-tone) 48%, transparent);
   @apply [background:var(--coding-dot-tone)];
 }
@@ -427,7 +427,7 @@ function togglePanel(): void {
   width: 5px;
   height: 5px;
   flex: none;
-  @apply rounded-[1px] [background:var(--app-border-strong)];
+  @apply rounded-[var(--ui-radius-xs)] [background:var(--app-border-strong)];
 }
 
 .coding-status-tick + .coding-status-tick {

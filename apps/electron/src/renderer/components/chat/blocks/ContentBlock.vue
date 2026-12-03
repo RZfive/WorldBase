@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -793,25 +794,28 @@ onBeforeUnmount(() => {
           class="message-export-action"
           type="button"
           :disabled="copyExportState === 'pending'"
+          :aria-label="getExportLabel('copy')" :title="getExportLabel('copy')"
           @click="copyMessageContent"
         >
-          {{ getExportLabel('copy') }}
+          <UiIcon :name="copyExportState === 'done' ? 'check' : 'copy'" />
         </UiButton>
         <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
           :disabled="markdownExportState === 'pending'"
+          :aria-label="getExportLabel('md')" :title="getExportLabel('md')"
           @click="exportMarkdown"
         >
-          {{ getExportLabel('md') }}
+          <UiIcon :name="markdownExportState === 'done' ? 'check' : 'document'" />
         </UiButton>
         <UiButton variant="ghost" size="sm"
           class="message-export-action"
           type="button"
           :disabled="imageExportState === 'pending'"
+          :aria-label="getExportLabel('image')" :title="getExportLabel('image')"
           @click="exportLongImage"
         >
-          {{ getExportLabel('image') }}
+          <UiIcon :name="imageExportState === 'done' ? 'check' : 'image'" />
         </UiButton>
       </div>
     </template>
@@ -867,7 +871,7 @@ onBeforeUnmount(() => {
   margin-left: auto;
   padding: 7px 11px;
   border: 0;
-  border-radius: 12px 12px 4px 12px;
+  border-radius: var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-xs) var(--ui-radius-panel);
   @apply [background:var(--ui-chat-bubble)] text-(--app-text-strong);
   box-shadow: none;
 }
@@ -904,7 +908,7 @@ onBeforeUnmount(() => {
   height: 1em;
   margin-left: 3px;
   vertical-align: -0.15em;
-  @apply rounded-[2px] [background:var(--app-sig)];
+  @apply rounded-[var(--ui-radius-xs)] [background:var(--app-sig)];
   box-shadow: none;
   animation: stream-caret-breathe 1.1s ease-in-out infinite;
 }
@@ -918,7 +922,7 @@ onBeforeUnmount(() => {
   left: 50%;
   width: 3px;
   height: 3px;
-  @apply rounded-[50%] [background:var(--app-accent)];
+  @apply rounded-[50%] [background:var(--app-accent)]; corner-shape: round;
   /* No `filter: blur()` here: a filter on a transform-animated element adds a
      GPU filter pass per frame for a 3px dot nobody can see sharpened. */
   pointer-events: none;
@@ -987,7 +991,7 @@ onBeforeUnmount(() => {
 .message-stream-preview {
   margin: 0;
   padding: 12px 14px;
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   border: 1px solid var(--app-border-strong);
   background: color-mix(in srgb, var(--app-panel-muted) 78%, transparent);
   @apply text-foreground;
@@ -1035,7 +1039,7 @@ onBeforeUnmount(() => {
 
 .message-export-bar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 6px;
   margin-top: 12px;
   opacity: 0.62;
@@ -1048,6 +1052,7 @@ onBeforeUnmount(() => {
 }
 
 .message-export-action {
+  width:28px; height:28px; padding:0; display:inline-flex; align-items:center; justify-content:center;
   @apply cursor-pointer;
   transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
 }
@@ -1070,7 +1075,7 @@ onBeforeUnmount(() => {
 .message-output :deep(pre) {
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   padding: 9px 10px;
   overflow-x: auto;
   @apply text-ui-caption;
@@ -1086,7 +1091,7 @@ onBeforeUnmount(() => {
 .message-output :deep(:not(pre) > code) {
   @apply [background:var(--app-panel-muted)];
   padding: 2px 6px;
-  @apply rounded-[6px] text-(--app-accent-strong);
+  @apply rounded-[var(--ui-radius-sm)] text-(--app-accent-strong);
 }
 
 .message-output :deep(ul),
@@ -1163,7 +1168,7 @@ onBeforeUnmount(() => {
 .message-output :deep(.chat-annotation-mark) {
   background: color-mix(in srgb, var(--app-accent) 13%, transparent);
   border-bottom: 1px dashed color-mix(in srgb, var(--app-accent) 45%, transparent);
-  @apply rounded-[3px];
+  @apply rounded-[var(--ui-radius-xs)];
   padding: 0 1px;
   margin: 0 -1px;
   @apply cursor-pointer;
@@ -1203,7 +1208,7 @@ onBeforeUnmount(() => {
   max-width: min(340px, calc(100vw - 16px));
   padding: 12px 14px;
   border: 1px solid var(--app-input-border, var(--app-border-strong));
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   /* Same frosted-glass recipe as the composer and the quick-ask popover. */
   background: color-mix(in srgb, var(--app-panel) 84%, transparent);
   backdrop-filter: blur(18px) saturate(150%);
@@ -1227,7 +1232,7 @@ onBeforeUnmount(() => {
 .chat-annotation-bubble-badge {
   @apply text-[length:0.68em];
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong); corner-shape: round;
 }
 
 .chat-annotation-bubble-hint {
@@ -1261,7 +1266,7 @@ onBeforeUnmount(() => {
   display: inline-block;
   width: 14px;
   height: 14px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   border: 2px solid var(--app-border-strong);
   border-top-color: var(--app-accent);
   animation: chat-annotation-spin 1s linear infinite;

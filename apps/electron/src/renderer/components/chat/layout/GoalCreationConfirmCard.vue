@@ -76,7 +76,7 @@ const objective = computed(() => props.proposal.objective || '')
 
 .goal-create-confirm-float .ask-detail {
   border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
   box-shadow: none;
   backdrop-filter: none;

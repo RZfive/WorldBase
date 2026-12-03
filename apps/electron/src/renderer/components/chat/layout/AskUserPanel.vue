@@ -310,7 +310,7 @@ function toggleCollapsed () {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid color-mix(in srgb, var(--app-accent) 36%, var(--app-border-strong));
   @apply [background:var(--app-accent-soft)] text-[#b45309] text-ui-caption;
   font-weight: 800;
@@ -333,7 +333,7 @@ function toggleCollapsed () {
   align-items: center;
   height: 22px;
   padding: 0 7px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground text-ui-caption;
   font-weight: 800;
@@ -346,7 +346,7 @@ function toggleCollapsed () {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)] text-muted-foreground;
   transition:
@@ -394,7 +394,7 @@ function toggleCollapsed () {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border);
   @apply [background:var(--app-panel-muted)];
 }
@@ -409,7 +409,7 @@ function toggleCollapsed () {
   width: 22px;
   height: 22px;
   flex-shrink: 0;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -453,7 +453,7 @@ function toggleCollapsed () {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   border: 2px solid var(--app-border-strong);
   @apply [background:var(--app-panel)];
   position: relative;

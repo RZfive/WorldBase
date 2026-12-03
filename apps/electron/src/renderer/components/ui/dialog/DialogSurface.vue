@@ -40,7 +40,7 @@ function onCloseAutoFocus(event: Event) {
   background: var(--ui-floating);
   border: 0;
   box-shadow: var(--ui-shadow-floating);
-  border-radius: 14px;
+  border-radius: var(--ui-radius-dialog);
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 20px;

@@ -895,7 +895,7 @@ async fn a_group_this_instance_is_only_a_member_of_gets_a_message_and_is_written
     );
     written_as_before(&node, &format!("groups/{JOINED}.json"));
     // The new message is written with the keys the version before this one
-    // wrote, and no others: who sent it read off this instance's row.
+    // wrote, plus per-member receipt metadata: who sent it read off this instance's row.
     let message = &said[1];
     assert_eq!(
         keys_of(message),
@@ -906,6 +906,7 @@ async fn a_group_this_instance_is_only_a_member_of_gets_a_message_and_is_written
             "groupId",
             "id",
             "kind",
+            "receipts",
             "senderAvatar",
             "senderBackground",
             "senderName",

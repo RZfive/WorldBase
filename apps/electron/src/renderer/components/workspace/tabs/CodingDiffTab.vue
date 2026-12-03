@@ -641,7 +641,7 @@ function selectFile (index: number): void {
   padding: 4px;
   overflow-y: auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[6px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-sm)] [background:var(--app-panel)];
   box-shadow: none;
   scrollbar-width: thin;
 }
@@ -680,7 +680,7 @@ function selectFile (index: number): void {
   min-width: 18px;
   padding: 1px 5px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] text-muted-foreground;
+  @apply rounded-[999px] text-muted-foreground; corner-shape: round;
   font-family: var(--font-ui);
   @apply text-ui-caption text-center;
   font-variant-numeric: tabular-nums;
@@ -786,7 +786,7 @@ function selectFile (index: number): void {
   height: 18px;
   padding: 0 6px;
   border: 1px solid var(--app-border);
-  @apply rounded-[4px] [background:var(--app-panel-muted)] text-foreground;
+  @apply rounded-[var(--ui-radius-xs)] [background:var(--app-panel-muted)] text-foreground;
   font-family: var(--font-ui);
   @apply text-ui-caption font-semibold;
   font-variant-numeric: tabular-nums;
@@ -821,7 +821,7 @@ function selectFile (index: number): void {
   max-width: 100%;
   overflow: auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[5px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-sm)] [background:var(--app-panel)];
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   @apply text-ui-caption;
   line-height: 1.5;

@@ -333,6 +333,21 @@ impl Message {
             _ => None,
         };
         Some(Self {
+            receipts: record
+                .get("receipts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(MAX_MEMBERS_PER_GROUP)
+                .filter_map(|v| serde_json::from_value::<MessageReceipt>(v.clone()).ok())
+                .filter(|r| {
+                    matches!(
+                        r.status.as_str(),
+                        "pending" | "delivered" | "read" | "failed"
+                    )
+                })
+                .collect(),
+            reply_to: said("replyTo"),
             id,
             group_id: kept_id(record.get("groupId")),
             sender_peer_id: kept_id(record.get("senderPeerId")),

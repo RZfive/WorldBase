@@ -656,7 +656,7 @@ watch(
   gap: 6px;
   height: 32px;
   padding: 0 6px 0 10px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
   @apply text-muted-foreground cursor-pointer;
   user-select: none;

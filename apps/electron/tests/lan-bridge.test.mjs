@@ -159,11 +159,11 @@ test('every call the window makes is one RPC with the same arguments in the same
   assert.deepEqual(calls[0].params[0], input)
 })
 
-test('the table holds the 25 calls, each with its own channel, and nothing else answers one', async () => {
+test('the table holds the 26 calls, each with its own channel, and nothing else answers one', async () => {
   const channels = ONLINE_GROUP_IPC_ROUTES.map(route => route.channel)
-  assert.equal(channels.length, 25)
-  assert.equal(new Set(channels).size, 25)
-  assert.equal(new Set(ONLINE_GROUP_IPC_ROUTES.map(route => route.action)).size, 25)
+  assert.equal(channels.length, 26)
+  assert.equal(new Set(channels).size, 26)
+  assert.equal(new Set(ONLINE_GROUP_IPC_ROUTES.map(route => route.action)).size, 26)
   assert.equal(onlineGroupsMethod('sendMessage'), 'onlineGroups.sendMessage')
   assert.equal(onlineGroupIpcRoute('onlineGroups:acknowledge-peer')?.action, 'acknowledgePeer')
   assert.equal(onlineGroupIpcRoute('im:listConnectors'), null)
@@ -175,7 +175,7 @@ test('the table holds the 25 calls, each with its own channel, and nothing else 
     fs.readFile(new URL('../electron/main-process/ipc.ts', import.meta.url), 'utf8')
   ])
   const invoked = [...preload.matchAll(/ipcRenderer\.invoke\('(onlineGroups:[^']+)'/g)].map(match => match[1])
-  assert.equal(invoked.length, 25)
+  assert.equal(invoked.length, 26)
   assert.deepEqual([...invoked].sort(), [...channels].sort())
   assert.equal(/ipcMain\.handle\(\s*['"`]onlineGroups:/.test(ipc), false)
   assert.match(ipc, /for \(const \{ channel, listener \} of onlineGroupIpcListeners\(callOnlineGroups\)\)/)

@@ -221,7 +221,6 @@ function syncJoinPolicyRadios (): void {
                 :disabled="!canSetJoinPolicy || savingJoinPolicy"
                 @change="chooseJoinPolicy(option.id)"
               /></UiRadio>
-              <span class="group-settings-radio-mark" aria-hidden="true" />
               <span class="group-settings-radio-copy">
                 <strong>{{ $t(option.label) }}</strong>
                 <small>{{ $t(option.hint) }}</small>
@@ -333,7 +332,7 @@ function syncJoinPolicyRadios (): void {
 }
 .group-settings-summary span {
   padding: 2px 7px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption; corner-shape: round;
 }
 .group-settings-section,
 .group-settings-danger {
@@ -413,7 +412,7 @@ function syncJoinPolicyRadios (): void {
   gap: 9px;
   padding: 8px 9px;
   border: 1px solid var(--app-border);
-  @apply rounded-[9px] cursor-pointer;
+  @apply rounded-[var(--ui-radius-control)] cursor-pointer;
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 .group-settings-radio:hover {
@@ -431,26 +430,7 @@ function syncJoinPolicyRadios (): void {
   border-color: var(--app-border);
 }
 .group-settings-radio input {
-  position: absolute;
-  width: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-.group-settings-radio-mark {
-  box-sizing: border-box;
-  flex: 0 0 auto;
-  width: 15px;
-  height: 15px;
   margin-top: 1px;
-  border: 1.5px solid var(--app-border-strong);
-  @apply rounded-[50%] [background:var(--app-panel)];
-}
-.group-settings-radio.active .group-settings-radio-mark {
-  border: 4.5px solid var(--app-accent-strong);
-}
-.group-settings-radio:focus-within .group-settings-radio-mark {
-  box-shadow: none;
 }
 .group-settings-radio-copy {
   display: flex;

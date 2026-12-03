@@ -477,7 +477,7 @@ function isAlive (status: string): boolean {
   margin-bottom: 16px;
   background: rgba(255, 69, 58, 0.1);
   border: 1px solid rgba(255, 69, 58, 0.3);
-  @apply rounded-[10px] text-[#ff453a] text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] text-[#ff453a] text-ui-caption;
 }
 
 .pm-alert-close {
@@ -522,7 +522,7 @@ function isAlive (status: string): boolean {
 .pm-card,
 .pm-resource-block {
   border: 1px solid var(--app-border);
-  @apply [background:var(--app-panel)] rounded-[14px];
+  @apply [background:var(--app-panel)] rounded-[var(--ui-radius-card)];
   padding: 16px;
 }
 
@@ -638,7 +638,7 @@ function isAlive (status: string): boolean {
 .pm-status-badge {
   display: inline-block;
   padding: 2px 8px;
-  @apply rounded-[6px] text-ui-caption font-semibold [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-sm)] text-ui-caption font-semibold [background:var(--app-panel-subtle)];
 }
 
 .pm-status-badge.tone-ok {

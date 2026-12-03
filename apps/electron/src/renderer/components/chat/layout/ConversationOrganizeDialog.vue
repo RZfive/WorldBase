@@ -197,13 +197,13 @@ function confirm (): void {
 .org-progress {
   width: 200px;
   height: 6px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)];
+  @apply rounded-[999px] [background:var(--app-panel-muted)]; corner-shape: round;
   overflow: hidden;
 }
 
 .org-progress-bar {
   height: 100%;
-  @apply rounded-[999px] [background:var(--app-sig)];
+  @apply rounded-[999px] [background:var(--app-sig)]; corner-shape: round;
   transition: width 0.25s ease;
 }
 
@@ -277,7 +277,7 @@ function confirm (): void {
   flex-shrink: 0;
   @apply text-ui-caption font-semibold;
   padding: 1px 6px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-accent-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-accent-strong); corner-shape: round;
 }
 
 .org-group-count {
@@ -301,7 +301,7 @@ function confirm (): void {
   gap: 6px;
   min-height: 26px;
   padding: 2px 6px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
 }
 
 .org-row:hover {

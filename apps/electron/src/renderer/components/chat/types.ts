@@ -82,7 +82,7 @@ export type ChatMessageBlock =
   | { id: string; kind: 'group_direct_reply'; directReply: AgentGroupDirectReply }
   | { id: string; kind: 'group_user_injection'; injection: AgentGroupUserInjection }
   | { id: string; kind: 'group_peer_message'; peerMessage: import('../../../shared/agent-workspace-types.js').AgentGroupMessage }
-  | { id: string; kind: 'online_group_attachment'; groupId: string; attachment: OnlineGroupAttachment }
+  | { id: string; kind: 'online_group_attachment'; groupId: string; attachment: OnlineGroupAttachment; previewUrl?: string }
   | {
     id: string
     kind: 'online_group_delegation'
@@ -164,7 +164,17 @@ export interface QuickAskPopoverState {
   turns: MessageAnnotationTurn[]
 }
 
+export interface OnlineMessageView {
+  groupId: string
+  messageId: string
+  senderPeerId: string
+  receipts: {peerId: string; name: string; status: 'pending' | 'delivered' | 'read' | 'failed'; error?: string}[]
+  reply?: {messageId: string; author: string; text: string}
+  error?: string
+}
 export interface ChatMessage {
+  online?: OnlineMessageView
+  speakerKind?: 'human' | 'agent' | 'system'
   role: string
   content: MessageContent
   /** Stable message identity; set on new writes, absent on legacy history. */

@@ -7,6 +7,7 @@ import type {
   OnlineGroupFileInput,
   OnlineGroupIdentity,
   OnlineGroupInboxItem,
+  OnlineGroupMessage,
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
 import { createContentBlock } from './message-blocks'
@@ -121,6 +122,15 @@ function mapOnlineMessages (
       at: message.createdAt,
       message: {
         role: isSelfHuman ? 'user' : 'assistant',
+        speakerKind:message.kind,
+        online: {
+          groupId: group.id, messageId: message.id, senderPeerId: message.senderPeerId,
+          receipts: isSelfHuman ? (message.receipts || []).map(receipt => ({...receipt,
+            name: group.members.find(member => member.kind === 'human' && member.peerId === receipt.peerId)?.peerName || receipt.peerId})) : [],
+          reply: message.replyTo ? (() => {const original = group.messages.find(item => item.id === message.replyTo);return {
+            messageId: message.replyTo!, author: original?.senderName || '', text: original?.content || original?.attachments.map(file=>file.name).join(', ') || t('onlineGroups.replyUnavailable')
+          }})() : undefined,
+        },
         id: `online:${message.id}`,
         content: message.content,
         speakerName: message.kind === 'agent'
@@ -186,7 +196,7 @@ function messageSignature (messages: ChatMessage[]): string {
       ? message.content
       : message.content.map(part => part.text || '').join('')
     const blockKinds = (message.blocks || []).map(blockSignature).join(',')
-    return `${message.id || ''}:${text.length}:${blockKinds}:${message.modelLabel || ''}:${message.speakerName || ''}:${message.speakerIcon || ''}`
+    return `${message.id || ''}:${text.length}:${blockKinds}:${message.modelLabel || ''}:${message.speakerName || ''}:${message.speakerIcon || ''}:${JSON.stringify(message.online || {})}`
   }).join('|')
 }
 
@@ -207,6 +217,9 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   } = options
   const api = window.electronAPI!
 
+  // A network request belongs to its message, never to the current draft.
+  const outbox = ref<Record<string, {groupId: string; message: OnlineGroupMessage; previews: Record<string,string>; knownIds: string[]; done?: boolean; error?: string}>>({})
+  const onlineReply = ref<{messageId: string; author: string; text: string} | null>(null)
   const sending = ref(false)
   const busy = ref(false)
   const refreshing = ref(false)
@@ -287,6 +300,64 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     applyOnlineGroupCatalogState(state, availableAgentGroups)
   }
 
+  function renderGroup(group: OnlineGroup, state: OnlineGroupState): void {
+    // Older harnesses do not echo client message ids. Match each optimistic
+    // entry to one newly persisted row, so polling never renders both copies.
+    const claimed = new Set<string>()
+    for (const [key, entry] of Object.entries(outbox.value)) {
+      if(entry.groupId!==group.id) continue
+      let saved=group.messages.find(message=>message.id===entry.message.id)
+      if(!saved) saved=group.messages.find(message=>!claimed.has(message.id) && !entry.knownIds.includes(message.id)
+        && message.senderPeerId===entry.message.senderPeerId && message.kind==='human'
+        && message.content===entry.message.content && message.attachments.length===entry.message.attachments.length)
+      if(saved) {
+        claimed.add(saved.id)
+        entry.message={...entry.message,...saved}
+        if((entry.done && saved.receipts !== undefined) || (entry.error && saved.receipts?.some(r=>r.status==='delivered'||r.status==='read'))) delete outbox.value[key]
+      }
+    }
+    const entries = Object.values(outbox.value).filter(entry => entry.groupId === group.id)
+    const persisted=group.messages.map(message=>{
+      const local=entries.find(entry=>entry.message.id===message.id)
+      return message.receipts || !local ? message : {...message,receipts:local.message.receipts}
+    })
+    const combined = {...group, messages:[...persisted, ...entries.filter(entry => !group.messages.some(m=>m.id===entry.message.id)).map(entry=>entry.message)]}
+    const mapped = mapOnlineMessages(combined, state, t)
+    for (const message of mapped) {
+      const local = message.online && entries.find(entry=>entry.message.id===message.online!.messageId)
+      if (!local || !message.online) continue
+      message.online.error = local.error
+      for (const block of message.blocks || []) {
+        if (block.kind === 'online_group_attachment') block.previewUrl = local.previews[block.attachment.id]
+      }
+    }
+    const signature = `${group.id}:${messageSignature(mapped)}`
+    if (signature !== lastMessageSignature || lastAppliedGroupId !== group.id) {
+      messages.value = mapped; lastMessageSignature = signature; lastAppliedGroupId = group.id
+    }
+  }
+
+  function renderActive(): void {
+    const state = onlineGroupCatalog.state.value
+    const group = activeOnlineGroup.value
+    if (state && group) renderGroup(group, state)
+  }
+
+  function replyToOnlineMessage(message: ChatMessage): void {
+    if (!message.online) return
+    onlineReply.value = {messageId:message.online.messageId, author:message.speakerName || t('chatUi.you'),
+      text: (typeof message.content === 'string' ? message.content : '') || (message.blocks || []).filter(block=>block.kind==='online_group_attachment').map(block=>block.kind==='online_group_attachment' ? block.attachment.name : '').join(', ')}
+  }
+  const readInFlight = new Set<string>()
+  async function markOnlineMessagesRead(messageIds: string[]): Promise<void> {
+    if (panelVisible?.value === false || !readWindowFocus() || !activeOnlineGroupId.value || !api.markOnlineGroupMessagesRead) return
+    const groupId=activeOnlineGroupId.value
+    if(readInFlight.has(groupId)) return
+    readInFlight.add(groupId)
+    try { await api.markOnlineGroupMessagesRead(groupId, messageIds) } catch { /* retry on next visible read pass */ }
+    finally { readInFlight.delete(groupId) }
+  }
+
   async function refreshActiveOnlineGroup (): Promise<void> {
     if (refreshing.value || !isOnlineGroupConversation.value) return
     const conversationId = currentConversationId.value
@@ -301,13 +372,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
       const group = state.groups.find(item => item.id === groupId)
       if (currentConversationId.value !== conversationId || activeOnlineGroupId.value !== groupId) return
       if (!group) return
-      const mapped = mapOnlineMessages(group, state, t)
-      const signature = `${groupId}:${messageSignature(mapped)}`
-      if (signature !== lastMessageSignature || lastAppliedGroupId !== groupId) {
-        messages.value = mapped
-        lastMessageSignature = signature
-        lastAppliedGroupId = groupId
-      }
+      renderGroup(group, state)
     } catch {
       // Keep the last rendered group snapshot while the harness reconnects.
     } finally {
@@ -360,6 +425,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
         lastMessageSignature = ''
         lastAppliedGroupId = ''
         messages.value = []
+        onlineReply.value = null
       }
       void refreshActiveOnlineGroup()
       startPolling()
@@ -405,16 +471,16 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     window.removeEventListener('blur', syncWindowFocus)
   })
 
-  async function buildFiles (): Promise<OnlineGroupFileInput[]> {
+  async function buildFiles (images: PendingImage[], attachments: PendingAttachment[]): Promise<OnlineGroupFileInput[]> {
     const files: OnlineGroupFileInput[] = []
-    pendingImages.value.forEach((image, index) => {
+    images.forEach((image, index) => {
       files.push({
         name: `image-${index + 1}.${imageExtension(image.mimeType)}`,
         mimeType: image.mimeType || 'image/png',
         dataBase64: dataUrlBase64(image.base64)
       })
     })
-    for (const file of pendingFiles.value) {
+    for (const file of attachments) {
       if (files.length >= 5) break
       if (isAbsolutePath(file.filePath) && api.readOnlineGroupFile) {
         const read = await api.readOnlineGroupFile(file.filePath, file.name, file.fileType)
@@ -436,28 +502,57 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
 
   async function sendOnlineGroupMessage (): Promise<boolean> {
     const group = activeOnlineGroup.value
-    if (!group || sending.value || busy.value) return false
+    const identity = onlineGroupIdentity.value
+    if (!group || !identity) return false
     const text = inputText.value.trim()
-    if (!text && pendingImages.value.length === 0 && pendingFiles.value.length === 0) return false
-    sending.value = true
+    const images = pendingImages.value.map(image => ({...image}))
+    const attachments = pendingFiles.value.map(file => ({...file}))
+    if (!text && !images.length && !attachments.length) return false
+    if(images.length+attachments.length>5) {uploadFeedback.value=t('onlineGroups.fileLimit');return false}
+    const id = crypto.randomUUID()
+    const reply = onlineReply.value
+    const now = new Date().toISOString()
+    const previews: Record<string,string> = {}
+    const files = [...images.map((image,index) => ({id:`${id}-image-${index}`, name:`image-${index+1}.${imageExtension(image.mimeType)}`,
+      mimeType:image.mimeType, size:0, sha256:'', sourcePeerId:identity.instanceId})),
+      ...attachments.map((file,index)=>({id:`${id}-file-${index}`, name:file.name, mimeType:'application/octet-stream',size:0,sha256:'',sourcePeerId:identity.instanceId}))]
+    images.forEach((image,index)=>{previews[files[index].id]=image.base64.startsWith('data:') ? image.base64 : `data:${image.mimeType};base64,${image.base64}`})
+    outbox.value[id] = {groupId:group.id, previews, knownIds:group.messages.map(message=>message.id), message:{id,groupId:group.id,senderPeerId:identity.instanceId,
+      senderName:identity.displayName,senderRole:'',kind:'human',content:text,attachments:files,createdAt:now,
+      replyTo:reply?.messageId, receipts:group.members.filter(m=>m.kind==='human'&&m.peerId!==identity.instanceId)
+        .map(m=>({peerId:m.peerId,status:'pending',updatedAt:now}))}}
+    inputText.value = ''; pendingImages.value = []; pendingFiles.value = []; onlineReply.value = null
     uploadFeedback.value = ''
-    try {
-      const files = await buildFiles()
-      const result = await api.sendOnlineGroupMessage(group.id, text, files)
-      if (result.deliveryErrors.length > 0) {
-        uploadFeedback.value = t('onlineGroups.deliveryPartial', { count: result.deliveryErrors.length })
+    renderActive()
+    // Start independently. Later completion must never clear the next draft,
+    // its attachments, or another group's composer.
+    void (async () => {
+      try {
+        const payload = await buildFiles(images, attachments)
+        const result=await api.sendOnlineGroupMessage(group.id, text, payload, {messageId:id, replyTo:reply?.messageId})
+        const entry=outbox.value[id]
+        if(entry) {
+          const saved=result.group.messages.find(m=>m.id===(result.messageId || id))
+            || [...result.group.messages].reverse().find(m=>!entry.knownIds.includes(m.id) && m.senderPeerId===identity.instanceId && m.content===text)
+          if(saved) entry.message={...entry.message,...saved}
+          if(saved && saved.receipts===undefined) {
+            entry.message.receipts=(entry.message.receipts || []).map(receipt=>{
+              const error=result.deliveryErrors.find(error=>error.startsWith(`${receipt.peerId}:`))
+              return {...receipt,status:error?'failed':'delivered',error,updatedAt:new Date().toISOString()}
+            })
+          }
+          entry.done=true
+        }
+        await refreshActiveOnlineGroup()
+        const saved = onlineGroupCatalog.state.value?.groups.find(g=>g.id===group.id)?.messages.some(m=>m.id===id)
+        if (saved) delete outbox.value[id]
+      } catch (error) {
+        const entry = outbox.value[id]
+        if (entry) entry.error = error instanceof Error ? error.message : String(error)
       }
-      inputText.value = ''
-      pendingImages.value = []
-      pendingFiles.value = []
-      await refreshActiveOnlineGroup()
-      return true
-    } catch (error) {
-      uploadFeedback.value = error instanceof Error ? error.message : String(error)
-      return false
-    } finally {
-      sending.value = false
-    }
+      renderActive()
+    })()
+    return true
   }
 
   async function decideDelegation (groupId: string, delegationId: string, approved: boolean): Promise<void> {
@@ -551,6 +646,9 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   }
 
   return {
+    onlineReply,
+    replyToOnlineMessage,
+    markOnlineMessagesRead,
     activeOnlineGroup,
     activeOnlineGroupId,
     addableCliProfiles,

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { SelectScrollUpButtonProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
-import { ChevronUp } from "@lucide/vue";
+import { ChevronUp as LucideChevronUp } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const ChevronUp = superellipseIcon(LucideChevronUp)
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import { SelectScrollUpButton, useForwardProps } from "reka-ui";

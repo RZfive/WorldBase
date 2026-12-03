@@ -159,7 +159,7 @@ function asFolder (target: Project | LaunchFolder | null): LaunchFolder {
   @apply [background:var(--app-panel-strong)];
   backdrop-filter: none;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   padding: 4px 0;
   min-width: 180px;
 }

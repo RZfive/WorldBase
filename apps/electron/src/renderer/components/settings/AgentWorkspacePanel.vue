@@ -1099,7 +1099,7 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 
 .status-chip {
   padding: 6px 10px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption whitespace-nowrap; corner-shape: round;
 }
 
 .tab-strip {
@@ -1182,7 +1182,7 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
   justify-content: center;
   width: 30px;
   height: 30px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-accent) 12%, var(--app-panel));
   @apply text-[length:1rem];
   flex-shrink: 0;

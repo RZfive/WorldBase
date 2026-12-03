@@ -3,7 +3,7 @@ import { cva } from "class-variance-authority";
 import { focusStyles } from "../styles";
 
 const styledButtonVariants = cva(
-  `inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border-0 font-ui text-ui-body font-medium tracking-normal transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 ${focusStyles}`,
+  `inline-flex cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-[var(--ui-radius-control)] border-0 font-ui text-ui-body font-medium tracking-normal transition-colors duration-150 disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 ${focusStyles}`,
   {
     variants: {
       variant: {
@@ -25,12 +25,12 @@ const styledButtonVariants = cva(
         inline: "h-auto min-h-0 gap-0 rounded-none p-0 font-normal",
         row: "font-normal h-auto min-h-8 gap-2 px-3 py-2 whitespace-normal text-left justify-start",
         window: "size-3 gap-0 rounded-full p-0 text-[10px]",
-        xs: "h-7 gap-1.5 rounded-[7px] px-2.5 py-[5px] text-ui-caption [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 gap-1.5 rounded-[8px] px-3 py-1.5",
+        xs: "h-7 gap-1.5 rounded-[var(--ui-radius-sm)] px-2.5 py-[5px] text-ui-caption [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-8 gap-1.5 rounded-[var(--ui-radius-sm)] px-3 py-1.5",
         lg: "h-10 gap-2 px-4 py-2.5 text-ui-section",
         icon: "size-9 gap-0 p-0",
         "icon-xs":
-          "size-7 gap-0 rounded-[7px] p-0 [&_svg:not([class*='size-'])]:size-3",
+          "size-7 gap-0 rounded-[var(--ui-radius-sm)] p-0 [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8 gap-0 p-0",
         "icon-lg": "size-10 gap-0 p-0",
       },

@@ -156,7 +156,7 @@ watch(() => props.task?.id, () => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  @apply rounded-[22px];
+  @apply rounded-[var(--ui-radius-large)];
   border: 1px solid var(--app-border);
   @apply [background:var(--app-panel-strong)];
   isolation: isolate;
@@ -177,7 +177,7 @@ watch(() => props.task?.id, () => {
 .detail-status {
   @apply text-ui-caption;
   padding: 2px 9px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground; corner-shape: round;
 }
 
 .detail-status.status-success { @apply text-(--app-success); }
@@ -239,7 +239,7 @@ watch(() => props.task?.id, () => {
   max-width: 100%;
   max-height: 60vh;
   overflow: auto;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel)] text-(--app-danger);
   font-family: var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);

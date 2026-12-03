@@ -18,7 +18,7 @@ const delegatedProps = reactiveOmit(props, "class");
     v-bind="delegatedProps"
     :class="
       cn(
-        'bg-ui-field text-ui-muted inline-flex h-10 w-fit items-center justify-center gap-1 rounded-[10px] p-1',
+        'bg-ui-field text-ui-muted inline-flex h-10 w-fit items-center justify-center gap-1 rounded-[var(--ui-radius-control)] p-1',
         props.class,
       )
     "

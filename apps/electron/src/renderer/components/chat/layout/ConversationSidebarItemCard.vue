@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
-import { Trash2Icon } from '@lucide/vue'
+import { Trash2Icon as LucideTrash2Icon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const Trash2Icon = superellipseIcon(LucideTrash2Icon)
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -228,7 +230,7 @@ watch(
 .conv-item::before {
   inset: 6px auto 6px -8px;
   width: 2.5px;
-  @apply rounded-[3px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: transparent;
   transition: background 0.18s ease;
 }
@@ -268,7 +270,7 @@ watch(
   left: 0;
   right: 0;
   height: 2px;
-  @apply rounded-[999px] [background:var(--app-accent-strong)];
+  @apply rounded-[999px] [background:var(--app-accent-strong)]; corner-shape: round;
 }
 
 .conv-item.drop-before::after {
@@ -391,13 +393,13 @@ watch(
   gap: 3px;
   flex: 0 0 auto;
   padding: 0 5px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption; corner-shape: round;
   line-height: 1.55;
 }
 .conv-group-kind > span {
   width: 4px;
   height: 4px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 .conv-group-kind.online {
@@ -462,7 +464,7 @@ watch(
 .conv-status-dot {
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   flex-shrink: 0;
   background: currentColor;
 }

@@ -719,7 +719,7 @@ onUnmounted(() => {
       <article class="overview-card">
         <span class="overview-icon entries" aria-hidden="true">
           <svg viewBox="0 0 24 24">
-            <rect x="4" y="4" width="16" height="16" rx="4" />
+            <path  d="M8.0000 4.0000L16.0000 4.0000L16.0000 4.0000L16.9479 4.0242L17.5381 4.0969L18.0281 4.2178L18.4502 4.3868L18.8161 4.6040L19.1306 4.8694L19.3960 5.1839L19.6132 5.5498L19.7822 5.9719L19.9031 6.4619L19.9758 7.0521L20.0000 8.0000L20.0000 16.0000L19.9758 16.9479L19.9031 17.5381L19.7822 18.0281L19.6132 18.4502L19.3960 18.8161L19.1306 19.1306L18.8161 19.3960L18.4502 19.6132L18.0281 19.7822L17.5381 19.9031L16.9479 19.9758L16.0000 20.0000L8.0000 20.0000L7.0521 19.9758L6.4619 19.9031L5.9719 19.7822L5.5498 19.6132L5.1839 19.3960L4.8694 19.1306L4.6040 18.8161L4.3868 18.4502L4.2178 18.0281L4.0969 17.5381L4.0242 16.9479L4.0000 16.0000L4.0000 8.0000L4.0242 7.0521L4.0969 6.4619L4.2178 5.9719L4.3868 5.5498L4.6040 5.1839L4.8694 4.8694L5.1839 4.6040L5.5498 4.3868L5.9719 4.2178L6.4619 4.0969L7.0521 4.0242L8.0000 4.0000Z" />
             <path d="M8 9h8M8 13h8M8 17h5" />
           </svg>
         </span>
@@ -1504,7 +1504,7 @@ onUnmounted(() => {
 .memory-details summary:focus-visible {
   outline: 2px solid var(--app-accent);
   outline-offset: 2px;
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
 }
 
 .memory-source pre {
@@ -1690,7 +1690,7 @@ onUnmounted(() => {
   min-width: 0;
   padding: 9px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[13px];
+  @apply rounded-[var(--ui-radius-card)];
   background: var(--ui-surface);
 }
 
@@ -1700,7 +1700,7 @@ onUnmounted(() => {
   height: 30px;
   place-items: center;
   flex: 0 0 auto;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .overview-icon.entries {
@@ -1799,7 +1799,7 @@ onUnmounted(() => {
   place-items: center;
   flex: 0 0 auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .section-icon--semantic {
@@ -1815,7 +1815,7 @@ onUnmounted(() => {
   margin-left: auto;
   padding: 5px 8px;
   border: 1px solid currentColor;
-  @apply rounded-[999px] text-ui-caption;
+  @apply rounded-[999px] text-ui-caption; corner-shape: round;
   font-weight: 650;
   @apply whitespace-nowrap;
 }
@@ -1909,7 +1909,7 @@ onUnmounted(() => {
   max-width: 100%;
   padding: 5px 9px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-muted-foreground text-ui-caption whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-muted-foreground text-ui-caption whitespace-nowrap; corner-shape: round;
 }
 
 .semantic-footer-row {
@@ -1943,7 +1943,7 @@ onUnmounted(() => {
   padding: 8px 10px;
   border: 1px solid
     color-mix(in srgb, var(--app-warning) 24%, var(--app-border));
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(
     in srgb,
     var(--app-warning-soft) 45%,
@@ -1957,7 +1957,7 @@ onUnmounted(() => {
   height: 20px;
   place-items: center;
   flex: 0 0 auto;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   background: color-mix(in srgb, var(--app-warning) 15%, transparent);
   @apply text-(--app-warning);
 }
@@ -2111,7 +2111,7 @@ onUnmounted(() => {
   padding: 0 10px;
   overflow: hidden;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap; corner-shape: round;
 }
 
 .memory-filter-pill.active {
@@ -2137,7 +2137,7 @@ onUnmounted(() => {
 .memory-create-card {
   padding: 16px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 30%, var(--app-border));
-  @apply rounded-[15px];
+  @apply rounded-[var(--ui-radius-card)];
   background: var(--ui-surface);
 }
 
@@ -2193,7 +2193,7 @@ onUnmounted(() => {
   gap: 10px 12px;
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 32%, var(--app-border));
-  @apply rounded-[13px];
+  @apply rounded-[var(--ui-radius-card)];
   background: color-mix(
     in srgb,
     var(--app-accent-soft) 54%,
@@ -2222,7 +2222,7 @@ onUnmounted(() => {
   grid-column: 1 / -1;
   height: 4px;
   overflow: hidden;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-border-strong) 70%, transparent);
 }
 
@@ -2241,7 +2241,7 @@ onUnmounted(() => {
   height: 17px;
   border: 2px solid color-mix(in srgb, var(--app-accent) 25%, transparent);
   border-top-color: var(--app-accent-strong);
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   animation: memory-spin 0.8s linear infinite;
 }
 
@@ -2271,7 +2271,7 @@ onUnmounted(() => {
   gap: 8px;
   padding: 22px;
   border: 1px dashed var(--app-border-strong);
-  @apply rounded-[15px] [background:var(--app-panel-subtle)] text-muted-foreground text-center;
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)] text-muted-foreground text-center;
 }
 
 .memory-empty strong {
@@ -2284,7 +2284,7 @@ onUnmounted(() => {
   height: 40px;
   margin-bottom: 2px;
   place-items: center;
-  @apply rounded-[13px] [background:var(--app-accent-soft)] text-(--app-accent-strong);
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-accent-soft)] text-(--app-accent-strong);
 }
 
 .memory-list {
@@ -2300,7 +2300,7 @@ onUnmounted(() => {
   gap: 10px;
   padding: 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
   transition:
     border-color var(--duration-base),
     background var(--duration-base),
@@ -2349,7 +2349,7 @@ onUnmounted(() => {
   height: 30px;
   place-items: center;
   flex: 0 0 auto;
-  @apply rounded-[10px] [background:var(--app-accent-soft)] text-(--app-accent-strong);
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-accent-soft)] text-(--app-accent-strong);
 }
 
 .memory-card--user_trait .memory-kind-icon {
@@ -2387,7 +2387,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  @apply rounded-[999px] text-ui-caption;
+  @apply rounded-[999px] text-ui-caption; corner-shape: round;
   line-height: 1.4;
   @apply whitespace-nowrap;
 }
@@ -2464,7 +2464,7 @@ onUnmounted(() => {
   max-width: 100%;
   overflow: hidden;
   padding: 3px 7px;
-  @apply rounded-[999px] [background:var(--app-panel)] text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-panel)] text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap; corner-shape: round;
 }
 
 @keyframes memory-spin {

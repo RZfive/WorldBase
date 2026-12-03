@@ -112,6 +112,9 @@ try {
     if (!ready) await pause(50);
   }
   assert.ok(ready, "Vue test fixture mounts");
+  assert.equal(await evaluate("CSS.supports('corner-shape','superellipse(1.5)')"),true);
+  const continuousControls=await evaluate("['#opener','input[data-slot=input]'].map(q=>{const s=getComputedStyle(document.querySelector(q));return {shape:s.cornerShape,radius:s.borderTopLeftRadius}})");
+  assert.ok(continuousControls.every(s=>s.shape.includes('superellipse(1.5)')&&s.radius==='14px'));
   console.log(
     "Native control contracts:",
     await evaluate("window.__uiTest.controls()"),
@@ -191,9 +194,9 @@ try {
       `Timed out: ${expression}\n${await evaluate("document.body.innerText.slice(0,1800)")}`,
     );
   };
-  const clickElement = async (expression) => {
+  const clickElement = async (expression, scroll = true) => {
     const point = await evaluate(
-      `(() => { const element = (${expression}); element.scrollIntoView({ block: 'center' }); const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
+      `(() => { const element = (${expression}); ${scroll ? "element.scrollIntoView({ block: 'center' });" : ''} const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
     );
     await call("Input.dispatchMouseEvent", {
       type: "mousePressed",
@@ -538,6 +541,12 @@ try {
       Buffer.from(shot.data, "base64"),
     );
   }
+  await clickElement("[...document.querySelectorAll('.gs-nav-item')].find(e=>e.textContent.includes('配置迁移'))");
+  await waitFor("document.querySelectorAll('.gs-transfer-card').length === 2");
+  const transferCards=await evaluate("[...document.querySelectorAll('.gs-transfer-card')].map(e=>({variant:e.dataset.variant,bg:getComputedStyle(e).backgroundColor,align:getComputedStyle(e).alignItems}))");
+  assert.ok(transferCards.every(e=>e.variant==='card'&&e.align==='flex-start'));
+  assert.equal(transferCards[0].bg,transferCards[1].bg);
+  assert.notEqual(transferCards[0].bg,'rgb(82, 98, 179)');
   await evaluate("window.__businessTest.category('providers')");
   await waitFor("Boolean(document.querySelector('.pp-add-btn'))");
   await clickElement("document.querySelector('.pp-add-btn')");
@@ -683,10 +692,13 @@ try {
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-delete')).backgroundColor"),'rgb(239, 68, 68)');
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile('/tmp/worldbase-polish-sidebar-action.png',Buffer.from(shot.data,'base64'));}
   await call('CSS.forcePseudoState',{nodeId:deleteNode,forcedPseudoClasses:[]});
-  assert.deepEqual(await evaluate('window.__businessTest.events()'),{pin:1,delete:1,send:0});
+  assert.deepEqual(await evaluate('window.__businessTest.events()'),{pin:1,delete:1,send:0,stop:0});
   assert.equal(await evaluate("Boolean(document.querySelector('.chat-input .workspace-btn'))"),false);
   const transparentHeader=await evaluate(`(() => {const header=document.querySelector('.chat-header');return {background:getComputedStyle(header).backgroundColor,foreground:getComputedStyle(header.querySelector('.header-controls')).filter,layers:[...header.querySelectorAll('.header-backdrop > span')].every(e=>{const s=getComputedStyle(e);return s.backdropFilter!=='none'&&s.maskImage.includes('linear-gradient')&&s.pointerEvents==='none'})}})()`);
   assert.deepEqual(transparentHeader,{background:'rgba(0, 0, 0, 0)',foreground:'none',layers:true});
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.chat-header')).webkitAppRegion"),'drag');
+  assert.ok(await evaluate("[...document.querySelectorAll('.chat-header button, .polish-components [data-slot=search-field]')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')"));
+
   const glassComposer=await evaluate(`(() => {const c=document.querySelector('.chat-input'),s=getComputedStyle(c.querySelector('.input-container'));return {padding:getComputedStyle(c).paddingTop,blur:s.backdropFilter,alpha:s.getPropertyValue('--chat-input-surface')}})()`);
   assert.equal(glassComposer.padding,'0px');
   assert.ok(glassComposer.blur.includes('blur(10px)'));
@@ -698,7 +710,7 @@ try {
   assert.equal(await evaluate("document.querySelector('.header-workspace-toggle').getAttribute('title')"),'关闭工作区');
   await clickElement("document.querySelector('.polish-components textarea')");
   const composer=await evaluate(`(() => {const input=document.querySelector('.polish-components textarea'),s=getComputedStyle(input),button=document.querySelector('.send-btn'),b=getComputedStyle(button);return {outline:s.outlineStyle,background:s.backgroundColor,buttonSize:[button.offsetWidth,button.offsetHeight],disabled:button.disabled,disabledColor:b.color,disabledBg:b.backgroundColor}})()`);
-  assert.equal(composer.outline,'none');assert.equal(composer.background,'rgba(0, 0, 0, 0)');assert.deepEqual(composer.buttonSize,[36,36]);assert.equal(composer.disabled,true);
+  assert.equal(composer.outline,'none');assert.equal(composer.background,'rgba(0, 0, 0, 0)');assert.deepEqual(composer.buttonSize,[32,32]);assert.equal(composer.disabled,true);
   await call('Input.insertText',{text:'测试发送'});
   await waitFor("!document.querySelector('.send-btn').disabled");
   await clickElement("document.querySelector('.send-btn')");
@@ -710,6 +722,9 @@ try {
 
   await evaluate("window.__businessTest.polish('sidebar')");
   await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length >= 3");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-sidebar')).webkitAppRegion"),'drag');
+  assert.ok(await evaluate("[...document.querySelectorAll('.conv-sidebar .conv-item, .conv-sidebar button, .conv-sidebar [data-slot=search-field]')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')"));
+
   for(let index=0;index<3;index++) {
     const point=await evaluate(`(() => {const r=document.querySelectorAll('.conv-section-toggle-embedded')[${index}].getBoundingClientRect();return {x:r.left+12,y:r.top+r.height/2}})()`);
     await call('Input.dispatchMouseEvent',{type:'mouseMoved',...point});await pause(200);
@@ -752,9 +767,11 @@ try {
     assert.deepEqual([inset.top,inset.bottom,inset.right,inset.left],[16,16,16,0]);
     assert.equal(await evaluate("document.querySelector('.st-sidebar .st-hero') !== null && !document.querySelector('.st-hero-model,.st-hero-create,.st-list-empty')"),true);
     const cells=await evaluate(`(() => {const l=document.querySelector('.st-sidebar'),r=document.querySelector('.st-main'),a=l.getBoundingClientRect(),b=r.getBoundingClientRect();return {gap:b.left-a.right,top:Math.abs(a.top-b.top),bottom:Math.abs(a.bottom-b.bottom),radius:getComputedStyle(l).borderRadius}})()`);
-    assert.deepEqual(cells,{gap:12,top:0,bottom:0,radius:'16px'});
+    assert.deepEqual(cells,{gap:12,top:0,bottom:0,radius:'22px'});
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.st-sidebar')).backgroundColor === getComputedStyle(document.querySelector('.st-main')).backgroundColor"),true);
-    assert.equal(inset.radius,'16px');
+    assert.equal(inset.radius,'22px');
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('.st-main')).cornerShape"),'superellipse(1.5)');
+
     assert.equal(inset.background,theme==='light'?'rgb(233, 236, 242)':'rgb(29, 39, 53)');
     await capturePolish(`scheduled-${theme}`);
   }
@@ -764,6 +781,9 @@ try {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(220);
     const modal=await evaluate(`(() => {const el=document.querySelector('.online-groups-dialog'),r=el.getBoundingClientRect(),identity=getComputedStyle(el.querySelector('.identity-card'));return {fits:r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,gradient:identity.backgroundImage,identityBorder:identity.borderTopWidth,panels:[...el.querySelectorAll('.online-panel')].map(p=>getComputedStyle(p).borderTopWidth)}})()`);
     assert.deepEqual(modal,{fits:true,gradient:'none',identityBorder:'0px',panels:['0px','0px']});
+    const peerCard=await evaluate(`(()=>{const row=document.querySelector('.online-peer-select'),identity=row.querySelector('.identity-card'),meta=row.nextElementSibling;return {row:row.getBoundingClientRect().toJSON(),identity:identity.getBoundingClientRect().toJSON(),meta:meta.getBoundingClientRect().toJSON()}})()`);
+    assert.ok(peerCard.identity.top>=peerCard.row.top&&peerCard.identity.bottom<=peerCard.row.bottom,'identity fits discovery card header');
+    assert.ok(peerCard.meta.top>=peerCard.row.bottom,'peer address stays below its identity');
     await capturePolish(`online-${theme}`);
   }
   await clickElement("document.querySelector('.online-groups-close')");await waitFor("!document.querySelector('.online-groups-dialog')");
@@ -795,10 +815,157 @@ try {
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.titlebar')).pointerEvents"),'none');
   const verticalTraffic=await evaluate(`(() => {const r=[...document.querySelectorAll('.traffic-controls button')].map(e=>e.getBoundingClientRect());return r.length===3&&r.every(e=>Math.abs(e.left-r[0].left)<1)&&r[1].top>r[0].bottom&&r[2].top>r[1].bottom})()`);
   assert.equal(verticalTraffic,true);
+  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>getComputedStyle(e).cornerShape==='round')"));
+
+  const dragStrip=await evaluate("(() => {const bar=document.querySelector('.titlebar.floating'),strip=bar.querySelector('.titlebar-drag');return {height:strip.offsetHeight,region:getComputedStyle(strip).webkitAppRegion,overlayHeight:bar.offsetHeight,buttons:[...bar.querySelectorAll('button')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')}})()");
+  assert.deepEqual(dragStrip,{height:8,region:'drag',overlayHeight:0,buttons:true});
+
   for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-traffic.${action}')`);
   await clickElement("document.querySelector('.island-underlay')");
   assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
   console.log('Window controls: removed floating notch, preserved vertical traffic actions and pointer pass-through');
+  await evaluate("window.__businessTest.polish('group-policy')");
+  await waitFor("document.querySelectorAll('.group-settings-radio input').length === 3");
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    const radios=await evaluate("[...document.querySelectorAll('.group-settings-radio input')].map(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {width:r.width,height:r.height,opacity:s.opacity,position:s.position}})");
+    assert.ok(radios.every(e=>e.width===18&&e.height===18&&e.opacity==='1'&&e.position==='static'));
+    assert.ok(await evaluate("[...document.querySelectorAll('.group-settings-radio input')].every(e=>getComputedStyle(e).cornerShape==='round')"));
+
+    await capturePolish(`group-policy-${theme}`);
+  }
+  await clickElement("document.querySelectorAll('.group-settings-radio')[1]");
+  await waitFor("document.querySelectorAll('.group-settings-radio input')[1].checked");
+  assert.ok(await evaluate("window.__businessWrites.some(e=>e.groupId==='ui-policy'&&e.joinPolicy==='approval')"));
+  await evaluate("window.__businessTest.polish('model-tuning')");
+  await waitFor("document.querySelector('.provider-model-trigger')");
+  await clickElement("document.querySelector('.provider-model-trigger')");
+  await waitFor("document.querySelector('.provider-model-panel')");
+  for(const theme of ['light','dark']) {
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    for(const width of [900,360]) {
+      await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+      await pause(200);
+      const tuning=await evaluate(`(() => {const p=document.querySelector('.provider-model-panel'),r=p.getBoundingClientRect(),s=p.querySelector('.provider-model-strength-select').getBoundingClientRect();return {inViewport:r.left>=0&&r.right<=innerWidth,contained:s.left>=r.left&&s.right<=r.right,singleRow:s.height===32}})()`);
+      assert.deepEqual(tuning,{inViewport:true,contained:true,singleRow:true});
+      await clickElement("document.querySelector('.provider-model-strength-select')");
+      await waitFor("document.querySelectorAll('.provider-model-strength-menu [role=option]').length === 8");
+      await capturePolish(`model-tuning-${theme}-${width}`);
+      await clickElement("[...document.querySelectorAll('.provider-model-strength-menu [role=option]')].find(e=>e.textContent.trim()==='ultra')");
+      await waitFor("document.querySelector('.provider-model-strength-select')?.textContent.includes('ultra') && !document.querySelector('.provider-model-strength-menu')");
+      assert.equal(await evaluate("!!document.querySelector('.provider-model-panel')"),true,'nested select keeps the model popup open');
+    }
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('UI fixes: tonal transfer cards, round native group radios, responsive reasoning Select with eight options and nested popup selection passed');
+  await evaluate("window.__businessTest.polish('components');window.__businessTest.setDraft('')");
+  await waitFor("document.querySelector('.chat-input[data-composer-state=compact]')");
+  await pause(760);
+  const compactComposer=await evaluate(`(() => {const c=document.querySelector('.input-container'),t=c.querySelector('textarea');return {width:c.getBoundingClientRect().width,height:t.getBoundingClientRect().height,value:t.value}})()`);
+  assert.ok(compactComposer.width<=560&&compactComposer.width>400);assert.equal(compactComposer.height,20);assert.equal(compactComposer.value,'');
+
+  const compactTools=await evaluate(`(() => {const c=document.querySelector('.input-container'),a=c.querySelector('.upload-btn'),t=c.querySelector('textarea');return {height:c.getBoundingClientRect().height,attachmentTop:a.getBoundingClientRect().top-t.getBoundingClientRect().top,attachmentLeft:a.getBoundingClientRect().left-c.getBoundingClientRect().left,hidden:getComputedStyle(c.querySelector('.send-btn')).visibility}})()`);
+  assert.ok(compactTools.height<=47);assert.ok(Math.abs(compactTools.attachmentTop+8)<1);assert.ok(compactTools.attachmentLeft<12);assert.equal(compactTools.hidden,'visible');
+  const contentTop=await evaluate("document.querySelector('.polish-sidebar').getBoundingClientRect().top");
+  const attachmentStart=await evaluate("document.querySelector('.upload-btn').getBoundingClientRect().top-document.querySelector('.input-container').getBoundingClientRect().top");
+  await capturePolish('composer-compact');
+  await clickElement("document.querySelector('.chat-input textarea')",false);
+  const expansionFrames=await evaluate(`new Promise(resolve=>{const frames=[],start=performance.now();function sample(t){frames.push({width:document.querySelector('.input-container').getBoundingClientRect().width,attachment:document.querySelector('.upload-btn').getBoundingClientRect().top-document.querySelector('.input-container').getBoundingClientRect().top,content:document.querySelector('.polish-sidebar').getBoundingClientRect().top});if(t-start<760)requestAnimationFrame(sample);else resolve(frames)}requestAnimationFrame(sample)})`);
+  const expandedWidth=expansionFrames.at(-1).width;
+  assert.ok(expansionFrames.every(f=>Math.abs(f.content-contentTop)<1),'composer expansion must not move content above it');
+  const attachmentEnd=expansionFrames.at(-1).attachment;
+  assert.ok(expansionFrames.some(f=>f.attachment>Math.min(attachmentStart,attachmentEnd)+2&&f.attachment<Math.max(attachmentStart,attachmentEnd)-2),'attachment moves continuously between positions');
+  assert.ok(expandedWidth>compactComposer.width+100);
+  assert.ok(expansionFrames.some(f=>f.width>compactComposer.width+2&&f.width<expandedWidth-2));
+  assert.equal(await evaluate("document.querySelector('.chat-input').dataset.composerState"),'focused');
+  assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),20);
+  const disabledSendBg=await evaluate("getComputedStyle(document.querySelector('.send-btn')).backgroundColor");
+  await call('Input.insertText',{text:'短文本'});await pause(60);
+  const sendMidBg=await evaluate("getComputedStyle(document.querySelector('.send-btn')).backgroundColor");
+  await pause(460);
+  const enabledSendBg=await evaluate("getComputedStyle(document.querySelector('.send-btn')).backgroundColor");
+  assert.notEqual(sendMidBg,disabledSendBg);assert.notEqual(sendMidBg,enabledSendBg);
+  assert.ok(await evaluate("getComputedStyle(document.querySelector('.send-btn')).transitionProperty.includes('background-color')"));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.send-btn')).visibility"),'visible');
+  await waitFor("document.querySelector('.composer-caret')");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.composer-caret')).width"),'2px');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.composer-caret')).backgroundColor"),'rgb(82, 98, 179)');
+  await evaluate("document.querySelector('.chat-input textarea').setSelectionRange(0,2)");
+  await waitFor("!document.querySelector('.composer-caret')");
+  await evaluate("(()=>{const t=document.querySelector('.chat-input textarea');t.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));t.setSelectionRange(t.value.length,t.value.length)})()");
+  await pause(40);assert.equal(await evaluate("!!document.querySelector('.composer-caret')"),false);
+  await evaluate("document.querySelector('.chat-input textarea').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))");
+  await waitFor("document.querySelector('.composer-caret')");
+  await capturePolish('composer-focused');
+  await call('Input.insertText',{text:'这是一段用于检查自动换行和高度增长的长文本。'.repeat(70)});
+  await waitFor("document.querySelector('.chat-input').dataset.composerState==='multiline'");await pause(640);
+  const tallComposer=await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height");
+  assert.ok(tallComposer>20&&tallComposer<=180);
+  assert.ok(Math.abs(await evaluate("document.querySelector('.polish-sidebar').getBoundingClientRect().top")-contentTop)<1,'multiline growth must not move content above it');
+  await capturePolish('composer-multiline');
+  await clickElement("document.querySelector('.polish-components > [data-slot=search-field] input')");await pause(760);
+  assert.equal(await evaluate("document.querySelector('.chat-input').dataset.composerState"),'multiline');
+  assert.ok(Math.abs(await evaluate("document.querySelector('.input-container').getBoundingClientRect().width")-expandedWidth)<1);
+  await evaluate("window.__businessTest.setDraft('短文本')");
+  await waitFor("document.querySelector('.chat-input').dataset.composerState==='compact'");await pause(760);
+  assert.ok(Math.abs(await evaluate("document.querySelector('.input-container').getBoundingClientRect().width")-compactComposer.width)<1);
+  assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),20);
+  await evaluate("window.__businessTest.setDraft('第一行\\n第二行')");
+  await waitFor("document.querySelector('.chat-input').dataset.composerState==='multiline'");await pause(760);
+  assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),40);
+  await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.input-container')).transitionDuration"),'0s');
+  await call('Emulation.setEmulatedMedia',{features:[]});
+  await evaluate("window.__businessTest.setDraft('');window.__businessTest.loading(true)");
+  await waitFor("document.querySelector('.chat-input').dataset.composerState==='compact' && document.querySelector('.composer-stop')");
+  await pause(800);
+  const inside=await evaluate(`(() => {const c=document.querySelector('.input-container'),b=c.querySelector('.send-btn'),r=c.getBoundingClientRect(),s=b.getBoundingClientRect();return {width:r.width,right:r.right-s.right,top:s.top-r.top,size:s.width,visible:getComputedStyle(b).visibility,split:!!document.querySelector('.stop-neck')}})()`);
+  assert.ok(inside.width<=560);assert.ok(Math.abs(inside.right-9)<1);assert.ok(Math.abs(inside.top-7)<1);assert.equal(inside.size,32);assert.equal(inside.visible,'visible');assert.equal(inside.split,false);
+  await capturePolish('composer-stop-inside');
+  const stoppedBefore=await evaluate('window.__businessTest.events().stop');
+  await clickElement("document.querySelector('.composer-stop')");
+  assert.equal(await evaluate('window.__businessTest.events().stop'),stoppedBefore+1);
+  await evaluate('window.__businessTest.loading(false)');
+  await pause(800);
+  assert.equal(await evaluate("!!document.querySelector('.composer-stop')"),false);
+  console.log('Composer states: stable content, continuous attachment, padded editor, custom caret and IME, nonlinear expansion, persistent internal send/stop button and stop action passed');
+  await evaluate("window.__businessTest.polish('group-header')");
+  await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
+  const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
+  assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'4px',filter:'none',layers:true});
+  if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
+  await evaluate("window.__businessTest.polish('group-messages')");
+  await waitFor("document.querySelector('.online-image-preview img')?.naturalWidth>0");
+  assert.equal(await evaluate("!!document.querySelector('.question-outline')"),false,'group chat has no outline');
+  const humanBubble=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="online:remote"]');return {bubble:!!row.querySelector('.message-output.user'),exports:row.querySelectorAll('.message-export-bar').length,left:getComputedStyle(row.querySelector('.message-output.user')).marginLeft}})()`);
+  assert.deepEqual(humanBubble,{bubble:true,exports:0,left:'0px'});
+  const agentActions=await evaluate(`(()=>{const bar=document.querySelector('[data-message-id="online:agent"] .message-export-bar');return {alignment:getComputedStyle(bar).justifyContent,buttons:bar.querySelectorAll('button svg').length,labels:[...bar.querySelectorAll('button')].every(b=>!!b.getAttribute('aria-label')),text:bar.textContent.trim()}})()`);
+  assert.deepEqual(agentActions,{alignment:'flex-start',buttons:3,labels:true,text:''});
+  assert.equal(await evaluate("document.querySelectorAll('.online-message-status').length"),1,'only own messages show receipts');
+  await clickElement("document.querySelector('.online-message-status summary')");
+  assert.ok(await evaluate("document.querySelector('.receipt-list').textContent.includes('远端成员') && document.querySelector('.receipt-list').textContent.includes('已读') && document.querySelector('.receipt-list').textContent.includes('未触达')"));
+  await clickElement("document.querySelector('[data-message-id=\"online:agent\"] button[aria-label=回复]')");
+  await waitFor("document.querySelector('.composer-reply-preview')?.textContent.includes('Agent 分析结果')");
+  await clickElement("document.querySelector('button[aria-label=取消回复]')");
+  await waitFor("!document.querySelector('.composer-reply-preview')");
+  assert.equal(await evaluate("document.querySelectorAll('.online-message-actions button[aria-label=引用]').length"),0);
+  await clickElement("document.querySelector('.online-image-preview')");
+  await waitFor("document.querySelector('.image-lightbox') || document.querySelector('.lightbox-overlay')");
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await evaluate('window.__businessTest.groupBottom()');await pause(120);
+  const distanceToBottom="(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');return e.scrollHeight-e.clientHeight-e.scrollTop})()";
+  assert.ok(await evaluate(distanceToBottom)<2);
+  await evaluate('window.__businessTest.appendGroupMessage(true)');await pause(160);
+  assert.ok(await evaluate(distanceToBottom)<2,'sending forces the latest message into view');
+  await evaluate('window.__businessTest.reconcileGroupMessages()');await pause(160);
+  assert.ok(await evaluate(distanceToBottom)<2,'backend reconciliation preserves bottom lock');
+  await evaluate("document.querySelector('.online-image-preview img').style.height='280px'");await pause(180);
+  assert.ok(await evaluate(distanceToBottom)<2,'late image layout preserves bottom lock');
+  await evaluate("(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');e.dispatchEvent(new WheelEvent('wheel',{deltaY:-300,bubbles:true}));e.scrollTop=0})()");await pause(80);
+  await evaluate('window.__businessTest.appendGroupMessage(false)');await pause(180);
+  assert.equal(await evaluate("document.querySelector('.group-messages-fixture .chat-messages').scrollTop"),0,'reading older messages is not interrupted');
+  await capturePolish('group-messages');
+  console.log('Group chat: human bubbles, left icon-only agent actions, own member receipts, reply-only composer, image preview and hidden outline passed');
   await evaluate("window.__businessTest.polish('workspace-motion')");
   await waitFor("document.querySelector('.workspace-motion')");
   for (const open of [true, false]) {

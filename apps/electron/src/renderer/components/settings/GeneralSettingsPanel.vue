@@ -640,7 +640,7 @@ function handleFontReposition() {
 
 <template>
   <div class="gs-root">
-    <aside class="gs-nav">
+    <aside class="gs-nav ui-window-drag">
       <div class="gs-nav-list">
         <UiButton
           variant="ghost"
@@ -1006,9 +1006,9 @@ function handleFontReposition() {
         <template v-else>
           <div class="gs-transfer-grid">
             <UiButton
-              variant="default"
+              variant="card"
               size="row"
-              class="gs-transfer-card primary"
+              class="gs-transfer-card"
               :disabled="exporting || importing"
               @click="exportConfig"
             >
@@ -1029,9 +1029,9 @@ function handleFontReposition() {
             </UiButton>
 
             <UiButton
-              variant="ghost"
+              variant="card"
               size="row"
-              class="gs-transfer-card secondary"
+              class="gs-transfer-card"
               :disabled="exporting || importing"
               @click="importConfig"
             >
@@ -1215,7 +1215,7 @@ function handleFontReposition() {
   margin-top: auto;
   padding: 14px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
 }
 
 .gs-detail {
@@ -1239,7 +1239,7 @@ function handleFontReposition() {
   gap: 16px;
   padding: 18px 20px;
   border: 1px solid var(--app-border);
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   background: var(--ui-surface);
 }
 
@@ -1256,7 +1256,7 @@ function handleFontReposition() {
 .gs-detail-meta {
   min-width: 180px;
   padding: 12px 14px;
-  @apply rounded-[14px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
   border: 1px solid rgba(255, 255, 255, 0.04);
 }
 
@@ -1368,7 +1368,7 @@ function handleFontReposition() {
 .gs-theme-visual {
   width: 72px;
   height: 72px;
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   position: relative;
   overflow: hidden;
 }
@@ -1379,7 +1379,7 @@ function handleFontReposition() {
   width: 132px;
   min-height: 126px;
   padding: 12px;
-  @apply rounded-[22px];
+  @apply rounded-[var(--ui-radius-large)];
   border: 1px solid rgba(255, 255, 255, 0.18);
   overflow: hidden;
   position: relative;
@@ -1393,7 +1393,7 @@ function handleFontReposition() {
   bottom: -28px;
   width: 82px;
   height: 82px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.2);
   pointer-events: none;
 }
@@ -1452,7 +1452,7 @@ function handleFontReposition() {
   position: relative;
   z-index: 1;
   padding: 4px 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.48);
   @apply text-ui-caption;
   line-height: 1;
@@ -1475,7 +1475,7 @@ function handleFontReposition() {
   justify-content: center;
   min-width: 0;
   aspect-ratio: 1;
-  @apply rounded-[15px];
+  @apply rounded-[var(--ui-radius-card)];
   background: rgba(255, 255, 255, 0.46);
   box-shadow: none;
   @apply text-[length:1.52em];
@@ -1533,7 +1533,7 @@ function handleFontReposition() {
 .gs-theme-orb {
   position: absolute;
   display: block;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
 }
 
 .orb-a {
@@ -1557,7 +1557,7 @@ function handleFontReposition() {
   height: 12px;
   left: 14px;
   bottom: 12px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.3);
 }
 
@@ -1567,7 +1567,7 @@ function handleFontReposition() {
   align-items: center;
   justify-content: center;
   padding: 4px 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(94, 123, 255, 0.14);
   @apply text-ui-accent text-ui-caption font-semibold;
 }
@@ -1628,7 +1628,7 @@ function handleFontReposition() {
   gap: 3px;
   padding: 8px 9px;
   border: 1px solid transparent;
-  @apply rounded-[5px];
+  @apply rounded-[var(--ui-radius-sm)];
   background: transparent;
   @apply text-muted-foreground text-left cursor-pointer;
 }
@@ -1679,7 +1679,7 @@ function handleFontReposition() {
 .perm-dot {
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: rgba(255, 159, 10, 0.85);
   flex: none;
 }
@@ -1711,6 +1711,8 @@ function handleFontReposition() {
 }
 
 .gs-transfer-card {
+  align-items: flex-start;
+  text-align: left;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1817,7 +1819,7 @@ function handleFontReposition() {
   gap: 14px;
   padding: 16px 18px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel-muted)] text-(--app-text-strong);
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-muted)] text-(--app-text-strong);
   line-height: 1.5;
   overflow: hidden;
   @apply text-ellipsis whitespace-nowrap;
@@ -1857,7 +1859,7 @@ function handleFontReposition() {
 
 .gs-font-slider-input::-webkit-slider-runnable-track {
   height: 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -1869,13 +1871,13 @@ function handleFontReposition() {
 
 .gs-font-slider-input::-moz-range-track {
   height: 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(148, 163, 184, 0.28);
 }
 
 .gs-font-slider-input::-moz-range-progress {
   height: 4px;
-  @apply rounded-[999px] [background:var(--app-accent)];
+  @apply rounded-[999px] [background:var(--app-accent)]; corner-shape: round;
 }
 
 .gs-font-slider-input::-webkit-slider-thumb {
@@ -1884,7 +1886,7 @@ function handleFontReposition() {
   width: 18px;
   height: 18px;
   margin-top: -7px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: #fff;
   border: 1px solid rgba(148, 163, 184, 0.4);
   box-shadow: none;
@@ -1898,7 +1900,7 @@ function handleFontReposition() {
 .gs-font-slider-input::-moz-range-thumb {
   width: 18px;
   height: 18px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: #fff;
   border: 1px solid rgba(148, 163, 184, 0.4);
   box-shadow: none;
@@ -1931,7 +1933,7 @@ function handleFontReposition() {
 .gs-font-slider-tick-mark {
   width: 2px;
   height: 7px;
-  @apply rounded-[1px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: rgba(148, 163, 184, 0.5);
   transition: background 0.12s ease;
 }
@@ -1976,7 +1978,7 @@ function handleFontReposition() {
   max-height: 320px;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[14px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-strong)];
 }
 
 .gs-font-search {

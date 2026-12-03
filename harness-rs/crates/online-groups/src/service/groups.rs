@@ -814,11 +814,23 @@ impl Shared {
             let path = path.clone();
             async move {
                 let who = peer_id.clone();
-                (
-                    who,
-                    self.post_json(&base_url, path, body, &peer_id, Some(&access_token), None)
-                        .await,
-                )
+                let outcome = self
+                    .post_json(&base_url, path, body, &peer_id, Some(&access_token), None)
+                    .await;
+                if message.sender_peer_id == self.instance_id {
+                    let _ = self.update_message_receipt(
+                        &group.id,
+                        &message.id,
+                        &peer_id,
+                        if outcome.is_ok() {
+                            "delivered"
+                        } else {
+                            "failed"
+                        },
+                        outcome.as_ref().err().cloned(),
+                    );
+                }
+                (who, outcome)
             }
         }))
         .await;

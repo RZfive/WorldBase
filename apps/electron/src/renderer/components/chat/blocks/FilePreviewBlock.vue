@@ -74,7 +74,7 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
 .fp-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   flex: 0 0 auto;
   @apply [background:var(--app-border-strong)];
 }

@@ -2337,3 +2337,61 @@ test('the code can be compared a digit at a time and copied, the address line re
   const requests = inbox.slice(inbox.indexOf('v-for="item in pendingJoinRequests"'), inbox.indexOf('v-for="item in outgoingJoinRequests"'))
   assert.match(requests, /v-if="item\.fromFreshness \|\| item\.fromSafetyCode \|\| item\.forwardedBy"\s+:freshness="item\.fromFreshness"\s+:safety-code="item\.fromSafetyCode"\s+:relayed-by="forwarderName\(item\)"\s+at-delivery/)
 })
+
+test('offline peers never lock the composer, late completions preserve later drafts, and receipts belong to their messages', async t => {
+  const fixture=rendererFixture(t)
+  const base=dialogState();const group=rosterGroup();base.groups=[group]
+  const calls=[];const reads=[]
+  fixture.document.hasFocus=()=>true
+  fixture.window.electronAPI={
+    getOnlineGroupState:async()=>structuredClone(base), discoverLocalAgents:async()=>[],setOnlineGroupViewed:async()=>{},onOnlineGroupsChanged:()=>()=>{},
+    markOnlineGroupMessagesRead:async(g,ids)=>{reads.push([g,ids]);return {ok:true}},
+    sendOnlineGroupMessage:(groupId,text,files,options)=>new Promise((resolve,reject)=>calls.push({groupId,text,files,options,resolve,reject}))
+  }
+  const inputText=ref('first'),pendingImages=ref([]),pendingFiles=ref([]),timeline=ref([]),uploadFeedback=ref('')
+  const selected=ref('online_design'),conversation=ref('online:online_design'),visible=ref(true)
+  let chat
+  fixture.mount({setup(){chat=createOnlineGroupChatState({t:key=>key,messages:timeline,inputText,pendingImages,pendingFiles,uploadFeedback,
+    selectedGroupId:selected,currentConversationId:conversation,currentGroupDefinition:computed(()=>onlineConversation(group)),
+    availableAgents:ref([]),availableAgentGroups:ref([]),panelVisible:visible});return()=>null}})
+  await flush();await flush()
+  assert.equal(await chat.sendOnlineGroupMessage(),true)
+  await flush()
+  assert.equal(inputText.value,'');assert.equal(chat.sending.value,false);assert.equal(calls.length,1)
+  assert.equal(timeline.value.length,1);assert.equal(timeline.value[0].online.receipts.length,2)
+  inputText.value='second';pendingImages.value=[{mimeType:'image/png',base64:'data:image/png;base64,aGVsbG8='}]
+  await chat.sendOnlineGroupMessage();await flush()
+  assert.equal(calls.length,2);assert.equal(calls[1].files[0].dataBase64,'aGVsbG8=')
+  assert.equal(timeline.value.length,2)
+  inputText.value='third draft';pendingFiles.value=[{id:'keep',name:'keep.txt',filePath:'',fileType:'text',fileSizeLabel:'1 B',promptContent:'keep'}]
+  const first=JSON.parse(JSON.stringify(timeline.value[0]));const id=calls[0].options.messageId
+  group.messages.push({id,groupId:group.id,senderPeerId:base.identity.instanceId,senderName:'Mac A',senderRole:'',kind:'human',content:'first',attachments:[],createdAt:new Date().toISOString(),
+    receipts:[{peerId:'worldbase-b',status:'read',updatedAt:''},{peerId:'worldbase-c',status:'failed',error:'offline',updatedAt:''}]})
+  calls[0].resolve({group:structuredClone(group),deliveryErrors:['worldbase-c: offline'],messageId:id})
+  calls[1].reject(new Error('network unavailable'));await flush();await flush()
+  assert.equal(inputText.value,'third draft');assert.equal(pendingFiles.value[0].id,'keep');assert.equal(uploadFeedback.value,'')
+  assert.equal(timeline.value.length,2);assert.equal(timeline.value.find(m=>m.online.messageId===id).online.receipts[0].status,'read')
+  assert.match(timeline.value.find(m=>m.online.messageId===calls[1].options.messageId).online.error,/network unavailable/)
+  chat.replyToOnlineMessage(first);assert.equal(chat.onlineReply.value.messageId,id)
+  visible.value=false;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,0)
+  visible.value=true;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,1)
+})
+
+test('a legacy harness row replaces the optimistic bubble even before its slow send finishes', async t=>{
+  const fixture=rendererFixture(t);const base=dialogState();const group=rosterGroup();base.groups=[group]
+  let finish;const timeline=ref([]),input=ref('legacy send');let chat
+  fixture.window.electronAPI={getOnlineGroupState:async()=>structuredClone(base),discoverLocalAgents:async()=>[],setOnlineGroupViewed:async()=>{},onOnlineGroupsChanged:()=>()=>{},
+    sendOnlineGroupMessage:()=>new Promise(resolve=>{finish=resolve})}
+  fixture.mount({setup(){chat=createOnlineGroupChatState({t:key=>key,messages:timeline,inputText:input,pendingImages:ref([]),pendingFiles:ref([]),uploadFeedback:ref(''),
+    currentConversationId:ref('online:online_design'),selectedGroupId:ref('online_design'),currentGroupDefinition:computed(()=>onlineConversation(group)),availableAgents:ref([]),availableAgentGroups:ref([])});return()=>null}})
+  await flush();await flush();await chat.sendOnlineGroupMessage();await flush()
+  const localId=timeline.value[0].online.messageId
+  group.messages.push({id:'legacy-server-id',groupId:group.id,senderPeerId:'worldbase-self',senderName:'Mac A',senderRole:'',kind:'human',content:'legacy send',attachments:[],createdAt:new Date().toISOString()})
+  input.value='do not clear me';await chat.refreshActiveOnlineGroup()
+  assert.equal(timeline.value.length,1);assert.notEqual(timeline.value[0].online.messageId,localId)
+  assert.equal(timeline.value[0].online.messageId,'legacy-server-id')
+  finish({group:structuredClone(group),deliveryErrors:['worldbase-c: offline']});await flush();await flush()
+  assert.equal(timeline.value.length,1);assert.equal(input.value,'do not clear me')
+  assert.equal(timeline.value[0].online.receipts.find(r=>r.peerId==='worldbase-b').status,'delivered')
+  assert.equal(timeline.value[0].online.receipts.find(r=>r.peerId==='worldbase-c').status,'failed')
+})

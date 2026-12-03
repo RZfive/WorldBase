@@ -9,6 +9,7 @@ import type {
   OnlineGroupInboxItem,
   OnlineGroupJoinResult,
   OnlineGroupSendResult,
+  OnlineGroupSendOptions,
   OnlineGroupState
 } from '../src/shared/online-group-types.js'
 import type { LocalAgentProfile, LocalAgentSessionSummary, RoomLocalWorker, RoomLocalWorkerOptions, RoomLocalWorkspace } from '../src/shared/local-agent-types.js'
@@ -664,10 +665,11 @@ export interface ElectronAPI {
    */
   addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroupState['groups'][number]>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroupState['groups'][number]>
-  sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[]) => Promise<OnlineGroupSendResult>
+  sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[], options?: OnlineGroupSendOptions) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroupState['groups'][number]>
   decideOnlineGroupDelegation: (groupId: string, delegationId: string, approved: boolean) => Promise<OnlineGroupState['groups'][number]>
   runOnlineGroupAgentMessage: (groupId: string, agentMemberId: string, prompt: string) => Promise<OnlineGroupSendResult>
+  markOnlineGroupMessagesRead: (groupId: string, messageIds: string[]) => Promise<{ ok: boolean }>
   readOnlineGroupAttachment: (groupId: string, attachmentId: string) => Promise<{ name: string; mimeType: string; dataBase64: string }>
   readOnlineGroupFile: (filePath: string, name?: string, mimeType?: string) => Promise<{ name: string; mimeType: string; size: number; dataBase64: string }>
   leaveOnlineGroup: (groupId: string) => Promise<boolean>
@@ -1028,7 +1030,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   decideOnlineGroupJoinRequest: (requestId, approved) => ipcRenderer.invoke('onlineGroups:decideJoinRequest', requestId, approved),
   addOnlineGroupAgent: (groupId, agentId, role, description, name) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name),
   removeOnlineGroupAgent: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:removeAgent', groupId, memberId),
-  sendOnlineGroupMessage: (groupId, content, files) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files),
+  sendOnlineGroupMessage: (groupId, content, files, options) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files, options),
+  markOnlineGroupMessagesRead: (groupId, messageIds) => ipcRenderer.invoke('onlineGroups:markMessagesRead', groupId, messageIds),
   syncOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:sync', groupId),
   decideOnlineGroupDelegation: (groupId, delegationId, approved) => ipcRenderer.invoke('onlineGroups:decideDelegation', groupId, delegationId, approved),
   runOnlineGroupAgentMessage: (groupId, agentMemberId, prompt) => ipcRenderer.invoke('onlineGroups:runAgentMessage', groupId, agentMemberId, prompt),

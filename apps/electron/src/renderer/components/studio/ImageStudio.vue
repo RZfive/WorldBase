@@ -751,7 +751,7 @@ onUnmounted(() => {
 
 <template>
   <div class="studio">
-    <header class="studio-header">
+    <header class="studio-header ui-window-drag">
       <div class="studio-header-left">
         <!-- Task queue dropdown -->
         <div class="task-dropdown" @click.stop>
@@ -1058,7 +1058,7 @@ onUnmounted(() => {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption; corner-shape: round;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1072,7 +1072,7 @@ onUnmounted(() => {
   width: 360px;
   max-width: calc(100vw - 48px);
   padding: 12px;
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)];
 }
@@ -1188,7 +1188,7 @@ onUnmounted(() => {
 .param-error { @apply text-ui-caption text-(--app-danger); }
 .param-error-box {
   padding: 9px 11px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   background: rgba(220, 38, 38, 0.1);
   border: 1px solid rgba(220, 38, 38, 0.3);
 }
@@ -1199,7 +1199,7 @@ onUnmounted(() => {
   position: relative;
   width: 52px;
   height: 52px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
 }

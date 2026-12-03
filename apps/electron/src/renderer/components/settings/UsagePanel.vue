@@ -711,7 +711,7 @@ onBeforeUnmount(() => {
   gap: 4px;
   padding: 12px 14px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
 }
 .totals-highlight { border-color: var(--app-accent-glow, var(--app-accent)); background: var(--app-accent-soft, var(--app-panel-muted)); }
 .totals-label { @apply text-ui-caption text-muted-foreground; }
@@ -727,7 +727,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
 }
 .chart-filter-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chart-filter-label { @apply text-ui-caption text-muted-foreground; margin-right: 2px; }
@@ -749,7 +749,7 @@ onBeforeUnmount(() => {
 .chart-title { margin: 0; @apply text-ui-caption font-semibold text-(--app-text-strong); }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 10px; }
 .legend-item { display: flex; align-items: center; gap: 5px; @apply text-ui-caption text-(--app-text-soft); }
-.legend-swatch { width: 12px; height: 3px; @apply rounded-[2px]; flex-shrink: 0; }
+.legend-swatch { width: 12px; height: 3px; @apply rounded-[var(--ui-radius-xs)]; flex-shrink: 0; }
 .legend-label { @apply whitespace-nowrap; }
 
 .line-chart, .rate-chart { width: 100%; height: auto; display: block; }
@@ -787,7 +787,7 @@ onBeforeUnmount(() => {
 
 .usage-range-label { margin: 0; @apply text-muted-foreground text-ui-caption; }
 
-.usage-table { border: 1px solid var(--app-border); @apply rounded-[10px]; overflow: hidden; }
+.usage-table { border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)]; overflow: hidden; }
 .usage-row {
   display: grid;
   grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));

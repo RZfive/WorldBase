@@ -124,7 +124,7 @@ onUnmounted(() => {
 .auth-icon {
   width: 56px;
   height: 56px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: rgba(245, 158, 11, 0.12);
   @apply text-[#f59e0b];
   display: flex;
@@ -144,7 +144,7 @@ onUnmounted(() => {
   padding: 14px 16px;
   background: var(--color-bg-secondary, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--color-border, rgba(255, 255, 255, 0.06));
-  @apply rounded-[10px] text-ui-body;
+  @apply rounded-[var(--ui-radius-control)] text-ui-body;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   color: var(--color-text-secondary, #94a3b8);
   white-space: pre-wrap;

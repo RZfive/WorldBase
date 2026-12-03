@@ -26,7 +26,7 @@ const props = defineProps<{
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   background: var(--ui-surface);
   box-shadow: none;
   overflow: hidden;

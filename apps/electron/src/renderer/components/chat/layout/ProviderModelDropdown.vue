@@ -2,6 +2,7 @@
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
+import { Select as UiSelect, SelectContent as UiSelectContent, SelectItem as UiSelectItem, SelectTrigger as UiSelectTrigger, SelectValue as UiSelectValue } from '../../ui/select'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -22,7 +23,7 @@ const props = withDefaults(defineProps<{
   /** Show the model tuning section (reasoning strength / temperature). */
   showTuning?: boolean
   reasoningStrength?: ReasoningStrength
-  /** Levels the active model declares; empty falls back to the four standard ones. */
+  /** Levels the active model declares; empty falls back to the eight standard ones. */
   reasoningEffortOptions?: string[]
   temperature?: number | null
   providerDefaultTemperature?: number
@@ -151,14 +152,18 @@ const triggerTitle = computed(() => {
   return combinedLabel.value
 })
 
+const viewportRevision = ref(0)
+function updateViewport() { viewportRevision.value++ }
+
 const panelStyle = computed(() => {
+  void viewportRevision.value
   if (!open.value || !triggerRef.value) {
     return { display: 'none' }
   }
 
   const rect = triggerRef.value.getBoundingClientRect()
   const viewportPadding = 12
-  const preferredWidth = Math.min(460, Math.max(380, window.innerWidth - viewportPadding * 2))
+  const preferredWidth = Math.min(460, Math.max(0, window.innerWidth - viewportPadding * 2))
   const maxLeft = Math.max(viewportPadding, window.innerWidth - preferredWidth - viewportPadding)
   const left = Math.min(Math.max(viewportPadding, rect.left), maxLeft)
   const spaceBelow = window.innerHeight - rect.bottom - viewportPadding
@@ -247,7 +252,7 @@ const STANDARD_REASONING_LEVELS: ReasoningStrength[] = ['none', 'minimal', 'low'
 
 /**
  * The strength control renders exactly the levels the active model declares;
- * models without declarations fall back to the four standard levels. Values
+ * models without declarations fall back to the eight standard levels. Values
  * are shown as the raw gateway strings (low/medium/high/max) — the English
  * original matches what the API accepts most directly.
  */
@@ -260,30 +265,6 @@ function selectReasoningLevel (level: string): void {
   if (props.isGroupConversation) return
   emit('update:reasoning-strength', level as ReasoningStrength)
 }
-
-// The active level is painted by one shared pill that slides between the
-// buttons, so a model switch (which can also swap the level set) animates
-// instead of hard-cutting between button backgrounds.
-const strengthGroupRef = ref<HTMLElement | null>(null)
-const strengthThumbStyle = ref<{ width: string; height: string; transform: string } | null>(null)
-
-function updateStrengthThumb (): void {
-  const group = strengthGroupRef.value
-  const active = group?.querySelector<HTMLButtonElement>('.provider-model-strength-option.on')
-  if (!group || !active) {
-    strengthThumbStyle.value = null
-    return
-  }
-  strengthThumbStyle.value = {
-    width: `${active.offsetWidth}px`,
-    height: `${active.offsetHeight}px`,
-    transform: `translate(${active.offsetLeft}px, ${active.offsetTop}px)`
-  }
-}
-
-watch([tuningReasoningLevels, () => props.reasoningStrength, () => props.showTuning, open], () => {
-  nextTick(updateStrengthThumb)
-})
 
 function tuningSliderFill (ratio: number): string {
   const clamped = Math.min(Math.max(ratio, 0), 1)
@@ -321,7 +302,7 @@ function scrollCurrentIntoView () {
   selectedProvider?.scrollIntoView({ block: 'nearest' })
 }
 
-function onDocumentClick (e: MouseEvent) {
+function onDocumentPointerDown (e: MouseEvent) {
   if (!open.value) {
     return
   }
@@ -330,7 +311,7 @@ function onDocumentClick (e: MouseEvent) {
   if (triggerRef.value?.contains(target)) {
     return
   }
-  if (target.closest('.provider-model-panel')) {
+  if (target.closest('.provider-model-panel, .provider-model-strength-menu')) {
     return
   }
 
@@ -338,11 +319,13 @@ function onDocumentClick (e: MouseEvent) {
 }
 
 onMounted(() => {
-  document.addEventListener('click', onDocumentClick, true)
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+  window.addEventListener('resize', updateViewport)
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('click', onDocumentClick, true)
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
+  window.removeEventListener('resize', updateViewport)
 })
 </script>
 
@@ -434,30 +417,16 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Reasoning + temperature: two self-contained cells that wrap as
-           units on narrow panels; the strength buttons never stack. -->
+      <!-- Tuning controls stay inside the panel, including models with eight levels. -->
       <div v-if="props.showTuning" class="provider-model-tuning">
         <div class="provider-model-tuning-cell" :title="props.isGroupConversation ? groupReasoningTitle : ''">
           <span class="provider-model-tuning-name">{{ $t('chatUi.reasoningStrength') }}</span>
-          <div ref="strengthGroupRef" class="provider-model-strength-group" role="group" :aria-label="$t('chatUi.reasoningStrength')">
-            <span
-              v-if="strengthThumbStyle"
-              class="provider-model-strength-thumb"
-              :style="strengthThumbStyle"
-              aria-hidden="true"
-            ></span>
-            <UiButton variant="ghost" size="row"
-              v-for="level in tuningReasoningLevels"
-              :key="level"
-              type="button"
-              class="provider-model-strength-option"
-              :class="{ on: level === (props.reasoningStrength || 'max') }"
-              :disabled="props.isGroupConversation"
-              @click="selectReasoningLevel(level)"
-            >
-            {{ level }}
-          </UiButton>
-          </div>
+          <UiSelect :model-value="currentReasoningLabel" :disabled="props.isGroupConversation" @update:model-value="value => selectReasoningLevel(String(value))">
+            <UiSelectTrigger class="provider-model-strength-select" :aria-label="$t('chatUi.reasoningStrength')"><UiSelectValue /></UiSelectTrigger>
+            <UiSelectContent class="provider-model-strength-menu z-[10020]">
+              <UiSelectItem v-for="level in tuningReasoningLevels" :key="level" :value="level">{{ level }}</UiSelectItem>
+            </UiSelectContent>
+          </UiSelect>
         </div>
         <div class="provider-model-tuning-cell provider-model-tuning-temp">
           <span class="provider-model-tuning-name">
@@ -490,7 +459,7 @@ onBeforeUnmount(() => {
   height: 28px;
   max-width: 220px;
   padding: 0 8px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-input-border);
   @apply [background:var(--app-input-bg)] text-foreground text-ui-caption cursor-pointer;
   transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
@@ -547,7 +516,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(150px, 170px) minmax(210px, 1fr);
+  grid-template-columns: minmax(100px, 34%) minmax(0, 1fr);
 }
 
 /* ---- model tuning section (reasoning strength / temperature) ---- */
@@ -563,6 +532,8 @@ onBeforeUnmount(() => {
 }
 
 .provider-model-tuning-cell {
+  flex: 1 1 100%;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -570,7 +541,7 @@ onBeforeUnmount(() => {
 }
 
 .provider-model-tuning-temp {
-  flex: 1 1 150px;
+  flex: 1 1 100%;
 }
 
 .provider-model-tuning-name {
@@ -586,52 +557,10 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.provider-model-strength-group {
-  position: relative;
-  display: flex;
-  flex-direction: row;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--app-border);
-  @apply rounded-sm [background:var(--app-input-bg)];
-  flex: 0 0 auto;
-}
-
-.provider-model-strength-thumb {
-  position: absolute;
-  top: 0;
-  left: 0;
-  @apply rounded-[6px] [background:var(--app-accent)];
-  pointer-events: none;
-  transition: transform 0.24s cubic-bezier(0.33, 1, 0.68, 1),
-    width 0.24s cubic-bezier(0.33, 1, 0.68, 1),
-    height 0.24s cubic-bezier(0.33, 1, 0.68, 1);
-  will-change: transform, width;
-}
-
-.provider-model-strength-option {
-  position: relative;
-  z-index: 1;
-  padding: 4px 9px;
-  @apply cursor-pointer whitespace-nowrap;
-  flex: 0 0 auto;
-  width: auto;
-  transition: color 0.18s ease;
-}
-
-.provider-model-strength-option:hover:not(:disabled) {
-  @apply text-foreground;
-}
-
-.provider-model-strength-option.on {
-  @apply text-[#fff];
-}
-
-.provider-model-strength-option:disabled {
-  @apply cursor-default;
-  opacity: 0.55;
+.provider-model-strength-select {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
 }
 
 .provider-model-slider {
@@ -642,7 +571,7 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 0;
   border: none;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: transparent;
   appearance: none;
   -webkit-appearance: none;
@@ -656,7 +585,7 @@ onBeforeUnmount(() => {
 
 .provider-model-slider::-webkit-slider-runnable-track {
   height: 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -670,7 +599,7 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
   margin-top: -2px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
   @apply [background:var(--app-panel-strong)];
   box-shadow: none;
@@ -680,7 +609,7 @@ onBeforeUnmount(() => {
 
 .provider-model-slider::-moz-range-track {
   height: 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: linear-gradient(
     to right,
     var(--app-accent) 0%,
@@ -693,7 +622,7 @@ onBeforeUnmount(() => {
 .provider-model-slider::-moz-range-thumb {
   width: 12px;
   height: 12px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
   @apply [background:var(--app-panel-strong)];
   box-shadow: none;
@@ -721,7 +650,7 @@ onBeforeUnmount(() => {
 .provider-model-providers-column::-webkit-scrollbar-thumb,
 .provider-model-models-column::-webkit-scrollbar-thumb,
 .provider-model-list::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-scrollbar)] rounded-[3px];
+  @apply [background:var(--app-scrollbar)] rounded-[var(--ui-radius-xs)];
 }
 
 .provider-model-providers-column {
@@ -812,7 +741,7 @@ onBeforeUnmount(() => {
   @apply text-ui-caption text-muted-foreground;
 }
 
-.provider-model-trigger[data-slot='button'] { height:36px; padding:0 12px; border:0; border-radius:10px; background:var(--ui-field); color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; line-height:20px; }
+.provider-model-trigger[data-slot='button'] { height:36px; padding:0 12px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-field); color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; line-height:20px; }
 .provider-model-trigger[data-slot='button']:hover:not(:disabled) { background:var(--ui-field-hover); }
 .provider-model-trigger[data-slot='button']:focus, .provider-model-trigger[data-slot='button'].open { border:0; box-shadow:none; }
 .provider-model-trigger[data-slot='button']:focus-visible { outline:1px solid var(--ui-check-border); outline-offset:2px; }

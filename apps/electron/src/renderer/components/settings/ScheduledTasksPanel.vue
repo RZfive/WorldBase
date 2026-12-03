@@ -95,7 +95,7 @@ const intervalPresetOptions = [
 
 const scheduleModeIcons: Record<ScheduleKind, string> = {
   daily: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="8" cy="8" r="2.7"/><path d="M8 1.4v1.3M8 13.3v1.3M1.4 8h1.3M13.3 8h1.3M3.3 3.3l.9.9M11.8 11.8l.9.9M12.7 3.3l-.9.9M4.2 11.8l-.9.9"/></svg>',
-  weekly: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.2" width="11.6" height="10.6" rx="2"/><path d="M2.2 6.5h11.6M5.2 1.8v2.6M10.8 1.8v2.6"/><path d="M5.2 9.3h1.1M8 9.3h1.1M10.7 9.3h.1M5.2 11.6h1.1M8 11.6h1.1"/></svg>',
+  weekly: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path  d="M4.2000 3.2000L11.8000 3.2000L11.8000 3.2000L12.2740 3.2121L12.5691 3.2484L12.8140 3.3089L13.0251 3.3934L13.2080 3.5020L13.3653 3.6347L13.4980 3.7920L13.6066 3.9749L13.6911 4.1860L13.7516 4.4309L13.7879 4.7260L13.8000 5.2000L13.8000 11.8000L13.7879 12.2740L13.7516 12.5691L13.6911 12.8140L13.6066 13.0251L13.4980 13.2080L13.3653 13.3653L13.2080 13.4980L13.0251 13.6066L12.8140 13.6911L12.5691 13.7516L12.2740 13.7879L11.8000 13.8000L4.2000 13.8000L3.7260 13.7879L3.4309 13.7516L3.1860 13.6911L2.9749 13.6066L2.7920 13.4980L2.6347 13.3653L2.5020 13.2080L2.3934 13.0251L2.3089 12.8140L2.2484 12.5691L2.2121 12.2740L2.2000 11.8000L2.2000 5.2000L2.2121 4.7260L2.2484 4.4309L2.3089 4.1860L2.3934 3.9749L2.5020 3.7920L2.6347 3.6347L2.7920 3.5020L2.9749 3.3934L3.1860 3.3089L3.4309 3.2484L3.7260 3.2121L4.2000 3.2000Z" /><path d="M2.2 6.5h11.6M5.2 1.8v2.6M10.8 1.8v2.6"/><path d="M5.2 9.3h1.1M8 9.3h1.1M10.7 9.3h.1M5.2 11.6h1.1M8 11.6h1.1"/></svg>',
   interval: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13.1 6.2A5.4 5.4 0 0 0 3.3 4.1L2.2 5.6"/><path d="M2.9 9.8a5.4 5.4 0 0 0 9.8 2.1l1.1-1.5"/><path d="M2.2 2.5v3.1h3.1M13.8 13.5v-3.1h-3.1"/></svg>',
   once: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8.2" r="5.5"/><path d="M8 5.1v3.3l2.1 1.3"/><path d="M5.5 1.4h5"/></svg>',
   dates: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 3.2h8M4 6.5h8M4 9.8h5.5M4 13.1h4"/><circle cx="11.9" cy="10.4" r="1.2" fill="currentColor" stroke="none"/><circle cx="11.9" cy="13.2" r="1.2" fill="currentColor" stroke="none"/></svg>'
@@ -952,8 +952,8 @@ onUnmounted(() => {
 <template>
   <div class="st-root">
     <div class="st-body" :class="{ 'is-editing': editing, 'has-report': reportPanelOpen }">
-    <aside class="st-sidebar">
-      <header class="st-hero">
+    <aside class="st-sidebar ui-window-drag">
+      <header class="st-hero ui-window-drag">
         <div class="st-hero-copy">
           <h2>{{ $t('settings.scheduledTasks.heroTitle') }}</h2>
           <p class="st-hero-summary">
@@ -1036,7 +1036,7 @@ onUnmounted(() => {
     </aside>
 
     <section class="st-main">
-      <div class="st-main-header">
+      <div class="st-main-header ui-window-drag">
         <div class="st-main-heading">
           <span class="st-main-kicker">{{ editing ? 'TASK BUILDER' : 'TASK DETAIL' }}</span>
           <h3>
@@ -1550,7 +1550,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 3px;
   height: 14px;
-  @apply rounded-[2px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
@@ -1688,7 +1688,7 @@ onUnmounted(() => {
   display: flex;
   gap: 6px;
   padding: 4px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 0;
   background: rgba(255, 255, 255, 0.03);
 }
@@ -1716,7 +1716,7 @@ onUnmounted(() => {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.18);
   @apply text-ui-caption;
   line-height: 1;
@@ -1783,7 +1783,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 3px;
   height: 12px;
-  @apply rounded-[2px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: linear-gradient(180deg, #0284c7, #38bdf8);
 }
 
@@ -2076,7 +2076,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -2237,12 +2237,12 @@ onUnmounted(() => {
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-detail-runway-copy {
@@ -2274,7 +2274,7 @@ onUnmounted(() => {
   gap: 0;
   overflow: hidden;
   border: 0;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-metric {
@@ -2326,7 +2326,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-form-grid {
@@ -2430,7 +2430,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -2631,12 +2631,12 @@ onUnmounted(() => {
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-detail-runway-copy {
@@ -2668,7 +2668,7 @@ onUnmounted(() => {
   gap: 0;
   overflow: hidden;
   border: 0;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-metric {
@@ -2766,7 +2766,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-form-grid {
@@ -2854,7 +2854,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -2915,7 +2915,7 @@ onUnmounted(() => {
   right: 4%;
   width: 390px;
   height: 390px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   pointer-events: none;
   background: radial-gradient(circle, var(--app-accent-glow), transparent 66%);
   filter: blur(8px);
@@ -2947,7 +2947,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 18px;
   height: 18px;
-  @apply rounded-[6px] text-(--app-text-strong) [background:var(--app-sig)];
+  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-strong) [background:var(--app-sig)];
   box-shadow: none;
   @apply text-ui-caption;
 }
@@ -2988,7 +2988,7 @@ onUnmounted(() => {
   min-height: 30px;
   padding: 0 12px;
   border: 0;
-  @apply rounded-[999px] text-(--app-text-soft);
+  @apply rounded-[999px] text-(--app-text-soft); corner-shape: round;
   background: color-mix(in srgb, var(--app-success-soft) 58%, transparent);
   @apply text-ui-caption;
 }
@@ -3002,7 +3002,7 @@ onUnmounted(() => {
 .st-hero-next-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%] [background:var(--app-success)];
+  @apply rounded-[50%] [background:var(--app-success)]; corner-shape: round;
   box-shadow: none;
 }
 
@@ -3059,7 +3059,7 @@ onUnmounted(() => {
   min-height: 86px;
   padding: 14px 15px;
   border: 0;
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   background: color-mix(in srgb, var(--app-panel-strong) 82%, transparent);
   backdrop-filter: none;
 }
@@ -3071,7 +3071,7 @@ onUnmounted(() => {
   flex: 0 0 auto;
   width: 33px;
   height: 33px;
-  @apply rounded-[10px] text-(--app-accent-strong) [background:var(--app-accent-soft)];
+  @apply rounded-[var(--ui-radius-control)] text-(--app-accent-strong) [background:var(--app-accent-soft)];
 }
 
 .st-stat-icon :deep(svg) {
@@ -3131,7 +3131,7 @@ onUnmounted(() => {
   height: 3px;
   margin-top: 7px;
   overflow: hidden;
-  @apply rounded-[999px] [background:var(--app-border)];
+  @apply rounded-[999px] [background:var(--app-border)]; corner-shape: round;
 }
 
 .st-stat-track i {
@@ -3211,7 +3211,7 @@ onUnmounted(() => {
   height: 23px;
   padding: 0 7px;
   border: 0;
-  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)];
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)]; corner-shape: round;
   font-family: var(--font-ui);
   @apply text-ui-caption;
   font-variant-numeric: tabular-nums;
@@ -3232,7 +3232,7 @@ onUnmounted(() => {
   gap: 3px;
   padding: 3px;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .st-filter-chip {
@@ -3250,7 +3250,7 @@ onUnmounted(() => {
 .st-filter-chip span {
   min-width: 15px;
   padding: 0 4px;
-  @apply rounded-[999px] text-(--app-text-faint) [background:var(--app-panel-muted)];
+  @apply rounded-[999px] text-(--app-text-faint) [background:var(--app-panel-muted)]; corner-shape: round;
   font-family: var(--font-ui);
   @apply text-ui-caption;
   line-height: 15px;
@@ -3298,7 +3298,7 @@ onUnmounted(() => {
   bottom: 11px;
   left: 3px;
   width: 2px;
-  @apply rounded-[3px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: transparent;
 }
 
@@ -3343,7 +3343,7 @@ onUnmounted(() => {
   content: '';
   width: 5px;
   height: 5px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 
@@ -3397,7 +3397,7 @@ onUnmounted(() => {
 .st-task-origin {
   padding: 1px 4px;
   border: 0;
-  @apply rounded-[4px] text-(--app-text-faint);
+  @apply rounded-[var(--ui-radius-xs)] text-(--app-text-faint);
   font-family: var(--font-ui);
   @apply text-ui-caption font-semibold;
   letter-spacing: normal;
@@ -3497,7 +3497,7 @@ onUnmounted(() => {
   margin: 0;
   padding: 8px 12px;
   border: 0;
-  @apply rounded-[9px] text-(--app-text-soft) [background:var(--app-accent-soft)] text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] text-(--app-text-soft) [background:var(--app-accent-soft)] text-ui-caption;
   line-height: 1.45;
 }
 
@@ -3524,7 +3524,7 @@ onUnmounted(() => {
   gap: 14px;
   padding: 17px;
   border: 0;
-  @apply rounded-[15px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
   backdrop-filter: none;
 }
 
@@ -3608,7 +3608,7 @@ onUnmounted(() => {
   margin-top: 19px;
   padding: 7px 10px;
   border: 0;
-  @apply rounded-[9px] text-(--app-text-soft) [background:var(--app-panel-subtle)] text-ui-caption cursor-pointer;
+  @apply rounded-[var(--ui-radius-control)] text-(--app-text-soft) [background:var(--app-panel-subtle)] text-ui-caption cursor-pointer;
 }
 
 .st-root .st-field.checkbox-field input,
@@ -3693,7 +3693,7 @@ onUnmounted(() => {
   margin-top: 9px;
   padding: 11px;
   border: 0;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel-strong) 42%, transparent);
 }
 
@@ -3739,7 +3739,7 @@ onUnmounted(() => {
 .st-root .st-retry-block {
   padding: 11px;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-scope-grid {
@@ -3753,7 +3753,7 @@ onUnmounted(() => {
   padding: 12px;
   overflow-y: auto;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-check-item {
@@ -3788,7 +3788,7 @@ onUnmounted(() => {
 .st-root .st-tool-policy-options .st-check-item {
   padding: 9px 10px;
   border: 0;
-  @apply rounded-[9px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .st-root .st-tool-policy-options .st-check-item.active {
@@ -3848,7 +3848,7 @@ onUnmounted(() => {
   gap: 2px;
   padding: 3px;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-muted)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)];
 }
 
 .st-root .st-detail-tab {
@@ -3870,7 +3870,7 @@ onUnmounted(() => {
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  @apply rounded-[999px] text-(--app-accent-strong) [background:var(--app-accent-soft)] text-ui-caption;
+  @apply rounded-[999px] text-(--app-accent-strong) [background:var(--app-accent-soft)] text-ui-caption; corner-shape: round;
   line-height: 16px;
 }
 
@@ -3881,7 +3881,7 @@ onUnmounted(() => {
   gap: 13px;
   padding: 16px;
   border: 0;
-  @apply rounded-[15px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
   backdrop-filter: none;
 }
 
@@ -3894,7 +3894,7 @@ onUnmounted(() => {
   overflow: hidden;
   padding: 17px 18px;
   border: 0;
-  @apply rounded-[13px];
+  @apply rounded-[var(--ui-radius-card)];
   background:
     var(--ui-surface);
 }
@@ -3906,7 +3906,7 @@ onUnmounted(() => {
   bottom: -75px;
   width: 200px;
   height: 200px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   pointer-events: none;
   background: radial-gradient(circle, var(--app-accent-glow), transparent 66%);
 }
@@ -3943,14 +3943,14 @@ onUnmounted(() => {
   gap: 5px;
   padding: 4px 9px;
   border: 0;
-  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption font-semibold;
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption font-semibold; corner-shape: round;
 }
 
 .st-root .st-status-pill::before {
   content: '';
   width: 5px;
   height: 5px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 
@@ -3990,7 +3990,7 @@ onUnmounted(() => {
   gap: 5px;
   padding: 10px 11px;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
 }
 
 .st-root .st-metric span {
@@ -4008,7 +4008,7 @@ onUnmounted(() => {
 .st-root .st-summary-block {
   padding: 11px 12px;
   border: 0;
-  @apply rounded-[10px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
 }
 
 .st-root .st-summary-block > strong {
@@ -4027,7 +4027,7 @@ onUnmounted(() => {
   margin-top: 2px;
   padding: 10px 12px;
   border: 0;
-  @apply rounded-[9px] text-foreground [background:var(--app-panel-subtle)] text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] text-foreground [background:var(--app-panel-subtle)] text-ui-caption;
   line-height: 1.65;
   overflow-x: auto;
 }
@@ -4156,7 +4156,7 @@ onUnmounted(() => {
   padding: 34px 24px;
   overflow: hidden;
   border: 0;
-  @apply rounded-[15px];
+  @apply rounded-[var(--ui-radius-card)];
   background:
     var(--ui-surface);
   @apply text-center;
@@ -4175,7 +4175,7 @@ onUnmounted(() => {
 .st-onboarding-ring {
   position: absolute;
   border: 0;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
 }
 
 .ring-one {
@@ -4205,7 +4205,7 @@ onUnmounted(() => {
   width: 58px;
   height: 58px;
   border: 0;
-  @apply rounded-[18px] text-(--app-accent-strong);
+  @apply rounded-[var(--ui-radius-dialog)] text-(--app-accent-strong);
   background: color-mix(in srgb, var(--app-panel-strong) 74%, transparent);
   box-shadow: none;
   backdrop-filter: none;
@@ -4249,7 +4249,7 @@ onUnmounted(() => {
 .st-onboarding-points span {
   padding: 3px 9px;
   border: 0;
-  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption;
+  @apply rounded-[999px] text-muted-foreground [background:var(--app-panel-muted)] text-ui-caption; corner-shape: round;
 }
 
 .st-root .st-onboarding-cta {
@@ -4270,7 +4270,7 @@ onUnmounted(() => {
 .st-root .st-task-list::-webkit-scrollbar-thumb,
 .st-root .st-main::-webkit-scrollbar-thumb,
 .st-root .st-scope-card::-webkit-scrollbar-thumb {
-  @apply rounded-[999px] [background:var(--app-scrollbar)];
+  @apply rounded-[999px] [background:var(--app-scrollbar)]; corner-shape: round;
 }
 
 @media (max-width: 1220px) {
@@ -4405,7 +4405,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -4638,12 +4638,12 @@ onUnmounted(() => {
 .st-root .st-report-card {
   gap: 9px;
   padding: 12px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-detail-runway {
   padding: 9px 12px;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-metrics-grid {
@@ -4651,7 +4651,7 @@ onUnmounted(() => {
   gap: 0;
   overflow: hidden;
   border: 0;
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-metric {
@@ -4675,7 +4675,7 @@ onUnmounted(() => {
 .st-root .st-editor-card {
   gap: 11px;
   padding: 13px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .st-root .st-body.is-editing {
@@ -4771,7 +4771,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -5004,8 +5004,8 @@ onUnmounted(() => {
   }
 }
 
-.st-root .st-hero-model { display:flex; align-items:center; gap:8px; height:36px; padding:0 0 0 12px; border:0; border-radius:10px; background:var(--ui-field); }
-.st-root .st-hero-model :deep(.provider-model-trigger) { height:36px; max-width:250px; border:0; border-radius:10px; padding:0 12px 0 4px; background:transparent; font-size:13px; color:var(--ui-ink); }
+.st-root .st-hero-model { display:flex; align-items:center; gap:8px; height:36px; padding:0 0 0 12px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-field); }
+.st-root .st-hero-model :deep(.provider-model-trigger) { height:36px; max-width:250px; border:0; border-radius: var(--ui-radius-control); padding:0 12px 0 4px; background:transparent; font-size:13px; color:var(--ui-ink); }
 .st-root .st-hero-model:hover { background:var(--ui-field-hover); }
 .st-root .st-search { flex-shrink:0; width:100%; }
 .st-root .st-search input { min-width:0; }
@@ -5017,7 +5017,7 @@ onUnmounted(() => {
 .st-root .st-main {
   margin: 12px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-main .st-onboarding {
@@ -5030,7 +5030,7 @@ onUnmounted(() => {
 .st-root .st-body { padding: 16px; gap: 12px; }
 .st-root .st-sidebar {
   padding: 16px 12px;
-  border-radius: 16px;
+  border-radius: var(--ui-radius-card);
   background: var(--ui-content-inset);
 }
 .st-root .st-sidebar .st-hero {

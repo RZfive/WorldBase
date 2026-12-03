@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
   height: 2px;
   min-width: 12px;
   max-width: 34px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-text-muted) 62%, transparent);
   transform-origin: right center;
   transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
@@ -370,7 +370,7 @@ onBeforeUnmount(() => {
   min-width: 12px;
   height: 16px;
   margin-left: 4px;
-  @apply rounded-[999px] text-foreground cursor-pointer;
+  @apply rounded-[999px] text-foreground cursor-pointer; corner-shape: round;
   transition: transform 0.12s ease, background 0.12s ease;
 }
 
@@ -384,7 +384,7 @@ onBeforeUnmount(() => {
 .question-outline-annotation-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%] [background:var(--app-accent)];
+  @apply rounded-[50%] [background:var(--app-accent)]; corner-shape: round;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent);
 }
 
@@ -393,7 +393,7 @@ onBeforeUnmount(() => {
   height: 13px;
   margin-left: -2px;
   padding: 0 3px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-(--app-panel) text-[length:0.58rem] font-bold;
+  @apply rounded-[999px] [background:var(--app-accent)] text-(--app-panel) text-[length:0.58rem] font-bold; corner-shape: round;
   line-height: 13px;
   @apply text-center;
 }
@@ -497,7 +497,7 @@ onBeforeUnmount(() => {
   width: 5px;
   height: 5px;
   margin-top: 1px;
-  @apply rounded-[50%] [background:var(--app-accent)];
+  @apply rounded-[50%] [background:var(--app-accent)]; corner-shape: round;
 }
 
 .question-outline-tooltip-annotation.status-ambiguous .question-outline-tooltip-dot { background: #d38b22; }

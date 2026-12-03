@@ -18,7 +18,7 @@ const props = defineProps<{
 
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   overflow: hidden;
 }
 

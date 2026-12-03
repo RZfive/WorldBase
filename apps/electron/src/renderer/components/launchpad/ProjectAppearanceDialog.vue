@@ -131,7 +131,7 @@ function save () {
   background:
     var(--ui-surface);
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[24px];
+  @apply rounded-[var(--ui-radius-large)];
   padding: 24px;
   @apply text-foreground;
   overflow-y: auto;
@@ -181,7 +181,7 @@ function save () {
   display: flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[22px] text-[length:2.3em];
+  @apply rounded-[var(--ui-radius-large)] text-[length:2.3em];
   background: linear-gradient(135deg, var(--app-accent-soft), var(--app-panel-subtle));
   box-shadow: none;
 }
@@ -244,7 +244,7 @@ function save () {
 
 .appearance-picker-shell {
   margin-top: 18px;
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   border: 1px solid var(--app-border);
   background: var(--ui-surface);
   padding: 10px;

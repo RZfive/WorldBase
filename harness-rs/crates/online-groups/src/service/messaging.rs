@@ -226,6 +226,7 @@ impl Shared {
         group_id: &str,
         content: &str,
         files: &[Value],
+        metadata: Option<&Value>,
     ) -> GroupResult<Value> {
         let mut group = self.require_group(group_id)?;
         let text = sanitize_text(&Value::String(content.to_string()), MAX_MESSAGE_CHARS);
@@ -243,8 +244,33 @@ impl Shared {
             self_member.tags.clone(),
         );
         let prepared = self.prepare_attachments(&group.id, files)?;
+        let id = metadata
+            .and_then(|v| v.get("messageId"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty() && id.len() <= 120)
+            .map(str::to_string)
+            .unwrap_or_else(random_uuid);
+        if group.messages.iter().any(|m| m.id == id) {
+            return Err(GroupError::invalid("Message id already exists."));
+        }
+        let reply_to = metadata
+            .and_then(|v| v.get("replyTo"))
+            .and_then(Value::as_str)
+            .filter(|id| group.messages.iter().any(|m| m.id == *id))
+            .map(str::to_string);
         let message = Message {
-            id: random_uuid(),
+            receipts: self
+                .member_peers(&group)
+                .into_iter()
+                .map(|(peer_id, _)| MessageReceipt {
+                    peer_id,
+                    status: "pending".into(),
+                    updated_at: now_iso(),
+                    error: None,
+                })
+                .collect(),
+            reply_to,
+            id,
             group_id: group.id.clone(),
             sender_peer_id: identity.instance_id.clone(),
             sender_name: identity.display_name.clone(),
@@ -266,8 +292,12 @@ impl Shared {
         let delivery_errors = self.broadcast_message(&saved, &message, &carried).await;
         // Not waited for: the message is sent whether or not an Agent can be
         // asked to take it on.
+        let message_id = message.id.clone();
         spawn(Arc::clone(self).route_mention_delegations(saved.id.clone(), message, None));
-        Ok(json!({ "group": saved.view(), "deliveryErrors": delivery_errors }))
+        Ok(
+            json!({ "group": self.require_group(group_id)?.view(), "messageId": message_id,
+            "deliveryErrors": delivery_errors }),
+        )
     }
 
     /// Fetches the file of a message for the window. This instance keeps a
@@ -711,6 +741,12 @@ impl Shared {
             &named_here,
         );
         let stored = Message {
+            receipts: Vec::new(),
+            reply_to: message
+                .get("replyTo")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 120)
+                .map(str::to_string),
             id: message_id.to_string(),
             group_id: group.id.clone(),
             sender_peer_id: actor.to_string(),
@@ -1203,4 +1239,185 @@ fn first_said<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
         .find(|text| !text.is_empty())
         .unwrap_or_default()
         .to_string()
+}
+
+impl Shared {
+    /// Update receipts atomically without losing concurrent messages or reads.
+    pub(crate) fn update_message_receipt(
+        self: &Arc<Self>,
+        group_id: &str,
+        message_id: &str,
+        peer_id: &str,
+        status: &str,
+        error: Option<String>,
+    ) -> GroupResult<()> {
+        let changed = self.with_state(|state| -> GroupResult<bool> {
+            let Some(mut group) = state.store.get_group(group_id) else {
+                return Ok(false);
+            };
+            if group.human_of(peer_id).is_none() {
+                return Ok(false);
+            }
+            let Some(message) = group.messages.iter_mut().find(|m| m.id == message_id) else {
+                return Ok(false);
+            };
+            if let Some(receipt) = message.receipts.iter_mut().find(|r| r.peer_id == peer_id) {
+                if receipt.status == "read" && status != "read" {
+                    return Ok(false);
+                }
+                if receipt.status == status && receipt.error == error {
+                    return Ok(false);
+                }
+                receipt.status = status.into();
+                receipt.error = error;
+                receipt.updated_at = now_iso();
+            } else {
+                message.receipts.push(MessageReceipt {
+                    peer_id: peer_id.into(),
+                    status: status.into(),
+                    error,
+                    updated_at: now_iso(),
+                });
+            }
+            state.store.save_group(&group).map_err(GroupError::io)?;
+            Ok(true)
+        })?;
+        if changed {
+            self.emit("message-receipt", Some(group_id));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn incoming_receipts(
+        self: &Arc<Self>,
+        group_id: &str,
+        token: &str,
+        body: &Value,
+        actor: &str,
+    ) -> GroupResult<Value> {
+        let group = self.require_member_token(group_id, token, actor)?;
+        let status = if body.get("status").and_then(Value::as_str) == Some("delivered") {
+            "delivered"
+        } else {
+            "read"
+        };
+        if let Some(ids) = body.get("messageIds").and_then(Value::as_array) {
+            for id in ids.iter().take(200).filter_map(Value::as_str) {
+                // Only the authenticated reader may acknowledge their own reading.
+                if group
+                    .messages
+                    .iter()
+                    .any(|m| m.id == id && m.sender_peer_id == self.instance_id)
+                {
+                    self.update_message_receipt(group_id, id, actor, status, None)?;
+                }
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    pub(crate) async fn acknowledge_synced_messages(
+        self: Arc<Self>,
+        group_id: String,
+        ids: Vec<String>,
+    ) {
+        let Ok(group) = self.require_group(&group_id) else {
+            return;
+        };
+        let mut by_sender: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for id in ids {
+            if let Some(message) = group
+                .messages
+                .iter()
+                .find(|m| m.id == id && m.sender_peer_id != self.instance_id)
+            {
+                by_sender
+                    .entry(message.sender_peer_id.clone())
+                    .or_default()
+                    .push(id);
+            }
+        }
+        for (sender, ids) in by_sender {
+            let Some(member) = group.human_of(&sender) else {
+                continue;
+            };
+            // Background synchronization confirms delivery, never reading.
+            let _ = self
+                .post_json(
+                    &member.base_url,
+                    Shared::group_path(&group_id, "/receipts"),
+                    json!({"messageIds":ids,"status":"delivered"}),
+                    &sender,
+                    Some(&group.access_token),
+                    None,
+                )
+                .await;
+        }
+    }
+
+    pub(crate) async fn mark_messages_read(
+        self: &Arc<Self>,
+        group_id: &str,
+        ids: &[Value],
+    ) -> GroupResult<Value> {
+        let group = self.require_group(group_id)?;
+        if group.human_of(&self.instance_id).is_none() {
+            return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
+        }
+        let mut by_sender: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for id in ids.iter().take(200).filter_map(Value::as_str) {
+            let Some(message) = group
+                .messages
+                .iter()
+                .find(|m| m.id == id && m.sender_peer_id != self.instance_id)
+            else {
+                continue;
+            };
+            if message
+                .receipts
+                .iter()
+                .any(|r| r.peer_id == self.instance_id && r.status == "read" && r.error.is_none())
+            {
+                continue;
+            }
+            by_sender
+                .entry(message.sender_peer_id.clone())
+                .or_default()
+                .push(id.into());
+            self.update_message_receipt(
+                group_id,
+                id,
+                &self.instance_id,
+                "read",
+                Some("pending acknowledgement".into()),
+            )?;
+        }
+        for (sender, ids) in by_sender {
+            let Some(member) = group.human_of(&sender) else {
+                continue;
+            };
+            let outcome = self
+                .post_json(
+                    &member.base_url,
+                    Shared::group_path(group_id, "/receipts"),
+                    json!({"messageIds":ids}),
+                    &sender,
+                    Some(&group.access_token),
+                    None,
+                )
+                .await;
+            for id in ids {
+                self.update_message_receipt(
+                    group_id,
+                    &id,
+                    &self.instance_id,
+                    "read",
+                    outcome.as_ref().err().cloned(),
+                )?;
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
 }

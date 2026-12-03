@@ -17,7 +17,7 @@ input.ui-native-radio[type="radio"] {
   padding: 0;
   flex-shrink: 0;
   border: 1px solid var(--ui-check-border);
-  border-radius: 50%;
+  border-radius: 50%; corner-shape: round;
   background: var(--ui-field);
   cursor: pointer;
 }

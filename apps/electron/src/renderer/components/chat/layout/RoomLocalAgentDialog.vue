@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
       <form class="room-agent-surface" @submit.prevent="join">
         <header class="room-agent-header">
           <span class="room-agent-icon header-icon" aria-hidden="true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M8 21h8m-4-4v4M7 9l2 2-2 2m5 0h4"/></svg>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path  d="M5.5000 4.0000L18.5000 4.0000L18.5000 4.0000L19.0924 4.0151L19.4613 4.0605L19.7675 4.1361L20.0314 4.2418L20.2600 4.3775L20.4566 4.5434L20.6225 4.7400L20.7582 4.9686L20.8639 5.2325L20.9395 5.5387L20.9849 5.9076L21.0000 6.5000L21.0000 14.5000L20.9849 15.0924L20.9395 15.4613L20.8639 15.7675L20.7582 16.0314L20.6225 16.2600L20.4566 16.4566L20.2600 16.6225L20.0314 16.7582L19.7675 16.8639L19.4613 16.9395L19.0924 16.9849L18.5000 17.0000L5.5000 17.0000L4.9076 16.9849L4.5387 16.9395L4.2325 16.8639L3.9686 16.7582L3.7400 16.6225L3.5434 16.4566L3.3775 16.2600L3.2418 16.0314L3.1361 15.7675L3.0605 15.4613L3.0151 15.0924L3.0000 14.5000L3.0000 6.5000L3.0151 5.9076L3.0605 5.5387L3.1361 5.2325L3.2418 4.9686L3.3775 4.7400L3.5434 4.5434L3.7400 4.3775L3.9686 4.2418L4.2325 4.1361L4.5387 4.0605L4.9076 4.0151L5.5000 4.0000Z" /><path d="M8 21h8m-4-4v4M7 9l2 2-2 2m5 0h4"/></svg>
           </span>
           <div>
             <h2 :id="titleId">{{ $t('chatUi.roomInviteLocalAgent') }}</h2>
@@ -279,19 +279,19 @@ onBeforeUnmount(() => {
 .room-agent-header { display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 12px; padding: 20px 20px 15px; }
 .room-agent-header h2 { margin: 1px 0 4px; @apply text-(--app-text-strong) text-ui-dialog; line-height: 1.3; }
 .room-agent-header p { margin: 0; @apply text-muted-foreground text-ui-caption; line-height: 1.5; }
-.room-agent-icon { display: grid; place-items: center; width: 33px; height: 33px; @apply rounded-[9px] [background:var(--app-accent-soft)] text-(--app-accent-strong); }
-.header-icon { width: 42px; height: 42px; @apply rounded-[13px]; }
+.room-agent-icon { display: grid; place-items: center; width: 33px; height: 33px; @apply rounded-[var(--ui-radius-control)] [background:var(--app-accent-soft)] text-(--app-accent-strong); }
+.header-icon { width: 42px; height: 42px; @apply rounded-[var(--ui-radius-card)]; }
 .room-agent-icon[data-kind='claude'] { @apply text-(--app-warning); background: color-mix(in srgb, var(--app-warning) 13%, var(--app-panel)); }
 .room-agent-icon[data-kind='opencode'] { @apply text-foreground [background:var(--app-panel-muted)]; }
 .room-agent-close { width: 28px; @apply cursor-pointer; }
 .room-agent-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 20px 18px; }
-.room-agent-workspace { padding: 10px 12px; margin-bottom: 16px; border: 1px solid var(--app-border); @apply rounded-[11px] [background:var(--app-panel-subtle)]; }
+.room-agent-workspace { padding: 10px 12px; margin-bottom: 16px; border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)]; }
 .room-agent-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; @apply text-ui-caption; }
 .room-agent-link { @apply cursor-pointer whitespace-nowrap; }
 .room-agent-link:hover:not(:disabled) { text-decoration: underline; }
 .room-agent-path { display: block; @apply text-muted-foreground text-ui-caption; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .room-agent-list { display: grid; gap: 6px; }
-.room-agent-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--app-border); @apply rounded-[11px] [background:var(--app-panel)] cursor-pointer; }
+.room-agent-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)] cursor-pointer; }
 .room-agent-row.selected { border-color: color-mix(in srgb, var(--app-accent) 58%, var(--app-border)); background: color-mix(in srgb, var(--app-accent-soft) 52%, var(--app-panel)); }
 .room-agent-row.unavailable { opacity: 0.58; @apply cursor-default; }
 .room-agent-row input { width: 15px; margin: 0 2px; accent-color: var(--app-accent); }

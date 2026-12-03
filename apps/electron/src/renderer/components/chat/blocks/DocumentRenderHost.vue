@@ -205,13 +205,13 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
   justify-content: center;
   min-height: 240px;
   padding: 18px;
-  @apply text-muted-foreground [background:var(--app-panel-subtle)] rounded-[10px];
+  @apply text-muted-foreground [background:var(--app-panel-subtle)] rounded-[var(--ui-radius-control)];
 }
 
 .render-warning {
   margin-bottom: 12px;
   padding: 10px 12px;
-  @apply rounded-[10px] text-[#92400e];
+  @apply rounded-[var(--ui-radius-control)] text-[#92400e];
   background: color-mix(in srgb, #f59e0b 14%, var(--app-panel-subtle));
   border: 1px solid color-mix(in srgb, #f59e0b 28%, transparent);
   @apply text-ui-caption;
