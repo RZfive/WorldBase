@@ -19,6 +19,7 @@
     "check:ui-icons": "node scripts/check-ui-icons.mjs",
     "test:ui-icons": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/ui-icons.test.mjs",
     "check:ui": "node scripts/check-ui-coverage.mjs",
+    "test:diagram-viewport": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/diagram-viewport.test.mjs",
     "test:ui": "node scripts/verify-ui.mjs",
     "dev": "vite",
     "build": "vite build",

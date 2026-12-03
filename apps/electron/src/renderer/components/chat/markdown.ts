@@ -1,3 +1,4 @@
+import { setCodeCopyState, setCodeLanguageLabel } from './markdown-code-controls'
 import hljs from 'highlight.js'
 import katex from 'katex'
 import { marked } from 'marked'
@@ -49,14 +50,12 @@ marked.use({
       const highlighted = hasLanguage
         ? hljs.highlight(text, { language, ignoreIllegals: true }).value
         : escapeHtml(text)
-      const languageLabel = hasLanguage
-        ? `<span class="markdown-code-language">${escapeHtml(language)}</span>`
-        : ''
+      const languageLabel = `<div class="markdown-code-header"><span class="markdown-code-language">${escapeHtml(language || 'text')}</span></div>`
 
       return [
         '<div class="markdown-code-block">',
         languageLabel,
-        `<pre><code class="hljs${hasLanguage ? ` language-${escapeHtmlAttr(language)}` : ''}">${highlighted}</code></pre>`,
+        `<div class="markdown-code-viewport"><pre><code class="hljs${hasLanguage ? ` language-${escapeHtmlAttr(language)}` : ''}">${highlighted}</code></pre></div>`,
         '</div>'
       ].join('')
     }
@@ -118,6 +117,7 @@ interface FootnoteDefinition {
 }
 
 interface RenderMarkdownOptions {
+  codeCopyLabel?: string
   footnotes?: Map<string, FootnoteDefinition>
   enableFootnotes?: boolean
   mentionNames?: readonly string[]
@@ -865,6 +865,28 @@ function renderMarkdownInternal (text: string, options: RenderMarkdownOptions = 
   renderMathInNode(root)
   if (shouldExtractFootnotes) renderFootnotes(root, extracted.footnotes)
   renderMentionChips(root, options.mentionNames)
+  // Generated controls are added after sanitization; raw Markdown cannot add
+  // executable handlers. Text nodes preserve escaping and annotation offsets.
+  for (const label of root.querySelectorAll<HTMLElement>('.markdown-code-header > .markdown-code-language')) {
+    setCodeLanguageLabel(label, label.textContent || 'text')
+  }
+  if (options.codeCopyLabel) {
+    for (const header of root.querySelectorAll('.markdown-code-block > .markdown-code-header')) {
+      const button = doc.createElement('button')
+      button.type = 'button'
+      button.className = 'markdown-code-copy'
+      button.dataset.exportIgnore = 'true'
+      setCodeCopyState(button, options.codeCopyLabel)
+      header.appendChild(button)
+    }
+  }
+  for (const table of root.querySelectorAll('table')) {
+    const frame = doc.createElement('div')
+    frame.className = 'markdown-table-scroll'
+    frame.tabIndex = 0
+    table.replaceWith(frame)
+    frame.appendChild(table)
+  }
 
   return root.innerHTML
 }
@@ -873,6 +895,6 @@ export function sanitizeHtml (html: string): string {
   return sanitizeHtmlInternal(html, false)
 }
 
-export function renderMarkdown (text: string, options: Pick<RenderMarkdownOptions, 'mentionNames'> = {}): string {
+export function renderMarkdown (text: string, options: Pick<RenderMarkdownOptions, 'mentionNames' | 'codeCopyLabel'> = {}): string {
   return renderMarkdownInternal(text, options)
 }

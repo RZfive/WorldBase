@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import "../../src/style.css";
+import "katex/dist/katex.min.css";
 import { i18n } from "../../src/renderer/i18n";
 import BusinessFixture from "./BusinessFixture.vue";
 const writes: unknown[] = [];

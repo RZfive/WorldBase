@@ -1,5 +1,7 @@
+import { presentMermaidSvg } from './mermaid-presentation'
+
 let mermaidModulePromise: Promise<typeof import('mermaid').default> | null = null
-let mermaidInitialized = false
+let renderQueue: Promise<unknown> = Promise.resolve()
 let mermaidRenderCount = 0
 
 export interface MarkdownSegment {
@@ -67,15 +69,6 @@ async function getMermaid () {
   }
 
   const mermaid = await mermaidModulePromise
-  if (!mermaidInitialized) {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'neutral',
-      fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
-    })
-    mermaidInitialized = true
-  }
   return mermaid
 }
 
@@ -87,28 +80,64 @@ export async function renderMermaidSvg (code: string): Promise<string> {
  * Synchronously return a previously rendered diagram, if any. Lets callers paint a
  * recycled row at its final height on mount (no async placeholder -> SVG resize).
  */
-export function getCachedMermaid (code: string): MermaidRender | null {
-  return mermaidRenderCache.get(code.trim()) ?? null
+export type MermaidTheme = 'light' | 'dark'
+export function currentMermaidTheme(): MermaidTheme {
+  if (typeof document === 'undefined') return 'light'
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+}
+function mermaidCacheKey(code: string, theme: MermaidTheme): string { return `presentation-v2:${theme}:${code.trim()}` }
+export function getCachedMermaid (code: string, theme: MermaidTheme = currentMermaidTheme()): MermaidRender | null {
+  return mermaidRenderCache.get(mermaidCacheKey(code, theme)) ?? null
 }
 
-export async function renderMermaid (code: string): Promise<MermaidRender> {
-  const key = code.trim()
+export async function renderMermaid (code: string, theme: MermaidTheme = currentMermaidTheme()): Promise<MermaidRender> {
+  const key = mermaidCacheKey(code, theme)
   const cached = mermaidRenderCache.get(key)
   if (cached) return cached
 
   const inflight = mermaidInflight.get(key)
   if (inflight) return inflight
 
-  const promise = (async (): Promise<MermaidRender> => {
+  // initialize() mutates Mermaid's global configuration. Serialize themed
+  // renders so a light preview cannot overwrite an in-flight dark diagram.
+  const promise = renderQueue.then(async (): Promise<MermaidRender> => {
     const mermaid = await getMermaid()
+    const dark = theme === 'dark'
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: 'strict', theme: 'base',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+      themeVariables: {
+        darkMode: dark, background: dark ? '#111720' : '#f8f9fc',
+        primaryColor: dark ? '#1d2530' : '#f7f8fb',
+        primaryTextColor: dark ? '#d7dfeb' : '#3a4250',
+        primaryBorderColor: dark ? '#394352' : '#d6dbe5',
+        secondaryColor: dark ? '#1c2d31' : '#edf5f3',
+        tertiaryColor: dark ? '#202531' : '#f3f4f8',
+        lineColor: dark ? '#78869b' : '#9ba5b6',
+        textColor: dark ? '#d7dfeb' : '#3a4250',
+        edgeLabelBackground: dark ? '#161d28' : '#f8f9fc',
+        fontSize: '13px'
+      },
+      themeCSS: `
+        .nodeLabel, .edgeLabel { font-weight: 450; line-height: 1.55; }
+        .nodeLabel p { margin: 0; }
+        .flowchart-link { stroke-width: 1.25px; }
+        .node.md-node-origin .md-node-surface {
+          fill: ${dark ? '#283147' : '#eef1fb'};
+          stroke: ${dark ? '#56648a' : '#b7c1dd'};
+        }
+      `,
+      flowchart: { padding: 14, nodeSpacing: 24, rankSpacing: 44, diagramPadding: 12, curve: 'basis' }
+    })
     const hasRandomUuid = typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function'
     const diagramId = hasRandomUuid
       ? globalThis.crypto.randomUUID()
       : `${Date.now()}-${mermaidRenderCount++}`
     const id = `chat-mermaid-diagram-${diagramId}`
-    const { svg } = await mermaid.render(id, key)
-    return rememberMermaidRender(key, { svg, id })
-  })()
+    const { svg } = await mermaid.render(id, code.trim())
+    return rememberMermaidRender(key, { svg: presentMermaidSvg(svg), id })
+  })
+  renderQueue = promise.catch(() => undefined)
 
   mermaidInflight.set(key, promise)
   try {
