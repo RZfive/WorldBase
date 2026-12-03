@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import './register-ts-hooks.mjs'
 import { buildScheduledTaskTrace } from '../src/renderer/components/settings/scheduled-task-trace.ts'
+
+const reportPanelUrl = new URL('../src/renderer/components/settings/ScheduledTaskReportPanel.vue', import.meta.url)
+
+function cssRule (source, selector) {
+  const start = source.indexOf(`\n${selector} {`)
+  assert.notEqual(start, -1, `missing CSS rule ${selector}`)
+  const bodyStart = source.indexOf('{', start)
+  let depth = 0
+  for (let index = bodyStart; index < source.length; index++) {
+    if (source[index] === '{') depth++
+    if (source[index] === '}') {
+      depth--
+      if (depth === 0) return source.slice(bodyStart + 1, index)
+    }
+  }
+  throw new Error(`unterminated CSS rule ${selector}`)
+}
+
+test('the run report pane is a rounded surface matching the scheduled-task cards', async () => {
+  const source = await readFile(reportPanelUrl, 'utf8')
+  const panel = cssRule(source, '.task-report-panel')
+  assert.match(panel, /border-radius:\s*var\(--ui-radius-card\)/)
+  assert.match(panel, /border:\s*0/)
+  assert.match(panel, /overflow:\s*hidden/)
+})
 
 function entry (kind, at, stage, extra = {}) {
   return { at, stage, kind, ...extra }

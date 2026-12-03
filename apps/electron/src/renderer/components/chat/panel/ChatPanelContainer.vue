@@ -791,15 +791,13 @@ const collapsedCapsuleIcon = computed(() => {
 })
 
 type CapsuleFlyoutRowStatus = 'idle' | 'streaming' | 'auth' | 'unread' | 'mentioned'
-type CapsuleFlyoutRow = { id: string; title: string; active: boolean; status: CapsuleFlyoutRowStatus }
+type CapsuleFlyoutRow = { id: string; title: string; active: boolean; status: CapsuleFlyoutRowStatus; onlineGroup?: boolean }
 type CapsuleFlyoutSection = {
   key: 'agents' | 'groups' | 'goals' | 'conversations'
   label: string
   rows: CapsuleFlyoutRow[]
 }
 
-// Compact quick-switch rows for the collapsed-capsule hover flyout: titles
-// and status dots only — the expanded list is the full-detail surface.
 const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
   const statusOf = (item: { isStreaming: boolean; pendingAuthCount: number; unreadCount: number; mentioned?: boolean }): CapsuleFlyoutRowStatus => {
     if (item.mentioned) return 'mentioned'
@@ -820,7 +818,13 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
     sections.push({
       key: 'groups',
       label: t('chatUi.groups'),
-      rows: groupSidebarItems.value.map(item => ({ id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }))
+      rows: groupSidebarItems.value.map(item => ({
+        id: item.id,
+        title: item.title,
+        active: item.isActive,
+        status: statusOf(item),
+        onlineGroup: item.groupType === 'online'
+      }))
     })
   }
   if (longTermGoalSidebarItems.value.length > 0) {
@@ -2185,6 +2189,7 @@ watch(
               >
                 <span :class="['capsule-flyout-dot', row.status]" aria-hidden="true"></span>
                 <span class="capsule-flyout-title">{{ row.title }}</span>
+                <span v-if="row.onlineGroup" class="capsule-flyout-online">{{ $t('onlineGroups.onlineBadge') }}</span>
               </UiButton>
             </section>
             <div v-if="!hasCapsuleFlyoutRows" class="capsule-flyout-empty">{{ $t('chatUi.quickSwitchEmpty') }}</div>
@@ -2823,6 +2828,15 @@ watch(
   min-width: 0;
   overflow: hidden;
   @apply text-ellipsis whitespace-nowrap;
+}
+
+.capsule-flyout-online {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--app-success-soft);
+  color: var(--app-success);
+  @apply text-ui-caption font-medium whitespace-nowrap;
 }
 
 .capsule-flyout-dot {

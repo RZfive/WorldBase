@@ -2347,12 +2347,6 @@ onMounted(async () => {
     }) ?? null
   }
   void computerUsePermissions.initialize()
-  // Keep the global titlebar-height token in sync with the platform-specific TitleBar height
-  // (38px on macOS, 34px on Windows). Overlays anchored below the titlebar read this token.
-  const platform = (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent
-  if (/win/i.test(platform)) {
-    document.documentElement.style.setProperty('--app-titlebar-height', '34px')
-  }
 
   const savedThemePreference = await window.electronAPI?.getThemePreference?.().catch(() => 'system' as const)
   applyThemePreference(savedThemePreference || 'system')
@@ -2884,11 +2878,16 @@ onUnmounted(() => {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
 }
 
-/* With the list collapsed, clip the message surface only. The header remains
-   a sibling so its backdrop layers can still sample and taper naturally. */
+/* Round the message surface and each blur layer separately so the header's
+   backdrop can still sample and taper without a clipped ancestor. */
 .chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .chat-main) {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
   overflow: hidden;
+}
+
+.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .header-backdrop > span) {
+  border-radius: var(--app-frame-corner-radius) 0 0 0;
+  corner-shape: var(--ui-corner-shape);
 }
 
 .chat-shell-body,

@@ -20,8 +20,8 @@ const label = computed(() => {
 })
 </script>
 <template>
-  <details v-if="message.receipts.length || message.error" class="online-message-status">
-    <summary :class="{ failed, pending, complete: allRead }" :title="label" :aria-label="label">
+  <div v-if="message.receipts.length || message.error" class="online-message-status">
+    <span class="receipt-trigger" :class="{ failed, pending, complete: allRead }" :title="label" :aria-label="label" role="img">
       <svg class="receipt-ring" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
         <circle class="receipt-ring-track" cx="10" cy="10" r="7" stroke-width="1.6" />
         <circle v-if="progress > 0" class="receipt-ring-progress" cx="10" cy="10" r="7" stroke-width="1.8"
@@ -29,14 +29,14 @@ const label = computed(() => {
         <path v-if="failed" d="M10 6.5v4M10 13.1v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
         <path v-else-if="allRead" d="m6.7 10 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
       </svg>
-    </summary>
+    </span>
     <div class="receipt-list">
       <p v-if="message.error" role="alert">{{ message.error }}</p>
       <div v-for="receipt in message.receipts" :key="receipt.peerId" class="receipt-row">
         <span>{{ receipt.name }}</span><span :class="receipt.status" :title="receipt.error">{{ $t(`onlineGroups.receipt_${receipt.status}`) }}</span>
       </div>
     </div>
-  </details>
+  </div>
   <span v-else class="online-message-status receipt-sent" :title="label" :aria-label="label">
     <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
       <circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6" />
@@ -47,18 +47,18 @@ const label = computed(() => {
 <style scoped>
 @reference '../../../../tailwind.css';
 .online-message-status { position:relative; @apply text-muted-foreground; align-self:center; font-size:11px; color:var(--ui-muted); max-width:100%; }
-summary,.receipt-sent { display:flex; align-items:center; justify-content:center; width:24px; height:24px; flex:0 0 24px; }
-summary { cursor:pointer; padding:3px; list-style:none; border-radius:50%; corner-shape:round; }
-summary:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
+.receipt-trigger,.receipt-sent { display:flex; align-items:center; justify-content:center; width:24px; height:24px; flex:0 0 24px; }
+.receipt-trigger { padding:3px; border-radius:50%; corner-shape:round; }
 .receipt-ring-track { stroke:var(--ui-muted); opacity:.3; }
 .receipt-ring-progress { stroke:var(--ui-primary); stroke-linecap:round; transition:stroke-dashoffset 220ms ease; }
 .complete { color:var(--ui-primary); }
 .pending .receipt-ring-track { stroke-dasharray:3 2; opacity:.6; }
 .failed .receipt-ring-track { stroke:currentColor; opacity:.5; }
 @media (prefers-reduced-motion:reduce) { .receipt-ring-progress { transition:none; } }
-summary::-webkit-details-marker {display:none;}
 .failed,.receipt-row .failed { color:var(--app-danger); }
-.receipt-list { position:absolute; top:100%; right:0; z-index:30; min-width:220px; padding:10px 12px; margin-top:4px; border-radius:var(--ui-radius-panel); background:var(--ui-field); }
+.receipt-list { position:absolute; top:100%; right:0; z-index:30; min-width:220px; padding:10px 12px; border-radius:var(--ui-radius-panel); background:var(--ui-field); visibility:hidden; opacity:0; pointer-events:none; transition:opacity 120ms ease,visibility 120ms ease; }
+.online-message-status:hover .receipt-list,
+.online-message-status:focus-within .receipt-list { visibility:visible; opacity:1; pointer-events:auto; }
 .receipt-list p { margin:0 0 6px; overflow-wrap:anywhere; }
 .receipt-row { display:flex; gap:20px; justify-content:space-between; padding:4px 0; }
 .receipt-row .read { color:var(--ui-primary); }

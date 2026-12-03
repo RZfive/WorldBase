@@ -28,6 +28,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const downloadHandlerSessions = new WeakSet<Session>()
 const INVALID_DOWNLOAD_FILENAME_PATTERN = /[<>:"/\\|?*\x00-\x1F]/g
 const MAX_DOWNLOAD_FILENAME_LENGTH = 180
+const WINDOWS_ACRYLIC_MIN_BUILD = 22621
 
 function sanitizeDownloadFilename (fileName: string): string {
   const normalized = (fileName || 'download').replace(/\\/g, '/')
@@ -638,16 +639,20 @@ export function getSnapshotsDir (): string {
 }
 
 export function createWindow (): void {
-  // Native glass must follow the app preference, including an explicit light
-  // theme while macOS itself uses dark mode.
   nativeTheme.themeSource = mainState.settingsStore?.getThemePreference() ?? 'system'
-  mainState.mainWindow = new BrowserWindow({
+  const isMac = process.platform === 'darwin'
+  const isWindows = process.platform === 'win32'
+  const hasWindowsAcrylic = isWindows && Number(process.getSystemVersion().split('.')[2]) >= WINDOWS_ACRYLIC_MIN_BUILD
+  const useWindowsFallback = isWindows && !hasWindowsAcrylic
+  const windowsFallbackColor = () => nativeTheme.shouldUseDarkColors ? '#252b35' : '#dce1e8'
+  const mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
     frame: false,
-    transparent: process.platform === 'darwin',
-    backgroundColor: process.platform === 'darwin' ? '#00000000' : '#0f0f10',
-    ...(process.platform === 'darwin' ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}),
+    transparent: isMac,
+    backgroundColor: isMac || hasWindowsAcrylic ? '#00000000' : useWindowsFallback ? windowsFallbackColor() : '#0f0f10',
+    ...(isMac ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}),
+    ...(hasWindowsAcrylic ? { backgroundMaterial: 'acrylic' as const } : {}),
     minWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
     minHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
     webPreferences: {
@@ -657,6 +662,13 @@ export function createWindow (): void {
       webviewTag: true
     }
   })
+  mainState.mainWindow = mainWindow
+
+  if (useWindowsFallback) {
+    const updateBackgroundColor = () => mainWindow.setBackgroundColor(windowsFallbackColor())
+    nativeTheme.on('updated', updateBackgroundColor)
+    mainWindow.once('closed', () => nativeTheme.removeListener('updated', updateBackgroundColor))
+  }
 
   attachMainWindowWebviewHandlers(mainState.mainWindow)
   attachProjectRuntimeLogForwarding(mainState.mainWindow)

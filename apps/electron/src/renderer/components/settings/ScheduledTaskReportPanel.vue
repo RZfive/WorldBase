@@ -318,8 +318,9 @@ function closePanel (): void {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-left: 1px solid var(--app-border);
-  @apply [background:var(--app-panel)];
+  border: 0;
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-content-inset);
   animation: trp-panel-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 

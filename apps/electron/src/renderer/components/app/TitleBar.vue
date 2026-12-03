@@ -37,31 +37,19 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-type NavigatorWithUserAgentData = Navigator & {
-  userAgentData?: {
-    platform?: string
-  }
-}
-
-const isWindows = computed(() => {
-  if (typeof navigator === 'undefined') return false
-  const platform = (navigator as NavigatorWithUserAgentData).userAgentData?.platform || navigator.platform || navigator.userAgent
-  return /win/i.test(platform)
-})
-
 const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') : t('appShell.maximize'))
 </script>
 
 <template>
-  <div class="titlebar" :class="{ windows: isWindows, floating: props.floating }">
-    <div v-if="!isWindows" class="titlebar-controls traffic-controls">
-      <UiButton variant="ghost" size="window" class="titlebar-traffic close" type="button" @click.stop="emit('close')" :title="$t('common.close')">
+  <div class="titlebar" :class="{ floating: props.floating }">
+    <div class="titlebar-controls traffic-controls">
+      <UiButton variant="ghost" size="window" class="titlebar-traffic close" type="button" @click.stop="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
         <XIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
       </UiButton>
-      <UiButton variant="ghost" size="window" class="titlebar-traffic minimize" @click="emit('minimize')" :title="$t('appShell.minimize')">
+      <UiButton variant="ghost" size="window" class="titlebar-traffic minimize" type="button" @click="emit('minimize')" :title="$t('appShell.minimize')" :aria-label="$t('appShell.minimize')">
         <MinusIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
       </UiButton>
-      <UiButton variant="ghost" size="window" class="titlebar-traffic maximize" @click="emit('maximize')" :title="maximizeLabel">
+      <UiButton variant="ghost" size="window" class="titlebar-traffic maximize" type="button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
         <component :is="props.isMaximized ? CopyIcon : PlusIcon" class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
       </UiButton>
     </div>
@@ -87,18 +75,6 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
         <span v-if="props.viewLabel" class="titlebar-platform" aria-hidden="true">DESKTOP</span>
       </div>
     </div>
-
-    <div v-if="isWindows" class="titlebar-controls windows-controls">
-      <UiButton variant="ghost" size="row" class="titlebar-win-button" @click="emit('minimize')" :title="$t('appShell.minimize')" :aria-label="$t('appShell.minimize')">
-        <span class="titlebar-win-glyph minimize"></span>
-      </UiButton>
-      <UiButton variant="ghost" size="row" class="titlebar-win-button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
-        <span class="titlebar-win-glyph" :class="props.isMaximized ? 'restore' : 'maximize'"></span>
-      </UiButton>
-      <UiButton variant="ghost" size="row" class="titlebar-win-button close" type="button" @click.stop="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
-        <span class="titlebar-win-close">×</span>
-      </UiButton>
-    </div>
   </div>
 </template>
 
@@ -110,7 +86,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 38px;
+  height: var(--app-titlebar-height, 38px);
   padding: 0 12px;
   box-sizing: border-box;
   background: transparent;
@@ -118,13 +94,6 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   user-select: none;
   gap: 10px;
   -webkit-app-region: drag;
-}
-
-.titlebar.windows {
-  height: 34px;
-  padding: 0 0 0 12px;
-  gap: 0;
-  background: transparent;
 }
 
 .titlebar.floating {
@@ -141,13 +110,6 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   pointer-events: auto;
   -webkit-app-region: drag;
 }
-.titlebar.floating .windows-controls {
-  position: absolute;
-  top: 0;
-  right: 0;
-  height: 34px;
-}
-.titlebar.floating .titlebar-controls { pointer-events: auto; }
 .titlebar.floating .traffic-controls {
   position: absolute;
   top: 12px;
@@ -174,8 +136,6 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   align-items: center;
   justify-content: center;
 }
-
-.titlebar.windows .titlebar-drag { inset-inline: 158px; }
 
 .titlebar-island {
   display: inline-flex;
@@ -246,11 +206,6 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 
 .traffic-controls {
   gap: 8px;
-}
-
-.windows-controls {
-  align-self: stretch;
-  margin-left: auto;
 }
 
 .titlebar-platform {
@@ -325,76 +280,5 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 
 .titlebar-controls:hover .titlebar-traffic-glyph {
   opacity: 1;
-}
-
-.titlebar-win-button {
-  width: 46px;
-  height: 100%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  background: transparent;
-  @apply text-(--app-text-strong) cursor-pointer;
-  transition: background 0.14s ease;
-}
-
-.titlebar-win-button:hover {
-  background: rgba(127, 127, 127, 0.16);
-}
-
-.titlebar-win-button.close:hover {
-  background: #e81123;
-  @apply text-[#ffffff];
-}
-
-.titlebar-win-glyph {
-  position: relative;
-  width: 10px;
-  height: 10px;
-  display: inline-block;
-}
-
-.titlebar-win-glyph.minimize::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 1px;
-  border-top: 1.5px solid currentColor;
-}
-
-.titlebar-win-glyph.maximize::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1.5px solid currentColor;
-}
-
-.titlebar-win-glyph.restore::before,
-.titlebar-win-glyph.restore::after {
-  content: '';
-  position: absolute;
-  width: 8px;
-  height: 8px;
-  border: 1.5px solid currentColor;
-  background: transparent;
-}
-
-.titlebar-win-glyph.restore::before {
-  top: 0;
-  right: 0;
-}
-
-.titlebar-win-glyph.restore::after {
-  left: 0;
-  bottom: 0;
-  @apply [background:var(--app-panel)];
-}
-
-.titlebar-win-close {
-  @apply text-ui-body;
-  line-height: 1;
 }
 </style>

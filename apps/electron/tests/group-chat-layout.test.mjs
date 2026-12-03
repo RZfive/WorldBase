@@ -9,6 +9,7 @@ import { useDrawerDismiss } from '../src/renderer/components/chat/layout/use-dra
 
 const layoutUrl = name => new URL(`../src/renderer/components/chat/layout/${name}`, import.meta.url)
 const chatPanelUrl = new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url)
+const onlineMessageStatusUrl = new URL('../src/renderer/components/chat/messages/OnlineMessageStatus.vue', import.meta.url)
 const GroupMembersPanel = await loadSetupComponent(layoutUrl('GroupMembersPanel.vue'))
 
 function cssRule (source, selector) {
@@ -64,6 +65,36 @@ test('the member panel takes a fold state and reports the shared headcount', asy
   assert.equal(state.isAgentBranchCollapsed('room:local'), false)
   state.toggleAgentBranch('room:local')
   assert.equal(state.isAgentBranchCollapsed('room:local'), true)
+})
+
+test('the collapsed quick switch labels online groups separately from activity status', async () => {
+  const chatPanel = await readFile(chatPanelUrl, 'utf8')
+  assert.match(chatPanel, /onlineGroup: item\.groupType === 'online'/)
+  assert.match(chatPanel, /<span v-if="row\.onlineGroup" class="capsule-flyout-online">\{\{ \$t\('onlineGroups\.onlineBadge'\) \}\}<\/span>/)
+  assert.match(chatPanel, /\['capsule-flyout-dot', row\.status\]/)
+  assert.match(cssRule(chatPanel, '.capsule-flyout-online'), /flex-shrink:\s*0/)
+})
+
+test('chat header identity text keeps its original non-blended styling', async () => {
+  const chatHeader = await readFile(layoutUrl('ChatHeader.vue'), 'utf8')
+  assert.doesNotMatch(chatHeader, /mix-blend-mode:\s*difference/)
+  assert.match(chatHeader, /class="header-agent-badge-label"/)
+  assert.ok(chatHeader.indexOf('class="header-online-group-tag"') < chatHeader.indexOf('class="header-meta-separator"'))
+})
+
+test('collapsed chat keeps its top-left glass corner rounded', async () => {
+  const app = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const selector = '.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .header-backdrop > span)'
+  assert.match(cssRule(app, selector), /border-radius:\s*var\(--app-frame-corner-radius\)\s+0\s+0\s+0/)
+  assert.match(cssRule(app, selector), /corner-shape:\s*var\(--ui-corner-shape\)/)
+})
+
+test('online read receipts open on hover without a click toggle', async () => {
+  const source = await readFile(onlineMessageStatusUrl, 'utf8')
+  assert.match(source, /class="receipt-trigger"[^>]*role="img"/)
+  assert.doesNotMatch(source, /<details|<summary/)
+  assert.match(source, /\.online-message-status:hover \.receipt-list,[\s\S]*?visibility:\s*visible/)
+  assert.match(source, /\.online-message-status:hover \.receipt-list,[\s\S]*?pointer-events:\s*auto/)
 })
 
 test('the title row spans the member list and the settings drawer stays under it', async () => {

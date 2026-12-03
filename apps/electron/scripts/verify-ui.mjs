@@ -835,12 +835,22 @@ try {
   await clickElement("document.querySelector('.appearance-btn-primary')");
   await waitFor("window.__businessTest.savedProjectIcon() === 'svg:rocket'");
   console.log('SVG icons: legacy mappings and SVG IDs in both themes, valid glyph sizes, project picker/save, unchanged message text passed');
-  await evaluate("window.__businessTest.polish('island')");
+  await evaluate(`(() => {
+    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'Windows' } });
+    window.__businessTest.polish('island');
+  })()`);
   await waitFor("Boolean(document.querySelector('.titlebar.floating'))");
   assert.equal(await evaluate("document.querySelector('.titlebar-island') === null"),true);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.titlebar')).pointerEvents"),'none');
-  const verticalTraffic=await evaluate(`(() => {const r=[...document.querySelectorAll('.traffic-controls button')].map(e=>e.getBoundingClientRect());return r.length===3&&r.every(e=>Math.abs(e.left-r[0].left)<1)&&r[1].top>r[0].bottom&&r[2].top>r[1].bottom})()`);
-  assert.equal(verticalTraffic,true);
+  const verticalTraffic=await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('.titlebar-controls button')];
+    const dock = document.querySelector('.island-regression .dock-bar').getBoundingClientRect();
+    const bounds = buttons.map(button => button.getBoundingClientRect());
+    return bounds.length === 3 && bounds.every((rect, index) =>
+      rect.left >= dock.left && rect.right <= dock.right && Math.abs(rect.left - bounds[0].left) < 1
+      && (index === 0 || rect.top > bounds[index - 1].bottom));
+  })()`);
+  assert.equal(verticalTraffic,true,'Windows uses the shared vertical controls within the left rail');
   assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>getComputedStyle(e).cornerShape==='round')"));
 
   const dragStrip=await evaluate("(() => {const bar=document.querySelector('.titlebar.floating'),strip=bar.querySelector('.titlebar-drag');return {height:strip.offsetHeight,region:getComputedStyle(strip).webkitAppRegion,overlayHeight:bar.offsetHeight,buttons:[...bar.querySelectorAll('button')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')}})()");
@@ -856,7 +866,8 @@ try {
   for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-traffic.${action}')`);
   await clickElement("document.querySelector('.island-underlay')");
   assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
-  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic.close, .titlebar-win-button.close')].every(e=>e.type==='button'&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
+  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>e.type==='button'&&e.getAttribute('aria-label')&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
+  await evaluate("delete navigator.userAgentData");
   console.log('Window controls: removed floating notch, preserved vertical traffic actions and pointer pass-through');
   await evaluate("window.__businessTest.polish('outline')");
   await waitFor("document.querySelectorAll('.question-outline-item').length === 8");
