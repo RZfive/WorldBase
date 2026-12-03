@@ -773,7 +773,7 @@ try {
   assert.notEqual(studioGroup,'rgba(0, 0, 0, 0)');
   await capturePolish('studio');
   await evaluate("window.__businessTest.polish('scheduled')");
-  await waitFor("Boolean(document.querySelector('.st-list-count'))");
+  await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(220);
     const scheduled=await evaluate(`(() => {const search=document.querySelector('.st-search'),input=search.querySelector('input'),s=getComputedStyle(input),count=getComputedStyle(document.querySelector('.st-list-count'));return {searchBg:s.backgroundColor,searchHeight:search.offsetHeight,inputHeight:input.offsetHeight,countFont:count.fontFamily,countBorder:count.borderTopWidth}})()`);
@@ -790,8 +790,32 @@ try {
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.st-main')).cornerShape"),'superellipse(1.5)');
 
     assert.equal(inset.background,theme==='light'?'rgb(233, 236, 242)':'rgb(29, 39, 53)');
+    const logRows = await evaluate(`Array.from(document.querySelectorAll('.st-report-item'), row => {
+      const bounds = row.getBoundingClientRect();
+      const content = row.querySelector('.st-report-item-content').getBoundingClientRect();
+      const summary = row.querySelector('.st-report-preview');
+      const action = row.querySelector('.st-report-open').getBoundingClientRect();
+      return {
+        icon: row.querySelector('.st-report-status-icon svg').dataset.icon,
+        summary: summary.textContent,
+        clamp: getComputedStyle(summary).webkitLineClamp,
+        aligned: row.querySelector('.st-report-item-top strong').getBoundingClientRect().left === content.left
+          && Math.abs(content.right - action.right) < 1,
+        fits: row.scrollWidth <= row.clientWidth && action.right < bounds.right,
+      };
+    })`);
+    assert.deepEqual(logRows.map(row => row.icon), ['success', 'error', 'refresh', 'clock']);
+    assert.equal(logRows[0].summary, '工作进展 已完成部署，详见变更清单。');
+    assert.ok(logRows.every(row => row.clamp === '2' && row.aligned && row.fits));
     await capturePolish(`scheduled-${theme}`);
   }
+  await clickElement("document.querySelectorAll('.st-report-item')[1].querySelector('.st-report-open')");
+  await waitFor("document.querySelector('.task-report-panel') && document.querySelector('.st-report-item.is-selected.is-failed')");
+  assert.equal(await evaluate("document.querySelector('.st-report-item.is-selected').getAttribute('aria-pressed')"), 'true');
+  await capturePolish('scheduled-report-selected');
+  await clickElement("document.querySelector('.task-report-panel .trp-close')");
+  await waitFor("!document.querySelector('.task-report-panel') && !document.querySelector('.st-report-item.is-selected')");
+  console.log('Scheduled run history: status icons, plain-text previews, row alignment in both themes, and report selection passed');
   await evaluate("window.__businessTest.polish('online')");
   await waitFor("Boolean(document.querySelector('.online-discover-grid'))");
   for(const theme of ['light','dark']) {

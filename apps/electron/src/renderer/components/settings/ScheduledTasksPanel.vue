@@ -124,8 +124,11 @@ const selectedTask = computed(() => {
 })
 
 const selectedTaskReports = computed(() => {
-  if (!selectedTask.value) return []
-  return reports.value.filter(report => report.taskId === selectedTask.value?.id)
+  const taskId = selectedTask.value?.id
+  if (!taskId) return []
+  return reports.value
+    .filter(report => report.taskId === taskId)
+    .map(report => ({ report, preview: reportPreview(report.summary) }))
 })
 
 const statusFilterOptions = computed(() => [
@@ -284,6 +287,25 @@ function runStatusLabel (status: ScheduledTaskRunReport['status']): string {
     case 'retrying': return t('settings.scheduledTasks.statusRetrying')
     default: return t('settings.scheduledTasks.statusRunning')
   }
+}
+
+const runStatusIcons: Record<ScheduledTaskRunReport['status'], string> = {
+  completed: 'success',
+  failed: 'error',
+  retrying: 'refresh',
+  running: 'clock'
+}
+
+function reportPreview (summary: string): string {
+  return summary
+    .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
+    .replace(/(^|\s)#{1,6}[ \t]+/g, '$1')
+    .replace(/^[ \t]*(?:[-+*]|\d+[.)]|>)[ \t]+/gm, '')
+    .replace(/(`+|\*\*|__|~~)([^\n]+?)\1/g, '$2')
+    .replace(/(^|\s)\*([^*\n]+)\*/g, '$1$2')
+    .replace(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/gm, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 function formatWeekdays (weekdays: number[]): string {
@@ -1398,7 +1420,7 @@ onUnmounted(() => {
               <p>{{ $t('settings.scheduledTasks.runHistoryEmpty') }}</p>
             </div>
             <UiButton variant="ghost" size="row"
-              v-for="report in selectedTaskReports"
+              v-for="{ report, preview } in selectedTaskReports"
               :key="report.id"
               type="button"
               class="st-report-item"
@@ -1406,16 +1428,22 @@ onUnmounted(() => {
               :aria-pressed="activeReportId === report.id"
               @click="openReport(report.id)"
             >
-              <div class="st-report-item-top">
-                <strong>{{ runStatusLabel(report.status) }}</strong>
-                <span>{{ formatTimestamp(report.startedAt) }}</span>
-              </div>
-              <p>{{ report.summary }}</p>
-              <div class="st-report-item-meta">
-                <span>{{ report.trigger === 'manual' ? $t('settings.scheduledTasks.manualTrigger') : $t('settings.scheduledTasks.scheduledTrigger') }}</span>
-                <span>{{ $t('settings.scheduledTasks.attemptCount', { count: report.attempt }) }}</span>
-                <span class="st-report-open">{{ $t('settings.scheduledTasks.viewReport') }} →</span>
-              </div>
+              <span class="st-report-status-icon"><UiIcon :name="runStatusIcons[report.status]" /></span>
+              <span class="st-report-item-content">
+                <span class="st-report-item-top">
+                  <strong>{{ runStatusLabel(report.status) }}</strong>
+                  <time :datetime="report.startedAt">{{ formatTimestamp(report.startedAt) }}</time>
+                </span>
+                <span v-if="preview" class="st-report-preview">{{ preview }}</span>
+                <span class="st-report-item-meta">
+                  <span class="st-report-run-meta">
+                    <span>{{ report.trigger === 'manual' ? $t('settings.scheduledTasks.manualTrigger') : $t('settings.scheduledTasks.scheduledTrigger') }}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{{ $t('settings.scheduledTasks.attemptCount', { count: report.attempt }) }}</span>
+                  </span>
+                  <span class="st-report-open">{{ $t('settings.scheduledTasks.viewReport') }}<UiIcon name="arrow-right" /></span>
+                </span>
+              </span>
             </UiButton>
           </div>
         </section>
@@ -1503,8 +1531,7 @@ onUnmounted(() => {
 .st-sidebar-header,
 .st-main-header,
 .st-section-head,
-.st-task-card-top,
-.st-report-item-top {
+.st-task-card-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1561,9 +1588,7 @@ onUnmounted(() => {
 .st-empty-main,
 .st-empty-inline,
 .st-check-item small,
-.st-report-item p,
 .st-task-card-meta,
-.st-report-item-meta,
 .st-metric span,
 .st-summary-block p {
   margin: 0;
@@ -1575,7 +1600,6 @@ onUnmounted(() => {
 .st-ghost-btn,
 .st-danger-btn,
 .st-task-card,
-.st-report-item,
 .st-tag.removable {
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
@@ -1612,8 +1636,7 @@ onUnmounted(() => {
   border-color: rgba(14, 165, 233, 0.24);
 }
 
-.st-task-card,
-.st-report-item {
+.st-task-card {
   width: 100%;
   padding: 11px 12px;
   @apply cursor-pointer;
@@ -1651,8 +1674,7 @@ onUnmounted(() => {
   @apply text-(--app-text-soft);
 }
 
-.st-task-card-meta,
-.st-report-item-meta {
+.st-task-card-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -2038,10 +2060,6 @@ onUnmounted(() => {
   @apply text-foreground text-ui-caption;
   line-height: 1.6;
   overflow-x: auto;
-}
-
-.st-report-item + .st-report-item {
-  margin-top: 0;
 }
 
 @container (min-width: 1080px) {
@@ -4059,67 +4077,104 @@ onUnmounted(() => {
 }
 
 .st-root .st-report-item {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  --st-report-status: var(--app-accent-strong);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
   width: 100%;
-  padding: 11px 12px;
-  @apply cursor-pointer;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+  padding: 11px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  text-align: start;
 }
 
-.st-root .st-report-item:hover {
-  transform: translateY(-1px);
+.st-root .st-report-item:hover,
+.st-root .st-report-item:focus-visible {
+  background: var(--ui-field-hover);
+}
+
+.st-root .st-report-item.is-selected {
+  border-color: color-mix(in srgb, var(--ui-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--ui-primary) 10%, var(--ui-field));
 }
 
 .st-root .st-report-item.is-completed {
-  border-left-color: color-mix(in srgb, var(--app-success) 58%, var(--app-border));
+  --st-report-status: var(--app-success);
 }
 
 .st-root .st-report-item.is-failed {
-  border-left-color: color-mix(in srgb, var(--app-danger) 58%, var(--app-border));
+  --st-report-status: var(--app-danger);
 }
 
-.st-root .st-report-item.is-running,
 .st-root .st-report-item.is-retrying {
-  border-left-color: rgba(45, 212, 191, 0.58);
+  --st-report-status: var(--app-warning);
 }
 
-.st-root .st-report-item-top {
+.st-report-status-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ui-radius-xs);
+  background: color-mix(in srgb, var(--st-report-status) 12%, transparent);
+  color: var(--st-report-status);
+}
+
+.st-report-item-content {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.st-report-item-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  line-height: 1.5;
 }
 
-.st-root .st-report-item-top strong {
-  @apply text-(--app-text-strong) text-ui-caption font-semibold;
+.st-report-item-top strong {
+  @apply text-foreground text-ui-body font-semibold;
 }
 
-.st-root .st-report-item-top span {
-  @apply text-(--app-text-faint) text-ui-caption;
-}
-
-.st-root .st-report-item p {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
+.st-report-item-top time {
   @apply text-muted-foreground text-ui-caption;
+  font-variant-numeric: tabular-nums;
+}
+
+.st-report-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  @apply text-foreground text-ui-caption;
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
 
-.st-root .st-report-item-meta {
+.st-report-item-meta,
+.st-report-run-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
-  @apply text-(--app-text-faint) text-ui-caption;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  @apply text-muted-foreground text-ui-caption;
 }
 
 .st-report-open {
-  margin-left: auto;
-  @apply text-(--app-accent-strong);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  @apply text-ui-accent font-medium whitespace-nowrap;
+}
+
+.st-report-open :deep(svg) {
+  width: 12px;
+  min-width: 12px;
+  height: 12px;
 }
 
 .st-report-empty {
@@ -4848,9 +4903,9 @@ onUnmounted(() => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2px;
   margin-right: -3px;
-  padding-right: 3px;
+  padding: 2px 3px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -4868,26 +4923,6 @@ onUnmounted(() => {
 
 .st-root .st-body.has-report .st-report-card {
   padding: 10px;
-}
-
-.st-root .st-body.has-report .st-report-item {
-  padding: 9px 10px;
-}
-
-.st-root .st-body.has-report .st-report-item p {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.st-root .st-body.has-report .st-report-item-meta {
-  gap: 7px;
-  margin-top: 6px;
-}
-
-.st-root .st-report-item.is-selected .st-report-open {
-  @apply text-(--app-accent-strong);
 }
 
 /* While editing, the report may still be requested from a notification. Keep
