@@ -409,7 +409,7 @@ onMounted(async () => {
 
 .lc-session-card {
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
   padding: 16px;
 }
 
@@ -419,13 +419,13 @@ onMounted(async () => {
 
 .lc-tag {
   padding: 4px 8px;
-  @apply rounded-[999px] [background:var(--app-main-surface)] text-ui-caption text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-main-surface)] text-ui-caption text-muted-foreground; corner-shape: round;
 }
 
 .lc-section {
   margin-top: 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-main-surface)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-main-surface)];
   overflow: hidden;
 }
 

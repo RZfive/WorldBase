@@ -207,7 +207,7 @@ const emit = defineEmits<{
 .conv-folder.drop-before::before,
 .conv-folder.drop-after::after {
   height: 2px;
-  @apply rounded-[999px] [background:var(--app-accent-strong)];
+  @apply rounded-[999px] [background:var(--app-accent-strong)]; corner-shape: round;
 }
 
 .conv-folder.drop-before::before {
@@ -232,7 +232,7 @@ const emit = defineEmits<{
   min-height: 30px;
   background: transparent;
   border: 1px solid transparent;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
@@ -243,7 +243,7 @@ const emit = defineEmits<{
   right: 10px;
   bottom: -2px;
   height: 2px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: transparent;
   opacity: 0;
   pointer-events: none;
@@ -289,7 +289,7 @@ const emit = defineEmits<{
   position: relative;
   width: 20px;
   height: 20px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   display: inline-flex;
   flex-shrink: 0;
   border: none;
@@ -304,7 +304,7 @@ const emit = defineEmits<{
 .conv-icon {
   width: 100%;
   height: 100%;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -357,7 +357,7 @@ const emit = defineEmits<{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
   background: transparent;
   @apply text-muted-foreground;
@@ -393,7 +393,7 @@ const emit = defineEmits<{
   content: '';
   position: absolute;
   inset: -2px -1px;
-  @apply rounded-[999px] [background:var(--app-chat-list-raised)];
+  @apply rounded-[999px] [background:var(--app-chat-list-raised)]; corner-shape: round;
   opacity: 0;
   transform: scale(0.9);
   transform-origin: right center;
@@ -508,7 +508,7 @@ const emit = defineEmits<{
   right: 12px;
   bottom: 6px;
   height: 2px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: transparent;
   pointer-events: none;
   transition: background 0.18s ease, opacity 0.18s ease;
@@ -522,7 +522,7 @@ const emit = defineEmits<{
 
 .conv-folder-empty {
   padding: 6px 8px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px dashed color-mix(in srgb, var(--app-border) 74%, transparent);
   background: color-mix(in srgb, var(--app-chat-list-raised) 78%, transparent);
   @apply text-(--app-text-faint) text-ui-caption;

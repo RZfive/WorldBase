@@ -124,7 +124,7 @@ watch(() => props.status, (status, previousStatus) => {
 .execution-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   flex: 0 0 auto;
   @apply [background:var(--app-border-strong)];
 }
@@ -189,7 +189,7 @@ watch(() => props.status, (status, previousStatus) => {
   /* Soft tint instead of a stark white card — the trace reads as part of the
      flow, not a modal dropped into it. */
   border: none;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel-muted) 44%, transparent);
   min-width: 0;
   max-width: 100%;

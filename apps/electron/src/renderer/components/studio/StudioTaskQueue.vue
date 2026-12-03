@@ -39,7 +39,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
 
 <template>
   <div class="queue">
-    <header class="queue-header">
+    <header class="queue-header ui-window-drag">
       <span class="queue-title">{{ $t('studioUi.taskQueue') }}</span>
       <div class="queue-header-actions">
         <UiButton variant="ghost" size="icon-sm"
@@ -146,7 +146,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
   align-items: center;
   gap: 10px;
   padding: 8px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border);
   @apply [background:var(--app-panel)] cursor-pointer;
   transition: all 0.12s ease;
@@ -212,7 +212,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
 .queue-agent-tag {
   flex-shrink: 0;
   padding: 1px 5px;
-  @apply rounded-[5px] [background:var(--app-accent-soft)] text-(--app-text-strong) text-ui-caption font-semibold;
+  @apply rounded-[var(--ui-radius-sm)] [background:var(--app-accent-soft)] text-(--app-text-strong) text-ui-caption font-semibold;
   letter-spacing: normal;
 }
 

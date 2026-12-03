@@ -917,3 +917,114 @@ async fn a_roster_row_that_names_an_address_nothing_can_reach_is_refused_and_the
     assert_eq!(announced, (400, json!({ "error": api::PLAINTEXT_ADDRESS })));
     assert!(owner.the_group(&group).human_of(&newcomer.id()).is_none());
 }
+
+#[tokio::test]
+async fn delivery_and_read_receipts_are_per_authenticated_member_and_read_never_regresses() {
+    let network = Network::new();
+    let a = network.node("receipt-a");
+    let b = network.node("receipt-b");
+    let c = network.node("receipt-c");
+    let made = a.call("create", json!([{"name":"Receipts"}])).await;
+    let group = text(&made, "id").to_string();
+    invite_into(&a, &b, &group, "").await;
+    invite_into(&a, &c, &group, "").await;
+    let sent = a
+        .call(
+            "sendMessage",
+            json!([&group,"hello",[],{"messageId":"client-message-1"}]),
+        )
+        .await;
+    assert_eq!(text(&sent, "messageId"), "client-message-1");
+    let original = said_on(&a, &group, "hello");
+    assert_eq!(original.receipts.len(), 2);
+    assert!(original.receipts.iter().all(|r| r.status == "delivered"));
+    b.call("markMessagesRead", json!([&group, [original.id]]))
+        .await;
+    let after = said_on(&a, &group, "hello");
+    assert_eq!(
+        after
+            .receipts
+            .iter()
+            .find(|r| r.peer_id == b.id())
+            .unwrap()
+            .status,
+        "read"
+    );
+    assert_eq!(
+        after
+            .receipts
+            .iter()
+            .find(|r| r.peer_id == c.id())
+            .unwrap()
+            .status,
+        "delivered"
+    );
+    // Claims in a body cannot acknowledge somebody else's reading.
+    let token = a.the_group(&group).access_token;
+    let response = b
+        .request(
+            &a,
+            post(
+                Shared::group_path(&group, "/receipts"),
+                json!({"messageIds":[original.id],"peerId":c.id()}),
+                Some(&token),
+            ),
+        )
+        .await;
+    assert_eq!(response.0, 200);
+    assert_eq!(
+        said_on(&a, &group, "hello")
+            .receipts
+            .iter()
+            .find(|r| r.peer_id == c.id())
+            .unwrap()
+            .status,
+        "delivered"
+    );
+    let outsider = network.node("receipt-outsider");
+    assert!(
+        outsider
+            .request(
+                &a,
+                post(
+                    Shared::group_path(&group, "/receipts"),
+                    json!({"messageIds":[original.id]}),
+                    Some(&token)
+                )
+            )
+            .await
+            .0
+            >= 400
+    );
+    a.service
+        .shared
+        .update_message_receipt(
+            &group,
+            &original.id,
+            &b.id(),
+            "failed",
+            Some("late timeout".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        said_on(&a, &group, "hello")
+            .receipts
+            .iter()
+            .find(|r| r.peer_id == b.id())
+            .unwrap()
+            .status,
+        "read"
+    );
+    let reply = b
+        .call(
+            "sendMessage",
+            json!([&group,"reply",[],{"messageId":"client-reply","replyTo":original.id}]),
+        )
+        .await;
+    assert_eq!(text(&reply, "messageId"), "client-reply");
+    assert_eq!(
+        said_on(&a, &group, "reply").reply_to.as_deref(),
+        Some("client-message-1")
+    );
+    assert!(a.group_file(&group)["messages"][0]["receipts"].is_array());
+}

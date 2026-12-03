@@ -97,7 +97,7 @@ function onKeyDown (event: KeyboardEvent): void {
   gap: 8px;
   padding: 10px;
   border: 1px solid var(--app-accent);
-  @apply rounded-[14px] [background:var(--app-input-bg)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-input-bg)];
 }
 
 .message-edit-textarea {

@@ -32,11 +32,43 @@
   }
 }
 
+/* Frameless window drag surfaces must leave all interactive controls usable. */
+.ui-window-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+button, input, textarea, select, a, [role='button'],
+[data-slot='select-trigger'], [data-slot='search-field'],
+.conv-item, .conv-folder-shell, .conv-group-head, [draggable='true'],
+label[for], label:has(input), [contenteditable='true'] {
+  -webkit-app-region: no-drag;
+}
+
+/* One continuous corner language for all app surfaces, including portals. */
+@supports (corner-shape: superellipse(1.5)) {
+  :where(*, *::before, *::after) {
+    corner-shape: var(--ui-corner-shape);
+  }
+  .rounded-full,
+  [class~="rounded-[50%]"], [class~="rounded-[999px]"] {
+    corner-shape: round;
+  }
+}
+
 /* WorldBase resolves system theme to data-theme on the document element. */
 @custom-variant dark (&:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *));
 
 /* Flat UI surfaces: separate areas by tone; reserve a faint edge for popups. */
 :root {
+  --ui-corner-shape: superellipse(1.5);
+  --ui-corner-cutout: url('./renderer/assets/window-corner-cutout.svg');
+  --ui-radius-xs: 6px;
+  --ui-radius-sm: 12px;
+  --ui-radius-control: 14px;
+  --ui-radius-panel: 18px;
+  --ui-radius-card: 22px;
+  --ui-radius-dialog: 26px;
+  --ui-radius-large: 30px;
   --ui-canvas: #0d1118;
   --ui-content-surface: #171f2b;
   --ui-content-inset: #1d2735;
@@ -146,7 +178,7 @@
   --border: var(--app-border);
   --input: var(--app-input-border);
   --ring: var(--app-accent-strong);
-  --radius: 16px;
+  --radius: var(--ui-radius-card);
   --sidebar: var(--app-panel-strong);
   --sidebar-foreground: var(--app-text);
   --sidebar-primary: var(--app-accent);

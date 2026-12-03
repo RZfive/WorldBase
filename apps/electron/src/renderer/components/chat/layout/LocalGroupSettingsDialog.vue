@@ -546,7 +546,7 @@ onBeforeUnmount(() => {
 }
 .local-group-settings-summary span {
   padding: 2px 7px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption; corner-shape: round;
 }
 .local-group-settings-running {
   margin: 0;
@@ -591,7 +591,7 @@ onBeforeUnmount(() => {
   min-height: 34px;
   padding: 7px 9px;
   border: 1px solid var(--app-border);
-  @apply rounded-[9px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
 }
 .local-group-settings-workspace code {
   flex: 1;
@@ -635,7 +635,7 @@ onBeforeUnmount(() => {
   gap: 9px;
   padding: 7px 9px;
   border: 1px solid var(--app-border);
-  @apply rounded-[9px] [background:var(--app-panel-muted)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)];
 }
 .local-group-settings-agent {
   @apply cursor-pointer;
@@ -686,7 +686,7 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   padding: 10px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel-muted)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)];
 }
 .local-group-settings-invite-form label:not(.local-group-settings-checkbox) {
   display: flex;

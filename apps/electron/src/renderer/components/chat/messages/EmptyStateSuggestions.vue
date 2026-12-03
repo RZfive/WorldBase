@@ -564,7 +564,7 @@ onBeforeUnmount(() => {
 
 .ess-badge-new {
   padding: 1px 7px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold; corner-shape: round;
   letter-spacing: normal;
 }
 
@@ -597,7 +597,7 @@ onBeforeUnmount(() => {
 .ess-spinner {
   width: 11px;
   height: 11px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 2px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
   border-top-color: var(--app-accent);
   animation: ess-spin 0.9s linear infinite;
@@ -722,7 +722,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 4px;
   padding: 10px 11px 9px;
-  @apply rounded-[14px] cursor-pointer;
+  @apply rounded-[var(--ui-radius-card)] cursor-pointer;
 }
 
 .ess-all-card.fresh::before {
@@ -763,7 +763,7 @@ onBeforeUnmount(() => {
   padding: 12px 14px 11px;
   /* The shared card variant stays opaque so rotated neighbours cannot
      bleed through. A faint edge separates overlapping flat surfaces. */
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   @apply cursor-pointer;
   transform-origin: 50% 100%;
   transition:
@@ -793,7 +793,7 @@ onBeforeUnmount(() => {
 
 .ess-chip {
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption font-semibold whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption font-semibold whitespace-nowrap; corner-shape: round;
   overflow: hidden;
   @apply text-ellipsis;
   max-width: 100%;
@@ -863,7 +863,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[6px] text-(--app-text-faint) text-ui-body;
+  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-faint) text-ui-body;
   line-height: 1;
   opacity: 0;
   transition: opacity 0.12s ease, background 0.12s ease;
@@ -898,7 +898,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[6px] text-(--app-text-faint) text-ui-body;
+  @apply rounded-[var(--ui-radius-sm)] text-(--app-text-faint) text-ui-body;
   line-height: 1;
   transition: background 0.12s ease, color 0.12s ease;
 }
@@ -995,7 +995,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-[length:0.9rem];
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-[length:0.9rem]; corner-shape: round;
   line-height: 1;
 }
 </style>

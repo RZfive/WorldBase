@@ -82,7 +82,7 @@ test('the title row spans the member list and the settings drawer stays under it
   assert.match(cssRule(chatPanel, '.chat-panel-members'), /grid-row:\s*2/)
   assert.match(cssRule(chatPanel, '.chat-main'), /grid-row:\s*2/)
   assert.match(cssRule(chatPanel, '.chat-panel-title + .chat-main'), /grid-row:\s*1\s*\/\s*-1/)
-  assert.match(cssRule(chatPanel, '.chat-panel-title + .chat-main'), /--chat-header-inset:\s*49px/)
+  assert.match(cssRule(chatPanel, '.chat-panel-title + .chat-main'), /--chat-header-inset:\s*44px/)
   assert.ok(
     chatPanel.indexOf('class="chat-panel-title"') < chatPanel.indexOf('class="chat-main"'),
     'the title row is a child of the panel, not of the conversation column'

@@ -97,7 +97,7 @@ function getHostLabel (url: string): string {
 .web-search-rank {
   width: 18px;
   height: 18px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;

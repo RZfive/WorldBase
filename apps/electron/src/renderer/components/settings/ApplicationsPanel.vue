@@ -511,7 +511,7 @@ onMounted(() => {
   overflow: hidden;
   @apply text-ellipsis whitespace-nowrap;
   padding: 5px 10px;
-  @apply rounded-[999px] [background:var(--app-success-soft)] text-(--app-success) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-success-soft)] text-(--app-success) text-ui-caption; corner-shape: round;
 }
 
 .ghost-btn,
@@ -566,7 +566,7 @@ onMounted(() => {
   height: 18px;
   border: 2px solid var(--app-border-strong);
   border-top-color: var(--app-accent);
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   animation: spin 0.8s linear infinite;
 }
 
@@ -633,7 +633,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption; corner-shape: round;
   font-weight: 550;
   @apply whitespace-nowrap;
 }
@@ -704,7 +704,7 @@ onMounted(() => {
   width: 40px;
   height: 22px;
   padding: 2px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)];
+  @apply rounded-[999px] [background:var(--app-panel-muted)]; corner-shape: round;
   border: 1px solid var(--app-border);
   transition: background 0.15s;
 }
@@ -712,7 +712,7 @@ onMounted(() => {
 .toggle-thumb {
   width: 16px;
   height: 16px;
-  @apply rounded-[50%] [background:var(--app-text-muted)];
+  @apply rounded-[50%] [background:var(--app-text-muted)]; corner-shape: round;
   transition: transform 0.15s, background 0.15s;
 }
 
@@ -748,7 +748,7 @@ onMounted(() => {
   margin-top: 8px;
   overflow-x: auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 
 .capability-table {
@@ -810,7 +810,7 @@ onMounted(() => {
   gap: 12px;
   padding: 8px 11px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .grant-main,

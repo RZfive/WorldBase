@@ -368,7 +368,7 @@ watch([totalHeight, viewportHeight], () => {
   --json-tree-number-color: #86efac;
   --json-tree-null-color: #fca5a5;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--json-tree-bg)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--json-tree-bg)];
   overflow: hidden;
 }
 

@@ -79,7 +79,7 @@ function appInitial (app: RunningApp): string {
 </script>
 
 <template>
-  <aside class="dock-bar">
+  <aside class="dock-bar ui-window-drag">
     <!-- design v1.7: core workbench entries = chat / studio / automation -->
     <div class="dock-top">
       <div
@@ -211,10 +211,10 @@ function appInitial (app: RunningApp): string {
       >
         <span class="dock-item-surface">
           <svg class="dock-item-svg" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2.75" y="2.75" width="4.5" height="4.5" rx="1.3" stroke="currentColor" stroke-width="1.3" />
-            <rect x="8.75" y="2.75" width="4.5" height="4.5" rx="1.3" stroke="currentColor" stroke-width="1.3" />
-            <rect x="2.75" y="8.75" width="4.5" height="4.5" rx="1.3" stroke="currentColor" stroke-width="1.3" />
-            <rect x="8.75" y="8.75" width="4.5" height="4.5" rx="1.3" stroke="currentColor" stroke-width="1.3" />
+            <path stroke="currentColor" stroke-width="1.3" d="M4.0500 2.7500L5.9500 2.7500L5.9500 2.7500L6.2581 2.7579L6.4499 2.7815L6.6091 2.8208L6.7463 2.8757L6.8652 2.9463L6.9675 3.0325L7.0537 3.1348L7.1243 3.2537L7.1792 3.3909L7.2185 3.5501L7.2421 3.7419L7.2500 4.0500L7.2500 5.9500L7.2421 6.2581L7.2185 6.4499L7.1792 6.6091L7.1243 6.7463L7.0537 6.8652L6.9675 6.9675L6.8652 7.0537L6.7463 7.1243L6.6091 7.1792L6.4499 7.2185L6.2581 7.2421L5.9500 7.2500L4.0500 7.2500L3.7419 7.2421L3.5501 7.2185L3.3909 7.1792L3.2537 7.1243L3.1348 7.0537L3.0325 6.9675L2.9463 6.8652L2.8757 6.7463L2.8208 6.6091L2.7815 6.4499L2.7579 6.2581L2.7500 5.9500L2.7500 4.0500L2.7579 3.7419L2.7815 3.5501L2.8208 3.3909L2.8757 3.2537L2.9463 3.1348L3.0325 3.0325L3.1348 2.9463L3.2537 2.8757L3.3909 2.8208L3.5501 2.7815L3.7419 2.7579L4.0500 2.7500Z" />
+            <path stroke="currentColor" stroke-width="1.3" d="M10.0500 2.7500L11.9500 2.7500L11.9500 2.7500L12.2581 2.7579L12.4499 2.7815L12.6091 2.8208L12.7463 2.8757L12.8652 2.9463L12.9675 3.0325L13.0537 3.1348L13.1243 3.2537L13.1792 3.3909L13.2185 3.5501L13.2421 3.7419L13.2500 4.0500L13.2500 5.9500L13.2421 6.2581L13.2185 6.4499L13.1792 6.6091L13.1243 6.7463L13.0537 6.8652L12.9675 6.9675L12.8652 7.0537L12.7463 7.1243L12.6091 7.1792L12.4499 7.2185L12.2581 7.2421L11.9500 7.2500L10.0500 7.2500L9.7419 7.2421L9.5501 7.2185L9.3909 7.1792L9.2537 7.1243L9.1348 7.0537L9.0325 6.9675L8.9463 6.8652L8.8757 6.7463L8.8208 6.6091L8.7815 6.4499L8.7579 6.2581L8.7500 5.9500L8.7500 4.0500L8.7579 3.7419L8.7815 3.5501L8.8208 3.3909L8.8757 3.2537L8.9463 3.1348L9.0325 3.0325L9.1348 2.9463L9.2537 2.8757L9.3909 2.8208L9.5501 2.7815L9.7419 2.7579L10.0500 2.7500Z" />
+            <path stroke="currentColor" stroke-width="1.3" d="M4.0500 8.7500L5.9500 8.7500L5.9500 8.7500L6.2581 8.7579L6.4499 8.7815L6.6091 8.8208L6.7463 8.8757L6.8652 8.9463L6.9675 9.0325L7.0537 9.1348L7.1243 9.2537L7.1792 9.3909L7.2185 9.5501L7.2421 9.7419L7.2500 10.0500L7.2500 11.9500L7.2421 12.2581L7.2185 12.4499L7.1792 12.6091L7.1243 12.7463L7.0537 12.8652L6.9675 12.9675L6.8652 13.0537L6.7463 13.1243L6.6091 13.1792L6.4499 13.2185L6.2581 13.2421L5.9500 13.2500L4.0500 13.2500L3.7419 13.2421L3.5501 13.2185L3.3909 13.1792L3.2537 13.1243L3.1348 13.0537L3.0325 12.9675L2.9463 12.8652L2.8757 12.7463L2.8208 12.6091L2.7815 12.4499L2.7579 12.2581L2.7500 11.9500L2.7500 10.0500L2.7579 9.7419L2.7815 9.5501L2.8208 9.3909L2.8757 9.2537L2.9463 9.1348L3.0325 9.0325L3.1348 8.9463L3.2537 8.8757L3.3909 8.8208L3.5501 8.7815L3.7419 8.7579L4.0500 8.7500Z" />
+            <path stroke="currentColor" stroke-width="1.3" d="M10.0500 8.7500L11.9500 8.7500L11.9500 8.7500L12.2581 8.7579L12.4499 8.7815L12.6091 8.8208L12.7463 8.8757L12.8652 8.9463L12.9675 9.0325L13.0537 9.1348L13.1243 9.2537L13.1792 9.3909L13.2185 9.5501L13.2421 9.7419L13.2500 10.0500L13.2500 11.9500L13.2421 12.2581L13.2185 12.4499L13.1792 12.6091L13.1243 12.7463L13.0537 12.8652L12.9675 12.9675L12.8652 13.0537L12.7463 13.1243L12.6091 13.1792L12.4499 13.2185L12.2581 13.2421L11.9500 13.2500L10.0500 13.2500L9.7419 13.2421L9.5501 13.2185L9.3909 13.1792L9.2537 13.1243L9.1348 13.0537L9.0325 12.9675L8.9463 12.8652L8.8757 12.7463L8.8208 12.6091L8.7815 12.4499L8.7579 12.2581L8.7500 11.9500L8.7500 10.0500L8.7579 9.7419L8.7815 9.5501L8.8208 9.3909L8.8757 9.2537L8.9463 9.1348L9.0325 9.0325L9.1348 8.9463L9.2537 8.8757L9.3909 8.8208L9.5501 8.7815L9.7419 8.7579L10.0500 8.7500Z" />
           </svg>
         </span>
         <span class="dock-tooltip">{{ $t('appShell.launchpad') }}</span>
@@ -285,6 +285,7 @@ function appInitial (app: RunningApp): string {
 .dock-top { gap: 6px; }
 
 .dock-item {
+  -webkit-app-region: no-drag;
   position: relative;
   width: var(--dock-slot-size);
   height: var(--dock-slot-size);
@@ -304,7 +305,7 @@ function appInitial (app: RunningApp): string {
   top: 50%;
   width: 4px;
   height: 24px;
-  @apply rounded-[3px];
+  @apply rounded-[var(--ui-radius-xs)];
   background: var(--dock-accent);
   pointer-events: none;
   box-shadow: none;
@@ -372,7 +373,7 @@ function appInitial (app: RunningApp): string {
   line-height: 1;
   @apply whitespace-nowrap;
   padding: 7px 10px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border);
   box-shadow: none;
   opacity: 0;
@@ -431,7 +432,7 @@ function appInitial (app: RunningApp): string {
   width: calc(var(--dock-icon-size) - 2px);
   height: calc(var(--dock-icon-size) - 2px);
   object-fit: contain;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
 }
 
 .dock-item:hover .dock-item-svg,
@@ -458,7 +459,7 @@ function appInitial (app: RunningApp): string {
   @apply text-ui-caption [background:var(--dock-accent)] text-(--app-text-strong);
   width: 13px;
   height: 13px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -497,7 +498,7 @@ function appInitial (app: RunningApp): string {
   bottom: 5px;
   width: 5px;
   height: 5px;
-  @apply rounded-[999px] [background:var(--app-success)];
+  @apply rounded-[999px] [background:var(--app-success)]; corner-shape: round;
   box-shadow: none;
 }
 
@@ -508,7 +509,7 @@ function appInitial (app: RunningApp): string {
   right: 5px;
   width: 8px;
   height: 8px;
-  @apply rounded-[999px] [background:var(--app-success)];
+  @apply rounded-[999px] [background:var(--app-success)]; corner-shape: round;
   box-shadow: none;
   z-index: 2;
   pointer-events: none;

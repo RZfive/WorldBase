@@ -320,7 +320,7 @@ onMounted(loadSkills)
 }
 
 .sm-script-lang {
-  @apply [background:var(--app-accent)] text-[#fff] rounded-[4px];
+  @apply [background:var(--app-accent)] text-[#fff] rounded-[var(--ui-radius-xs)];
   padding: 1px 6px;
   @apply text-ui-caption font-medium;
 }

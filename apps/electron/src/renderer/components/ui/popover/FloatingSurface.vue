@@ -25,7 +25,7 @@ const dialog = inject(dialogFrameKey, undefined);
 .ui-floating-surface.ui-floating-surface[data-slot="floating-surface"] {
   background: var(--ui-floating);
   border: 1px solid var(--ui-stroke);
-  border-radius: 12px;
+  border-radius: var(--ui-radius-panel);
   box-shadow: var(--ui-shadow-floating);
   font-family: var(--font-ui);
   font-size: 13px;

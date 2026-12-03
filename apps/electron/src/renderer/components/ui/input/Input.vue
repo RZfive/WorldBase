@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from "vue";
-import { SearchIcon } from "@lucide/vue";
+import { SearchIcon as LucideSearchIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const SearchIcon = superellipseIcon(LucideSearchIcon)
 import { useSlots } from "vue";
 import { useVModel } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
@@ -74,11 +76,11 @@ const modelValue = useVModel(props, "modelValue", emits, {
 </template>
 
 <style>
-.ui-search-field[data-slot='search-field'] { display:flex; align-items:center; gap:8px; height:36px; min-width:0; padding:0 12px; border:0; border-radius:10px; background:var(--ui-field); color:var(--ui-ink); transition:background-color 140ms; }
+.ui-search-field[data-slot='search-field'] { display:flex; align-items:center; gap:8px; height:36px; min-width:0; padding:0 12px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-field); color:var(--ui-ink); transition:background-color 140ms; }
 .ui-search-field[data-slot='search-field']:focus-within { background:var(--ui-field-hover); }
 .ui-search-field .ui-search-icon { flex:0 0 16px; width:16px; height:16px; color:var(--ui-muted); }
-.ui-search-field .ui-search-control[data-slot='input'] { flex:1 1 auto; width:100%; min-width:0; height:100%; margin:0; padding:0; border:0; border-radius:0; outline:none; box-shadow:none; background:transparent; color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; font-weight:400; line-height:20px; }
+.ui-search-field .ui-search-control[data-slot='input'] { flex:1 1 auto; width:100%; min-width:0; height:100%; margin:0; padding:0; border:0; border-radius: 0; outline:none; box-shadow:none; background:transparent; color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; font-weight:400; line-height:20px; }
 .ui-search-field .ui-search-control::placeholder { color:var(--ui-muted); }
 .ui-search-field .ui-search-control::-webkit-search-cancel-button { display:none; }
-.ui-search-field > button { flex-shrink:0; width:24px; height:24px; padding:0; border-radius:6px; }
+.ui-search-field > button { flex-shrink:0; width:24px; height:24px; padding:0; border-radius: var(--ui-radius-sm); }
 </style>

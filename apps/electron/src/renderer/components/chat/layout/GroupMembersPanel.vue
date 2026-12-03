@@ -528,7 +528,7 @@ function openAgentPicker (): void {
   min-width: 18px;
   height: 17px;
   padding: 0 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: var(--app-danger-strong, #d33d49);
   @apply text-[#fff] text-ui-caption;
   font-weight: 750;
@@ -536,14 +536,14 @@ function openAgentPicker (): void {
 .group-members-alert-dot {
   width: 4px;
   height: 4px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 .group-members-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 16px 20px;
+  padding: 4px 16px 20px;
   scrollbar-gutter: stable;
 }
 .group-members-section {
@@ -563,11 +563,13 @@ function openAgentPicker (): void {
   @apply text-ui-caption text-foreground;
 }
 .group-section-heading {
+  position:relative;
+  z-index:13;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 25px;
+  min-height: 24px;
 }
 .group-section-heading h4 {
   display: inline-flex;
@@ -577,7 +579,7 @@ function openAgentPicker (): void {
 .group-section-count {
   min-width: 18px;
   padding: 1px 6px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center; corner-shape: round;
 }
 .group-auth-section {
   gap: 8px;
@@ -593,7 +595,7 @@ function openAgentPicker (): void {
 .group-auth-dot {
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: var(--app-danger-strong, #d33d49);
   box-shadow: none;
 }
@@ -602,6 +604,7 @@ function openAgentPicker (): void {
   align-items: center;
   gap: 3px;
   height: 24px;
+  min-height: 24px;
   padding: 0 8px;
   @apply cursor-pointer;
 }
@@ -656,7 +659,7 @@ function openAgentPicker (): void {
   width: 27px;
   height: 27px;
   flex: 0 0 27px;
-  @apply rounded-[9px] [background:var(--app-panel-muted)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)];
 }
 .group-member-avatar.agent {
   width: 23px;
@@ -686,7 +689,7 @@ function openAgentPicker (): void {
   max-width: 88px;
   overflow: hidden;
   padding: 1px 5px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-accent-soft) 72%, transparent);
   @apply text-(--app-accent-strong) text-ui-caption text-ellipsis whitespace-nowrap;
 }
@@ -713,7 +716,7 @@ function openAgentPicker (): void {
   max-width: 84px;
   overflow: hidden;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-panel-muted) 80%, transparent);
   @apply text-(--app-text-faint);
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -738,7 +741,7 @@ button:disabled {
 .group-approval-item {
   padding: 9px;
   border: 1px solid color-mix(in srgb, #d69d2e 36%, var(--app-border));
-  @apply rounded-[9px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel) 82%, transparent);
 }
 .group-approval-route {
@@ -775,7 +778,7 @@ button:disabled {
   gap: 6px;
   padding: 9px;
   border: 1px solid var(--app-border);
-  @apply rounded-[11px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
 }
 /* The item is already a card; the requester's card inside it keeps only its background. */
 .group-join-item :deep(.identity-card) {

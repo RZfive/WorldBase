@@ -208,7 +208,7 @@ defineExpose({ onOpen })
 .opt-type-badge {
   @apply text-ui-caption;
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong);
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong); corner-shape: round;
 }
 
 .opt-close {
@@ -233,7 +233,7 @@ defineExpose({ onOpen })
 .opt-original {
   margin: 0;
   padding: 10px 12px;
-  @apply rounded-[9px] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)] text-(--app-text-soft) text-ui-caption;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -267,7 +267,7 @@ defineExpose({ onOpen })
   align-items: center;
   gap: 10px;
   padding: 20px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: rgba(220, 38, 38, 0.08);
   border: 1px solid rgba(220, 38, 38, 0.25);
 }

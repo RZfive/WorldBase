@@ -2312,7 +2312,7 @@ function formatContextWindow (value: number): string {
   @apply text-ui-caption font-semibold text-muted-foreground [background:var(--app-panel-subtle)];
   border: 1px solid var(--app-border);
   padding: 1px 7px;
-  @apply rounded-[6px] whitespace-nowrap;
+  @apply rounded-[var(--ui-radius-sm)] whitespace-nowrap;
   vertical-align: middle;
 }
 
@@ -2413,7 +2413,7 @@ function formatContextWindow (value: number): string {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption font-bold; corner-shape: round;
 }
 
 .pp-item-badges,
@@ -2429,14 +2429,14 @@ function formatContextWindow (value: number): string {
   @apply text-ui-caption font-bold text-[#fff];
   background: #22c55e;
   padding: 1px 7px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   letter-spacing: normal;
 }
 
 .pp-default-badge {
   @apply text-ui-caption text-ui-accent [background:var(--app-accent-soft)];
   padding: 1px 7px;
-  @apply rounded-[6px] whitespace-nowrap;
+  @apply rounded-[var(--ui-radius-sm)] whitespace-nowrap;
 }
 
 .pp-add-btn,
@@ -2470,7 +2470,7 @@ function formatContextWindow (value: number): string {
 
 .pp-global-card {
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
   padding: 16px;
   margin-bottom: 18px;
 }
@@ -2628,7 +2628,7 @@ function formatContextWindow (value: number): string {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
 }
 
 .pp-model-row.checked {
@@ -2794,7 +2794,7 @@ function formatContextWindow (value: number): string {
   margin: 8px 0;
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-accent-soft) 45%, var(--app-panel));
 }
 
@@ -2914,7 +2914,7 @@ function formatContextWindow (value: number): string {
   display: inline-block;
   width: 38px;
   height: 22px;
-  @apply [background:var(--app-border-strong)] rounded-[11px];
+  @apply [background:var(--app-border-strong)] rounded-[var(--ui-radius-control)];
   position: relative;
   @apply cursor-pointer;
   flex-shrink: 0;
@@ -2929,7 +2929,7 @@ function formatContextWindow (value: number): string {
   width: 18px;
   height: 18px;
   background: #fff;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   position: absolute;
   top: 2px;
   left: 2px;

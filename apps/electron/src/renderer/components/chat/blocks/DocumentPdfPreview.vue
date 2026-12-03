@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
   inset: 0;
   overflow: auto;
   background: #cfd6e4;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   padding: 18px 0;
 }
 
@@ -259,7 +259,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   min-height: 240px;
   padding: 18px;
-  @apply rounded-[10px] text-center;
+  @apply rounded-[var(--ui-radius-control)] text-center;
 }
 
 .pdf-loading {
@@ -279,7 +279,7 @@ onBeforeUnmount(() => {
 :deep(.pdfViewer .page) {
   margin: 0 auto 18px;
   box-shadow: none;
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
   overflow: hidden;
 }
 

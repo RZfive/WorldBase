@@ -995,7 +995,7 @@ defineExpose({
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
   backdrop-filter: none;
@@ -1077,7 +1077,7 @@ defineExpose({
 
 .doc-draft-change-kind {
   flex: 0 0 auto;
-  @apply text-ui-caption font-bold rounded-[6px];
+  @apply text-ui-caption font-bold rounded-[var(--ui-radius-sm)];
   padding: 1px 6px;
 }
 
@@ -1122,7 +1122,7 @@ defineExpose({
 
 .doc-draft-badge {
   padding: 2px 10px;
-  @apply rounded-[999px] text-ui-caption font-bold text-(--app-text-strong);
+  @apply rounded-[999px] text-ui-caption font-bold text-(--app-text-strong); corner-shape: round;
   background: color-mix(in srgb, var(--app-accent-soft) 62%, transparent);
   border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
 }
@@ -1189,7 +1189,7 @@ defineExpose({
   flex-direction: column;
   @apply [background:var(--app-panel)];
   border: 1px solid color-mix(in srgb, var(--app-border) 76%, transparent);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   box-shadow: none;
   overflow: hidden;
 }
@@ -1243,7 +1243,7 @@ defineExpose({
 .tag-dot {
   width: 8px;
   height: 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: var(--tag-color, #3b82f6);
   flex: 0 0 auto;
 }
@@ -1269,7 +1269,7 @@ defineExpose({
   z-index: 8;
   max-width: 400px;
   padding: 8px 11px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 98%, transparent);
   box-shadow: none;
@@ -1293,7 +1293,7 @@ defineExpose({
   align-items: center;
   gap: 2px;
   padding: 4px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
   background: color-mix(in srgb, var(--app-panel) 90%, transparent);
   backdrop-filter: none;

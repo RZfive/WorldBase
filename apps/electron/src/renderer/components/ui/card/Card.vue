@@ -12,7 +12,7 @@ const props = defineProps<{
     data-slot="card"
     :class="
       cn(
-        'bg-ui-surface font-ui text-ui-body font-normal tracking-normal text-ui-ink flex flex-col gap-ui-section rounded-[14px] border-0 py-ui-panel',
+        'bg-ui-surface font-ui text-ui-body font-normal tracking-normal text-ui-ink flex flex-col gap-ui-section rounded-[var(--ui-radius-card)] border-0 py-ui-panel',
         props.class,
       )
     "

@@ -361,14 +361,14 @@ const XLSX_PREVIEW_CSS = `
 .wb-xlsx{font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:11pt;color:#111827}
 .wb-xlsx-radio{position:absolute;opacity:0;pointer-events:none}
 .wb-xlsx-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 10px}
-.wb-xlsx-tab{padding:4px 14px;border:1px solid #cbd5e1;border-radius:6px 6px 0 0;background:#f1f5f9;cursor:pointer;font-size:12px;color:#475569;user-select:none}
+.wb-xlsx-tab{padding:4px 14px;border:1px solid #cbd5e1;border-radius: var(--ui-radius-sm) var(--ui-radius-sm) 0 0;background:#f1f5f9;cursor:pointer;font-size:12px;color:#475569;user-select:none}
 .wb-xlsx-tab:hover{background:#e2e8f0}
-.wb-xlsx-pane{display:none;overflow:auto;border:1px solid #cbd5e1;border-radius:0 6px 6px 6px;background:#fff}
+.wb-xlsx-pane{display:none;overflow:auto;border:1px solid #cbd5e1;border-radius: 0 var(--ui-radius-sm) var(--ui-radius-sm) var(--ui-radius-sm);background:#fff}
 .wb-xlsx-single .wb-xlsx-pane{display:block;border-radius:6px}
 .wb-xlsx-table{border-collapse:collapse;table-layout:fixed}
 .wb-xlsx-table td{border:1px solid #e2e8f0;padding:1px 6px;overflow:hidden;white-space:pre;vertical-align:bottom;word-break:break-all}
 .wb-xlsx-gutter{background:#f8fafc;color:#94a3b8;text-align:center !important;font-size:10px}
-.wb-xlsx-notice{padding:8px 12px;margin-top:10px;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;font-size:12px}
+.wb-xlsx-notice{padding:8px 12px;margin-top:10px;color:#92400e;background:#fef3c7;border:1px solid #fcd34d;border-radius: var(--ui-radius-sm);font-size:12px}
 `
 
 /** Builds (or reuses from cache) a self-contained HTML preview of an xlsx workbook. */

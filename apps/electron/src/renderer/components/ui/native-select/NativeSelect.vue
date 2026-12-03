@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { AcceptableValue } from "reka-ui";
 import type { HTMLAttributes } from "vue";
-import { ChevronDownIcon } from "@lucide/vue";
+import { ChevronDownIcon as LucideChevronDownIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const ChevronDownIcon = superellipseIcon(LucideChevronDownIcon)
 import { reactiveOmit, useVModel } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import SelectControl from "./SelectControl.vue";

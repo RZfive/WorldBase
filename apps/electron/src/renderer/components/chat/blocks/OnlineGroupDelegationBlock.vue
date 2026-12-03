@@ -98,7 +98,7 @@ const sourceLabel = computed(() => {
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
-  @apply rounded-[9px] [background:var(--app-panel)] text-[length:15px];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)] text-[length:15px];
 }
 .online-delegation-copy {
   display: flex;
@@ -128,7 +128,7 @@ const sourceLabel = computed(() => {
 .online-delegation-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 .online-delegation-card.active .online-delegation-status {

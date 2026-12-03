@@ -27,6 +27,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'replyMessage', message: ChatMessage): void
+  (e: 'readOnlineMessages', messageIds: string[]): void
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
   (e: 'openLink', url: string): void
@@ -42,6 +44,7 @@ const emit = defineEmits<{
 }>()
 
 const messagesContainer = ref<HTMLElement | null>(null)
+const messageStream = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
 const selectionToolbarRef = ref<HTMLElement | null>(null)
@@ -536,7 +539,29 @@ function scrollToBottom (): void {
   })
 }
 
+const hasOnlineMessages=computed(()=>props.messages.some(message=>Boolean(message.online)))
+function reportVisibleOnlineMessages(): void {
+  if(!hasOnlineMessages.value) return
+  const element = messagesContainer.value
+  if (!element || document.visibilityState !== 'visible' || (typeof document.hasFocus==='function' && !document.hasFocus()) || !element.getClientRects().length) return
+  const bounds = element.getBoundingClientRect()
+  const headerInset = parseFloat(getComputedStyle(element).getPropertyValue('--chat-header-inset')) || 44
+  const composerTop = element.closest('.chat-main')?.querySelector('.input-container')?.getBoundingClientRect().top ?? bounds.bottom
+  const visible = [...element.querySelectorAll<HTMLElement>('[data-message-index]')].filter(row=>{
+    const rect=row.getBoundingClientRect();return rect.bottom>bounds.top+headerInset && rect.top<Math.min(bounds.bottom,composerTop)
+  }).map(row=>props.messages[Number(row.dataset.messageIndex)]).filter(m=>m?.online && m.role!=='user').map(m=>m.online!.messageId)
+  if (visible.length) emit('readOnlineMessages',visible)
+}
+let readReportTimer: ReturnType<typeof setInterval> | undefined
+onMounted(()=>{
+  readReportTimer=setInterval(reportVisibleOnlineMessages,3000)
+  window.addEventListener('focus',reportVisibleOnlineMessages)
+})
+onUnmounted(()=>{clearInterval(readReportTimer);window.removeEventListener('focus',reportVisibleOnlineMessages)})
+watch(()=>props.messages,()=>{void nextTick(reportVisibleOnlineMessages)},{flush:'post'})
+
 function handleScroll (): void {
+  reportVisibleOnlineMessages()
   hideSelectionCopyMenu()
   hideSelectionToolbar()
   const element = messagesContainer.value
@@ -547,6 +572,9 @@ function handleScroll (): void {
   }
   const movingUp = element.scrollTop < scrollTop.value
   syncViewportState()
+  // Layout reconciliation and our own bottom-seek can also emit scroll events.
+  // Only a genuine manual upward scroll releases the bottom lock.
+  if (programmaticScrollFrameId != null || bottomScrollScheduled) return
   if (movingUp) autoStickEnabled.value = false
   else if (isAtBottom(element)) autoStickEnabled.value = true
 }
@@ -554,7 +582,12 @@ function handleScroll (): void {
 function handleWheel (event: WheelEvent): void {
   hideSelectionCopyMenu()
   hideSelectionToolbar()
-  if (event.deltaY < 0) autoStickEnabled.value = false
+  if (event.deltaY < 0) {
+    autoStickEnabled.value = false
+    bottomScrollScheduled = false
+    if(bottomScrollFrameId!=null) cancelAnimationFrame(bottomScrollFrameId)
+    bottomScrollFrameId = null
+  }
 }
 
 function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: string }): void {
@@ -615,6 +648,7 @@ watch(
   (messages, previous) => {
     if (messages !== previous) {
       closeLightbox()
+      if (autoStickEnabled.value) markProgrammaticScroll()
       syncViewportState()
       if (autoStickEnabled.value) nextTick(scrollToBottom)
     }
@@ -655,14 +689,19 @@ onMounted(() => {
       // the viewport height without changing the message array. Preserve the
       // user's bottom lock across that resize, otherwise the old scrollTop
       // leaves the newest text stranded below the viewport.
-      const keepAtBottom = autoStickEnabled.value && nearBottom.value
+      const keepAtBottom = autoStickEnabled.value
       syncViewportState()
       if (keepAtBottom) scrollToBottom()
     })
     containerObserver.observe(messagesContainer.value)
+    if(messageStream.value) containerObserver.observe(messageStream.value)
   }
 })
 
+watch(messageStream,(element,previous)=>{
+  if(previous) containerObserver?.unobserve(previous)
+  if(element) containerObserver?.observe(element)
+},{flush:'post'})
 defineExpose({ scrollToBottom })
 
 onUnmounted(() => {
@@ -685,7 +724,7 @@ onUnmounted(() => {
 <template>
   <div class="message-list-shell">
     <QuestionOutline
-      v-if="questionEntries.length > 0"
+      v-if="!props.groupMode && questionEntries.length > 0"
       :questions="questionEntries"
       @jump="jumpToMessageIndex"
     />
@@ -713,7 +752,7 @@ onUnmounted(() => {
           </div>
         </slot>
       </div>
-      <template v-else>
+      <div v-else ref="messageStream" class="message-stream">
         <div v-if="props.messages.length > 0" class="message-date-divider" aria-hidden="true">
           <span>{{ dateAnchorLabel }}</span>
         </div>
@@ -743,6 +782,8 @@ onUnmounted(() => {
             @open-attachment-lightbox="openAttachmentLightbox"
             @open-mermaid-preview="openMermaidPreview"
             @request-edit-message="(messageId) => emit('requestEditMessage', messageId)"
+            @reply-message="message => emit('replyMessage', message)"
+            @jump-reply="messageId => { const index = props.messages.findIndex(m=>m.online?.messageId===messageId); if(index>=0) jumpToMessageIndex({messageIndex:index}) }"
             @fork-message="(messageId) => emit('forkMessage', messageId)"
             @submit-edit="(payload) => emit('submitEdit', payload)"
             @cancel-edit="() => emit('cancelEdit')"
@@ -751,7 +792,7 @@ onUnmounted(() => {
             @open-file-path="(filePath) => emit('openFilePath', filePath)"
           />
         </div>
-      </template>
+      </div>
 
       <Teleport to="body">
         <ImageLightbox v-if="galleryActive" ref="lightboxRef" :images="galleryImages" @close="closeLightbox" />
@@ -821,7 +862,7 @@ onUnmounted(() => {
   overflow-x: clip;
   /* This inset belongs to the scrolling content, not the viewport: messages
      start below the header, then pass behind it as the user scrolls. */
-  padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 0px) + 60px);
+  padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 0px) + 24px);
   scroll-padding-top: calc(var(--chat-header-inset, 0px) + 24px);
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
@@ -853,6 +894,7 @@ onUnmounted(() => {
 }
 
 /* Keep text wrapping stable while the surrounding chat viewport animates. */
+.message-stream {display:flex;flex-direction:column;flex:none;min-width:0;width:100%;}
 .message-item {
   flex: 0 0 auto;
   width: var(--chat-final-track-width, 100%);
@@ -864,7 +906,7 @@ onUnmounted(() => {
 }
 
 .message-item.jump-highlight {
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   outline: 2px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
   outline-offset: 4px;
   animation: jump-highlight-fade 1.5s ease forwards;
@@ -889,7 +931,7 @@ onUnmounted(() => {
   z-index: 5000;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -901,7 +943,7 @@ onUnmounted(() => {
   gap: 2px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -931,7 +973,7 @@ onUnmounted(() => {
 .empty-state-card {
   width: min(720px, 100%);
   padding: 28px 30px;
-  @apply rounded-[24px];
+  @apply rounded-[var(--ui-radius-large)];
   border: 1px solid var(--app-border-strong);
   background: var(--ui-surface);
   @apply text-foreground;

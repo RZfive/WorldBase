@@ -106,7 +106,7 @@ function truncate (str: string, max = 120): string {
 .message-event-card {
   width: min(100%, var(--chat-event-card-max, 1080px));
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   background: var(--ui-surface);
   box-shadow: none;
   overflow: hidden;
@@ -214,7 +214,7 @@ function truncate (str: string, max = 120): string {
   margin: 8px 0 0;
   padding: 10px 14px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)] text-(--app-text-soft) text-ui-caption;
   font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
   line-height: 1.55;
   white-space: pre-wrap;

@@ -296,9 +296,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="chat-header">
+  <div class="chat-header ui-window-drag">
     <div class="header-backdrop" aria-hidden="true">
-      <span /><span /><span />
+      <span /><span /><span /><span />
     </div>
     <div class="chat-header-copy">
       <!-- Agent capsule: a picker for new conversations, a subdued badge once
@@ -522,7 +522,7 @@ onBeforeUnmount(() => {
       </div>
 
       <UiButton v-if="!onlineGroupMode" variant="ghost" size="icon-sm" class="header-workspace-toggle" :class="{ active: workspaceVisible }" :aria-pressed="Boolean(workspaceVisible)" :aria-label="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" :title="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" type="button" @click="emit('toggleWorkspace')">
-        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14.5 4v16"/><path :d="workspaceVisible ? 'm10 8 4 4-4 4' : 'm12 8-4 4 4 4'"/></svg>
+        <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path  d="M5.5000 4.0000L18.5000 4.0000L18.5000 4.0000L19.0924 4.0151L19.4613 4.0605L19.7675 4.1361L20.0314 4.2418L20.2600 4.3775L20.4566 4.5434L20.6225 4.7400L20.7582 4.9686L20.8639 5.2325L20.9395 5.5387L20.9849 5.9076L21.0000 6.5000L21.0000 17.5000L20.9849 18.0924L20.9395 18.4613L20.8639 18.7675L20.7582 19.0314L20.6225 19.2600L20.4566 19.4566L20.2600 19.6225L20.0314 19.7582L19.7675 19.8639L19.4613 19.9395L19.0924 19.9849L18.5000 20.0000L5.5000 20.0000L4.9076 19.9849L4.5387 19.9395L4.2325 19.8639L3.9686 19.7582L3.7400 19.6225L3.5434 19.4566L3.3775 19.2600L3.2418 19.0314L3.1361 18.7675L3.0605 18.4613L3.0151 18.0924L3.0000 17.5000L3.0000 6.5000L3.0151 5.9076L3.0605 5.5387L3.1361 5.2325L3.2418 4.9686L3.3775 4.7400L3.5434 4.5434L3.7400 4.3775L3.9686 4.2418L4.2325 4.1361L4.5387 4.0605L4.9076 4.0151L5.5000 4.0000Z" /><path d="M14.5 4v16"/><path :d="workspaceVisible ? 'm10 8 4 4-4 4' : 'm12 8-4 4 4 4'"/></svg>
       </UiButton>
 
       <!-- Group conversations, QQ-style: the last two controls own the side
@@ -572,12 +572,11 @@ onBeforeUnmount(() => {
 
 .chat-header {
   position: relative;
-  isolation: isolate;
-  flex: 0 0 49px;
+  flex: 0 0 44px;
   width: 100%;
   z-index: 12;
-  height: 49px;
-  min-height: 49px;
+  height: 44px;
+  min-height: 44px;
   padding: 0 15px;
   display: flex;
   align-items: center;
@@ -587,14 +586,13 @@ onBeforeUnmount(() => {
   background: transparent;
   border: 0;
   box-shadow: none;
-  transform: translateZ(0);
 }
 
 /* Transparent blur layers affect the content behind the header, never its
    text or controls. Overlapping masks taper the blur into the message list. */
 .header-backdrop {
   position: absolute;
-  inset: 0 0 -24px;
+  inset: 0 0 -18px;
   z-index: 0;
   pointer-events: none;
 }
@@ -603,24 +601,38 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background: transparent;
+  corner-shape: round;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  mask-mode: alpha;
 }
 
 .header-backdrop > span:nth-child(1) {
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 35%, transparent 75%);
   mask-image: linear-gradient(to bottom, #000 0%, #000 35%, transparent 75%);
 }
 
 .header-backdrop > span:nth-child(2) {
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 55%, transparent 90%);
   mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 55%, transparent 90%);
 }
 
 .header-backdrop > span:nth-child(3) {
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 30%, #000 60%, transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 30%, #000 60%, transparent 100%);
+}
+
+.header-backdrop > span:nth-child(4) {
+  -webkit-backdrop-filter: blur(.5px);
+  backdrop-filter: blur(.5px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 55%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 55%, #000 78%, transparent 100%);
 }
 
 .chat-header > .chat-header-copy,
@@ -654,7 +666,7 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 2px 7px;
   border: 1px solid color-mix(in srgb, #3bb273 32%, var(--app-border));
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, #3bb273 10%, transparent);
   color: color-mix(in srgb, #3bb273 82%, var(--app-text-strong));
   @apply text-ui-caption;
@@ -664,7 +676,7 @@ onBeforeUnmount(() => {
 .header-online-group-tag > span {
   width: 5px;
   height: 5px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: #3bb273;
 }
 
@@ -704,7 +716,7 @@ onBeforeUnmount(() => {
   max-width: 100%;
   padding: 0 10px 0 20px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
   @apply text-muted-foreground text-ui-caption;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -721,7 +733,7 @@ onBeforeUnmount(() => {
   transform: translateY(-50%);
   width: 6px;
   height: 6px;
-  @apply rounded-[50%] [background:var(--app-sig)];
+  @apply rounded-[50%] [background:var(--app-sig)]; corner-shape: round;
 }
 
 .header-model-picker :deep(.provider-model-trigger:hover:not(:disabled)),
@@ -819,7 +831,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: var(--app-danger-strong, #d33d49);
   @apply text-[#fff] text-ui-caption;
   font-weight: 750;
@@ -858,7 +870,7 @@ onBeforeUnmount(() => {
   flex: none;
   width: 7px;
   height: 7px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--coding-dot-tone) 48%, transparent);
   @apply [background:var(--coding-dot-tone)];
 }
@@ -912,7 +924,7 @@ onBeforeUnmount(() => {
 .header-coding-error-badge {
   flex: none;
   padding: 0 5px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-danger) 12%, transparent);
   @apply text-(--app-danger) text-ui-caption;
   font-weight: 650;
@@ -949,7 +961,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[9px] [background:var(--app-panel)] text-foreground text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)] text-foreground text-ui-caption;
   backdrop-filter: none;
 }
 
@@ -994,7 +1006,7 @@ onBeforeUnmount(() => {
 .header-coding-progress-segment {
   flex: 1 1 0;
   height: 3px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-text-muted) 22%, transparent);
 }
 
@@ -1083,7 +1095,7 @@ onBeforeUnmount(() => {
 .header-coding-diagnostic-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%] [background:var(--app-text-muted)];
+  @apply rounded-[50%] [background:var(--app-text-muted)]; corner-shape: round;
 }
 
 .header-coding-diagnostic-dot[data-severity='error'] {
@@ -1191,7 +1203,7 @@ onBeforeUnmount(() => {
   padding: 0 9px;
   gap: 5px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
   @apply text-muted-foreground text-ui-caption;
   box-shadow: none;
@@ -1247,7 +1259,7 @@ onBeforeUnmount(() => {
   padding: 0 10px;
   background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] text-muted-foreground text-ui-caption cursor-pointer;
+  @apply rounded-[999px] text-muted-foreground text-ui-caption cursor-pointer; corner-shape: round;
   transition: all 0.12s;
   @apply whitespace-nowrap;
 }
@@ -1293,7 +1305,7 @@ onBeforeUnmount(() => {
 
 .skill-dropdown-action {
   border: 1px solid var(--app-border-strong);
-  @apply [background:var(--app-panel-strong)] text-foreground rounded-[6px];
+  @apply [background:var(--app-panel-strong)] text-foreground rounded-[var(--ui-radius-sm)];
   padding: 4px 10px;
   @apply text-ui-caption cursor-pointer;
 }
@@ -1313,7 +1325,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  @apply rounded-[6px] cursor-pointer text-ui-caption text-muted-foreground;
+  @apply rounded-[var(--ui-radius-sm)] cursor-pointer text-ui-caption text-muted-foreground;
   transition: background 0.1s;
 }
 
@@ -1328,7 +1340,7 @@ onBeforeUnmount(() => {
 .skill-check {
   width: 13px;
   height: 13px;
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
   border: 1px solid var(--app-border-strong);
   display: inline-flex;
   align-items: center;

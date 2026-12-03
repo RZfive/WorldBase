@@ -287,7 +287,7 @@ watch(open, (isOpen) => {
   gap: 8px;
   width: 100%;
   border: 1px solid var(--app-input-border);
-  @apply rounded-[7px] [background:var(--app-input-bg)] text-foreground cursor-pointer;
+  @apply rounded-[var(--ui-radius-sm)] [background:var(--app-input-bg)] text-foreground cursor-pointer;
   padding: 5px 7px;
   @apply text-ui-caption text-left;
   outline: none;
@@ -326,7 +326,7 @@ watch(open, (isOpen) => {
   min-width: 18px;
   height: 17px;
   padding: 0 4px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: var(--app-panel-strong, var(--app-panel));
   @apply text-muted-foreground;
   display: inline-flex;
@@ -350,7 +350,7 @@ watch(open, (isOpen) => {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[14px] bg-popover;
+  @apply rounded-[var(--ui-radius-card)] bg-popover;
   background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
   backdrop-filter: none;
 }
@@ -400,7 +400,7 @@ watch(open, (isOpen) => {
 }
 
 .effort-select-options::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-scrollbar)] rounded-[999px];
+  @apply [background:var(--app-scrollbar)] rounded-[999px]; corner-shape: round;
 }
 
 .effort-select-option {
@@ -418,7 +418,7 @@ watch(open, (isOpen) => {
   height: 16px;
   flex-shrink: 0;
   border: 1.5px solid var(--app-border-strong);
-  @apply rounded-[5px];
+  @apply rounded-[var(--ui-radius-sm)];
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -441,7 +441,7 @@ watch(open, (isOpen) => {
   flex-shrink: 0;
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
   background: color-mix(in srgb, var(--app-accent-soft) 60%, var(--app-panel));
-  @apply text-(--app-text-soft) rounded-[999px];
+  @apply text-(--app-text-soft) rounded-[999px]; corner-shape: round;
   padding: 1px 7px;
   @apply text-ui-caption;
 }

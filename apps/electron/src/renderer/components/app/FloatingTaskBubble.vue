@@ -88,7 +88,7 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   padding: 6px;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 74%, transparent);
   background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
@@ -102,7 +102,7 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  @apply rounded-[50%] text-[length:0.9rem];
+  @apply rounded-[50%] text-[length:0.9rem]; corner-shape: round;
   font-weight: 800;
   letter-spacing: 0.08em;
   color: var(--task-bubble-ink, var(--app-text-strong));
@@ -126,7 +126,7 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
   width: 14px;
   height: 14px;
   display: inline-flex;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 2px solid var(--app-panel-strong);
   background: var(--task-bubble-dot, var(--app-text-muted));
   box-shadow: none;

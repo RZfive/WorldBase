@@ -375,7 +375,7 @@ watch(open, (isOpen) => {
   min-width: 22px;
   height: 22px;
   padding: 0 6px;
-  @apply rounded-[999px] [background:var(--app-panel-strong)] text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-panel-strong)] text-muted-foreground; corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -458,7 +458,7 @@ watch(open, (isOpen) => {
 }
 
 .multi-select-options::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-scrollbar)] rounded-[999px];
+  @apply [background:var(--app-scrollbar)] rounded-[999px]; corner-shape: round;
 }
 
 .multi-select-option {
@@ -466,7 +466,7 @@ watch(open, (isOpen) => {
   align-items: flex-start;
   gap: 10px;
   padding: 8px 10px;
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
   border: 1px solid var(--app-border);
   transition: border-color 0.15s ease, background 0.15s ease;
 }

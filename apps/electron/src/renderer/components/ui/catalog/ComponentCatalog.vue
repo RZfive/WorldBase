@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import {
-  MoonIcon,
-  SunIcon,
-  ArrowRightIcon,
-  ChevronDownIcon,
-} from "@lucide/vue";
+import { MoonIcon as LucideMoonIcon, SunIcon as LucideSunIcon, ArrowRightIcon as LucideArrowRightIcon, ChevronDownIcon as LucideChevronDownIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const MoonIcon = superellipseIcon(LucideMoonIcon)
+const SunIcon = superellipseIcon(LucideSunIcon)
+const ArrowRightIcon = superellipseIcon(LucideArrowRightIcon)
+const ChevronDownIcon = superellipseIcon(LucideChevronDownIcon)
 import { Button } from "../button";
 import { Input } from "../input";
 import { FormField } from "../field";
@@ -129,7 +129,7 @@ function toggleTheme() {
         >
           <div class="flex items-center gap-3">
             <span
-              class="flex size-7 items-center justify-center rounded-[7px] bg-ui-field text-ui-body font-semibold text-ui-accent"
+              class="flex size-7 items-center justify-center rounded-[var(--ui-radius-sm)] bg-ui-field text-ui-body font-semibold text-ui-accent"
               >W</span
             >
             <div>
@@ -340,7 +340,7 @@ function toggleTheme() {
                       >执行详情<ChevronDownIcon /></Button></CollapsibleTrigger
                   ><CollapsibleContent
                     ><div
-                      class="mt-3 rounded-[10px] bg-ui-field p-4 text-ui-body text-ui-muted"
+                      class="mt-3 rounded-[var(--ui-radius-control)] bg-ui-field p-4 text-ui-body text-ui-muted"
                     >
                       业务状态保留在对应模块；展开、焦点反馈和基础样式由共享组件负责。
                     </div></CollapsibleContent

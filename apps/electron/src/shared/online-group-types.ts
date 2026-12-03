@@ -164,7 +164,17 @@ export interface OnlineGroupAttachment {
   sourcePeerId: string
 }
 
+export interface OnlineGroupReceipt {
+  peerId: string
+  status: 'pending' | 'delivered' | 'read' | 'failed'
+  updatedAt: string
+  error?: string
+}
+export interface OnlineGroupSendOptions { messageId: string; replyTo?: string }
+
 export interface OnlineGroupMessage {
+  receipts?: OnlineGroupReceipt[]
+  replyTo?: string
   id: string
   groupId: string
   senderPeerId: string
@@ -368,6 +378,7 @@ export interface OnlineGroupAttachmentData {
 }
 
 export interface OnlineGroupSendResult {
+  messageId?: string
   group: OnlineGroup
   deliveryErrors: string[]
 }

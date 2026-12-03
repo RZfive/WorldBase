@@ -158,7 +158,7 @@ onBeforeUnmount(() => {
   gap: 4px;
   height: 28px;
   padding: 0 8px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-input-border);
   @apply [background:var(--app-input-bg)] text-foreground text-ui-caption cursor-pointer;
   transition: border-color 0.15s, background 0.15s;
@@ -206,7 +206,7 @@ onBeforeUnmount(() => {
   @apply [background:var(--app-panel-strong)];
   backdrop-filter: none;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   padding: 4px 0;
   max-height: 280px;
   overflow-y: auto;
@@ -217,7 +217,7 @@ onBeforeUnmount(() => {
 
 .provider-dropdown-panel::-webkit-scrollbar { width: 5px; }
 .provider-dropdown-panel::-webkit-scrollbar-track { background: transparent; }
-.provider-dropdown-panel::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[3px]; }
+.provider-dropdown-panel::-webkit-scrollbar-thumb { @apply [background:var(--app-scrollbar)] rounded-[var(--ui-radius-xs)]; }
 
 .provider-dropdown-item {
   display: flex;

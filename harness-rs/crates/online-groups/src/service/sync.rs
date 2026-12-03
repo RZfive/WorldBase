@@ -618,6 +618,15 @@ impl Shared {
     /// counts from this membership only: a group joined again brings its
     /// history along, and the mentions in that history are not news.
     fn note_synced_mentions(self: &Arc<Self>, group: &GroupRecord, known: &HashSet<String>) {
+        let received: Vec<String> = group
+            .messages
+            .iter()
+            .filter(|m| !known.contains(&m.id) && m.sender_peer_id != self.instance_id)
+            .map(|m| m.id.clone())
+            .collect();
+        if !received.is_empty() {
+            spawn(Arc::clone(self).acknowledge_synced_messages(group.id.clone(), received));
+        }
         let since = group
             .human_of(&self.instance_id)
             .map(|row| row.joined_at.as_str())

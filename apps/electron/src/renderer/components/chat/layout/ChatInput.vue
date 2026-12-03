@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useComposerCaret } from './useComposerCaret'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
@@ -63,6 +64,7 @@ interface MentionQueryState {
 }
 
 const props = defineProps<{
+  replyPreview?: {author: string; text: string} | null
   modelValue: string
   isLoading: boolean
   isSending?: boolean
@@ -92,6 +94,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
+  (e: 'cancelReply'): void
   (e: 'send'): void
   (e: 'stop'): void
   (e: 'addAttachments', files: File[]): void
@@ -119,9 +122,65 @@ const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?
 const COMPOSER_SKILL_DROPDOWN_WIDTH = 220
 
 const inputFocused = ref(false)
+const composerFocused = ref(false)
+const composerRootRef = ref<HTMLElement | null>(null)
+const composerMeasureRef = ref<HTMLElement | null>(null)
+const expandedComposerWidth = ref(0)
+const composerTextareaHeight = ref(44)
+const hasMultilineDraft = ref(false)
+let composerResizeObserver: ResizeObserver | null = null
+let composerMeasureFrame = 0
+let lastComposerWidth = -1
+const composerExpanded = computed(() => composerFocused.value || inputFocused.value || hasMultilineDraft.value
+  || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
+watch(() => props.isLoading, loading => {
+  if (loading) {
+    textareaRef.value?.blur()
+    composerFocused.value = false
+    inputFocused.value = false
+  }
+})
+const composerState = computed(() => hasMultilineDraft.value ? 'multiline' : composerExpanded.value ? 'focused' : 'compact')
+
+function handleComposerFocusIn(event: FocusEvent) {
+  if (!(event.target as HTMLElement | null)?.closest('.composer-stop')) composerFocused.value = true
+}
+
+function handleComposerFocusOut(event: FocusEvent) {
+  if (!composerRootRef.value?.contains(event.relatedTarget as Node | null)
+    || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop')) composerFocused.value = false
+}
+
+function measureComposer() {
+  const root = composerRootRef.value
+  const mirror = composerMeasureRef.value
+  const textarea = textareaRef.value
+  if (!root || !mirror || !textarea) return
+  const style = getComputedStyle(root)
+  const availableWidth = root.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+  const trackWidth = parseFloat(style.getPropertyValue('--chat-message-track-max')) || 1480
+  const width = Math.max(0, Math.min(availableWidth, trackWidth))
+  expandedComposerWidth.value = width
+  // Measure at the final expanded width so width animation cannot repeatedly
+  // change wrapping and cause the editor to bounce between one and many lines.
+  mirror.style.width = `${Math.max(1, width - 2)}px`
+  mirror.textContent = `${textarea.value}\u200b`
+  const naturalHeight = Math.ceil(mirror.getBoundingClientRect().height)
+  hasMultilineDraft.value = naturalHeight > 46
+  composerTextareaHeight.value = Math.min(Math.max(44, naturalHeight), Math.min(204, Math.max(84, window.innerHeight * 0.28)))
+}
+
+function scheduleComposerMeasure() {
+  if (composerMeasureFrame) return
+  composerMeasureFrame = requestAnimationFrame(() => {
+    composerMeasureFrame = 0
+    measureComposer()
+  })
+}
 const dragDepth = ref(0)
 const dragActive = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const { caret: composerCaret, composing: caretComposing } = useComposerCaret(textareaRef, inputFocused)
 function openAttachmentPicker(event: MouseEvent) {
   // Resolve the composed native control locally; the Primitive owns its ref.
   const button = event.currentTarget as HTMLElement
@@ -273,6 +332,7 @@ const plainDraftText = computed(() => {
 const hasDraftContent = computed(() => {
   return props.modelValue.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
 })
+watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
 const canSubmit = computed(() => canCompose.value && (canInject.value
   ? !isInjecting.value && Boolean(plainDraftText.value.trim())
   : hasDraftContent.value))
@@ -544,6 +604,7 @@ function removeProjectTag (projectId: string) {
 }
 
 function handleTextInput (e: Event) {
+  scheduleComposerMeasure()
   if ((e as InputEvent).isComposing) return
   const nextText = (e.target as HTMLTextAreaElement).value
   emit('update:modelValue', buildTaggedDraftValue(nextText))
@@ -870,6 +931,18 @@ onMounted(() => {
   document.addEventListener('click', hideInputContextMenu)
   window.addEventListener('blur', hideInputContextMenu)
   window.addEventListener('resize', scheduleMentionRefresh)
+  window.addEventListener('resize', scheduleComposerMeasure)
+  nextTick(() => {
+    const root = composerRootRef.value
+    if (!root) return
+    composerResizeObserver = new ResizeObserver(([entry]) => {
+      if (!entry || Math.abs(entry.contentRect.width - lastComposerWidth) < 0.5) return
+      lastComposerWidth = entry.contentRect.width
+      scheduleComposerMeasure()
+    })
+    composerResizeObserver.observe(root)
+    scheduleComposerMeasure()
+  })
   window.addEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
 })
 
@@ -877,6 +950,9 @@ onUnmounted(() => {
   document.removeEventListener('click', hideInputContextMenu)
   window.removeEventListener('blur', hideInputContextMenu)
   window.removeEventListener('resize', scheduleMentionRefresh)
+  window.removeEventListener('resize', scheduleComposerMeasure)
+  composerResizeObserver?.disconnect()
+  if (composerMeasureFrame) cancelAnimationFrame(composerMeasureFrame)
   if (mentionRefreshFrame) cancelAnimationFrame(mentionRefreshFrame)
   window.removeEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
   hideInputContextMenu()
@@ -885,7 +961,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="chat-input">
+  <div ref="composerRootRef" class="chat-input"
+    :class="{ 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft }"
+    :data-composer-state="composerState"
+    :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px`, '--composer-reply-height': props.replyPreview ? '52px' : '0px' }"
+    @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
+    <div ref="composerMeasureRef" class="composer-measure" aria-hidden="true"></div>
+    <div class="composer-stage">
     <!-- Unified input container -->
     <div
       class="input-container"
@@ -960,7 +1042,11 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="row" class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :title="$t('chatUi.removeWebQuote')">×</UiButton>
         </div>
       </div>
-      <div class="textarea-shell">
+      <div v-if="replyPreview" class="composer-reply-preview">
+        <div><strong>{{ $t('onlineGroups.replyingTo', {name:replyPreview.author}) }}</strong><span>{{ replyPreview.text }}</span></div>
+        <UiButton variant="ghost" size="icon-sm" :aria-label="$t('onlineGroups.cancelReply')" @click="emit('cancelReply')">×</UiButton>
+      </div>
+      <div class="textarea-shell" :class="{ 'has-custom-caret': composerCaret }">
         <UiTextarea as-child><textarea
           ref="textareaRef"
           :value="plainDraftText"
@@ -971,7 +1057,8 @@ onUnmounted(() => {
           :aria-controls="showMentionDropdown ? mentionListId : undefined"
           :aria-activedescendant="showMentionDropdown ? `${mentionListId}-${activeMentionIndex}` : undefined"
           @input="handleTextInput"
-          @compositionend="handleTextInput"
+          @compositionstart="caretComposing = true"
+          @compositionend="caretComposing = false; handleTextInput($event)"
           @keydown="handleKeydown"
           @keyup="handleTextareaKeyup"
           @click="scheduleMentionRefresh"
@@ -980,8 +1067,10 @@ onUnmounted(() => {
           @contextmenu.prevent.stop="openInputContextMenu"
           @focus="handleTextareaFocus"
           @blur="handleTextareaBlur"
-          rows="3"
+          :wrap="composerState === 'compact' ? 'off' : 'soft'"
+          rows="1"
         /></UiTextarea>
+        <div class="composer-caret-clip" aria-hidden="true"><span v-if="composerCaret" :key="composerCaret.revision" class="composer-caret" :style="{ left: `${composerCaret.x}px`, top: `${composerCaret.y}px` }" /></div>
       </div>
       <Teleport to="body">
         <UiFloatingSurface v-if="showMentionDropdown"><div  :id="mentionListId" class="mention-dropdown" role="listbox" :aria-label="$t('chatUi.roomMentionMembers')" :style="mentionDropdownStyle">
@@ -1011,7 +1100,7 @@ onUnmounted(() => {
         <!-- design v1.7: high-frequency actions stay icons and lead the row —
              attachment / code workspace / document center. The agent switcher
              lives in the header next to the agent name. -->
-        <div class="tooltip-container">
+        <div class="tooltip-container composer-attachment">
           <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button" :disabled="props.isLoading || props.isUploadingFiles || props.isSending" :aria-label="$t('chatUi.addAttachment')" @click="openAttachmentPicker">
             <svg class="size-[18px]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 115.66 5.66l-9.2 9.2a2 2 0 01-2.82-2.83l8.49-8.48"/></svg>
           </UiButton>
@@ -1076,7 +1165,7 @@ onUnmounted(() => {
               @click="emit('toggleComputerUse')"
             >
               <span v-if="props.computerUseEnabled" class="pill-dot live" aria-hidden="true"></span>
-              <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m9 10 2 2 4-4"/></svg>
+              <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path  d="M5.0000 4.0000L19.0000 4.0000L19.0000 4.0000L19.4740 4.0121L19.7691 4.0484L20.0140 4.1089L20.2251 4.1934L20.4080 4.3020L20.5653 4.4347L20.6980 4.5920L20.8066 4.7749L20.8911 4.9860L20.9516 5.2309L20.9879 5.5260L21.0000 6.0000L21.0000 15.0000L20.9879 15.4740L20.9516 15.7691L20.8911 16.0140L20.8066 16.2251L20.6980 16.4080L20.5653 16.5653L20.4080 16.6980L20.2251 16.8066L20.0140 16.8911L19.7691 16.9516L19.4740 16.9879L19.0000 17.0000L5.0000 17.0000L4.5260 16.9879L4.2309 16.9516L3.9860 16.8911L3.7749 16.8066L3.5920 16.6980L3.4347 16.5653L3.3020 16.4080L3.1934 16.2251L3.1089 16.0140L3.0484 15.7691L3.0121 15.4740L3.0000 15.0000L3.0000 6.0000L3.0121 5.5260L3.0484 5.2309L3.1089 4.9860L3.1934 4.7749L3.3020 4.5920L3.4347 4.4347L3.5920 4.3020L3.7749 4.1934L3.9860 4.1089L4.2309 4.0484L4.5260 4.0121L5.0000 4.0000Z" /><path d="M8 21h8M12 17v4"/><path d="m9 10 2 2 4-4"/></svg>
               {{ props.computerUseEnabled ? $t('chatUi.computerUseActiveLabel') : $t('chatUi.computerUseLabel') }}
             </UiButton>
             <span class="tooltip-text">{{ props.computerUsePermissionGranted === false
@@ -1121,7 +1210,7 @@ onUnmounted(() => {
           </template>
           <UiButton variant="default" size="icon"
             class="action-btn send-btn"
-            :class="{ stopping: props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
+            :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
             type="button"
             @click="handlePrimaryAction"
             :disabled="props.isSending || (!props.isLoading && !canSubmit)"
@@ -1129,9 +1218,10 @@ onUnmounted(() => {
             :aria-label="primaryActionLabel"
           >
             <svg v-if="!props.isLoading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path  d="M7.0000 5.0000L17.0000 5.0000L17.0000 5.0000L17.4740 5.0121L17.7691 5.0484L18.0140 5.1089L18.2251 5.1934L18.4080 5.3020L18.5653 5.4347L18.6980 5.5920L18.8066 5.7749L18.8911 5.9860L18.9516 6.2309L18.9879 6.5260L19.0000 7.0000L19.0000 17.0000L18.9879 17.4740L18.9516 17.7691L18.8911 18.0140L18.8066 18.2251L18.6980 18.4080L18.5653 18.5653L18.4080 18.6980L18.2251 18.8066L18.0140 18.8911L17.7691 18.9516L17.4740 18.9879L17.0000 19.0000L7.0000 19.0000L6.5260 18.9879L6.2309 18.9516L5.9860 18.8911L5.7749 18.8066L5.5920 18.6980L5.4347 18.5653L5.3020 18.4080L5.1934 18.2251L5.1089 18.0140L5.0484 17.7691L5.0121 17.4740L5.0000 17.0000L5.0000 7.0000L5.0121 6.5260L5.0484 6.2309L5.1089 5.9860L5.1934 5.7749L5.3020 5.5920L5.4347 5.4347L5.5920 5.3020L5.7749 5.1934L5.9860 5.1089L6.2309 5.0484L6.5260 5.0121L7.0000 5.0000Z" /></svg>
           </UiButton>
       </div>
+    </div>
     </div>
     <Teleport to="body">
       <UiFloatingSurface v-if="inputContextMenu.visible"><div
@@ -1175,7 +1265,7 @@ onUnmounted(() => {
   position: relative;
   z-index: 6;
   flex: 0 0 auto;
-  padding: 0 var(--chat-input-gutter, 16px) 18px;
+  padding: 0 var(--chat-input-gutter, 16px) 12px;
   /* The composer is a floating dock, but its footer paints an opaque
      boundary so scrolled text is clipped at the composer edge instead of
      showing through underneath the input card. */
@@ -1190,7 +1280,7 @@ onUnmounted(() => {
   pointer-events: none;
   background: var(--app-chat-canvas);
 }
-.chat-input::after { bottom: 0; height: 18px; }
+.chat-input::after { bottom: 0; height: 12px; }
 
 .chat-input > * {
   position: relative;
@@ -1216,7 +1306,7 @@ onUnmounted(() => {
   --chat-input-busy-shadow: 0 0 0 1px rgba(91, 140, 255, 0.08), 0 18px 36px rgba(91, 140, 255, 0.08);
   --chat-input-waiting-shadow: 0 0 0 1px rgba(245, 158, 11, 0.12), 0 18px 36px rgba(245, 158, 11, 0.12);
   --chat-input-popover-shadow: 0 16px 36px rgba(0, 0, 0, 0.18);
-  --chat-input-radius: 15px;
+  --chat-input-radius: var(--ui-radius-card);
   position: relative;
   box-sizing: border-box;
   @apply [background:var(--chat-input-surface)];
@@ -1352,7 +1442,7 @@ onUnmounted(() => {
   min-width: 180px;
   max-width: 280px;
   padding: 10px 12px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--chat-input-control-border);
   @apply [background:var(--chat-input-control-surface)];
 }
@@ -1363,7 +1453,7 @@ onUnmounted(() => {
   justify-content: center;
   width: 34px;
   height: 34px;
-  @apply rounded-[10px] [background:var(--app-accent-soft)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-accent-soft)];
   flex-shrink: 0;
 }
 
@@ -1487,7 +1577,7 @@ onUnmounted(() => {
 .mention-option-note {
   flex: 0 0 auto;
   padding: 0 5px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption font-medium;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption font-medium; corner-shape: round;
   line-height: 1.55;
   @apply whitespace-nowrap;
 }
@@ -1508,7 +1598,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent);
   background: color-mix(in srgb, var(--app-accent) 12%, transparent);
   @apply text-(--app-text-soft);
@@ -1555,7 +1645,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid var(--app-accent-glow);
   @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
 }
@@ -1587,7 +1677,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--app-success) 38%, transparent);
   @apply [background:var(--app-success-soft)] text-(--app-text-soft);
 }
@@ -1632,7 +1722,7 @@ onUnmounted(() => {
   gap: 7px;
   max-width: 100%;
   padding: 6px 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
   @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
 }
@@ -1682,7 +1772,7 @@ onUnmounted(() => {
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -1766,7 +1856,7 @@ onUnmounted(() => {
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[10px] [background:var(--app-panel-strong)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
 }
 
 .composer-skill-actions {
@@ -1870,7 +1960,7 @@ onUnmounted(() => {
 .pill-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%] [background:var(--app-success)];
+  @apply rounded-[50%] [background:var(--app-success)]; corner-shape: round;
   flex-shrink: 0;
 }
 
@@ -1968,17 +2058,118 @@ onUnmounted(() => {
 
 
 /* One quiet composer surface; the inner field never draws another ring. */
-.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 78%,transparent); border:1px solid var(--ui-stroke); background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:none; border-radius:14px; }
+.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 78%,transparent); border:1px solid var(--ui-stroke); background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:none; border-radius: var(--ui-radius-card); }
 .chat-input .input-container.focused, .chat-input .input-container:focus-within { border-color:color-mix(in srgb,var(--ui-check-border) 38%,transparent); box-shadow:none; }
 .chat-input .input-ring { display:none; }
-.chat-input .input-container textarea { border:0; border-radius:0; outline:none; box-shadow:none; background:transparent; padding:12px 14px; font-family:var(--font-ui); font-size:13px; line-height:20px; }
+.chat-input .input-container textarea { border:0; border-radius: 0; outline:none; box-shadow:none; background:transparent; padding:12px 14px; font-family:var(--font-ui); font-size:13px; line-height:20px; }
 .chat-input .input-container textarea:focus-visible, .chat-input .input-container textarea:hover { background:transparent; outline:none; box-shadow:none; }
 .chat-input .input-actions { border-top:0; background:transparent; padding:8px 10px; gap:8px; }
-.chat-input .action-btn.send-btn { width:36px; height:36px; min-height:36px; padding:0; margin-left:auto; border:0; border-radius:10px; transform:none; }
+.chat-input .action-btn.send-btn { width:32px; height:32px; min-height:32px; padding:0; margin-left:auto; border:0; border-radius: var(--ui-radius-control); transform:none; }
 .chat-input .action-btn.send-btn::before, .chat-input .action-btn.send-btn::after { display:none; }
-.chat-input .action-btn.send-btn:hover:not(:disabled), .chat-input .action-btn.send-btn:active:not(:disabled) { transform:none; }
 .chat-input .action-btn.send-btn:disabled { color:var(--ui-muted); background:var(--ui-field); opacity:.6; cursor:not-allowed; }
 .chat-input .action-btn.send-btn svg { width:18px; height:18px; }
-.chat-input .action-btn.upload-btn {width:36px;height:36px;min-height:36px;padding:0;align-items:center;justify-content:center;border-radius:8px;}
+.chat-input .action-btn.upload-btn {width:36px;height:36px;min-height:36px;padding:0;align-items:center;justify-content:center;border-radius: var(--ui-radius-sm);}
 
+
+/* Compact -> focused -> multiline; dimensions ease without moving the dock. */
+.composer-reply-preview {height:52px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:6px 14px;background:var(--ui-field);border-radius:var(--ui-radius-card) var(--ui-radius-card) 0 0;}
+.composer-reply-preview > div {display:flex;flex:1;min-width:0;flex-direction:column;font-size:12px;}
+.composer-reply-preview span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ui-muted);}
+.chat-input .composer-stage {
+  position: relative;
+  width: min(100%, 560px);
+  max-width: var(--composer-expanded-width, var(--chat-message-track-max, 1480px));
+  transition: width 680ms cubic-bezier(.16, 1, .3, 1), border-color 200ms ease, background-color 200ms ease;
+}
+.chat-input.is-expanded .composer-stage { width: var(--composer-expanded-width, 100%); }
+.chat-input .input-container { width: 100%; }
+.chat-input .action-btn.send-btn {
+  position:absolute; top:6px; right:8px; z-index:3; margin-left:0;
+  transform:translateY(calc(var(--composer-textarea-height, 44px) + var(--composer-reply-height, 0px)));
+}
+.chat-input:not(.is-expanded) .action-btn.send-btn { transform:translateY(0); }
+.chat-input .action-btn.send-btn.stopping {
+  background:var(--ui-primary); color:white; border:0;
+}
+.chat-input .action-btn.send-btn.stopping:hover { background:var(--ui-primary); color:white; }
+.chat-input .action-btn.send-btn.stopping svg { width:18px; height:18px; }
+.chat-input .input-container textarea {
+  min-height: 20px;
+  height: calc(var(--composer-textarea-height, 44px) - 24px);
+  padding: 0;
+  caret-color: var(--ui-primary);
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  transition: height 560ms cubic-bezier(.16, 1, .3, 1), padding-left 680ms cubic-bezier(.16, 1, .3, 1);
+}
+.chat-input .input-container textarea[wrap='off'] { white-space: pre; }
+.chat-input .textarea-shell { padding: 12px 14px; overflow: hidden; border-radius: inherit; }
+.chat-input .has-custom-caret textarea { caret-color: transparent; }
+.chat-input .composer-caret-clip { position:absolute; inset:12px 14px; overflow:hidden; pointer-events:none; }
+.chat-input .composer-caret { position:absolute; width:2px; height:18px; margin-left:-14px; margin-top:-12px; background:var(--ui-primary); border-radius:1px; animation:composer-caret-blink 1s step-end infinite; }
+@keyframes composer-caret-blink { 0%, 100% { opacity:1; } 50% { opacity:0; } }
+.chat-input .input-actions {
+  box-sizing: border-box;
+  height: 44px;
+  padding: 4px 54px;
+  transition: height 560ms cubic-bezier(.16, 1, .3, 1), padding-block 560ms cubic-bezier(.16, 1, .3, 1);
+}
+.chat-input .input-actions > :not(.composer-attachment):not(.send-btn) {
+  transition: opacity 240ms ease;
+}
+.chat-input:not(.is-expanded) .input-actions {
+  height: 0;
+  padding-block: 0;
+}
+.chat-input:not(.is-expanded) .input-actions > :not(.composer-attachment):not(.send-btn) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.chat-input .composer-attachment {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  z-index: 3;
+  transform: translateY(calc(var(--composer-textarea-height, 44px) + var(--composer-reply-height, 0px)));
+  transition: transform 560ms cubic-bezier(.16, 1, .3, 1);
+}
+.chat-input:not(.is-expanded) .composer-attachment { transform: translateY(0); }
+.chat-input:not(.is-expanded) .textarea-shell { padding-inline: 50px; }
+.chat-input:not(.is-expanded) .composer-caret-clip { right:50px; }
+.chat-input .textarea-shell { transition: padding-inline 680ms cubic-bezier(.16, 1, .3, 1); }
+
+.chat-input .composer-measure {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  visibility: hidden;
+  pointer-events: none;
+  min-height: 44px;
+  height: auto;
+  padding: 12px 14px;
+  border: 0;
+  box-sizing: border-box;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.chat-input .action-btn.send-btn {
+  transition: transform 560ms cubic-bezier(.16, 1, .3, 1), background-color 420ms cubic-bezier(.16, 1, .3, 1), color 200ms ease, opacity 200ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-input .composer-stage,
+  .chat-input .composer-stop,
+  .chat-input .input-container,
+  .chat-input .input-container textarea,
+  .chat-input .action-btn.send-btn,
+  .chat-input .textarea-shell,
+  .chat-input .composer-attachment,
+  .chat-input .input-actions,
+  .chat-input .input-actions > :not(.composer-attachment):not(.send-btn) { transition: none; }
+  .chat-input .composer-caret { animation:none; }
+}
 </style>

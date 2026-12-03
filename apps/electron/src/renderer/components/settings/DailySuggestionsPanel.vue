@@ -1291,7 +1291,7 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   margin-top: 1px;
-  @apply rounded-[5px];
+  @apply rounded-[var(--ui-radius-sm)];
   border: 1px solid var(--app-border-strong);
   @apply text-ui-caption text-[#fff];
   background: transparent;
@@ -1337,7 +1337,7 @@ onMounted(() => {
   font-style: normal;
   @apply text-ui-caption font-semibold;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-accent) 18%, transparent);
   @apply text-ui-accent;
 }
@@ -1533,7 +1533,7 @@ onMounted(() => {
   gap: 14px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
 }
 
 .ds-today-copy {
@@ -1573,7 +1573,7 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   padding: 3px 6px 3px 10px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption; corner-shape: round;
 }
 
 .ds-tag-rm {

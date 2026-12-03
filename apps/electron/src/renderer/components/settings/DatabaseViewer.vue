@@ -321,7 +321,7 @@ onMounted(() => {
 
 .dv-item-tables { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-left: 44px; }
 .dv-tag {
-  @apply [background:var(--app-panel-muted)] rounded-[6px];
+  @apply [background:var(--app-panel-muted)] rounded-[var(--ui-radius-sm)];
   padding: 2px 8px; @apply text-ui-caption text-(--app-text-soft);
 }
 .dv-tag small { @apply text-(--app-text-faint); margin-left: 2px; }
@@ -374,7 +374,7 @@ onMounted(() => {
 }
 .dv-schema-label { @apply text-ui-caption text-muted-foreground; margin-right: 4px; }
 .dv-col {
-  @apply [background:var(--app-panel-muted)] rounded-[6px];
+  @apply [background:var(--app-panel-muted)] rounded-[var(--ui-radius-sm)];
   padding: 2px 8px; @apply text-ui-caption text-(--app-text-soft) whitespace-nowrap;
 }
 .dv-col.pk { @apply text-ui-accent; }

@@ -707,8 +707,9 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-else class="online-peer-list">
                   <article v-for="peer in peers" :key="peer.instanceId" class="online-peer-card" :class="{ selected: selectedPeerIds.includes(peer.instanceId) }">
-                    <UiButton variant="secondary" size="sm"
+                    <UiButton variant="ghost" size="row"
                       class="online-peer-select"
+                      :aria-pressed="selectedPeerIds.includes(peer.instanceId)"
                       type="button"
                       :disabled="Boolean(peerProblem(peer))"
                       @click="togglePeer(peer.instanceId)"
@@ -1107,7 +1108,7 @@ onBeforeUnmount(() => {
 .online-tab-badge {
   min-width: 18px;
   padding: 1px 5px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center; corner-shape: round;
 }
 .online-tab-badge {
   background: color-mix(in srgb, var(--app-accent-strong) 20%, transparent);
@@ -1138,14 +1139,14 @@ onBeforeUnmount(() => {
   gap: 10px 16px;
   padding: 13px 15px;
   border: 1px solid var(--app-border);
-  @apply rounded-[13px];
+  @apply rounded-[var(--ui-radius-card)];
   background: color-mix(in srgb, var(--app-panel-muted) 62%, transparent);
 }
 /* This machine's own safety code, beside the status: a size up from the codes on the cards, to be read off the screen. */
 .online-status-card .online-status-code {
   padding: 3px 10px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[9px] [background:var(--app-panel)] text-ui-caption;
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)] text-ui-caption;
 }
 .online-status-copy {
   display: grid;
@@ -1162,7 +1163,7 @@ onBeforeUnmount(() => {
   grid-row: span 2;
   width: 9px;
   height: 9px;
-  @apply rounded-[50%] [background:var(--app-text-faint)];
+  @apply rounded-[50%] [background:var(--app-text-faint)]; corner-shape: round;
   box-shadow: none;
 }
 .online-status-dot.live {
@@ -1199,7 +1200,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   background: color-mix(in srgb, var(--app-panel) 88%, var(--app-panel-muted));
 }
 .online-panel h3,
@@ -1216,7 +1217,7 @@ onBeforeUnmount(() => {
 .online-panel-count {
   min-width: 20px;
   padding: 1px 6px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption text-center; corner-shape: round;
 }
 .online-empty-inline {
   @apply text-muted-foreground text-ui-caption;
@@ -1250,7 +1251,7 @@ onBeforeUnmount(() => {
   min-height: 220px;
   padding: 24px;
   border: 1px dashed color-mix(in srgb, var(--app-border) 74%, transparent);
-  @apply rounded-[13px] text-muted-foreground text-center;
+  @apply rounded-[var(--ui-radius-card)] text-muted-foreground text-center;
 }
 .online-empty > span {
   @apply text-(--app-accent-strong) text-ui-title;
@@ -1281,7 +1282,13 @@ onBeforeUnmount(() => {
 }
 .online-peer-select {
   display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
+  height: auto;
+  min-height: 64px;
+  padding: 8px 10px;
+  white-space: normal;
   @apply cursor-pointer;
 }
 .online-peer-select :deep(.identity-card) {
@@ -1353,9 +1360,10 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 19px;
   height: 19px;
+  flex: 0 0 19px;
   margin-left: auto;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   color: var(--app-accent-contrast, #fff);
   @apply text-ui-caption;
 }
@@ -1405,7 +1413,7 @@ onBeforeUnmount(() => {
   gap: 9px;
   padding: 14px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
 }
 .online-group-card header {
   display: flex;
@@ -1442,7 +1450,7 @@ onBeforeUnmount(() => {
   width: 34px;
   height: 34px;
   flex: 0 0 34px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-accent-strong) 12%, var(--app-panel-muted));
   @apply text-[length:17px];
 }
@@ -1453,7 +1461,7 @@ onBeforeUnmount(() => {
 }
 .online-group-stats span {
   padding: 2px 7px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption; corner-shape: round;
 }
 .online-group-card footer {
   display: flex;
@@ -1474,7 +1482,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--app-border);
-  @apply rounded-[11px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel)];
 }
 /* Who sent it, and how well that device is known: one block beside what they sent. */
 .online-inbox-who {
@@ -1515,18 +1523,18 @@ onBeforeUnmount(() => {
 .online-groups-dialog { width:min(960px,calc(100vw - 56px)); height:min(760px,calc(100vh - 48px)); }
 .online-groups-dialog .online-groups-header { min-height:56px; padding:12px 24px; border:0; }
 .online-groups-dialog .online-groups-heading h2 { font-size:16px; line-height:24px; font-weight:600; }
-.online-groups-dialog .online-groups-logo { width:28px; height:28px; border-radius:8px; background:var(--ui-field); color:var(--ui-muted); }
+.online-groups-dialog .online-groups-logo { width:28px; height:28px; border-radius: var(--ui-radius-sm); background:var(--ui-field); color:var(--ui-muted); }
 .online-groups-dialog .online-profile-strip { gap:20px; padding:0 24px 20px; background:transparent; border:0; }
 .online-groups-dialog .online-profile-strip > :first-child { flex:1 1 300px; min-width:0; max-width:380px; }
 .online-groups-dialog .online-profile-controls { gap:16px; flex-wrap:wrap; justify-content:flex-end; }
 .online-groups-dialog .online-tabs { align-self:flex-start; margin:0 24px 16px; padding:3px; }
-.online-groups-dialog .online-content { background:var(--ui-canvas); border-radius:0 0 14px 14px; }
+.online-groups-dialog .online-content { background:var(--ui-canvas); border-radius: 0 0 var(--ui-radius-card) var(--ui-radius-card); }
 .online-groups-dialog .online-discover, .online-groups-dialog .online-inbox { padding:20px 24px 24px; }
-.online-groups-dialog .online-status-card { padding:12px 16px; border:0; border-radius:10px; background:var(--ui-surface); gap:12px; }
+.online-groups-dialog .online-status-card { padding:12px 16px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-surface); gap:12px; }
 .online-groups-dialog .online-status-card .online-status-code { border:0; background:var(--ui-field); }
 .online-groups-dialog .online-status-meta > span { display:none; }
 .online-groups-dialog .online-discover-grid { grid-template-columns:minmax(280px,.85fr) minmax(0,1.15fr); gap:20px; margin-top:20px; }
-.online-groups-dialog .online-panel { padding:20px; gap:12px; border:0; background:var(--ui-surface); border-radius:12px; }
+.online-groups-dialog .online-panel { padding:20px; gap:12px; border:0; background:var(--ui-surface); border-radius: var(--ui-radius-panel); }
 .online-groups-dialog .online-panel h3 { font-size:14px; line-height:20px; font-weight:600; }
 .online-groups-dialog .online-field > span { font-size:12px; line-height:18px; font-weight:500; text-transform:none; color:var(--ui-ink); }
 .online-groups-dialog .online-field textarea { min-height:64px; }

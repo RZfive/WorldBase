@@ -1121,7 +1121,7 @@ function formatTimestamp(value?: string | null): string {
 .mcp-pill::before {
   width: 10px;
   height: 10px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   display: inline-block;
   flex-shrink: 0;
 }
@@ -1166,7 +1166,7 @@ function formatTimestamp(value?: string | null): string {
 .mcp-summary-card,
 .mcp-list-card {
   border: 1px solid var(--app-border);
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   background: rgba(255, 255, 255, 0.04);
   backdrop-filter: none;
 }
@@ -1274,7 +1274,7 @@ function formatTimestamp(value?: string | null): string {
   align-items: center;
   gap: 8px;
   padding: 4px 9px;
-  @apply rounded-[999px] text-ui-caption text-(--app-text-soft);
+  @apply rounded-[999px] text-ui-caption text-(--app-text-soft); corner-shape: round;
   background: rgba(255, 255, 255, 0.05);
 }
 
@@ -1316,7 +1316,7 @@ function formatTimestamp(value?: string | null): string {
   gap: 5px;
   min-width: 0;
   padding: 6px 9px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.04);
 }
@@ -1403,7 +1403,7 @@ function formatTimestamp(value?: string | null): string {
 }
 
 .mcp-entry-list::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-scrollbar)] rounded-[999px];
+  @apply [background:var(--app-scrollbar)] rounded-[999px]; corner-shape: round;
 }
 
 .mcp-entry-list .mcp-entry:first-child {
@@ -1452,7 +1452,7 @@ function formatTimestamp(value?: string | null): string {
 
 .mcp-arg-pill {
   padding: 4px 8px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(34, 197, 94, 0.08);
   @apply text-(--app-text-soft) text-ui-caption;
 }

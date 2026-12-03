@@ -256,7 +256,7 @@ watch(() => props.project.id, () => {
 }
 
 .sv-file-tree::-webkit-scrollbar { width: 4px; }
-.sv-file-tree::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[4px]; }
+.sv-file-tree::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[var(--ui-radius-xs)]; }
 
 .sv-tree-item {
   display: flex;
@@ -323,7 +323,7 @@ watch(() => props.project.id, () => {
 }
 
 .sv-code-wrapper::-webkit-scrollbar { width: 6px; height: 6px; }
-.sv-code-wrapper::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[4px]; }
+.sv-code-wrapper::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.18); @apply rounded-[var(--ui-radius-xs)]; }
 .sv-code-wrapper::-webkit-scrollbar-corner { background: transparent; }
 
 .sv-line-numbers {

@@ -134,13 +134,13 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   min-width: 0;
   padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--app-border-strong) 75%, transparent);
-  @apply rounded-[13px] text-(--app-text-strong);
+  @apply rounded-[var(--ui-radius-card)] text-(--app-text-strong);
   box-shadow: none;
 }
 .identity-card.compact {
   gap: 8px;
   padding: 7px 8px;
-  @apply rounded-[11px];
+  @apply rounded-[var(--ui-radius-control)];
 }
 /* Fold trigger (member list). The card reads as one pressable row: the pencil
    inside stays an independent button, so the click that folds never reaches it. */
@@ -171,7 +171,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   min-width: 19px;
   height: 17px;
   padding: 0 5px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.19);
   @apply text-ui-caption font-bold;
   font-variant-numeric: tabular-nums;
@@ -205,7 +205,7 @@ const extraTagCount = computed(() => Math.max(0, (props.profile.tags || []).leng
   width: 30px;
   height: 30px;
   flex-basis: 30px;
-  @apply rounded-[9px] text-[length:16px];
+  @apply rounded-[var(--ui-radius-control)] text-[length:16px];
 }
 button.identity-avatar {
   @apply cursor-pointer;
@@ -250,7 +250,7 @@ button.identity-name {
 .identity-badge {
   flex: 0 0 auto;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.19);
   @apply text-inherit text-ui-caption;
   font-weight: 650;
@@ -272,7 +272,7 @@ button.identity-name {
 .identity-presence > span {
   width: 5px;
   height: 5px;
-  @apply rounded-[50%] [background:var(--app-text-faint)];
+  @apply rounded-[50%] [background:var(--app-text-faint)]; corner-shape: round;
 }
 .identity-presence.online {
   @apply text-[#8de2ad];
@@ -291,7 +291,7 @@ button.identity-name {
   max-width: 92px;
   overflow: hidden;
   padding: 1px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.18);
   color: color-mix(in srgb, var(--app-text-strong) 86%, transparent);
   @apply text-ui-caption text-ellipsis whitespace-nowrap;
@@ -315,8 +315,8 @@ button.identity-name {
   @apply text-inherit;
 }
 
-.identity-card.plain { border:0; border-radius:10px; padding:12px; }
-.identity-card.plain .identity-avatar { border:0; background:var(--ui-surface); color:var(--ui-ink); border-radius:9px; }
+.identity-card.plain { border:0; border-radius: var(--ui-radius-control); padding:12px; }
+.identity-card.plain .identity-avatar { border:0; background:var(--ui-surface); color:var(--ui-ink); border-radius: var(--ui-radius-control); }
 .identity-card.plain .identity-tag { background:transparent; border:0; padding-left:0; color:var(--ui-muted); }
 .identity-card.plain .identity-edit-hint { width:28px; height:28px; padding:0; background:transparent; }
 </style>

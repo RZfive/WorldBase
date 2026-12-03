@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import OnlineMessageStatus from './OnlineMessageStatus.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed } from 'vue'
@@ -42,6 +44,8 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const emit = defineEmits<{
+  (e: 'replyMessage', message: ChatMessage): void
+  (e: 'jumpReply', messageId: string): void
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
   (e: 'toggleThinking', blockId: string): void
@@ -156,6 +160,7 @@ function isStreamingThinkingBlock (block: ChatMessageBlock, blockIndex: number):
     blockIndex === blocks.value.length - 1
 }
 
+const isHumanMessage = computed(()=>props.msg.role==='user' || props.msg.speakerKind==='human')
 const isUserMessage = computed(() => props.msg.role === 'user')
 const isMessageEditable = computed(() => isUserMessage.value && Boolean(props.msg.id) && !props.isLoading)
 const isEditing = computed(() => Boolean(props.msg.id) && props.editingMessageId === props.msg.id)
@@ -164,7 +169,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 </script>
 
 <template>
-  <article class="message-row" :class="props.msg.role">
+  <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage }]">
     <div class="message-column" :class="props.msg.role">
       <div v-if="props.msg.role === 'assistant'" class="message-meta">
         <span class="message-agent-avatar" aria-hidden="true">
@@ -190,6 +195,9 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 
       <template v-else>
         <div class="message-flow" :class="props.msg.role">
+          <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" @click="emit('jumpReply',msg.online.reply.messageId)">
+            <strong>{{ msg.online.reply.author }}</strong><span>{{ msg.online.reply.text }}</span>
+          </UiButton>
           <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
             <!-- design v1.7: consecutive thinking + tool runs as one work summary row -->
             <ToolGroupBlock
@@ -296,7 +304,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               <ContentBlock
                 v-else-if="segment.block.kind === 'content' && (hasRenderableBlock(segment.block) || (isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex))"
                 :block="segment.block"
-                :role="props.msg.role"
+                :role="isHumanMessage ? 'user' : props.msg.role"
                 :message-index="props.index"
                 :block-index="segment.blockIndex"
                 :is-streaming-block="isStreamingAssistantMessage && segment.blockIndex === lastContentBlockIndex"
@@ -310,6 +318,12 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             </template>
           </template>
 
+          <div v-if="msg.online" class="online-message-footer">
+            <OnlineMessageStatus v-if="isUserMessage" :message="msg.online" />
+            <div class="online-message-actions">
+              <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+            </div>
+          </div>
           <div v-if="!props.readonly && isUserMessage && props.msg.id" class="message-user-actions">
             <UiButton variant="ghost" size="sm"
               v-if="isMessageEditable"
@@ -339,6 +353,11 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 <style scoped>
 @reference '../../../../tailwind.css';
 
+.online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; border-left:3px solid var(--ui-primary); max-width:100%; padding:8px 12px; background:var(--ui-field); }
+.online-reply-preview span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-align:left; font-size:12px; color:var(--ui-muted); }
+.online-message-footer {display:flex;align-items:center;gap:8px;margin-top:-8px;min-height:28px;}
+.online-message-actions {display:flex;gap:2px;opacity:0;transition:opacity 180ms ease;}
+.message-row:hover .online-message-actions,.online-message-actions:focus-within {opacity:1;}
 .message-row {
   box-sizing: border-box;
   width: min(100%, var(--chat-message-track-max, 1180px));
@@ -346,6 +365,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   padding: 0 0 20px;
 }
 
+.message-row.remote-human .message-column {width:min(78%,var(--chat-user-message-max,820px));margin-left:0;}
+.message-row.remote-human :deep(.content-block.user), .message-row.remote-human :deep(.message-output.user) {align-self:flex-start;margin-left:0;border-radius:var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-xs);}
 .message-row.user {
   display: flex;
   justify-content: flex-end;
@@ -449,7 +470,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   content: '';
   width: 5px;
   height: 5px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   background: currentColor;
 }
 

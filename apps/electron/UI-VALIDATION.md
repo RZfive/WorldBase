@@ -111,3 +111,14 @@
 自动化、绘制及设置内容使用统一灰蓝底色；自动化任务工作台为浅色内嵌面板，四边 12px 间距与 16px 圆角，浅深主题均测量通过。实际 Electron 只读截图确认会话侧栏收起后的左上圆角与顶部渐隐同时可见。附件按钮检查 36px 点击区、18px 图标、键盘打开文件选择器和选中文件后清空原生控件。
 
 双格便当盒回归：检查概览归入左侧，顶部模型选择/新建及左下重复引导移除；左右顶部和底部对齐、间距 12px、外边距 16px、圆角 16px，浅深主题通过。`pnpm test:ui --screenshots`、`pnpm typecheck`、`pnpm build` 均通过。
+
+全局超椭圆回归：真实 Electron 检查 `CSS.supports`，常规按钮和输入框为 14px 连续圆角，便当盒为 22px；红绿灯和单选控件保持 `round`。浅深主题截图、键盘及指针交互、菜单与弹窗焦点、窗口拖动区域与控件排除规则均通过现有界面回归。类型检查、组件覆盖、SVG 图标扫描、Electron 测试及前端构建通过。开发服务器对主界面、全局样式与反向圆角 SVG 均返回 200。
+
+输入框回归新增：三态尺寸、上方内容位置稳定、附件连续移动、正文滚动内边距、2px 主题色光标及选区/IME 原生回退；发送后清空并进入生成态时缩回短输入框，发送/停止按钮在短状态仍保留于输入框内右侧，停止事件正常。独立 Electron 高对比文字截图验证 Header 渐变模糊，前景控件保持清晰。
+
+
+### Online group regression coverage
+
+Validated immediate composer release, concurrent drafts, optimistic/server reconciliation, individual delivery errors, authenticated read receipts, image previews, reply cancellation, human bubbles, Agent icon actions, and absence of group outlines/quote actions. Scroll checks cover send, reconciliation, image growth, and preserving manual upward scrolling. Header checks cover 44px height, compact member headings, progressive masks, and an actual running Electron window after removing the app-root rounded clip.
+
+Renderer styles hot-reload. The new preload and Rust receipt protocol require restarting Electron; remote peers also need the updated receipt protocol for read acknowledgements.

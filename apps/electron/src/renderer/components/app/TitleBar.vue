@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import UiIconText from '../ui/icon/UiIconText.vue'
-import { XIcon, MinusIcon, PlusIcon, CopyIcon } from '@lucide/vue'
+import { XIcon as LucideXIcon, MinusIcon as LucideMinusIcon, PlusIcon as LucidePlusIcon, CopyIcon as LucideCopyIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../lib/superellipse-icon'
+const XIcon = superellipseIcon(LucideXIcon)
+const MinusIcon = superellipseIcon(LucideMinusIcon)
+const PlusIcon = superellipseIcon(LucidePlusIcon)
+const CopyIcon = superellipseIcon(LucideCopyIcon)
 import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -126,21 +131,21 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   position: absolute;
   inset: 0 0 auto;
   z-index: 100;
+  height: 0;
   pointer-events: none;
   -webkit-app-region: no-drag;
 }
 .titlebar.floating .titlebar-drag {
-  pointer-events: none;
-  -webkit-app-region: no-drag;
-  align-items: flex-start;
-}
-.titlebar.floating .titlebar-drag::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 2px;
+  inset: 0 0 auto var(--dock-width, 56px);
+  height: 8px;
   pointer-events: auto;
   -webkit-app-region: drag;
+}
+.titlebar.floating .windows-controls {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 34px;
 }
 .titlebar.floating .titlebar-controls { pointer-events: auto; }
 .titlebar.floating .traffic-controls {
@@ -183,7 +188,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   height: 28px;
   padding: 0 16px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 999px; corner-shape: round;
   background: rgba(19, 23, 31, .96);
   color: #f5f7fb;
   box-shadow: 0 3px 12px rgba(10, 15, 24, .14);
@@ -300,7 +305,7 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
   align-items: center;
   justify-content: center;
   border: none;
-  @apply rounded-[999px] cursor-pointer;
+  @apply rounded-[999px] cursor-pointer; corner-shape: round;
   position: relative;
 }
 

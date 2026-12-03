@@ -281,7 +281,7 @@ function formatStatus (value: string) {
 
 .sys-card {
   border: 1px solid var(--app-border);
-  @apply [background:var(--app-panel)] rounded-[14px];
+  @apply [background:var(--app-panel)] rounded-[var(--ui-radius-card)];
   padding: 16px;
 }
 
@@ -354,7 +354,7 @@ function formatStatus (value: string) {
 .sys-empty-inline {
   padding: 28px;
   border: 1px dashed var(--app-border);
-  @apply rounded-[14px] text-center text-(--app-text-soft);
+  @apply rounded-[var(--ui-radius-card)] text-center text-(--app-text-soft);
 }
 
 .sys-error {

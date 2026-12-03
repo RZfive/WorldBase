@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { MinusIcon, PlusIcon } from '@lucide/vue'
+import { MinusIcon as LucideMinusIcon, PlusIcon as LucidePlusIcon } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const MinusIcon = superellipseIcon(LucideMinusIcon)
+const PlusIcon = superellipseIcon(LucidePlusIcon)
 import ButtonGroup from '../button-group/ButtonGroup.vue'
 import Button from '../button/Button.vue'
 const props = withDefaults(defineProps<{
@@ -34,7 +37,7 @@ function step(delta: number) {
   height:32px;
   padding:3px;
   border:0;
-  border-radius:9px;
+  border-radius: var(--ui-radius-control);
   background:var(--ui-field);
   box-shadow:none;
 }
@@ -44,7 +47,7 @@ function step(delta: number) {
   min-width:26px;
   height:26px;
   padding:0;
-  border-radius:6px;
+  border-radius: var(--ui-radius-sm);
   background:transparent;
   color:var(--ui-muted);
 }

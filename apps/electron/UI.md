@@ -167,7 +167,7 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 
 聊天 Header 的底色与分隔线已移除；使用透明的 12 / 6 / 2px 背景模糊层和向下渐隐遮罩。模糊层不接收点击，文字与控件位于独立清晰的前景层。
 
-消息滚动视口覆盖 Header 全部高度，49px 初始留白放在滚动内容内，滚动后内容可经过整个 Header 下方；消息跳转保留对应顶部偏移。浅色输入框统一使用 `--ui-composer: #eceff4` 灰蓝底，工具栏透明且不再单独画分隔线。
+消息滚动视口覆盖 Header 全部高度，44px 初始留白放在滚动内容内，滚动后内容可经过整个 Header 下方；消息跳转保留对应顶部偏移。浅色输入框统一使用 `--ui-composer: #eceff4` 灰蓝底，工具栏透明且不再单独画分隔线。
 
 ## SVG 图标
 
@@ -186,3 +186,30 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 自动化页面采用左右两个等高圆角格子：左侧包含标题、统计、任务搜索与筛选，右侧包含任务工作台。外边距 16px、格子间距 12px、圆角 16px；移除独立顶部工具栏及左下重复引导。空状态保留右侧创建入口，已有任务时通过列表标题旁的加号新增任务。
 
 自动化便当盒两格统一使用 `--ui-content-inset` 背景色（浅色 `#e9ecf2`），标题统计位于左侧格子内部。
+
+## 全局连续圆角
+
+所有界面表面（包括 Teleport 菜单和弹窗）统一采用 `corner-shape: superellipse(1.5)`；不支持时保留标准圆角。历史像素圆角已迁移到共享变量，后续调整集中在 `src/tailwind.css`。
+
+| 变量 | 尺寸 | 用途 |
+| --- | --- | --- |
+| `--ui-radius-xs` | 6px | 复选框、细小控件 |
+| `--ui-radius-sm` | 12px | 紧凑按钮与内层选项 |
+| `--ui-radius-control` | 14px | 常规按钮与输入框 |
+| `--ui-radius-panel` | 18px | 浮层、菜单与预览区域 |
+| `--ui-radius-card` | 22px | 卡片、便当盒、聊天输入框与内容框架 |
+| `--ui-radius-dialog` | 26px | 弹窗 |
+| `--ui-radius-large` | 30px | 大型容器 |
+
+`rounded-full`、圆点、红绿灯、单选按钮与胶囊仍采用 `corner-shape: round`。主内容区左侧上下反向遮罩使用同曲率 SVG，避免与 Header 模糊层冲突。
+
+聊天输入框使用短单行、聚焦长单行、长文本多行三种状态。宽度采用 680ms、高度与附件位移采用 560ms 的 `cubic-bezier(.16, 1, .3, 1)`；底部工具栏在短状态隐藏，附件保持连续位移。消息底部留白固定，输入框伸缩不改变消息区排版。正文编辑区保留独立的 12px/14px 内边距，2px 主题色光标在选中文字和输入法组合期间退回原生行为。
+
+生成开始后输入框失焦收缩，发送/停止按钮始终位于输入框内右侧，短状态保留两侧按钮并隐藏其他工具。发送和停止按钮保持各自原有的尺寸、颜色与图标，随输入框状态平滑位移，不再显示分裂动画。减少动态效果时关闭尺寸、位移和光标闪烁动画。主内容外轮廓由角部覆盖层绘制，避免祖先圆角裁切干扰 Header 渐变模糊。
+
+
+### Online group messages
+
+Sending releases the composer immediately; delivery failures belong to each message. Only outgoing human messages show per-member delivered/read receipts. Read acknowledgements require the active, focused conversation and a visible message. Images render inline with a lightbox; replies retain a source preview. Group chats omit the question outline and quote action. Human messages use bubbles; Agent copy/export actions use left-aligned icon buttons.
+
+The chat header is 44px tall with progressive masked backdrop layers. Neither the app root nor the main content uses an ancestor rounded clip: native window corners and the content corner overlay own the silhouette. This avoids Chromium clipping the header fade. Group-member headings use a compact 24px row.

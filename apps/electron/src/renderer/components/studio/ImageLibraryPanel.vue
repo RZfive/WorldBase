@@ -1125,7 +1125,7 @@ onUnmounted(() => {
 .lib-count {
   @apply text-ui-caption;
   padding: 1px 8px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground; corner-shape: round;
 }
 
 .lib-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -1146,7 +1146,7 @@ onUnmounted(() => {
 .lib-sel-count {
   margin-left: 6px;
   padding: 0 6px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption; corner-shape: round;
 }
 
 /* Breadcrumb */
@@ -1171,7 +1171,7 @@ onUnmounted(() => {
 .lib-sel-label {
   @apply text-ui-caption;
   padding: 4px 10px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) whitespace-nowrap;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) whitespace-nowrap; corner-shape: round;
 }
 
 .lib-empty {
@@ -1218,7 +1218,7 @@ onUnmounted(() => {
   border: 1px solid var(--app-accent);
   @apply [background:var(--app-accent-soft)];
   opacity: 0.55;
-  @apply rounded-[4px];
+  @apply rounded-[var(--ui-radius-xs)];
   pointer-events: none;
 }
 
@@ -1253,7 +1253,7 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   box-shadow: none;
 }
 .lib-folder-cover img:only-child {
@@ -1292,7 +1292,7 @@ onUnmounted(() => {
   flex-shrink: 0;
   @apply text-ui-caption;
   padding: 0 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(255, 255, 255, 0.14);
   @apply text-[#e2e8f0];
 }
@@ -1335,7 +1335,7 @@ onUnmounted(() => {
   left: 6px;
   @apply text-ui-caption;
   padding: 2px 7px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(15, 23, 42, 0.74);
   @apply text-[#fff];
 }
@@ -1346,7 +1346,7 @@ onUnmounted(() => {
   left: 50px;
   @apply text-ui-caption;
   padding: 2px 6px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   background: rgba(15, 23, 42, 0.74);
   @apply text-[#e2e8f0];
 }
@@ -1386,7 +1386,7 @@ onUnmounted(() => {
   z-index: 10300;
   min-width: 170px;
   padding: 6px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)];
   display: flex;
@@ -1415,7 +1415,7 @@ onUnmounted(() => {
   overflow-y: auto;
   margin-left: 4px;
   padding: 6px;
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel-strong)];
   flex-direction: column;
@@ -1480,7 +1480,7 @@ onUnmounted(() => {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  @apply rounded-[22px];
+  @apply rounded-[var(--ui-radius-large)];
   border: 1px solid var(--app-border);
   @apply [background:var(--app-panel-strong)];
   isolation: isolate;
@@ -1500,7 +1500,7 @@ onUnmounted(() => {
 .lib-lightbox-pos {
   margin-right: 8px;
   padding: 1px 8px;
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-soft);
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-soft); corner-shape: round;
 }
 .lib-lightbox-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .lib-lightbox-close {
@@ -1594,7 +1594,7 @@ onUnmounted(() => {
 .lib-tags-display { display: flex; flex-wrap: wrap; gap: 4px; }
 .lib-tag-chip {
   padding: 2px 8px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-accent-soft)] text-(--app-text-strong) text-ui-caption; corner-shape: round;
 }
 .lib-tag-empty { @apply text-ui-caption text-(--app-text-faint); }
 

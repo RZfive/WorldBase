@@ -411,7 +411,7 @@ function closePanel (): void {
   min-height: 20px;
   padding: 1px 8px;
   border: 1px solid var(--app-border);
-  @apply rounded-[999px] text-(--app-text-soft) [background:var(--app-panel-muted)] text-ui-caption font-semibold;
+  @apply rounded-[999px] text-(--app-text-soft) [background:var(--app-panel-muted)] text-ui-caption font-semibold; corner-shape: round;
 }
 
 .trp-status.is-completed {
@@ -474,7 +474,7 @@ function closePanel (): void {
   align-items: start;
   gap: 10px;
   padding: 6px 8px;
-  @apply rounded-[7px];
+  @apply rounded-[var(--ui-radius-sm)];
 }
 
 .trp-stage:hover {
@@ -601,7 +601,7 @@ function closePanel (): void {
 .trp-error {
   padding: 10px 12px;
   border: 1px solid color-mix(in srgb, var(--app-danger) 26%, var(--app-border));
-  @apply rounded-[9px] text-(--app-danger-strong);
+  @apply rounded-[var(--ui-radius-control)] text-(--app-danger-strong);
   background: color-mix(in srgb, var(--app-danger) 7%, transparent);
   @apply text-ui-caption;
   line-height: 1.55;

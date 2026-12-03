@@ -166,6 +166,15 @@ impl Shared {
                 let member_id = args.text(1, "memberId")?;
                 self.remove_agent(&group_id, &member_id).await
             }
+            "markMessagesRead" => {
+                let group_id = args.text(0, "groupId")?;
+                let ids = args
+                    .optional(1)
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                self.mark_messages_read(&group_id, &ids).await
+            }
             "sendMessage" => {
                 let group_id = args.text(0, "groupId")?;
                 let content = args.text(1, "content")?;
@@ -175,7 +184,8 @@ impl Shared {
                     Some(Value::Array(files)) => files.clone(),
                     Some(_) => return Err(GroupError::invalid("files must be an array.")),
                 };
-                self.send_message(&group_id, &content, &files).await
+                self.send_message(&group_id, &content, &files, args.optional(3))
+                    .await
             }
             "sync" => {
                 let group_id = args.text(0, "groupId")?;

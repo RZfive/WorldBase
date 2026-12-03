@@ -137,7 +137,7 @@ watch(
 
 .mermaid-diagram {
   width: 100%;
-  @apply rounded-[18px];
+  @apply rounded-[var(--ui-radius-dialog)];
   border: 1px solid var(--app-border-strong);
   @apply [background:var(--app-panel)];
   overflow: hidden;
@@ -178,7 +178,7 @@ watch(
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)];
+  @apply rounded-[999px] [background:var(--app-accent-soft)]; corner-shape: round;
   border: 1px solid var(--app-accent-glow);
   @apply text-(--app-text-strong) text-[length:0.76rem] font-bold;
   letter-spacing: 0.03em;
@@ -214,7 +214,7 @@ watch(
   min-width: 0;
   padding: 20px;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   /* Mermaid renders with the light "neutral" theme regardless of app theme, so
      the diagram keeps its own light surface instead of inheriting the canvas. */
   background: #fdfdff;

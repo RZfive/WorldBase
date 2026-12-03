@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { DialogContentEmits, DialogContentProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
-import { X } from "@lucide/vue";
+import { X as LucideX } from '@lucide/vue'
+import { superellipseIcon } from '../../../lib/superellipse-icon'
+const X = superellipseIcon(LucideX)
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import {
@@ -34,7 +36,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
       <DialogContent
         :class="
           cn(
-            'relative z-50 grid w-full max-w-lg my-8 gap-4 border-0 bg-ui-floating font-ui text-ui-body tracking-normal text-ui-ink p-6 shadow-(--ui-shadow-floating) duration-200 sm:rounded-[14px] md:w-full',
+            'relative z-50 grid w-full max-w-lg my-8 gap-4 border-0 bg-ui-floating font-ui text-ui-body tracking-normal text-ui-ink p-6 shadow-(--ui-shadow-floating) duration-200 sm:rounded-[var(--ui-radius-dialog)] md:w-full',
             props.class,
           )
         "

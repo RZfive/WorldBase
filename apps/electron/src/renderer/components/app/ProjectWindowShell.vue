@@ -224,7 +224,7 @@ onUnmounted(() => {
 .project-window-spinner {
   width: 34px;
   height: 34px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 3px solid var(--app-border);
   border-top-color: var(--app-accent);
   animation: project-window-spin 0.9s linear infinite;

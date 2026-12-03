@@ -211,6 +211,9 @@ const {
   leaveOnlineGroup,
   localCliChecked,
   localCliInstalled,
+  onlineReply,
+  replyToOnlineMessage,
+  markOnlineMessagesRead,
   onlineGroupIdentity,
   onlineGroupBusy,
   onlineGroupSending,
@@ -677,8 +680,6 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 // workspace surface asks for input. Keep the ref at the component boundary;
 // layout sizing is intentionally handled by normal flex flow below.
 const messageListRef = ref<{ scrollToBottom?: () => void } | null>(null)
-const bottomDockRef = ref<HTMLElement | null>(null)
-const inputCardInset = ref(0)
 const chatPanelRef = ref<HTMLElement | null>(null)
 const chatPanelWidth = ref(0)
 let chatPanelObserver: ResizeObserver | null = null
@@ -704,7 +705,6 @@ watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([
 // header, scrollbar and composer follow the drawer's animated width.
 const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
   chatPanelWidth.value - messageWorkspaceWidth.value))
-let bottomDockObserver: ResizeObserver | null = null
 const chatInputRef = ref<{ $el?: HTMLElement } | null>(null)
 let offPlanModeChanged: (() => void) | null = null
 
@@ -748,31 +748,9 @@ const { expandedPanel: expandedAttentionPanel, togglePanel: toggleAttentionPanel
 
 
 
-watch(
-  bottomDockRef,
-  (element) => {
-    bottomDockObserver?.disconnect()
-    bottomDockObserver = null
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const measureInset = (): void => {
-      const dockRect = element.getBoundingClientRect()
-      const card = chatInputRef.value?.$el?.querySelector<HTMLElement>('.input-container')
-      inputCardInset.value = card
-        ? Math.max(0, Math.round(dockRect.bottom - card.getBoundingClientRect().top))
-        : Math.round(dockRect.height)
-    }
-    measureInset()
-    bottomDockObserver = new ResizeObserver(() => measureInset())
-    bottomDockObserver.observe(element)
-  },
-  { flush: 'post' }
-)
-
 onBeforeUnmount(() => {
   chatPanelObserver?.disconnect()
   if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
-  bottomDockObserver?.disconnect()
-  bottomDockObserver = null
   window.removeEventListener('keydown', onSidebarShortcut)
   offPlanModeChanged?.()
   offPlanModeChanged = null
@@ -1742,7 +1720,7 @@ const roomTaskDirectory = computed(() => isGroupConversation.value
 function handleChatSend (): void {
   if (isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
   if (isOnlineGroupConversation.value) {
-    void sendOnlineGroupMessage()
+    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>messageListRef.value?.scrollToBottom?.()) })
     return
   }
 
@@ -2274,10 +2252,7 @@ watch(
         @toggle-group-members="toggleGroupMembers"
       />
 
-      <div
-        class="chat-main"
-        :style="{ '--chat-input-card-inset': `${inputCardInset}px` }"
-      >
+      <div class="chat-main">
         <LongTermGoalPanel
           v-if="currentLongTermGoal || longTermGoalWorkspaceActive"
           :goal="currentLongTermGoal"
@@ -2337,6 +2312,8 @@ watch(
             :editing-message-id="editingMessageId"
             :group-mode="isGroupConversation"
             :readonly="isOnlineGroupConversation"
+            @reply-message="message => { replyToOnlineMessage(message); nextTick(()=>chatInputRef?.$el?.querySelector('textarea')?.focus()) }"
+            @read-online-messages="markOnlineMessagesRead"
             :mention-names="groupMentionNames"
             @respond-auth="respondToAuthRequest"
             @respond-sudo-password="respondToSudoPasswordRequest"
@@ -2370,7 +2347,7 @@ watch(
             </template>
           </MessageList>
 
-          <div ref="bottomDockRef" class="chat-bottom-dock">
+          <div class="chat-bottom-dock">
             <div class="chat-attention-zone" aria-live="polite">
             <!-- design v1.7 stacking priority: auth > ask > todo (auth on top). -->
             <AuthPermissionPanel
@@ -2413,6 +2390,8 @@ watch(
             ref="chatInputRef"
             v-model="inputText"
             :is-loading="isLoading"
+            :reply-preview="isOnlineGroupConversation ? onlineReply : null"
+            @cancel-reply="onlineReply = null"
             :is-sending="onlineGroupSending"
             :pending-auth-count="currentPendingAuthCount"
             :pending-images="pendingImages"
@@ -2642,7 +2621,7 @@ watch(
   flex-direction: column;
   align-items: center;
   gap: 9px;
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
   border: 1px solid var(--app-border);
   background: color-mix(in srgb, var(--app-chat-list-raised) 58%, transparent);
   backdrop-filter: none;
@@ -2681,7 +2660,7 @@ watch(
 .conv-sidebar.conv-morph-enter-from {
   opacity: 0;
   transform: scale(0.16, 0.2);
-  @apply rounded-[999px];
+  @apply rounded-[999px]; corner-shape: round;
 }
 
 /* Capsule counterparty: slightly delayed so the list visibly lands first. */
@@ -2754,7 +2733,7 @@ watch(
   max-height: min(420px, 64vh);
   display: flex;
   flex-direction: column;
-  @apply rounded-[14px];
+  @apply rounded-[var(--ui-radius-card)];
   border: 1px solid var(--app-border);
   background: var(--ui-floating);
   backdrop-filter: none;
@@ -2841,7 +2820,7 @@ watch(
 .capsule-flyout-dot {
   width: 6px;
   height: 6px;
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   flex-shrink: 0;
   background: color-mix(in srgb, var(--app-text-faint) 55%, transparent);
 }
@@ -2906,6 +2885,8 @@ watch(
   --chat-user-bubble-max: 540px;
   --chat-event-card-max: 100%;
   --chat-input-gutter: 16px;
+  /* Keep message geometry stable while the floating composer changes state. */
+  --chat-input-card-inset: 100px;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2938,7 +2919,7 @@ watch(
 .chat-panel:has(.workspace-panel) .chat-panel-title { grid-column: 1; }
 
 .chat-panel-title + .chat-main {
-  --chat-header-inset: 49px;
+  --chat-header-inset: 44px;
   grid-row: 1 / -1;
 }
 
@@ -2998,8 +2979,8 @@ watch(
    * Keep the zone in normal flow so an expanded request always consumes real
    * vertical space.
    */
-  /* Attached to the composer: the whole bottom dock floats over the message
-     list, and the list reserves the dock height as bottom padding. */
+  /* The dock floats over the message list. Its changing height must not
+     alter the message list's stable bottom inset. */
   position: relative;
   width: calc(100% - (var(--chat-input-gutter, 16px) * 2));
   /* Each attention card owns its scroll viewport. The zone itself must not
@@ -3042,7 +3023,7 @@ watch(
   height: 22px;
   border: 2px solid color-mix(in srgb, var(--app-accent) 24%, transparent);
   border-top-color: var(--app-accent);
-  @apply rounded-[50%];
+  @apply rounded-[50%]; corner-shape: round;
   animation: conversation-detail-spin 0.8s linear infinite;
 }
 
@@ -3086,7 +3067,7 @@ watch(
   gap: 10px;
   padding: 16px;
   border: 1px solid var(--app-border);
-  @apply rounded-[14px] [background:var(--app-panel)];
+  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
   box-shadow: none;
 }
 
@@ -3138,8 +3119,8 @@ watch(
 
 .conversation-sidebar-capsule-wrap .conversation-sidebar-capsule,
 .conversation-sidebar-capsule-wrap:hover .conversation-sidebar-capsule,
-.conversation-sidebar-capsule-wrap:focus-within .conversation-sidebar-capsule { border:0; outline:none; box-shadow:none; background:var(--ui-surface); border-radius:12px; padding:3px; gap:3px; }
-.conversation-sidebar-capsule-wrap .conversation-capsule-btn, .conversation-sidebar-capsule-wrap .conversation-capsule-new { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; padding:0; margin:0; border:0; border-radius:8px; background:transparent; color:var(--ui-muted); transform:none; }
+.conversation-sidebar-capsule-wrap:focus-within .conversation-sidebar-capsule { border:0; outline:none; box-shadow:none; background:var(--ui-surface); border-radius: var(--ui-radius-panel); padding:3px; gap:3px; }
+.conversation-sidebar-capsule-wrap .conversation-capsule-btn, .conversation-sidebar-capsule-wrap .conversation-capsule-new { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; padding:0; margin:0; border:0; border-radius: var(--ui-radius-sm); background:transparent; color:var(--ui-muted); transform:none; }
 .conversation-sidebar-capsule-wrap .conversation-capsule-btn:hover, .conversation-sidebar-capsule-wrap .conversation-capsule-new:hover { background:var(--ui-field); color:var(--ui-ink); }
-.conversation-sidebar-capsule-wrap .conversation-capsule-av { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; border-radius:8px; background:var(--ui-field); color:var(--ui-accent-ink); }
+.conversation-sidebar-capsule-wrap .conversation-capsule-av { display:flex; align-items:center; justify-content:center; width:30px; height:30px; min-height:30px; border-radius: var(--ui-radius-sm); background:var(--ui-field); color:var(--ui-accent-ink); }
 </style>

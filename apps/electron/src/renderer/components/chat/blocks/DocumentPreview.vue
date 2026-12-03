@@ -218,7 +218,7 @@ function handleTextSelection () {
 
 .document-node {
   padding: 6px 10px;
-  @apply rounded-[6px];
+  @apply rounded-[var(--ui-radius-sm)];
   border-left: 3px solid transparent;
   transition: background 0.15s, border-left-color 0.15s;
   cursor: text;

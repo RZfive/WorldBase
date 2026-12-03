@@ -231,7 +231,7 @@ function buildAttachmentPrompt (): string {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   border: 1px solid var(--app-border);
-  @apply rounded-[10px];
+  @apply rounded-[var(--ui-radius-control)];
   overflow: hidden;
   @apply [background:var(--app-chat-canvas)];
   box-shadow: none;

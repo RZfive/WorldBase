@@ -1,8 +1,10 @@
+import { superellipseIcon } from './superellipse-icon'
+import type { FunctionalComponent } from 'vue'
 import {
   ArrowDownToLine, ArrowUpFromLine, ArrowUpRight, Bell, BookOpen, Bot, Box,
   Brain, Brush, CalendarClock, Cat, Check, ChevronRight, CircleAlert,
   CircleCheck, CircleHelp, CircleUserRound, CircleX, ClipboardList, Clock,
-  CodeXml, Database, File, FileText, Flag, Flower2, Folder, FolderOpen,
+  CodeXml, Copy, Database, File, FileText, Flag, Flower2, Folder, FolderOpen,
   Globe, Hammer, Hourglass, Image, Info, Laptop, Layers, MessageSquare,
   Moon, Package, Palette, Paperclip, PawPrint, Pencil, Pin, Play, Plug,
   Puzzle, RefreshCw, Rocket, Scissors, Search, Settings, Shield, Skull,
@@ -10,13 +12,13 @@ import {
   UserRound, Users, WandSparkles, Wrench, Zap,
 } from '@lucide/vue'
 
-export const UI_ICONS = {
+const BASE_UI_ICONS = {
   'arrow-down-to-line': ArrowDownToLine, 'arrow-up-from-line': ArrowUpFromLine,
   'arrow-up-right': ArrowUpRight, bell: Bell, book: BookOpen, bot: Bot, box: Box,
   brain: Brain, brush: Brush, calendar: CalendarClock, cat: Cat, check: Check,
   'chevron-right': ChevronRight, alert: CircleAlert, success: CircleCheck,
   help: CircleHelp, user: CircleUserRound, error: CircleX, clipboard: ClipboardList,
-  clock: Clock, code: CodeXml, database: Database, file: File, document: FileText,
+  clock: Clock, copy: Copy, code: CodeXml, database: Database, file: File, document: FileText,
   flag: Flag, flower: Flower2, folder: Folder, 'folder-open': FolderOpen,
   globe: Globe, hammer: Hammer, hourglass: Hourglass, image: Image, info: Info,
   laptop: Laptop, layers: Layers, message: MessageSquare, moon: Moon,
@@ -28,6 +30,7 @@ export const UI_ICONS = {
   timer: Timer, trash: Trash2, undo: Undo2, person: UserRound, users: Users,
   wand: WandSparkles, wrench: Wrench, zap: Zap,
 } as const
+export const UI_ICONS = Object.fromEntries(Object.entries(BASE_UI_ICONS).map(([key, icon])=>[key,superellipseIcon(icon as FunctionalComponent)])) as Record<keyof typeof BASE_UI_ICONS, FunctionalComponent>
 export type UiIconName = keyof typeof UI_ICONS
 
 // Legacy saved icon strings remain readable without changing project/profile data.

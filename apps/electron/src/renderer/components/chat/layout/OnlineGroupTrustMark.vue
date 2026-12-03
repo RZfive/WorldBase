@@ -107,7 +107,7 @@ const hint = computed<string>(() => {
   flex: none;
   padding: 0 6px;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption;
+  @apply rounded-[999px] [background:var(--app-panel-muted)] text-muted-foreground text-ui-caption; corner-shape: round;
   font-weight: 650;
 }
 /*
