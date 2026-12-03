@@ -236,7 +236,7 @@ function syncJoinPolicyRadios (): void {
           <UiButton variant="destructive" size="sm" v-if="isOwner" type="button" class="danger" @click="emit('delete-group')">
             {{ $t('onlineGroups.deleteGroup') }}
           </UiButton>
-          <UiButton variant="secondary" size="sm" v-else type="button" @click="emit('leave-group')">
+          <UiButton variant="destructive" size="sm" v-else type="button" @click="emit('leave-group')">
             {{ $t('onlineGroups.leave') }}
           </UiButton>
         </section>
@@ -351,9 +351,16 @@ function syncJoinPolicyRadios (): void {
   gap: 9px;
 }
 .group-settings-row {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 66px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
 }
+.group-settings-row :deep(.ui-icon-picker-trigger) {
+  width:100%; min-width:0; height:36px; min-height:36px;
+  justify-content:space-between; padding:0 10px;
+}
+.group-settings-row .group-settings-field input { height:36px; min-height:36px; }
 .group-settings-field {
   display: flex;
   flex: 1;
@@ -365,6 +372,7 @@ function syncJoinPolicyRadios (): void {
   flex: 0 0 64px;
 }
 .group-settings-field > span {
+  line-height:18px;
   @apply text-(--app-text-faint) text-ui-caption;
 }
 .group-settings-field input,

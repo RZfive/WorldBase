@@ -11,6 +11,7 @@ import type {
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
 import { createContentBlock } from './message-blocks'
+import { getMessageReplyText } from '../message-utils'
 import {
   applyOnlineGroupCatalogState,
   onlineGroupCatalog,
@@ -109,7 +110,7 @@ function mapOnlineMessages (
       : undefined
     const isSelfHuman = message.kind === 'human' && message.senderPeerId === selfPeerId
     const blocks = []
-    if (message.content.trim()) blocks.push(createContentBlock(message.content))
+    if (message.content.trim()) blocks.push({...createContentBlock(message.content), id: `online-content:${message.id}`})
     for (const attachment of message.attachments) {
       blocks.push({
         id: `online-attachment:${message.id}:${attachment.id}`,
@@ -157,6 +158,7 @@ function mapOnlineMessages (
       message: {
         role: 'assistant',
         id: `online-delegation:${delegation.id}`,
+        speakerKind: 'agent',
         content: '',
         speakerName: target?.agentName || delegation.toAgentName,
         speakerIcon: target?.agentIcon || '🤖',
@@ -346,7 +348,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   function replyToOnlineMessage(message: ChatMessage): void {
     if (!message.online) return
     onlineReply.value = {messageId:message.online.messageId, author:message.speakerName || t('chatUi.you'),
-      text: (typeof message.content === 'string' ? message.content : '') || (message.blocks || []).filter(block=>block.kind==='online_group_attachment').map(block=>block.kind==='online_group_attachment' ? block.attachment.name : '').join(', ')}
+      text: getMessageReplyText(message)}
   }
   const readInFlight = new Set<string>()
   async function markOnlineMessagesRead(messageIds: string[]): Promise<void> {

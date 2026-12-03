@@ -4060,6 +4060,7 @@ export function setupIPC (): void {
 
   ipcMain.handle('settings:saveThemePreference', async (_event: IpcMainInvokeEvent, preference: 'system' | 'light' | 'dark') => {
     settingsStore!.saveThemePreference(preference)
+    nativeTheme.themeSource = settingsStore!.getThemePreference()
     return { success: true }
   })
 

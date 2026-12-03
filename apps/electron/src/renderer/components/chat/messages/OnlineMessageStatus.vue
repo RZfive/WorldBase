@@ -1,17 +1,34 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import type { OnlineMessageView } from '../types'
 const props = defineProps<{ message: OnlineMessageView }>()
+const { t } = useI18n()
 const read = computed(() => props.message.receipts.filter(r => r.status === 'read').length)
 const delivered = computed(() => props.message.receipts.filter(r => r.status === 'read' || r.status === 'delivered').length)
+const failed = computed(() => Boolean(props.message.error || props.message.receipts.some(r => r.status === 'failed')))
+const pending = computed(() => props.message.receipts.length > 0 && props.message.receipts.every(r => r.status === 'pending'))
+const allRead = computed(() => props.message.receipts.length > 0 && read.value === props.message.receipts.length)
+const progress = computed(() => props.message.receipts.length ? read.value / props.message.receipts.length * 100 : 0)
+const label = computed(() => {
+  const counts = props.message.receipts.length
+    ? t('onlineGroups.receiptCounts', { delivered: delivered.value, read: read.value, total: props.message.receipts.length })
+    : t('onlineGroups.sent')
+  if (failed.value) return `${t('onlineGroups.sendFailed')} · ${counts}`
+  if (pending.value) return `${t('onlineGroups.receipt_pending')} · ${counts}`
+  return counts
+})
 </script>
 <template>
   <details v-if="message.receipts.length || message.error" class="online-message-status">
-    <summary :class="{ failed: message.error || message.receipts.some(r=>r.status==='failed') }">
-      <span v-if="message.error">{{ $t('onlineGroups.sendFailed') }}</span>
-      <span v-else-if="message.receipts.length && !delivered && message.receipts.every(r=>r.status==='pending')">{{ $t('onlineGroups.receipt_pending') }}</span>
-      <span v-else-if="!message.receipts.length">{{ $t('onlineGroups.sent') }}</span>
-      <span v-else>{{ $t('onlineGroups.receiptCounts', { delivered, read, total: message.receipts.length }) }}</span>
+    <summary :class="{ failed, pending, complete: allRead }" :title="label" :aria-label="label">
+      <svg class="receipt-ring" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+        <circle class="receipt-ring-track" cx="10" cy="10" r="7" stroke-width="1.6" />
+        <circle v-if="progress > 0" class="receipt-ring-progress" cx="10" cy="10" r="7" stroke-width="1.8"
+          pathLength="100" stroke-dasharray="100" :stroke-dashoffset="100 - progress" transform="rotate(-90 10 10)" />
+        <path v-if="failed" d="M10 6.5v4M10 13.1v.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+        <path v-else-if="allRead" d="m6.7 10 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
     </summary>
     <div class="receipt-list">
       <p v-if="message.error" role="alert">{{ message.error }}</p>
@@ -20,15 +37,28 @@ const delivered = computed(() => props.message.receipts.filter(r => r.status ===
       </div>
     </div>
   </details>
-  <span v-else class="online-message-status">{{ $t('onlineGroups.sent') }}</span>
+  <span v-else class="online-message-status receipt-sent" :title="label" :aria-label="label">
+    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+      <circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.6" />
+      <path d="m6.7 10 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </span>
 </template>
 <style scoped>
 @reference '../../../../tailwind.css';
-.online-message-status { @apply text-muted-foreground; align-self:center; font-size:11px; color:var(--ui-muted); max-width:100%; }
-summary { cursor:pointer; padding:3px 0; list-style:none; }
+.online-message-status { position:relative; @apply text-muted-foreground; align-self:center; font-size:11px; color:var(--ui-muted); max-width:100%; }
+summary,.receipt-sent { display:flex; align-items:center; justify-content:center; width:24px; height:24px; flex:0 0 24px; }
+summary { cursor:pointer; padding:3px; list-style:none; border-radius:50%; corner-shape:round; }
+summary:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
+.receipt-ring-track { stroke:var(--ui-muted); opacity:.3; }
+.receipt-ring-progress { stroke:var(--ui-primary); stroke-linecap:round; transition:stroke-dashoffset 220ms ease; }
+.complete { color:var(--ui-primary); }
+.pending .receipt-ring-track { stroke-dasharray:3 2; opacity:.6; }
+.failed .receipt-ring-track { stroke:currentColor; opacity:.5; }
+@media (prefers-reduced-motion:reduce) { .receipt-ring-progress { transition:none; } }
 summary::-webkit-details-marker {display:none;}
 .failed,.receipt-row .failed { color:var(--app-danger); }
-.receipt-list { min-width:220px; padding:10px 12px; margin-top:4px; border-radius:var(--ui-radius-panel); background:var(--ui-field); }
+.receipt-list { position:absolute; top:100%; right:0; z-index:30; min-width:220px; padding:10px 12px; margin-top:4px; border-radius:var(--ui-radius-panel); background:var(--ui-field); }
 .receipt-list p { margin:0 0 6px; overflow-wrap:anywhere; }
 .receipt-row { display:flex; gap:20px; justify-content:space-between; padding:4px 0; }
 .receipt-row .read { color:var(--ui-primary); }

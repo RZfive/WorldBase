@@ -1,4 +1,4 @@
-import { app, BrowserWindow, screen, session, type DownloadItem, type IpcMainInvokeEvent, type Session } from 'electron'
+import { app, BrowserWindow, nativeTheme, screen, session, type DownloadItem, type IpcMainInvokeEvent, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { networkInterfaces } from 'node:os'
@@ -638,12 +638,16 @@ export function getSnapshotsDir (): string {
 }
 
 export function createWindow (): void {
+  // Native glass must follow the app preference, including an explicit light
+  // theme while macOS itself uses dark mode.
+  nativeTheme.themeSource = mainState.settingsStore?.getThemePreference() ?? 'system'
   mainState.mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
     frame: false,
-    transparent: false,
-    backgroundColor: '#0f0f10',
+    transparent: process.platform === 'darwin',
+    backgroundColor: process.platform === 'darwin' ? '#00000000' : '#0f0f10',
+    ...(process.platform === 'darwin' ? { vibrancy: 'sidebar' as const, visualEffectState: 'active' as const } : {}),
     minWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
     minHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
     webPreferences: {

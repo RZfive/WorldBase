@@ -368,6 +368,7 @@ test('the shared chat timeline nests humans, owned agents, attachments, and curr
   assert.equal(mapped.length, 4)
   assert.equal(mapped[3].speakerName, 'Reviewer')
   const delegationBlock = mapped[3].blocks.find(block => block.kind === 'online_group_delegation')
+  assert.equal(mapped[3].speakerKind, 'agent', 'pending approval messages retain the Agent identity for icon badges')
   assert.ok(delegationBlock)
   assert.equal(delegationBlock.delegation.status, 'pending_owner_approval')
   assert.equal(delegationBlock.ownerName, 'Mac A')
@@ -489,7 +490,7 @@ test('a blocked discovery is explained where the user looks and is not announced
   const source = await readFile(new URL('../src/renderer/components/chat/layout/OnlineGroupsDialog.vue', import.meta.url), 'utf8')
   // The status row and the empty peer list both explain the failure instead of
   // claiming discovery is broadcasting or blaming the other side.
-  assert.match(source, /v-if="discoveryFailure" class="online-status-error"/)
+  assert.match(source, /v-if="[^"]*discoveryFailure" class="online-status-error"/)
   assert.match(source, /:class="\{ live: discoveryLive \}"/)
   assert.match(source, /<strong>\{\{ discoveryStatusLabel \}\}<\/strong>/)
   assert.match(source, /\{\{ discoveryFailure \|\| \$t\('onlineGroups\.noPeersHint'\) \}\}/)
@@ -1586,7 +1587,7 @@ test('the form a CLI platform joins from asks for its name first, and sends that
   // Nothing goes across while the name or the note is missing.
   assert.match(form, /tried\.value = true\n  if \(!ready\.value\) \{/)
   // The member list says on hover which platform an Agent its owner named runs on.
-  assert.match(members, /class="group-agent-kind"\s+:title="cliKindTitle\(agent\)"/)
+  assert.match(members, /class="group-agent-platform"\s+:title="cliKindTitle\(agent\)"/)
 })
 
 test('every state read replaces the marked groups, so a mark cleared in the main process leaves the list', () => {
@@ -2364,15 +2365,27 @@ test('offline peers never lock the composer, late completions preserve later dra
   assert.equal(calls.length,2);assert.equal(calls[1].files[0].dataBase64,'aGVsbG8=')
   assert.equal(timeline.value.length,2)
   inputText.value='third draft';pendingFiles.value=[{id:'keep',name:'keep.txt',filePath:'',fileType:'text',fileSizeLabel:'1 B',promptContent:'keep'}]
-  const first=JSON.parse(JSON.stringify(timeline.value[0]));const id=calls[0].options.messageId
+  const id=calls[0].options.messageId
+  const first=JSON.parse(JSON.stringify(timeline.value.find(message=>message.online.messageId===id)))
   group.messages.push({id,groupId:group.id,senderPeerId:base.identity.instanceId,senderName:'Mac A',senderRole:'',kind:'human',content:'first',attachments:[],createdAt:new Date().toISOString(),
     receipts:[{peerId:'worldbase-b',status:'read',updatedAt:''},{peerId:'worldbase-c',status:'failed',error:'offline',updatedAt:''}]})
   calls[0].resolve({group:structuredClone(group),deliveryErrors:['worldbase-c: offline'],messageId:id})
   calls[1].reject(new Error('network unavailable'));await flush();await flush()
   assert.equal(inputText.value,'third draft');assert.equal(pendingFiles.value[0].id,'keep');assert.equal(uploadFeedback.value,'')
   assert.equal(timeline.value.length,2);assert.equal(timeline.value.find(m=>m.online.messageId===id).online.receipts[0].status,'read')
+  assert.equal(timeline.value.find(m=>m.online.messageId===id).blocks.find(block=>block.kind==='content').id,first.blocks.find(block=>block.kind==='content').id,'receipt updates preserve the mounted content block')
   assert.match(timeline.value.find(m=>m.online.messageId===calls[1].options.messageId).online.error,/network unavailable/)
   chat.replyToOnlineMessage(first);assert.equal(chat.onlineReply.value.messageId,id)
+  inputText.value='reply body';pendingFiles.value=[]
+  await chat.sendOnlineGroupMessage();await flush()
+  const replyCall=calls[2]
+  assert.equal(replyCall.options.replyTo,id)
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.text,'first')
+  group.messages.push({id:replyCall.options.messageId,groupId:group.id,senderPeerId:base.identity.instanceId,senderName:'Mac A',senderRole:'',kind:'human',content:'reply body',attachments:[],createdAt:new Date().toISOString(),replyTo:id,receipts:[]})
+  replyCall.resolve({group:structuredClone(group),deliveryErrors:[],messageId:replyCall.options.messageId})
+  await flush();await flush();await chat.refreshActiveOnlineGroup()
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.messageId,id)
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.text,'first')
   visible.value=false;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,0)
   visible.value=true;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,1)
 })

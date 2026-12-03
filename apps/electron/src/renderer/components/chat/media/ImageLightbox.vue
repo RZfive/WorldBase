@@ -261,14 +261,15 @@ defineExpose({ open })
       </div>
       <div ref="lightboxBodyRef" class="image-lightbox-body" @wheel="handleLightboxWheel">
         <div class="image-lightbox-stage" :style="lightboxStageStyle">
-          <img
-            :src="lightboxImage.url"
-            class="image-lightbox-image"
-            :class="{ zoomable: lightboxZoom < 4 }"
-            :style="lightboxImageStyle"
-            @load="handleLightboxImageLoad"
-            @click.stop="handleLightboxImageClick"
-          />
+          <div class="image-lightbox-image-frame" :style="lightboxImageStyle">
+            <img
+              :src="lightboxImage.url"
+              class="image-lightbox-image"
+              :class="{ zoomable: lightboxZoom < 4 }"
+              @load="handleLightboxImageLoad"
+              @click.stop="handleLightboxImageClick"
+            />
+          </div>
         </div>
       </div>
       <div v-if="props.images.length > 1" class="image-lightbox-strip">
@@ -310,6 +311,7 @@ defineExpose({ open })
   flex-direction: column;
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
+  box-shadow: var(--ui-shadow-floating);
   @apply rounded-lg;
   overflow: hidden;
   animation: image-lightbox-enter 160ms var(--ease-out);
@@ -426,14 +428,24 @@ defineExpose({ open })
   min-height: 100%;
 }
 
+.image-lightbox-image-frame {
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: var(--ui-radius-control);
+  corner-shape: var(--ui-corner-shape);
+  border: 1px solid var(--app-border);
+  background: var(--app-panel-strong);
+}
 .image-lightbox-image {
   display: block;
+  width: 100%;
+  height: 100%;
   max-width: none;
   max-height: none;
-  @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid var(--app-border);
-  @apply [background:var(--app-panel-strong)] cursor-default;
-  transition: border-color 0.18s ease;
+  object-fit: contain;
+  border: 0;
+  border-radius: 0;
+  cursor: default;
   user-select: none;
 }
 

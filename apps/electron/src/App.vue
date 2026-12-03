@@ -2738,8 +2738,9 @@ onUnmounted(() => {
   position: relative;
   flex-direction: column;
   height: 100vh;
-  background:
-    var(--ui-canvas);
+  /* One continuous tint over native vibrancy: rail and corner cutouts must
+     share the same backdrop rather than overlapping translucent patches. */
+  background: linear-gradient(180deg, var(--app-rail-glass-top), var(--app-rail-glass-bottom));
   @apply text-foreground;
   /* Native window corners own the outer silhouette. An ancestor rounded
      clip breaks Chromium masked backdrop compositing in the chat header. */
@@ -2758,6 +2759,7 @@ onUnmounted(() => {
    * capturePage() and CDP Page.captureScreenshot can wait forever. Keep the
    * live page behind the opaque application, not outside the viewport. */
   z-index: -1;
+  clip-path: inset(0 0 0 calc(var(--dock-width) + var(--app-frame-corner-radius)));
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -2783,51 +2785,99 @@ onUnmounted(() => {
   position: relative;
   @apply [background:var(--app-main-surface)];
   border: 0;
-  /* Corner wedges below paint the outer silhouette. Rounded overflow here
-     adds an ancestor clip mask that breaks Chromium's masked backdrop fade. */
+  /* A polygon cuts real transparent corners without the rounded overflow
+     mask that interferes with Chromium's progressive header backdrop. */
+  clip-path: polygon(
+    var(--app-frame-corner-radius) 0,
+    100% 0,
+    100% 100%,
+    var(--app-frame-corner-radius) 100%,
+    calc(var(--app-frame-corner-radius) * 0.881354) calc(100% - var(--app-frame-corner-radius) * 0.000852),
+    calc(var(--app-frame-corner-radius) * 0.806472) calc(100% - var(--app-frame-corner-radius) * 0.003407),
+    calc(var(--app-frame-corner-radius) * 0.742581) calc(100% - var(--app-frame-corner-radius) * 0.007666),
+    calc(var(--app-frame-corner-radius) * 0.685138) calc(100% - var(--app-frame-corner-radius) * 0.013625),
+    calc(var(--app-frame-corner-radius) * 0.632267) calc(100% - var(--app-frame-corner-radius) * 0.021285),
+    calc(var(--app-frame-corner-radius) * 0.582978) calc(100% - var(--app-frame-corner-radius) * 0.030643),
+    calc(var(--app-frame-corner-radius) * 0.536677) calc(100% - var(--app-frame-corner-radius) * 0.041698),
+    calc(var(--app-frame-corner-radius) * 0.492982) calc(100% - var(--app-frame-corner-radius) * 0.054446),
+    calc(var(--app-frame-corner-radius) * 0.451632) calc(100% - var(--app-frame-corner-radius) * 0.068886),
+    calc(var(--app-frame-corner-radius) * 0.412444) calc(100% - var(--app-frame-corner-radius) * 0.085017),
+    calc(var(--app-frame-corner-radius) * 0.375286) calc(100% - var(--app-frame-corner-radius) * 0.102837),
+    calc(var(--app-frame-corner-radius) * 0.340062) calc(100% - var(--app-frame-corner-radius) * 0.122347),
+    calc(var(--app-frame-corner-radius) * 0.306702) calc(100% - var(--app-frame-corner-radius) * 0.143548),
+    calc(var(--app-frame-corner-radius) * 0.275153) calc(100% - var(--app-frame-corner-radius) * 0.166443),
+    calc(var(--app-frame-corner-radius) * 0.245377) calc(100% - var(--app-frame-corner-radius) * 0.191040),
+    calc(var(--app-frame-corner-radius) * 0.217346) calc(100% - var(--app-frame-corner-radius) * 0.217346),
+    calc(var(--app-frame-corner-radius) * 0.191040) calc(100% - var(--app-frame-corner-radius) * 0.245377),
+    calc(var(--app-frame-corner-radius) * 0.166443) calc(100% - var(--app-frame-corner-radius) * 0.275153),
+    calc(var(--app-frame-corner-radius) * 0.143548) calc(100% - var(--app-frame-corner-radius) * 0.306702),
+    calc(var(--app-frame-corner-radius) * 0.122347) calc(100% - var(--app-frame-corner-radius) * 0.340062),
+    calc(var(--app-frame-corner-radius) * 0.102837) calc(100% - var(--app-frame-corner-radius) * 0.375286),
+    calc(var(--app-frame-corner-radius) * 0.085017) calc(100% - var(--app-frame-corner-radius) * 0.412444),
+    calc(var(--app-frame-corner-radius) * 0.068886) calc(100% - var(--app-frame-corner-radius) * 0.451632),
+    calc(var(--app-frame-corner-radius) * 0.054446) calc(100% - var(--app-frame-corner-radius) * 0.492982),
+    calc(var(--app-frame-corner-radius) * 0.041698) calc(100% - var(--app-frame-corner-radius) * 0.536677),
+    calc(var(--app-frame-corner-radius) * 0.030643) calc(100% - var(--app-frame-corner-radius) * 0.582978),
+    calc(var(--app-frame-corner-radius) * 0.021285) calc(100% - var(--app-frame-corner-radius) * 0.632267),
+    calc(var(--app-frame-corner-radius) * 0.013625) calc(100% - var(--app-frame-corner-radius) * 0.685138),
+    calc(var(--app-frame-corner-radius) * 0.007666) calc(100% - var(--app-frame-corner-radius) * 0.742581),
+    calc(var(--app-frame-corner-radius) * 0.003407) calc(100% - var(--app-frame-corner-radius) * 0.806472),
+    calc(var(--app-frame-corner-radius) * 0.000852) calc(100% - var(--app-frame-corner-radius) * 0.881354),
+    calc(var(--app-frame-corner-radius) * 0.000000) calc(100% - var(--app-frame-corner-radius) * 1.000000),
+    calc(var(--app-frame-corner-radius) * 0.000000) calc(var(--app-frame-corner-radius) * 1.000000),
+    calc(var(--app-frame-corner-radius) * 0.000852) calc(var(--app-frame-corner-radius) * 0.881354),
+    calc(var(--app-frame-corner-radius) * 0.003407) calc(var(--app-frame-corner-radius) * 0.806472),
+    calc(var(--app-frame-corner-radius) * 0.007666) calc(var(--app-frame-corner-radius) * 0.742581),
+    calc(var(--app-frame-corner-radius) * 0.013625) calc(var(--app-frame-corner-radius) * 0.685138),
+    calc(var(--app-frame-corner-radius) * 0.021285) calc(var(--app-frame-corner-radius) * 0.632267),
+    calc(var(--app-frame-corner-radius) * 0.030643) calc(var(--app-frame-corner-radius) * 0.582978),
+    calc(var(--app-frame-corner-radius) * 0.041698) calc(var(--app-frame-corner-radius) * 0.536677),
+    calc(var(--app-frame-corner-radius) * 0.054446) calc(var(--app-frame-corner-radius) * 0.492982),
+    calc(var(--app-frame-corner-radius) * 0.068886) calc(var(--app-frame-corner-radius) * 0.451632),
+    calc(var(--app-frame-corner-radius) * 0.085017) calc(var(--app-frame-corner-radius) * 0.412444),
+    calc(var(--app-frame-corner-radius) * 0.102837) calc(var(--app-frame-corner-radius) * 0.375286),
+    calc(var(--app-frame-corner-radius) * 0.122347) calc(var(--app-frame-corner-radius) * 0.340062),
+    calc(var(--app-frame-corner-radius) * 0.143548) calc(var(--app-frame-corner-radius) * 0.306702),
+    calc(var(--app-frame-corner-radius) * 0.166443) calc(var(--app-frame-corner-radius) * 0.275153),
+    calc(var(--app-frame-corner-radius) * 0.191040) calc(var(--app-frame-corner-radius) * 0.245377),
+    calc(var(--app-frame-corner-radius) * 0.217346) calc(var(--app-frame-corner-radius) * 0.217346),
+    calc(var(--app-frame-corner-radius) * 0.245377) calc(var(--app-frame-corner-radius) * 0.191040),
+    calc(var(--app-frame-corner-radius) * 0.275153) calc(var(--app-frame-corner-radius) * 0.166443),
+    calc(var(--app-frame-corner-radius) * 0.306702) calc(var(--app-frame-corner-radius) * 0.143548),
+    calc(var(--app-frame-corner-radius) * 0.340062) calc(var(--app-frame-corner-radius) * 0.122347),
+    calc(var(--app-frame-corner-radius) * 0.375286) calc(var(--app-frame-corner-radius) * 0.102837),
+    calc(var(--app-frame-corner-radius) * 0.412444) calc(var(--app-frame-corner-radius) * 0.085017),
+    calc(var(--app-frame-corner-radius) * 0.451632) calc(var(--app-frame-corner-radius) * 0.068886),
+    calc(var(--app-frame-corner-radius) * 0.492982) calc(var(--app-frame-corner-radius) * 0.054446),
+    calc(var(--app-frame-corner-radius) * 0.536677) calc(var(--app-frame-corner-radius) * 0.041698),
+    calc(var(--app-frame-corner-radius) * 0.582978) calc(var(--app-frame-corner-radius) * 0.030643),
+    calc(var(--app-frame-corner-radius) * 0.632267) calc(var(--app-frame-corner-radius) * 0.021285),
+    calc(var(--app-frame-corner-radius) * 0.685138) calc(var(--app-frame-corner-radius) * 0.013625),
+    calc(var(--app-frame-corner-radius) * 0.742581) calc(var(--app-frame-corner-radius) * 0.007666),
+    calc(var(--app-frame-corner-radius) * 0.806472) calc(var(--app-frame-corner-radius) * 0.003407),
+    calc(var(--app-frame-corner-radius) * 0.881354) calc(var(--app-frame-corner-radius) * 0.000852),
+    calc(var(--app-frame-corner-radius) * 1.000000) calc(var(--app-frame-corner-radius) * 0.000000));
   border-radius: 0;
 }
 
-.app-layout::before {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: var(--dock-width);
-  width: var(--app-frame-corner-radius);
-  height: var(--app-frame-corner-radius);
-  z-index: 50;
-  background: radial-gradient(circle at top right, transparent 0 calc(var(--app-frame-corner-radius) - 0.5px), var(--ui-surface) var(--app-frame-corner-radius));
-  pointer-events: none;
+/* The chat header must have no clipped ancestor: Chromium otherwise turns
+   its masked backdrop fade into a hard horizontal edge. Only the opaque
+   sidebar surface owns the two native-glass corner cutouts. */
+.main-content:has(> .chat-shell-full) {
+  background: linear-gradient(to right, transparent var(--app-frame-corner-radius), var(--app-main-surface) var(--app-frame-corner-radius));
+  clip-path: none;
 }
 
-/* Paint the tiny outer corner above composited scroll/blur layers. This
-   avoids an ancestor mask interfering with the header's backdrop fade. */
-.app-layout::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: var(--dock-width);
-  width: var(--app-frame-corner-radius);
-  height: var(--app-frame-corner-radius);
-  z-index: 50;
-  background: radial-gradient(circle at bottom right, transparent 0 calc(var(--app-frame-corner-radius) - 0.5px), var(--ui-surface) var(--app-frame-corner-radius));
-  pointer-events: none;
+.chat-shell-full :deep(.conversation-sidebar-shell:not(.collapsed)),
+.chat-shell-full :deep(.conv-sidebar) {
+  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
 }
 
-@supports (corner-shape: superellipse(1.5)) {
-  .app-layout::before,
-  .app-layout::after {
-    background: var(--ui-surface);
-    mask-image: var(--ui-corner-cutout);
-    mask-size: 100% 100%;
-    mask-repeat: no-repeat;
-    corner-shape: round;
-  }
-  .app-layout::before { transform: scaleY(-1); }
-}
-
-.chat-shell {
-  min-height: 0;
+/* With the list collapsed, clip the message surface only. The header remains
+   a sibling so its backdrop layers can still sample and taper naturally. */
+.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .chat-main) {
+  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
+  overflow: hidden;
 }
 
 .chat-shell-body,
