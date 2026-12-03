@@ -125,6 +125,7 @@ test('every call the window makes is one RPC with the same arguments in the same
     // The files were left out: the harness is given an empty array where the
     // old handler had a default parameter.
     ['onlineGroups:sendMessage', ['group-1', 'hello'], 'onlineGroups.sendMessage', ['group-1', 'hello', []]],
+    ['onlineGroups:setMessageReaction', ['group-1', 'message-1', '👍', true], 'onlineGroups.setMessageReaction', ['group-1', 'message-1', '👍', true]],
     ['onlineGroups:sync', ['group-1'], 'onlineGroups.sync', ['group-1']],
     ['onlineGroups:decideDelegation', ['group-1', 'delegation-1', false], 'onlineGroups.decideDelegation', ['group-1', 'delegation-1', false]],
     ['onlineGroups:runAgentMessage', ['group-1', 'member-1', 'summarize'], 'onlineGroups.runAgentMessage', ['group-1', 'member-1', 'summarize']],
@@ -159,11 +160,11 @@ test('every call the window makes is one RPC with the same arguments in the same
   assert.deepEqual(calls[0].params[0], input)
 })
 
-test('the table holds the 26 calls, each with its own channel, and nothing else answers one', async () => {
+test('the table holds the 27 calls, each with its own channel, and nothing else answers one', async () => {
   const channels = ONLINE_GROUP_IPC_ROUTES.map(route => route.channel)
-  assert.equal(channels.length, 26)
-  assert.equal(new Set(channels).size, 26)
-  assert.equal(new Set(ONLINE_GROUP_IPC_ROUTES.map(route => route.action)).size, 26)
+  assert.equal(channels.length, 27)
+  assert.equal(new Set(channels).size, 27)
+  assert.equal(new Set(ONLINE_GROUP_IPC_ROUTES.map(route => route.action)).size, 27)
   assert.equal(onlineGroupsMethod('sendMessage'), 'onlineGroups.sendMessage')
   assert.equal(onlineGroupIpcRoute('onlineGroups:acknowledge-peer')?.action, 'acknowledgePeer')
   assert.equal(onlineGroupIpcRoute('im:listConnectors'), null)
@@ -175,7 +176,7 @@ test('the table holds the 26 calls, each with its own channel, and nothing else 
     fs.readFile(new URL('../electron/main-process/ipc.ts', import.meta.url), 'utf8')
   ])
   const invoked = [...preload.matchAll(/ipcRenderer\.invoke\('(onlineGroups:[^']+)'/g)].map(match => match[1])
-  assert.equal(invoked.length, 26)
+  assert.equal(invoked.length, 27)
   assert.deepEqual([...invoked].sort(), [...channels].sort())
   assert.equal(/ipcMain\.handle\(\s*['"`]onlineGroups:/.test(ipc), false)
   assert.match(ipc, /for \(const \{ channel, listener \} of onlineGroupIpcListeners\(callOnlineGroups\)\)/)

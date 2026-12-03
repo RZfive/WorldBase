@@ -2566,6 +2566,8 @@ onUnmounted(() => {
                   :title="appState.kind === 'project' ? (runningApps.get(appId)?.name || appId) : (browserApps.get(appId)?.name || appId)"
                   :icon="appState.kind === 'project' ? runningApps.get(appId)?.icon : browserApps.get(appId)?.icon"
                   :hide-bar="appState.kind === 'project'"
+                  :closable="appState.kind === 'browser'"
+                  @close="closeDockApp(appId)"
                   class="embedded-browser-view"
                   @state-change="handleBrowserAppStateChange"
                   @context-menu="showBrowserAppCtx"
@@ -2738,7 +2740,7 @@ onUnmounted(() => {
   --dock-accent-glow: var(--app-accent-glow);
   --dock-width: 56px;
   --dock-top-inset: 86px;
-  --app-frame-corner-radius: var(--ui-radius-card);
+  --app-frame-corner-radius: 16px;
   display: flex;
   position: relative;
   flex-direction: column;
@@ -2797,70 +2799,70 @@ onUnmounted(() => {
     100% 0,
     100% 100%,
     var(--app-frame-corner-radius) 100%,
-    calc(var(--app-frame-corner-radius) * 0.881354) calc(100% - var(--app-frame-corner-radius) * 0.000852),
-    calc(var(--app-frame-corner-radius) * 0.806472) calc(100% - var(--app-frame-corner-radius) * 0.003407),
-    calc(var(--app-frame-corner-radius) * 0.742581) calc(100% - var(--app-frame-corner-radius) * 0.007666),
-    calc(var(--app-frame-corner-radius) * 0.685138) calc(100% - var(--app-frame-corner-radius) * 0.013625),
-    calc(var(--app-frame-corner-radius) * 0.632267) calc(100% - var(--app-frame-corner-radius) * 0.021285),
-    calc(var(--app-frame-corner-radius) * 0.582978) calc(100% - var(--app-frame-corner-radius) * 0.030643),
-    calc(var(--app-frame-corner-radius) * 0.536677) calc(100% - var(--app-frame-corner-radius) * 0.041698),
-    calc(var(--app-frame-corner-radius) * 0.492982) calc(100% - var(--app-frame-corner-radius) * 0.054446),
-    calc(var(--app-frame-corner-radius) * 0.451632) calc(100% - var(--app-frame-corner-radius) * 0.068886),
-    calc(var(--app-frame-corner-radius) * 0.412444) calc(100% - var(--app-frame-corner-radius) * 0.085017),
-    calc(var(--app-frame-corner-radius) * 0.375286) calc(100% - var(--app-frame-corner-radius) * 0.102837),
-    calc(var(--app-frame-corner-radius) * 0.340062) calc(100% - var(--app-frame-corner-radius) * 0.122347),
-    calc(var(--app-frame-corner-radius) * 0.306702) calc(100% - var(--app-frame-corner-radius) * 0.143548),
-    calc(var(--app-frame-corner-radius) * 0.275153) calc(100% - var(--app-frame-corner-radius) * 0.166443),
-    calc(var(--app-frame-corner-radius) * 0.245377) calc(100% - var(--app-frame-corner-radius) * 0.191040),
-    calc(var(--app-frame-corner-radius) * 0.217346) calc(100% - var(--app-frame-corner-radius) * 0.217346),
-    calc(var(--app-frame-corner-radius) * 0.191040) calc(100% - var(--app-frame-corner-radius) * 0.245377),
-    calc(var(--app-frame-corner-radius) * 0.166443) calc(100% - var(--app-frame-corner-radius) * 0.275153),
-    calc(var(--app-frame-corner-radius) * 0.143548) calc(100% - var(--app-frame-corner-radius) * 0.306702),
-    calc(var(--app-frame-corner-radius) * 0.122347) calc(100% - var(--app-frame-corner-radius) * 0.340062),
-    calc(var(--app-frame-corner-radius) * 0.102837) calc(100% - var(--app-frame-corner-radius) * 0.375286),
-    calc(var(--app-frame-corner-radius) * 0.085017) calc(100% - var(--app-frame-corner-radius) * 0.412444),
-    calc(var(--app-frame-corner-radius) * 0.068886) calc(100% - var(--app-frame-corner-radius) * 0.451632),
-    calc(var(--app-frame-corner-radius) * 0.054446) calc(100% - var(--app-frame-corner-radius) * 0.492982),
-    calc(var(--app-frame-corner-radius) * 0.041698) calc(100% - var(--app-frame-corner-radius) * 0.536677),
-    calc(var(--app-frame-corner-radius) * 0.030643) calc(100% - var(--app-frame-corner-radius) * 0.582978),
-    calc(var(--app-frame-corner-radius) * 0.021285) calc(100% - var(--app-frame-corner-radius) * 0.632267),
-    calc(var(--app-frame-corner-radius) * 0.013625) calc(100% - var(--app-frame-corner-radius) * 0.685138),
-    calc(var(--app-frame-corner-radius) * 0.007666) calc(100% - var(--app-frame-corner-radius) * 0.742581),
-    calc(var(--app-frame-corner-radius) * 0.003407) calc(100% - var(--app-frame-corner-radius) * 0.806472),
-    calc(var(--app-frame-corner-radius) * 0.000852) calc(100% - var(--app-frame-corner-radius) * 0.881354),
+    calc(var(--app-frame-corner-radius) * 0.950932) calc(100% - var(--app-frame-corner-radius) * 0.001205),
+    calc(var(--app-frame-corner-radius) * 0.901983) calc(100% - var(--app-frame-corner-radius) * 0.004815),
+    calc(var(--app-frame-corner-radius) * 0.853270) calc(100% - var(--app-frame-corner-radius) * 0.010824),
+    calc(var(--app-frame-corner-radius) * 0.804910) calc(100% - var(--app-frame-corner-radius) * 0.019214),
+    calc(var(--app-frame-corner-radius) * 0.757020) calc(100% - var(--app-frame-corner-radius) * 0.029968),
+    calc(var(--app-frame-corner-radius) * 0.709716) calc(100% - var(--app-frame-corner-radius) * 0.043059),
+    calc(var(--app-frame-corner-radius) * 0.663110) calc(100% - var(--app-frame-corner-radius) * 0.058456),
+    calc(var(--app-frame-corner-radius) * 0.617316) calc(100% - var(--app-frame-corner-radius) * 0.076121),
+    calc(var(--app-frame-corner-radius) * 0.572445) calc(100% - var(--app-frame-corner-radius) * 0.096010),
+    calc(var(--app-frame-corner-radius) * 0.528604) calc(100% - var(--app-frame-corner-radius) * 0.118079),
+    calc(var(--app-frame-corner-radius) * 0.485898) calc(100% - var(--app-frame-corner-radius) * 0.142271),
+    calc(var(--app-frame-corner-radius) * 0.444430) calc(100% - var(--app-frame-corner-radius) * 0.168530),
+    calc(var(--app-frame-corner-radius) * 0.404301) calc(100% - var(--app-frame-corner-radius) * 0.196793),
+    calc(var(--app-frame-corner-radius) * 0.365607) calc(100% - var(--app-frame-corner-radius) * 0.226989),
+    calc(var(--app-frame-corner-radius) * 0.328441) calc(100% - var(--app-frame-corner-radius) * 0.259050),
+    calc(var(--app-frame-corner-radius) * 0.292893) calc(100% - var(--app-frame-corner-radius) * 0.292893),
+    calc(var(--app-frame-corner-radius) * 0.259050) calc(100% - var(--app-frame-corner-radius) * 0.328441),
+    calc(var(--app-frame-corner-radius) * 0.226989) calc(100% - var(--app-frame-corner-radius) * 0.365607),
+    calc(var(--app-frame-corner-radius) * 0.196793) calc(100% - var(--app-frame-corner-radius) * 0.404301),
+    calc(var(--app-frame-corner-radius) * 0.168530) calc(100% - var(--app-frame-corner-radius) * 0.444430),
+    calc(var(--app-frame-corner-radius) * 0.142271) calc(100% - var(--app-frame-corner-radius) * 0.485898),
+    calc(var(--app-frame-corner-radius) * 0.118079) calc(100% - var(--app-frame-corner-radius) * 0.528604),
+    calc(var(--app-frame-corner-radius) * 0.096010) calc(100% - var(--app-frame-corner-radius) * 0.572445),
+    calc(var(--app-frame-corner-radius) * 0.076121) calc(100% - var(--app-frame-corner-radius) * 0.617316),
+    calc(var(--app-frame-corner-radius) * 0.058456) calc(100% - var(--app-frame-corner-radius) * 0.663110),
+    calc(var(--app-frame-corner-radius) * 0.043059) calc(100% - var(--app-frame-corner-radius) * 0.709716),
+    calc(var(--app-frame-corner-radius) * 0.029968) calc(100% - var(--app-frame-corner-radius) * 0.757020),
+    calc(var(--app-frame-corner-radius) * 0.019214) calc(100% - var(--app-frame-corner-radius) * 0.804910),
+    calc(var(--app-frame-corner-radius) * 0.010824) calc(100% - var(--app-frame-corner-radius) * 0.853270),
+    calc(var(--app-frame-corner-radius) * 0.004815) calc(100% - var(--app-frame-corner-radius) * 0.901983),
+    calc(var(--app-frame-corner-radius) * 0.001205) calc(100% - var(--app-frame-corner-radius) * 0.950932),
     calc(var(--app-frame-corner-radius) * 0.000000) calc(100% - var(--app-frame-corner-radius) * 1.000000),
     calc(var(--app-frame-corner-radius) * 0.000000) calc(var(--app-frame-corner-radius) * 1.000000),
-    calc(var(--app-frame-corner-radius) * 0.000852) calc(var(--app-frame-corner-radius) * 0.881354),
-    calc(var(--app-frame-corner-radius) * 0.003407) calc(var(--app-frame-corner-radius) * 0.806472),
-    calc(var(--app-frame-corner-radius) * 0.007666) calc(var(--app-frame-corner-radius) * 0.742581),
-    calc(var(--app-frame-corner-radius) * 0.013625) calc(var(--app-frame-corner-radius) * 0.685138),
-    calc(var(--app-frame-corner-radius) * 0.021285) calc(var(--app-frame-corner-radius) * 0.632267),
-    calc(var(--app-frame-corner-radius) * 0.030643) calc(var(--app-frame-corner-radius) * 0.582978),
-    calc(var(--app-frame-corner-radius) * 0.041698) calc(var(--app-frame-corner-radius) * 0.536677),
-    calc(var(--app-frame-corner-radius) * 0.054446) calc(var(--app-frame-corner-radius) * 0.492982),
-    calc(var(--app-frame-corner-radius) * 0.068886) calc(var(--app-frame-corner-radius) * 0.451632),
-    calc(var(--app-frame-corner-radius) * 0.085017) calc(var(--app-frame-corner-radius) * 0.412444),
-    calc(var(--app-frame-corner-radius) * 0.102837) calc(var(--app-frame-corner-radius) * 0.375286),
-    calc(var(--app-frame-corner-radius) * 0.122347) calc(var(--app-frame-corner-radius) * 0.340062),
-    calc(var(--app-frame-corner-radius) * 0.143548) calc(var(--app-frame-corner-radius) * 0.306702),
-    calc(var(--app-frame-corner-radius) * 0.166443) calc(var(--app-frame-corner-radius) * 0.275153),
-    calc(var(--app-frame-corner-radius) * 0.191040) calc(var(--app-frame-corner-radius) * 0.245377),
-    calc(var(--app-frame-corner-radius) * 0.217346) calc(var(--app-frame-corner-radius) * 0.217346),
-    calc(var(--app-frame-corner-radius) * 0.245377) calc(var(--app-frame-corner-radius) * 0.191040),
-    calc(var(--app-frame-corner-radius) * 0.275153) calc(var(--app-frame-corner-radius) * 0.166443),
-    calc(var(--app-frame-corner-radius) * 0.306702) calc(var(--app-frame-corner-radius) * 0.143548),
-    calc(var(--app-frame-corner-radius) * 0.340062) calc(var(--app-frame-corner-radius) * 0.122347),
-    calc(var(--app-frame-corner-radius) * 0.375286) calc(var(--app-frame-corner-radius) * 0.102837),
-    calc(var(--app-frame-corner-radius) * 0.412444) calc(var(--app-frame-corner-radius) * 0.085017),
-    calc(var(--app-frame-corner-radius) * 0.451632) calc(var(--app-frame-corner-radius) * 0.068886),
-    calc(var(--app-frame-corner-radius) * 0.492982) calc(var(--app-frame-corner-radius) * 0.054446),
-    calc(var(--app-frame-corner-radius) * 0.536677) calc(var(--app-frame-corner-radius) * 0.041698),
-    calc(var(--app-frame-corner-radius) * 0.582978) calc(var(--app-frame-corner-radius) * 0.030643),
-    calc(var(--app-frame-corner-radius) * 0.632267) calc(var(--app-frame-corner-radius) * 0.021285),
-    calc(var(--app-frame-corner-radius) * 0.685138) calc(var(--app-frame-corner-radius) * 0.013625),
-    calc(var(--app-frame-corner-radius) * 0.742581) calc(var(--app-frame-corner-radius) * 0.007666),
-    calc(var(--app-frame-corner-radius) * 0.806472) calc(var(--app-frame-corner-radius) * 0.003407),
-    calc(var(--app-frame-corner-radius) * 0.881354) calc(var(--app-frame-corner-radius) * 0.000852),
+    calc(var(--app-frame-corner-radius) * 0.001205) calc(var(--app-frame-corner-radius) * 0.950932),
+    calc(var(--app-frame-corner-radius) * 0.004815) calc(var(--app-frame-corner-radius) * 0.901983),
+    calc(var(--app-frame-corner-radius) * 0.010824) calc(var(--app-frame-corner-radius) * 0.853270),
+    calc(var(--app-frame-corner-radius) * 0.019214) calc(var(--app-frame-corner-radius) * 0.804910),
+    calc(var(--app-frame-corner-radius) * 0.029968) calc(var(--app-frame-corner-radius) * 0.757020),
+    calc(var(--app-frame-corner-radius) * 0.043059) calc(var(--app-frame-corner-radius) * 0.709716),
+    calc(var(--app-frame-corner-radius) * 0.058456) calc(var(--app-frame-corner-radius) * 0.663110),
+    calc(var(--app-frame-corner-radius) * 0.076121) calc(var(--app-frame-corner-radius) * 0.617316),
+    calc(var(--app-frame-corner-radius) * 0.096010) calc(var(--app-frame-corner-radius) * 0.572445),
+    calc(var(--app-frame-corner-radius) * 0.118079) calc(var(--app-frame-corner-radius) * 0.528604),
+    calc(var(--app-frame-corner-radius) * 0.142271) calc(var(--app-frame-corner-radius) * 0.485898),
+    calc(var(--app-frame-corner-radius) * 0.168530) calc(var(--app-frame-corner-radius) * 0.444430),
+    calc(var(--app-frame-corner-radius) * 0.196793) calc(var(--app-frame-corner-radius) * 0.404301),
+    calc(var(--app-frame-corner-radius) * 0.226989) calc(var(--app-frame-corner-radius) * 0.365607),
+    calc(var(--app-frame-corner-radius) * 0.259050) calc(var(--app-frame-corner-radius) * 0.328441),
+    calc(var(--app-frame-corner-radius) * 0.292893) calc(var(--app-frame-corner-radius) * 0.292893),
+    calc(var(--app-frame-corner-radius) * 0.328441) calc(var(--app-frame-corner-radius) * 0.259050),
+    calc(var(--app-frame-corner-radius) * 0.365607) calc(var(--app-frame-corner-radius) * 0.226989),
+    calc(var(--app-frame-corner-radius) * 0.404301) calc(var(--app-frame-corner-radius) * 0.196793),
+    calc(var(--app-frame-corner-radius) * 0.444430) calc(var(--app-frame-corner-radius) * 0.168530),
+    calc(var(--app-frame-corner-radius) * 0.485898) calc(var(--app-frame-corner-radius) * 0.142271),
+    calc(var(--app-frame-corner-radius) * 0.528604) calc(var(--app-frame-corner-radius) * 0.118079),
+    calc(var(--app-frame-corner-radius) * 0.572445) calc(var(--app-frame-corner-radius) * 0.096010),
+    calc(var(--app-frame-corner-radius) * 0.617316) calc(var(--app-frame-corner-radius) * 0.076121),
+    calc(var(--app-frame-corner-radius) * 0.663110) calc(var(--app-frame-corner-radius) * 0.058456),
+    calc(var(--app-frame-corner-radius) * 0.709716) calc(var(--app-frame-corner-radius) * 0.043059),
+    calc(var(--app-frame-corner-radius) * 0.757020) calc(var(--app-frame-corner-radius) * 0.029968),
+    calc(var(--app-frame-corner-radius) * 0.804910) calc(var(--app-frame-corner-radius) * 0.019214),
+    calc(var(--app-frame-corner-radius) * 0.853270) calc(var(--app-frame-corner-radius) * 0.010824),
+    calc(var(--app-frame-corner-radius) * 0.901983) calc(var(--app-frame-corner-radius) * 0.004815),
+    calc(var(--app-frame-corner-radius) * 0.950932) calc(var(--app-frame-corner-radius) * 0.001205),
     calc(var(--app-frame-corner-radius) * 1.000000) calc(var(--app-frame-corner-radius) * 0.000000));
   border-radius: 0;
 }
@@ -2876,6 +2878,7 @@ onUnmounted(() => {
    backdrop can still sample and taper without a clipped ancestor. */
 .chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .chat-main) {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
+  corner-shape: round;
   overflow: hidden;
 }
 
@@ -2893,15 +2896,15 @@ onUnmounted(() => {
   display: flex;
   height: 100%;
   width: 100%;
+  background: var(--app-chat-canvas);
+  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
+  corner-shape: round;
 }
 
 .chat-shell-full .chat-shell-body {
   display: flex;
   min-width: 0;
   width: 100%;
-  background: var(--app-chat-canvas);
-  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
-  corner-shape: round;
 }
 
 .chat-shell-full .chat-shell-body,

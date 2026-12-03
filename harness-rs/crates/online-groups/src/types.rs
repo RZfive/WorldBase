@@ -460,10 +460,24 @@ pub struct MessageReceipt {
     pub error: Option<String>,
 }
 
+pub const REACTION_EMOJI: [&str; 8] = ["👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "🔥"];
+
+/// A peer owns its reaction register; inactive records prevent stale copies resurrecting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageReaction {
+    pub peer_id: String,
+    pub emoji: String,
+    pub active: bool,
+    pub revision: u64,
+}
+
 /// One message of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<MessageReaction>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<MessageReceipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -992,6 +1006,27 @@ fn positions<T>(rows: &[T], key: impl Fn(&T) -> &str) -> std::collections::HashM
 /// it is written. A message that was stamped years ahead used to stay the
 /// newest in the group for as long as it was kept, so that once the group was
 /// full every message said after it was the oldest, and the one dropped.
+pub(crate) fn merge_reaction(
+    reactions: &mut Vec<MessageReaction>,
+    incoming: MessageReaction,
+) -> bool {
+    if let Some(current) = reactions
+        .iter_mut()
+        .find(|r| r.peer_id == incoming.peer_id && r.emoji == incoming.emoji)
+    {
+        if incoming.revision <= current.revision {
+            return false;
+        }
+        *current = incoming;
+    } else {
+        if reactions.len() >= MAX_MEMBERS_PER_GROUP * REACTION_EMOJI.len() {
+            return false;
+        }
+        reactions.push(incoming);
+    }
+    true
+}
+
 pub(crate) fn merge_messages(existing: &[Message], incoming: &[Message]) -> Vec<Message> {
     let mut merged: Vec<Message> = existing.to_vec();
     let mut known: std::collections::HashSet<String> =

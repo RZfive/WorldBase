@@ -1371,6 +1371,7 @@ interface ElectronAPI {
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroup>
   decideOnlineGroupDelegation: (groupId: string, delegationId: string, approved: boolean) => Promise<OnlineGroup>
   runOnlineGroupAgentMessage: (groupId: string, agentMemberId: string, prompt: string) => Promise<OnlineGroupSendResult>
+  setOnlineGroupMessageReaction: (groupId: string, messageId: string, emoji: string, active: boolean) => Promise<{ok: boolean; deliveryErrors: number}>
   markOnlineGroupMessagesRead: (groupId: string, messageIds: string[]) => Promise<{ ok: boolean }>
   readOnlineGroupAttachment: (groupId: string, attachmentId: string) => Promise<{ name: string; mimeType: string; dataBase64: string }>
   readOnlineGroupFile: (filePath: string, name?: string, mimeType?: string) => Promise<{ name: string; mimeType: string; size: number; dataBase64: string }>

@@ -659,6 +659,8 @@ export function createWindow (): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      // Chromium/AppKit own trackpad phases, momentum and elastic scrolling.
+      scrollBounce: process.platform === 'darwin',
       webviewTag: true
     }
   })

@@ -728,7 +728,7 @@ fn merge_copy(latest: &mut GroupRecord, remote: &Value, copy_of: &str, self_id: 
         return false;
     };
     let before_owner_name = latest.owner_name.clone();
-    let before_messages = latest.messages.len();
+    let before_messages = latest.messages.clone();
     let before_members = latest.members.clone();
     let before_delegations = latest.delegations.clone();
 
@@ -843,7 +843,17 @@ fn merge_copy(latest: &mut GroupRecord, remote: &Value, copy_of: &str, self_id: 
     // change that message's file for everybody who reads it from here on.
     // Nobody is waiting on an answer to a copy, so the message is left out
     // quietly and the rest of the copy is taken.
-    let messages = messages_without_reused_ids(&latest.messages, &copy.messages);
+    let mut messages = messages_without_reused_ids(&latest.messages, &copy.messages);
+    for message in &copy.messages {
+        if let Some(existing) = latest.messages.iter_mut().find(|m| m.id == message.id) {
+            for reaction in message.reactions.iter().filter(|r| r.peer_id == copy_of) {
+                merge_reaction(&mut existing.reactions, reaction.clone());
+            }
+        }
+    }
+    for message in &mut messages {
+        message.reactions.retain(|r| r.peer_id == copy_of);
+    }
     latest.messages = merge_messages(&latest.messages, &messages);
     // A task held here is not said over by a copy, only moved on in status
     // (`merge_delegations`). One not held here is taken only where the roster
@@ -946,7 +956,7 @@ fn merge_copy(latest: &mut GroupRecord, remote: &Value, copy_of: &str, self_id: 
         }
     }
     changed
-        || latest.messages.len() != before_messages
+        || latest.messages != before_messages
         || latest.members != before_members
         || latest.delegations != before_delegations
         || latest.owner_name != before_owner_name

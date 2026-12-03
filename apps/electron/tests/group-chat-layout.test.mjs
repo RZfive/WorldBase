@@ -95,10 +95,11 @@ test('the sidebar and collapsed chat keep their glass corners rounded', async ()
 
 test('online read receipts open on hover without a click toggle', async () => {
   const source = await readFile(onlineMessageStatusUrl, 'utf8')
-  assert.match(source, /class="receipt-trigger"[^>]*role="img"/)
-  assert.doesNotMatch(source, /<details|<summary/)
-  assert.match(source, /\.online-message-status:hover \.receipt-list,[\s\S]*?visibility:\s*visible/)
-  assert.match(source, /\.online-message-status:hover \.receipt-list,[\s\S]*?pointer-events:\s*auto/)
+  assert.match(source, /<button type="button" class="receipt-trigger"/)
+  assert.match(source, /<PopoverAnchor as-child>/)
+  assert.doesNotMatch(source, /<PopoverTrigger/)
+  assert.match(source, /@mouseenter="showReceipts"/)
+  assert.match(source, /@mouseleave="hideReceipts"/)
 })
 
 test('the title row spans the member list and the settings drawer stays under it', async () => {

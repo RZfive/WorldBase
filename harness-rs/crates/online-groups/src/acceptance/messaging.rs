@@ -1028,3 +1028,118 @@ async fn delivery_and_read_receipts_are_per_authenticated_member_and_read_never_
     );
     assert!(a.group_file(&group)["messages"][0]["receipts"].is_array());
 }
+
+#[tokio::test]
+async fn reactions_sync_toggle_persist_and_reject_spoofed_authors() {
+    let network = Network::new();
+    let a = network.node("reaction-a");
+    let b = network.node("reaction-b");
+    let c = network.node("reaction-c");
+    let made = a.call("create", json!([{"name":"Reactions"}])).await;
+    let group = text(&made, "id").to_string();
+    invite_into(&a, &b, &group, "").await;
+    invite_into(&a, &c, &group, "").await;
+    a.call("sendMessage", json!([&group, "hello", []])).await;
+    let id = said_on(&a, &group, "hello").id;
+    for node in [&b, &c] {
+        node.call("setMessageReaction", json!([&group, &id, "👍", true]))
+            .await;
+    }
+    // Repeating a desired state is idempotent, not another vote.
+    b.call("setMessageReaction", json!([&group, &id, "👍", true]))
+        .await;
+    for node in [&a, &b, &c] {
+        let message = said_on(node, &group, "hello");
+        assert_eq!(message.reactions.iter().filter(|r| r.active).count(), 2);
+    }
+    b.call("setMessageReaction", json!([&group, &id, "👍", false]))
+        .await;
+    let token = a.the_group(&group).access_token;
+    let stale = json!({"messageId":id,"reaction":{"peerId":b.id(),"emoji":"👍","active":true,"revision":1}});
+    assert_eq!(
+        b.request(
+            &a,
+            post(
+                Shared::group_path(&group, "/reactions"),
+                stale,
+                Some(&token)
+            )
+        )
+        .await
+        .0,
+        200
+    );
+    let spoof = json!({"messageId":id,"reaction":{"peerId":c.id(),"emoji":"❤️","active":true,"revision":3}});
+    assert!(
+        b.request(
+            &a,
+            post(
+                Shared::group_path(&group, "/reactions"),
+                spoof,
+                Some(&token)
+            )
+        )
+        .await
+        .0 >= 400
+    );
+    for node in [&a, &b, &c] {
+        let message = said_on(node, &group, "hello");
+        assert_eq!(message.reactions.iter().filter(|r| r.active).count(), 1);
+        let persisted = node.group_file(&group);
+        assert!(persisted["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == id && m["reactions"].as_array().unwrap().len() == 2));
+    }
+    assert!(b
+        .ask(
+            "setMessageReaction",
+            json!([&group, &id, "plain text", true])
+        )
+        .await
+        .is_err());
+    assert!(b
+        .ask("setMessageReaction", json!([&group, "missing", "👍", true]))
+        .await
+        .is_err());
+    let outsider = network.node("reaction-outsider");
+    let forbidden = json!({"messageId":id,"reaction":{"peerId":outsider.id(),"emoji":"👍","active":true,"revision":1}});
+    assert!(
+        outsider
+            .request(
+                &a,
+                post(
+                    Shared::group_path(&group, "/reactions"),
+                    forbidden,
+                    Some(&token)
+                )
+            )
+            .await
+            .0
+            >= 400
+    );
+    // Snapshot reconciliation restores registers on existing message IDs.
+    a.service.shared.with_state(|state| {
+        let mut local = state.store.get_group(&group).unwrap();
+        local
+            .messages
+            .iter_mut()
+            .find(|m| m.id == id)
+            .unwrap()
+            .reactions
+            .clear();
+        state.store.save_group(&local).unwrap();
+    });
+    a.call("sync", json!([&group])).await;
+    let after = said_on(&a, &group, "hello");
+    assert_eq!(after.reactions.len(), 2);
+    assert!(
+        !after
+            .reactions
+            .iter()
+            .find(|r| r.peer_id == b.id())
+            .unwrap()
+            .active
+    );
+}

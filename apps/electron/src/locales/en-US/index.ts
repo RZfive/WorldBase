@@ -33,6 +33,10 @@ const enUS: MessageSchema = {
     unknown: 'Unknown'
   },
   appShell: {
+    browserClose: 'Close page',
+    browserBack: 'Back',
+    browserForward: 'Forward',
+    browserReload: 'Reload',
     aiChatTitle: 'AI Chat',
     chat: 'Chat',
     studioTitle: 'Image Studio',
@@ -401,6 +405,8 @@ const enUS: MessageSchema = {
     save: 'Save'
   },
   chatUi: {
+    backToBottom: 'Back to bottom',
+    newMessages: '{count} new messages',
     imagePreview: 'Image preview',
     previousImage: 'Previous',
     nextImage: 'Next',
@@ -2782,6 +2788,11 @@ const enUS: MessageSchema = {
     }
   },
   onlineGroups: {
+    reactions: 'Reactions',
+    addReaction: 'Add reaction',
+    reactionFailed: 'Could not save reaction. Try again.',
+    reactionSyncPending: 'Reaction saved. Some members will sync after reconnecting.',
+
     sendFailed: 'Sending failed',
     sent: 'Sent',
     receiptCounts: '{delivered}/{total} delivered · {read} read',

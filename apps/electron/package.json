@@ -37,6 +37,7 @@
     "postinstall": "electron-builder install-app-deps",
     "test:memory-recall": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/memory-index-state.test.mjs tests/memory-card-content.test.mjs tests/rust-harness-host-callbacks.test.mjs",
     "test:web-quote": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/web-quote-state.test.mjs",
+    "test:emoji": "node --experimental-strip-types --test tests/emoji.test.mjs",
     "test:workspace-tab-control": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/workspace-tab-control.test.mjs",
     "test:conversation-grouping": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/conversation-grouping.test.mjs",
     "test:terminal-snapshot": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/terminal-snapshot.test.mjs",

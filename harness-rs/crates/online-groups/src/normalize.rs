@@ -333,6 +333,20 @@ impl Message {
             _ => None,
         };
         Some(Self {
+            reactions: record
+                .get("reactions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(MAX_MEMBERS_PER_GROUP * REACTION_EMOJI.len())
+                .filter_map(|v| serde_json::from_value::<MessageReaction>(v.clone()).ok())
+                .filter(|r| {
+                    !r.peer_id.is_empty()
+                        && r.peer_id.len() <= RECORD_ID_MAX
+                        && REACTION_EMOJI.contains(&r.emoji.as_str())
+                        && r.revision > 0
+                })
+                .collect(),
             receipts: record
                 .get("receipts")
                 .and_then(Value::as_array)

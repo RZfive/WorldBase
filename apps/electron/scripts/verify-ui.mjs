@@ -211,6 +211,12 @@ try {
       clickCount: 1,
     });
   };
+  const hoverElement = async (expression, scroll = true) => {
+    const point = await evaluate(
+      `(() => { const element = (${expression}); ${scroll ? "element.scrollIntoView({ block: 'center' });" : ''} const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
+    );
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+  };
   await clickElement("document.querySelector('#select-trigger')");
   await waitFor("Boolean(document.querySelector('[role=option]'))");
   await clickElement(
@@ -1067,6 +1073,26 @@ try {
   await pause(800);
   assert.equal(await evaluate("!!document.querySelector('.composer-stop')"),false);
   console.log('Composer states: stable content, continuous attachment, padded editor, custom caret and IME, nonlinear expansion, persistent internal send/stop button and stop action passed');
+  await clickElement("document.querySelector('.chat-input textarea')");
+  await pause(760);
+  await evaluate("window.__businessTest.setDraft('AB')");
+  await evaluate("document.querySelector('.chat-input textarea').setSelectionRange(1,1)");
+  await clickElement("document.querySelector('.emoji-trigger')");
+  await waitFor("document.querySelector('.emoji-picker input')===document.activeElement");
+  await call('Input.insertText',{text:'smile'});
+  await waitFor("document.querySelector('.emoji-grid button[data-emoji=\"😊\"]')");
+  await clickElement("document.querySelector('.emoji-grid button[data-emoji=\"😊\"]')");
+  await waitFor("document.querySelector('.chat-input textarea').value==='A😊B' && !document.querySelector('.emoji-picker')");
+  assert.equal(await evaluate("document.querySelector('.chat-input textarea').selectionStart"),3,'emoji inserts at the saved UTF-16 caret offset');
+  assert.ok(await evaluate("localStorage.getItem('worldbase:emoji:recent:v1').includes('😊')"));
+  await clickElement("document.querySelector('.emoji-trigger')");
+  await waitFor("document.querySelector('.emoji-picker')");
+  assert.equal(await evaluate("document.querySelector('.emoji-grid button').dataset.emoji"),'😊','recent emoji appears first on reopening');
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+  await waitFor("!document.querySelector('.emoji-picker')");
+  await waitFor("document.activeElement===document.querySelector('.chat-input textarea')");
+  await evaluate("window.__businessTest.setDraft('')");
+  console.log('Emoji picker: search, saved selection insertion, recent storage and Escape focus restore passed');
   await evaluate("window.__businessTest.polish('group-header')");
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
   const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
@@ -1105,8 +1131,56 @@ try {
   await waitFor(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
+  await evaluate("window.__businessTest.polish('outline-long')");
+  await waitFor("document.querySelectorAll('.question-outline-item').length===40");
+  assert.ok(await evaluate("[...document.querySelectorAll('.question-outline-item')].every(e=>e.getBoundingClientRect().height===16)"),'outline slots match the 16px pointer calculation');
+  await evaluate("document.querySelector('.question-outline-list').scrollTop=160");
+  await pause(50);
+  const outlinePoint=await evaluate("(()=>{const r=document.querySelectorAll('.question-outline-item')[14].getBoundingClientRect();return {x:r.right-8,y:r.top+8}})()");
+  await call('Input.dispatchMouseEvent',{type:'mouseMoved',...outlinePoint});
+  await waitFor("document.querySelector('.question-outline-tooltip-text')?.textContent==='问题 15'");
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.question-outline-item.hovered')).backgroundColor"),'rgba(0, 0, 0, 0)','outline hover has no wide button background');
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...outlinePoint});
+  await call('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...outlinePoint});
+  assert.equal(await evaluate('window.__businessTest.outlineJump()'),14,'hover label and click target agree after rail scrolling');
+  console.log('Question outline: fixed row geometry, transparent hover and scroll hit testing passed');
   await evaluate("window.__businessTest.polish('group-messages')");
   await waitFor("document.querySelector('.online-image-preview img')?.naturalWidth>0");
+  await evaluate("window.__businessTest.groupBottom();document.querySelector('.group-messages-fixture textarea').blur()");await pause(750);
+  const composerHistoryFrames=await evaluate(`new Promise(resolve=>{
+    const viewport=document.querySelector('.group-messages-fixture .chat-messages');
+    const field=document.querySelector('.group-messages-fixture textarea');
+    const frames=[];const start=performance.now();field.focus();
+    function sample(now){frames.push({padding:getComputedStyle(viewport).paddingBottom,height:viewport.scrollHeight,top:viewport.scrollTop});if(now-start<720)requestAnimationFrame(sample);else resolve(frames)}requestAnimationFrame(sample);
+  })`);
+  assert.equal(new Set(composerHistoryFrames.map(frame=>frame.padding)).size,1,'composer focus never animates the history padding');
+  assert.equal(new Set(composerHistoryFrames.map(frame=>frame.height)).size,1,'composer expansion does not reflow message history');
+  assert.ok(Math.max(...composerHistoryFrames.map(frame=>frame.top))-Math.min(...composerHistoryFrames.map(frame=>frame.top))<1,'composer expansion never squeezes or scrolls messages');
+  await evaluate("document.querySelector('.group-messages-fixture textarea').blur()");await pause(750);
+
+  await evaluate("window.__businessTest.setDraft('前文 后文')");
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value==='前文 后文'");
+  await evaluate("document.querySelector('.group-messages-fixture textarea').setSelectionRange(3,3)");
+  const authorSelector='[data-message-id="online:remote"] .message-author-mention';
+  const authorBefore=await evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(authorSelector)});b.scrollIntoView({block:'center'});return {width:b.getBoundingClientRect().width,visibility:getComputedStyle(b.querySelector('.message-author-prefix')).visibility}})()`);
+  assert.equal(authorBefore.visibility,'hidden');
+  await clickElement(`document.querySelector(${JSON.stringify(authorSelector)})`);
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value==='前文 @远端成员 后文'");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(authorSelector)}).getBoundingClientRect().width`),authorBefore.width,'mention prefix uses reserved space');
+  assert.equal(await evaluate("document.activeElement===document.querySelector('.group-messages-fixture textarea')"),true);
+  await evaluate("window.__businessTest.setDraft('');document.querySelector('.group-messages-fixture textarea').blur()");
+  await clickElement("document.querySelector('[data-message-id=\"online:remote\"] button[aria-label=添加表情回应]')");
+  await waitFor("document.querySelector('.reaction-palette')");
+  const reactionPalette = await evaluate(`(() => {const p=document.querySelector('.reaction-palette');const buttons=[...p.querySelectorAll('button')];return {width:p.getBoundingClientRect().width,rows:new Set(buttons.map(b=>Math.round(b.getBoundingClientRect().top))).size,borders:buttons.map(b=>getComputedStyle(b).borderTopWidth)}})()`);
+  assert.equal(reactionPalette.rows,1,'reaction palette stays on one line');
+  assert.ok(reactionPalette.width < 300,'reaction palette is compact');
+  assert.ok(reactionPalette.borders.every(width=>width==='0px'),'emoji buttons have no default border');
+  await clickElement("document.querySelector('.reaction-palette button[aria-label=👍]')");
+  await waitFor("document.querySelector('[data-message-id=\"online:remote\"] .reaction-chip[aria-pressed=true]')?.textContent.includes('2')");
+  assert.match(await evaluate("document.querySelector('[data-message-id=\"online:remote\"] .reaction-chip').title"),/远端成员.*我/);
+  await clickElement("document.querySelector('[data-message-id=\"online:remote\"] .reaction-chip')");
+  await waitFor("document.querySelector('[data-message-id=\"online:remote\"] .reaction-chip[aria-pressed=false]')?.textContent.includes('1')");
+  await waitFor("document.querySelector('.online-reply-thumbnail img')?.naturalWidth>0");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.online-reply-preview')).borderLeftWidth"),'0px');
   assert.equal(await evaluate("document.querySelector('.online-reply-preview .online-reply-quote')?.getAttribute('aria-hidden')"),'true');
   assert.equal(await evaluate("document.querySelector('.online-reply-quote path').getAttribute('transform')"),'rotate(180 12 12)');
@@ -1122,7 +1196,7 @@ try {
   assert.deepEqual(agentActions,{alignment:'flex-start',buttons:3,labels:true,text:''});
   assert.equal(await evaluate("document.querySelectorAll('.online-message-status').length"),1,'only own messages show receipts');
   const receiptRing=await evaluate(`(() => {
-    const summary=document.querySelector('.online-message-status summary');
+    const summary=document.querySelector('.online-message-status .receipt-trigger');
     return {width:summary.getBoundingClientRect().width,label:summary.getAttribute('aria-label'),
       progress:summary.querySelector('.receipt-ring-progress')?.getAttribute('stroke-dashoffset'),text:summary.textContent.trim()};
   })()`);
@@ -1130,9 +1204,21 @@ try {
   assert.equal(receiptRing.progress,'50','read progress reflects one of two recipients');
   assert.equal(receiptRing.text,'');
   assert.ok(receiptRing.label.includes('1 人已读'),'full counts remain accessible');
-  await clickElement("document.querySelector('.online-message-status summary')");
+  await hoverElement("document.querySelector('.online-message-status .receipt-trigger')");
   assert.ok(await evaluate("document.querySelector('.receipt-list').textContent.includes('远端成员') && document.querySelector('.receipt-list').textContent.includes('已读') && document.querySelector('.receipt-list').textContent.includes('未触达')"));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.receipt-list')).borderTopWidth"),'1px');
+  const receiptBounds=await evaluate("(()=>{const p=document.querySelector('.receipt-list').getBoundingClientRect();return {left:p.left,top:p.top,right:p.right,bottom:p.bottom,width:innerWidth,height:innerHeight}})()");
+  assert.ok(receiptBounds.left>=11 && receiptBounds.top>=11 && receiptBounds.right<=receiptBounds.width-11 && receiptBounds.bottom<=receiptBounds.height-11,'receipt popup stays within the window');
+
+  await evaluate("window.dispatchEvent(new Event('blur'))");
+  await waitFor("document.querySelector('.online-message-status').dataset.open==='false'");
+  await waitFor("!document.querySelector('.receipt-list')");
+  await hoverElement("document.querySelector('.online-message-status .receipt-trigger')");
+  await clickElement("document.querySelector('.group-messages-fixture textarea')");
+  await waitFor("document.querySelector('.online-message-status').dataset.open==='false'");
+  await pause(700);
   await clickElement("document.querySelector('[data-message-id=\"online:agent\"] button[aria-label=回复]')");
+  await waitFor("document.querySelector('.online-message-status').dataset.open==='false'");
   await waitFor("document.querySelector('.composer-reply-preview')?.textContent.includes('Agent 分析结果')");
   // Wait for expansion before clicking the moving cancel control.
   await pause(700);
@@ -1147,6 +1233,11 @@ try {
   assert.deepEqual(imageClip,{shape:'superellipse(1.5)',overflow:'hidden',radius:'14px',imageRadius:'0px'},
     'the image is clipped by a continuous-corner container rather than a rounded replaced element');
 
+  const previewStyle=await evaluate("({shadow:getComputedStyle(document.querySelector('.image-lightbox-dialog')).boxShadow,scrim:getComputedStyle(document.querySelector('.image-lightbox')).backgroundColor})");
+  assert.equal(previewStyle.shadow,'none');assert.notEqual(previewStyle.scrim,'rgba(0, 0, 0, 0)');
+  await evaluate("window.__galleryImage=document.querySelector('.image-lightbox-image-frame img').src;window.__businessTest.replaceGroupSnapshot()");
+  await pause(100);
+  assert.equal(await evaluate("document.querySelector('.image-lightbox-image-frame img')?.src"),await evaluate('window.__galleryImage'),'new snapshots keep the open image preview');
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await evaluate('window.__businessTest.groupBottom()');await pause(120);
   const distanceToBottom="(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');return e.scrollHeight-e.clientHeight-e.scrollTop})()";
@@ -1194,15 +1285,66 @@ try {
   await evaluate("(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');e.dispatchEvent(new WheelEvent('wheel',{deltaY:-300,bubbles:true}));e.scrollTop=0})()");await pause(80);
   await evaluate('window.__businessTest.appendGroupMessage(false)');await pause(180);
   assert.equal(await evaluate("document.querySelector('.group-messages-fixture .chat-messages').scrollTop"),0,'reading older messages is not interrupted');
+  await waitFor("Boolean(document.querySelector('.return-bottom-button'))");
+  await evaluate('window.__businessTest.replaceGroupSnapshot()');await pause(100);
+  assert.ok(await evaluate("document.querySelector('.return-bottom-button').textContent.includes('新消息')"),'new messages expand the bottom button');
+  const pendingCount=await evaluate("document.querySelector('.return-bottom-label').textContent");
+  await evaluate('window.__businessTest.replaceGroupSnapshot()');await pause(100);
+  assert.notEqual(await evaluate("document.querySelector('.return-bottom-label').textContent"),pendingCount,'new message count increments once per new ID');
+  await clickElement("document.querySelector('.return-bottom-button')",false);
+  await waitFor("!document.querySelector('.return-bottom-button')");
+  assert.ok(await evaluate(distanceToBottom)<2,'return-bottom button reaches the latest message');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.group-messages-fixture .chat-input'),'::after').content"),'none','no opaque footer strip');
+
+  await evaluate("(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');e.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));e.scrollTop=e.scrollHeight-e.clientHeight-240})()");
+  await waitFor("Boolean(document.querySelector('.return-bottom-button'))");
+  await clickElement("document.querySelector('.return-bottom-button')",false);
+  assert.ok(await evaluate(distanceToBottom)>4,'nearby return to bottom moves smoothly instead of jumping');
+  await waitFor(`${distanceToBottom}<1`);
+  const nativeOverscroll=await evaluate(`(() => {
+    const viewport=document.querySelector('.group-messages-fixture .chat-messages');
+    const stream=viewport.querySelector('.message-stream');
+    const event=new WheelEvent('wheel',{deltaY:120,bubbles:true,cancelable:true});
+    viewport.dispatchEvent(event);
+    return {cancelled:event.defaultPrevented,transform:stream.style.transform,transition:stream.style.transition};
+  })()`);
+  assert.deepEqual(nativeOverscroll,{cancelled:false,transform:'',transition:''},'scroll gestures remain native, passive and free of full-history transforms');
+  await pause(240);
+  assert.equal(await evaluate("document.querySelector('.group-messages-fixture .message-stream').style.transform"),'','no timer guesses trackpad release');
+  const readGeometryWork=await evaluate(`new Promise(resolve => {
+    const viewport=document.querySelector('.group-messages-fixture .chat-messages');
+    const rows=viewport.querySelectorAll('[data-message-index]').length;
+    const original=Element.prototype.getBoundingClientRect;
+    const focus=Object.getOwnPropertyDescriptor(document,'hasFocus');
+    const visibility=Object.getOwnPropertyDescriptor(document,'visibilityState');
+    Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>true});
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
+    let measurements=0;
+    Element.prototype.getBoundingClientRect=function(){if(this.hasAttribute('data-message-index'))measurements++;return original.call(this)};
+    for(let i=0;i<50;i++)viewport.dispatchEvent(new Event('scroll'));
+    setTimeout(()=>{
+      Element.prototype.getBoundingClientRect=original;
+      if(focus)Object.defineProperty(document,'hasFocus',focus);else delete document.hasFocus;
+      if(visibility)Object.defineProperty(document,'visibilityState',visibility);else delete document.visibilityState;
+      resolve({measurements,rows});
+    },260);
+  })`);
+  assert.ok(readGeometryWork.measurements>0 && readGeometryWork.measurements<readGeometryWork.rows*3,'a burst of scroll events does not scan the entire history for each event: '+JSON.stringify(readGeometryWork));
+
   await capturePolish('group-messages');
   await evaluate('window.__businessTest.imageOnlyMessages()');
   for (const index of [0,1]) {
     const selector='[data-message-id="image-only-'+index+'"]';
+    await evaluate("document.querySelector('.group-messages-fixture .chat-messages').dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}))");
+    await evaluate(`document.querySelector('${selector} button[aria-label=回复]').scrollIntoView({block:'center'})`);await pause(100);
     await clickElement(`document.querySelector('${selector} button[aria-label=回复]')`);
     await waitFor("document.querySelector('.composer-reply-preview')?.textContent.includes('preview.svg')");
     assert.equal(await evaluate(`document.querySelector('${selector} .with-inline-reply .online-attachment-block')!==null`),true,
       'image-only messages keep an accessible reply control alongside the attachment');
     assert.equal(await evaluate(`document.querySelectorAll('${selector} button[aria-label=回复]').length`),1);
+    const footerGeometry=await evaluate(`(()=>{const row=document.querySelector('${selector}');const card=row.querySelector('.online-attachment-card').getBoundingClientRect();const actions=row.querySelector('.inline-message-controls').getBoundingClientRect();return {center:Math.abs(card.top+card.height/2-actions.top-actions.height/2),side:${index}===1?actions.right<=card.left:actions.left>=card.right}})()`);
+    assert.ok(footerGeometry.center<1 && footerGeometry.side,'attachment actions align with the metadata row on the correct side');
+
     await pause(700);
     await clickElement("document.querySelector('button[aria-label=取消回复]')");
     await waitFor("!document.querySelector('.composer-reply-preview')");
@@ -1237,6 +1379,18 @@ try {
   assert.deepEqual(replyGeometry.ownCorners,['18px','6px'],'own bubble keeps the small corner on the right');
   console.log('Group chat: human bubbles, left icon-only agent actions, own member receipts, reply-only composer, image preview and hidden outline passed');
   await evaluate('window.__businessTest.groupBottom()');
+  await clickElement("document.querySelector('.group-messages-fixture textarea')");
+  await pause(750);
+  await call('Input.insertText',{text:'连续输入第一条'});
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value===''");
+  assert.equal(await evaluate("document.activeElement===document.querySelector('.group-messages-fixture textarea')"),true,'Enter send preserves group composer focus');
+  await call('Input.insertText',{text:'连续输入第二条'});
+  await clickElement("document.querySelector('.group-messages-fixture .send-btn')",false);
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value===''");
+  assert.equal(await evaluate("document.activeElement===document.querySelector('.group-messages-fixture textarea')"),true,'click send preserves group composer focus');
+  await evaluate("window.__businessTest.cancelPop();document.querySelector('.group-messages-fixture textarea').blur()");
   await evaluate("window.__businessTest.popSend('原位放大的新消息')");
   await waitFor("document.querySelector('[data-send-pop]')");
   const popState=await evaluate("(()=>{const target=document.querySelector('[data-send-pop]');const animation=target.getAnimations()[0];return {start:animation.effect.getKeyframes()[0].transform,origin:animation.effect.getKeyframes()[0].transformOrigin,hidden:target.style.visibility,draft:document.querySelector('.group-messages-fixture textarea').value,overlays:document.querySelectorAll('[data-send-hero]').length}})()");
@@ -1274,6 +1428,40 @@ try {
   assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[1].transform"),'scale(1.07)');
   await evaluate('window.__businessTest.cancelPop();window.__businessTest.messageGroupMode(true)');
   console.log('Send bubble: in-place scale, no flight overlay, immediate draft release, continuous sends, interruption and reduced-motion fallback passed');
+  await evaluate("window.__businessTest.popSend('👨‍👩‍👧‍👦👍🏽')");
+  await waitFor("document.querySelector('.message-bubble.emoji-only')");
+  assert.ok(await evaluate("parseFloat(getComputedStyle(document.querySelector('.message-bubble.emoji-only')).fontSize)>=30"),'emoji-only messages have enlarged typography');
+  assert.ok(await evaluate("parseFloat(getComputedStyle(document.querySelector('.message-bubble.emoji-only .markdown-body')).fontSize)>=36"),'rendered emoji inherits the enlarged size');
+  await evaluate("window.__businessTest.cancelPop();window.__businessTest.popSend('文字🙂')");
+  assert.equal(await evaluate("document.querySelector('.message-item:last-child .message-bubble').classList.contains('emoji-only')"),false);
+  await evaluate('window.__businessTest.cancelPop()');
+
+  await evaluate('window.__businessTest.longTextMessages()');
+  for(const width of [600,360]) {
+    await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+    await pause(120);
+    for(const index of [0,1]) {
+      const geometry=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="long-text-${index}"]'),bubble=row.querySelector('.message-bubble').getBoundingClientRect(),controls=row.querySelector('.inline-message-controls').getBoundingClientRect(),line=row.querySelector('.with-inline-reply').getBoundingClientRect();return {gap:${index}===1?bubble.left-controls.right:controls.left-bubble.right,center:Math.abs(bubble.top+bubble.height/2-controls.top-controls.height/2),inside:bubble.left>=line.left-1&&bubble.right<=line.right+1&&controls.left>=line.left-1&&controls.right<=line.right+1}})()`);
+      assert.ok(geometry.gap>=5&&geometry.center<1&&geometry.inside,'text controls stay beside the bubble at '+width+'px: '+JSON.stringify(geometry));
+    }
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Narrow chat: incoming and outgoing multiline bubbles reserve full action and receipt width');
+
+  await evaluate("window.__businessTest.polish('browser-navigation')");
+  await waitFor("document.querySelector('.browser-view-navigation')");
+  await evaluate('window.__businessTest.prepareBrowserNavigation()');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.browser-view-navigation svg')].map(e=>e.dataset.icon)"),['x','arrow-left','arrow-right','refresh']);
+  await waitFor("!document.querySelector('.browser-view-back').disabled && document.querySelector('.browser-view-forward').disabled");
+  await clickElement("document.querySelector('.browser-view-back')");
+  await waitFor("document.querySelector('.browser-view-back').disabled && !document.querySelector('.browser-view-forward').disabled");
+  assert.equal(await evaluate("document.querySelector('.browser-view-url-input').value"),'https://example.test/first');
+  await clickElement("document.querySelector('.browser-view-forward')");
+  await waitFor("document.querySelector('.browser-view-forward').disabled");
+  await clickElement("document.querySelector('.browser-view-reload')");
+  await clickElement("document.querySelector('.browser-view-close')");
+  assert.deepEqual(await evaluate('window.__businessTest.browserNavEvents()'),{back:1,forward:1,reload:1,close:1});
+  console.log('Browser toolbar: registered SVG icons, history availability, back/forward, reload and close passed');
 
   await evaluate("window.__businessTest.polish('workspace-motion')");
   await waitFor("document.querySelector('.workspace-motion')");

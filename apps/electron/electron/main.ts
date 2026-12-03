@@ -17,6 +17,14 @@ app.setName(APP_DISPLAY_NAME)
 app.setAppUserModelId('com.theworld.app')
 app.setPath('userData', path.join(app.getPath('appData'), APP_DISPLAY_NAME))
 
+// Electron 40 / Chromium 144 gates elastic scrolling of overflow containers
+// separately from webPreferences.scrollBounce. Chromium 145 enables it by default.
+if (process.platform === 'darwin' && Number(process.versions.chrome.split('.')[0]) < 145) {
+  const features = new Set(app.commandLine.getSwitchValue('enable-features').split(',').filter(Boolean))
+  features.add('OverscrollEffectOnNonRootScrollers')
+  app.commandLine.appendSwitch('enable-features', [...features].join(','))
+}
+
 // The image-library studio serves thumbnails/originals over a privileged custom
 // protocol so the renderer references images by URL (browser-managed decode/cache)
 // instead of holding multi-MB base64 in memory. Must be registered before ready.

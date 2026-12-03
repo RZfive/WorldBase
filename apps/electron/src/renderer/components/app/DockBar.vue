@@ -65,7 +65,7 @@ function appTitle (app: RunningApp): string {
 }
 
 function canCloseApp (app: RunningApp): boolean {
-  return Boolean(app.closable && (app.isRunning ?? true))
+  return Boolean(app.closable && (app.isRunning ?? true) && (app.kind !== 'browser' || app.isWindow))
 }
 
 function closeTitle (app: RunningApp): string {

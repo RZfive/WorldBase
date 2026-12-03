@@ -50,7 +50,7 @@ import { resolveModelStrength } from '../../../../shared/reasoning-effort'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
-import type { AnnotationAnchor, MessageAnnotationLocator, QuickAskMode, QuickAskPopoverState } from '../types'
+import type { ChatMessage, AnnotationAnchor, MessageAnnotationLocator, QuickAskMode, QuickAskPopoverState } from '../types'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import {
   activateWorkspaceTab,
@@ -213,6 +213,7 @@ const {
   localCliInstalled,
   onlineReply,
   replyToOnlineMessage,
+  reactToOnlineMessage,
   markOnlineMessagesRead,
   onlineGroupIdentity,
   onlineGroupBusy,
@@ -711,7 +712,7 @@ watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([
 // header, scrollbar and composer follow the drawer's animated width.
 const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
   chatPanelWidth.value - messageWorkspaceWidth.value))
-const chatInputRef = ref<{ $el?: HTMLElement; collapseAfterSend?: () => void } | null>(null)
+const chatInputRef = ref<{ $el?: HTMLElement; insertMention?: (token: string) => void } | null>(null)
 let offPlanModeChanged: (() => void) | null = null
 
 onMounted(() => {
@@ -1172,6 +1173,15 @@ async function loadSuggestionProjectNames (): Promise<void> {
   } catch {
     /* names fall back to ids */
   }
+}
+
+function mentionMessageAuthor(message: ChatMessage): void {
+  const online = message.online
+  if (!online) return
+  const hint = groupMentionHints.value.find(hint => message.speakerKind === 'agent'
+    ? hint.agentId === online.senderMemberId && Boolean(hint.agentId)
+    : hint.kind === 'human' && hint.aliases?.includes(online.senderPeerId))
+  chatInputRef.value?.insertMention?.(hint?.token || `@${message.speakerName || ''}`)
 }
 
 function focusComposer (): void {
@@ -1730,7 +1740,7 @@ const roomTaskDirectory = computed(() => isGroupConversation.value
 function handleChatSend (): void {
   if (isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
   if (isOnlineGroupConversation.value) {
-    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ chatInputRef.value?.collapseAfterSend?.(); messageListRef.value?.scrollToBottom?.() }) })
+    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ messageListRef.value?.scrollToBottom?.() }) })
     return
   }
 
@@ -2324,6 +2334,8 @@ watch(
             :editing-message-id="editingMessageId"
             :group-mode="isGroupConversation"
             :readonly="isOnlineGroupConversation"
+            @mention-author="mentionMessageAuthor"
+            @react-message="reactToOnlineMessage"
             @reply-message="message => { replyToOnlineMessage(message); nextTick(()=>chatInputRef?.$el?.querySelector('textarea')?.focus()) }"
             @read-online-messages="markOnlineMessagesRead"
             :mention-names="groupMentionNames"

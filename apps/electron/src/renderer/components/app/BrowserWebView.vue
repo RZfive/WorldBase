@@ -96,6 +96,7 @@ const props = withDefaults(defineProps<{
   title: string;
   icon?: string;
   hideBar?: boolean;
+  closable?: boolean;
   allowPopups?: boolean;
   backgroundHost?: boolean;
 }>(), {
@@ -108,6 +109,7 @@ const emit = defineEmits<{
   (e: "contextMenu", payload: BrowserContextMenuPayload): void;
   (e: "contextAdd", payload: BrowserContextAddPayload): void;
   (e: "aiOperateRequest"): void;
+  (e: "close"): void;
 }>();
 
 const { t } = useI18n();
@@ -117,6 +119,18 @@ const currentUrl = ref(props.url);
 const currentTitle = ref(props.title);
 const currentIcon = ref(props.icon);
 const addressInput = ref(props.url);
+const navigationBackAvailable = ref(false);
+const navigationForwardAvailable = ref(false);
+
+function navigateHistory(direction: "back" | "forward") {
+  const webview = webviewRef.value;
+  if (!webview || !canWebviewGo(webview, direction)) return;
+  try {
+    if (direction === "back") webview.goBack?.();
+    else webview.goForward?.();
+  } catch { /* Guest history may change while navigating. */ }
+  syncFromWebview();
+}
 /** Optional AI device viewport; rendered as the webview's CSS box. */
 const agentViewport = ref<{ width: number; height: number } | null>(null);
 
@@ -3617,6 +3631,9 @@ async function waitForReady(timeoutMs = 15000): Promise<void> {
 }
 
 function emitStateChange() {
+  const webview = webviewRef.value;
+  navigationBackAvailable.value = Boolean(webview && canWebviewGo(webview, "back"));
+  navigationForwardAvailable.value = Boolean(webview && canWebviewGo(webview, "forward"));
   emit("stateChange", {
     appId: props.appId,
     url: currentUrl.value,
@@ -3930,6 +3947,12 @@ onUnmounted(() => {
       class="browser-view-bar"
       @contextmenu.prevent="emitShellContextMenu($event)"
     >
+      <div class="browser-view-navigation">
+        <UiButton v-if="props.closable" variant="ghost" size="icon-sm" class="browser-view-close" :title="t('appShell.browserClose')" :aria-label="t('appShell.browserClose')" @click="emit('close')"><UiIcon name="x" /></UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="browser-view-back" :disabled="!navigationBackAvailable" :title="t('appShell.browserBack')" :aria-label="t('appShell.browserBack')" @click="navigateHistory('back')"><UiIcon name="arrow-left" /></UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="browser-view-forward" :disabled="!navigationForwardAvailable" :title="t('appShell.browserForward')" :aria-label="t('appShell.browserForward')" @click="navigateHistory('forward')"><UiIcon name="arrow-right" /></UiButton>
+        <UiButton variant="ghost" size="icon-sm" class="browser-view-reload" :title="t('appShell.browserReload')" :aria-label="t('appShell.browserReload')" @click="reloadPage"><UiIcon name="refresh" /></UiButton>
+      </div>
       <span class="browser-view-icon-wrap">
         <img
           v-if="resolvedIcon.kind === 'image'"
@@ -4082,6 +4105,10 @@ onUnmounted(() => {
   @apply text-[length:1rem];
   line-height: 1;
 }
+.browser-view-navigation { display:flex; align-items:center; gap:2px; flex-shrink:0; -webkit-app-region:no-drag; }
+.browser-view-navigation button { width:28px; height:28px; min-height:28px; padding:0; }
+.browser-view-navigation button:disabled { opacity:.3; }
+.browser-view-navigation .browser-view-close { margin-right:5px; }
 
 .browser-view-meta {
   min-width: 0;

@@ -41,6 +41,7 @@ enum Target {
     Settings(String),
     Messages(String),
     Receipts(String),
+    Reactions(String),
     Members(String),
     MemberRemoval(String),
     Delete(String),
@@ -113,6 +114,7 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
             "group",
             shared.incoming_group_settings(&group_id, token, &body, actor),
         ),
+        Target::Reactions(group_id) => shared.incoming_reaction(&group_id, token, &body, actor),
         Target::Receipts(group_id) => shared.incoming_receipts(&group_id, token, &body, actor),
         Target::Messages(group_id) => shared.incoming_message(&group_id, token, &body, actor),
         Target::Members(group_id) => wrapped(
@@ -281,6 +283,9 @@ fn target(method: &str, path: &str) -> Result<Option<Target>, String> {
         }
         if let Some(group_id) = one(&[":groupId", "settings"]) {
             return Ok(Some(Target::Settings(group_id?)));
+        }
+        if let Some(group_id) = one(&[":groupId", "reactions"]) {
+            return Ok(Some(Target::Reactions(group_id?)));
         }
         if let Some(group_id) = one(&[":groupId", "receipts"]) {
             return Ok(Some(Target::Receipts(group_id?)));

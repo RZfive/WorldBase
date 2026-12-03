@@ -299,9 +299,7 @@ defineExpose({ open })
   align-items: center;
   justify-content: center;
   padding: 32px;
-  /* No scrim: the dialog floats over the app so the conversation behind stays
-     visible. Clicking this transparent layer still closes the preview. */
-  background: transparent;
+  background: rgb(0 0 0 / 28%);
 }
 
 .image-lightbox-dialog {
@@ -311,7 +309,7 @@ defineExpose({ open })
   flex-direction: column;
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
-  box-shadow: var(--ui-shadow-floating);
+  box-shadow: none;
   @apply rounded-lg;
   overflow: hidden;
   animation: image-lightbox-enter 160ms var(--ease-out);
