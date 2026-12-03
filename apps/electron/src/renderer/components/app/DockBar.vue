@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiIcon from '../ui/icon/UiIcon.vue'
+import SidebarIcon from '../chat/layout/SidebarIcon.vue'
 import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -90,9 +91,7 @@ function appInitial (app: RunningApp): string {
         @click="emit('openChat')"
       >
         <span class="dock-item-surface">
-          <svg class="dock-item-svg" width="17" height="17" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2.5 3.5h11v7h-6L4 13.5v-3H2.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
-          </svg>
+          <SidebarIcon class="dock-item-svg" name="bubble" :size="17" />
         </span>
         <span class="dock-tooltip">{{ $t('appShell.chat') }}</span>
       </div>
@@ -263,7 +262,9 @@ function appInitial (app: RunningApp): string {
   align-items: center;
   gap: 6px;
   padding: calc(7px + var(--dock-top-inset, 0px)) calc((var(--dock-width) - var(--dock-slot-size)) / 2) 7px;
-  background: var(--ui-surface);
+  /* The app root owns one native glass material, including both corners. */
+  background: transparent;
+  --dock-icon-ink: color-mix(in srgb, var(--ui-ink) 78%, var(--ui-surface));
 }
 
 .dock-drag-surface {
@@ -338,7 +339,7 @@ function appInitial (app: RunningApp): string {
   box-shadow: none;
   overflow: hidden;
   transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
-  @apply text-muted-foreground;
+  color: var(--dock-icon-ink);
 }
 
 .dock-item-surface::before {

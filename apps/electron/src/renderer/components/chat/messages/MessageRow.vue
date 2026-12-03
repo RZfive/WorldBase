@@ -39,6 +39,9 @@ const props = defineProps<{
   assistantName?: string
   editingMessageId?: string | null
   readonly?: boolean
+  animateEntrance?: boolean
+  continuation?: boolean
+  joinsNext?: boolean
 }>()
 
 const { t } = useI18n()
@@ -139,6 +142,15 @@ function isStreamingThinkingBlock (block: ChatMessageBlock, blockIndex: number):
 
 const isHumanMessage = computed(()=>props.msg.role==='user' || props.msg.speakerKind==='human')
 const isUserMessage = computed(() => props.msg.role === 'user')
+const inlineReplyBlockIndex = computed(() => {
+  if (!props.msg.online || !isHumanMessage.value) return -1
+  for (let index = blocks.value.length - 1; index >= 0; index--) {
+    const block = blocks.value[index]
+    if (block.kind === 'online_group_attachment' || (block.kind === 'content' && hasRenderableBlock(block))) return index
+  }
+  return -1
+})
+const inlineReply = computed(() => inlineReplyBlockIndex.value >= 0)
 const isMessageEditable = computed(() => isUserMessage.value && Boolean(props.msg.id) && !props.isLoading)
 const isEditing = computed(() => Boolean(props.msg.id) && props.editingMessageId === props.msg.id)
 const editableText = computed(() => (typeof props.msg.content === 'string' ? props.msg.content : props.msg.content.map(part => part.type === 'text' ? (part.text || '') : '').join('\n\n')))
@@ -146,16 +158,26 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 </script>
 
 <template>
-  <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage }]">
+  <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
     <div class="message-column" :class="props.msg.role">
-      <div v-if="props.msg.role === 'assistant'" class="message-meta">
+      <div v-if="props.msg.role === 'assistant' && !props.continuation" class="message-meta">
         <span class="message-agent-avatar" aria-hidden="true">
           <span v-if="customAssistantEmoji" class="message-agent-emoji"><UiIconText :text="customAssistantEmoji" /></span>
-          <SidebarIcon v-else name="robot" :size="13" />
+          <SidebarIcon v-else name="robot" :size="18" />
         </span>
         <span class="message-author">{{ getMessageAuthor() }}</span>
         <span v-if="roomReplyStatusLabel" class="message-agent-status" :class="roomReplyStatus" role="status">
           {{ roomReplyStatusLabel }}
+        </span>
+        <span v-else-if="isHumanMessage" class="message-human-icon" role="img" :aria-label="getModelLabel()" :title="getModelLabel()">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="3.5" />
+            <path d="M5.5 20v-1.5a6.5 6.5 0 0 1 13 0V20" />
+          </svg>
+        </span>
+        <span v-else-if="props.msg.speakerKind === 'agent' || props.msg.blocks?.some(block => block.kind === 'online_group_delegation')" class="message-model-chip">
+          <span class="message-human-icon" role="img" aria-label="Agent" title="Agent"><SidebarIcon name="robot" :size="16" /></span>
+          <span v-if="getModelLabel().replace(/^Agent(?:\s*[·•]\s*)?/, '').trim()">{{ getModelLabel().replace(/^Agent(?:\s*[·•]\s*)?/, '').trim() }}</span>
         </span>
         <span v-else class="message-model-chip">{{ getModelLabel() }}</span>
       </div>
@@ -173,6 +195,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       <template v-else>
         <div class="message-flow" :class="props.msg.role">
           <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" @click="emit('jumpReply',msg.online.reply.messageId)">
+            <svg class="online-reply-quote" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path transform="rotate(180 12 12)" d="M5 5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2H5Zm11 0a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2h-3Z" /></svg>
             <strong>{{ msg.online.reply.author }}</strong><span>{{ msg.online.reply.text }}</span>
           </UiButton>
           <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
@@ -227,11 +250,17 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 :block="segment.block"
               />
 
-              <OnlineGroupAttachmentBlock
-                v-else-if="segment.block.kind === 'online_group_attachment'"
-                :block="segment.block"
-                @open-image-preview="emit('openAttachmentLightbox', $event)"
-              />
+              <div v-else-if="segment.block.kind === 'online_group_attachment'"
+                class="message-content-line attachment-content-line"
+                :class="{ 'with-inline-reply': inlineReply && segment.blockIndex === inlineReplyBlockIndex }">
+                <OnlineGroupAttachmentBlock :block="segment.block" @open-image-preview="emit('openAttachmentLightbox', $event)" />
+                <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
+                  <div class="online-message-actions">
+                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                  </div>
+                  <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
+                </div>
+              </div>
 
               <OnlineGroupDelegationBlock
                 v-else-if="segment.block.kind === 'online_group_delegation'"
@@ -270,30 +299,44 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 :block="segment.block"
               />
 
-              <ContentBlock
+              <div
                 v-else-if="segment.block.kind === 'content' && (hasRenderableBlock(segment.block) || segment.blockIndex === streamingContentBlockIndex)"
-                :block="segment.block"
-                :role="isHumanMessage ? 'user' : props.msg.role"
-                :message-index="props.index"
-                :block-index="segment.blockIndex"
-                :is-streaming-block="segment.blockIndex === streamingContentBlockIndex"
-                :message-text="messageText"
-                :annotations="props.msg.annotations"
-                @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
-                @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
-                @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
-                @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
-              />
+                class="message-content-line"
+                :class="{ 'with-inline-reply': inlineReply && segment.blockIndex === inlineReplyBlockIndex }"
+              >
+                <ContentBlock
+                  :block="segment.block"
+                  :role="isHumanMessage ? 'user' : props.msg.role"
+                  :bubble-outgoing="isUserMessage"
+                  :animate-entrance="isHumanMessage && props.animateEntrance"
+                  :bubble-key="`${props.msg.id || props.index}:${segment.blockIndex}`"
+                  :message-index="props.index"
+                  :block-index="segment.blockIndex"
+                  :is-streaming-block="segment.blockIndex === streamingContentBlockIndex"
+                  :message-text="messageText"
+                  :annotations="props.msg.annotations"
+                  @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
+                  @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"
+                  @remove-annotation="(annotationId) => emit('removeAnnotation', annotationId)"
+                  @open-annotation-thread="(payload) => emit('openAnnotationThread', payload)"
+                />
+                <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
+                  <div class="online-message-actions">
+                    <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                  </div>
+                  <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
+                </div>
+              </div>
             </template>
           </template>
 
-          <div v-if="msg.online" class="online-message-footer">
+          <div v-if="msg.online && !inlineReply" class="online-message-footer">
             <OnlineMessageStatus v-if="isUserMessage" :message="msg.online" />
             <div class="online-message-actions">
               <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
             </div>
           </div>
-          <div v-if="!props.readonly && isUserMessage && props.msg.id" class="message-user-actions">
+          <div v-if="!props.readonly && !props.msg.online && isUserMessage && props.msg.id" class="message-user-actions">
             <UiButton variant="ghost" size="sm"
               v-if="isMessageEditable"
               class="message-user-action-btn"
@@ -322,9 +365,19 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; border-left:3px solid var(--ui-primary); max-width:100%; padding:8px 12px; background:var(--ui-field); }
+.online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; position:relative;border:0; max-width:100%; padding:10px 12px 10px 34px; background:var(--ui-field); }
+.online-reply-quote {position:absolute;top:11px;left:11px;color:var(--ui-muted);opacity:.65;}
 .online-reply-preview span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-align:left; font-size:12px; color:var(--ui-muted); }
 .online-message-footer {display:flex;align-items:center;gap:8px;margin-top:-8px;min-height:28px;}
+.message-content-line { display: contents; }
+.message-content-line.with-inline-reply { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.attachment-content-line.with-inline-reply { align-items: flex-end; }
+.with-inline-reply > :deep(.online-attachment-block),
+.with-inline-reply > :deep(.message-bubble) { flex: 0 1 auto; min-width: 0; margin-left: 0; }
+.inline-message-controls { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.message-flow.user .with-inline-reply { justify-content: flex-end; }
+.message-flow.user .inline-message-controls { order: -1; }
+.inline-message-controls > .online-message-actions { flex: 0 0 auto; }
 .online-message-actions {display:flex;gap:2px;opacity:0;transition:opacity 180ms ease;}
 .message-row:hover .online-message-actions,.online-message-actions:focus-within {opacity:1;}
 .message-row {
@@ -334,8 +387,10 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   padding: 0 0 20px;
 }
 
+.message-row.joins-next { padding-bottom: 0; }
+
 .message-row.remote-human .message-column {width:min(78%,var(--chat-user-message-max,820px));margin-left:0;}
-.message-row.remote-human :deep(.content-block.user), .message-row.remote-human :deep(.message-output.user) {align-self:flex-start;margin-left:0;border-radius:var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-xs);}
+
 .message-row.user {
   display: flex;
   justify-content: flex-end;
@@ -422,8 +477,12 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 
 /* Plain faint text, not a pill chip — the model label shouldn't compete
    with the author name next to it. */
+.message-human-icon { display:inline-flex; align-items:center; color:var(--ui-muted); }
+
 .message-model-chip {
   display: inline-flex;
+  align-items: center;
+  gap: 5px;
   align-items: center;
   @apply text-(--app-text-faint) text-ui-caption;
 }
@@ -451,8 +510,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   @apply rounded-sm;
   border: none;
   @apply [background:var(--app-accent-soft)] text-(--app-accent-strong);
@@ -460,8 +519,9 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 }
 
 .message-agent-emoji {
-  @apply text-[length:0.78rem];
+  @apply text-[length:1rem];
 }
+.message-agent-emoji :deep(svg) { width: 20px; height: 20px; }
 
 @media (max-width: 860px) {
   .message-row {

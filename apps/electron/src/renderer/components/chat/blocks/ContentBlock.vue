@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
+import MessageBubble from '../messages/MessageBubble.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -24,6 +25,9 @@ type ExportState = 'idle' | 'pending' | 'done' | 'error'
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'content' }>
   role: string
+  bubbleOutgoing?: boolean
+  animateEntrance?: boolean
+  bubbleKey?: string
   messageIndex: number
   blockIndex: number
   isStreamingBlock: boolean
@@ -42,6 +46,10 @@ const chatMentionNames = inject<Readonly<Ref<string[]>>>('chatMentionNames', ref
 
 const { t } = useI18n()
 const exportCaptureRef = ref<HTMLElement | null>(null)
+function setExportCaptureRef(element: unknown): void {
+  exportCaptureRef.value = element instanceof HTMLElement ? element
+    : (element as { $el?: HTMLElement } | null)?.$el || null
+}
 const markdownExportState = ref<ExportState>('idle')
 const imageExportState = ref<ExportState>('idle')
 const copyExportState = ref<ExportState>('idle')
@@ -732,8 +740,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    ref="exportCaptureRef"
+  <component
+    :is="props.role === 'user' ? MessageBubble : 'div'"
+    :ref="setExportCaptureRef"
+    v-bind="props.role === 'user' ? {enter: props.animateEntrance, outgoing: props.bubbleOutgoing ?? true, messageKey: props.bubbleKey || `${props.messageIndex}:${props.blockIndex}`} : {}"
     class="message-output"
     :data-block-index="props.blockIndex"
     :class="[props.role, { streaming: props.isStreamingBlock }]"
@@ -822,7 +832,7 @@ onBeforeUnmount(() => {
     <div v-else class="message-placeholder">
       {{ props.role === 'assistant' ? $t('chatUi.streamingOutput') : collapseWhitespace(props.messageText) }}
     </div>
-  </div>
+  </component>
 
   <Teleport to="body">
     <div
@@ -865,16 +875,6 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.message-output.user {
-  width: fit-content;
-  max-width: min(100%, var(--chat-user-bubble-max, 640px));
-  margin-left: auto;
-  padding: 7px 11px;
-  border: 0;
-  border-radius: var(--ui-radius-panel) var(--ui-radius-panel) var(--ui-radius-xs) var(--ui-radius-panel);
-  @apply [background:var(--ui-chat-bubble)] text-(--app-text-strong);
-  box-shadow: none;
-}
 
 .message-output.streaming {
   position: relative;

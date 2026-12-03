@@ -73,6 +73,7 @@ label[for], label:has(input), [contenteditable='true'] {
   --ui-content-surface: #171f2b;
   --ui-content-inset: #1d2735;
   --ui-chat-bubble: #293445;
+  --ui-chat-bubble-outgoing: #243044;
   --ui-composer: #151c27;
   --ui-surface: #151c27;
   --ui-field: #202a38;
@@ -94,6 +95,7 @@ label[for], label:has(input), [contenteditable='true'] {
   --ui-content-surface: #eceff4;
   --ui-content-inset: #e9ecf2;
   --ui-chat-bubble: #e1e5ed;
+  --ui-chat-bubble-outgoing: #d1d8e5;
   --ui-composer: #eceff4;
   --ui-surface: #ffffff;
   --ui-field: #eef0f4;

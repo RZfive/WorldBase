@@ -9,6 +9,8 @@ const onlineState = {
  discovery:{running:false,enabled:false,local:null,peers:[{instanceId:'peer-ui',displayName:'发现的设备',role:'研发',avatar:'svg:bot',background:'rose',tags:['研发','协作'],baseUrl:'https://192.168.1.11:19529',address:'192.168.1.11',appVersion:'1.7.8',hostname:'peer',capabilities:[],online:true,link:'secure',freshness:'new',safetyCode:'1234 5678 90AB',lastSeenAt:'',groups:[]}],multicastAddress:'239.255.76.87',port:19528},
  groups:[],inbox:[],localAddresses:['192.168.1.10'],serverPort:19529
 };
+const discoveryPeer = onlineState.discovery.peers[0];
+onlineState.discovery.peers = Array.from({length:5}, (_, index) => ({...discoveryPeer, instanceId:index ? `peer-ui-${index}` : 'peer-ui', displayName:`发现的设备 ${index + 1}`,address:`192.168.1.${11+index}`}));
 Object.assign(window, {
   __businessWrites: writes,
   electronAPI: {

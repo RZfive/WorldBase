@@ -8,6 +8,7 @@ import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../messa
 import { copyTextToClipboard } from '../export-utils'
 import type { ChatMessage, ChatMessageBlock, GalleryImage, FilePreviewState, MessageAnnotation, MessageAnnotationLocator, QuestionAnnotationNavigationEntry, QuestionNavigationEntry } from '../types'
 import MessageRow from './MessageRow.vue'
+import { messageBubbleContext } from './message-bubble-context'
 import ImageLightbox from '../media/ImageLightbox.vue'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
 import QuestionOutline from './QuestionOutline.vue'
@@ -25,6 +26,21 @@ const props = defineProps<{
   mentionNames?: string[]
   readonly?: boolean
 }>()
+
+// Group visually adjacent human messages without changing message IDs,
+// receipts, replies, or individual jump targets. Peer identity beats names.
+const messageContinuations = computed(() => props.messages.map((message, index) => {
+  const previous = props.messages[index - 1]
+  if (!props.groupMode || !previous || message.role !== previous.role) return false
+  const human = (item: ChatMessage) => item.role === 'user' || item.speakerKind === 'human'
+  if (!human(message) || !human(previous)) return false
+  if (message.online || previous.online) {
+    return Boolean(message.online?.senderPeerId && previous.online?.senderPeerId
+      && message.online.groupId === previous.online.groupId
+      && message.online.senderPeerId === previous.online.senderPeerId)
+  }
+  return message.role === 'user'
+}))
 
 const emit = defineEmits<{
   (e: 'replyMessage', message: ChatMessage): void
@@ -44,6 +60,19 @@ const emit = defineEmits<{
 }>()
 
 const messagesContainer = ref<HTMLElement | null>(null)
+const enteringMessageIds = ref(new Set<string>())
+const seenMessageIds = new Set(props.messages.flatMap(message => message.id ? [message.id] : []))
+provide(messageBubbleContext, {played: new Set<string>(), lastStartedAt: -Infinity})
+watch(() => props.messages.map(message => message.id), (ids, previous) => {
+  const entering = new Set([...enteringMessageIds.value].filter(id => ids.includes(id)))
+  // Compare identities, not the previous tail: LAN reconciliation can reorder rows.
+  const historyLoad = previous.length === 0 && ids.length > 2 && !props.isLoading
+  for (const id of ids) {
+    if (id && !seenMessageIds.has(id) && !historyLoad) entering.add(id)
+    if (id) seenMessageIds.add(id)
+  }
+  enteringMessageIds.value = entering
+}, {flush: 'sync'})
 const messageStream = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const attachmentPreviewUrl = ref<string | null>(null)
@@ -91,7 +120,6 @@ let containerObserver: ResizeObserver | null = null
 let programmaticScrollFrameId: number | null = null
 let selectionCopyResetTimer: number | null = null
 let bottomScrollScheduled = false
-let bottomScrollFrameId: number | null = null
 let jumpHighlightTimer: number | null = null
 const highlightedMessageKey = ref<string | null>(null)
 
@@ -522,7 +550,6 @@ function setContainerScrollTop (element: HTMLElement, top: number): void {
 
 function flushScrollToBottom (): void {
   bottomScrollScheduled = false
-  bottomScrollFrameId = null
   const element = messagesContainer.value
   if (!element || !hasVisibleViewport()) return
   setContainerScrollTop(element, element.scrollHeight)
@@ -535,7 +562,9 @@ function scrollToBottom (): void {
   bottomScrollScheduled = true
   nextTick(() => {
     if (!bottomScrollScheduled) return
-    bottomScrollFrameId = window.requestAnimationFrame(flushScrollToBottom)
+    // Commit the bottom seek after Vue patches, before paint. Deferring a
+    // ResizeObserver correction to rAF otherwise leaves one stale frame.
+    flushScrollToBottom()
   })
 }
 
@@ -585,8 +614,6 @@ function handleWheel (event: WheelEvent): void {
   if (event.deltaY < 0) {
     autoStickEnabled.value = false
     bottomScrollScheduled = false
-    if(bottomScrollFrameId!=null) cancelAnimationFrame(bottomScrollFrameId)
-    bottomScrollFrameId = null
   }
 }
 
@@ -714,7 +741,6 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleGlobalKeydown)
   if (selectionCopyResetTimer != null) window.clearTimeout(selectionCopyResetTimer)
   if (programmaticScrollFrameId != null) window.cancelAnimationFrame(programmaticScrollFrameId)
-  if (bottomScrollFrameId != null) window.cancelAnimationFrame(bottomScrollFrameId)
   if (jumpHighlightTimer != null) window.clearTimeout(jumpHighlightTimer)
   containerObserver?.disconnect()
   containerObserver = null
@@ -762,10 +788,13 @@ onUnmounted(() => {
           class="message-item"
           :data-message-index="index"
           :data-message-id="msg.id || null"
-          :class="{ 'with-leading-gap': index > 0, 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
+          :class="{ 'with-leading-gap': index > 0 && !messageContinuations[index], 'message-continuation': messageContinuations[index], 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
         >
           <MessageRow
             :msg="msg"
+            :continuation="messageContinuations[index]"
+            :joins-next="Boolean(messageContinuations[index + 1])"
+            :animate-entrance="Boolean(msg.id && enteringMessageIds.has(msg.id)) || (props.isLoading && props.messages.length <= 2 && msg.role === 'user')"
             :index="index"
             :is-loading="props.isLoading"
             :latest-assistant-message-index="latestAssistantMessageIndex"
@@ -905,20 +934,32 @@ onUnmounted(() => {
   margin-top: 15px;
 }
 
+.message-item.message-continuation { margin-top: 6px; }
+
 .message-item.jump-highlight {
-  @apply rounded-[var(--ui-radius-card)];
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
-  outline-offset: 4px;
-  animation: jump-highlight-fade 1.5s ease forwards;
+  position: relative;
+  outline: none;
+  border: 0;
+  box-shadow: none;
 }
+.message-item.jump-highlight::before {
+  content: '';
+  position: absolute;
+  inset: -12px -16px;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--ui-radius-card);
+  animation: jump-highlight-fade 1.5s cubic-bezier(.2, .8, .3, 1) forwards;
+}
+.message-item.jump-highlight > .message-row { position:relative; z-index:1; }
 
 @keyframes jump-highlight-fade {
-  0%, 55% {
-    outline-color: color-mix(in srgb, var(--app-accent) 55%, transparent);
-  }
-  100% {
-    outline-color: transparent;
-  }
+  0% { background-color: transparent; }
+  18%, 55% { background-color: var(--app-warning-soft, rgba(221, 154, 46, 0.14)); }
+  100% { background-color: transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-item.jump-highlight::before { animation:none; background-color:var(--app-warning-soft, rgba(221, 154, 46, 0.14)); }
 }
 
 .message-spacer {

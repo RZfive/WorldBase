@@ -685,7 +685,7 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 // The composer ref is also used by the shell to focus the textarea when a
 // workspace surface asks for input. Keep the ref at the component boundary;
 // layout sizing is intentionally handled by normal flex flow below.
-const messageListRef = ref<{ scrollToBottom?: () => void } | null>(null)
+const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void } | null>(null)
 const chatPanelRef = ref<HTMLElement | null>(null)
 const chatPanelWidth = ref(0)
 let chatPanelObserver: ResizeObserver | null = null
@@ -711,7 +711,7 @@ watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([
 // header, scrollbar and composer follow the drawer's animated width.
 const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
   chatPanelWidth.value - messageWorkspaceWidth.value))
-const chatInputRef = ref<{ $el?: HTMLElement } | null>(null)
+const chatInputRef = ref<{ $el?: HTMLElement; collapseAfterSend?: () => void } | null>(null)
 let offPlanModeChanged: (() => void) | null = null
 
 onMounted(() => {
@@ -1726,7 +1726,7 @@ const roomTaskDirectory = computed(() => isGroupConversation.value
 function handleChatSend (): void {
   if (isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
   if (isOnlineGroupConversation.value) {
-    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>messageListRef.value?.scrollToBottom?.()) })
+    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ chatInputRef.value?.collapseAfterSend?.(); messageListRef.value?.scrollToBottom?.() }) })
     return
   }
 
@@ -2223,6 +2223,7 @@ watch(
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
+        :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human').length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"
         :available-channel-bindings="availableChannelBindings"
         :selected-channel-binding-id="selectedChannelBindingId"
         :providers="providers"

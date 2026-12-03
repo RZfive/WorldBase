@@ -37,10 +37,26 @@ async function loadImage() {
   } catch(caught) { if(version===imageVersion) imageError.value=caught instanceof Error?caught.message:String(caught) }
   finally { if(version===imageVersion) imageLoading.value=false }
 }
-watch(()=>[props.block.groupId,props.block.attachment.id,props.block.previewUrl],()=>{
-  ++imageVersion;revokeImage();imageUrl.value=''
-  if(isImage.value && (imageVisible || props.block.previewUrl)) void loadImage()
-},{immediate:true})
+watch([
+  () => props.block.groupId,
+  () => props.block.attachment.id,
+  () => props.block.previewUrl
+], ([groupId, attachmentId, previewUrl], previous) => {
+  const identityChanged = groupId !== previous?.[0] || attachmentId !== previous?.[1]
+  // Reconciliation replaces block objects, not the underlying image. Compare
+  // scalar sources so receipt updates and appends never clear/reload previews.
+  // A successful send drops its temporary previewUrl; keep the decoded image
+  // and owned blob URL alive until the attachment itself changes or unmounts.
+  if (!identityChanged && (!previewUrl || previewUrl === imageUrl.value)) return
+  ++imageVersion
+  if (identityChanged) {
+    revokeImage()
+    imageUrl.value = ''
+    imageError.value = ''
+    imageLoading.value = false
+  }
+  if (isImage.value && (imageVisible || previewUrl)) void loadImage()
+}, {immediate:true})
 onMounted(()=>{
   if(!imageRoot.value || !isImage.value) return
   imageObserver=new IntersectionObserver(entries=>{
@@ -105,7 +121,7 @@ async function download (): Promise<void> {
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.online-image-preview {padding:0;overflow:hidden;border-radius:var(--ui-radius-panel);max-width:min(100%,360px);}
+.online-image-preview {padding:0;overflow:hidden;border-radius:var(--ui-radius-panel);corner-shape:var(--ui-corner-shape);max-width:min(100%,360px);}
 .online-image-preview img {display:block;max-width:100%;max-height:280px;object-fit:contain;}
 .online-attachment-block {
   display: flex;
