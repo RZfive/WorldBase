@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use futures::future::join_all;
 use serde_json::{json, Map, Value};
+use worldbase_lan::bridge::event;
 use worldbase_lan::channel::PeerLink;
 
 use super::{encode_uri_component, spawn, Shared};
@@ -192,8 +193,19 @@ impl Shared {
         }
     }
 
+    pub(crate) fn notify_mention(self: &Arc<Self>, group: &GroupRecord) {
+        if !self.note_mention(&group.id) {
+            return;
+        }
+        let payload = json!({ "groupId": group.id, "groupName": group.name });
+        let host = Arc::clone(&self.host);
+        spawn(async move {
+            host.notify(event::GROUP_MENTION_RECEIVED, payload).await;
+        });
+    }
+
     /// Somebody @-named this person in a group they are not looking at.
-    pub(crate) fn note_mention(self: &Arc<Self>, group_id: &str) {
+    fn note_mention(self: &Arc<Self>, group_id: &str) -> bool {
         let noted = self.with_state(|state| {
             if state.viewed_group.as_deref() == Some(group_id)
                 || state
@@ -209,6 +221,7 @@ impl Shared {
         if noted {
             self.emit("mentioned", Some(group_id));
         }
+        noted
     }
 
     /// Makes a group with this instance as its only member and owner.

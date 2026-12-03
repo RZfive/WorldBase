@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use worldbase_lan::bridge::request;
+use worldbase_lan::bridge::{event, request};
 
 use super::{
     agent_of, agent_row, at, group_on, has_keys_with, invite_into, list, member_row, message_post,
@@ -98,6 +98,14 @@ async fn times_told(node: &Node, group: &str, action: &str) -> usize {
             at(change, "groupId") == &json!(group) && at(change, "action") == &json!(action)
         })
         .count()
+}
+
+fn mention_notifications(node: &Node) -> Vec<Value> {
+    node.host
+        .notes()
+        .into_iter()
+        .filter_map(|(name, payload)| (name == event::GROUP_MENTION_RECEIVED).then_some(payload))
+        .collect()
 }
 
 #[test]
@@ -260,6 +268,10 @@ async fn whoever_a_message_names_gets_the_group_marked_until_they_open_it() {
     assert_eq!(marks_on(&owner).await, vec![group.clone()]);
     assert_eq!(marks_on(&cara).await, Vec::<String>::new());
     assert_eq!(times_told(&owner, &group, "mentioned").await, 1);
+    let notification = json!({ "groupId": group, "groupName": "Mentions" });
+    assert_eq!(mention_notifications(&owner), vec![notification.clone()]);
+    assert!(mention_notifications(&bob).is_empty());
+    assert!(mention_notifications(&cara).is_empty());
     // Nothing else about this group was folded into that first word of it.
     assert_eq!(
         owner
@@ -276,6 +288,7 @@ async fn whoever_a_message_names_gets_the_group_marked_until_they_open_it() {
     arrive(&bob, &owner, &group, "@Mac A 再看一个").await;
     assert_eq!(marks_on(&owner).await, vec![group.clone()]);
     assert_eq!(times_told(&owner, &group, "mentioned").await, 1);
+    assert_eq!(mention_notifications(&owner), vec![notification.clone()]);
 
     // Opened: the mark goes, and one word is said of that.
     owner.call("setViewedGroup", json!([group])).await;
@@ -285,6 +298,7 @@ async fn whoever_a_message_names_gets_the_group_marked_until_they_open_it() {
     arrive(&bob, &owner, &group, "@Mac A 正开着这个群").await;
     assert_eq!(marks_on(&owner).await, Vec::<String>::new());
     assert_eq!(times_told(&owner, &group, "mentioned").await, 1);
+    assert_eq!(mention_notifications(&owner), vec![notification.clone()]);
     owner.call("setViewedGroup", json!([Value::Null])).await;
 
     // Somebody else who is named gets the mark; `@所有agent` and a message
@@ -349,6 +363,7 @@ async fn whoever_a_message_names_gets_the_group_marked_until_they_open_it() {
     assert_eq!(times_told(&owner, &group, "mentioned").await, 2);
     owner.call("sync", json!([group])).await;
     assert_eq!(times_told(&owner, &group, "mentioned").await, 2);
+    assert_eq!(mention_notifications(&owner), vec![notification.clone(); 2]);
     owner.call("setViewedGroup", json!([group])).await;
     owner.call("setViewedGroup", json!([Value::Null])).await;
 

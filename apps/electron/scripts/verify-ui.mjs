@@ -848,6 +848,14 @@ try {
   await clickElement("document.querySelectorAll('.group-settings-radio')[1]");
   await waitFor("document.querySelectorAll('.group-settings-radio input')[1].checked");
   assert.ok(await evaluate("window.__businessWrites.some(e=>e.groupId==='ui-policy'&&e.joinPolicy==='approval')"));
+  const remindersSwitch = "document.querySelector('.group-settings-reminders [role=switch]')";
+  await waitFor(`${remindersSwitch}?.getAttribute('aria-checked') === 'true' && !${remindersSwitch}.disabled`);
+  await clickElement(remindersSwitch);
+  await waitFor(`${remindersSwitch}?.getAttribute('aria-checked') === 'false'`);
+  await evaluate("window.__businessTest.polish('group-policy-member')");
+  await waitFor(`${remindersSwitch}?.getAttribute('aria-checked') === 'false' && !${remindersSwitch}.disabled`);
+  await clickElement(remindersSwitch);
+  await waitFor(`${remindersSwitch}?.getAttribute('aria-checked') === 'true'`);
   await evaluate("window.__businessTest.polish('model-tuning')");
   await waitFor("document.querySelector('.provider-model-trigger')");
   await clickElement("document.querySelector('.provider-model-trigger')");

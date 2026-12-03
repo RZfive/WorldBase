@@ -2587,6 +2587,17 @@ export function setupIPC (): void {
     ipcMain.handle(channel, listener)
   }
 
+  ipcMain.handle('onlineGroups:getMessageReminders', (_event, groupId: unknown) => {
+    if (typeof groupId !== 'string' || !groupId.trim()) throw new TypeError('Invalid online group ID')
+    return settingsStore.getOnlineGroupMessageReminders(groupId)
+  })
+  ipcMain.handle('onlineGroups:saveMessageReminders', (_event, groupId: unknown, enabled: unknown) => {
+    if (typeof groupId !== 'string' || !groupId.trim() || typeof enabled !== 'boolean') {
+      throw new TypeError('Invalid online group reminder preference')
+    }
+    settingsStore.saveOnlineGroupMessageReminders(groupId, enabled)
+  })
+
   ipcMain.handle('im:listConnectors', async () => {
     return channelBindingStore!.listConnectors()
   })

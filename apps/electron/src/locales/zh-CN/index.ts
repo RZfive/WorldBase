@@ -2844,6 +2844,8 @@ const zhCN = {
     tabGroups: '群组',
     tabInbox: '待处理',
     groupSettings: '群聊设置',
+    messageReminders: '消息提醒',
+    mentionNotificationBody: "有人 {'@'} 了你",
     groupContent: '群聊内容',
     groupManagement: '群组管理',
     saveChanges: '保存修改',

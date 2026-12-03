@@ -106,6 +106,7 @@ export interface ChatPanelProps {
   workspaceTabControlRequest?: { seq: number; envelope: WorkspaceTabControlRequestEnvelope } | null
   /** Latest AI-staged document draft; consumed on first watch. */
   workspaceDraftRequest?: { payload: DocumentDraftPayloadDTO; seq: number } | null
+  onlineGroupOpenRequest?: { groupId: string } | null
 }
 
 export interface ChatPanelEmit {
@@ -113,6 +114,7 @@ export interface ChatPanelEmit {
   (e: 'workspaceTabRequestConsumed'): void
   (e: 'workspaceTabControlResult', response: WorkspaceTabControlResponseEnvelope): void
   (e: 'workspaceDraftRequestConsumed'): void
+  (e: 'onlineGroupOpenRequestConsumed'): void
   /** A background conversation opened/activated a browser or project tab. */
   (e: 'backgroundWorkspaceTabOpened', payload: BackgroundWorkspaceTabOpenedPayload): void
   /** A background conversation closed a workspace tab. */

@@ -137,3 +137,21 @@ test('providers created from a template keep templateId and links through the se
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
+
+test('online group message reminders default on and persist per group', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'worldbase-group-reminders-'))
+  try {
+    const store = new SettingsStore(directory)
+    assert.equal(store.getOnlineGroupMessageReminders('group-a'), true)
+    store.saveOnlineGroupMessageReminders('group-a', false)
+    store.saveOnlineGroupMessageReminders('group-b', false)
+    store.saveOnlineGroupMessageReminders('group-a', true)
+
+    const reloaded = new SettingsStore(directory)
+    assert.equal(reloaded.getOnlineGroupMessageReminders('group-a'), true)
+    assert.equal(reloaded.getOnlineGroupMessageReminders('group-b'), false)
+    assert.equal(reloaded.getOnlineGroupMessageReminders('group-c'), true)
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})

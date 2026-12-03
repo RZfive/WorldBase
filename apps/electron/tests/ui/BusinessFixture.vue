@@ -43,6 +43,7 @@ import WorkspacePanel from '../../src/renderer/components/workspace/WorkspacePan
 import { EMOJI_ICON_NAMES, UI_ICON_CHOICES } from '../../src/renderer/lib/ui-icons';
 const headerGroup: AgentGroupDefinition = {id:'header-group',name:'群聊',coordinatorAgentId:'',memberAgentIds:[],maxRounds:0,maxParallelWorkers:0,sharedMemoryScopes:[],visibility:'summary_only',createdAt:'',updatedAt:''};
 const settingsGroup: OnlineGroup = {id:'ui-policy',name:'群聊设置',description:'',ownerPeerId:'ui-self',ownerName:'我',accessRole:'owner',joinPolicy:'open',createdAt:'',updatedAt:'',members:[],messages:[],delegations:[]};
+const memberSettingsGroup: OnlineGroup = { ...settingsGroup, ownerPeerId: 'peer-ui', accessRole: 'member' };
 const settingsIdentity: OnlineGroupIdentity = {instanceId:'ui-self',displayName:'我',role:'',discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''};
 const iconPickerOpen = ref(false);
 const savedProjectIcon = ref('');
@@ -132,6 +133,7 @@ onMounted(() => {
     <ChatInput v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
+  <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy-member'" :open="true" :group="memberSettingsGroup" :identity="settingsIdentity" />
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
     <div class="motion-chat"><div class="motion-header">工具栏</div><div class="motion-text" :style="{width: `calc(100vw - ${drawerOpen ? 360 : 0}px - 40px)`}">{{ '聊天内容 '.repeat(80) }}</div><div class="motion-composer">输入框</div></div>

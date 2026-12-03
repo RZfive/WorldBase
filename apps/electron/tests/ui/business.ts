@@ -3,6 +3,7 @@ import "../../src/style.css";
 import { i18n } from "../../src/renderer/i18n";
 import BusinessFixture from "./BusinessFixture.vue";
 const writes: unknown[] = [];
+const groupReminders = new Map<string, boolean>();
 const onlineState = {
  identity:{instanceId:'ui-self',displayName:'我的工作空间',avatar:'',background:'aurora',tags:[],discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''},
  discovery:{running:false,enabled:false,local:null,peers:[{instanceId:'peer-ui',displayName:'发现的设备',role:'研发',avatar:'svg:bot',background:'rose',tags:['研发','协作'],baseUrl:'https://192.168.1.11:19529',address:'192.168.1.11',appVersion:'1.7.8',hostname:'peer',capabilities:[],online:true,link:'secure',freshness:'new',safetyCode:'1234 5678 90AB',lastSeenAt:'',groups:[]}],multicastAddress:'239.255.76.87',port:19528},
@@ -24,6 +25,8 @@ Object.assign(window, {
     },
     getComputerUsePermissions: async () => ({ granted: true }),
     updateOnlineGroup: async (groupId: string, patch: object) => { writes.push({groupId,...patch}); return {} },
+    getOnlineGroupMessageReminders: async (groupId: string) => groupReminders.get(groupId) ?? true,
+    saveOnlineGroupMessageReminders: async (groupId: string, enabled: boolean) => { groupReminders.set(groupId, enabled); },
     getOnlineGroupState: async () => structuredClone(onlineState),
     saveOnlineGroupIdentity: async (value: object) => {Object.assign(onlineState.identity,value);return structuredClone(onlineState)},
     refreshOnlineGroups: async () => structuredClone(onlineState),

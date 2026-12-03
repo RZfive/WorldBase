@@ -461,6 +461,12 @@ async function openOnlineGroupConversation (rawGroupId: string, warning = ''): P
   if (warning) uploadFeedback.value = warning
 }
 
+watch([() => props.onlineGroupOpenRequest, conversationsLoaded], ([request, loaded]) => {
+  if (!request || !loaded) return
+  emit('onlineGroupOpenRequestConsumed')
+  void openOnlineGroupConversation(request.groupId)
+}, { immediate: true })
+
 async function decideOnlineDelegation (delegationId: string, approved: boolean): Promise<void> {
   const groupId = activeOnlineGroupId.value
   if (!groupId) return
@@ -2498,6 +2504,7 @@ watch(
       -->
       <div class="chat-panel-drawer-slot">
       <OnlineGroupSettingsDialog
+        :key="activeOnlineGroup?.id"
         :open="groupSettingsOpen"
         :group="activeOnlineGroup"
         :identity="onlineGroupIdentity"

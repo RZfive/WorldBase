@@ -771,7 +771,7 @@ impl Shared {
         // After the message, so the timeline is on its way by the time the
         // list is marked.
         if self.names_this_person(&stored, &group) {
-            self.note_mention(&group.id);
+            self.notify_mention(&group);
         }
         Ok(json!({ "accepted": true }))
     }

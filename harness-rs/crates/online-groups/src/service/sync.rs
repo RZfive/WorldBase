@@ -637,7 +637,7 @@ impl Shared {
                 && self.names_this_person(message, group)
         });
         if arrived {
-            self.note_mention(&group.id);
+            self.notify_mention(group);
         }
     }
 }

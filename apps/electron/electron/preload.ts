@@ -676,6 +676,9 @@ export interface ElectronAPI {
   deleteOnlineGroup: (groupId: string) => Promise<boolean>
   /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
   setOnlineGroupViewed: (groupId: string | null) => Promise<void>
+  getOnlineGroupMessageReminders: (groupId: string) => Promise<boolean>
+  saveOnlineGroupMessageReminders: (groupId: string, enabled: boolean) => Promise<void>
+  onOnlineGroupOpenRequested: (callback: (groupId: string) => void) => () => void
   onOnlineGroupsChanged: (callback: (event: OnlineGroupChangeEvent) => void) => () => void
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => Promise<RoomLocalWorkspace>
@@ -1040,6 +1043,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   leaveOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:leave', groupId),
   deleteOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:delete', groupId),
   setOnlineGroupViewed: (groupId) => ipcRenderer.invoke('onlineGroups:setViewedGroup', groupId),
+  getOnlineGroupMessageReminders: groupId => ipcRenderer.invoke('onlineGroups:getMessageReminders', groupId),
+  saveOnlineGroupMessageReminders: (groupId, enabled) => ipcRenderer.invoke('onlineGroups:saveMessageReminders', groupId, enabled),
+  onOnlineGroupOpenRequested: (callback) => {
+    const listener = (_event: unknown, groupId: string) => callback(groupId)
+    ipcRenderer.on('onlineGroups:openRequested', listener)
+    return () => ipcRenderer.removeListener('onlineGroups:openRequested', listener)
+  },
   onOnlineGroupsChanged: (callback) => {
     const listener = (_event: unknown, event: OnlineGroupChangeEvent) => callback(event)
     ipcRenderer.on('onlineGroups:changed', listener)

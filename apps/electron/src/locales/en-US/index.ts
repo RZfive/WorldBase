@@ -2846,6 +2846,8 @@ const enUS: MessageSchema = {
     tabGroups: 'Groups',
     tabInbox: 'Inbox',
     groupSettings: 'Group settings',
+    messageReminders: 'Message reminders',
+    mentionNotificationBody: 'Someone mentioned you',
     groupContent: 'Group details',
     groupManagement: 'Group management',
     saveChanges: 'Save changes',

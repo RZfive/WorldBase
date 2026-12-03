@@ -3,6 +3,7 @@ import UiIconPicker from '../../ui/icon/UiIconPicker.vue'
 import { normalizeUiIcon } from '../../../lib/ui-icons'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiRadio from '../../ui/radio/Radio.vue'
+import UiSwitch from '../../ui/switch/Switch.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
@@ -40,6 +41,9 @@ const isOpen = computed(() => props.open && Boolean(props.group))
 useDrawerDismiss(drawerEl, () => isOpen.value, () => emit('close'))
 const saving = ref(false)
 const error = ref('')
+const messageReminders = ref<boolean | null>(null)
+const savingMessageReminders = ref(false)
+const messageRemindersError = ref('')
 const form = reactive({
   name: '',
   icon: 'svg:globe',
@@ -88,6 +92,35 @@ watch(() => props.open, (open) => {
 watch(() => props.group?.id, () => {
   if (props.open) seed()
 })
+
+watch([() => props.open, () => props.group?.id], async ([open, groupId], _, onCleanup) => {
+  messageReminders.value = null
+  messageRemindersError.value = ''
+  const api = window.electronAPI
+  if (!open || !groupId || !api?.getOnlineGroupMessageReminders) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const enabled = await api.getOnlineGroupMessageReminders(groupId)
+    if (current) messageReminders.value = enabled
+  } catch (caught) {
+    if (current) messageRemindersError.value = caught instanceof Error ? caught.message : String(caught)
+  }
+}, { immediate: true })
+
+async function saveMessageReminders (enabled: boolean): Promise<void> {
+  if (!props.group || messageReminders.value === null || savingMessageReminders.value) return
+  savingMessageReminders.value = true
+  messageRemindersError.value = ''
+  try {
+    await window.electronAPI!.saveOnlineGroupMessageReminders(props.group.id, enabled)
+    messageReminders.value = enabled
+  } catch (caught) {
+    messageRemindersError.value = caught instanceof Error ? caught.message : String(caught)
+  } finally {
+    savingMessageReminders.value = false
+  }
+}
 
 async function save (): Promise<void> {
   if (!props.group || !canEdit.value || saving.value) return
@@ -231,6 +264,19 @@ function syncJoinPolicyRadios (): void {
           <p v-else-if="!canSetJoinPolicy" class="group-settings-hint">{{ $t('onlineGroups.joinPolicyOwnerOnly') }}</p>
         </section>
 
+        <section class="group-settings-section">
+          <div class="group-settings-reminders">
+            <h3>{{ $t('onlineGroups.messageReminders') }}</h3>
+            <UiSwitch
+              :aria-label="$t('onlineGroups.messageReminders')"
+              :model-value="messageReminders ?? true"
+              :disabled="messageReminders === null || savingMessageReminders"
+              @update:model-value="saveMessageReminders"
+            />
+          </div>
+          <p v-if="messageRemindersError" class="group-settings-error" role="alert">{{ messageRemindersError }}</p>
+        </section>
+
         <section class="group-settings-danger">
           <h3>{{ $t('onlineGroups.groupManagement') }}</h3>
           <UiButton variant="destructive" size="sm" v-if="isOwner" type="button" class="danger" @click="emit('delete-group')">
@@ -352,6 +398,12 @@ function syncJoinPolicyRadios (): void {
 }
 .group-settings-row {
   display: flex;
+  gap: 8px;
+}
+.group-settings-reminders {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 .group-settings-field {

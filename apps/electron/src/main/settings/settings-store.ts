@@ -1139,6 +1139,22 @@ export class SettingsStore {
     this.write({ aiExecutionPreferences: normalizeAIExecutionPreferences(preferences) })
   }
 
+  getOnlineGroupMessageReminders (groupId: string): boolean {
+    return !this.readMutedOnlineGroupIds().includes(groupId)
+  }
+
+  saveOnlineGroupMessageReminders (groupId: string, enabled: boolean): void {
+    const muted = new Set(this.readMutedOnlineGroupIds())
+    if (enabled) muted.delete(groupId)
+    else muted.add(groupId)
+    this.write({ mutedOnlineGroupIds: [...muted] })
+  }
+
+  private readMutedOnlineGroupIds (): string[] {
+    const groups = this.read().mutedOnlineGroupIds
+    return Array.isArray(groups) ? groups.filter((id): id is string => typeof id === 'string') : []
+  }
+
   /** Global selection of the current memory embedding provider/model. */
   getMemoryEmbeddingSettings (): MemoryEmbeddingSettings {
     const settings = this.read()

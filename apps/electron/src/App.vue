@@ -421,6 +421,8 @@ let workspaceOpenTabCleanup: (() => void) | null = null
 let workspaceTabControlCleanup: (() => void) | null = null
 let workspaceDocumentDraftCleanup: (() => void) | null = null
 let schedulerReportRequestedCleanup: (() => void) | null = null
+let onlineGroupOpenRequestedCleanup: (() => void) | null = null
+const onlineGroupOpenRequest = ref<{ groupId: string } | null>(null)
 let pageAutomationRequestCleanup: (() => void) | null = null
 /** Bumped on every AI-originated workspace tab request; consumed by the chat shell once. */
 let workspaceTabRequestSeq = 0
@@ -2338,6 +2340,12 @@ function onVisibilityChangeGlobal () {
 }
 
 onMounted(async () => {
+  if (!isStandaloneProjectWindow) {
+    onlineGroupOpenRequestedCleanup = window.electronAPI?.onOnlineGroupOpenRequested?.((groupId) => {
+      openChat()
+      onlineGroupOpenRequest.value = { groupId }
+    }) ?? null
+  }
   void computerUsePermissions.initialize()
   // Keep the global titlebar-height token in sync with the platform-specific TitleBar height
   // (38px on macOS, 34px on Windows). Overlays anchored below the titlebar read this token.
@@ -2505,6 +2513,7 @@ onUnmounted(() => {
     workspaceTabControlCleanup?.()
     workspaceDocumentDraftCleanup?.()
   schedulerReportRequestedCleanup?.()
+  onlineGroupOpenRequestedCleanup?.()
   pageAutomationRequestCleanup?.()
 })
 </script>
@@ -2606,6 +2615,7 @@ onUnmounted(() => {
                   :workspace-tab-request="workspaceTabRequest"
                   :workspace-tab-control-request="workspaceTabControlRequest"
                   :workspace-draft-request="workspaceDraftRequest"
+                  :online-group-open-request="onlineGroupOpenRequest"
                   :visible="chatShellMode !== 'hidden'"
                   @contextConsumed="chatProjectContext = null"
                   @current-conversation-change="chatCurrentConversationId = $event"
@@ -2614,6 +2624,7 @@ onUnmounted(() => {
                   @workspace-tab-request-consumed="workspaceTabRequest = null"
                   @workspace-tab-control-result="handleWorkspaceTabControlResult"
                   @workspace-draft-request-consumed="workspaceDraftRequest = null"
+                  @online-group-open-request-consumed="onlineGroupOpenRequest = null"
                   @page-surface-change="workspacePageSurface = $event"
                   @terminal-surface-change="workspaceTerminalSurface = $event"
                   @open-web-link="openWebLinkInApp"

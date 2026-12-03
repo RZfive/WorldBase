@@ -1363,6 +1363,9 @@ interface ElectronAPI {
   addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroup>
   /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
   setOnlineGroupViewed: (groupId: string | null) => Promise<void>
+  getOnlineGroupMessageReminders: (groupId: string) => Promise<boolean>
+  saveOnlineGroupMessageReminders: (groupId: string, enabled: boolean) => Promise<void>
+  onOnlineGroupOpenRequested: (callback: (groupId: string) => void) => () => void
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroup>
   sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[], options?: OnlineGroupSendOptions) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroup>

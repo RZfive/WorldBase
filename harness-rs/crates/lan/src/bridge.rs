@@ -34,6 +34,7 @@ pub mod event {
     /// Payload: `{ action, groupId? }`, with the same actions as before the
     /// move into Rust.
     pub const GROUPS_CHANGED: &str = "onlineGroups.changed";
+    pub const GROUP_MENTION_RECEIVED: &str = "onlineGroups.mentionReceived";
 }
 
 /// How long a host may take over a request that runs an agent. Agents are

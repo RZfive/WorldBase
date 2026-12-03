@@ -37,7 +37,8 @@ import { localAgentCatalogEntry } from '../../src/main/local-agents/catalog.js'
 import { releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent } from '../../src/main/local-agents/online-group-runtime.js'
 import { onlineGroupAgentTimeout } from '../../src/main/local-agents/online-group-timeout.js'
 import { localAgentKindFromId } from '../../src/main/local-agents/registry.js'
-import { getMainLocale } from '../../src/main/i18n/main-i18n.js'
+import { getMainLocale, t } from '../../src/main/i18n/main-i18n.js'
+import { focusMainWindow, showAppNotification } from '../../src/main/notifications.js'
 import type { AppUpdateState } from '../../src/shared/app-update-types.js'
 import type { OnlineGroup, OnlineGroupDelegationResult, OnlineGroupIdentity } from '../../src/shared/online-group-types.js'
 import type { BrowserAutomationAction, BrowserAutomationArticle, BrowserAutomationActionResult, BrowserAutomationSearchResults, BrowserAutomationSnapshot, PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
@@ -586,6 +587,20 @@ function lanHostOperations (): LanHostOperations {
 
 /** What the harness tells the host about the online groups. Nobody answers it. */
 function handleRustHostEvent (event: string, payload: unknown): void {
+  if (event === 'onlineGroups.mentionReceived') {
+    const mention = payload as { groupId?: unknown; groupName?: unknown } | null
+    const groupId = mention?.groupId
+    const groupName = mention?.groupName
+    if (typeof groupId !== 'string' || !groupId || typeof groupName !== 'string') return
+    if (mainState.settingsStore?.getOnlineGroupMessageReminders(groupId) === false) return
+    showAppNotification(groupName, t('onlineGroups.mentionNotificationBody'), () => {
+      const mainWindow = mainState.mainWindow
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      focusMainWindow(mainWindow)
+      mainWindow.webContents.send('onlineGroups:openRequested', groupId)
+    })
+    return
+  }
   if (event !== 'onlineGroups.changed') return
   const change = payload as { action?: unknown; groupId?: unknown } | null
   // A group this instance is out of has no command-line sessions to keep, so
