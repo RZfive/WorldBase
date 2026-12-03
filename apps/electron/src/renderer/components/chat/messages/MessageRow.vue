@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import OnlineMessageStatus from './OnlineMessageStatus.vue'
+import MessageReactions from './MessageReactions.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -47,7 +48,9 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const emit = defineEmits<{
+  (e: 'mentionAuthor', message: ChatMessage): void
   (e: 'replyMessage', message: ChatMessage): void
+  (e: 'reactMessage', payload: {message: ChatMessage; emoji: string; active: boolean}): void
   (e: 'jumpReply', messageId: string): void
   (e: 'respondAuth', requestId: string, approved: boolean): void
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
@@ -188,7 +191,8 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
           <span v-if="customAssistantEmoji" class="message-agent-emoji"><UiIconText :text="customAssistantEmoji" /></span>
           <SidebarIcon v-else name="robot" :size="18" />
         </span>
-        <span class="message-author">{{ getMessageAuthor() }}</span>
+        <button v-if="props.msg.online" type="button" class="message-author message-author-mention" :aria-label="`@${getMessageAuthor()}`" @mousedown.prevent @click="emit('mentionAuthor', props.msg)"><span class="message-author-prefix" aria-hidden="true">@</span><span class="message-author-name">{{ getMessageAuthor() }}</span></button>
+        <span v-else class="message-author">{{ getMessageAuthor() }}</span>
         <span v-if="roomReplyStatusLabel" class="message-agent-status" :class="roomReplyStatus" role="status">
           {{ roomReplyStatusLabel }}
         </span>
@@ -216,10 +220,11 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       </template>
 
       <template v-else>
-        <div class="message-flow" :class="props.msg.role">
-          <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" @click="emit('jumpReply',msg.online.reply.messageId)">
+        <div class="message-flow" :class="[props.msg.role, { 'with-reply': Boolean(msg.online?.reply), 'reply-continuation': props.continuation }]">
+          <UiButton v-if="msg.online?.reply" variant="ghost" size="row" class="online-reply-preview" :class="{'with-image': Boolean(msg.online.reply.image)}" @click="emit('jumpReply',msg.online.reply.messageId)">
             <svg class="online-reply-quote" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path transform="rotate(180 12 12)" d="M5 5a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2H5Zm11 0a2 2 0 0 0-2 2v5a2 2 0 0 0 2 2h2c0 2-1 3-3 4v2c4-1 6-4 6-8V7a2 2 0 0 0-2-2h-3Z" /></svg>
             <strong>{{ msg.online.reply.author }}</strong><span>{{ msg.online.reply.text }}</span>
+            <OnlineGroupAttachmentBlock v-if="msg.online.reply.image" class="online-reply-thumbnail" thumbnail :block="{id: `reply-image:${msg.online.reply.messageId}`, kind:'online_group_attachment', groupId:msg.online.groupId, attachment:msg.online.reply.image}" />
           </UiButton>
           <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
             <!-- design v1.7: consecutive thinking + tool runs as one work summary row -->
@@ -284,13 +289,17 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               <div v-else-if="segment.block.kind === 'online_group_attachment'"
                 class="message-content-line attachment-content-line"
                 :class="{ 'with-inline-reply': inlineReply && segment.blockIndex === inlineReplyBlockIndex }">
-                <OnlineGroupAttachmentBlock :block="segment.block" @open-image-preview="emit('openAttachmentLightbox', $event)" />
+                <OnlineGroupAttachmentBlock :block="segment.block" :outgoing="isUserMessage" @open-image-preview="emit('openAttachmentLightbox', $event)">
+                <template #actions>
                 <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
                   <div class="online-message-actions">
                     <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
                   </div>
                   <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
                 </div>
+                </template>
+                </OnlineGroupAttachmentBlock>
               </div>
 
               <OnlineGroupDelegationBlock
@@ -354,6 +363,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 <div v-if="inlineReply && segment.blockIndex === inlineReplyBlockIndex" class="inline-message-controls">
                   <div class="online-message-actions">
                     <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
                   </div>
                   <OnlineMessageStatus v-if="isUserMessage && msg.online" :message="msg.online" />
                 </div>
@@ -361,10 +371,12 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             </template>
           </template>
 
+          <MessageReactions v-if="msg.online" :message="msg.online" :outgoing="isUserMessage" @react="payload => emit('reactMessage', {message: msg, ...payload})" />
           <div v-if="msg.online && !inlineReply" class="online-message-footer">
             <OnlineMessageStatus v-if="isUserMessage" :message="msg.online" />
             <div class="online-message-actions">
               <UiButton variant="ghost" size="icon-xs" :aria-label="$t('onlineGroups.reply')" :title="$t('onlineGroups.reply')" @click="emit('replyMessage',msg)"><UiIcon name="undo" /></UiButton>
+                    <MessageReactions v-if="msg.online" :message="msg.online" trigger-only @react="payload => emit('reactMessage', {message: msg, ...payload})" />
             </div>
           </div>
           <div v-if="!props.readonly && !props.msg.online && isUserMessage && props.msg.id" class="message-user-actions">
@@ -398,6 +410,9 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 
 .online-reply-preview { display:flex; flex-direction:column; align-items:flex-start; gap:3px; position:relative;border:0; max-width:100%; padding:10px 12px 10px 34px; background:var(--ui-field); }
 .online-reply-quote {position:absolute;top:11px;left:11px;color:var(--ui-muted);opacity:.65;}
+.online-reply-preview.with-image { padding-right:68px; min-height:64px; }
+.online-reply-thumbnail { position:absolute; right:10px; top:50%; transform:translateY(-50%); }
+.attachment-content-line .inline-message-controls { flex:0 0 auto; }
 .online-reply-preview span { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; text-align:left; font-size:12px; color:var(--ui-muted); }
 .online-message-footer {display:flex;align-items:center;gap:8px;margin-top:-8px;min-height:28px;}
 .message-content-line { display: contents; }
@@ -405,7 +420,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 .attachment-content-line.with-inline-reply { align-items: flex-end; }
 .with-inline-reply > :deep(.online-attachment-block),
 .with-inline-reply > :deep(.message-bubble) { flex: 0 1 auto; min-width: 0; margin-left: 0; }
-.inline-message-controls { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.inline-message-controls { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .message-flow.user .with-inline-reply { justify-content: flex-end; }
 .message-flow.user .inline-message-controls { order: -1; }
 .inline-message-controls > .online-message-actions { flex: 0 0 auto; }
@@ -461,6 +476,21 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   align-items: flex-end;
 }
 
+.message-column:has(> .message-meta) > .message-flow.with-reply {
+  margin-top: 0;
+}
+.message-flow.with-reply.reply-continuation {
+  margin-top: 2px;
+}
+.message-flow.with-reply > .online-reply-preview {
+  margin-bottom: -11px;
+}
+
+.message-flow > :deep(.message-reactions) {
+  margin-top: -11px;
+  margin-bottom: 2px;
+}
+
 .message-user-actions {
   display: flex;
   gap: 6px;
@@ -502,6 +532,23 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
   @apply text-muted-foreground;
 }
 
+.message-author-mention {
+  display: inline-flex;
+  align-items: baseline;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+.message-author-prefix { width: 1em; visibility: hidden; }
+.message-author-mention:hover,
+.message-author-mention:focus-visible { color: var(--app-accent); }
+.message-author-mention:hover .message-author-name,
+.message-author-mention:focus-visible .message-author-name { text-decoration: underline; text-underline-offset: 3px; }
+.message-author-mention:hover .message-author-prefix,
+.message-author-mention:focus-visible .message-author-prefix { visibility: visible; }
 .message-author {
   @apply text-ui-caption font-bold text-(--app-text-strong);
 }

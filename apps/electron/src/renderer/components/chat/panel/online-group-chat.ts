@@ -126,10 +126,14 @@ function mapOnlineMessages (
         speakerKind:message.kind,
         online: {
           groupId: group.id, messageId: message.id, senderPeerId: message.senderPeerId,
+          senderMemberId: agent?.id || human?.id,
+          selfPeerId,
+          reactions: (message.reactions || []).filter(r => r.active).map(r => ({...r,
+            name: group.members.find(member => member.kind === 'human' && member.peerId === r.peerId)?.peerName || r.peerId})),
           receipts: isSelfHuman ? (message.receipts || []).map(receipt => ({...receipt,
             name: group.members.find(member => member.kind === 'human' && member.peerId === receipt.peerId)?.peerName || receipt.peerId})) : [],
           reply: message.replyTo ? (() => {const original = group.messages.find(item => item.id === message.replyTo);return {
-            messageId: message.replyTo!, author: original?.senderName || '', text: original?.content || original?.attachments.map(file=>file.name).join(', ') || t('onlineGroups.replyUnavailable')
+            messageId: message.replyTo!, author: original?.senderName || '', image: original?.attachments.find(file => /^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml)$/i.test(file.mimeType)), text: original?.content || original?.attachments.map(file=>file.name).join(', ') || t('onlineGroups.replyUnavailable')
           }})() : undefined,
         },
         id: `online:${message.id}`,
@@ -349,6 +353,23 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     if (!message.online) return
     onlineReply.value = {messageId:message.online.messageId, author:message.speakerName || t('chatUi.you'),
       text: getMessageReplyText(message)}
+  }
+  const reactionInFlight = new Set<string>()
+  async function reactToOnlineMessage(payload: {message: ChatMessage; emoji: string; active: boolean}): Promise<void> {
+    const online = payload.message.online
+    if (!online || !api.setOnlineGroupMessageReaction) return
+    const key = `${online.groupId}:${online.messageId}:${payload.emoji}`
+    if (reactionInFlight.has(key)) return
+    reactionInFlight.add(key)
+    uploadFeedback.value = ''
+    try {
+      const result = await api.setOnlineGroupMessageReaction(online.groupId, online.messageId, payload.emoji, payload.active)
+      if (!result.ok) throw new Error('Reaction was not saved')
+      await refreshCatalog()
+      renderActive()
+    } catch (error) {
+      uploadFeedback.value = t('onlineGroups.reactionFailed')
+    } finally { reactionInFlight.delete(key) }
   }
   const readInFlight = new Set<string>()
   async function markOnlineMessagesRead(messageIds: string[]): Promise<void> {
@@ -650,6 +671,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   return {
     onlineReply,
     replyToOnlineMessage,
+    reactToOnlineMessage,
     markOnlineMessagesRead,
     activeOnlineGroup,
     activeOnlineGroupId,

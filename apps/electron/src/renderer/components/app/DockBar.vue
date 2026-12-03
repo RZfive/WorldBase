@@ -65,7 +65,7 @@ function appTitle (app: RunningApp): string {
 }
 
 function canCloseApp (app: RunningApp): boolean {
-  return Boolean(app.closable && (app.isRunning ?? true))
+  return Boolean(app.closable && (app.isRunning ?? true) && (app.kind !== 'browser' || app.isWindow))
 }
 
 function closeTitle (app: RunningApp): string {
@@ -251,6 +251,7 @@ function appInitial (app: RunningApp): string {
   --dock-accent-soft: var(--app-accent-soft);
   --dock-accent-glow: var(--app-accent-glow);
   box-sizing: border-box;
+  position: relative;
   width: var(--dock-width);
   flex-shrink: 0;
   display: flex;

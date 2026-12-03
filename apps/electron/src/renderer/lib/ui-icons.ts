@@ -1,7 +1,7 @@
 import { superellipseIcon } from './superellipse-icon'
 import type { FunctionalComponent } from 'vue'
 import {
-  ArrowDownToLine, ArrowUpFromLine, ArrowUpRight, Bell, BookOpen, Bot, Box,
+  ArrowDownToLine, ArrowUpFromLine, ArrowUpRight, ArrowLeft, ArrowRight, X, Bell, BookOpen, Bot, Box,
   Brain, Brush, CalendarClock, Cat, Check, ChevronRight, CircleAlert,
   CircleCheck, CircleHelp, CircleUserRound, CircleX, ClipboardList, Clock,
   CodeXml, Copy, Database, File, FileText, Flag, Flower2, Folder, FolderOpen,
@@ -15,6 +15,7 @@ import {
 const BASE_UI_ICONS = {
   'arrow-down-to-line': ArrowDownToLine, 'arrow-up-from-line': ArrowUpFromLine,
   'arrow-up-right': ArrowUpRight, bell: Bell, book: BookOpen, bot: Bot, box: Box,
+  'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, x: X,
   brain: Brain, brush: Brush, calendar: CalendarClock, cat: Cat, check: Check,
   'chevron-right': ChevronRight, alert: CircleAlert, success: CircleCheck,
   help: CircleHelp, user: CircleUserRound, error: CircleX, clipboard: ClipboardList,

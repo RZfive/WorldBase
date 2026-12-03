@@ -669,6 +669,7 @@ export interface ElectronAPI {
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroupState['groups'][number]>
   decideOnlineGroupDelegation: (groupId: string, delegationId: string, approved: boolean) => Promise<OnlineGroupState['groups'][number]>
   runOnlineGroupAgentMessage: (groupId: string, agentMemberId: string, prompt: string) => Promise<OnlineGroupSendResult>
+  setOnlineGroupMessageReaction: (groupId: string, messageId: string, emoji: string, active: boolean) => Promise<{ok: boolean; deliveryErrors: number}>
   markOnlineGroupMessagesRead: (groupId: string, messageIds: string[]) => Promise<{ ok: boolean }>
   readOnlineGroupAttachment: (groupId: string, attachmentId: string) => Promise<{ name: string; mimeType: string; dataBase64: string }>
   readOnlineGroupFile: (filePath: string, name?: string, mimeType?: string) => Promise<{ name: string; mimeType: string; size: number; dataBase64: string }>
@@ -1031,6 +1032,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   addOnlineGroupAgent: (groupId, agentId, role, description, name) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name),
   removeOnlineGroupAgent: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:removeAgent', groupId, memberId),
   sendOnlineGroupMessage: (groupId, content, files, options) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files, options),
+  setOnlineGroupMessageReaction: (groupId, messageId, emoji, active) => ipcRenderer.invoke('onlineGroups:setMessageReaction', groupId, messageId, emoji, active),
   markOnlineGroupMessagesRead: (groupId, messageIds) => ipcRenderer.invoke('onlineGroups:markMessagesRead', groupId, messageIds),
   syncOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:sync', groupId),
   decideOnlineGroupDelegation: (groupId, delegationId, approved) => ipcRenderer.invoke('onlineGroups:decideDelegation', groupId, delegationId, approved),

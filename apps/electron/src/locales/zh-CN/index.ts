@@ -33,6 +33,10 @@ const zhCN = {
     unknown: '未知'
   },
   appShell: {
+    browserClose: '关闭网页',
+    browserBack: '后退',
+    browserForward: '前进',
+    browserReload: '刷新',
     aiChatTitle: 'AI 对话',
     chat: '对话',
     studioTitle: '绘制工作台',
@@ -401,6 +405,8 @@ const zhCN = {
     save: '保存'
   },
   chatUi: {
+    backToBottom: '回到底部',
+    newMessages: '{count}条新消息',
     imagePreview: '图片预览',
     previousImage: '上一张',
     nextImage: '下一张',
@@ -2780,6 +2786,11 @@ const zhCN = {
     }
   },
   onlineGroups: {
+    reactions: '表情回应',
+    addReaction: '添加表情回应',
+    reactionFailed: '回应失败，请重试',
+    reactionSyncPending: '回应已保存，部分成员将在重连后同步',
+
     sendFailed: '发送失败',
     sent: '已发送',
     receiptCounts: '{total} 人中 · {delivered} 人已送达 · {read} 人已读',

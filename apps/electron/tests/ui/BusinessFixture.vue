@@ -1,6 +1,21 @@
 <script setup lang="ts">
 import { onMounted, ref, nextTick } from "vue";
 import { getMessageReplyText } from "../../src/renderer/components/chat/message-utils";
+import BrowserWebView from '../../src/renderer/components/app/BrowserWebView.vue';
+const browserNavEvents={back:0,forward:0,reload:0,close:0};
+async function prepareBrowserNavigation() {
+  await nextTick();await nextTick();
+  const webview=document.querySelector('.browser-view-webview')!;
+  const urls=['https://example.test/first','https://example.test/second'];let cursor=1;
+  const navigated=()=>webview.dispatchEvent(new Event('did-navigate'));
+  Object.assign(webview,{
+    getURL:()=>urls[cursor],canGoBack:()=>cursor>0,canGoForward:()=>cursor<urls.length-1,
+    goBack:()=>{browserNavEvents.back++;cursor--;navigated()},
+    goForward:()=>{browserNavEvents.forward++;cursor++;navigated()},
+    reload:()=>{browserNavEvents.reload++}
+  });
+  navigated();
+}
 import AISettings from "../../src/renderer/components/settings/AISettings.vue";
 import ExecutionPanel from "../../src/renderer/components/settings/ExecutionPanel.vue";
 import ConfirmDialog from "../../src/renderer/components/launchpad/ConfirmDialog.vue";
@@ -26,6 +41,7 @@ import ConversationSidebarItemCard from '../../src/renderer/components/chat/layo
 import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue';
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
 import type { AgentGroupDefinition } from '../../src/shared/agent-workspace-types';
+import QuestionOutline from '../../src/renderer/components/chat/messages/QuestionOutline.vue';
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
 import type { ChatMessage } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
@@ -67,6 +83,8 @@ const composerImages=ref<Array<{mimeType:string;base64:string}>>([]);
 const composerFiles=ref<Array<{id:string;name:string;filePath:string;fileType:string;fileSizeLabel:string;promptContent:string}>>([]);
 
 const polishPage = ref('');
+const outlineJump=ref(-1);
+const outlineQuestions=Array.from({length:40},(_,index)=>({key:`q-${index}`,messageIndex:index,excerpt:`问题 ${index+1}`}));
 const modalOpen = ref(false);
 const draft = ref('');
 const search = ref('');
@@ -79,10 +97,16 @@ const groupComposer=ref<InstanceType<typeof ChatInput>|null>(null);
 const groupMessageList=ref<InstanceType<typeof MessageList>|null>(null);
 const groupMessages=ref<ChatMessage[]>([
  ...Array.from({length:8},(_,index)=>({role:'assistant',speakerKind:'agent' as const,id:`history-${index}`,content:'历史 Agent 消息，用于验证滚动定位。'.repeat(8)})),
- {role:'assistant',id:'online:remote',speakerKind:'human',speakerName:'远端成员',content:'真人消息气泡',online:{groupId:'ui-group',messageId:'remote',senderPeerId:'peer-ui',receipts:[]},blocks:[{id:'remote-content',kind:'content',content:'真人消息气泡'},{id:'remote-image',kind:'online_group_attachment',groupId:'ui-group',attachment:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}}]},
+ {role:'assistant',id:'online:remote',speakerKind:'human',speakerName:'远端成员',content:'真人消息气泡',online:{groupId:'ui-group',messageId:'remote',senderPeerId:'peer-ui',selfPeerId:'ui-self',reactions:[{peerId:'peer-ui',name:'远端成员',emoji:'👍',active:true}],receipts:[]},blocks:[{id:'remote-content',kind:'content',content:'真人消息气泡'},{id:'remote-image',kind:'online_group_attachment',groupId:'ui-group',attachment:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}}]},
  {role:'assistant',id:'online:agent',speakerKind:'agent',speakerName:'Agent',content:'Agent 分析结果',online:{groupId:'ui-group',messageId:'agent',senderPeerId:'peer-ui',receipts:[]}},
- {role:'user',id:'online:self',speakerKind:'human',speakerName:'我',content:'我的消息',online:{groupId:'ui-group',messageId:'self',senderPeerId:'ui-self',reply:{messageId:'remote',author:'远端成员',text:'真人消息气泡'},receipts:[{peerId:'peer-ui',name:'远端成员',status:'read'},{peerId:'offline-peer',name:'离线成员',status:'failed',error:'network unavailable'}]}}
+ {role:'user',id:'online:self',speakerKind:'human',speakerName:'我',content:'我的消息',online:{groupId:'ui-group',messageId:'self',senderPeerId:'ui-self',reply:{messageId:'remote',author:'远端成员',text:'真人消息气泡',image:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}},receipts:[{peerId:'peer-ui',name:'远端成员',status:'read'},{peerId:'offline-peer',name:'离线成员',status:'failed',error:'network unavailable'}]}}
 ]);
+function fixtureReact({message,emoji,active}: {message: ChatMessage; emoji: string; active: boolean}) {
+  const online = groupMessages.value.find(row => row.id === message.id)?.online
+  if (!online) return
+  const rows = (online.reactions || []).filter(r => r.peerId !== 'ui-self' || r.emoji !== emoji)
+  online.reactions = active ? [...rows, {peerId:'ui-self',name:'我',emoji,active:true}] : rows
+}
 const category = ref("general");
 const execution = ref(false);
 const confirm = ref(false);
@@ -90,11 +114,14 @@ async function sendPopMessage() {
   // Online groups reconcile by replacing the timeline, not pushing into it.
   groupMessages.value=[...groupMessages.value,{role:'user',id:`pop-${groupMessages.value.length}`,content:draft.value,speakerKind:'human'}];
   draft.value='';groupReply.value=null;
-  await nextTick();groupComposer.value?.collapseAfterSend();groupMessageList.value?.scrollToBottom();
+  await nextTick();groupMessageList.value?.scrollToBottom();
 }
 onMounted(() => {
   Object.assign(window, {
     __businessTest: {
+      prepareBrowserNavigation,
+      browserNavEvents:()=>browserNavEvents,
+      outlineJump:()=>outlineJump.value,
       polish: (page: string) => {polishPage.value=page;modalOpen.value=page==='online';iconPickerOpen.value=page==='icon-picker'},
       savedProjectIcon: () => savedProjectIcon.value,
       pickerIcon: () => pickerIcon.value,
@@ -110,6 +137,10 @@ onMounted(() => {
       },
       events: () => ({...events.value}),
       loading: (value: boolean) => { composerLoading.value = value },
+      longTextMessages:()=>{
+        groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
+          online:{groupId:'ui-group',messageId:`long-text-${index}`,senderPeerId:role==='user'?'ui-self':'peer-text',receipts:[]}})));
+      },
       imageOnlyMessages:()=>{
         const attachment=groupMessages.value.find(message=>message.id==='online:remote')!.blocks!.find(block=>block.kind==='online_group_attachment')!;
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`image-only-${index}`,content:'',speakerKind:'human' as const,speakerName:'图片发送者',
@@ -128,6 +159,7 @@ onMounted(() => {
       },
       popSend:async(text:string)=>{draft.value=text;await nextTick();await sendPopMessage()},
       cancelPop:()=>window.dispatchEvent(new WheelEvent('wheel',{deltaY:-100})),
+      replaceGroupSnapshot:()=>{groupMessages.value=[...groupMessages.value,{role:'assistant',id:`snapshot-${groupMessages.value.length}`,speakerKind:'human',speakerName:'远端成员',content:'快照新增消息'}]},
       appendIncomingHuman:()=>{groupMessages.value.splice(groupMessages.value.length-1,0,{role:'assistant',id:`incoming-${groupMessages.value.length}`,speakerKind:'human',speakerName:'远端成员',content:'按时间排序插入的新消息也从左下展开'})},
       memberEdits:()=>memberEditCount.value,
       groupBottom:()=>groupMessageList.value?.scrollToBottom(),
@@ -157,7 +189,9 @@ onMounted(() => {
 });
 </script>
 <template>
-  <div v-if="polishPage==='group-header'" class="group-header-fixture">
+  <div v-if="polishPage==='outline'" style="position:relative;height:100%"><QuestionOutline :questions="outlineQuestions" @jump="payload=>outlineJump=payload.messageIndex" /></div>
+  <BrowserWebView v-else-if="polishPage==='browser-navigation'" app-id="browser-test" url="https://example.test/second" title="Test page" closable @close="browserNavEvents.close++" />
+  <div v-else-if="polishPage==='group-header'" class="group-header-fixture">
     <div class="header-underlay">{{ '透明渐变模糊 · ABCDEFGH · '.repeat(300) }}</div>
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
     <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" :online-user-ids="['peer-ui']" @edit-identity="memberEditCount++" />
@@ -168,8 +202,8 @@ onMounted(() => {
     <div class="fixture-settings-slot"><OnlineGroupSettingsDialog :open="true" :group="settingsGroup" :identity="settingsIdentity" /></div>
   </div>
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
-    <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @reply-message="message=>{groupReply={author:message.speakerName||'',text:getMessageReplyText(message)}}" @read-online-messages="ids=>visibleReadIds=ids" />
-    <ChatInput ref="groupComposer" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
+    <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @mention-author="message=>groupComposer?.insertMention('@'+message.speakerName)" @react-message="fixtureReact" @reply-message="message=>{groupReply={author:message.speakerName||'',text:getMessageReplyText(message)}}" @read-online-messages="ids=>visibleReadIds=ids" />
+    <div class="fixture-bottom-dock"><ChatInput ref="groupComposer" :online-group-mode="true" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" /></div>
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
@@ -222,7 +256,9 @@ onMounted(() => {
 .fixture-settings-slot {position:absolute;right:0;top:44px;bottom:0;width:400px;z-index:10;}
 .fixture-members {position:absolute;right:0;top:44px;bottom:0;width:292px;}
 .group-messages-fixture {position:relative;display:flex;flex-direction:column;height:100%;background:var(--ui-canvas);}
-.group-messages-fixture > .chat-input {flex:none;}
+.group-messages-fixture {--chat-input-card-inset:100px;}
+.fixture-bottom-dock {position:absolute;inset:auto 0 0;pointer-events:none;}
+.fixture-bottom-dock > * {pointer-events:auto;}
 .polish-components {box-sizing:border-box;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:center;gap:32px;height:100%;max-width:850px;margin:auto;padding:32px;background:var(--ui-canvas);}
 .polish-sidebar {width:260px;}
 .polish-components .chat-input {position:absolute;left:0;bottom:0;width:100%;}

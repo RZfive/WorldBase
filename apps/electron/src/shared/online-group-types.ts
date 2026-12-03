@@ -173,6 +173,7 @@ export interface OnlineGroupReceipt {
 export interface OnlineGroupSendOptions { messageId: string; replyTo?: string }
 
 export interface OnlineGroupMessage {
+  reactions?: {peerId: string; emoji: string; active: boolean; revision: number}[]
   receipts?: OnlineGroupReceipt[]
   replyTo?: string
   id: string

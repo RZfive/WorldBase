@@ -259,6 +259,7 @@ impl Shared {
             .filter(|id| group.messages.iter().any(|m| m.id == *id))
             .map(str::to_string);
         let message = Message {
+            reactions: Vec::new(),
             receipts: self
                 .member_peers(&group)
                 .into_iter()
@@ -741,6 +742,7 @@ impl Shared {
             &named_here,
         );
         let stored = Message {
+            reactions: Vec::new(),
             receipts: Vec::new(),
             reply_to: message
                 .get("replyTo")
@@ -1243,6 +1245,108 @@ fn first_said<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
 
 impl Shared {
     /// Update receipts atomically without losing concurrent messages or reads.
+    pub(crate) fn incoming_reaction(
+        self: &Arc<Self>,
+        group_id: &str,
+        token: &str,
+        body: &Value,
+        actor: &str,
+    ) -> GroupResult<Value> {
+        self.require_member_token(group_id, token, actor)?;
+        let message_id = body.get("messageId").and_then(Value::as_str).unwrap_or("");
+        let mut reaction: MessageReaction =
+            serde_json::from_value(body.get("reaction").cloned().unwrap_or(Value::Null))
+                .map_err(|_| GroupError::invalid("Invalid reaction"))?;
+        if reaction.peer_id != actor
+            || !REACTION_EMOJI.contains(&reaction.emoji.as_str())
+            || reaction.revision == 0
+        {
+            return Err(GroupError::invalid("Invalid reaction author or emoji"));
+        }
+        reaction.peer_id = actor.into();
+        let changed = self.with_state(|state| -> GroupResult<bool> {
+            let mut group = state
+                .store
+                .get_group(group_id)
+                .ok_or_else(|| GroupError::not_found("Group not found"))?;
+            let message = group
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message_id)
+                .ok_or_else(|| GroupError::not_found("Message not found"))?;
+            let changed = merge_reaction(&mut message.reactions, reaction);
+            if changed {
+                state.store.save_group(&group).map_err(GroupError::io)?;
+            }
+            Ok(changed)
+        })?;
+        if changed {
+            self.emit("message-reaction", Some(group_id));
+        }
+        Ok(json!({"ok": true}))
+    }
+
+    pub(crate) async fn set_message_reaction(
+        self: &Arc<Self>,
+        group_id: &str,
+        message_id: &str,
+        emoji: &str,
+        active: bool,
+    ) -> GroupResult<Value> {
+        if !REACTION_EMOJI.contains(&emoji) {
+            return Err(GroupError::invalid("Unsupported reaction"));
+        }
+        let (group, reaction) = self.with_state(|state| -> GroupResult<_> {
+            let mut group = state
+                .store
+                .get_group(group_id)
+                .ok_or_else(|| GroupError::not_found("Group not found"))?;
+            if group.human_of(&self.instance_id).is_none() {
+                return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
+            }
+            let message = group
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message_id)
+                .ok_or_else(|| GroupError::not_found("Message not found"))?;
+            let current = message
+                .reactions
+                .iter()
+                .find(|r| r.peer_id == self.instance_id && r.emoji == emoji);
+            let revision = match current {
+                Some(r) if r.active == active => r.revision,
+                Some(r) => r
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| GroupError::invalid("Reaction revision overflow"))?,
+                None => 1,
+            };
+            let reaction = MessageReaction {
+                peer_id: self.instance_id.clone(),
+                emoji: emoji.into(),
+                active,
+                revision,
+            };
+            merge_reaction(&mut message.reactions, reaction.clone());
+            state.store.save_group(&group).map_err(GroupError::io)?;
+            Ok((group, reaction))
+        })?;
+        self.emit("message-reaction", Some(group_id));
+        let peers = self.member_peers(&group);
+        let results = futures::future::join_all(peers.iter().map(|(peer_id, base_url)| {
+            self.post_json(
+                base_url,
+                Shared::group_path(group_id, "/reactions"),
+                json!({"messageId": message_id, "reaction": reaction}),
+                peer_id,
+                Some(&group.access_token),
+                None,
+            )
+        }))
+        .await;
+        Ok(json!({"ok": true, "deliveryErrors": results.iter().filter(|r| r.is_err()).count()}))
+    }
+
     pub(crate) fn update_message_receipt(
         self: &Arc<Self>,
         group_id: &str,

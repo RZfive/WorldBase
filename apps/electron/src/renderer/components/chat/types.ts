@@ -165,11 +165,14 @@ export interface QuickAskPopoverState {
 }
 
 export interface OnlineMessageView {
+  selfPeerId?: string
+  reactions?: {peerId: string; name: string; emoji: string; active: boolean}[]
   groupId: string
   messageId: string
   senderPeerId: string
+  senderMemberId?: string
   receipts: {peerId: string; name: string; status: 'pending' | 'delivered' | 'read' | 'failed'; error?: string}[]
-  reply?: {messageId: string; author: string; text: string}
+  reply?: {messageId: string; author: string; text: string; image?: OnlineGroupAttachment}
   error?: string
 }
 export interface ChatMessage {

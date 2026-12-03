@@ -230,6 +230,7 @@ export const ONLINE_GROUP_IPC_ROUTES: readonly OnlineGroupIpcRoute[] = [
   { channel: 'onlineGroups:addAgent', action: 'addAgent' },
   { channel: 'onlineGroups:setViewedGroup', action: 'setViewedGroup', answersVoid: true },
   { channel: 'onlineGroups:removeAgent', action: 'removeAgent' },
+  { channel: 'onlineGroups:setMessageReaction', action: 'setMessageReaction' },
   { channel: 'onlineGroups:markMessagesRead', action: 'markMessagesRead', emptyArrayDefaults: [1] },
   { channel: 'onlineGroups:sendMessage', action: 'sendMessage', emptyArrayDefaults: [2] },
   { channel: 'onlineGroups:sync', action: 'sync' },

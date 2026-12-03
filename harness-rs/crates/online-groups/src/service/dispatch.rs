@@ -166,6 +166,17 @@ impl Shared {
                 let member_id = args.text(1, "memberId")?;
                 self.remove_agent(&group_id, &member_id).await
             }
+            "setMessageReaction" => {
+                let group_id = args.text(0, "groupId")?;
+                let message_id = args.text(1, "messageId")?;
+                let emoji = args.text(2, "emoji")?;
+                let active = args
+                    .optional(3)
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| GroupError::invalid("active must be a boolean"))?;
+                self.set_message_reaction(&group_id, &message_id, &emoji, active)
+                    .await
+            }
             "markMessagesRead" => {
                 let group_id = args.text(0, "groupId")?;
                 let ids = args
