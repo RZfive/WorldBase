@@ -2364,7 +2364,8 @@ test('offline peers never lock the composer, late completions preserve later dra
   assert.equal(calls.length,2);assert.equal(calls[1].files[0].dataBase64,'aGVsbG8=')
   assert.equal(timeline.value.length,2)
   inputText.value='third draft';pendingFiles.value=[{id:'keep',name:'keep.txt',filePath:'',fileType:'text',fileSizeLabel:'1 B',promptContent:'keep'}]
-  const first=JSON.parse(JSON.stringify(timeline.value[0]));const id=calls[0].options.messageId
+  const id=calls[0].options.messageId
+  const first=JSON.parse(JSON.stringify(timeline.value.find(message=>message.online.messageId===id)))
   group.messages.push({id,groupId:group.id,senderPeerId:base.identity.instanceId,senderName:'Mac A',senderRole:'',kind:'human',content:'first',attachments:[],createdAt:new Date().toISOString(),
     receipts:[{peerId:'worldbase-b',status:'read',updatedAt:''},{peerId:'worldbase-c',status:'failed',error:'offline',updatedAt:''}]})
   calls[0].resolve({group:structuredClone(group),deliveryErrors:['worldbase-c: offline'],messageId:id})
@@ -2373,6 +2374,16 @@ test('offline peers never lock the composer, late completions preserve later dra
   assert.equal(timeline.value.length,2);assert.equal(timeline.value.find(m=>m.online.messageId===id).online.receipts[0].status,'read')
   assert.match(timeline.value.find(m=>m.online.messageId===calls[1].options.messageId).online.error,/network unavailable/)
   chat.replyToOnlineMessage(first);assert.equal(chat.onlineReply.value.messageId,id)
+  inputText.value='reply body';pendingFiles.value=[]
+  await chat.sendOnlineGroupMessage();await flush()
+  const replyCall=calls[2]
+  assert.equal(replyCall.options.replyTo,id)
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.text,'first')
+  group.messages.push({id:replyCall.options.messageId,groupId:group.id,senderPeerId:base.identity.instanceId,senderName:'Mac A',senderRole:'',kind:'human',content:'reply body',attachments:[],createdAt:new Date().toISOString(),replyTo:id,receipts:[]})
+  replyCall.resolve({group:structuredClone(group),deliveryErrors:[],messageId:replyCall.options.messageId})
+  await flush();await flush();await chat.refreshActiveOnlineGroup()
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.messageId,id)
+  assert.equal(timeline.value.find(m=>m.online.messageId===replyCall.options.messageId).online.reply.text,'first')
   visible.value=false;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,0)
   visible.value=true;await chat.markOnlineMessagesRead(['x']);assert.equal(reads.length,1)
 })
