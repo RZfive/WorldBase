@@ -87,11 +87,8 @@ test('the sidebar and collapsed chat keep their glass corners rounded', async ()
     readFile(new URL('../src/App.vue', import.meta.url), 'utf8'),
     readFile(chatPanelUrl, 'utf8')
   ])
-  const shellSelector = '.chat-shell-full :deep(.conversation-sidebar-shell)'
-  assert.match(cssRule(app, shellSelector), /border-radius:\s*var\(--app-frame-corner-radius\)\s+0\s+0\s+var\(--app-frame-corner-radius\)/)
-  assert.match(cssRule(app, shellSelector), /corner-shape:\s*round/)
-  assert.match(cssRule(chatPanel, '.conv-sidebar'), /border-radius:\s*var\(--app-frame-corner-radius,/)
-  const selector = '.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .header-backdrop > span)'
+  assert.match(cssRule(chatPanel, '.conv-sidebar'), /--conversation-sidebar-resting-radius:\s*var\(--app-frame-corner-radius,/)
+  const selector = '.chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .header-backdrop > span)'
   assert.match(cssRule(app, selector), /border-radius:\s*var\(--app-frame-corner-radius\)\s+0\s+0\s+0/)
   assert.match(cssRule(app, selector), /corner-shape:\s*var\(--ui-corner-shape\)/)
 })

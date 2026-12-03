@@ -2866,26 +2866,20 @@ onUnmounted(() => {
 }
 
 /* The chat header must have no clipped ancestor: Chromium otherwise turns
-   its masked backdrop fade into a hard horizontal edge. Only the opaque
-   sidebar surface owns the two native-glass corner cutouts. */
+   its masked backdrop fade into a hard horizontal edge. */
 .main-content:has(> .chat-shell-full) {
-  background: linear-gradient(to right, transparent var(--app-frame-corner-radius), var(--app-main-surface) var(--app-frame-corner-radius));
+  background: none;
   clip-path: none;
-}
-
-.chat-shell-full :deep(.conversation-sidebar-shell) {
-  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
-  corner-shape: round;
 }
 
 /* Round the message surface and each blur layer separately so the header's
    backdrop can still sample and taper without a clipped ancestor. */
-.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .chat-main) {
+.chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .chat-main) {
   border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
   overflow: hidden;
 }
 
-.chat-shell-full :deep(.conversation-sidebar-shell.collapsed + .chat-panel .header-backdrop > span) {
+.chat-shell-full :deep(.conversation-sidebar-shell:is(.collapsed, :has(> .conv-sidebar.conv-morph-enter-active)) + .chat-panel .header-backdrop > span) {
   border-radius: var(--app-frame-corner-radius) 0 0 0;
   corner-shape: var(--ui-corner-shape);
 }
@@ -2905,6 +2899,9 @@ onUnmounted(() => {
   display: flex;
   min-width: 0;
   width: 100%;
+  background: var(--app-chat-canvas);
+  border-radius: var(--app-frame-corner-radius) 0 0 var(--app-frame-corner-radius);
+  corner-shape: round;
 }
 
 .chat-shell-full .chat-shell-body,

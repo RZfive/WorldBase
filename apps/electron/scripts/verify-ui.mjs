@@ -1301,29 +1301,97 @@ try {
   await evaluate('window.__mountChatShell()');
   await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
   for (const collapsed of [true, false]) {
-    const frames = await evaluate(`new Promise(resolve => {
+    const { frames, panelRadius } = await evaluate(`new Promise(resolve => {
       const shell = document.querySelector('.conversation-sidebar-shell');
+      const chat = document.querySelector('.chat-main');
+      const panelRadius = parseFloat(getComputedStyle(shell).getPropertyValue('--ui-radius-panel'));
       const frames = [];
       const start = performance.now();
       window.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify('\\')}, metaKey: true }));
       function sample(time) {
         const style = getComputedStyle(shell);
         const list = shell.querySelector('.conv-sidebar');
+        const listStyle = list && getComputedStyle(list);
         frames.push({
           width: shell.getBoundingClientRect().width,
-          rounded: parseFloat(style.borderTopLeftRadius) > 0 && parseFloat(style.borderBottomLeftRadius) > 0,
-          listRounded: !list || parseFloat(getComputedStyle(list).borderTopLeftRadius) > 0
+          background: style.backgroundColor,
+          chatRadius: parseFloat(getComputedStyle(chat).borderTopLeftRadius),
+          listWidth: list?.getBoundingClientRect().width,
+          cornerRadii: listStyle && [listStyle.borderTopLeftRadius, listStyle.borderTopRightRadius,
+            listStyle.borderBottomRightRadius, listStyle.borderBottomLeftRadius].map(parseFloat)
         });
-        if (time - start < 320) requestAnimationFrame(sample);
-        else resolve(frames);
+        if (time - start < 420) requestAnimationFrame(sample);
+        else resolve({ frames, panelRadius });
       }
       requestAnimationFrame(sample);
     })`);
     assert.ok(frames.some(frame => frame.width > 0 && frame.width < 260), 'sidebar resizes across intermediate frames');
-    assert.ok(frames.every(frame => frame.rounded && frame.listRounded), 'sidebar and list keep rounded corners throughout the transition');
+    assert.ok(frames.every(frame => frame.background === 'rgba(0, 0, 0, 0)'), 'the shell does not paint over the rounded card');
+    const moving = frames.filter(frame => frame.listWidth < 259.5);
+    assert.ok(moving.length > 0);
+    assert.ok(moving.every(frame => frame.cornerRadii.every(radius => radius >= panelRadius)), 'the moving card keeps its four panel-radius corners');
+    if (collapsed) {
+      assert.ok(frames.some(frame => frame.width === 260 && frame.listWidth === 260 && frame.cornerRadii.every(radius => radius > 0)),
+        'the card rounds all four corners before either the shell or the card moves');
+    } else {
+      const settling = frames.filter(frame => frame.cornerRadii && frame.cornerRadii[1] < panelRadius);
+      assert.ok(settling.every(frame => frame.width === 260 && frame.listWidth === 260), 'the corners settle only at full width');
+      assert.ok(settling.some(frame => frame.cornerRadii[1] > 0), 'the card eases back to its resting corners after expanding');
+      assert.equal(frames.at(-1).cornerRadii[1], 0);
+      assert.ok(frames.filter(frame => frame.width < 16).every(frame => frame.chatRadius === 16),
+        'the chat surface keeps the outer frame rounded while expanding away from the left edge');
+    }
     assert.equal(frames.at(-1).width, collapsed ? 0 : 260);
   }
-  console.log('Chat sidebar: rounded throughout collapse and expansion');
+  console.log('Chat sidebar: rounds before shrinking, stays rounded while moving, and settles its corners after reaching full width');
+
+  await evaluate(`new Promise((resolve, reject) => {
+    const root = document.querySelector('.app-root');
+    root.style.setProperty('--app-rail-glass-top', '#345678');
+    root.style.setProperty('--app-rail-glass-bottom', '#345678');
+    const shell = document.querySelector('.conversation-sidebar-shell');
+    const start = performance.now();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify('\\')}, metaKey: true }));
+    function freezeFrame(time) {
+      const listAnimations = shell.querySelector('.conv-sidebar')?.getAnimations() ?? [];
+      if (listAnimations.some(animation => animation.animationName?.includes('conversation-sidebar-shrink'))) {
+        for (const animation of [...shell.getAnimations(), ...listAnimations]) {
+          animation.pause();
+          animation.currentTime = 140;
+        }
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      } else if (time - start < 500) {
+        requestAnimationFrame(freezeFrame);
+      } else {
+        reject(new Error('Sidebar shrink animation did not start'));
+      }
+    }
+    requestAnimationFrame(freezeFrame);
+  })`);
+  const sidebarFrame = await call('Page.captureScreenshot', {format: 'png'});
+  const sidebarPixels = await evaluate(`(async () => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,${sidebarFrame.data}';
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const bounds = document.querySelector('.chat-shell-full').getBoundingClientRect();
+    const pixel = (x, y) => Array.from(context.getImageData(
+      Math.floor((bounds.left + x) * image.width / window.innerWidth),
+      Math.floor((bounds.top + y) * image.height / window.innerHeight), 1, 1
+    ).data);
+    return {
+      edge: [pixel(4, bounds.height / 4), pixel(4, bounds.height * 3 / 4)],
+      canvas: pixel(28, bounds.height / 4),
+      corners: [pixel(1, 1), pixel(1, bounds.height - 2)]
+    };
+  })()`);
+  assert.deepEqual(sidebarPixels.edge, [sidebarPixels.canvas, sidebarPixels.canvas], 'chat canvas fills the exposed left edge during the fold');
+  assert.deepEqual(sidebarPixels.corners, [[52, 86, 120, 255], [52, 86, 120, 255]], 'the frame keeps its rounded corner cutouts');
+  console.log('Chat sidebar: canvas fills the fold with rounded outer corners');
 
 } catch (error) {
   console.error(error);

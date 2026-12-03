@@ -2587,7 +2587,10 @@ watch(
 }
 
 .conversation-sidebar-shell {
+  --conversation-sidebar-round-duration: 0.06s;
   --conversation-sidebar-morph-duration: 0.24s;
+  --conversation-sidebar-folded-radius: 130px;
+  --conversation-sidebar-expand-easing: cubic-bezier(0.64, 0, 0.78, 0);
   position: relative;
   z-index: 20;
   width: 260px;
@@ -2595,9 +2598,8 @@ watch(
   min-width: 0;
   display: flex;
   isolation: isolate;
-  @apply [background:var(--app-chat-list-surface)];
-  transition: width var(--conversation-sidebar-morph-duration) var(--ease-out),
-    flex-basis var(--conversation-sidebar-morph-duration) var(--ease-out);
+  transition: width var(--conversation-sidebar-morph-duration) var(--conversation-sidebar-expand-easing),
+    flex-basis var(--conversation-sidebar-morph-duration) var(--conversation-sidebar-expand-easing);
   /*
    * Own compositing layer, same reason as .chat-header: while a conversation
    * streams, the message list repaints every flush and those GPU layer
@@ -2609,13 +2611,20 @@ watch(
 }
 
 .conversation-sidebar-shell.collapsed {
+  overflow: visible;
+  transition-delay: var(--conversation-sidebar-round-duration);
+  transition-timing-function: var(--ease-out);
+}
+
+.conversation-sidebar-shell.collapsed:not(:has(> .conv-morph-leave-from)),
+.conversation-sidebar-shell:has(> .conv-morph-enter-from) {
   width: 0;
   flex-basis: 0;
-  overflow: visible;
 }
 
 .conv-sidebar {
-  border-radius: var(--app-frame-corner-radius, 0px) 0 0 var(--app-frame-corner-radius, 0px);
+  --conversation-sidebar-resting-radius: var(--app-frame-corner-radius, 0px) 0 0 var(--app-frame-corner-radius, 0px);
+  border-radius: var(--conversation-sidebar-resting-radius);
   corner-shape: round;
 }
 
@@ -2665,22 +2674,49 @@ watch(
   width: 260px;
   transform-origin: 30px 50%;
   pointer-events: none;
-  transition: opacity 0.18s ease,
-    transform var(--conversation-sidebar-morph-duration) var(--ease-out),
-    border-radius var(--conversation-sidebar-morph-duration) var(--ease-out);
 }
 
-/* Corners round as it squashes — the rectangle literally becomes the capsule. */
-.conv-sidebar.conv-morph-leave-to,
 .conv-sidebar.conv-morph-enter-from {
   opacity: 0;
   transform: scale(0.16, 0.2);
-  @apply rounded-[999px]; corner-shape: round;
+  border-radius: var(--conversation-sidebar-folded-radius);
+}
+
+.conv-sidebar.conv-morph-enter-to {
+  animation:
+    conversation-sidebar-shrink var(--conversation-sidebar-morph-duration) var(--ease-out) reverse forwards,
+    conversation-sidebar-round var(--conversation-sidebar-round-duration) ease-out var(--conversation-sidebar-morph-duration) reverse forwards;
+}
+
+.conv-sidebar.conv-morph-leave-to {
+  animation:
+    conversation-sidebar-round var(--conversation-sidebar-round-duration) ease-out forwards,
+    conversation-sidebar-shrink var(--conversation-sidebar-morph-duration) var(--ease-out) var(--conversation-sidebar-round-duration) forwards;
+}
+
+@keyframes conversation-sidebar-round {
+  from { border-radius: var(--conversation-sidebar-resting-radius); }
+  to { border-radius: var(--ui-radius-panel); }
+}
+
+@keyframes conversation-sidebar-shrink {
+  from {
+    opacity: 1;
+    transform: scale(1);
+    border-radius: var(--ui-radius-panel);
+  }
+  35% { opacity: 0.85; }
+  to {
+    opacity: 0;
+    transform: scale(0.16, 0.2);
+    border-radius: var(--conversation-sidebar-folded-radius);
+  }
 }
 
 /* Capsule counterparty: slightly delayed so the list visibly lands first. */
 .conversation-sidebar-capsule-wrap.conv-morph-enter-active {
-  transition: opacity 0.16s ease 0.08s, transform 0.18s var(--ease-out) 0.08s;
+  transition: opacity 0.16s ease, transform 0.18s var(--ease-out);
+  transition-delay: calc(var(--conversation-sidebar-round-duration) + 0.08s);
 }
 
 .conversation-sidebar-capsule-wrap.conv-morph-enter-from {
@@ -2689,7 +2725,7 @@ watch(
 }
 
 .conversation-sidebar-capsule-wrap.conv-morph-leave-active {
-  transition: opacity 0.14s ease, transform 0.16s var(--ease-out);
+  transition: opacity 0.16s ease, transform 0.18s var(--conversation-sidebar-expand-easing);
 }
 
 .conversation-sidebar-capsule-wrap.conv-morph-leave-to {
@@ -2879,7 +2915,8 @@ watch(
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .conversation-sidebar-shell {
+  .conversation-sidebar-shell,
+  .conversation-sidebar-shell.collapsed {
     transition: none;
   }
 
@@ -2890,9 +2927,18 @@ watch(
     transition: opacity 0.15s ease;
   }
 
-  .conv-sidebar.conv-morph-enter-from,
-  .conv-sidebar.conv-morph-leave-to {
+  .conv-sidebar.conv-morph-enter-from {
     transform: none;
+    border-radius: var(--conversation-sidebar-resting-radius);
+  }
+
+  .conv-sidebar.conv-morph-enter-to {
+    animation: none;
+  }
+
+  .conv-sidebar.conv-morph-leave-to {
+    animation: none;
+    opacity: 0;
   }
 
   .conversation-sidebar-capsule-wrap.conv-morph-enter-from,
