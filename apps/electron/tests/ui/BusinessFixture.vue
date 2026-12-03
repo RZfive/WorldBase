@@ -49,7 +49,7 @@ const savedProjectIcon = ref('');
 const pickerIcon = ref('🤖');
 const windowEvents = ref({close:0,minimize:0,maximize:0,underlay:0});
 const longIslandTitle = ref(false);
-const groupingMode = ref<'time'|'project'|'folder'>('time');
+const groupingMode = ref<'time'|'project'|'folders'>('time');
 const workspaceOpen = ref(false);
 const drawerOpen = ref(false);
 const tuningLevel = ref<'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'|'ultra'>('max');
@@ -62,6 +62,12 @@ const draft = ref('');
 const search = ref('');
 const events = ref({pin:0,delete:0,send:0,stop:0});
 const sidebarItem = {id:'ui-conversation',title:'你好',subtitle:'',searchText:'',icon:'',isActive:true,isStreaming:false,pendingAuthCount:0,unreadCount:0};
+const sidebarItems = Array.from({ length: 60 }, (_, index) => ({
+  ...sidebarItem,
+  id: `ui-conversation-${index}`,
+  title: `Conversation ${index + 1}`,
+  isActive: index === 0,
+}));
 const groupReply=ref<{author:string;text:string}|null>(null);
 const messageGroupMode=ref(true);
 const visibleReadIds=ref<string[]>([]);
@@ -148,7 +154,7 @@ onMounted(() => {
     <ChatHeader context-label="测试对话" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="workspaceOpen" @toggle-workspace="workspaceOpen = !workspaceOpen" />
     <ChatInput v-model="draft" :is-loading="composerLoading" :pending-images="[]" :pending-files="[]" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
-  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="[sidebarItem]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
+  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
   <ImageStudio v-else-if="polishPage === 'studio'" />
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />
@@ -181,7 +187,7 @@ onMounted(() => {
 .polish-components .chat-input {position:absolute;left:0;bottom:0;width:100%;}
 </style>
 
-<style>.polish-full-sidebar {width:260px;height:100%;background:var(--ui-canvas);}</style>
+<style>.polish-full-sidebar {display:flex;width:260px;height:100%;background:var(--ui-canvas);}</style>
 <style>.icon-regression {display:flex;flex-wrap:wrap;gap:16px;padding:32px;align-content:start;background:var(--ui-canvas);height:100%;color:var(--ui-ink);}.svg-choice {font-size:24px;}.legacy-icon {font-size:13px;}.icon-user-content {width:100%;}</style>
 <style>.island-regression {position:relative;height:100%;background:var(--ui-canvas);}.island-body {position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
 <style>.workspace-motion {position:relative;display:grid;grid-template-columns:minmax(640px,1fr) minmax(0,auto);height:100%;overflow:hidden;background:var(--ui-canvas);}.workspace-motion .motion-chat {grid-column:1;grid-row:1;min-width:0;overflow:hidden;}.motion-header,.motion-composer {width:100%;height:48px;background:var(--ui-composer);}.motion-text {margin:20px;}.motion-composer {position:absolute;bottom:0;width:inherit;}.workspace-motion .workspace-panel {grid-column:2;grid-row:1;justify-self:end;}</style>

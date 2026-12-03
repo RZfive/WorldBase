@@ -722,8 +722,19 @@ try {
 
   await evaluate("window.__businessTest.polish('sidebar')");
   await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length >= 3");
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-sidebar')).webkitAppRegion"),'drag');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-toolbar')).webkitAppRegion"), 'drag');
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-list')).webkitAppRegion"), 'no-drag');
   assert.ok(await evaluate("[...document.querySelectorAll('.conv-sidebar .conv-item, .conv-sidebar button, .conv-sidebar [data-slot=search-field]')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')"));
+  const sidebarScrollPoint = await evaluate(`(() => {
+    const list = document.querySelector('.conv-list');
+    const rect = list.getBoundingClientRect();
+    return { point: { x: rect.left + 2, y: rect.top + rect.height / 2 }, overflows: list.scrollHeight > list.clientHeight };
+  })()`);
+  assert.ok(sidebarScrollPoint.overflows, 'the conversation list has enough items to scroll');
+  await call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...sidebarScrollPoint.point, deltaX: 0, deltaY: 320 });
+  await waitFor("document.querySelector('.conv-list').scrollTop > 0");
+  await call('Input.dispatchMouseEvent', { type: 'mouseWheel', ...sidebarScrollPoint.point, deltaX: 0, deltaY: -640 });
+  await waitFor("document.querySelector('.conv-list').scrollTop === 0");
 
   for(let index=0;index<3;index++) {
     const point=await evaluate(`(() => {const r=document.querySelectorAll('.conv-section-toggle-embedded')[${index}].getBoundingClientRect();return {x:r.left+12,y:r.top+r.height/2}})()`);

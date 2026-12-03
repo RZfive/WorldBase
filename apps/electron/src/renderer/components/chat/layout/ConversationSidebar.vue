@@ -377,7 +377,7 @@ function cancelRenameConversation () {
 </script>
 
 <template>
-  <div class="conv-sidebar ui-window-drag">
+  <div class="conv-sidebar">
     <div class="conv-toolbar ui-window-drag">
       <div class="conv-toolbar-row">
         <UiButton variant="secondary" size="sm"
@@ -974,6 +974,7 @@ function cancelRenameConversation () {
 }
 
 .conv-list {
+  -webkit-app-region: no-drag;
   flex: 1 1 0;
   width: 100%;
   min-width: 0;
