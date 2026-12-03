@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { ref, computed, watch, onUnmounted, onMounted, nextTick } from 'vue'
-import ImageLightbox from '../media/ImageLightbox.vue'
+import { ref, computed, watch, onUnmounted, onMounted } from 'vue'
 import type { ChatMessageBlock } from '../types'
 
 const props = defineProps<{
@@ -17,10 +16,10 @@ let imageVisible=false
 const imageUrl = ref('')
 const imageLoading = ref(false)
 const imageError = ref('')
-const lightboxOpen = ref(false)
-const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
+const emit = defineEmits<{
+  (event: 'openImagePreview', imageUrl: string): void
+}>()
 const isImage = computed(()=>/^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml)$/i.test(props.block.attachment.mimeType))
-const gallery = computed(()=>[{url:imageUrl.value,messageIndex:0,blockIndex:0,partIndex:0}])
 let imageVersion = 0
 let ownedUrl = ''
 function revokeImage() { if(ownedUrl) URL.revokeObjectURL(ownedUrl); ownedUrl='' }
@@ -39,7 +38,7 @@ async function loadImage() {
   finally { if(version===imageVersion) imageLoading.value=false }
 }
 watch(()=>[props.block.groupId,props.block.attachment.id,props.block.previewUrl],()=>{
-  ++imageVersion;revokeImage();imageUrl.value='';lightboxOpen.value=false
+  ++imageVersion;revokeImage();imageUrl.value=''
   if(isImage.value && (imageVisible || props.block.previewUrl)) void loadImage()
 },{immediate:true})
 onMounted(()=>{
@@ -53,7 +52,7 @@ onMounted(()=>{
   imageObserver.observe(imageRoot.value)
 })
 onUnmounted(()=>{++imageVersion;imageObserver?.disconnect();revokeImage()})
-async function previewImage() { lightboxOpen.value=true;await nextTick();lightboxRef.value?.open(0,0,0) }
+function previewImage() { emit('openImagePreview', imageUrl.value) }
 
 
 function formatSize (bytes: number): string {
@@ -92,7 +91,6 @@ async function download (): Promise<void> {
     </UiButton>
     <span v-if="isImage && imageLoading" role="status">{{ $t('onlineGroups.downloading') }}</span>
     <UiButton v-if="isImage && imageError" variant="ghost" size="row" :title="imageError" @click="loadImage">{{ $t('onlineGroups.imageLoadFailed') }}</UiButton>
-    <Teleport to="body"><ImageLightbox v-if="lightboxOpen" ref="lightboxRef" :images="gallery" @close="lightboxOpen=false" /></Teleport>
     <UiButton variant="ghost" size="row" class="online-attachment-card" type="button" :disabled="downloading" @click="download">
       <span class="online-attachment-icon" aria-hidden="true"><UiIcon name="paperclip" /></span>
       <span class="online-attachment-copy">

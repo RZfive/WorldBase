@@ -46,6 +46,7 @@ const emit = defineEmits<{
 const messagesContainer = ref<HTMLElement | null>(null)
 const messageStream = ref<HTMLElement | null>(null)
 const lightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
+const attachmentPreviewUrl = ref<string | null>(null)
 const selectionToolbarRef = ref<HTMLElement | null>(null)
 const collapsedThinking = reactive<Record<string, boolean>>({})
 
@@ -179,6 +180,9 @@ const galleryImages = computed<GalleryImage[]>(() => {
         })
       })
   })
+  if (attachmentPreviewUrl.value) {
+    images.push({ url: attachmentPreviewUrl.value, messageIndex: -1, blockIndex: -1, partIndex: -1 })
+  }
   return images
 })
 
@@ -196,13 +200,22 @@ function isThinkingCollapsed (id: string): boolean {
 
 async function openLightbox (messageIndex: number, blockIndex: number, partIndex: number): Promise<void> {
   const history = props.messages
+  attachmentPreviewUrl.value = null
   galleryActive.value = true
   await nextTick()
   if (props.messages === history) lightboxRef.value?.open(messageIndex, blockIndex, partIndex)
 }
 
+async function openAttachmentLightbox (imageUrl: string): Promise<void> {
+  attachmentPreviewUrl.value = imageUrl
+  galleryActive.value = true
+  await nextTick()
+  lightboxRef.value?.open(-1, -1, -1)
+}
+
 function closeLightbox (): void {
   galleryActive.value = false
+  attachmentPreviewUrl.value = null
 }
 
 function openMermaidPreview (code: string): void {
@@ -766,6 +779,7 @@ onUnmounted(() => {
             @respond-sudo-password="(requestId, password) => emit('respondSudoPassword', requestId, password)"
             @toggle-thinking="toggleThinking"
             @open-lightbox="(mi, bi, pi) => openLightbox(mi, bi, pi)"
+            @open-attachment-lightbox="openAttachmentLightbox"
             @open-mermaid-preview="openMermaidPreview"
             @request-edit-message="(messageId) => emit('requestEditMessage', messageId)"
             @reply-message="message => emit('replyMessage', message)"

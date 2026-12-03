@@ -50,6 +50,7 @@ const emit = defineEmits<{
   (e: 'respondSudoPassword', requestId: string, password: string | null): void
   (e: 'toggleThinking', blockId: string): void
   (e: 'openLightbox', messageIndex: number, blockIndex: number, partIndex: number): void
+  (e: 'openAttachmentLightbox', imageUrl: string): void
   (e: 'openMermaidPreview', code: string): void
   (e: 'requestEditMessage', messageId: string): void
   (e: 'forkMessage', messageId: string): void
@@ -260,6 +261,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
               <OnlineGroupAttachmentBlock
                 v-else-if="segment.block.kind === 'online_group_attachment'"
                 :block="segment.block"
+                @open-image-preview="emit('openAttachmentLightbox', $event)"
               />
 
               <OnlineGroupDelegationBlock
