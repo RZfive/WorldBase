@@ -158,6 +158,7 @@ function mapOnlineMessages (
       message: {
         role: 'assistant',
         id: `online-delegation:${delegation.id}`,
+        speakerKind: 'agent',
         content: '',
         speakerName: target?.agentName || delegation.toAgentName,
         speakerIcon: target?.agentIcon || '🤖',

@@ -198,7 +198,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <path d="M5.5 20v-1.5a6.5 6.5 0 0 1 13 0V20" />
           </svg>
         </span>
-        <span v-else-if="props.msg.speakerKind === 'agent'" class="message-model-chip">
+        <span v-else-if="props.msg.speakerKind === 'agent' || props.msg.blocks?.some(block => block.kind === 'online_group_delegation')" class="message-model-chip">
           <span class="message-human-icon" role="img" aria-label="Agent" title="Agent"><SidebarIcon name="robot" :size="16" /></span>
           <span v-if="getModelLabel().replace(/^Agent(?:\s*[·•]\s*)?/, '').trim()">{{ getModelLabel().replace(/^Agent(?:\s*[·•]\s*)?/, '').trim() }}</span>
         </span>

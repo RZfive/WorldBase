@@ -368,6 +368,7 @@ test('the shared chat timeline nests humans, owned agents, attachments, and curr
   assert.equal(mapped.length, 4)
   assert.equal(mapped[3].speakerName, 'Reviewer')
   const delegationBlock = mapped[3].blocks.find(block => block.kind === 'online_group_delegation')
+  assert.equal(mapped[3].speakerKind, 'agent', 'pending approval messages retain the Agent identity for icon badges')
   assert.ok(delegationBlock)
   assert.equal(delegationBlock.delegation.status, 'pending_owner_approval')
   assert.equal(delegationBlock.ownerName, 'Mac A')
