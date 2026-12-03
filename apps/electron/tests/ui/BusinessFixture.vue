@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, nextTick } from "vue";
+import { getMessageReplyText } from "../../src/renderer/components/chat/message-utils";
 import AISettings from "../../src/renderer/components/settings/AISettings.vue";
 import ExecutionPanel from "../../src/renderer/components/settings/ExecutionPanel.vue";
 import ConfirmDialog from "../../src/renderer/components/launchpad/ConfirmDialog.vue";
@@ -62,6 +63,9 @@ const tuningLevel = ref<'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'|'ul
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
 const attachmentNames = ref<string[]>([]);
+const composerImages=ref<Array<{mimeType:string;base64:string}>>([]);
+const composerFiles=ref<Array<{id:string;name:string;filePath:string;fileType:string;fileSizeLabel:string;promptContent:string}>>([]);
+
 const polishPage = ref('');
 const modalOpen = ref(false);
 const draft = ref('');
@@ -100,8 +104,28 @@ onMounted(() => {
       drawer: (value: boolean) => {drawerOpen.value=value},
       uploadBusy: (value: boolean) => {uploadBusy.value=value},
       attachmentNames: () => [...attachmentNames.value],
+      composerAttachments:(mode:string)=>{
+        composerImages.value=mode==='none'?[]:[{mimeType:'image/svg+xml',base64:'data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#5262b3"/></svg>')}];
+        composerFiles.value=mode==='mixed'?[{id:'ui-doc',name:'notes.md',filePath:'',fileType:'text',fileSizeLabel:'1 KB',promptContent:'notes'}]:[];
+      },
       events: () => ({...events.value}),
       loading: (value: boolean) => { composerLoading.value = value },
+      imageOnlyMessages:()=>{
+        const attachment=groupMessages.value.find(message=>message.id==='online:remote')!.blocks!.find(block=>block.kind==='online_group_attachment')!;
+        groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`image-only-${index}`,content:'',speakerKind:'human' as const,speakerName:'图片发送者',
+          online:{groupId:'ui-group',messageId:`image-only-${index}`,senderPeerId:role==='user'?'ui-self':'peer-image',receipts:[]},
+          blocks:[{...attachment,id:`image-only-block-${index}`}]})));
+      },
+      groupImagePreview:(url?:string)=>{
+        const block=groupMessages.value.find(message=>message.id==='online:remote')?.blocks?.find(block=>block.kind==='online_group_attachment');
+        if(block?.kind==='online_group_attachment') block.previewUrl=url;
+      },
+      appendHumanSequence:()=>{
+        groupMessages.value.push(...['peer-a','peer-a','peer-b'].map((peer,index)=>({
+          role:'assistant',id:`sequence-${index}`,speakerKind:'human' as const,speakerName:'同名成员',content:`连续消息 ${index}`,
+          online:{groupId:'ui-group',messageId:`sequence-${index}`,senderPeerId:peer,receipts:[]}
+        })))
+      },
       popSend:async(text:string)=>{draft.value=text;await nextTick();await sendPopMessage()},
       cancelPop:()=>window.dispatchEvent(new WheelEvent('wheel',{deltaY:-100})),
       appendIncomingHuman:()=>{groupMessages.value.splice(groupMessages.value.length-1,0,{role:'assistant',id:`incoming-${groupMessages.value.length}`,speakerKind:'human',speakerName:'远端成员',content:'按时间排序插入的新消息也从左下展开'})},
@@ -138,9 +162,14 @@ onMounted(() => {
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
     <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" :online-user-ids="['peer-ui']" @edit-identity="memberEditCount++" />
   </div>
+  <div v-else-if="polishPage==='group-layering'" class="group-header-fixture">
+    <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
+    <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" />
+    <div class="fixture-settings-slot"><OnlineGroupSettingsDialog :open="true" :group="settingsGroup" :identity="settingsIdentity" /></div>
+  </div>
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
-    <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @reply-message="message=>{groupReply={author:message.speakerName||'',text:String(message.content)}}" @read-online-messages="ids=>visibleReadIds=ids" />
-    <ChatInput ref="groupComposer" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
+    <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @reply-message="message=>{groupReply={author:message.speakerName||'',text:getMessageReplyText(message)}}" @read-online-messages="ids=>visibleReadIds=ids" />
+    <ChatInput ref="groupComposer" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" />
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
@@ -163,7 +192,7 @@ onMounted(() => {
     <div class="polish-sidebar"><ConversationSidebarItemCard :item="sidebarItem" variant="conversation" compact show-pin show-delete @pin="events.pin++" @delete="events.delete++" /></div>
     <Input variant="search" v-model="search" placeholder="搜索任务名称或指令" aria-label="测试搜索" />
     <ChatHeader context-label="测试对话" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="workspaceOpen" @toggle-workspace="workspaceOpen = !workspaceOpen" />
-    <ChatInput v-model="draft" :is-loading="composerLoading" :pending-images="[]" :pending-files="[]" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
+    <ChatInput v-model="draft" :is-loading="composerLoading" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
   <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="[sidebarItem]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
   <ImageStudio v-else-if="polishPage === 'studio'" />
@@ -190,6 +219,7 @@ onMounted(() => {
 .group-header-fixture {position:relative;height:100%;overflow:hidden;background:var(--ui-canvas);}
 .header-underlay {position:absolute;inset:0;font:18px/22px sans-serif;color:var(--ui-ink);}
 .group-header-fixture .fixture-chat-header {position:absolute;inset:0 0 auto;z-index:2;}
+.fixture-settings-slot {position:absolute;right:0;top:44px;bottom:0;width:400px;z-index:10;}
 .fixture-members {position:absolute;right:0;top:44px;bottom:0;width:292px;}
 .group-messages-fixture {position:relative;display:flex;flex-direction:column;height:100%;background:var(--ui-canvas);}
 .group-messages-fixture > .chat-input {flex:none;}

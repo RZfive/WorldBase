@@ -27,6 +27,21 @@ const props = defineProps<{
   readonly?: boolean
 }>()
 
+// Group visually adjacent human messages without changing message IDs,
+// receipts, replies, or individual jump targets. Peer identity beats names.
+const messageContinuations = computed(() => props.messages.map((message, index) => {
+  const previous = props.messages[index - 1]
+  if (!props.groupMode || !previous || message.role !== previous.role) return false
+  const human = (item: ChatMessage) => item.role === 'user' || item.speakerKind === 'human'
+  if (!human(message) || !human(previous)) return false
+  if (message.online || previous.online) {
+    return Boolean(message.online?.senderPeerId && previous.online?.senderPeerId
+      && message.online.groupId === previous.online.groupId
+      && message.online.senderPeerId === previous.online.senderPeerId)
+  }
+  return message.role === 'user'
+}))
+
 const emit = defineEmits<{
   (e: 'replyMessage', message: ChatMessage): void
   (e: 'readOnlineMessages', messageIds: string[]): void
@@ -105,7 +120,6 @@ let containerObserver: ResizeObserver | null = null
 let programmaticScrollFrameId: number | null = null
 let selectionCopyResetTimer: number | null = null
 let bottomScrollScheduled = false
-let bottomScrollFrameId: number | null = null
 let jumpHighlightTimer: number | null = null
 const highlightedMessageKey = ref<string | null>(null)
 
@@ -536,7 +550,6 @@ function setContainerScrollTop (element: HTMLElement, top: number): void {
 
 function flushScrollToBottom (): void {
   bottomScrollScheduled = false
-  bottomScrollFrameId = null
   const element = messagesContainer.value
   if (!element || !hasVisibleViewport()) return
   setContainerScrollTop(element, element.scrollHeight)
@@ -549,7 +562,9 @@ function scrollToBottom (): void {
   bottomScrollScheduled = true
   nextTick(() => {
     if (!bottomScrollScheduled) return
-    bottomScrollFrameId = window.requestAnimationFrame(flushScrollToBottom)
+    // Commit the bottom seek after Vue patches, before paint. Deferring a
+    // ResizeObserver correction to rAF otherwise leaves one stale frame.
+    flushScrollToBottom()
   })
 }
 
@@ -599,8 +614,6 @@ function handleWheel (event: WheelEvent): void {
   if (event.deltaY < 0) {
     autoStickEnabled.value = false
     bottomScrollScheduled = false
-    if(bottomScrollFrameId!=null) cancelAnimationFrame(bottomScrollFrameId)
-    bottomScrollFrameId = null
   }
 }
 
@@ -728,7 +741,6 @@ onUnmounted(() => {
   document.removeEventListener('keydown', handleGlobalKeydown)
   if (selectionCopyResetTimer != null) window.clearTimeout(selectionCopyResetTimer)
   if (programmaticScrollFrameId != null) window.cancelAnimationFrame(programmaticScrollFrameId)
-  if (bottomScrollFrameId != null) window.cancelAnimationFrame(bottomScrollFrameId)
   if (jumpHighlightTimer != null) window.clearTimeout(jumpHighlightTimer)
   containerObserver?.disconnect()
   containerObserver = null
@@ -776,10 +788,12 @@ onUnmounted(() => {
           class="message-item"
           :data-message-index="index"
           :data-message-id="msg.id || null"
-          :class="{ 'with-leading-gap': index > 0, 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
+          :class="{ 'with-leading-gap': index > 0 && !messageContinuations[index], 'message-continuation': messageContinuations[index], 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
         >
           <MessageRow
             :msg="msg"
+            :continuation="messageContinuations[index]"
+            :joins-next="Boolean(messageContinuations[index + 1])"
             :animate-entrance="Boolean(msg.id && enteringMessageIds.has(msg.id)) || (props.isLoading && props.messages.length <= 2 && msg.role === 'user')"
             :index="index"
             :is-loading="props.isLoading"
@@ -919,6 +933,8 @@ onUnmounted(() => {
 .message-item.with-leading-gap {
   margin-top: 15px;
 }
+
+.message-item.message-continuation { margin-top: 6px; }
 
 .message-item.jump-highlight {
   position: relative;

@@ -212,3 +212,11 @@ export function buildMessageBlocks (
 
   return blocks
 }
+
+/** Reply previews must remain meaningful for attachment-only messages. */
+export function getMessageReplyText(message: ChatMessage): string {
+  return getContentText(message.content).trim() || (message.blocks || [])
+    .filter(block => block.kind === 'online_group_attachment')
+    .map(block => block.kind === 'online_group_attachment' ? block.attachment.name : '')
+    .join(', ')
+}

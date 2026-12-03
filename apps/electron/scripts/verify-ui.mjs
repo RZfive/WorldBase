@@ -702,7 +702,7 @@ try {
   const glassComposer=await evaluate(`(() => {const c=document.querySelector('.chat-input'),s=getComputedStyle(c.querySelector('.input-container'));return {padding:getComputedStyle(c).paddingTop,blur:s.backdropFilter,alpha:s.getPropertyValue('--chat-input-surface')}})()`);
   assert.equal(glassComposer.padding,'0px');
   assert.ok(glassComposer.blur.includes('blur(10px)'));
-  assert.ok(glassComposer.alpha.includes('78%'));
+  assert.ok(glassComposer.alpha.includes('94%'));
 
   await clickElement("document.querySelector('.header-workspace-toggle')");
   await waitFor('window.__businessTest.workspace()');
@@ -852,6 +852,13 @@ try {
   await clickElement("document.querySelectorAll('.group-settings-radio')[1]");
   await waitFor("document.querySelectorAll('.group-settings-radio input')[1].checked");
   assert.ok(await evaluate("window.__businessWrites.some(e=>e.groupId==='ui-policy'&&e.joinPolicy==='approval')"));
+  await evaluate("window.__businessTest.polish('group-layering')");
+  await waitFor("document.querySelector('.fixture-settings-slot .group-settings-drawer')");
+  const coveredMembers=await evaluate("['.group-section-heading h4','.group-add-agent-toggle'].every(selector=>{const r=document.querySelector('.fixture-members '+selector).getBoundingClientRect();return !!document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.group-settings-drawer')})");
+  assert.equal(coveredMembers,true,'settings drawer covers the underlying member heading and add button');
+  const fieldAlignment=await evaluate("(()=>{const root=document.querySelector('.fixture-settings-slot'),icon=root.querySelector('.ui-icon-picker-trigger').getBoundingClientRect(),input=root.querySelector('.group-settings-row input').getBoundingClientRect();return {top:Math.abs(icon.top-input.top),bottom:Math.abs(icon.bottom-input.bottom),iconHeight:icon.height,inputHeight:input.height}})()");
+  assert.deepEqual(fieldAlignment,{top:0,bottom:0,iconHeight:36,inputHeight:36});
+  await capturePolish('group-settings-layering');
   await evaluate("window.__businessTest.polish('model-tuning')");
   await waitFor("document.querySelector('.provider-model-trigger')");
   await clickElement("document.querySelector('.provider-model-trigger')");
@@ -911,6 +918,14 @@ try {
   await pause(40);assert.equal(await evaluate("!!document.querySelector('.composer-caret')"),false);
   await evaluate("document.querySelector('.chat-input textarea').dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}))");
   await waitFor("document.querySelector('.composer-caret')");
+  for(const mode of ['image','mixed']) {
+    await evaluate(`window.__businessTest.composerAttachments('${mode}')`);await pause(700);
+    const attachmentLayout=await evaluate("(()=>{const root=document.querySelector('.input-container'),send=root.querySelector('.send-btn').getBoundingClientRect(),upload=root.querySelector('.upload-btn').getBoundingClientRect(),textarea=root.querySelector('textarea').getBoundingClientRect(),bounds=root.getBoundingClientRect(),preview=root.querySelector('.image-preview-bar').getBoundingClientRect();return {buttonsBelowEditor:Math.min(send.top,upload.top)>=textarea.bottom,previewAboveEditor:preview.bottom<=textarea.top,sendInset:bounds.bottom-send.bottom,uploadInset:bounds.bottom-upload.bottom,aligned:Math.abs((send.top+send.bottom-upload.top-upload.bottom)/2)<1}})()");
+    assert.equal(attachmentLayout.buttonsBelowEditor,true);assert.equal(attachmentLayout.previewAboveEditor,true);
+    assert.ok(Math.abs(attachmentLayout.sendInset-6)<2);assert.ok(Math.abs(attachmentLayout.uploadInset-4)<2);assert.equal(attachmentLayout.aligned,true);
+    await capturePolish(`composer-${mode}-attachments`);
+  }
+  await evaluate("window.__businessTest.composerAttachments('none')");await pause(700);
   await capturePolish('composer-focused');
   await call('Input.insertText',{text:'这是一段用于检查自动换行和高度增长的长文本。'.repeat(70)});
   await waitFor("document.querySelector('.chat-input').dataset.composerState==='multiline'");await pause(640);
@@ -935,7 +950,7 @@ try {
   await waitFor("document.querySelector('.chat-input').dataset.composerState==='compact' && document.querySelector('.composer-stop')");
   await pause(800);
   const inside=await evaluate(`(() => {const c=document.querySelector('.input-container'),b=c.querySelector('.send-btn'),r=c.getBoundingClientRect(),s=b.getBoundingClientRect();return {width:r.width,right:r.right-s.right,top:s.top-r.top,size:s.width,visible:getComputedStyle(b).visibility,split:!!document.querySelector('.stop-neck')}})()`);
-  assert.ok(inside.width<=560);assert.ok(Math.abs(inside.right-9)<1);assert.ok(Math.abs(inside.top-7)<1);assert.equal(inside.size,32);assert.equal(inside.visible,'visible');assert.equal(inside.split,false);
+  assert.ok(inside.width<=560);assert.ok(Math.abs(inside.right-8)<1);assert.ok(Math.abs(inside.top-6)<1);assert.equal(inside.size,32);assert.equal(inside.visible,'visible');assert.equal(inside.split,false);
   await capturePolish('composer-stop-inside');
   const stoppedBefore=await evaluate('window.__businessTest.events().stop');
   await clickElement("document.querySelector('.composer-stop')");
@@ -947,7 +962,7 @@ try {
   await evaluate("window.__businessTest.polish('group-header')");
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
   const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);
-  assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'4px',filter:'none',layers:true});
+  assert.deepEqual(compactHeader,{top:0,header:44,memberHeading:24,topPadding:'12px',filter:'none',layers:true});
   for (const theme of ['light','dark']) {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(80);
     const memberStyle=await evaluate("(()=>{const row=document.querySelector('.fixture-members .identity-card.list'),edit=row.querySelector('.identity-edit-hint'),presence=row.querySelector('.identity-presence');return {border:getComputedStyle(row).borderTopWidth,height:row.getBoundingClientRect().height,avatar:row.querySelector('.identity-avatar').getBoundingClientRect().width,editBackground:getComputedStyle(edit).backgroundColor,editBorder:getComputedStyle(edit).borderTopWidth,badgeBackground:getComputedStyle(presence).backgroundColor,secondRow:presence.getBoundingClientRect().top>row.querySelector('.identity-name').getBoundingClientRect().bottom}})()");
@@ -976,6 +991,15 @@ try {
   const agentActions=await evaluate(`(()=>{const bar=document.querySelector('[data-message-id="online:agent"] .message-export-bar');return {alignment:getComputedStyle(bar).justifyContent,buttons:bar.querySelectorAll('button svg').length,labels:[...bar.querySelectorAll('button')].every(b=>!!b.getAttribute('aria-label')),text:bar.textContent.trim()}})()`);
   assert.deepEqual(agentActions,{alignment:'flex-start',buttons:3,labels:true,text:''});
   assert.equal(await evaluate("document.querySelectorAll('.online-message-status').length"),1,'only own messages show receipts');
+  const receiptRing=await evaluate(`(() => {
+    const summary=document.querySelector('.online-message-status summary');
+    return {width:summary.getBoundingClientRect().width,label:summary.getAttribute('aria-label'),
+      progress:summary.querySelector('.receipt-ring-progress')?.getAttribute('stroke-dashoffset'),text:summary.textContent.trim()};
+  })()`);
+  assert.equal(receiptRing.width,24,'receipt progress stays compact');
+  assert.equal(receiptRing.progress,'50','read progress reflects one of two recipients');
+  assert.equal(receiptRing.text,'');
+  assert.ok(receiptRing.label.includes('1 人已读'),'full counts remain accessible');
   await clickElement("document.querySelector('.online-message-status summary')");
   assert.ok(await evaluate("document.querySelector('.receipt-list').textContent.includes('远端成员') && document.querySelector('.receipt-list').textContent.includes('已读') && document.querySelector('.receipt-list').textContent.includes('未触达')"));
   await clickElement("document.querySelector('[data-message-id=\"online:agent\"] button[aria-label=回复]')");
@@ -987,26 +1011,108 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('.online-message-actions button[aria-label=引用]').length"),0);
   await clickElement("document.querySelector('.online-image-preview')");
   await waitFor("document.querySelector('.image-lightbox') || document.querySelector('.lightbox-overlay')");
+  const imageClip=await evaluate(`(() => {const frame=document.querySelector('.image-lightbox-image-frame');
+    const style=getComputedStyle(frame);return {shape:style.cornerShape,overflow:style.overflow,
+      radius:style.borderTopLeftRadius,imageRadius:getComputedStyle(frame.querySelector('img')).borderTopLeftRadius};})()`);
+  assert.deepEqual(imageClip,{shape:'superellipse(1.5)',overflow:'hidden',radius:'14px',imageRadius:'0px'},
+    'the image is clipped by a continuous-corner container rather than a rounded replaced element');
+
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await evaluate('window.__businessTest.groupBottom()');await pause(120);
   const distanceToBottom="(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');return e.scrollHeight-e.clientHeight-e.scrollTop})()";
   assert.ok(await evaluate(distanceToBottom)<2);
+  await evaluate(`(() => {
+    window.__stablePreview=document.querySelector('.online-image-preview img');
+    window.__stablePreviewUrl=window.__stablePreview.src;
+    window.__previewReads=0;
+    const read=window.electronAPI.readOnlineGroupAttachment;
+    window.electronAPI.readOnlineGroupAttachment=async(...args)=>{
+      window.__previewReads++;
+      await new Promise(resolve=>setTimeout(resolve,30));
+      return read(...args);
+    };
+  })()`);
   await evaluate('window.__businessTest.appendGroupMessage(true)');await pause(160);
   assert.ok(await evaluate(distanceToBottom)<2,'sending forces the latest message into view');
   await evaluate('window.__businessTest.reconcileGroupMessages()');await pause(160);
   assert.ok(await evaluate(distanceToBottom)<2,'backend reconciliation preserves bottom lock');
-  await evaluate("document.querySelector('.online-image-preview img').style.height='280px'");await pause(180);
-  assert.ok(await evaluate(distanceToBottom)<2,'late image layout preserves bottom lock');
+  assert.deepEqual(await evaluate(`({sameNode:document.querySelector('.online-image-preview img')===window.__stablePreview,
+    sameSource:window.__stablePreview.src===window.__stablePreviewUrl,reads:window.__previewReads})`),
+    {sameNode:true,sameSource:true,reads:0},'sending and receipt reconciliation keep decoded previews without rereading attachments');
+  await evaluate('window.__businessTest.groupImagePreview(window.__stablePreviewUrl)');await pause(30);
+  await evaluate('window.__businessTest.groupImagePreview(undefined)');await pause(60);
+  assert.deepEqual(await evaluate(`({sameNode:document.querySelector('.online-image-preview img')===window.__stablePreview,
+    sameSource:window.__stablePreview.src===window.__stablePreviewUrl,reads:window.__previewReads})`),
+    {sameNode:true,sameSource:true,reads:0},'dropping an optimistic preview after send keeps the image visible');
+
+  const layoutFrames = await evaluate(`new Promise(resolve => {
+    const viewport=document.querySelector('.group-messages-fixture .chat-messages');
+    const image=document.querySelector('.online-image-preview img');
+    const frames=[];let count=0;
+    function frame() {
+      // Late content sizing occurs after the normal rAF bottom seek. Sample
+      // after paint so a stale scroll position cannot hide behind final state.
+      image.style.height=(280+count*8)+'px';
+      setTimeout(()=>{
+        frames.push(viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop);
+        if(++count<5) requestAnimationFrame(frame);else resolve(frames);
+      },0);
+    }
+    requestAnimationFrame(frame);
+  })`);
+  assert.ok(layoutFrames.every(distance=>distance<2), 'late layout never paints a frame away from the bottom: '+JSON.stringify(layoutFrames));
   await evaluate("(()=>{const e=document.querySelector('.group-messages-fixture .chat-messages');e.dispatchEvent(new WheelEvent('wheel',{deltaY:-300,bubbles:true}));e.scrollTop=0})()");await pause(80);
   await evaluate('window.__businessTest.appendGroupMessage(false)');await pause(180);
   assert.equal(await evaluate("document.querySelector('.group-messages-fixture .chat-messages').scrollTop"),0,'reading older messages is not interrupted');
   await capturePolish('group-messages');
+  await evaluate('window.__businessTest.imageOnlyMessages()');
+  for (const index of [0,1]) {
+    const selector='[data-message-id="image-only-'+index+'"]';
+    await clickElement(`document.querySelector('${selector} button[aria-label=回复]')`);
+    await waitFor("document.querySelector('.composer-reply-preview')?.textContent.includes('preview.svg')");
+    assert.equal(await evaluate(`document.querySelector('${selector} .with-inline-reply .online-attachment-block')!==null`),true,
+      'image-only messages keep an accessible reply control alongside the attachment');
+    assert.equal(await evaluate(`document.querySelectorAll('${selector} button[aria-label=回复]').length`),1);
+    await pause(700);
+    await clickElement("document.querySelector('button[aria-label=取消回复]')");
+    await waitFor("!document.querySelector('.composer-reply-preview')");
+  }
+  await evaluate('window.__businessTest.appendHumanSequence()');
+  await pause(80);
+  const sequence = await evaluate(`(() => {
+    const rows=[0,1,2].map(i=>document.querySelector('[data-message-id="sequence-'+i+'"]'));
+    const bubble=rows[0].querySelector('[data-message-bubble]'),style=getComputedStyle(bubble);
+    return {headers:rows.map(r=>r.querySelectorAll('.message-meta').length),
+      grouped:rows.map(r=>r.classList.contains('message-continuation')),
+      avatar:rows[0].querySelector('.message-agent-avatar').getBoundingClientRect().width,
+      corners:[style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomLeftRadius],
+      replies:rows.map(r=>r.querySelectorAll('button[aria-label=回复]').length)};
+  })()`);
+  assert.deepEqual(sequence,{headers:[1,0,1],grouped:[false,true,false],avatar:32,corners:['6px','18px','18px'],replies:[1,1,1]},
+    'adjacent human messages share identity chrome; different peers with the same name stay separate');
+  await waitFor("!document.querySelector('[data-message-id=\"sequence-0\"] [data-send-pop]')");
+  const replyGeometry=await evaluate(`(() => {
+    const a=document.querySelector('[data-message-id="sequence-0"]');
+    const b=document.querySelector('[data-message-id="sequence-1"]');
+    const bubble=a.querySelector('[data-message-bubble]').getBoundingClientRect();
+    const next=b.querySelector('[data-message-bubble]').getBoundingClientRect();
+    const reply=a.querySelector('button[aria-label=回复]').getBoundingClientRect();
+    const own=getComputedStyle(document.querySelector('[data-message-id="online:self"] [data-message-bubble]'));
+    return {gap:next.top-bubble.bottom,replyGap:reply.left-bubble.right,
+      centerDelta:Math.abs((reply.top+reply.bottom-bubble.top-bubble.bottom)/2),
+      ownCorners:[own.borderTopLeftRadius,own.borderTopRightRadius]};
+  })()`);
+  assert.ok(Math.abs(replyGeometry.gap-6)<1,'consecutive bubbles have only a 6px gap');
+  assert.ok(Math.abs(replyGeometry.replyGap-6)<1 && replyGeometry.centerDelta<1,'reply sits beside the bubble and is vertically centered: '+JSON.stringify(replyGeometry));
+  assert.deepEqual(replyGeometry.ownCorners,['18px','6px'],'own bubble keeps the small corner on the right');
   console.log('Group chat: human bubbles, left icon-only agent actions, own member receipts, reply-only composer, image preview and hidden outline passed');
   await evaluate('window.__businessTest.groupBottom()');
   await evaluate("window.__businessTest.popSend('原位放大的新消息')");
   await waitFor("document.querySelector('[data-send-pop]')");
   const popState=await evaluate("(()=>{const target=document.querySelector('[data-send-pop]');const animation=target.getAnimations()[0];return {start:animation.effect.getKeyframes()[0].transform,origin:animation.effect.getKeyframes()[0].transformOrigin,hidden:target.style.visibility,draft:document.querySelector('.group-messages-fixture textarea').value,overlays:document.querySelectorAll('[data-send-hero]').length}})()");
-  assert.deepEqual(popState,{start:'scale(0.6)',origin:'100% 100%',hidden:'',draft:'',overlays:0});
+  assert.deepEqual(popState,{start:'scale(0.6)',origin:'100% 0%',hidden:'',draft:'',overlays:0});
+  const bubbleOpacityFrames=await evaluate("new Promise(resolve=>{const bubble=document.querySelector('[data-send-pop]'),frames=[];const sample=()=>{frames.push(Number(getComputedStyle(bubble).opacity));if(frames.length<6)requestAnimationFrame(sample);else resolve(frames)};requestAnimationFrame(sample)})");
+  assert.ok(bubbleOpacityFrames.every(opacity=>opacity===1),'a newly sent bubble never fades to transparent');
   assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[1].transform"),'scale(1.07)');
   await evaluate("window.__bubbleUnderTest=document.querySelector('[data-send-pop]');window.__bubbleAnimation=window.__bubbleUnderTest.getAnimations()[0];window.__businessTest.reconcileGroupMessages()");
   await pause(60);
@@ -1029,7 +1135,7 @@ try {
   await call('Emulation.setEmulatedMedia',{features:[]});
   await evaluate('window.__businessTest.appendIncomingHuman()');
   await waitFor("document.querySelector('[data-send-pop]')");
-  assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[0].transformOrigin"),'0% 100%');
+  assert.equal(await evaluate("document.querySelector('[data-send-pop]').getAnimations()[0].effect.getKeyframes()[0].transformOrigin"),'0% 0%');
   await evaluate('window.__businessTest.cancelPop()');
   await evaluate('window.__businessTest.messageGroupMode(false)');
   await evaluate("window.__businessTest.popSend('个人聊天共用相同气泡')");

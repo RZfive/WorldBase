@@ -471,6 +471,8 @@ function openAgentPicker (): void {
  * window instead of being cut off, and goes to zero when the panel folds.
  */
 .group-members-panel {
+  /* Keep the heading's local z-index below sibling settings drawers. */
+  isolation: isolate;
   max-width: 292px;
   min-width: 0;
   /*
@@ -544,7 +546,7 @@ function openAgentPicker (): void {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 16px 20px;
+  padding: 12px 16px 20px;
   scrollbar-gutter: stable;
 }
 .group-members-section {

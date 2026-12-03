@@ -11,6 +11,7 @@ import type {
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
 import { createContentBlock } from './message-blocks'
+import { getMessageReplyText } from '../message-utils'
 import {
   applyOnlineGroupCatalogState,
   onlineGroupCatalog,
@@ -346,7 +347,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   function replyToOnlineMessage(message: ChatMessage): void {
     if (!message.online) return
     onlineReply.value = {messageId:message.online.messageId, author:message.speakerName || t('chatUi.you'),
-      text: (typeof message.content === 'string' ? message.content : '') || (message.blocks || []).filter(block=>block.kind==='online_group_attachment').map(block=>block.kind==='online_group_attachment' ? block.attachment.name : '').join(', ')}
+      text: getMessageReplyText(message)}
   }
   const readInFlight = new Set<string>()
   async function markOnlineMessagesRead(messageIds: string[]): Promise<void> {

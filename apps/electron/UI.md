@@ -201,23 +201,23 @@ VITE_DEV_SERVER_URL=http://127.0.0.1:5173 pnpm exec electron .
 | `--ui-radius-dialog` | 26px | 弹窗 |
 | `--ui-radius-large` | 30px | 大型容器 |
 
-`rounded-full`、圆点、红绿灯、单选按钮与胶囊仍采用 `corner-shape: round`。主内容区左侧上下反向遮罩使用同曲率 SVG，避免与 Header 模糊层冲突。
+`rounded-full`、圆点、红绿灯、单选按钮与胶囊仍采用 `corner-shape: round`。聊天区左侧上下圆角由会话侧栏表面负责，底下透出与导航栏相同的原生玻璃背景；禁止在 Header 祖先添加圆角裁剪或 clip-path。
 
 聊天输入框使用短单行、聚焦长单行、长文本多行三种状态。宽度采用 680ms、高度与附件位移采用 560ms 的 `cubic-bezier(.16, 1, .3, 1)`；底部工具栏在短状态隐藏，附件保持连续位移。消息底部留白固定，输入框伸缩不改变消息区排版。正文编辑区保留独立的 12px/14px 内边距，2px 主题色光标在选中文字和输入法组合期间退回原生行为。
 
-生成开始后输入框失焦收缩，发送/停止按钮始终位于输入框内右侧，短状态保留两侧按钮并隐藏其他工具。发送和停止按钮保持各自原有的尺寸、颜色与图标，随输入框状态平滑位移，不再显示分裂动画。减少动态效果时关闭尺寸、位移和光标闪烁动画。主内容外轮廓由角部覆盖层绘制，避免祖先圆角裁切干扰 Header 渐变模糊。
+生成开始后输入框失焦收缩，发送/停止按钮始终位于输入框内右侧，短状态保留两侧按钮并隐藏其他工具。发送和停止按钮保持各自原有的尺寸、颜色与图标，随输入框状态平滑位移，不再显示分裂动画。减少动态效果时关闭尺寸、位移和光标闪烁动画。聊天区外轮廓由侧栏自身圆角绘制，避免祖先裁切干扰 Header 渐变模糊。
 
 
 ### Online group messages
 
 Sending releases the composer immediately; delivery failures belong to each message. Only outgoing human messages show per-member delivered/read receipts. Read acknowledgements require the active, focused conversation and a visible message. Images render inline with a lightbox; replies retain a source preview. Group chats omit the question outline and quote action. Human messages use bubbles; Agent copy/export actions use left-aligned icon buttons.
 
-The chat header is 44px tall with progressive masked backdrop layers. Neither the app root nor the main content uses an ancestor rounded clip: native window corners and the content corner overlay own the silhouette. This avoids Chromium clipping the header fade. Group-member headings use a compact 24px row.
+The chat header is 44px tall with progressive masked backdrop layers. Neither the app root nor the main content clips the full chat shell: native window corners and the sidebar surface own the silhouette. Keep an opaque main-surface backing outside the left corner strip; a fully transparent backing also breaks Chromium masked backdrop compositing. This avoids Chromium clipping the header fade. Group-member headings use a compact 24px row.
 
 
 ### Sent message entrance
 
-A locally accepted text bubble scales from 0.6 to 1 and fades in at its final position, anchored at the bottom right for outgoing messages and bottom left for newly appended incoming human messages. The animation takes 660ms, shortening to 520ms for successive messages. Nonlinear segments give a 1.07 overshoot, a 0.98 return, a smaller 1.008 rebound, then a slow settle to 1. Initial history loads never animate. Personal and group chats render human text through the same MessageBubble component, which owns bubble geometry and the entire entrance animation. The list marks new message identities regardless of insertion position. Online content blocks keep deterministic IDs across receipt updates, preserving the actual mounted bubble and its running animation; reconciliation does not replay it. Only transform and opacity animate, preserving layout space. Delivery and the next draft remain independent. Interruption restores the real bubble immediately; reduced motion renders directly. There is no composer-to-bubble flight or overlay clone.
+A locally accepted text bubble scales from 0.6 to 1 at its final position with constant opacity, avoiding a transparent flash, anchored at the bottom right for outgoing messages and bottom left for newly appended incoming human messages. The animation takes 660ms, shortening to 520ms for successive messages. Nonlinear segments give a 1.07 overshoot, a 0.98 return, a smaller 1.008 rebound, then a slow settle to 1. Initial history loads never animate. Personal and group chats render human text through the same MessageBubble component, which owns bubble geometry and the entire entrance animation. The list marks new message identities regardless of insertion position. Online content blocks keep deterministic IDs across receipt updates, preserving the actual mounted bubble and its running animation; reconciliation does not replay it. Only transform and opacity animate, preserving layout space. Delivery and the next draft remain independent. Interruption restores the real bubble immediately; reduced motion renders directly. There is no composer-to-bubble flight or overlay clone.
 
 
 ### Online group discovery layout
@@ -228,3 +228,18 @@ The discovery status, local safety code, Create group and Refresh actions sit ab
 ### Member list and reply previews
 
 Member trees use borderless rows, colored avatars, a secondary line for role/tag/presence badges, and background-free edit icons. Agent names have priority over platform and task-status icons; descriptions remain in tooltips. Reply previews use a decorative opening quote instead of a side border. Jumping to the original message highlights its background temporarily without an outline.
+
+
+Settings drawers cover the entire member panel via its isolated stacking context. Member headings have 12px of top padding. Composer action buttons are anchored to the bottom toolbar, so image/file previews and reply/context strips never overlap them.
+
+Group human messages use 32px avatars. Adjacent messages from the same peer share one identity header with a compact gap, while retaining separate IDs, replies and receipts. Incoming human bubbles use a small top-left corner; outgoing bubbles mirror this at the top right. Both scale from their small corner; the shared bounce timing stays unchanged.
+
+Incoming human text replies sit to the right of the bubble; outgoing receipts and reply sit to its left. Controls are vertically centered and reserve no footer row; receipt details open as a popover. Consecutive bubbles keep a 6px gap.
+
+Own message receipts use a 24px control with an 18px SVG read-progress ring. Hover and accessibility labels expose full counts; click opens per-member receipts. Pending uses a dashed track, failures an exclamation, and all-read a checked ring.
+
+Online attachment previews watch scalar group/attachment IDs and preview URLs, not a newly allocated tuple from each block update. Sending, receipt reconciliation and removal of an optimistic preview URL retain the decoded image and its DOM node. Blob URLs are released only on attachment identity changes, replacement by another loaded attachment, or unmount.
+
+Attachment-only and mixed image messages anchor their reply and receipt controls to the last attachment, with the same incoming/outgoing placement as text. Attachment-only reply excerpts retain filenames. Lightbox images are clipped by an overflow-hidden superellipse frame; the img itself has no separate round radius.
+
+Attachment controls align to the bottom of the attachment card (outgoing left, incoming right); text controls stay centered. The composer has no border in compact or focused states.

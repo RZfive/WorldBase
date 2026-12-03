@@ -10,6 +10,8 @@
 
 :root {
   color-scheme: dark;
+  --app-rail-glass-top: color-mix(in srgb, var(--ui-surface) 18%, transparent);
+  --app-rail-glass-bottom: color-mix(in srgb, var(--ui-surface) 4%, transparent);
   --app-titlebar-height: 38px;
   /* Chat message font — user-customizable via General Settings. Defaults match
      the previous hardcoded rendering so an unconfigured install is unchanged. */
