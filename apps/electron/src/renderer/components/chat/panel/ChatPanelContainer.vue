@@ -706,7 +706,7 @@ watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([
 // header, scrollbar and composer follow the drawer's animated width.
 const finalMessageViewportWidth = computed(() => Math.max(MIN_CHAT_MAIN_WIDTH,
   chatPanelWidth.value - messageWorkspaceWidth.value))
-const chatInputRef = ref<{ $el?: HTMLElement; collapseAfterSend?: () => void; insertMention?: (token: string) => void } | null>(null)
+const chatInputRef = ref<{ $el?: HTMLElement; insertMention?: (token: string) => void } | null>(null)
 let offPlanModeChanged: (() => void) | null = null
 
 onMounted(() => {
@@ -1730,7 +1730,7 @@ const roomTaskDirectory = computed(() => isGroupConversation.value
 function handleChatSend (): void {
   if (isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
   if (isOnlineGroupConversation.value) {
-    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ chatInputRef.value?.collapseAfterSend?.(); messageListRef.value?.scrollToBottom?.() }) })
+    void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ messageListRef.value?.scrollToBottom?.() }) })
     return
   }
 

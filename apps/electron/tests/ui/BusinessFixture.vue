@@ -114,7 +114,7 @@ async function sendPopMessage() {
   // Online groups reconcile by replacing the timeline, not pushing into it.
   groupMessages.value=[...groupMessages.value,{role:'user',id:`pop-${groupMessages.value.length}`,content:draft.value,speakerKind:'human'}];
   draft.value='';groupReply.value=null;
-  await nextTick();groupComposer.value?.collapseAfterSend();groupMessageList.value?.scrollToBottom();
+  await nextTick();groupMessageList.value?.scrollToBottom();
 }
 onMounted(() => {
   Object.assign(window, {
@@ -137,6 +137,10 @@ onMounted(() => {
       },
       events: () => ({...events.value}),
       loading: (value: boolean) => { composerLoading.value = value },
+      longTextMessages:()=>{
+        groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
+          online:{groupId:'ui-group',messageId:`long-text-${index}`,senderPeerId:role==='user'?'ui-self':'peer-text',receipts:[]}})));
+      },
       imageOnlyMessages:()=>{
         const attachment=groupMessages.value.find(message=>message.id==='online:remote')!.blocks!.find(block=>block.kind==='online_group_attachment')!;
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`image-only-${index}`,content:'',speakerKind:'human' as const,speakerName:'图片发送者',
@@ -199,7 +203,7 @@ onMounted(() => {
   </div>
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
     <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @mention-author="message=>groupComposer?.insertMention('@'+message.speakerName)" @react-message="fixtureReact" @reply-message="message=>{groupReply={author:message.speakerName||'',text:getMessageReplyText(message)}}" @read-online-messages="ids=>visibleReadIds=ids" />
-    <div class="fixture-bottom-dock"><ChatInput ref="groupComposer" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" /></div>
+    <div class="fixture-bottom-dock"><ChatInput ref="groupComposer" :online-group-mode="true" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" /></div>
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>

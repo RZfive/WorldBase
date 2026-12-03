@@ -214,7 +214,7 @@ Embedded browser pages place their close button at the far left of the page tool
 
 ### Online group messages
 
-Sending releases the composer immediately; delivery failures belong to each message. Only outgoing human messages show per-member delivered/read receipts. Read acknowledgements require the active, focused conversation and a visible message. Images render inline with a lightbox; replies retain a source preview. Group chats omit the question outline and quote action. Human messages use bubbles; Agent copy/export actions use left-aligned icon buttons.
+Sending clears the draft immediately and preserves online group composer focus for consecutive messages, whether sent by Enter or by clicking Send; delivery failures belong to each message. Only outgoing human messages show per-member delivered/read receipts. Read acknowledgements require the active, focused conversation and a visible message. Images render inline with a lightbox; replies retain a source preview. Group chats omit the question outline and quote action. Human messages use bubbles; Agent copy/export actions use left-aligned icon buttons.
 
 The chat header is 44px tall with progressive masked backdrop layers. Neither the app root nor the main content clips the full chat shell: native window corners and the sidebar surface own the silhouette. Keep an opaque main-surface backing outside the left corner strip; a fully transparent backing also breaks Chromium masked backdrop compositing. This avoids Chromium clipping the header fade. Group-member headings use a compact 24px row.
 

@@ -420,7 +420,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 .attachment-content-line.with-inline-reply { align-items: flex-end; }
 .with-inline-reply > :deep(.online-attachment-block),
 .with-inline-reply > :deep(.message-bubble) { flex: 0 1 auto; min-width: 0; margin-left: 0; }
-.inline-message-controls { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+.inline-message-controls { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .message-flow.user .with-inline-reply { justify-content: flex-end; }
 .message-flow.user .inline-message-controls { order: -1; }
 .inline-message-controls > .online-message-actions { flex: 0 0 auto; }

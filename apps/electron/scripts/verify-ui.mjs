@@ -1249,6 +1249,18 @@ try {
   assert.deepEqual(replyGeometry.ownCorners,['18px','6px'],'own bubble keeps the small corner on the right');
   console.log('Group chat: human bubbles, left icon-only agent actions, own member receipts, reply-only composer, image preview and hidden outline passed');
   await evaluate('window.__businessTest.groupBottom()');
+  await clickElement("document.querySelector('.group-messages-fixture textarea')");
+  await pause(750);
+  await call('Input.insertText',{text:'连续输入第一条'});
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value===''");
+  assert.equal(await evaluate("document.activeElement===document.querySelector('.group-messages-fixture textarea')"),true,'Enter send preserves group composer focus');
+  await call('Input.insertText',{text:'连续输入第二条'});
+  await clickElement("document.querySelector('.group-messages-fixture .send-btn')",false);
+  await waitFor("document.querySelector('.group-messages-fixture textarea').value===''");
+  assert.equal(await evaluate("document.activeElement===document.querySelector('.group-messages-fixture textarea')"),true,'click send preserves group composer focus');
+  await evaluate("window.__businessTest.cancelPop();document.querySelector('.group-messages-fixture textarea').blur()");
   await evaluate("window.__businessTest.popSend('原位放大的新消息')");
   await waitFor("document.querySelector('[data-send-pop]')");
   const popState=await evaluate("(()=>{const target=document.querySelector('[data-send-pop]');const animation=target.getAnimations()[0];return {start:animation.effect.getKeyframes()[0].transform,origin:animation.effect.getKeyframes()[0].transformOrigin,hidden:target.style.visibility,draft:document.querySelector('.group-messages-fixture textarea').value,overlays:document.querySelectorAll('[data-send-hero]').length}})()");
@@ -1293,6 +1305,18 @@ try {
   await evaluate("window.__businessTest.cancelPop();window.__businessTest.popSend('文字🙂')");
   assert.equal(await evaluate("document.querySelector('.message-item:last-child .message-bubble').classList.contains('emoji-only')"),false);
   await evaluate('window.__businessTest.cancelPop()');
+
+  await evaluate('window.__businessTest.longTextMessages()');
+  for(const width of [600,360]) {
+    await call('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false});
+    await pause(120);
+    for(const index of [0,1]) {
+      const geometry=await evaluate(`(()=>{const row=document.querySelector('[data-message-id="long-text-${index}"]'),bubble=row.querySelector('.message-bubble').getBoundingClientRect(),controls=row.querySelector('.inline-message-controls').getBoundingClientRect(),line=row.querySelector('.with-inline-reply').getBoundingClientRect();return {gap:${index}===1?bubble.left-controls.right:controls.left-bubble.right,center:Math.abs(bubble.top+bubble.height/2-controls.top-controls.height/2),inside:bubble.left>=line.left-1&&bubble.right<=line.right+1&&controls.left>=line.left-1&&controls.right<=line.right+1}})()`);
+      assert.ok(geometry.gap>=5&&geometry.center<1&&geometry.inside,'text controls stay beside the bubble at '+width+'px: '+JSON.stringify(geometry));
+    }
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Narrow chat: incoming and outgoing multiline bubbles reserve full action and receipt width');
 
   await evaluate("window.__businessTest.polish('browser-navigation')");
   await waitFor("document.querySelector('.browser-view-navigation')");

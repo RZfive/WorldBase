@@ -153,15 +153,7 @@ watch(() => props.isLoading, loading => {
     inputFocused.value = false
   }
 })
-function collapseAfterSend(): void {
-  // Never steal focus from a new draft typed during an asynchronous send.
-  if (plainDraftText.value.trim()) return
-  const focused = document.activeElement
-  if (focused instanceof HTMLElement && composerRootRef.value?.contains(focused)) focused.blur()
-  composerFocused.value = false
-  inputFocused.value = false
-}
-defineExpose({collapseAfterSend, insertMention})
+defineExpose({insertMention})
 
 const composerState = computed(() => hasMultilineDraft.value ? 'multiline' : composerExpanded.value ? 'focused' : 'compact')
 
@@ -1257,6 +1249,7 @@ onUnmounted(() => {
             class="action-btn send-btn"
             :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
             type="button"
+            @mousedown="props.onlineGroupMode && $event.preventDefault()"
             @click="handlePrimaryAction"
             :disabled="props.isSending || (!props.isLoading && !canSubmit)"
             :title="primaryActionLabel"
@@ -2129,6 +2122,7 @@ onUnmounted(() => {
 .chat-input .action-btn.send-btn.stopping:hover { background:var(--ui-primary); color:white; }
 .chat-input .action-btn.send-btn.stopping svg { width:18px; height:18px; }
 .chat-input .input-container textarea {
+  font-weight: 500;
   min-height: 20px;
   height: calc(var(--composer-textarea-height, 44px) - 24px);
   padding: 0;
@@ -2177,6 +2171,7 @@ onUnmounted(() => {
 .chat-input .textarea-shell { transition: padding-inline 680ms cubic-bezier(.16, 1, .3, 1); }
 
 .chat-input .composer-measure {
+  font-weight: 500;
   position: fixed;
   top: 0;
   left: -10000px;
