@@ -75,6 +75,7 @@
     "test:provider-templates": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-templates.test.mjs",
     "test:provider-panel": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-panel.test.mjs",
     "test:im-gateway": "node scripts/im-gateway-smoke.mjs",
+    "electron:dev:live": "pnpm rebuild:native && pnpm build:harness && pnpm build:electron && node scripts/dev-live.mjs",
     "electron:dev": "pnpm rebuild:native && pnpm build:harness && pnpm build && pnpm build:electron && pnpm exec electron .",
     "electron:build": "pnpm build:harness && pnpm build && pnpm build:electron:bytecode && pnpm exec electron-builder --publish never",
     "electron:build:win": "pnpm build:harness && pnpm build && pnpm build:electron:bytecode && pnpm exec electron-builder --win --publish never",

@@ -112,10 +112,13 @@ const toolOptions = Array.from({ length: 91 }, (_, index) => ({
   label: index === 1 ? 'long_tool_identifier_'.repeat(7) : `Tool ${index + 1}`,
   description: `Analyze project data and return a comparison of the results. ${'unbroken_metadata_'.repeat(7)}`,
 }));
+const rosterOnlinePeers=ref(['peer-ui']);
 const rosterGroup: OnlineGroup = {...settingsGroup,members:[
  {id:'self',peerId:'ui-self',peerName:'我的设计工作室',kind:'human',role:'',avatar:'svg:paw',background:'aurora',tags:['产品设计'],accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'self-agent',peerId:'ui-self',peerName:'我的设计工作室',kind:'agent',role:'',agentId:'design-assistant',agentName:'设计助手',agentDescription:'整理设计反馈，提炼下一步建议。',accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'remote',peerId:'peer-ui',peerName:'marin',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['研发'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'offline-human',peerId:'peer-offline',peerName:'离线成员',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['协作'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'offline-agent',peerId:'peer-offline',peerName:'离线成员',kind:'agent',role:'',agentName:'离线助手',accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'cli',peerId:'peer-ui',peerName:'marin',kind:'agent',role:'Claude Code',agentName:'Claude Code CLI',agentRuntime:'local-cli',agentDescription:'负责开发与调试',agentIcon:'svg:code',accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''}
 ]};
 const memberEditCount=ref(0);
@@ -196,6 +199,7 @@ onMounted(() => {
   Object.assign(window, {
     __businessTest: {
       updateStreamAnswer,
+      setOfflineMemberOnline:(online:boolean)=>{rosterOnlinePeers.value=online?['peer-ui','peer-offline']:['peer-ui']},
       markdownStreaming:(value:boolean)=>{markdownStreaming.value=value},
       prepareBrowserNavigation,
       browserNavEvents:()=>browserNavEvents,
@@ -290,7 +294,7 @@ onMounted(() => {
   <div v-else-if="polishPage==='group-header'" class="group-header-fixture">
     <div class="header-underlay">{{ '透明渐变模糊 · ABCDEFGH · '.repeat(300) }}</div>
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
-    <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" :online-user-ids="['peer-ui']" @edit-identity="memberEditCount++" />
+    <GroupMembersPanel class="fixture-members" :group="headerGroup" :agents="[]" :online-group="rosterGroup" :online-identity="settingsIdentity" :online-user-ids="rosterOnlinePeers" @edit-identity="memberEditCount++" />
   </div>
   <div v-else-if="polishPage==='group-layering'" class="group-header-fixture">
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />
@@ -340,6 +344,7 @@ onMounted(() => {
     <ChatHeader context-label="测试对话" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="workspaceOpen" @toggle-workspace="workspaceOpen = !workspaceOpen" />
     <ChatInput v-model="draft" :is-loading="composerLoading" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
+  <div v-else-if="polishPage === 'sidebar-group'" class="polish-sidebar" style="width:280px"><ConversationSidebarItemCard :item="{...sidebarItem,id:'fixture-group',title:'来聊天了',groupType:'online',humanCount:5,agentCount:4,subtitle:'5 位真人 · 4 个 Agent'}" variant="group" /></div>
   <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
   <ImageStudio v-else-if="polishPage === 'studio'" />
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />

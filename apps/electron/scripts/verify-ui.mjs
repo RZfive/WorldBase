@@ -819,7 +819,7 @@ try {
   console.log('Conversation grouping: project and folder rows stay stable with compact, transparent actions');
   await evaluate("localStorage.removeItem('conversation-sidebar-layout')");
 
-  await evaluate("window.__businessTest.polish('studio')");
+  await evaluate("localStorage.setItem('studio:maxConcurrentTasks','2');window.__businessTest.polish('studio')");
   await waitFor("Boolean(document.querySelector('.studio-tabs[data-slot=button-group]'))");
   await clickElement("document.querySelector('.task-concurrency-stepper button:last-child')");
   assert.equal(await evaluate("document.querySelector('.task-concurrency-stepper [data-slot=button-group-value]').textContent.trim()"),'3');
@@ -859,7 +859,7 @@ try {
     assert.equal(inset.radius,'22px');
     assert.equal(await evaluate("getComputedStyle(document.querySelector('.st-main')).cornerShape"),'superellipse(1.5)');
 
-    assert.equal(inset.background,theme==='light'?'rgb(233, 236, 242)':'rgb(29, 39, 53)');
+    assert.equal(inset.background,theme==='light'?'rgb(233, 238, 246)':'rgb(32, 45, 64)');
     const logRows = await evaluate(`Array.from(document.querySelectorAll('.st-report-item'), row => {
       const bounds = row.getBoundingClientRect();
       const content = row.querySelector('.st-report-item-content').getBoundingClientRect();
@@ -1306,7 +1306,7 @@ try {
     await evaluate(`document.documentElement.dataset.theme='${theme}'`);await pause(80);
     const memberStyle=await evaluate(`(() => {
       const [ownRow, otherRow] = document.querySelectorAll('.fixture-members .identity-card.list');
-      const presence = ownRow.querySelector('.identity-presence');
+      const presence = ownRow.querySelector('.identity-status-dot');
       const ownCaret = ownRow.querySelector('.identity-fold-caret');
       const otherCaret = otherRow.querySelector('.identity-fold-caret');
       return {
@@ -1315,14 +1315,25 @@ try {
         avatar: ownRow.querySelector('button.identity-avatar-edit').getBoundingClientRect().width,
         alignedCarets: ownCaret.getBoundingClientRect().right === otherCaret.getBoundingClientRect().right,
         badgeBackground: getComputedStyle(presence).backgroundColor,
-        secondRow: presence.getBoundingClientRect().top > ownRow.querySelector('.identity-name').getBoundingClientRect().bottom
+        sameRow: Math.abs(ownRow.querySelector('.identity-list-tag').getBoundingClientRect().top + ownRow.querySelector('.identity-list-tag').getBoundingClientRect().height/2 - (ownRow.querySelector('.identity-name').getBoundingClientRect().top + ownRow.querySelector('.identity-name').getBoundingClientRect().height/2)) < 1,
+        dotCorner: presence.getBoundingClientRect().bottom > ownRow.querySelector('.identity-avatar').getBoundingClientRect().bottom-2,
+        robot: !!ownRow.querySelector('.identity-fold-count svg'),
+        offlineOpacity: getComputedStyle(document.querySelector('.fixture-members .group-human-block.offline')).opacity,
+        offlineDot: !!document.querySelector('.fixture-members .group-human-block.offline .identity-status-dot.offline'),
+        noTextPresence: !ownRow.querySelector('.identity-presence')
       };
     })()`);
     assert.equal(memberStyle.border,'0px');assert.ok(memberStyle.height<=60);assert.equal(memberStyle.avatar,32);
     assert.equal(memberStyle.alignedCarets,true);
-    assert.notEqual(memberStyle.badgeBackground,'rgba(0, 0, 0, 0)');assert.equal(memberStyle.secondRow,true);
+    assert.notEqual(memberStyle.badgeBackground,'rgba(0, 0, 0, 0)');assert.equal(memberStyle.sameRow,true);assert.equal(memberStyle.dotCorner,true);assert.equal(memberStyle.robot,true);assert.equal(memberStyle.offlineOpacity,'0.55');assert.equal(memberStyle.offlineDot,true);assert.equal(memberStyle.noTextPresence,true);
     await capturePolish(`member-list-${theme}`);
   }
+  await evaluate('window.__businessTest.setOfflineMemberOnline(true)');
+  await waitFor("!document.querySelector('.fixture-members .group-human-block.offline')");
+  await evaluate('window.__businessTest.setOfflineMemberOnline(false)');
+  await waitFor("document.querySelector('.fixture-members .group-human-block.offline .identity-status-dot.offline')");
+  await clickElement("document.querySelector('.fixture-members .group-human-block.offline .identity-name')");
+  assert.equal(await evaluate("document.querySelector('.fixture-members .group-human-block.offline .identity-card').getAttribute('aria-expanded')"),'false','offline branch remains interactive');
   const memberAvatar = "document.querySelector('.fixture-members .identity-avatar-edit')";
   const pencilOpacity = `getComputedStyle((${memberAvatar}).querySelector('.identity-avatar-pencil')).opacity`;
   await hoverElement("document.querySelector('.fixture-members .identity-name')");
@@ -1348,6 +1359,10 @@ try {
   await waitFor(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
   if(process.argv.includes('--screenshots')) {const shot=await call('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:1200,height:180,scale:1}});await fs.writeFile('/tmp/worldbase-group-header-gradient.png',Buffer.from(shot.data,'base64'))}
+  await evaluate("window.__businessTest.polish('sidebar-group')");
+  await waitFor("document.querySelector('.group-item .conv-group-counts')");
+  assert.equal(await evaluate(`(() => {const title=document.querySelector('.group-item .conv-title'),kind=document.querySelector('.group-item .conv-group-kind'),counts=document.querySelector('.group-item .conv-group-counts');const center=el=>{const r=el.getBoundingClientRect();return r.top+r.height/2};return Math.abs(center(title)-center(kind))<1 && Math.abs(center(title)-center(counts))<1 && counts.querySelectorAll('svg').length===2 && [...counts.querySelectorAll(':scope > span')].map(el=>el.textContent.trim()).join(',')==='5,4' && !document.querySelector('.group-item .conv-subtitle-text')})()`),true,'group name, type and icon counts share one line');
+  await capturePolish('sidebar-group-inline');
   await evaluate("window.__businessTest.polish('markdown')");
   await waitFor("document.querySelector('.mermaid-diagram-svg svg')");
   const diagramShapes=await evaluate(`(()=>{const svg=document.querySelector('.mermaid-diagram-svg svg');return {rounded:svg.querySelectorAll('.node path.md-node-surface').length,decisions:svg.querySelectorAll('.node > polygon, .node > path:not(.md-node-surface)').length,valid:[...svg.querySelectorAll('.md-node-surface')].every(e=>e.getAttribute('d').endsWith('Z')&&Number(e.dataset.nodeWidth)>0&&Number(e.dataset.nodeHeight)>0)}})()`);

@@ -258,6 +258,8 @@ export interface OnlineGroupDelegation {
 }
 
 export interface OnlineGroup {
+  /** Server-authoritative group; absent for LAN groups. */
+  hosted?: boolean
   id: string
   name: string
   icon?: string

@@ -1,3 +1,4 @@
+import { callRelay } from './services.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
@@ -2593,6 +2594,23 @@ export function setupIPC (): void {
   // The online groups live in the harness. Each call the window makes is one
   // RPC with the same arguments in the same order; the table in lan-bridge.ts
   // is the whole list, so a call is added there and nowhere else.
+  for (const method of ['previewInvite', 'redeemInvite'] as const) {
+    ipcMain.handle(`relay:${method}`, (_event, input: unknown) => {
+      if (!input || typeof input !== 'object') throw new TypeError('Invalid invitation')
+      const params = input as Record<string, unknown>
+      if (typeof params.link !== 'string' || params.link.length > 2048 || (method === 'redeemInvite' && typeof params.groupId !== 'string')) throw new TypeError('Invalid invitation')
+      return callRelay(method, { link: params.link, groupId: params.groupId })
+    })
+  }
+  ipcMain.handle('relay:status', () => callRelay('relayStatus'))
+  ipcMain.handle('relay:configure', (_event, config: unknown) => {
+    if (!config || typeof config !== 'object') throw new TypeError('Invalid relay configuration')
+    const input = config as Record<string, unknown>
+    if (typeof input.url !== 'string' || typeof input.token !== 'string' || typeof input.forceRelay !== 'boolean') {
+      throw new TypeError('Invalid relay configuration')
+    }
+    return callRelay('configureRelay', { url: input.url.trim(), token: input.token, forceRelay: input.forceRelay })
+  })
   for (const { channel, listener } of onlineGroupIpcListeners(callOnlineGroups)) {
     ipcMain.handle(channel, listener)
   }

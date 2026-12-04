@@ -67,6 +67,7 @@ export interface AgentGroupDefinition {
 }
 
 export interface OnlineGroupLink {
+  hosted?: boolean
   groupId: string
   ownerPeerId: string
   ownerName: string

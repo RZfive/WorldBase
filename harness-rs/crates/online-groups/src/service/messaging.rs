@@ -327,7 +327,11 @@ impl Shared {
             Some(data) => data,
             None => {
                 let source = group
-                    .member_of(&attachment.source_peer_id)
+                    .member_of(if group.hosted {
+                        &group.owner_peer_id
+                    } else {
+                        &attachment.source_peer_id
+                    })
                     .filter(|member| !member.base_url.is_empty());
                 let Some(source) = source else {
                     return Err(GroupError::unavailable(msg::ATTACHMENT_SOURCE_GONE));
@@ -341,7 +345,7 @@ impl Shared {
                         ),
                         &source.peer_id,
                         Some(&group.access_token),
-                        None,
+                        if group.hosted { Some(60_000) } else { None },
                     )
                     .await
                     .map_err(remote)?;
@@ -396,6 +400,9 @@ impl Shared {
         instance_key: Option<&str>,
     ) -> GroupResult<Value> {
         let group = self.require_group(group_id)?;
+        if group.hosted {
+            return Err(GroupError::unavailable("当前服务器群版本暂不支持 Agent。"));
+        }
         if group.human_of(&self.instance_id).is_none() {
             return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
         }
@@ -1546,6 +1553,21 @@ impl Shared {
         let Ok(group) = self.require_group(&group_id) else {
             return;
         };
+        if group.hosted {
+            if let Some(server) = group.human_of(&group.owner_peer_id) {
+                let _ = self
+                    .post_json(
+                        &server.base_url,
+                        Shared::group_path(&group_id, "/receipts"),
+                        json!({"messageIds":ids,"status":"delivered"}),
+                        &server.peer_id,
+                        Some(&group.access_token),
+                        None,
+                    )
+                    .await;
+            }
+            return;
+        }
         let mut by_sender: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         for id in ids {
@@ -1586,6 +1608,23 @@ impl Shared {
         let group = self.require_group(group_id)?;
         if group.human_of(&self.instance_id).is_none() {
             return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
+        }
+        if group.hosted {
+            let server = group
+                .human_of(&group.owner_peer_id)
+                .ok_or_else(|| GroupError::invalid("托管节点不存在"))?;
+            self.post_json(
+                &server.base_url,
+                Shared::group_path(group_id, "/receipts"),
+                json!({"messageIds":ids}),
+                &server.peer_id,
+                Some(&group.access_token),
+                None,
+            )
+            .await
+            .map_err(remote)?;
+            let _ = self.sync_one_group(group_id).await;
+            return Ok(json!({"ok":true}));
         }
         let mut by_sender: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();

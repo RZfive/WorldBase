@@ -29,7 +29,11 @@ use super::identity::{self, LanCertificate, TlsIdentity};
 use super::pins::{Pins, Verdict, PINS_FILE};
 use super::probe::{self, Answer};
 use super::server::{Limits, Server, Shared};
-use super::{interfaces, util};
+use super::{
+    interfaces,
+    relay::{Relay, RelayConfig},
+    storage, util,
+};
 use crate::{DiscoveredPeer, DiscoveryService, DiscoveryStatus};
 
 /// The port the other instances reach this one on, unless the host says
@@ -248,6 +252,7 @@ pub struct Channel {
     /// [`identity`](PeerChannel::identity) gives out a reference into the
     /// newest one.
     identities: OnceLock<Link>,
+    updates: tokio::sync::watch::Sender<u64>,
     /// What an announced certificate was last read as, by PEM.
     certificates: Mutex<CertCache>,
     /// What the last start found the matter with the identity file, when
@@ -303,6 +308,7 @@ struct Running {
     identity: Arc<TlsIdentity>,
     pins: Arc<Pins>,
     local_port: u16,
+    relay: Mutex<Option<Arc<Relay>>>,
     /// One client per instance reached, by instance id.
     clients: Mutex<HashMap<String, Arc<PeerClient>>>,
     server: Mutex<Option<Server>>,
@@ -341,6 +347,7 @@ impl Channel {
             state: Mutex::new(ChannelState::default()),
             handler: Arc::new(RwLock::new(None)),
             identities: OnceLock::new(),
+            updates: tokio::sync::watch::channel(0).0,
             certificates: Mutex::new(CertCache::default()),
             identity_note: Mutex::new(None),
         }
@@ -489,8 +496,65 @@ impl Channel {
             }
             STOP => Some(Ok(as_json(self.stop().await))),
             STATUS => Some(Ok(as_json(self.status()))),
+            "lan.channel.relayStatus" => {
+                let status = self
+                    .running()
+                    .and_then(|r| util::lock(&r.relay).as_ref().map(|r| r.status()))
+                    .unwrap_or_default();
+                Some(Ok(serde_json::to_value(status).unwrap_or(Value::Null)))
+            }
+            "lan.channel.previewInvite" => Some(super::invite::preview(params["link"].as_str().unwrap_or("")).await.map_err(|e| LanError::Internal { message: e.to_string() })),
+            "lan.channel.redeemInvite" => Some(self.redeem_invite(params).await),
+            "lan.channel.configureRelay" => Some(self.configure_relay(params).await),
             _ => None,
         }
+    }
+
+    async fn redeem_invite(&self, params: Value) -> Result<Value, LanError> {
+        let running = self.running().ok_or_else(|| LanError::Internal { message: NOT_STARTED.into() })?;
+        let (config, data) = super::invite::redeem(params["link"].as_str().unwrap_or(""), params["groupId"].as_str().unwrap_or(""), &running.identity).await.map_err(|e| LanError::Internal { message: e.to_string() })?;
+        self.configure_relay(serde_json::to_value(config).unwrap()).await?;
+        Ok(data)
+    }
+
+    async fn configure_relay(&self, params: Value) -> Result<Value, LanError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let running = self.running().ok_or_else(|| LanError::Internal {
+            message: NOT_STARTED.into(),
+        })?;
+        let mut config: RelayConfig =
+            serde_json::from_value(params).map_err(|_| LanError::Internal {
+                message: "中继配置格式无效".into(),
+            })?;
+        if config.token.is_empty() && !config.url.is_empty() {
+            if let Some(old) = util::lock(&running.relay).as_ref() {
+                if old.config().url == config.url {
+                    config.token = old.config().token.clone();
+                }
+            }
+        }
+        config.validate().map_err(|e| LanError::Internal {
+            message: e.to_string(),
+        })?;
+        storage::write_private(
+            &running.options.data_dir.join("relay.json"),
+            &serde_json::to_vec(&config).unwrap(),
+        )
+        .map_err(|_| LanError::Internal {
+            message: "无法保存中继配置".into(),
+        })?;
+        let mut current = util::lock(&running.relay);
+        current.take();
+        let relay = Arc::new(Relay::start(
+            config,
+            running.identity.clone(),
+            self.discovery.clone(),
+            running.local_port,
+            self.updates.clone(),
+        ));
+        let status = relay.status();
+        *current = Some(relay);
+        Ok(serde_json::to_value(status).unwrap())
     }
 
     /// Everything for a run of the channel, up to the listener. What cannot be
@@ -548,11 +612,28 @@ impl Channel {
             tracing::warn!(%problem, "this instance's certificate does not hold");
         }
         let record_task = tokio::spawn(keep_record(pins.clone()));
+        let identity = Arc::new(identity);
+        let relay = match storage::read(&options.data_dir.join("relay.json")) {
+            Ok(bytes) => serde_json::from_slice::<RelayConfig>(&bytes)
+                .ok()
+                .filter(|c| c.validate().is_ok())
+                .map(|c| {
+                    Arc::new(Relay::start(
+                        c,
+                        identity.clone(),
+                        self.discovery.clone(),
+                        local_port,
+                        self.updates.clone(),
+                    ))
+                }),
+            Err(_) => None,
+        };
         Ok(Running {
             options,
-            identity: Arc::new(identity),
+            identity,
             pins,
             local_port,
+            relay: Mutex::new(relay),
             clients: Mutex::new(HashMap::new()),
             server: Mutex::new(Some(server)),
             record_task: Mutex::new(Some(record_task)),
@@ -752,6 +833,7 @@ impl Running {
     }
 
     async fn stop(&self) {
+        util::lock(&self.relay).take();
         // The port is let go of first, and every connection on it with it.
         // Each taken out before anything is waited for, so that no lock is
         // held while there is waiting to do.
@@ -882,6 +964,31 @@ fn somewhere(raw: &str) -> Result<LanUrl, NoAnswer> {
     })
 }
 
+async fn deliver_relay(
+    relay: &Relay,
+    client: &PeerClient,
+    method: &Method,
+    request: &PeerRequest,
+    timeout: Duration,
+) -> Result<PeerResponse, LanError> {
+    if !matches!(*method, Method::GET | Method::POST) {
+        return Err(LanError::Internal {
+            message: METHOD_UNSUPPORTED.into(),
+        });
+    }
+    let proxy = relay
+        .proxy(&request.peer_id)
+        .await
+        .map_err(|e| LanError::Unreachable {
+            message: e.to_string(),
+        })?;
+    let target = address::assert_lan_url(&format!("https://127.0.0.1:{}", proxy.port))?;
+    client
+        .send_relay(&target, method.clone(), request, timeout)
+        .await
+        .map_err(Into::into)
+}
+
 /// One place an announcing instance is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Where {
@@ -999,11 +1106,26 @@ impl PeerChannel for Channel {
         let Some(running) = self.running() else {
             return Vec::new();
         };
-        let peers = self.discovery.status().peers;
+        let mut peers = self.discovery.status().peers;
+        if let Some(relay) = util::lock(&running.relay).as_ref() {
+            for peer in relay.peers() {
+                if !peers
+                    .iter()
+                    .any(|p| p.instance_id == peer.instance_id && p.online)
+                {
+                    peers.retain(|p| p.instance_id != peer.instance_id);
+                    peers.push(peer);
+                }
+            }
+        }
         self.judged(&running, peers)
             .into_iter()
             .map(|judged| announced(judged, &running.pins))
             .collect()
+    }
+
+    fn update_receiver(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.updates.subscribe())
     }
 
     async fn send(&self, request: PeerRequest) -> Result<PeerResponse, LanError> {
@@ -1019,8 +1141,9 @@ impl PeerChannel for Channel {
         // What the instance is announcing decides where the request may go,
         // so it is read before anything else is looked at in the request.
         let announced = self
-            .peers()
+            .judged(&running, self.discovery.status().peers)
             .into_iter()
+            .map(|p| announced(p, &running.pins))
             .find(|peer| peer.peer.instance_id == peer_id);
         // A version from before there were certificates cannot be talked to
         // anywhere, where it is known or anywhere else: there is nothing to
@@ -1044,13 +1167,30 @@ impl PeerChannel for Channel {
             })?;
         address::assert_request_path(&request.path)?;
         let client = running.client_for(peer_id)?;
+        let relay = util::lock(&running.relay).clone();
+        if relay
+            .as_ref()
+            .is_some_and(|r| r.force() || r.hosts(peer_id))
+        {
+            return deliver_relay(relay.as_ref().unwrap(), &client, &method, &request, timeout)
+                .await;
+        }
         let Some(announced) = announced else {
             // Not announcing: only where the request says, which may be
             // nowhere, and may be somewhere an instance may not be reached.
-            let target = somewhere(&request.base_url).map_err(LanError::from)?;
-            return deliver(&client, &method, &request, &target, timeout)
-                .await
-                .map_err(LanError::from);
+            let failure = match somewhere(&request.base_url) {
+                Ok(target) => match deliver(&client, &method, &request, &target, timeout).await {
+                    Ok(answer) => return Ok(answer),
+                    Err(failure) => failure,
+                },
+                Err(failure) => failure,
+            };
+            if could_be_mended(&failure) {
+                if let Some(relay) = relay {
+                    return deliver_relay(&relay, &client, &method, &request, timeout).await;
+                }
+            }
+            return Err(failure.into());
         };
         // Where it is asked, in the order it is asked, and nowhere else.
         //
@@ -1106,6 +1246,9 @@ impl PeerChannel for Channel {
             );
             tried.push((at, failure.into()));
         }
+        if let Some(relay) = relay {
+            return deliver_relay(&relay, &client, &method, &request, timeout).await;
+        }
         Err(nowhere(announced.link, &tried))
     }
 
@@ -1156,7 +1299,34 @@ impl PeerChannel for Channel {
         // impostor's as much as the announced address is. So the outcome says a
         // new certificate was found where xiaoming is known only when that was
         // the record's own address, and says not for the other two.
-        for candidate in self.candidates(&running, peer_id, known_url) {
+        let relay = util::lock(&running.relay).clone();
+        let force = relay.as_ref().is_some_and(|r| r.force());
+        let mut candidates = if force {
+            Vec::new()
+        } else {
+            self.candidates(&running, peer_id, known_url)
+        }
+        .into_iter()
+        .map(|c| (c, None))
+        .collect::<Vec<_>>();
+        if let Some(relay) = relay {
+            if let Ok(proxy) = relay.proxy(peer_id).await {
+                let target = address::assert_lan_url(&format!("https://127.0.0.1:{}", proxy.port))?;
+                candidates.push((
+                    Candidate {
+                        target,
+                        known: false,
+                    },
+                    Some(proxy),
+                ));
+            }
+        }
+        for (candidate, proxy) in candidates {
+            let origin = if proxy.is_some() {
+                running.pins.base_url_of(peer_id).unwrap_or_default()
+            } else {
+                candidate.target.origin()
+            };
             let found = probe::probe(&running.identity, peer_id, &candidate.target).await;
             let certificate = match found {
                 Ok(Answer::It(certificate)) => certificate,
@@ -1191,15 +1361,10 @@ impl PeerChannel for Channel {
             let fingerprint = certificate.fingerprint();
             if fingerprint == recorded {
                 // Nothing is swapped. Only where it has just proved itself is kept, as after any handshake that proves an instance.
-                running
-                    .pins
-                    .pin(peer_id, fingerprint, &candidate.target.origin());
+                running.pins.pin(peer_id, fingerprint, &origin);
                 return Ok(RetrustOutcome::Kept);
             }
-            if !running
-                .pins
-                .replace(peer_id, fingerprint, &candidate.target.origin())
-            {
+            if !running.pins.replace(peer_id, fingerprint, &origin) {
                 // Not gone by under the one at a time: there is no record now where there was one.
                 return Err(LanError::Untrusted {
                     message: IDENTITY_UNCHANGED.to_string(),

@@ -257,6 +257,7 @@ impl Shared {
             &timestamp,
         );
         let group = GroupRecord {
+            hosted: false,
             id: new_group_id(),
             name,
             icon: Some(if icon.is_empty() {
@@ -505,6 +506,26 @@ impl Shared {
         let group = self.require_group(group_id)?;
         if group.owner_peer_id == self.instance_id {
             return Err(GroupError::forbidden(msg::OWNER_CANNOT_LEAVE));
+        }
+        if group.hosted {
+            let server = group
+                .human_of(&group.owner_peer_id)
+                .ok_or_else(|| GroupError::invalid("托管节点不存在"))?;
+            self.post_json(
+                &server.base_url,
+                Shared::group_path(group_id, "/members/remove"),
+                json!({"memberId":format!("{}:human", self.instance_id)}),
+                &server.peer_id,
+                Some(&group.access_token),
+                None,
+            )
+            .await
+            .map_err(super::transport::remote)?;
+            let deleted = self.with_state(|state| state.store.delete_group(group_id));
+            if deleted {
+                self.forget_group(group_id, "group-left");
+            }
+            return Ok(json!(deleted));
         }
         let own: Vec<String> = group
             .members
@@ -820,6 +841,33 @@ impl Shared {
         files: &[CarriedFile],
     ) -> Vec<String> {
         let path = Shared::group_path(&group.id, "/messages");
+        if group.hosted {
+            let server = group.human_of(&group.owner_peer_id).ok_or(());
+            return match server {
+                Ok(server) => match self
+                    .post_json(
+                        &server.base_url,
+                        path,
+                        json!({"message":message,"files":files}),
+                        &server.peer_id,
+                        Some(&group.access_token),
+                        Some(if files.is_empty() {
+                            REMOTE_TIMEOUT_MS
+                        } else {
+                            60_000
+                        }),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        let _ = self.sync_one_group(&group.id).await;
+                        Vec::new()
+                    }
+                    Err(error) => vec![error],
+                },
+                Err(_) => vec!["服务器群缺少托管节点".into()],
+            };
+        }
         let peers = self.member_peers(group);
         let outcomes = join_all(peers.into_iter().map(|(peer_id, base_url)| {
             let body = json!({ "message": message, "files": files });
@@ -868,6 +916,26 @@ impl Shared {
         timeout_ms: Option<u64>,
     ) -> Vec<String> {
         let path = Shared::group_path(&group.id, "/members");
+        if group.hosted {
+            let Some(server) = group.human_of(&group.owner_peer_id) else {
+                return vec!["托管节点不存在".into()];
+            };
+            return match self
+                .post_json(
+                    &server.base_url,
+                    path,
+                    serde_json::to_value(member).unwrap_or(Value::Null),
+                    &server.peer_id,
+                    Some(&group.access_token),
+                    timeout_ms,
+                )
+                .await
+            {
+                Ok(_) => Vec::new(),
+                Err(error) => vec![error],
+            };
+        }
+
         let targets: Vec<(String, String)> = group
             .members
             .iter()

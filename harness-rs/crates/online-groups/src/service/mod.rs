@@ -44,6 +44,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::sync::{Notify, Semaphore};
@@ -492,12 +493,26 @@ impl Shared {
             state.pace.interval
         });
         let mut next = tokio::time::Instant::now() + interval;
+        // Keep server push processing independent from slow/offline LAN groups.
+        // Dropping this JoinSet on stop also cancels the subscription task.
+        let mut hosted_updates = tokio::task::JoinSet::new();
+        if let Some(mut updates) = self.channel().and_then(|c| c.update_receiver()) {
+            let shared = self.clone();
+            hosted_updates.spawn(async move {
+                while updates.changed().await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let ids = shared.with_state(|state| state.store.list_groups().into_iter()
+                        .filter(|g| g.hosted).map(|g| g.id).collect::<Vec<_>>());
+                    futures::future::join_all(ids.iter().map(|id| shared.sync_one_group(id))).await;
+                }
+            });
+        }
         loop {
             tokio::select! {
+                biased;
                 // Told first: a reading brought nearer is not left for a
                 // reading that is due at the same moment to be found out of
                 // date.
-                biased;
                 _ = self.hasten.notified() => {
                     // The next reading is nearer than it was, and no further
                     // away than the wait now in force.
@@ -735,6 +750,12 @@ impl Shared {
     /// One address per other instance in the group that has one: where a
     /// message to the group goes.
     pub(crate) fn member_peers(&self, group: &GroupRecord) -> Vec<(String, String)> {
+        if group.hosted {
+            return group
+                .human_of(&group.owner_peer_id)
+                .map(|m| vec![(m.peer_id.clone(), m.base_url.clone())])
+                .unwrap_or_default();
+        }
         let mut peers: Vec<(String, String)> = Vec::new();
         for member in group
             .members

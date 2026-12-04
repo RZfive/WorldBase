@@ -24,7 +24,7 @@ export function countGroupMembers (
   localWorkers: RoomLocalWorker[] | undefined,
   onlineGroup: OnlineGroup | null | undefined
 ): number {
-  if (onlineGroup) return onlineGroup.members.length
+  if (onlineGroup) return onlineGroup.members.filter(member => !(onlineGroup.hosted && member.peerId === onlineGroup.ownerPeerId)).length
   const agentIds = new Set([group.coordinatorAgentId, ...group.memberAgentIds].filter(Boolean))
   const knownAgents = [...agentIds].filter(id => agents.some(agent => agent.id === id)).length
   return knownAgents + (localWorkers?.length || 0) + 1

@@ -377,6 +377,11 @@ pub trait PeerChannel: Send + Sync {
     /// for a peer have been read over the channel or not at all.
     fn peers(&self) -> Vec<AnnouncedPeer>;
 
+    /// A transport notification only prompts authenticated snapshot reads.
+    fn update_receiver(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+
     /// What the record says of `peer_id`, whether or not it is announcing
     /// itself: for showing who a request that is still waiting came from.
     /// `None` for an instance that was never recorded, and for this one.
