@@ -5,6 +5,40 @@ import { i18n } from "../../src/renderer/i18n";
 import BusinessFixture from "./BusinessFixture.vue";
 const writes: unknown[] = [];
 const groupReminders = new Map<string, boolean>();
+const scheduledTask = {
+  id: 'daily-report',
+  title: '每日工作日报',
+  enabled: true,
+  createdBy: 'manual',
+  prompt: '整理今日工作进展',
+  schedule: { kind: 'daily', timeOfDay: '18:00' },
+  selectedSkillIds: [],
+  selectedMcpServerIds: [],
+  retryPolicy: { maxRetries: 2, retryDelayMinutes: 15 },
+  lastStatus: 'completed',
+  createdAt: '2026-12-01T10:00:00Z',
+  updatedAt: '2026-12-03T10:00:00Z',
+} satisfies ScheduledTaskDefinition;
+const scheduledRunSamples = [
+  { status: 'completed', trigger: 'schedule', attempt: 1, summary: '## 工作进展\n\n**已完成部署**，详见[变更清单](https://example.test/report)。' },
+  { status: 'failed', trigger: 'manual', attempt: 2, summary: `连接超时，请检查服务状态。\n${'long-diagnostic-'.repeat(30)}` },
+  { status: 'retrying', trigger: 'schedule', attempt: 2, summary: '等待自动重试。' },
+  { status: 'running', trigger: 'manual', attempt: 1, summary: '正在收集工作进展。' },
+] as const;
+const scheduledReports: ScheduledTaskRunReport[] = scheduledRunSamples.map((sample, index) => ({
+  ...sample,
+  id: `daily-report-${index}`,
+  taskId: scheduledTask.id,
+  taskTitle: scheduledTask.title,
+  prompt: scheduledTask.prompt,
+  startedAt: scheduledTask.updatedAt,
+  finishedAt: index < 2 ? '2026-12-03T10:00:42Z' : null,
+  progress: [],
+  selectedSkillIds: [],
+  selectedMcpServerIds: [],
+  createdAt: scheduledTask.createdAt,
+  updatedAt: scheduledTask.updatedAt,
+}));
 const onlineState = {
  identity:{instanceId:'ui-self',displayName:'我的工作空间',avatar:'',background:'aurora',tags:[],discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''},
  discovery:{running:false,enabled:false,local:null,peers:[{instanceId:'peer-ui',displayName:'发现的设备',role:'研发',avatar:'svg:bot',background:'rose',tags:['研发','协作'],baseUrl:'https://192.168.1.11:19529',address:'192.168.1.11',appVersion:'1.7.8',hostname:'peer',capabilities:[],online:true,link:'secure',freshness:'new',safetyCode:'1234 5678 90AB',lastSeenAt:'',groups:[]}],multicastAddress:'239.255.76.87',port:19528},
@@ -35,8 +69,8 @@ Object.assign(window, {
     refreshOnlineGroups: async () => structuredClone(onlineState),
     onOnlineGroupsChanged: () => () => {},
     setOnlineGroupViewed: async () => {},
-    listScheduledTasks: async () => [],
-    listScheduledTaskReports: async () => [],
+    listScheduledTasks: async () => [scheduledTask],
+    listScheduledTaskReports: async () => scheduledReports,
     listSkills: async () => [],
     getMcpServers: async () => [],
     readOnlineGroupAttachment: async () => ({name:'preview.svg',mimeType:'image/svg+xml',dataBase64:btoa('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#5262b3"/></svg>')}),

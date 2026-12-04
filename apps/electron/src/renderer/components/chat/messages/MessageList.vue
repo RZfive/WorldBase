@@ -815,7 +815,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="message-list-shell">
+  <div class="message-list-shell" :class="{ 'direct-chat': !props.groupMode }">
     <QuestionOutline
       v-if="!props.groupMode && questionEntries.length > 0"
       :questions="questionEntries"
@@ -952,6 +952,11 @@ onUnmounted(() => {
   @apply [background:var(--app-chat-canvas)];
 }
 
+.direct-chat {
+  --chat-message-track-max: 1080px;
+  --chat-assistant-content-max: 100%;
+}
+
 .chat-messages {
   display: flex;
   flex-direction: column;
@@ -973,6 +978,10 @@ onUnmounted(() => {
   overflow-anchor: none;
   position: relative;
   @apply [background:var(--app-chat-canvas)];
+}
+
+.direct-chat .chat-messages {
+  scrollbar-gutter: stable both-edges;
 }
 
 .message-date-divider {
@@ -1002,6 +1011,11 @@ onUnmounted(() => {
 .message-item {
   flex: 0 0 auto;
   width: var(--chat-final-track-width, 100%);
+  margin-inline: auto;
+}
+
+.direct-chat :is(.message-item, .message-date-divider) {
+  width: min(100%, var(--chat-final-track-width, 100%), var(--chat-message-track-max));
   margin-inline: auto;
 }
 
