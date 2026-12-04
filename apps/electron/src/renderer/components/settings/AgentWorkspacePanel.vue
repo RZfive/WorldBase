@@ -1114,10 +1114,6 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 }
 
 .tab-btn.active,
-.primary-btn {
-  @apply text-ui-accent;
-}
-
 .ghost-btn.active {
   @apply text-ui-accent;
 }

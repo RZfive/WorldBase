@@ -58,6 +58,8 @@ function runtimeSignature (): string {
 }
 
 async function load (): Promise<void> {
+  loading.value = true
+  error.value = ''
   const api = window.electronAPI!
   try {
     if (online) {
@@ -133,7 +135,7 @@ async function save (): Promise<void> {
 <template>
   <CliAgentInviteDialog :open="true" :title="$t('onlineGroups.agentSettings')" :busy="saving" @close="emit('close')" @submit="save">
     <p v-if="loading" role="status">{{ $t('common.loading') }}</p>
-    <fieldset v-else-if="ready" class="agent-settings-fields" :disabled="saving">
+    <fieldset class="agent-settings-fields" :disabled="!ready || saving">
       <label class="agent-settings-field">
         <span>{{ $t('onlineGroups.agentSettingsName') }}</span>
         <UiInput v-model="name" :maxlength="worker ? 48 : 80" required />
@@ -187,6 +189,7 @@ async function save (): Promise<void> {
       </label>
     </fieldset>
     <p v-if="error" class="agent-settings-error" role="alert">{{ error }}</p>
+    <UiButton v-if="error && !ready" variant="secondary" size="sm" type="button" @click="load">{{ $t('common.retry') }}</UiButton>
     <template #actions>
       <UiButton variant="ghost" size="sm" type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
       <UiButton variant="default" size="sm" type="submit" :disabled="saving || !ready || !name.trim()">{{ $t('common.save') }}</UiButton>

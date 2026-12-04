@@ -327,7 +327,14 @@ function openAgentPicker (): void {
               >
                 <div v-for="agent in section.agents" :key="agent.id" class="group-agent-row">
                   <span class="group-member-avatar agent"><UiIconText :text="agent.agentIcon || 'svg:bot'" /></span>
-                  <div class="group-member-copy">
+                  <UiButton v-if="isOwnAgent(agent)" variant="ghost" size="inline" class="group-edit-agent-name" type="button"
+                    :title="[agent.agentName, agent.agentDescription].filter(Boolean).join(' · ')"
+                    :aria-label="`${$t('onlineGroups.agentSettings')}: ${agent.agentName || $t('onlineGroups.agentBadge')}`"
+                    @click.stop="editing = { onlineMember: agent }">
+                    <strong>{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
+                    <UiIcon name="pencil" class="group-edit-agent-icon size-3" />
+                  </UiButton>
+                  <div v-else class="group-member-copy">
                     <strong :title="[agent.agentName, agent.agentDescription].filter(Boolean).join(' · ')">{{ agent.agentName || $t('onlineGroups.agentBadge') }}</strong>
                   </div>
                   <!-- Runs as a command-line Agent on its owner's computer, not inside WorldBase. -->
@@ -346,9 +353,6 @@ function openAgentPicker (): void {
                   >
                     <UiIcon :name="['failed', 'rejected'].includes(latestAgentDelegation(agent)!.status) ? 'alert' : 'clock'" />
                   </span>
-                  <UiButton v-if="isOwnAgent(agent)" variant="ghost" size="icon-xs" class="group-edit-agent" type="button"
-                    :title="$t('onlineGroups.agentSettings')" :aria-label="`${$t('onlineGroups.agentSettings')}: ${agent.agentName}`"
-                    @click="editing = { onlineMember: agent }"><UiIcon name="pencil" /></UiButton>
                   <UiButton variant="ghost" size="icon-xs" class="group-remove-agent" v-if="isOwnAgent(agent)" type="button" :title="$t('onlineGroups.remove')" :aria-label="`${$t('onlineGroups.remove')} ${agent.agentName}`" :disabled="busy" @click="emit('remove-agent', agent.id)">
                     <UiIcon name="trash" />
                   </UiButton>
@@ -701,9 +705,21 @@ function openAgentPicker (): void {
   gap: 1px;
   min-width: 0;
 }
-.group-member-copy strong {
+.group-member-copy strong,
+.group-edit-agent-name strong {
   overflow: hidden;
   @apply text-ui-caption text-ellipsis whitespace-nowrap;
+}
+.group-edit-agent-name,
+.group-edit-agent-name:hover {
+  flex: 1;
+  min-width: 0;
+  min-height: 27px;
+  justify-content: flex-start;
+  gap: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
 }
 .group-agent-row .group-agent-description {
   overflow: hidden;
@@ -793,7 +809,7 @@ button:disabled {
 .group-agent-branch { margin:0 0 4px 16px; padding:0 0 0 22px; gap:0; }
 .group-agent-branch::before { display:none; }
 .group-agent-row { min-height:36px; padding:5px 4px; gap:7px; }
-.group-member-copy strong { font-weight:500; }
+.group-member-copy strong, .group-edit-agent-name strong { font-weight:500; }
 .group-agent-platform, .group-agent-status-icon { display:inline-flex; align-items:center; justify-content:center; flex:none; width:16px; height:18px; color:var(--ui-muted); }
 .group-agent-platform svg, .group-agent-status-icon svg { width:13px; height:13px; }
 .group-agent-status-icon.failed, .group-agent-status-icon.rejected { color:var(--app-danger); }
@@ -802,9 +818,10 @@ button:disabled {
 .group-remove-agent, .group-remove-agent:hover { background:transparent; border:0; box-shadow:none; }
 .group-remove-agent { opacity:0; }
 .group-edit-agent, .group-edit-agent:hover { flex:none; background:transparent; border:0; box-shadow:none; }
-.group-edit-agent { opacity:0; }
-.group-agent-row:hover .group-edit-agent, .group-agent-row:focus-within .group-edit-agent { opacity:1; }
-@media (hover: none) { .group-edit-agent { opacity:1; } }
+.group-edit-agent, .group-edit-agent-icon { opacity:0; }
+.group-agent-row:hover :is(.group-edit-agent, .group-edit-agent-icon),
+.group-agent-row:focus-within :is(.group-edit-agent, .group-edit-agent-icon) { opacity:1; }
+@media (hover: none) { .group-edit-agent, .group-edit-agent-icon { opacity:1; } }
 .group-agent-row:hover .group-remove-agent, .group-agent-row:focus-within .group-remove-agent { opacity:1; }
 .group-members-panel .group-member-avatar { border:0; }
 

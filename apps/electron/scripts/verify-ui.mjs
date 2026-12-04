@@ -620,6 +620,31 @@ try {
   console.log(
     "Business pages: styled navigation, saved Switch/Checkbox state, provider fields and bridged Select, both themes, confirmation dialog passed",
   );
+  await evaluate("window.__businessTest.category('agent-workspace')");
+  await waitFor("document.querySelector('.workspace-panel .tab-strip')");
+  const workspaceSaveButton = "document.querySelector('.workspace-panel .editor-panel button[data-variant=default]')";
+  for (const [tab, label] of ['保存 Agent', '保存群组', '保存绑定'].entries()) {
+    await clickElement(`document.querySelectorAll('.workspace-panel .tab-btn')[${tab}]`);
+    await waitFor(`${workspaceSaveButton}?.textContent.trim() === ${JSON.stringify(label)}`);
+    for (const theme of ['light', 'dark']) {
+      await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+      const contrast = await evaluate(`(() => {
+        const button = ${workspaceSaveButton};
+        const style = getComputedStyle(button);
+        const luminance = color => {
+          const channels = color.match(/\\d+/g).map(channel => Number(channel) / 255);
+          return channels.reduce((sum, channel, index) => {
+            const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+            return sum + linear * [0.2126, 0.7152, 0.0722][index];
+          }, 0);
+        };
+        const foreground = luminance(style.color), background = luminance(style.backgroundColor);
+        return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      })()`);
+      assert.ok(contrast >= 4.5, `${theme}: ${label} contrast ${contrast} must be >= 4.5`);
+    }
+  }
+  console.log('Agent Workspace: all three save buttons meet text contrast in both themes');
   await evaluate('window.__businessTest.suggestions()');
   await waitFor("document.querySelectorAll('.ess-card').length === 9");
   const assertOpaqueCards = async selector => {
@@ -1129,7 +1154,7 @@ try {
   await call('Input.insertText', { text: 'online-manual-model' });
   await chooseInviteOption(effortTrigger, 'high');
   await clickElement(joinWorkerButton, false);
-  await waitFor(`!${modal} && document.querySelector('.add-agent-joined')`);
+  await waitFor(`!${modal} && document.querySelector('.add-agent-list .add-agent-add:not(:disabled)')`);
   assert.deepEqual(await evaluate('window.__businessWrites.at(-1)'), {
     groupId: 'ui-policy', agentId: 'local_cli_codex', description: '测试在线 Agent', name: '线上测试员',
     options: { modelId: 'online-manual-model', reasoningEffort: 'high' }
@@ -1343,10 +1368,21 @@ try {
   await clickElement(memberAvatar);
   assert.equal(await evaluate('window.__businessTest.memberEdits()'),1);
   assert.equal(await evaluate(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded')`),'true');
-  const ownAgentEdit = "document.querySelector('.fixture-members .group-edit-agent')";
-  await hoverElement("document.querySelector('.fixture-members .group-agent-row strong')");
-  await waitFor(`getComputedStyle(${ownAgentEdit}).opacity === '1'`);
-  await clickElement(ownAgentEdit);
+  const ownAgentName = "document.querySelector('.fixture-members .group-edit-agent-name strong')";
+  await hoverElement(ownAgentName);
+  await waitFor("getComputedStyle(document.querySelector('.fixture-members .group-edit-agent-icon')).opacity === '1'");
+  await evaluate(`(() => {
+    const api = window.electronAPI;
+    const loadSettings = api.getOnlineGroupAgentSettings;
+    api.getOnlineGroupAgentSettings = async (...args) => {
+      api.getOnlineGroupAgentSettings = loadSettings;
+      throw new Error('测试：暂时无法读取 Agent 设置');
+    };
+  })()`);
+  await clickElement(ownAgentName);
+  await waitFor("document.querySelector('.agent-settings-error')?.textContent.includes('暂时无法读取 Agent 设置')");
+  assert.equal(await evaluate("document.querySelector('.agent-settings-fields input').matches(':disabled')"), true);
+  await clickElement("[...document.querySelectorAll('.cli-invite-body button')].find(button => button.textContent.trim() === '重试')");
   await waitFor("document.querySelector('.agent-settings-peer input') && document.querySelector('.agent-settings-fields input[type=number]')");
   assert.equal(await evaluate("document.querySelector('.agent-settings-fields textarea').value"), '整理设计反馈，提炼下一步建议。');
   assert.equal(await evaluate("document.querySelector('.agent-settings-fields input[type=number]').value"), '0.4');
