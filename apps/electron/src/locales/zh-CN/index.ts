@@ -2794,7 +2794,7 @@ const zhCN = {
     agentSettingsProvider: '服务商',
     agentSettingsSharedModel: '模型和采样温度跟随该 Agent 的配置，在其他会话中也会生效。',
     agentSettingsGrants: '群成员永久授权',
-    agentSettingsGrantHint: '选中的成员在本群 @ 此 Agent 时无需逐次审批。授权可撤销，不授予工具执行或文件写入权限。',
+    agentSettingsGrantHint: "选中的成员在本群 {'@'} 此 Agent 时无需逐次审批。授权可撤销，不授予工具执行或文件写入权限。",
     agentSettingsNoPeers: '当前没有可授权的其他群成员。',
     agentSettingsRoomAuth: '本地群工具授权（全群）',
     agentSettingsStrict: '按需审批',
