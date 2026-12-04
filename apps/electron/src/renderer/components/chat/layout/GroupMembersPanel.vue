@@ -93,7 +93,7 @@ const humanSections = computed(() => {
   const group = props.onlineGroup
   if (!group) return []
   const humans = group.members
-    .filter(member => member.kind === 'human')
+    .filter(member => member.kind === 'human' && !(group.hosted && member.peerId === group.ownerPeerId))
     .sort((left, right) => {
       const rank = (member: OnlineGroupMember): number => (
         member.peerId === group.ownerPeerId ? 0 : member.peerId === selfPeerId.value ? 1 : 2
@@ -270,7 +270,7 @@ function openAgentPicker (): void {
               </span>
             </h4>
             <UiButton variant="ghost" size="row"
-              v-if="onlineGroup"
+              v-if="onlineGroup && !onlineGroup.hosted"
               class="group-add-agent-toggle"
               type="button"
               :disabled="busy"
@@ -291,7 +291,7 @@ function openAgentPicker (): void {
               v-for="section in humanSections"
               :key="section.human.id"
               class="group-human-block"
-              :class="{ folded: isAgentBranchCollapsed(agentBranchKey(section.human.id)) }"
+              :class="{ folded: isAgentBranchCollapsed(agentBranchKey(section.human.id)), offline: !isHumanOnline(section.human) }"
             >
               <OnlineIdentityCard
                 class="group-member-identity"
@@ -474,7 +474,10 @@ function openAgentPicker (): void {
 .group-members-panel {
   /* Keep the heading's local z-index below sibling settings drawers. */
   isolation: isolate;
-  max-width: 292px;
+  /* Reserve the same column for every roster, including a single member.
+     The percentage cap still lets the grid shrink it in a narrow window. */
+  width: 292px;
+  max-width: 100%;
   min-width: 0;
   /*
    * A column flex box. The panel is a grid item stretched to the chat panel's
@@ -495,7 +498,7 @@ function openAgentPicker (): void {
   box-shadow: none;
   background: color-mix(in srgb, var(--app-panel) 92%, var(--app-panel-muted));
   @apply text-foreground;
-  transition: max-width 0.22s ease, box-shadow 0.22s ease;
+  transition: width 0.22s ease, box-shadow 0.22s ease;
 }
 /*
  * Folded by the title row's member toggle. Visibility flips only after the
@@ -503,10 +506,11 @@ function openAgentPicker (): void {
  * clickable sliver.
  */
 .group-members-panel.collapsed {
+  width: 0;
   max-width: 0;
   box-shadow: none;
   visibility: hidden;
-  transition: max-width 0.22s ease, box-shadow 0.22s ease, visibility 0s linear 0.22s;
+  transition: width 0.22s ease, box-shadow 0.22s ease, visibility 0s linear 0.22s;
 }
 /*
  * The sheet follows the shell, which is as wide as the side column gives it.
@@ -619,6 +623,9 @@ function openAgentPicker (): void {
 }
 .group-human-block {
   min-width: 0;
+}
+.group-human-block.offline {
+  opacity: 0.55;
 }
 .group-member-identity {
   width: 100%;

@@ -23,6 +23,8 @@
 //! is shown.
 
 mod channel;
+mod relay;
+mod hosted;
 mod flow;
 mod trust;
 

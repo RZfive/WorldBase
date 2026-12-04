@@ -211,6 +211,8 @@ export interface SidebarAgentItem {
 }
 
 export interface SidebarGroupItem {
+  humanCount?: number
+  agentCount?: number
   id: string
   conversationId: string | null
   title: string

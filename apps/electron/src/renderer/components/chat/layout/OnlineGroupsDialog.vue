@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ServerInviteJoin from './ServerInviteJoin.vue'
 import UiIconPicker from '../../ui/icon/UiIconPicker.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -77,7 +78,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let changeCleanup: (() => void) | null = null
 
 const identity = computed<OnlineGroupIdentity | null>(() => state.value?.identity || null)
-const peers = computed(() => (state.value?.discovery.peers || []).filter(peer => peer.instanceId !== identity.value?.instanceId))
+const peers = computed(() => (state.value?.discovery.peers || []).filter(peer => peer.instanceId !== identity.value?.instanceId && !peer.capabilities?.includes('hosted-groups-v1')))
 const groups = computed(() => state.value?.groups || [])
 const manageableGroups = computed(() => groups.value.filter(canManageGroup))
 const pendingInvitations = computed(() => (state.value?.inbox || []).filter(item => (
@@ -628,7 +629,8 @@ onBeforeUnmount(() => {
               <OnlineGroupTrustMark v-if="localSafetyCode" class="online-status-code" own :safety-code="localSafetyCode" />
               <div class="online-status-meta">
                 <span>{{ $t('onlineGroups.multicast', { address: state?.discovery.multicastAddress || '239.255.76.87' }) }}</span>
-                <UiButton variant="default" size="sm" class="online-create-trigger" type="button" :disabled="busy" @click="createDialogOpen = true">{{ $t('onlineGroups.createAction') }}</UiButton>
+                <ServerInviteJoin @joined="group => { void loadState(true); openGroup(group) }" />
+                <UiButton variant="default" size="sm" class="online-create-trigger" type="button" :disabled="busy" @click="createDialogOpen = true"><UiIcon name="message-plus" />{{ $t('onlineGroups.createAction') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="online-btn small" type="button" :disabled="busy" @click="refresh">{{ $t('onlineGroups.refresh') }}</UiButton>
               </div>
             </div>

@@ -9,6 +9,8 @@
 import type { MessageSchema } from '../schema'
 
 const enUS: MessageSchema = {
+  serverInvite: { open: 'Join via invitation link', link: 'Group invitation link', placeholder: 'Paste a group invitation link', preview: 'Preview invitation', confirm: 'Join group', joining: 'Joining…', connectionTimeout: 'Connection timed out. Check your network and retry.' },
+  relay: { title: 'Chat server', description: 'Connect, then join a server group from the discovery list. The server stores and distributes messages, including while members are offline.', address: 'Server address', credential: 'Relay access credential', keepCredential: 'Leave blank to keep the saved credential', enterCredential: 'RELAY_TOKEN (not the administrator key)', force: 'Force relay (verify the public route)', connected: 'Connected · {count} devices', disconnected: 'Disconnected', connect: 'Save and connect', disconnect: 'Disconnect and clear configuration' },
   common: {
     current: 'In use',
     saving: 'Saving…',

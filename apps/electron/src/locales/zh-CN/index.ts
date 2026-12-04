@@ -9,6 +9,8 @@
  * 编译失败会让使用该词条的组件整块渲染不出来（主进程的 `t()` 会把它还原成 `@`）。
  */
 const zhCN = {
+  serverInvite: { open: '通过邀请链接加入', link: '群邀请链接', placeholder: '粘贴群邀请链接', preview: '预览邀请', confirm: '确认加入', joining: '正在加入…', connectionTimeout: '连接超时，请检查网络后重试' },
+  relay: { title: '群聊服务器', description: '连接后，在发现列表中选择服务器上的群聊加入。消息和历史由服务器保存，其他成员离线也能发送。', address: '服务器地址', credential: '中继接入凭证', keepCredential: '留空保留已保存的凭证', enterCredential: '输入 RELAY_TOKEN（不是管理员密钥）', force: '强制通过中继（用于验证公网链路）', connected: '已连接 · {count} 台设备', disconnected: '未连接', connect: '保存并连接', disconnect: '断开并清除配置' },
   common: {
     current: '当前使用',
     saving: '保存中…',

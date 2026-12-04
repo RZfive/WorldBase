@@ -53,6 +53,8 @@ const CONNECT_TIMED_OUT: &str = "连接对方超时，请求没有发出去。";
 /// A snapshot or an attachment is nowhere near it; an answer that goes on
 /// past it is not an answer but somebody sending.
 pub const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+/// A maximum 6 MiB file becomes exactly 8 MiB of Base64, plus JSON metadata.
+pub const FILE_ANSWER_LIMIT: usize = ANSWER_LIMIT + 16 * 1024;
 /// The most a profile may be: a name, a few tags, an avatar and the list of
 /// groups. It is read for every instance announcing itself, and from
 /// whichever of them says so.
@@ -98,6 +100,8 @@ pub fn answer_limit(path: &str) -> usize {
     let route = path.split('?').next().unwrap_or(path);
     if route.ends_with("/profile") {
         PROFILE_LIMIT
+    } else if route.starts_with("/api/online-groups/") && route.split('/').nth(4) == Some("files") {
+        FILE_ANSWER_LIMIT
     } else {
         ANSWER_LIMIT
     }
@@ -347,6 +351,40 @@ impl PeerClient {
         body: Option<&Value>,
         timeout: Duration,
     ) -> Result<PeerResponse, NoAnswer> {
+        self.send_route(target, method, path, access_token, body, timeout, true)
+            .await
+    }
+
+    pub async fn send_relay(
+        &self,
+        target: &LanUrl,
+        method: Method,
+        request: &super::PeerRequest,
+        timeout: Duration,
+    ) -> Result<PeerResponse, NoAnswer> {
+        self.send_route(
+            target,
+            method,
+            &request.path,
+            request.access_token.as_deref(),
+            request.body.as_ref(),
+            timeout,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_route(
+        &self,
+        target: &LanUrl,
+        method: Method,
+        path: &str,
+        access_token: Option<&str>,
+        body: Option<&Value>,
+        timeout: Duration,
+        record_address: bool,
+    ) -> Result<PeerResponse, NoAnswer> {
         let http = self.http(connect_time(timeout)).map_err(|error| NoAnswer {
             said: LanError::Internal {
                 message: format!("无法建立到 {} 的加密连接：{error:#}", self.peer_id),
@@ -357,6 +395,11 @@ impl PeerClient {
             .request(method, format!("{}{path}", target.origin()))
             .header(ACCEPT, "application/json")
             .timeout(timeout);
+        if !record_address {
+            // A relay proxy is private to one request. Do not keep its ephemeral
+            // loopback port in the HTTP idle pool or hold a tunnel afterwards.
+            outgoing = outgoing.header("Connection", "close");
+        }
         if let Some(body) = body {
             // A `Value` is always JSON, so this cannot fail; an empty body would be an invalid one, not an absent one.
             outgoing = outgoing
@@ -432,8 +475,10 @@ impl PeerClient {
             bytes.extend_from_slice(&chunk);
         }
         // Where the instance proved itself. The connection this answer came on was verified for it, and this is the address that was dialed.
-        if let Some(fingerprint) = self.pins.fingerprint_of(&self.peer_id) {
-            self.pins.pin(&self.peer_id, &fingerprint, &target.origin());
+        if record_address {
+            if let Some(fingerprint) = self.pins.fingerprint_of(&self.peer_id) {
+                self.pins.pin(&self.peer_id, &fingerprint, &target.origin());
+            }
         }
         // An answer that is not JSON leaves the status to be reported on its own, which is enough.
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -1121,6 +1166,13 @@ mod tests {
         ] {
             assert_eq!(answer_limit(path), 8 * 1024 * kib, "{path}");
         }
+    }
+
+    #[test]
+    fn a_maximum_file_has_room_for_base64_and_metadata() {
+        assert!(answer_limit("/api/online-groups/g/files/f") > 6 * 1024 * 1024 / 3 * 4);
+        assert_eq!(answer_limit("/api/online-groups/g/snapshot"), ANSWER_LIMIT);
+        assert_eq!(answer_limit("/api/online-groups/g/snapshot?file=/files/f"), ANSWER_LIMIT);
     }
 
     #[tokio::test]

@@ -510,6 +510,10 @@ impl GroupRecord {
             icon: cut_field(record.get("icon"), 16),
             description: cut_trimmed_or(record.get("description"), 1000, ""),
             owner_peer_id,
+            hosted: record
+                .get("hosted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             owner_name: cut_trimmed_or(record.get("ownerName"), 80, ""),
             access_role: record
                 .get("accessRole")

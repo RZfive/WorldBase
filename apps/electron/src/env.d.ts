@@ -1,5 +1,8 @@
 /// <reference types="vite/client" />
 
+type RelayConfig = import('./shared/relay-types.js').RelayConfig
+type RelayStatus = import('./shared/relay-types.js').RelayStatus
+
 type ConversationMetadataPatch = import('./shared/conversation-metadata.js').ConversationMetadataPatch
 
 type ActivePageAutomationContext = import('./shared/page-automation-types.js').ActivePageAutomationContext
@@ -1339,6 +1342,10 @@ interface ElectronAPI {
   getAgentGroup: (id: string) => Promise<AgentGroupDefinition | null>
   saveAgentGroup: (group: Partial<AgentGroupDefinition>) => Promise<AgentGroupDefinition>
   deleteAgentGroup: (id: string) => Promise<boolean>
+  previewServerInvite: (link: string) => Promise<import('./shared/relay-types.js').ServerInvitePreview>
+  redeemServerInvite: (link: string, groupId: string) => Promise<{ groupId: string; peerId: string; name: string }>
+  getRelayStatus: () => Promise<RelayStatus>
+  configureRelay: (config: RelayConfig) => Promise<RelayStatus>
   getOnlineGroupState: () => Promise<OnlineGroupState>
   getOnlineGroup: (groupId: string) => Promise<{ group: OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>
