@@ -12,10 +12,12 @@
 pub mod address;
 pub mod api;
 mod client;
+mod invite;
 pub mod identity;
 pub mod interfaces;
 pub mod pins;
 mod probe;
+pub mod relay;
 pub mod server;
 pub mod service;
 mod storage;

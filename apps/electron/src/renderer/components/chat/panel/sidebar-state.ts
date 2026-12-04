@@ -154,7 +154,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
       const conversation = getPinnedGroupConversation(conversations.value, group.id)
       const memberIds = roomMemberIds(group)
       const online = group.online
-      const onlineHumans = online?.members.filter(member => member.kind === 'human') || []
+      const onlineHumans = online?.members.filter(member => member.kind === 'human' && !(online.hosted && member.peerId === online.ownerPeerId)) || []
       const onlineAgents = online?.members.filter(member => member.kind === 'agent') || []
       const pendingOnlineApprovals = online?.delegations.filter(delegation => (
         delegation.status === 'pending_owner_approval'
@@ -175,6 +175,8 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
             })
           : t('chatUi.groupSidebarSubtitle', { count: memberCount }),
         groupType: online ? 'online' : 'local',
+        humanCount: online ? onlineHumans.length : 1,
+        agentCount: online ? onlineAgents.length : memberCount,
         searchText: buildSidebarSearchText([
           group.name,
           ...memberIds.map(id => agentsById.value.get(id)?.name),
@@ -356,7 +358,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
       const group = currentGroupDefinition.value
       if (group.online) {
         return t('onlineGroups.sidebarMemberSummary', {
-          humans: group.online.members.filter(member => member.kind === 'human').length,
+          humans: group.online.members.filter(member => member.kind === 'human' && !(group.online!.hosted && member.peerId === group.online!.ownerPeerId)).length,
           agents: group.online.members.filter(member => member.kind === 'agent').length
         })
       }

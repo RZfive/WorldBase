@@ -1,3 +1,4 @@
+import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
@@ -642,6 +643,10 @@ export interface ElectronAPI {
   getAgentGroup: (id: string) => Promise<AgentGroupDefinition | null>
   saveAgentGroup: (group: Partial<AgentGroupDefinition>) => Promise<AgentGroupDefinition>
   deleteAgentGroup: (id: string) => Promise<boolean>
+  previewServerInvite: (link: string) => Promise<import('../src/shared/relay-types.js').ServerInvitePreview>
+  redeemServerInvite: (link: string, groupId: string) => Promise<{ groupId: string; peerId: string; name: string }>
+  getRelayStatus: () => Promise<RelayStatus>
+  configureRelay: (config: RelayConfig) => Promise<RelayStatus>
   getOnlineGroupState: () => Promise<OnlineGroupState>
   getOnlineGroup: (groupId: string) => Promise<{ group: import('../src/shared/online-group-types.js').OnlineGroup; identity: OnlineGroupIdentity }>
   saveOnlineGroupIdentity: (identity: Partial<Pick<OnlineGroupIdentity, 'displayName' | 'role' | 'avatar' | 'background' | 'tags' | 'discoveryEnabled' | 'advertiseGroups'>>) => Promise<OnlineGroupState>
@@ -1018,6 +1023,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAgentGroup: (id: string) => ipcRenderer.invoke('agentGroups:get', id),
   saveAgentGroup: (group: Partial<AgentGroupDefinition>) => ipcRenderer.invoke('agentGroups:save', group),
   deleteAgentGroup: (id: string) => ipcRenderer.invoke('agentGroups:delete', id),
+  previewServerInvite: (link: string) => ipcRenderer.invoke('relay:previewInvite', { link }),
+  redeemServerInvite: (link: string, groupId: string) => ipcRenderer.invoke('relay:redeemInvite', { link, groupId }),
+  getRelayStatus: () => ipcRenderer.invoke('relay:status'),
+  configureRelay: (config: RelayConfig) => ipcRenderer.invoke('relay:configure', config),
   getOnlineGroupState: () => ipcRenderer.invoke('onlineGroups:state'),
   getOnlineGroup: (groupId) => ipcRenderer.invoke('onlineGroups:getGroup', groupId),
   saveOnlineGroupIdentity: (identity) => ipcRenderer.invoke('onlineGroups:saveIdentity', identity),

@@ -468,7 +468,7 @@ impl Lan {
         params: Value,
     ) -> Result<Value, ErrorObject> {
         if let Some(name) = method.strip_prefix("lan.channel.") {
-            if !matches!(name, "start" | "stop" | "status") {
+            if !matches!(name, "start" | "stop" | "status" | "relayStatus" | "configureRelay" | "previewInvite" | "redeemInvite") {
                 return Err(ErrorObject::method_not_found(method));
             }
             let answer = match self.channel.dispatch(method, params).await {

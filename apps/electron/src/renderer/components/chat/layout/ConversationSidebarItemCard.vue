@@ -7,6 +7,7 @@ import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import SidebarIcon from './SidebarIcon.vue'
+import GroupParticipantCounts from './GroupParticipantCounts.vue'
 import type {
   AgentSidebarItem,
   ConversationSidebarItem,
@@ -59,6 +60,12 @@ const emit = defineEmits<{
 
 const itemIsPinned = computed(() => props.showPin && 'isPinned' in props.item && Boolean(props.item.isPinned))
 const isCompactConversation = computed(() => props.compact && props.variant === 'conversation')
+const groupCounts = computed(() => {
+  if (props.variant !== 'group') return null
+  const item = props.item as GroupSidebarItem
+  return typeof item.humanCount === 'number' && typeof item.agentCount === 'number'
+    ? { humans: item.humanCount, agents: item.agentCount } : null
+})
 const groupType = computed(() => props.variant === 'group' ? (props.item as GroupSidebarItem).groupType : undefined)
 // Someone @-named this person in the group and they have not opened it since.
 const groupIsMentioned = computed(() => props.variant === 'group' && (props.item as GroupSidebarItem).mentioned === true)
@@ -173,7 +180,8 @@ watch(
             <span aria-hidden="true" />
             {{ $t(groupType === 'online' ? 'onlineGroups.onlineBadge' : 'onlineGroups.localBadge') }}
           </span>
-          <span class="conv-subtitle-text">{{ item.subtitle }}</span>
+          <GroupParticipantCounts v-if="groupCounts" class="conv-group-counts" :humans="groupCounts.humans" :agents="groupCounts.agents" :title="item.subtitle" />
+          <span v-else class="conv-subtitle-text">{{ item.subtitle }}</span>
         </span>
       </div>
     </div>
@@ -296,6 +304,11 @@ watch(
   margin-left: 14px;
 }
 
+.conversation-item-compact {
+  min-height: 36px;
+  padding: 8px 10px 8px 8px;
+}
+
 .conversation-item-compact.conversation-item-nested {
   margin-left: 0;
 }
@@ -316,6 +329,14 @@ watch(
   gap: 1px;
 }
 
+.group-item { min-height:40px; padding:7px 8px; }
+.group-item .conv-title { font-size:13px; line-height:20px; }
+.group-item .conv-copy { flex-direction:row; align-items:center; gap:8px; }
+.group-item .conv-title-row, .group-item .conv-title-stack { flex:1; min-width:0; }
+.group-item .conv-subtitle { flex:0 0 auto; gap:7px; }
+.conv-group-counts { gap:8px; font-size:12px; color:var(--ui-muted); }
+.conv-group-counts :deep(> span) { gap:3px; }
+.conv-group-counts :deep(svg) { width:14px; height:14px; }
 .conv-title-row {
   display: flex;
   align-items: center;
@@ -392,7 +413,7 @@ watch(
   align-items: center;
   gap: 3px;
   flex: 0 0 auto;
-  padding: 0 5px;
+  padding: 1px 6px;
   @apply rounded-[999px] [background:var(--app-panel-muted)] text-(--app-text-faint) text-ui-caption; corner-shape: round;
   line-height: 1.55;
 }
@@ -403,9 +424,11 @@ watch(
   background: currentColor;
 }
 .conv-group-kind.online {
-  background: color-mix(in srgb, #3bb273 11%, transparent);
-  @apply text-[#4ebf83];
+  background: color-mix(in srgb, #27a768 20%, transparent);
+  color: var(--ui-online-badge-text);
+  font-weight: 600;
 }
+
 
 /* Agent rows repeat the provider·model line on every card; keep it as faint
    plain text so the model name doesn't compete with the title. */
@@ -516,7 +539,7 @@ watch(
 
 .conv-actions { opacity:0; pointer-events:none; }
 .conv-item:hover .conv-actions, .conv-item:focus-within .conv-actions { opacity:1; pointer-events:auto; }
-.conversation-item-compact .conv-actions { position:absolute; right:4px; top:50%; transform:translateY(-50%); z-index:2; background:var(--ui-surface); }
+.conversation-item-compact .conv-actions { position:absolute; right:6px; top:50%; transform:translateY(-50%); z-index:2; background:var(--ui-surface); }
 .conv-item.pinned .conv-actions { opacity:1; pointer-events:auto; }
 .conv-item.pinned:not(:hover):not(:focus-within) .conv-delete { display:none; }
 .conv-actions[data-slot="button-group"] .conv-delete:hover:not(:disabled) { background:#ef4444; color:#fff; }

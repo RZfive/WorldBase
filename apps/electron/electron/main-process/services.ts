@@ -429,6 +429,14 @@ const viewedGroup = createViewedGroupMemory()
  * @param method the RPC name: `onlineGroups.` and the action
  * @param args the arguments of the call, in the order they were passed
  */
+/** Relay configuration travels directly to the original Rust channel. Never log credentials. */
+export async function callRelay (method: 'relayStatus' | 'configureRelay' | 'previewInvite' | 'redeemInvite', params: Record<string, unknown> = {}): Promise<JsonRpcResult> {
+  if (!lanStarter) throw new Error('Online group service is not initialized.')
+  await startSelectedRustHarness()
+  await lanStarter.ensure()
+  return await mainState.rustHarness!.call(`lan.channel.${method}`, params)
+}
+
 export async function callOnlineGroups (method: string, args: unknown[] = []): Promise<JsonRpcResult> {
   const starter = lanStarter
   if (!starter) throw new Error('Online group service is not initialized.')

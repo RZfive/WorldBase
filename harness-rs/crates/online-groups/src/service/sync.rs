@@ -727,6 +727,32 @@ fn merge_copy(latest: &mut GroupRecord, remote: &Value, copy_of: &str, self_id: 
     let (Some(fields), Some(copy)) = (remote.as_object(), GroupRecord::normalize(remote)) else {
         return false;
     };
+    if latest.hosted {
+        if copy_of != latest.owner_peer_id
+            || !copy.hosted
+            || copy.owner_peer_id != latest.owner_peer_id
+        {
+            return false;
+        }
+        let before = latest.view();
+        let access_token = latest.access_token.clone();
+        let invite_token = latest.invite_token.clone();
+        let mut messages = latest.messages.clone();
+        for message in &copy.messages {
+            messages.retain(|m| m.id != message.id);
+            messages.push(message.clone());
+        }
+        *latest = copy;
+        latest.access_token = access_token;
+        latest.invite_token = invite_token;
+        latest.messages = merge_messages(&[], &messages);
+        latest.access_role = latest
+            .human_of(self_id)
+            .map(|m| m.access_role)
+            .unwrap_or(AccessRole::Member);
+        latest.keep_within_limits();
+        return latest.view() != before;
+    }
     let before_owner_name = latest.owner_name.clone();
     let before_messages = latest.messages.clone();
     let before_members = latest.members.clone();

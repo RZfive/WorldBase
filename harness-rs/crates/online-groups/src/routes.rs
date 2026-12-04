@@ -78,6 +78,36 @@ pub(crate) async fn route(shared: Arc<Shared>, request: PeerRequest) -> PeerResp
             }
         }
     };
+    // Apply the authority rule after route decoding, including case-insensitive
+    // paths and percent-encoded group IDs accepted by the original API.
+    let group_id = match &target {
+        Target::AcceptInvite(id)
+        | Target::Snapshot(id)
+        | Target::InviteToken(id)
+        | Target::AccessRole(id)
+        | Target::Settings(id)
+        | Target::Messages(id)
+        | Target::Receipts(id)
+        | Target::Reactions(id)
+        | Target::Members(id)
+        | Target::MemberRemoval(id)
+        | Target::Delete(id)
+        | Target::Delegations(id)
+        | Target::JoinRequestDecided(id)
+        | Target::DelegationDecision(id, _)
+        | Target::Attachment(id, _) => Some(id),
+        _ => None,
+    };
+    if request.method.eq_ignore_ascii_case("POST")
+        && group_id
+            .and_then(|id| shared.stored_group(id))
+            .is_some_and(|g| g.hosted)
+    {
+        return PeerResponse {
+            status: 403,
+            body: json!({"error":"托管群只能通过服务器更新"}),
+        };
+    }
     // Where there was no body there is an empty one, as there was for the
     // handlers before. The token is what the channel read off the request,
     // and nothing where it read none.

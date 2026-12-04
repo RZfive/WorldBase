@@ -72,20 +72,24 @@ function onAvatarClick (event: MouseEvent): void {
     @keydown.enter.self.prevent="props.toggleable && emit('toggle')"
     @keydown.space.self.prevent="props.toggleable && emit('toggle')"
   >
-    <component
-      :is="avatarEditable ? 'button' : 'span'"
-      class="identity-avatar"
-      :class="{ 'identity-avatar-edit': editOnAvatar }"
-      :style="props.tone === 'list' ? {background: onlineGroupBackgroundGradient(props.profile.background)} : undefined"
-      :type="avatarEditable ? 'button' : undefined"
-      :title="avatarEditable ? $t('onlineGroups.editIdentity') : props.tone === 'list' ? props.profile.displayName : undefined"
-      :aria-label="editOnAvatar ? $t('onlineGroups.editIdentity') : undefined"
-      @click="onAvatarClick"
-    >
-      <img v-if="avatarText.startsWith('data:image/')" :src="avatarText" alt="" />
-      <span v-else><UiIconText :text="avatarText" /></span>
-      <span v-if="editOnAvatar" class="identity-avatar-pencil" aria-hidden="true"><UiIcon name="pencil" /></span>
-    </component>
+    <span class="identity-avatar-wrap">
+      <component
+        :is="avatarEditable ? 'button' : 'span'"
+        class="identity-avatar"
+        :class="{ 'identity-avatar-edit': editOnAvatar }"
+        :style="props.tone === 'list' ? {background: onlineGroupBackgroundGradient(props.profile.background)} : undefined"
+        :type="avatarEditable ? 'button' : undefined"
+        :title="avatarEditable ? $t('onlineGroups.editIdentity') : props.tone === 'list' ? props.profile.displayName : undefined"
+        :aria-label="editOnAvatar ? $t('onlineGroups.editIdentity') : undefined"
+        @click="onAvatarClick"
+      >
+        <img v-if="avatarText.startsWith('data:image/')" :src="avatarText" alt="" />
+        <span v-else><UiIconText :text="avatarText" /></span>
+        <span v-if="editOnAvatar" class="identity-avatar-pencil" aria-hidden="true"><UiIcon name="pencil" /></span>
+      </component>
+      <span v-if="props.tone === 'list' && props.presence" class="identity-status-dot" :class="props.presence"
+        role="img" :aria-label="$t(`onlineGroups.${props.presence}`)" :title="$t(`onlineGroups.${props.presence}`)" />
+    </span>
     <div class="identity-main">
       <div class="identity-name-row">
         <component
@@ -95,17 +99,14 @@ function onAvatarClick (event: MouseEvent): void {
           :title="props.tone === 'list' ? props.profile.displayName : editOnClick ? $t('onlineGroups.editIdentity') : undefined"
           @click="editOnClick && emit('edit')"
         >{{ props.profile.displayName }}</component>
-        <span v-if="props.badge && props.tone !== 'list'" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
+        <span v-if="props.badge" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
+        <span v-if="props.tone === 'list' && visibleTags.length" class="identity-list-tag" :title="(props.profile.tags || []).join(' · ')">{{ visibleTags[0] }}</span>
         <span v-if="props.presence && props.tone !== 'list'" class="identity-presence" :class="props.presence">
           <span aria-hidden="true" />
           {{ $t(`onlineGroups.${props.presence}`) }}
         </span>
       </div>
-      <div v-if="props.tone === 'list'" class="identity-details">
-        <span v-if="props.badge" class="identity-badge" :class="props.badgeKind">{{ props.badge }}</span>
-        <span v-if="visibleTags.length" class="identity-list-tag" :title="(props.profile.tags || []).join(' · ')">{{ visibleTags[0] }}</span>
-        <span v-if="props.presence" class="identity-presence" :class="props.presence"><span aria-hidden="true" />{{ $t(`onlineGroups.${props.presence}`) }}</span>
-      </div>
+
       <div v-if="props.tone !== 'list' && (visibleTags.length || (props.editable && !props.toggleable))" class="identity-tags">
         <span v-for="tag in visibleTags" :key="tag" class="identity-tag">{{ tag }}</span>
         <span v-if="extraTagCount > 0" class="identity-tag more">+{{ extraTagCount }}</span>
@@ -114,7 +115,7 @@ function onAvatarClick (event: MouseEvent): void {
     </div>
     <!-- Fold affordance: how many Agents hang off this human, and which way they go. -->
     <span v-if="props.toggleable" class="identity-fold">
-      <span v-if="props.agentCount" class="identity-fold-count">{{ props.agentCount }}</span>
+      <span v-if="props.agentCount" class="identity-fold-count" :aria-label="`${props.agentCount} ${$t('onlineGroups.agentBadge')}`" :title="`${props.agentCount} ${$t('onlineGroups.agentBadge')}`"><UiIcon name="bot" />{{ props.agentCount }}</span>
       <svg
         class="identity-fold-caret"
         width="10"
@@ -199,6 +200,24 @@ function onAvatarClick (event: MouseEvent): void {
 .identity-card.folded .identity-fold-caret {
   transform: rotate(-90deg);
 }
+.identity-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.identity-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--ui-surface);
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--ui-muted);
+  pointer-events: none;
+}
+.identity-status-dot.online { background: #27a768; }
 .identity-avatar {
   display: inline-flex;
   align-items: center;
@@ -352,18 +371,17 @@ button.identity-name {
 .identity-card.plain .identity-avatar { border:0; background:var(--ui-surface); color:var(--ui-ink); border-radius: var(--ui-radius-control); }
 .identity-card.plain .identity-tag { background:transparent; border:0; padding-left:0; color:var(--ui-muted); }
 .identity-card.plain .identity-edit-hint { width:28px; height:28px; padding:0; background:transparent; }
-.identity-card.list { min-height:56px; border:0; padding:8px 4px; border-radius:var(--ui-radius-control); gap:10px; transition:background-color 180ms ease; }
+.identity-card.list { min-height:48px; border:0; padding:8px 4px; border-radius:var(--ui-radius-control); gap:8px; transition:background-color 180ms ease; }
 .identity-card.list:hover { background:var(--ui-field) !important; }
 .identity-card.list .identity-avatar { width:32px; height:32px; flex-basis:32px; border:0; font-size:16px; }
-.identity-card.list .identity-main { gap:4px; }
-.identity-card.list .identity-name { font-weight:600; }
-.identity-details { display:flex; align-items:center; gap:5px; min-width:0; }
+.identity-card.list .identity-main { gap:0; }
+.identity-card.list .identity-name-row { flex-wrap:nowrap; gap:5px; }
+.identity-card.list .identity-name { flex:0 1 auto; font-size:14px; line-height:20px; font-weight:600; }
 .identity-card.list .identity-badge { font-size:10px; line-height:16px; padding:0 5px; background:var(--ui-field); color:var(--ui-muted); font-weight:500; }
-.identity-list-tag { min-width:0; max-width:64px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color:var(--ui-muted); }
-.identity-card.list .identity-presence { padding:0 6px; min-height:18px; border-radius:var(--ui-radius-pill,999px); corner-shape:round; font-size:10px; line-height:16px; background:var(--ui-field); color:var(--ui-muted); }
-.identity-card.list .identity-presence.online { background:color-mix(in srgb,#27a768 16%,transparent); color:light-dark(#197a49,#81dca9); }
+.identity-list-tag { flex:0 1 auto; min-width:0; max-width:64px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color:var(--ui-muted); }
 .identity-card.list .identity-fold { gap:3px; font-size:10px; color:var(--ui-muted); }
-.identity-card.list .identity-fold-count { background:transparent; padding:0; min-width:10px; font-size:10px; font-weight:500; }
+.identity-card.list .identity-fold-count { gap:3px; background:transparent; padding:0; min-width:10px; font-size:10px; font-weight:500; }
+.identity-card.list .identity-fold-count :deep(svg) { width:13px; height:13px; flex-shrink:0; }
 .identity-card .identity-edit-hint, .identity-card .identity-edit-hint:hover { width:24px; min-width:24px; height:24px; min-height:24px; padding:0; border:0; background:transparent; box-shadow:none; color:var(--ui-muted); }
 .identity-card .identity-edit-hint:hover { color:var(--ui-primary); }
 

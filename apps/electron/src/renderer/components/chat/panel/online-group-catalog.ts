@@ -44,6 +44,7 @@ export function buildOnlineGroupDefinition (
     createdAt: group.createdAt,
     updatedAt: group.updatedAt,
     online: {
+      hosted: group.hosted,
       groupId: group.id,
       ownerPeerId: group.ownerPeerId,
       ownerName: group.ownerName,
