@@ -960,57 +960,74 @@ try {
   await clickElement("document.querySelector('.appearance-btn-primary')");
   await waitFor("window.__businessTest.savedProjectIcon() === 'svg:rocket'");
   console.log('SVG icons: legacy mappings and SVG IDs in both themes, valid glyph sizes, project picker/save, unchanged message text passed');
-  await evaluate(`(() => {
-    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'Windows' } });
-    window.__businessTest.polish('island');
-  })()`);
-  await waitFor("Boolean(document.querySelector('.titlebar.floating'))");
-  assert.equal(await evaluate("document.querySelector('.titlebar-island') === null"),true);
-  assert.equal(await evaluate("getComputedStyle(document.querySelector('.titlebar')).pointerEvents"),'none');
-  const verticalWindowsControls=await evaluate(`(() => {
-    const buttons = [...document.querySelectorAll('.titlebar-controls button')];
-    const dock = document.querySelector('.island-regression .dock-bar').getBoundingClientRect();
-    const navigation = document.querySelector('.dock-top .dock-item').getBoundingClientRect();
-    const bounds = buttons.map(button => button.getBoundingClientRect());
-    return bounds.length === 3 && bounds.every((rect, index) =>
-      rect.left >= dock.left && rect.right <= dock.right && Math.abs(rect.left - bounds[0].left) < 1
-      && Math.abs(rect.left + rect.right - navigation.left - navigation.right) < 1
-      && (index === 0 || rect.top > bounds[index - 1].bottom));
-  })()`);
-  assert.equal(verticalWindowsControls,true,'Windows controls form a vertical stack centered over the dock navigation');
-  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.windows-controls button'), button => ({
-    action: ['minimize', 'maximize', 'close'].find(action => button.classList.contains(action)),
-    background: getComputedStyle(button).backgroundColor,
-    glyphOpacity: getComputedStyle(button.querySelector('svg')).opacity
-  }))`), ['minimize', 'maximize', 'close'].map(action => ({ action, background: 'rgba(0, 0, 0, 0)', glyphOpacity: '1' })));
-  assert.equal(await evaluate("document.querySelector('.titlebar-traffic') === null"), true);
-  await waitFor("document.querySelector('.windows-controls [data-glyph=maximize]')");
-
-  const dragStrip=await evaluate("(() => {const bar=document.querySelector('.titlebar.floating'),strip=bar.querySelector('.titlebar-drag');return {height:strip.offsetHeight,region:getComputedStyle(strip).webkitAppRegion,overlayHeight:bar.offsetHeight,buttons:[...bar.querySelectorAll('button')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')}})()");
-  assert.deepEqual(dragStrip,{height:8,region:'drag',overlayHeight:0,buttons:true});
-  assert.ok(await evaluate(`(() => {
-    const dock = document.querySelector('.island-regression .dock-bar');
-    const drag = dock.querySelector('.dock-drag-surface');
-    const controls = document.querySelector('.titlebar-controls');
-    return getComputedStyle(dock).webkitAppRegion !== 'drag' && getComputedStyle(drag).webkitAppRegion === 'drag'
-      && drag.getBoundingClientRect().top >= controls.getBoundingClientRect().bottom;
-  })()`), 'native Dock drag surface does not overlap window controls');
-
-  for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-windows-button.${action}')`);
-  await waitFor("document.querySelector('.windows-controls [data-glyph=restore]')");
-  await clickElement("document.querySelector('.island-underlay')");
-  assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
-  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-windows-button')].every(e=>e.type==='button'&&e.getAttribute('aria-label')&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
-  await evaluate("window.__businessTest.polish('outline')");
-  await waitFor("!document.querySelector('.titlebar.floating')");
-  await evaluate(`(() => {
-    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'macOS' } });
-    window.__businessTest.polish('island');
-  })()`);
-  await waitFor("document.querySelectorAll('.titlebar-traffic').length === 3");
-  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>getComputedStyle(e).cornerShape==='round')"));
-  await evaluate("delete navigator.userAgentData; window.__businessTest.polish('outline')");
-  console.log('Window controls: Windows glyphs and restore state, macOS traffic lights, and pointer pass-through passed');
+  const controlButtons = "[...document.querySelectorAll('.titlebar-control')]";
+  const controlDots = `${controlButtons}.map(button => getComputedStyle(button, '::before'))`;
+  const controlColors = `${controlDots}.map(dot => dot.backgroundColor)`;
+  const controlGlyphs = `${controlButtons}.map(button => getComputedStyle(button.querySelector('svg')).opacity)`;
+  const controlsIdle = `${controlGlyphs}.every(opacity => opacity === '0')`;
+  const controlsVisible = `${controlGlyphs}.every(opacity => opacity === '1')`;
+  const dotColors = { close: 'rgb(255, 95, 87)', minimize: 'rgb(254, 188, 46)', maximize: 'rgb(40, 200, 64)' };
+  for (const [platform, actions] of [
+    ['Windows', ['minimize', 'maximize', 'close']],
+    ['macOS', ['close', 'minimize', 'maximize']],
+  ]) {
+    await evaluate(`(() => {
+      Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: '${platform}' } });
+      window.__businessTest.polish('island');
+    })()`);
+    await waitFor(`${controlButtons}.length === 3`);
+    assert.deepEqual(await evaluate(`${controlButtons}.map(button => button.querySelector('svg').dataset.glyph)`), actions.map(action =>
+      action === 'maximize' && platform === 'macOS' ? 'restore' : action));
+    assert.ok(await evaluate(`(() => {
+      const dock = document.querySelector('.island-regression .dock-bar');
+      const rail = dock.getBoundingClientRect();
+      const navigation = dock.querySelector('.dock-item').getBoundingClientRect();
+      const bar = document.querySelector('.titlebar.floating');
+      const strip = bar.querySelector('.titlebar-drag');
+      const controls = bar.querySelector('.titlebar-controls').getBoundingClientRect();
+      const buttons = ${controlButtons};
+      const bounds = buttons.map(button => button.getBoundingClientRect());
+      const drag = dock.querySelector('.dock-drag-surface');
+      return controls.top === rail.top && controls.left === rail.left && controls.right === rail.right
+        && controls.height === 32 && controls.bottom < navigation.top
+        && bounds.every((rect, index) => rect.top === bounds[0].top && rect.left >= rail.left
+          && rect.right <= rail.right && (index === 0 || rect.left === bounds[index - 1].right))
+        && ${controlDots}.every(dot => dot.width === '13px' && dot.height === '13px' && dot.cornerShape === 'round')
+        && !bar.querySelector('.titlebar-island') && bar.offsetHeight === 0 && getComputedStyle(bar).pointerEvents === 'none'
+        && strip.offsetHeight === 8 && getComputedStyle(strip).webkitAppRegion === 'drag'
+        && strip.getBoundingClientRect().left >= controls.right
+        && getComputedStyle(drag).webkitAppRegion === 'drag' && drag.getBoundingClientRect().top >= controls.bottom
+        && buttons.every(button => button.type === 'button' && button.getAttribute('aria-label') && getComputedStyle(button).webkitAppRegion === 'no-drag');
+    })()`), `${platform} controls fit in one row above the dock, without blocking drag regions`);
+    const expectedColors = actions.map(action => dotColors[action]);
+    for (const theme of ['light', 'dark']) {
+      await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+      await hoverElement("document.querySelector('.island-underlay')", false);
+      await waitFor(controlsIdle);
+      assert.deepEqual(await evaluate(controlColors), expectedColors);
+      await hoverElement("document.querySelector('.titlebar-controls')", false);
+      await waitFor(controlsVisible);
+      assert.deepEqual(await evaluate(controlColors), expectedColors);
+      await hoverElement("document.querySelector('.island-underlay')", false);
+      await waitFor(controlsIdle);
+      assert.deepEqual(await evaluate(controlColors), expectedColors);
+    }
+    if (platform === 'Windows') {
+      await evaluate("document.querySelector('.island-underlay').focus()");
+      await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+      await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 });
+      await waitFor("document.querySelector('.titlebar-control:focus-visible')");
+      await waitFor(controlsVisible);
+      for (const action of actions) await clickElement(`document.querySelector('.titlebar-control.${action}')`);
+      await waitFor("document.querySelector('.windows-controls [data-glyph=restore]')");
+      await clickElement("document.querySelector('.island-underlay')");
+      assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'), { close: 1, minimize: 1, maximize: 1, underlay: 1 });
+    }
+    await evaluate("window.__businessTest.polish('outline')");
+    await waitFor("!document.querySelector('.titlebar.floating')");
+  }
+  await evaluate('delete navigator.userAgentData');
+  console.log('Window controls: compact rows, persistent color, hover and keyboard glyphs, restore, and pointer pass-through passed');
   await waitFor("document.querySelectorAll('.question-outline-item').length === 8");
   const outlineGeometry=await evaluate(`(()=>{const rail=document.querySelector('.question-outline'),list=rail.querySelector('.question-outline-list'),item=rail.querySelector('.question-outline-item'),line=item.querySelector('.question-outline-line'),r=rail.getBoundingClientRect(),i=item.getBoundingClientRect(),l=line.getBoundingClientRect();return {rail:r.width,item:i.width,line:l.width,row:i.height,railPointer:getComputedStyle(rail).pointerEvents,listPointer:getComputedStyle(list).pointerEvents,itemPointer:getComputedStyle(item).pointerEvents}})()`);
   assert.equal(outlineGeometry.rail,84);
@@ -1878,6 +1895,10 @@ try {
     await pause(250);
     const screenshot = await call('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 470, height: 245, scale: 1 } });
     await fs.writeFile('/tmp/worldbase-windows-controls-refined.png', Buffer.from(screenshot.data, 'base64'));
+    await hoverElement("document.querySelector('.app-root .windows-controls')", false);
+    await waitFor(controlsVisible);
+    const hoverScreenshot = await call('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 470, height: 245, scale: 1 } });
+    await fs.writeFile('/tmp/worldbase-windows-controls-hover.png', Buffer.from(hoverScreenshot.data, 'base64'));
   }
   for (const collapsed of [true, false]) {
     const { frames, panelRadius } = await evaluate(`new Promise(resolve => {

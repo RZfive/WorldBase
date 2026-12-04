@@ -384,7 +384,7 @@ onMounted(() => {
 <style>.polish-full-sidebar {display:flex;width:260px;height:100%;background:var(--ui-canvas);}</style>
 <style>.polish-outline {position:relative;width:100%;height:100%;background:var(--ui-canvas);}.polish-outline-copy {position:absolute;right:30px;top:50%;transform:translateY(-50%);color:var(--ui-ink);user-select:text;}</style>
 <style>.icon-regression {display:flex;flex-wrap:wrap;gap:16px;padding:32px;align-content:start;background:var(--ui-canvas);height:100%;color:var(--ui-ink);}.svg-choice {font-size:24px;}.legacy-icon {font-size:13px;}.icon-user-content {width:100%;}</style>
-<style>.island-regression {--dock-width:56px;--dock-top-inset:86px;display:flex;position:relative;height:100%;background:var(--ui-canvas);}.island-body {flex:1;position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
+<style>.island-regression {--dock-width:56px;--dock-top-inset:32px;display:flex;position:relative;height:100%;background:var(--ui-canvas);}.island-body {flex:1;position:relative;height:100%;}.island-underlay {position:absolute;right:8px;top:8px;}</style>
 <style>.workspace-motion {position:relative;display:grid;grid-template-columns:minmax(640px,1fr) minmax(0,auto);height:100%;overflow:hidden;background:var(--ui-canvas);}.workspace-motion .motion-chat {grid-column:1;grid-row:1;min-width:0;overflow:hidden;}.motion-header,.motion-composer {width:100%;height:48px;background:var(--ui-composer);}.motion-text {margin:20px;}.motion-composer {position:absolute;bottom:0;width:inherit;}.workspace-motion .workspace-panel {grid-column:2;grid-row:1;justify-self:end;}</style>
 
 <style>

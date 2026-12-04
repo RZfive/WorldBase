@@ -244,7 +244,6 @@ function appInitial (app: RunningApp): string {
 @reference '../../../tailwind.css';
 
 .dock-bar {
-  /* The compact rail is independent of the wider window-control area. */
   --dock-slot-size: 40px;
   --dock-surface-size: 36px;
   --dock-icon-size: 20px;

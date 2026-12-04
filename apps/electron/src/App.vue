@@ -2759,7 +2759,7 @@ onUnmounted(() => {
   --dock-accent-soft: var(--app-accent-soft);
   --dock-accent-glow: var(--app-accent-glow);
   --dock-width: 56px;
-  --dock-top-inset: 86px;
+  --dock-top-inset: 32px;
   --app-frame-corner-radius: 16px;
   display: flex;
   position: relative;

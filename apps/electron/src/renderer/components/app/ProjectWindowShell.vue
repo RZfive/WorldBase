@@ -205,11 +205,6 @@ onUnmounted(() => {
   border-top: 1px solid var(--app-border);
 }
 
-.project-window-shell:has(> .titlebar-windows) .project-window-body {
-  margin-left: 40px;
-  border-left: 1px solid var(--app-border);
-}
-
 .project-window-frame {
   width: 100%;
   height: 100%;
