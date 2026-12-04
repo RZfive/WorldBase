@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
-import type { LocalAgentProfile } from '../../shared/local-agent-types.js'
+import type { LocalAgentProfile, LocalCliRunOptions } from '../../shared/local-agent-types.js'
 import type { LocalAgentRegistry } from './registry.js'
 import { parseLocalAgentCliLine } from './cli-parser.js'
 
@@ -9,7 +9,7 @@ const MAX_OUTPUT_CHARS = 24_000
 const MAX_STDERR_CHARS = 4_000
 const MAX_EVENT_CHARS = 1_000_000
 
-export interface LocalAgentRunRequest {
+export interface LocalAgentRunRequest extends LocalCliRunOptions {
   groupId: string
   agentId: string
   prompt: string
@@ -25,12 +25,15 @@ export interface LocalAgentRunResult {
   sessionId?: string
 }
 
-export function commandFor (profile: LocalAgentProfile, prompt: string, sessionId: string | undefined, allowWorkspaceWrites: boolean, contextDirectory?: string): { args: string[]; stdin?: string } {
+export function commandFor (profile: LocalAgentProfile, prompt: string, sessionId: string | undefined, allowWorkspaceWrites: boolean, contextDirectory?: string, options?: LocalCliRunOptions): { args: string[]; stdin?: string } {
+  const model = options?.modelId ? [`--model=${options.modelId}`] : []
+  const effort = options?.reasoningEffort
   if (profile.kind === 'codex') {
     return {
       args: [
         '-c', `sandbox_mode="${allowWorkspaceWrites ? 'workspace-write' : 'read-only'}"`,
         '-a', 'never', 'exec', ...(sessionId ? ['resume'] : []), '--json', '--skip-git-repo-check',
+        ...model, ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
         ...(sessionId ? ['--', sessionId] : []), '-'
       ],
       stdin: prompt
@@ -41,6 +44,7 @@ export function commandFor (profile: LocalAgentProfile, prompt: string, sessionI
       args: [
         '-p', '--output-format', 'stream-json', '--verbose', '--permission-prompts', 'none',
         '--permission-mode', allowWorkspaceWrites ? 'acceptEdits' : 'plan',
+        ...model, ...(effort ? [`--effort=${effort}`] : []),
         ...(contextDirectory ? ['--add-dir', contextDirectory] : []),
         ...(sessionId ? ['--resume', sessionId] : [])
       ],
@@ -50,6 +54,7 @@ export function commandFor (profile: LocalAgentProfile, prompt: string, sessionI
   return {
     args: [
       'run', '--format', 'json', '--dir', '.',
+      ...model, ...(effort ? [`--variant=${effort}`] : []),
       ...(allowWorkspaceWrites ? [] : ['--agent', 'plan']),
       ...(sessionId ? ['--session', sessionId] : []),
       '--', prompt
@@ -101,7 +106,7 @@ async function executeLocalAgent (
   previousSessionId: string | undefined,
   saveSession: (sessionId: string) => void
 ): Promise<LocalAgentRunResult> {
-  const command = commandFor(profile, request.prompt, previousSessionId, request.allowWorkspaceWrites, request.contextDirectory)
+  const command = commandFor(profile, request.prompt, previousSessionId, request.allowWorkspaceWrites, request.contextDirectory, request)
   const env = { ...process.env }
   if (profile.kind === 'opencode') {
     let permission: Record<string, unknown> = {}

@@ -752,6 +752,10 @@ export class RustHarnessClient {
     return await this.call('group.remove_local_worker', { logicalGroupId, workerId }) as { group: AgentGroupDefinition; removed: boolean }
   }
 
+  async updateRoomLocalWorker (logicalGroupId: string, workerId: string, kind: LocalAgentKind, options: RoomLocalWorkerOptions): Promise<{ group: AgentGroupDefinition; worker: RoomLocalWorker }> {
+    return await this.call('group.update_local_worker', { ...options, logicalGroupId, workerId, kind }) as { group: AgentGroupDefinition; worker: RoomLocalWorker }
+  }
+
   async clearRoomContext (logicalGroupId: string, conversationIds?: string[]): Promise<{ group: AgentGroupDefinition; previousContextId: string | null }> {
     return await this.call('group.clear_context', { logicalGroupId, conversationIds }) as { group: AgentGroupDefinition; previousContextId: string | null }
   }
@@ -1704,12 +1708,11 @@ export class RustHarnessClient {
       if (isNativeGroupMemberFrame && (frame.kind === 'done' || frame.kind === 'error')) {
         this.releaseNativeGroupMemberTools(sessionId, frame.streamId)
       }
-      // Child agents publish their own Done/Error events. They are not the
-      // native group terminal: the dispatcher publishes group_complete or
-      // group_error only after aggregation/board updates have finished.
+      // A group error reports the cause before Rust releases the round.
+      // Keep routing until the group's Done arrives after that cleanup.
       const terminalGroupDone = !isNativeGroupMemberFrame && frame.kind === 'done' &&
         (frame.stopReason === 'group_complete' || frame.stopReason === 'group_error')
-      if (terminalGroupDone || (!isNativeGroupMemberFrame && frame.kind === 'error')) {
+      if (terminalGroupDone) {
         this.completeSession(sessionId, groupId)
       }
       return

@@ -12,7 +12,7 @@ import type {
   OnlineGroupSendOptions,
   OnlineGroupState
 } from '../src/shared/online-group-types.js'
-import type { LocalAgentProfile, LocalAgentSessionSummary, RoomLocalWorker, RoomLocalWorkerOptions, RoomLocalWorkspace } from '../src/shared/local-agent-types.js'
+import type { LocalAgentProfile, LocalAgentSessionSummary, LocalCliModelCatalog, LocalCliRunOptions, RoomLocalWorker, RoomLocalWorkerOptions, RoomLocalWorkspace } from '../src/shared/local-agent-types.js'
 import type { AppAboutInfo, AppUpdateChannel, AppUpdateConfig, AppUpdateState, AppUpdateWebsiteKind } from '../src/shared/app-update-types.js'
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageContextMenuPayload, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationRequestEnvelope, PageAutomationResponseEnvelope } from '../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequestEnvelope, WorkspaceTabControlResponseEnvelope } from '../src/shared/workspace-control-types.js'
@@ -663,7 +663,10 @@ export interface ElectronAPI {
    * it by. It is refused if somebody in the group goes by it already; left
    * out, the Agent goes by the name it has on this machine.
    */
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroupState['groups'][number]>
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string, options?: LocalCliRunOptions) => Promise<OnlineGroupState['groups'][number]>
+  getOnlineGroupAgentSettings: (groupId: string, memberId: string) => Promise<import('../src/shared/online-group-types.js').OnlineGroupAgentSettings>
+  updateOnlineGroupAgent: (groupId: string, memberId: string, name: string, description: string, options?: LocalCliRunOptions) => Promise<OnlineGroupState['groups'][number]>
+  setOnlineGroupAgentGrants: (groupId: string, memberId: string, peerIds: string[]) => Promise<string[]>
   removeOnlineGroupAgent: (groupId: string, memberId: string) => Promise<OnlineGroupState['groups'][number]>
   sendOnlineGroupMessage: (groupId: string, content: string, files?: OnlineGroupFileInput[], options?: OnlineGroupSendOptions) => Promise<OnlineGroupSendResult>
   syncOnlineGroup: (groupId: string) => Promise<OnlineGroupState['groups'][number]>
@@ -682,11 +685,13 @@ export interface ElectronAPI {
   onOnlineGroupOpenRequested: (callback: (groupId: string) => void) => () => void
   onOnlineGroupsChanged: (callback: (event: OnlineGroupChangeEvent) => void) => () => void
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
+  getLocalCliModels: (agentId: string, groupId?: string) => Promise<LocalCliModelCatalog | null>
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => Promise<RoomLocalWorkspace>
   setRoomLocalWorkspace: (groupId: string, workspaceRoot: string, workspaceRootName?: string) => Promise<AgentGroupDefinition>
   joinLocalAgentGroup: (agentId: string, groupId: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   inviteRoomLocalWorker: (agentId: string, groupId: string, options: RoomLocalWorkerOptions) => Promise<{ worker: RoomLocalWorker; group: AgentGroupDefinition }>
   removeRoomLocalWorker: (groupId: string, workerId: string) => Promise<{ group: AgentGroupDefinition; removed: boolean }>
+  updateRoomLocalWorker: (groupId: string, workerId: string, options: RoomLocalWorkerOptions) => Promise<AgentGroupDefinition>
   listLocalAgentSessions: (agentId: string, workspaceRoot: string) => Promise<LocalAgentSessionSummary[]>
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   onAgentWorkspaceChanged: (callback: (event: { entity: 'agent' | 'group' | 'binding'; action: string; id?: string }) => void) => () => void
@@ -1032,8 +1037,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   acceptOnlineGroupInvitation: (invitationId, role) => ipcRenderer.invoke('onlineGroups:acceptInvitation', invitationId, role),
   declineOnlineGroupInvitation: (invitationId) => ipcRenderer.invoke('onlineGroups:declineInvitation', invitationId),
   decideOnlineGroupJoinRequest: (requestId, approved) => ipcRenderer.invoke('onlineGroups:decideJoinRequest', requestId, approved),
-  addOnlineGroupAgent: (groupId, agentId, role, description, name) => ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name),
+  addOnlineGroupAgent: (groupId, agentId, role, description, name, options) => options
+    ? ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name, options)
+    : ipcRenderer.invoke('onlineGroups:addAgent', groupId, agentId, role, description, name),
   removeOnlineGroupAgent: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:removeAgent', groupId, memberId),
+  getOnlineGroupAgentSettings: (groupId, memberId) => ipcRenderer.invoke('onlineGroups:getAgentSettings', groupId, memberId),
+  updateOnlineGroupAgent: (groupId, memberId, name, description, options) => ipcRenderer.invoke('onlineGroups:updateAgent', groupId, memberId, name, description, options),
+  setOnlineGroupAgentGrants: (groupId, memberId, peerIds) => ipcRenderer.invoke('onlineGroups:setAgentGrants', groupId, memberId, peerIds),
   sendOnlineGroupMessage: (groupId, content, files, options) => ipcRenderer.invoke('onlineGroups:sendMessage', groupId, content, files, options),
   setOnlineGroupMessageReaction: (groupId, messageId, emoji, active) => ipcRenderer.invoke('onlineGroups:setMessageReaction', groupId, messageId, emoji, active),
   markOnlineGroupMessagesRead: (groupId, messageIds) => ipcRenderer.invoke('onlineGroups:markMessagesRead', groupId, messageIds),
@@ -1058,11 +1068,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('onlineGroups:changed', listener)
   },
   discoverLocalAgents: () => ipcRenderer.invoke('localAgents:discover'),
+  getLocalCliModels: (agentId, groupId) => ipcRenderer.invoke('localAgents:models', agentId, groupId),
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => ipcRenderer.invoke('localAgents:roomWorkspace', groupId, taskDirectory, projectId),
   setRoomLocalWorkspace: (groupId: string, workspaceRoot: string, workspaceRootName?: string) => ipcRenderer.invoke('localAgents:setRoomWorkspace', groupId, workspaceRoot, workspaceRootName),
   joinLocalAgentGroup: (agentId: string, groupId: string) => ipcRenderer.invoke('localAgents:joinGroup', agentId, groupId),
   inviteRoomLocalWorker: (agentId: string, groupId: string, options: RoomLocalWorkerOptions) => ipcRenderer.invoke('localAgents:inviteWorker', agentId, groupId, options),
   removeRoomLocalWorker: (groupId: string, workerId: string) => ipcRenderer.invoke('localAgents:removeWorker', groupId, workerId),
+  updateRoomLocalWorker: (groupId: string, workerId: string, options: RoomLocalWorkerOptions) => ipcRenderer.invoke('localAgents:updateWorker', groupId, workerId, options),
   listLocalAgentSessions: (agentId: string, workspaceRoot: string) => ipcRenderer.invoke('localAgents:listSessions', agentId, workspaceRoot),
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => ipcRenderer.invoke('localAgents:resumeInGroup', agentId, groupId, sessionId, workspaceRoot),
   onAgentWorkspaceChanged: (callback: (event: { entity: 'agent' | 'group' | 'binding'; action: string; id?: string }) => void) => {

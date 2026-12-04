@@ -393,12 +393,36 @@ impl Shared {
         role: Option<&str>,
         description: Option<&str>,
         name: Option<&str>,
+        instance_key: Option<&str>,
     ) -> GroupResult<Value> {
-        let mut group = self.require_group(group_id)?;
+        let group = self.require_group(group_id)?;
         if group.human_of(&self.instance_id).is_none() {
             return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
         }
         let agent = self.resolve_agent(agent_id).await?;
+        let mut group = self.require_group(group_id)?;
+        if group.human_of(&self.instance_id).is_none() {
+            return Err(GroupError::forbidden(msg::NOT_A_MEMBER));
+        }
+        let instance_id = if let Some(key) = instance_key {
+            let kind = agent
+                .id
+                .strip_prefix("local_cli_")
+                .filter(|kind| matches!(*kind, "codex" | "claude" | "opencode"));
+            let Some(kind) = kind.filter(|_| {
+                agent.provider_id == "local-cli"
+                    && agent.id == agent_id
+                    && key.len() == 32
+                    && key
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            }) else {
+                return Err(GroupError::invalid("Invalid online CLI Agent instance."));
+            };
+            format!("local_worker_{kind}_{key}")
+        } else {
+            agent.id.clone()
+        };
         let identity = self.identity();
         let at = now_iso();
         let role = match role.filter(|role| !role.is_empty()) {
@@ -419,7 +443,15 @@ impl Shared {
         let name = name
             .filter(|name| !trim(name).is_empty())
             .map(|name| sanitize_str(name, AGENT_NAME_MAX));
-        let member_id = Member::agent_id_of(&identity.instance_id, &agent.id);
+        let member_id = Member::agent_id_of(&identity.instance_id, &instance_id);
+        if instance_key.is_some() && group.member_by_id(&member_id).is_some() {
+            return Err(GroupError::invalid(
+                "Online CLI Agent instance already exists.",
+            ));
+        }
+        if instance_key.is_some() && name.is_none() {
+            return Err(GroupError::invalid(msg::AGENT_NAME_UNUSABLE));
+        }
         if let Some(name) = &name {
             if normalize_mention_token(name).is_empty() {
                 return Err(GroupError::invalid(msg::AGENT_NAME_UNUSABLE));
@@ -439,7 +471,7 @@ impl Shared {
             tags: Vec::new(),
             access_role: AccessRole::Member,
             base_url: self.self_base_url(),
-            agent_id: Some(agent.id.clone()),
+            agent_id: Some(instance_id),
             // Tells peers this Agent is a command-line platform on its
             // owner's machine.
             agent_runtime: (agent.provider_id == "local-cli").then_some(AgentRuntime::LocalCli),
@@ -464,6 +496,43 @@ impl Shared {
         if let Some(fields) = view.as_object_mut() {
             fields.insert("deliveryErrors".to_string(), json!(delivery_errors));
         }
+        Ok(view)
+    }
+
+    pub(crate) async fn update_agent(
+        self: &Arc<Self>,
+        group_id: &str,
+        member_id: &str,
+        name: &str,
+        description: &str,
+    ) -> GroupResult<Value> {
+        let mut group = self.require_group(group_id)?;
+        let mut agent = self.owns_group_agent(&group, member_id)?.clone();
+        let name = sanitize_str(name, AGENT_NAME_MAX);
+        if normalize_mention_token(&name).is_empty() {
+            return Err(GroupError::invalid(msg::AGENT_NAME_UNUSABLE));
+        }
+        if agent.agent_name.as_deref() != Some(name.as_str())
+            && member_called(&group, &name, member_id).is_some()
+        {
+            return Err(GroupError::invalid(msg::AGENT_NAME_TAKEN));
+        }
+        let description = sanitize_str(description, AGENT_DESCRIPTION_MAX);
+        agent.agent_name = Some(name);
+        agent.agent_description = (!description.is_empty()).then_some(description);
+        agent.updated_at = now_iso();
+        if let Some(member) = group
+            .members
+            .iter_mut()
+            .find(|member| member.id == member_id)
+        {
+            *member = agent.clone();
+        }
+        let saved = self.persist(&group)?;
+        self.emit("member-updated", Some(&saved.id));
+        let delivery_errors = self.broadcast_member(&saved, agent, None).await;
+        let mut view = saved.view();
+        view["deliveryErrors"] = json!(delivery_errors);
         Ok(view)
     }
 
@@ -1092,7 +1161,39 @@ impl Shared {
         if other_waiting >= MAX_PENDING_DELEGATIONS {
             return Err(refused(to_peer::TOO_MANY_PENDING_DELEGATIONS));
         }
+        let target_owner = target.peer_id.clone();
+        if let Some(source) = value.get("sourceMessage") {
+            let source_id = source.get("id").and_then(Value::as_str);
+            if source_id.is_none()
+                || source.get("senderPeerId").and_then(Value::as_str) != Some(actor)
+                || source.get("groupId").and_then(Value::as_str) != Some(group_id)
+            {
+                return Err(refused(to_peer::MESSAGE_SENDER_MISMATCH));
+            }
+            if let Some(held) = group
+                .messages
+                .iter()
+                .find(|message| Some(message.id.as_str()) == source_id)
+            {
+                if held.sender_peer_id != actor {
+                    return Err(refused(to_peer::MESSAGE_SENDER_MISMATCH));
+                }
+            } else {
+                self.incoming_message(
+                    group_id,
+                    access_token,
+                    &json!({ "message": source }),
+                    actor,
+                )?;
+                group = self.require_token(group_id, access_token)?;
+            }
+        }
         let now = now_iso();
+        let standing_grant = text("fromAgentId").is_none_or(str::is_empty)
+            && value
+                .get("sourceMessage")
+                .is_none_or(|source| source.get("kind").and_then(Value::as_str) == Some("human"))
+            && self.has_agent_grant(&group, text("toAgentMemberId").unwrap_or_default(), actor);
         let mut delegation = Delegation {
             id: delegation_id.to_string(),
             group_id: group.id.clone(),
@@ -1108,7 +1209,7 @@ impl Shared {
             from_agent_name: None,
             to_agent_member_id: text("toAgentMemberId").unwrap_or_default().to_string(),
             to_agent_name: String::new(),
-            to_owner_peer_id: target.peer_id.clone(),
+            to_owner_peer_id: target_owner,
             task: sanitize_text(
                 value.get("task").unwrap_or(&Value::Null),
                 DELEGATION_TASK_MAX,
@@ -1116,16 +1217,30 @@ impl Shared {
             context: text("context")
                 .filter(|context| !context.is_empty())
                 .map(|context| sanitize_str(context, DELEGATION_CONTEXT_MAX)),
-            // A remote delegation always starts pending. Only the target
-            // owner's local approval may move it on.
-            status: DelegationStatus::PendingOwnerApproval,
+            status: if standing_grant {
+                DelegationStatus::Approved
+            } else {
+                DelegationStatus::PendingOwnerApproval
+            },
             created_at: text_or(value.get("createdAt"), 80, &now),
             updated_at: text_or(value.get("updatedAt"), 80, &now),
             // Whatever is sent along of these is kept, cut to what a decision
             // may carry, as it was.
-            decided_at: text("decidedAt").map(|text| cut(text, 80).to_string()),
-            result: text("result").map(|text| cut(text, DELEGATION_RESULT_MAX).to_string()),
-            error: text("error").map(|text| cut(text, DELEGATION_ERROR_MAX).to_string()),
+            decided_at: if standing_grant {
+                Some(now.clone())
+            } else {
+                text("decidedAt").map(|text| cut(text, 80).to_string())
+            },
+            result: if standing_grant {
+                None
+            } else {
+                text("result").map(|text| cut(text, DELEGATION_RESULT_MAX).to_string())
+            },
+            error: if standing_grant {
+                None
+            } else {
+                text("error").map(|text| cut(text, DELEGATION_ERROR_MAX).to_string())
+            },
         };
         delegation = delegation_at_its_time(&delegation);
         group.name_delegation_from_the_roster(&mut delegation);
@@ -1143,6 +1258,9 @@ impl Shared {
                 "a delegation was not found in the group right after it was stored",
             ));
         };
+        if standing_grant {
+            super::delegation::run_in_background(self, saved.id.clone(), kept.id.clone(), true);
+        }
         Ok(json!(kept))
     }
 

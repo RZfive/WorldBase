@@ -568,6 +568,8 @@ pub struct AgentDefinition {
     pub provider_id: Option<String>,
     #[serde(default)]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
     #[serde(default)]
     pub skill_ids: Vec<String>,
     #[serde(default = "default_agent_reasoning_strength")]
@@ -691,6 +693,10 @@ pub struct RoomLocalWorker {
     pub role: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub exit_after_task: bool,
 }

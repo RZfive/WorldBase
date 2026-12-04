@@ -94,17 +94,19 @@ impl Shared {
         context: &str,
         group_name: &str,
         group_id: &str,
+        standing_grant: bool,
     ) -> AgentRun {
-        let asking = self.host.request(
-            request::RUN_AGENT,
-            json!({
+        let mut input = json!({
                 "agentId": agent_id,
                 "task": task,
                 "context": context,
                 "groupName": group_name,
                 "groupId": group_id,
-            }),
-        );
+        });
+        if standing_grant {
+            input["standingGrant"] = json!(true);
+        }
+        let asking = self.host.request(request::RUN_AGENT, input);
         let answer = match tokio::time::timeout(AGENT_REQUEST_TIMEOUT, asking).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) | Err(_) => return AgentRun::Unanswered,
@@ -148,7 +150,7 @@ impl Shared {
         // Checked above: the row is one of this instance's Agents, so it names one.
         let agent_id = member.agent_id.clone().unwrap_or_default();
         match self
-            .run_agent(&agent_id, &text, &context, &group.name, &group.id)
+            .run_agent(&agent_id, &text, &context, &group.name, &group.id, false)
             .await
         {
             AgentRun::Said(reply) if !trim(&reply).is_empty() => {

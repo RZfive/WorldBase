@@ -168,6 +168,7 @@ pub(crate) struct State {
 pub(crate) struct QueuedDelegation {
     pub group_id: String,
     pub delegation_id: String,
+    pub standing_grant: bool,
 }
 
 /// How to open the groups of one instance.

@@ -55,6 +55,8 @@ function normalizeAgent (value: Partial<AgentDefinition>, existing?: AgentDefini
     systemPrompt: typeof value.systemPrompt === 'string' ? value.systemPrompt : (existing?.systemPrompt || ''),
     providerId: typeof value.providerId === 'string' && value.providerId.trim() ? value.providerId.trim() : existing?.providerId,
     modelId: typeof value.modelId === 'string' && value.modelId.trim() ? value.modelId.trim() : existing?.modelId,
+    temperature: value.temperature === null ? undefined : typeof value.temperature === 'number' && Number.isFinite(value.temperature)
+      ? Math.min(2, Math.max(0, value.temperature)) : existing?.temperature,
     reasoningStrength: value.reasoningStrength || existing?.reasoningStrength || 'medium',
     skillIds: normalizeUniqueStringArray(value.skillIds ?? existing?.skillIds ?? []),
     allowedTools: normalizeUniqueStringArray(value.allowedTools ?? existing?.allowedTools ?? []),

@@ -13,10 +13,11 @@ import type {
   OnlineGroupInboxItem,
   OnlineGroupMember
 } from '../../../../shared/online-group-types.js'
-import type { AgentDefinition, AgentGroupDefinition } from '../panel/types'
+import type { AgentDefinition, AgentGroupDefinition, AIExecutionAuthMode } from '../panel/types'
 import OnlineIdentityCard from './OnlineIdentityCard.vue'
 import GroupParticipantCounts from './GroupParticipantCounts.vue'
 import OnlineGroupTrustMark from './OnlineGroupTrustMark.vue'
+import GroupAgentSettingsDialog from './GroupAgentSettingsDialog.vue'
 import { countGroupMembers, GROUP_MEMBERS_FOLD_MS, GROUP_MEMBERS_WIDTH } from './group-members-state'
 import { forwarderLabel } from './online-group-trust'
 
@@ -28,6 +29,7 @@ const props = defineProps<{
   onlineIdentity?: OnlineGroupIdentity | null
   pendingApprovals?: OnlineGroupDelegation[]
   busy?: boolean
+  authMode?: AIExecutionAuthMode
   pendingAuthCount?: number
   onlineUserIds?: string[]
   /**
@@ -48,6 +50,10 @@ const emit = defineEmits<{
   (e: 'reject-delegation', delegationId: string): void
   (e: 'remove-agent', memberId: string): void
   (e: 'edit-identity'): void
+  (e: 'local-group-updated', group: AgentGroupDefinition): void
+  (e: 'local-agent-updated', agent: AgentDefinition): void
+  (e: 'online-group-updated'): void
+  (e: 'auth-mode-change', value: AIExecutionAuthMode): void
   (e: 'decide-join', requestId: string, approved: boolean): void
   /**
    * “添加 Agent” was pressed and the dialog for it is opening. Whether a
@@ -87,6 +93,8 @@ watch(collapsedAgentBranches, (value) => {
 }, { deep: true })
 
 const isOnline = computed(() => Boolean(props.group.online))
+const editing = ref<{ onlineMember?: OnlineGroupMember; agent?: AgentDefinition; worker?: RoomLocalWorker } | null>(null)
+watch(() => props.group.id, () => { editing.value = null })
 const selfPeerId = computed(() => props.group.online?.selfPeerId || props.onlineIdentity?.instanceId || '')
 
 const humanSections = computed(() => {
@@ -338,6 +346,9 @@ function openAgentPicker (): void {
                   >
                     <UiIcon :name="['failed', 'rejected'].includes(latestAgentDelegation(agent)!.status) ? 'alert' : 'clock'" />
                   </span>
+                  <UiButton v-if="isOwnAgent(agent)" variant="ghost" size="icon-xs" class="group-edit-agent" type="button"
+                    :title="$t('onlineGroups.agentSettings')" :aria-label="`${$t('onlineGroups.agentSettings')}: ${agent.agentName}`"
+                    @click="editing = { onlineMember: agent }"><UiIcon name="pencil" /></UiButton>
                   <UiButton variant="ghost" size="icon-xs" class="group-remove-agent" v-if="isOwnAgent(agent)" type="button" :title="$t('onlineGroups.remove')" :aria-label="`${$t('onlineGroups.remove')} ${agent.agentName}`" :disabled="busy" @click="emit('remove-agent', agent.id)">
                     <UiIcon name="trash" />
                   </UiButton>
@@ -372,6 +383,9 @@ function openAgentPicker (): void {
                   <div class="group-member-copy">
                     <strong :title="agent.name">{{ agent.name }}</strong>
                   </div>
+                  <UiButton variant="ghost" size="icon-xs" class="group-edit-agent" type="button"
+                    :title="$t('onlineGroups.agentSettings')" :aria-label="`${$t('onlineGroups.agentSettings')}: ${agent.name}`"
+                    @click="editing = { agent }"><UiIcon name="pencil" /></UiButton>
                 </div>
                 <div v-for="worker in localWorkers || []" :key="worker.id" class="group-agent-row">
                   <span class="group-member-avatar agent">⌘</span>
@@ -379,6 +393,9 @@ function openAgentPicker (): void {
                     <strong :title="roomLocalWorkerName(worker)">{{ roomLocalWorkerName(worker) }}</strong>
                   </div>
                   <span class="group-agent-kind" :title="worker.kind">{{ worker.kind }}</span>
+                  <UiButton variant="ghost" size="icon-xs" class="group-edit-agent" type="button"
+                    :title="$t('onlineGroups.agentSettings')" :aria-label="`${$t('onlineGroups.agentSettings')}: ${roomLocalWorkerName(worker)}`"
+                    @click="editing = { worker }"><UiIcon name="pencil" /></UiButton>
                 </div>
               </div>
             </div>
@@ -460,21 +477,23 @@ function openAgentPicker (): void {
         </section>
       </div>
     </div>
+    <GroupAgentSettingsDialog v-if="editing" :group="group" :online-group="onlineGroup" :auth-mode="authMode" v-bind="editing"
+      @close="editing = null" @group-changed="emit('local-group-updated', $event)"
+      @agent-changed="emit('local-agent-updated', $event)" @online-changed="emit('online-group-updated')"
+      @auth-mode-changed="emit('auth-mode-change', $event)" />
   </aside>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
-/*
- * Sized by a ceiling rather than a fixed width. The panel is the chat panel's
- * side column, and that column follows this ceiling: it shrinks with a narrow
- * window instead of being cut off, and goes to zero when the panel folds.
- */
 .group-members-panel {
+  --group-members-width: calc(v-bind(GROUP_MEMBERS_WIDTH) * 1px);
   /* Keep the heading's local z-index below sibling settings drawers. */
   isolation: isolate;
-  max-width: 292px;
+  contain: inline-size;
+  contain-intrinsic-inline-size: var(--group-members-width);
+  max-width: var(--group-members-width);
   min-width: 0;
   /*
    * A column flex box. The panel is a grid item stretched to the chat panel's
@@ -778,6 +797,10 @@ button:disabled {
 .group-agent-status-icon.running, .group-agent-status-icon.queued, .group-agent-status-icon.approved { color:var(--ui-primary); }
 .group-remove-agent, .group-remove-agent:hover { background:transparent; border:0; box-shadow:none; }
 .group-remove-agent { opacity:0; }
+.group-edit-agent, .group-edit-agent:hover { flex:none; background:transparent; border:0; box-shadow:none; }
+.group-edit-agent { opacity:0; }
+.group-agent-row:hover .group-edit-agent, .group-agent-row:focus-within .group-edit-agent { opacity:1; }
+@media (hover: none) { .group-edit-agent { opacity:1; } }
 .group-agent-row:hover .group-remove-agent, .group-agent-row:focus-within .group-remove-agent { opacity:1; }
 .group-members-panel .group-member-avatar { border:0; }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiButton from '../ui/button/Button.vue'
-import { computed } from 'vue'
+import UiIcon from '../ui/icon/UiIcon.vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
@@ -14,6 +15,78 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+type Position = { x: number; y: number }
+type DockEdge = 'left' | 'right'
+
+const bubbleSize = 40
+const bubbleInset = 12
+const snapDistance = 32
+const buttonRef = ref<InstanceType<typeof UiButton> | null>(null)
+const position = ref<Position | null>(null)
+const dragPosition = ref<Position | null>(null)
+const dockEdge = ref<DockEdge | null>(null)
+const visiblePosition = computed(() => dragPosition.value ?? position.value)
+const visibleDockEdge = computed(() => dragPosition.value ? null : dockEdge.value)
+let pointer: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null
+let suppressPointerClick = false
+
+function startDrag(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0 || pointer) return
+  const button = event.currentTarget as HTMLElement
+  const bounds = button.getBoundingClientRect()
+  pointer = {
+    id: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    offsetX: dockEdge.value === 'right' ? bubbleSize - (bounds.right - event.clientX) : event.clientX - bounds.left,
+    offsetY: event.clientY - bounds.top
+  }
+  suppressPointerClick = false
+  button.setPointerCapture(event.pointerId)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (!pointer || event.pointerId !== pointer.id) return
+  if (!dragPosition.value && Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 5) return
+
+  const area = (event.currentTarget as HTMLElement).parentElement!.getBoundingClientRect()
+  const horizontalRange = Math.max(1, area.width - bubbleSize)
+  const verticalRange = Math.max(1, area.height - bubbleSize - 2 * bubbleInset)
+  const left = event.clientX - area.left - pointer.offsetX
+  const top = event.clientY - area.top - pointer.offsetY - bubbleInset
+  dragPosition.value = {
+    x: Math.min(1, Math.max(0, left / horizontalRange)),
+    y: Math.min(1, Math.max(0, top / verticalRange))
+  }
+  suppressPointerClick = true
+}
+
+function finishDrag(event: PointerEvent) {
+  if (!pointer || event.pointerId !== pointer.id) return
+  if (dragPosition.value) {
+    moveDrag(event)
+    const button = event.currentTarget as HTMLElement
+    const horizontalRange = button.parentElement!.clientWidth - bubbleSize
+    const left = dragPosition.value.x * horizontalRange
+    const right = horizontalRange - left
+    dockEdge.value = Math.min(left, right) <= snapDistance ? (left <= right ? 'left' : 'right') : null
+    position.value = dragPosition.value
+  }
+  cancelDrag(event)
+}
+
+function cancelDrag(event: PointerEvent) {
+  if (pointer?.id !== event.pointerId) return
+  pointer = null
+  dragPosition.value = null
+}
+
+function openChat(event: MouseEvent) {
+  if (event.detail === 0 || !suppressPointerClick) emit('open')
+}
+
+defineExpose({ focus: () => buttonRef.value?.$el?.focus() })
 
 const bubbleState = computed(() => {
   if (props.pendingAuthCount > 0) return 'attention'
@@ -43,17 +116,28 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
 </script>
 
 <template>
-  <UiButton variant="ghost" size="row"
-    :class="['task-bubble', `task-bubble-${bubbleState}`]"
+  <UiButton ref="buttonRef" variant="ghost" size="icon-lg"
+    :class="['task-bubble', `task-bubble-${bubbleState}`, { 'is-dragging': dragPosition }]"
+    :data-dock-edge="visibleDockEdge"
+    :style="{
+      '--task-bubble-size': `${bubbleSize}px`,
+      '--task-bubble-inset': `${bubbleInset}px`,
+      '--task-bubble-left': visiblePosition ? `calc(${visiblePosition.x} * (100% - var(--task-bubble-size)))` : undefined,
+      '--task-bubble-y': visiblePosition?.y
+    }"
     type="button"
     :title="titleText"
     :aria-label="ariaText"
-    @click="emit('open')"
+    aria-expanded="false"
+    @pointerdown="startDrag"
+    @pointermove="moveDrag"
+    @pointerup="finishDrag"
+    @pointercancel="cancelDrag"
+    @lostpointercapture="cancelDrag"
+    @click="openChat"
   >
-    <span class="task-bubble-orb">
-      <span class="task-bubble-core">AI</span>
-      <span class="task-bubble-dot" aria-hidden="true"></span>
-    </span>
+    <UiIcon :name="visibleDockEdge ? 'chevron-right' : 'bot'" class="task-bubble-icon" />
+    <span class="task-bubble-dot" aria-hidden="true"></span>
   </UiButton>
 </template>
 
@@ -61,127 +145,88 @@ const ariaText = computed(() => t('appShell.aiStatusAria', { status: statusLabel
 @reference '../../../tailwind.css';
 
 .task-bubble {
+  --task-bubble-width: var(--task-bubble-size);
   position: absolute;
-  right: clamp(16px, 2.4vw, 30px);
-  bottom: clamp(16px, 2.8vw, 32px);
+  left: var(--task-bubble-left, calc(100% - var(--task-bubble-size) - var(--task-bubble-inset)));
+  top: calc(var(--task-bubble-inset) + var(--task-bubble-y, 1) * (100% - var(--task-bubble-size) - 2 * var(--task-bubble-inset)));
   z-index: 36;
-  width: 76px;
-  height: 76px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  @apply cursor-pointer;
-  transition: transform 0.16s ease, filter 0.16s ease;
+  width: var(--task-bubble-width);
+  height: var(--task-bubble-size);
+  border: 1px solid var(--app-border-strong);
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--app-text-strong);
+  background: var(--app-panel-strong);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: left 180ms ease-out, top 180ms ease-out, width 180ms ease-out, border-radius 180ms ease-out;
 }
 
-.task-bubble:hover {
-  transform: translateY(-2px);
-  filter: saturate(1.06);
+.task-bubble.is-dragging {
+  cursor: grabbing;
+  transition: none;
 }
 
-.task-bubble-orb {
-  position: relative;
-  width: 68px;
-  height: 68px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  @apply rounded-[50%]; corner-shape: round;
-  padding: 6px;
-  border: 1px solid color-mix(in srgb, var(--app-border-strong) 74%, transparent);
-  background: color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
-  box-shadow:
-    none;
+.task-bubble[data-dock-edge] {
+  --task-bubble-width: 24px;
 }
 
-.task-bubble-core {
-  width: 100%;
-  height: 100%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  @apply rounded-[50%] text-[length:0.9rem]; corner-shape: round;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  color: var(--task-bubble-ink, var(--app-text-strong));
-  background: var(--task-bubble-fill, linear-gradient(135deg, var(--app-accent), var(--app-accent-strong)));
-  box-shadow: none;
+.task-bubble[data-dock-edge='left'] {
+  left: 0;
+  border-radius: 0 10px 10px 0;
 }
 
-.task-bubble-orb::after {
-  content: '';
-  position: absolute;
-  inset: -4px;
-  border-radius: inherit;
-  border: 2px solid var(--task-bubble-ring, transparent);
-  opacity: 0;
+.task-bubble[data-dock-edge='right'] {
+  left: calc(100% - var(--task-bubble-width));
+  border-radius: 10px 0 0 10px;
+}
+
+.task-bubble[data-dock-edge='right'] .task-bubble-icon {
+  transform: rotate(180deg);
 }
 
 .task-bubble-dot {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
-  width: 14px;
-  height: 14px;
-  display: inline-flex;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 2px solid var(--app-panel-strong);
-  background: var(--task-bubble-dot, var(--app-text-muted));
-  box-shadow: none;
-}
-
-.task-bubble-idle {
-  --task-bubble-fill: linear-gradient(135deg, var(--app-panel), color-mix(in srgb, var(--app-panel-muted) 78%, var(--app-panel)));
-  --task-bubble-ink: var(--app-text-strong);
-  --task-bubble-dot: var(--app-text-muted);
-  --task-bubble-ring: transparent;
+  bottom: 4px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  translate: -50% 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--task-bubble-status, transparent);
 }
 
 .task-bubble-working {
-  --task-bubble-fill: linear-gradient(135deg, var(--app-accent), color-mix(in srgb, var(--app-accent-strong) 72%, var(--app-panel)));
-  --task-bubble-ink: var(--app-text-strong);
-  --task-bubble-dot: var(--app-accent-strong);
-  --task-bubble-ring: color-mix(in srgb, var(--app-accent-glow) 88%, transparent);
+  --task-bubble-status: var(--app-accent-strong);
 }
 
-.task-bubble-working .task-bubble-orb::after,
-.task-bubble-attention .task-bubble-orb::after {
-  animation: task-bubble-pulse 1.6s ease-out infinite;
-  opacity: 1;
+.task-bubble-working .task-bubble-dot,
+.task-bubble-attention .task-bubble-dot {
+  animation: task-bubble-pulse 1.6s ease-in-out infinite alternate;
 }
 
 .task-bubble-attention {
-  --task-bubble-fill: linear-gradient(135deg, #f59e0b, color-mix(in srgb, #b45309 78%, var(--app-panel)));
-  --task-bubble-ink: #fff7ed;
-  --task-bubble-dot: #fbbf24;
-  --task-bubble-ring: color-mix(in srgb, #f59e0b 34%, transparent);
+  --task-bubble-status: var(--app-warning-strong);
 }
 
 .task-bubble-ready {
-  --task-bubble-fill: linear-gradient(135deg, var(--app-success), color-mix(in srgb, var(--app-success) 58%, var(--app-panel)));
-  --task-bubble-ink: #f0fdf4;
-  --task-bubble-dot: var(--app-success);
-  --task-bubble-ring: transparent;
+  --task-bubble-status: var(--app-success);
 }
 
 @keyframes task-bubble-pulse {
-  0% {
-    transform: scale(0.94);
-    opacity: 0.72;
-  }
-
-  100% {
-    transform: scale(1.12);
-    opacity: 0;
-  }
+  to { opacity: 0.45; }
 }
 
-@media (max-width: 720px) {
+@media (prefers-reduced-motion: reduce) {
   .task-bubble {
-    right: 12px;
-    bottom: 12px;
+    transition: none;
+  }
+
+  .task-bubble .task-bubble-dot {
+    animation: none;
   }
 }
 </style>

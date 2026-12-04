@@ -5,7 +5,7 @@ import UiFloatingSurface from './renderer/components/ui/popover/FloatingSurface.
 import UiDialogFrame from './renderer/components/ui/dialog/DialogFrame.vue'
 import UiDialogSurface from './renderer/components/ui/dialog/DialogSurface.vue'
 import UiButton from './renderer/components/ui/button/Button.vue'
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, nextTick, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { computerUsePermissions } from './renderer/utils/computer-use-permissions'
@@ -348,6 +348,8 @@ const showAppChatBubble = computed(() => (
   && appChatPresentation.value === 'bubble'
   && Boolean(activeEmbeddedPageSurface.value)
 ))
+const pageChatBubbleRef = ref<InstanceType<typeof FloatingTaskBubble> | null>(null)
+const pageChatCollapseRef = ref<InstanceType<typeof UiButton> | null>(null)
 
 /** The visible app-view page (project or browser), which both own page tools. */
 const activeEmbeddedPageSurface = computed(() => {
@@ -1689,11 +1691,13 @@ function openPageChatOverlay () {
   launchpadPageChatActive.value = true
   appChatPresentation.value = 'overlay'
   hideDockCtx()
+  void nextTick(() => pageChatCollapseRef.value?.$el?.focus())
 }
 
 function collapsePageChatToBubble () {
   if (currentView.value !== 'app' || !activeEmbeddedProjectId.value || !activeEmbeddedPageSurface.value) return
   appChatPresentation.value = 'bubble'
+  void nextTick(() => pageChatBubbleRef.value?.focus())
 }
 
 function handleChatSurfaceStatusChange (status: ChatSurfaceStatusSummary) {
@@ -2331,8 +2335,17 @@ function runningAppsEqual (a: Map<string, RunningApp>, b: Map<string, RunningApp
   return true
 }
 
+const isWindowMaximized = ref(false)
+
+async function refreshWindowMaximized () {
+  isWindowMaximized.value = await window.electronAPI?.isMaximized?.().catch(() => false) ?? false
+}
+
 function minimizeWindow () { window.electronAPI?.minimizeWindow() }
-function maximizeWindow () { window.electronAPI?.maximizeWindow() }
+async function maximizeWindow () {
+  await window.electronAPI?.maximizeWindow()
+  await refreshWindowMaximized()
+}
 function closeWindow () { window.electronAPI?.closeWindow() }
 function onDocClickGlobal () { hideDockCtx() }
 function onVisibilityChangeGlobal () {
@@ -2341,6 +2354,8 @@ function onVisibilityChangeGlobal () {
 
 onMounted(async () => {
   if (!isStandaloneProjectWindow) {
+    window.addEventListener('resize', refreshWindowMaximized)
+    void refreshWindowMaximized()
     onlineGroupOpenRequestedCleanup = window.electronAPI?.onOnlineGroupOpenRequested?.((groupId) => {
       openChat()
       onlineGroupOpenRequest.value = { groupId }
@@ -2489,6 +2504,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', refreshWindowMaximized)
   stopThemeWatcher?.()
   if (runningAppsInterval) {
     clearInterval(runningAppsInterval)
@@ -2583,15 +2599,15 @@ onUnmounted(() => {
             </template>
           </div>
 
-          <div v-show="shouldMountChatShell" :class="['chat-shell', `chat-shell-${chatShellMode}`]">
+          <div id="page-operation-chat" v-show="shouldMountChatShell" :class="['chat-shell', `chat-shell-${chatShellMode}`]">
             <div class="chat-shell-body">
               <div v-if="chatShellMode === 'overlay' && activeEmbeddedPageSurface" class="chat-overlay-banner">
-                <div class="chat-overlay-banner-copy">
-                  <span class="chat-overlay-kicker">{{ $t('appShell.pageOperationChat') }}</span>
-                  <span class="chat-overlay-title">{{ activeEmbeddedPageSurface.title }}</span>
-                  <span class="chat-overlay-subtitle">{{ activeEmbeddedPageSurface.origin || activeEmbeddedPageSurface.url || $t('appShell.currentAppPage') }}</span>
-                </div>
-                <UiButton variant="secondary" size="sm" class="chat-overlay-collapse-btn" type="button" @click="collapsePageChatToBubble">{{ $t('appShell.collapseToBubble') }}</UiButton>
+                <UiIcon name="globe" class="chat-overlay-icon" />
+                <span class="chat-overlay-label">{{ $t('appShell.pageOperationChat') }}</span>
+                <span class="chat-overlay-title" :title="activeEmbeddedPageSurface.url || activeEmbeddedPageSurface.title">{{ activeEmbeddedPageSurface.title }}</span>
+                <UiButton ref="pageChatCollapseRef" variant="ghost" size="icon-xs" class="chat-overlay-collapse-btn" type="button" :aria-label="$t('appShell.collapseToBubble')" :title="$t('appShell.collapseToBubble')" @click="collapsePageChatToBubble">
+                  <UiIcon name="chevron-right" />
+                </UiButton>
               </div>
 
               <div class="chat-shell-panel">
@@ -2623,7 +2639,10 @@ onUnmounted(() => {
           </div>
 
           <FloatingTaskBubble
-            v-if="showAppChatBubble && activeEmbeddedPageSurface"
+            v-if="activeEmbeddedPageSurface"
+            v-show="showAppChatBubble"
+            ref="pageChatBubbleRef"
+            aria-controls="page-operation-chat"
             :is-loading="chatSurfaceStatus.isLoading || activeEmbeddedPageSurface.loading"
             :pending-auth-count="chatSurfaceStatus.pendingAuthCount"
             :active-todo-count="chatSurfaceStatus.activeTodoCount"
@@ -2723,6 +2742,7 @@ onUnmounted(() => {
         floating
         :view-label="titleViewLabel"
         :context-title="titleContextTitle"
+        :is-maximized="isWindowMaximized"
         @minimize="minimizeWindow"
         @maximize="maximizeWindow"
         @close="closeWindow"
@@ -2939,6 +2959,7 @@ onUnmounted(() => {
     radial-gradient(circle at top left, var(--app-shell-tint-1), transparent 32%),
     var(--app-panel-strong);
   box-shadow: none;
+  animation: page-chat-open 160ms ease-out;
 }
 
 .chat-shell-overlay .chat-shell-panel {
@@ -2963,55 +2984,40 @@ onUnmounted(() => {
 .chat-overlay-banner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
+  gap: 8px;
+  padding: 3px 6px 3px 12px;
   border-bottom: 1px solid var(--app-border);
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--app-accent-soft) 92%, transparent),
-      color-mix(in srgb, var(--app-shell-tint-2) 88%, transparent)
-    ),
-    var(--app-panel);
+  background: var(--app-panel);
 }
 
-.chat-overlay-banner-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.chat-overlay-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--app-accent-strong);
 }
 
-.chat-overlay-kicker,
-.chat-overlay-title,
-.chat-overlay-subtitle {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.chat-overlay-kicker {
-  @apply text-(--app-accent-strong) text-ui-caption font-bold uppercase;
-  letter-spacing: normal;
+.chat-overlay-label {
+  @apply text-(--app-text-strong) text-ui-caption font-semibold whitespace-nowrap;
 }
 
 .chat-overlay-title {
-  @apply text-(--app-text-strong) text-ui-body font-bold;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  @apply text-muted-foreground text-ui-caption text-ellipsis whitespace-nowrap;
 }
 
-.chat-overlay-subtitle {
-  @apply text-muted-foreground text-ui-caption;
+.chat-overlay-collapse-btn :deep(svg) {
+  rotate: 90deg;
 }
 
-.chat-overlay-collapse-btn {
-  flex-shrink: 0;
-  @apply cursor-pointer;
-  transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+@keyframes page-chat-open {
+  from { opacity: 0; translate: 0 5px; }
 }
 
-.chat-overlay-collapse-btn:hover {
-  transform: translateY(-1px);
+@media (prefers-reduced-motion: reduce) {
+  .chat-shell-overlay .chat-shell-body { animation: none; }
 }
 
 /* Embedded app view */
@@ -3192,15 +3198,6 @@ onUnmounted(() => {
 @media (max-width: 720px) {
   .chat-shell-overlay {
     padding: 10px 10px 14px;
-  }
-
-  .chat-overlay-banner {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .chat-overlay-collapse-btn {
-    width: 100%;
   }
 }
 </style>

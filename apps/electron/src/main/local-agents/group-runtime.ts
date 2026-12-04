@@ -1,5 +1,5 @@
 import type { AgentDefinition, AgentGroupDefinition } from '../../shared/agent-workspace-types.js'
-import type { RoomLocalWorkspace } from '../../shared/local-agent-types.js'
+import type { LocalCliRunOptions, RoomLocalWorkspace } from '../../shared/local-agent-types.js'
 import {
   isVerbatimRoomForward,
   normalizeMentionToken,
@@ -22,6 +22,7 @@ export interface LocalGroupRuntimeOptions {
   workspace?: RoomLocalWorkspace
   nativeGroupId: string
   agent: AgentDefinition
+  cliOptions?: LocalCliRunOptions
   userRequest: string
   registry?: LocalAgentRegistry | null
   authorizeWorkspace: () => Promise<void>
@@ -167,6 +168,8 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
           prompt,
           workspaceRoot,
           contextDirectory,
+          modelId: options.cliOptions?.modelId,
+          reasoningEffort: options.cliOptions?.reasoningEffort,
           allowWorkspaceWrites: true,
           abortSignal: signal,
           onEvent: event => {

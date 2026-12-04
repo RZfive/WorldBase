@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::text::{decode_base64, encode_base64, now_iso, sanitize_id};
@@ -42,6 +42,14 @@ pub(crate) struct Store {
     inbox_aside: Arc<Mutex<Aside>>,
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct AgentGrant {
+    pub agent_member_id: String,
+    pub agent_joined_at: String,
+    pub peer_id: String,
+    pub peer_joined_at: String,
+}
+
 /// What became of an inbox file that could not be read.
 #[derive(Debug, Default)]
 struct Aside {
@@ -53,6 +61,27 @@ struct Aside {
 }
 
 impl Store {
+    pub(crate) fn agent_grants(&self, group_id: &str) -> io::Result<Vec<AgentGrant>> {
+        let path = self.agent_grant_path(group_id);
+        match read_json(&path) {
+            Ok(value) => serde_json::from_value(value).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn save_agent_grants(
+        &self,
+        group_id: &str,
+        grants: &[AgentGrant],
+    ) -> io::Result<()> {
+        write_json_atomic(&self.agent_grant_path(group_id), &grants)
+    }
+
+    fn agent_grant_path(&self, group_id: &str) -> PathBuf {
+        self.groups_dir
+            .join(format!("{}.grants", sanitize_id(group_id)))
+    }
     /// Opens the directory, making the two subdirectories if they are not
     /// there yet.
     pub(crate) fn open(data_dir: &Path) -> io::Result<Self> {
@@ -177,6 +206,7 @@ impl Store {
         if fs::remove_file(self.group_path(&safe_id)).is_err() {
             return false;
         }
+        let _ = fs::remove_file(self.agent_grant_path(id));
         // The group is gone already: a cache that will not go must not fail
         // the delete.
         if let Err(error) = fs::remove_dir_all(self.attachment_dir(&safe_id)) {

@@ -69,7 +69,7 @@ const emit = defineEmits<{
       @drop="emit('dropFolder', $event)"
       @dragend="emit('dragend')"
     >
-      <UiButton variant="ghost" size="row" class="conv-folder-toggle" type="button" @click="emit('toggle')">
+      <UiButton variant="ghost" size="row" class="conv-folder-toggle" type="button" :aria-expanded="isExpanded" @click="emit('toggle')">
         <div class="conv-main conv-folder-main">
           <span class="conv-avatar-shell conversation conv-folder-avatar-shell">
             <svg class="conv-icon conversation" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -101,21 +101,9 @@ const emit = defineEmits<{
           </div>
         </div>
       </UiButton>
-      <div :class="['conv-folder-actions', { 'is-pinned': entry.isPinned }]">
-        <UiButton variant="ghost" size="icon-sm"
-          class="conv-folder-pin-btn"
-          :class="{ active: entry.isPinned }"
-          type="button"
-          :title="entry.isPinned ? $t('chatUi.unpin') : $t('chatUi.pinFolder')"
-          :aria-label="entry.isPinned ? $t('chatUi.unpin') : $t('chatUi.pinFolder')"
-          @click.stop="emit('togglePin')"
-        >
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M9.5 2.5L13.5 6.5L10.5 7.5L8.5 11.5L7 10L4.5 12.5L6 8.5L4.5 7L8.5 5L9.5 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-          </svg>
-        </UiButton>
-        <UiButton variant="ghost" size="icon-sm"
-          class="conv-folder-action-btn conv-folder-add-conv-btn"
+      <div class="conv-folder-actions">
+        <UiButton variant="ghost" size="icon-xs"
+          class="conv-folder-action-btn"
           type="button"
           :title="$t('chatUi.newConversationInFolder')"
           :aria-label="$t('chatUi.newConversationInFolder')"
@@ -125,18 +113,28 @@ const emit = defineEmits<{
             <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
           </svg>
         </UiButton>
-        <UiButton variant="ghost" size="icon-sm" class="conv-folder-action-btn" type="button" :title="$t('chatUi.ungroupFolderKeepConversations')" @click.stop="emit('ungroup')">
+        <UiButton variant="ghost" size="icon-xs" class="conv-folder-action-btn conv-folder-ungroup-btn" type="button" :title="$t('chatUi.ungroupFolderKeepConversations')" :aria-label="$t('chatUi.ungroupFolderKeepConversations')" @click.stop="emit('ungroup')">
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M3 4h10M5 4V3a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M6.5 7v4M9.5 7v4M4 4l.7 8.4a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </UiButton>
-      </div>
-      <UiButton variant="ghost" size="icon-sm" class="conv-folder-caret-btn" type="button" :title="$t('chatUi.expandCollapse')" @click.stop="emit('toggle')">
-        <span class="conv-folder-caret-shell" aria-hidden="true">
-          <svg class="conv-folder-caret" viewBox="0 0 16 16" fill="none">
-            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        <UiButton variant="ghost" size="icon-xs"
+          class="conv-folder-action-btn conv-folder-pin-btn"
+          type="button"
+          :title="entry.isPinned ? $t('chatUi.unpin') : $t('chatUi.pinFolder')"
+          :aria-label="entry.isPinned ? $t('chatUi.unpin') : $t('chatUi.pinFolder')"
+          :aria-pressed="entry.isPinned"
+          @click.stop="emit('togglePin')"
+        >
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M9.5 2.5L13.5 6.5L10.5 7.5L8.5 11.5L7 10L4.5 12.5L6 8.5L4.5 7L8.5 5L9.5 2.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
           </svg>
-        </span>
+        </UiButton>
+      </div>
+      <UiButton variant="ghost" size="icon-xs" class="conv-folder-caret-btn" type="button" :title="$t('chatUi.expandCollapse')" :aria-label="$t('chatUi.expandCollapse')" :aria-expanded="isExpanded" @click.stop="emit('toggle')">
+        <svg class="conv-folder-caret" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
       </UiButton>
     </div>
 
@@ -269,7 +267,9 @@ const emit = defineEmits<{
 .conv-folder-toggle {
   flex: 1;
   min-width: 0;
+  min-height: 28px;
   padding: 3px 4px 3px 8px;
+  background: transparent;
   @apply cursor-pointer;
 }
 
@@ -351,19 +351,6 @@ const emit = defineEmits<{
   max-width: 100%;
 }
 
-.conv-folder-caret-shell {
-  width: 22px;
-  height: 22px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
-  background: transparent;
-  @apply text-muted-foreground;
-  flex-shrink: 0;
-}
-
 .conv-folder-caret {
   width: 14px;
   height: 14px;
@@ -371,56 +358,31 @@ const emit = defineEmits<{
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Hover tools overlay the title tail instead of squeezing it — the folder
-   name keeps the full row width up to the caret, so long names stay readable.
-   Pinned rows keep their marker visible via an explicit bound class (:has()
-   proved unreliable here and once rendered the scrim without the buttons). */
 .conv-folder-actions {
-  position: absolute;
-  top: 50%;
-  right: 34px;
-  transform: translateY(-50%);
   display: flex;
   align-items: center;
   gap: 2px;
-  z-index: 2;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease;
 }
 
-.conv-folder-actions::before {
-  content: '';
-  position: absolute;
-  inset: -2px -1px;
-  @apply rounded-[999px] [background:var(--app-chat-list-raised)]; corner-shape: round;
-  opacity: 0;
-  transform: scale(0.9);
-  transform-origin: right center;
-  pointer-events: none;
-}
-
-.conv-folder-shell:hover .conv-folder-actions,
-.conv-folder-actions.is-pinned {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* The wide scrim only exists under a fully hovered toolbar; an idle pinned
-   marker shows just its own solid-circle icon, never an empty pill. */
-.conv-folder-shell:hover .conv-folder-actions::before {
-  opacity: 1;
-  transform: scale(1);
+.conv-folder-action-btn,
+.conv-folder-caret-btn {
+  width: 20px;
+  height: 22px;
+  background: transparent;
+  outline-offset: -2px;
 }
 
 .conv-folder-action-btn {
-  /* Above the absolutely-positioned scrim: positioned boxes paint over
-     in-flow content in the same stacking context. */
-  position: relative;
-  width: 20px;
-  @apply cursor-pointer;
-  display: inline-flex;
-  transition: background 0.16s ease, color 0.16s ease;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, color 0.16s ease;
+}
+
+.conv-folder-shell:hover .conv-folder-action-btn,
+.conv-folder-shell:focus-within .conv-folder-action-btn,
+.conv-folder-pin-btn[aria-pressed='true'] {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .conv-folder-action-btn svg {
@@ -428,41 +390,21 @@ const emit = defineEmits<{
   height: 13px;
 }
 
-.conv-folder-action-btn:hover {
+.conv-folder-action-btn:hover,
+.conv-folder-caret-btn:hover {
+  @apply text-ui-accent;
+}
+
+.conv-folder-ungroup-btn:hover {
   @apply text-(--app-danger);
 }
 
-/* "New conversation in folder" — same slot as the folder actions but accent-tinted. */
-.conv-folder-add-conv-btn:hover {
+.conv-folder-pin-btn[aria-pressed='true'] {
+  background: transparent;
   @apply text-ui-accent;
 }
 
-/* Pin toggle: inside the overlay; stays visible (accented) while pinned. */
-.conv-folder-pin-btn {
-  position: relative;
-  flex-shrink: 0;
-  width: 20px;
-  @apply cursor-pointer;
-  display: inline-flex;
-  transition: color 0.16s ease, background 0.16s ease;
-}
-
-.conv-folder-pin-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
-.conv-folder-pin-btn:hover {
-  @apply text-ui-accent;
-}
-
-.conv-folder-pin-btn.active {
-  @apply text-ui-accent;
-  /* Persistent marker without the hover scrim: solid circle so the title
-     underneath never bleeds through the icon. */
-}
-
-.conv-folder-pin-btn.active svg path {
+.conv-folder-pin-btn[aria-pressed='true'] svg path {
   fill: var(--app-accent);
 }
 
@@ -471,16 +413,7 @@ const emit = defineEmits<{
 }
 
 .conv-folder-caret-btn {
-  flex-shrink: 0;
-  width: 28px;
   margin-right: 2px;
-  @apply cursor-pointer;
-  display: inline-flex;
-}
-
-.conv-folder-caret-btn:hover .conv-folder-caret-shell {
-  border-color: color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
-  @apply text-foreground;
 }
 
 .conv-folder-rename-input {
@@ -529,7 +462,7 @@ const emit = defineEmits<{
 }
 
 @media (max-width: 880px) {
-  .conv-folder-actions {
+  .conv-folder-action-btn {
     opacity: 1;
     pointer-events: auto;
   }

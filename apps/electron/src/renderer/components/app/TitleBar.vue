@@ -36,13 +36,33 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const browser = navigator as Navigator & { userAgentData?: { platform?: string } }
+const isWindows = /^win/i.test(browser.userAgentData?.platform || browser.platform)
 
 const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') : t('appShell.maximize'))
 </script>
 
 <template>
-  <div class="titlebar" :class="{ floating: props.floating }">
-    <div class="titlebar-controls traffic-controls">
+  <div class="titlebar" :class="{ floating: props.floating, 'titlebar-windows': isWindows }">
+    <div v-if="isWindows" class="titlebar-controls windows-controls">
+      <UiButton variant="ghost" size="icon-xs" class="titlebar-windows-button minimize" type="button" @click="emit('minimize')" :title="$t('appShell.minimize')" :aria-label="$t('appShell.minimize')">
+        <svg class="size-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M1.5 6.5h9" />
+        </svg>
+      </UiButton>
+      <UiButton variant="ghost" size="icon-xs" class="titlebar-windows-button maximize" type="button" @click="emit('maximize')" :title="maximizeLabel" :aria-label="maximizeLabel">
+        <svg class="size-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+          <path v-if="props.isMaximized" data-glyph="restore" d="M3.5 3.5v-2h7v7h-2m-7-5h7v7h-7z" />
+          <rect v-else data-glyph="maximize" x="2.5" y="2.5" width="7" height="7" />
+        </svg>
+      </UiButton>
+      <UiButton variant="ghost" size="icon-xs" class="titlebar-windows-button close" type="button" @click.stop="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
+        <svg class="size-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="m2 2 8 8m0-8-8 8" />
+        </svg>
+      </UiButton>
+    </div>
+    <div v-else class="titlebar-controls traffic-controls">
       <UiButton variant="ghost" size="window" class="titlebar-traffic close" type="button" @click.stop="emit('close')" :title="$t('common.close')" :aria-label="$t('common.close')">
         <XIcon class="titlebar-traffic-glyph size-2.5" aria-hidden="true" />
       </UiButton>
@@ -206,6 +226,41 @@ const maximizeLabel = computed(() => props.isMaximized ? t('appShell.restore') :
 
 .traffic-controls {
   gap: 8px;
+}
+
+.windows-controls {
+  position: absolute;
+  top: 10px;
+  left: calc((var(--dock-width, 40px) - 32px) / 2);
+  flex-direction: column;
+  gap: 1px;
+  pointer-events: none;
+}
+
+.titlebar.floating .windows-controls::after {
+  content: '';
+  position: absolute;
+  inset: auto 6px -10px;
+  height: 1px;
+  background: var(--ui-stroke);
+}
+
+.titlebar-windows-button {
+  width: 32px;
+  height: 20px;
+  border-radius: var(--ui-radius-xs);
+  background: transparent;
+  color: var(--ui-muted);
+  pointer-events: auto;
+}
+
+.titlebar-windows-button:hover {
+  background: var(--ui-field);
+  color: var(--ui-ink);
+}
+
+.titlebar-windows-button.close:hover {
+  color: var(--app-danger);
 }
 
 .titlebar-platform {

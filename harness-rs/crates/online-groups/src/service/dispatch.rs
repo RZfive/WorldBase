@@ -148,12 +148,14 @@ impl Shared {
                 // Last, so that a window from before names could be given
                 // sends what it always did.
                 let name = args.optional_text(4, "name")?;
+                let instance_key = args.optional_text(5, "instanceKey")?;
                 self.add_agent(
                     &group_id,
                     &agent_id,
                     role.as_deref(),
                     description.as_deref(),
                     name.as_deref(),
+                    instance_key.as_deref(),
                 )
                 .await
             }
@@ -165,6 +167,24 @@ impl Shared {
                 let group_id = args.text(0, "groupId")?;
                 let member_id = args.text(1, "memberId")?;
                 self.remove_agent(&group_id, &member_id).await
+            }
+            "getAgentGrants" | "setAgentGrants" => {
+                let group_id = args.text(0, "groupId")?;
+                let member_id = args.text(1, "memberId")?;
+                let peers = if method == "setAgentGrants" {
+                    Some(args.list(2, "peerIds")?)
+                } else {
+                    None
+                };
+                Ok(json!(self.agent_grants(&group_id, &member_id, peers)?))
+            }
+            "updateAgent" => {
+                let group_id = args.text(0, "groupId")?;
+                let member_id = args.text(1, "memberId")?;
+                let name = args.text(2, "name")?;
+                let description = args.text(3, "description")?;
+                self.update_agent(&group_id, &member_id, &name, &description)
+                    .await
             }
             "setMessageReaction" => {
                 let group_id = args.text(0, "groupId")?;

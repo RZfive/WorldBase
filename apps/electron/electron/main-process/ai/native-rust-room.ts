@@ -346,6 +346,7 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
       group,
       nativeGroupId,
       agent,
+      cliOptions: workers.get(agent.id),
       workspace: localWorkspace,
       registry: input.localAgentRegistry,
       allowInvites,

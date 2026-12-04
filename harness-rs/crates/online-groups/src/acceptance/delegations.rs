@@ -123,6 +123,137 @@ fn all_in(context: &str, patterns: &[&str]) {
 }
 
 #[tokio::test]
+async fn a_dropped_mention_message_is_recovered_before_its_approval() {
+    let network = Network::new();
+    let owner = network.node_with(
+        "owner",
+        Arc::new(RecordingHost::with_agents(&[("agent_b", "Analyst B")])),
+    );
+    let peer = network.node("peer");
+    let group = group_on(&owner, json!({ "name": "Message recovery" })).await;
+    invite_into(&owner, &peer, &group, "Member").await;
+    owner.call("addAgent", json!([group, "agent_b"])).await;
+    let agent = agent_member(&owner, &group, "agent_b");
+    peer.wait_for("the invited Agent", || {
+        peer.the_group(&group).member_by_id(&agent.id).is_some()
+    })
+    .await;
+    let messages_path = Shared::group_path(&group, "/messages");
+    owner.channel.answer_next_under(
+        &messages_path,
+        503,
+        json!({ "error": "message delivery unavailable" }),
+    );
+    let content = "@Analyst B please recover this message";
+    let sent = peer.call("sendMessage", json!([group, content])).await;
+    assert_eq!(list(&sent, "deliveryErrors").len(), 1);
+    owner
+        .wait_for("the approval", || {
+            !owner.the_group(&group).delegations.is_empty()
+        })
+        .await;
+    let message = said_on(&owner, &group, content);
+    assert_eq!(message.id, text(&sent, "messageId"));
+    assert_eq!(message.sender_peer_id, peer.id());
+    assert_eq!(
+        hand_over(&owner, &group, &agent.id).status,
+        DelegationStatus::PendingOwnerApproval
+    );
+    assert!(owner.host.asked(request::RUN_AGENT).is_empty());
+}
+
+#[tokio::test]
+async fn standing_agent_grants_are_private_scoped_and_revocable() {
+    let network = Network::new();
+    let host = Arc::new(RecordingHost::with_agents(&[
+        ("agent_b", "Analyst B"),
+        ("agent_c", "Analyst C"),
+    ]));
+    host.answers(vec![Reply::Text("A reply".to_string())]);
+    let owner = network.node_with("owner", host.clone());
+    let peer = network.node("peer");
+    let other = network.node("other");
+    let group = group_on(&owner, json!({ "name": "Standing access" })).await;
+    invite_into(&owner, &peer, &group, "Member").await;
+    invite_into(&owner, &other, &group, "Member").await;
+    for agent_id in ["agent_b", "agent_c"] {
+        owner.call("addAgent", json!([group, agent_id])).await;
+    }
+    let agent = agent_member(&owner, &group, "agent_b");
+    let another_agent = agent_member(&owner, &group, "agent_c");
+    assert_eq!(
+        owner
+            .call("setAgentGrants", json!([group, agent.id, [peer.id()]]))
+            .await,
+        json!([peer.id()])
+    );
+    let reopened = crate::store::Store::open(&network.root().join("owner")).unwrap();
+    assert_eq!(reopened.agent_grants(&group).unwrap()[0].peer_id, peer.id());
+    assert!(!owner
+        .group_file(&group)
+        .to_string()
+        .contains("grantedPeerIds"));
+    assert_eq!(
+        owner
+            .call("getAgentGrants", json!([group, another_agent.id]))
+            .await,
+        json!([])
+    );
+
+    let create = |member: &Node, agent_id: &str, task: &str| {
+        json!([group, agent_id, task, null, member.id()])
+    };
+    let first = peer
+        .call("createDelegation", create(&peer, &agent.id, "Allowed"))
+        .await;
+    let first_id = text(&first, "delegation.id");
+    owner
+        .wait_for("the authorized reply", || {
+            delegated(&owner, &group, first_id).status == DelegationStatus::Completed
+        })
+        .await;
+    assert_eq!(
+        at(&host.asked(request::RUN_AGENT)[0], "standingGrant"),
+        &json!(true)
+    );
+
+    let ungranted = other
+        .call(
+            "createDelegation",
+            create(&other, &agent.id, "Needs approval"),
+        )
+        .await;
+    assert_eq!(
+        delegated(&owner, &group, text(&ungranted, "delegation.id")).status,
+        DelegationStatus::PendingOwnerApproval
+    );
+    let other_target = peer
+        .call(
+            "createDelegation",
+            create(&peer, &another_agent.id, "Different Agent"),
+        )
+        .await;
+    assert_eq!(
+        delegated(&owner, &group, text(&other_target, "delegation.id")).status,
+        DelegationStatus::PendingOwnerApproval
+    );
+    owner
+        .call("setAgentGrants", json!([group, agent.id, []]))
+        .await;
+    let revoked = peer
+        .call(
+            "createDelegation",
+            create(&peer, &agent.id, "After revocation"),
+        )
+        .await;
+    assert_eq!(
+        delegated(&owner, &group, text(&revoked, "delegation.id")).status,
+        DelegationStatus::PendingOwnerApproval
+    );
+    assert_eq!(host.asked(request::RUN_AGENT).len(), 1);
+}
+
+#[tokio::test]
 async fn a_task_from_another_instance_cannot_arrive_already_approved() {
     let network = Network::new();
     let owner = network.node_with(
@@ -583,6 +714,69 @@ async fn an_agent_that_names_another_of_the_same_owner_s_agents_hands_the_task_o
         .is_some_and(|result| result.contains("已接手")));
     // The answer names nobody else, so nothing further was handed over.
     assert_eq!(owner.the_group(&group).delegations.len(), 1);
+}
+
+#[tokio::test]
+async fn two_instances_of_one_cli_are_distinct_members_and_run_by_their_own_ids() {
+    let network = Network::new();
+    let host = Arc::new(RecordingHost::with_cards(&[cli_card(
+        "local_cli_codex",
+        "Codex CLI",
+    )]));
+    host.answers(vec![
+        Reply::Text("Reviewed".to_string()),
+        Reply::Text("Planned".to_string()),
+    ]);
+    let owner = network.node_with("owner", host.clone());
+    let peer = network.node("peer");
+    let group = group_on(&owner, json!({ "name": "Several Codex roles" })).await;
+    invite_into(&owner, &peer, &group, "Member").await;
+    let reviewer = "11111111111111111111111111111111";
+    let planner = "22222222222222222222222222222222";
+    let invite =
+        |label: &str, key: &str| json!([group, "local_cli_codex", null, "CLI role", label, key]);
+    owner.call("addAgent", invite("Reviewer", reviewer)).await;
+    owner.call("addAgent", invite("Planner", planner)).await;
+    let reviewer = agent_member(&owner, &group, &format!("local_worker_codex_{reviewer}"));
+    let planner = agent_member(&owner, &group, &format!("local_worker_codex_{planner}"));
+    assert_ne!(reviewer.id, planner.id);
+    peer.wait_for("both CLI rows", || {
+        let copy = peer.the_group(&group);
+        [&reviewer, &planner].into_iter().all(|row| {
+            copy.member_by_id(&row.id)
+                .is_some_and(|member| member.agent_runtime == Some(AgentRuntime::LocalCli))
+        })
+    })
+    .await;
+    assert_eq!(
+        owner
+            .refused(
+                "addAgent",
+                invite("Reviewer", "33333333333333333333333333333333"),
+                msg::AGENT_NAME_TAKEN
+            )
+            .await,
+        code::INVALID_ARGUMENT
+    );
+    for (row, question, reply) in [
+        (&reviewer, "@Reviewer check the draft", "Reviewed"),
+        (&planner, "@Planner plan the work", "Planned"),
+    ] {
+        say(&owner, &group, question).await;
+        owner
+            .wait_for("the reply from the addressed instance", || {
+                owner.the_group(&group).delegations.iter().any(|task| {
+                    task.to_agent_member_id == row.id && task.result.as_deref() == Some(reply)
+                })
+            })
+            .await;
+    }
+    let runs = host.asked(request::RUN_AGENT);
+    assert_eq!(runs[0]["agentId"], json!(reviewer.agent_id));
+    assert_eq!(runs[1]["agentId"], json!(planner.agent_id));
+    owner.call("removeAgent", json!([group, reviewer.id])).await;
+    assert!(owner.the_group(&group).member_by_id(&reviewer.id).is_none());
+    assert!(peer.the_group(&group).member_by_id(&planner.id).is_some());
 }
 
 #[tokio::test]

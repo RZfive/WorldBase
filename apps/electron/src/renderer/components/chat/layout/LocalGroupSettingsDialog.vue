@@ -15,6 +15,8 @@ import {
   type RoomLocalWorkspace
 } from '../../../../shared/local-agent-types'
 import type { AIExecutionAuthMode } from '../panel/types'
+import CliAgentInviteDialog from './CliAgentInviteDialog.vue'
+import CliAgentModelFields from './CliAgentModelFields.vue'
 import { useDrawerDismiss } from './use-drawer-dismiss'
 
 const props = defineProps<{
@@ -39,13 +41,16 @@ const { t } = useI18n()
 // The drawer has no backdrop — the chat beside it stays usable — so a press
 // that starts and ends outside of it (or Escape) is what folds it away.
 const drawerEl = ref<HTMLElement | null>(null)
-useDrawerDismiss(drawerEl, () => props.open, () => emit('close'))
+const inviteOpen = ref(false)
+useDrawerDismiss(drawerEl, () => props.open && !inviteOpen.value, () => emit('close'))
 const workspace = ref<RoomLocalWorkspace | null>(null)
 const profiles = ref<LocalAgentProfile[]>([])
 const selectedAgentId = ref('')
 const role = ref('')
 const instructions = ref('')
 const exitAfterTask = ref(false)
+const modelId = ref('')
+const reasoningEffort = ref('')
 const loadingWorkspace = ref(false)
 const discovering = ref(false)
 const joining = ref(false)
@@ -53,6 +58,7 @@ const pickingFolder = ref(false)
 const removingWorkerId = ref('')
 const workspaceError = ref('')
 const agentError = ref('')
+const inviteError = ref('')
 const feedback = ref('')
 let active = true
 let workspaceRequest = 0
@@ -71,13 +77,15 @@ const busy = computed(() => (
   || pickingFolder.value
   || Boolean(removingWorkerId.value)
 ))
+const canOpenInvite = computed(() => Boolean(props.group && !joining.value))
 const canJoin = computed(() => Boolean(
-  workspace.value?.source === 'group'
+  inviteOpen.value
+  && workspace.value?.source === 'group'
+  && !props.running
+  && !busy.value
   && selectedProfile.value?.available
   && role.value.trim()
   && !/[@＠]/u.test(role.value)
-  && !props.running
-  && !busy.value
 ))
 const workspaceLabel = computed(() => {
   if (workspace.value?.source === 'group') return t('localGroupSettings.folderSourceGroup')
@@ -158,30 +166,48 @@ async function discoverAgents (): Promise<void> {
 }
 
 async function joinAgent (): Promise<void> {
-  if (!props.group || !canJoin.value) return
+  const joiningGroup = props.group
+  if (!joiningGroup || !canJoin.value) return
   joining.value = true
-  agentError.value = ''
+  inviteError.value = ''
   feedback.value = ''
   try {
     const { worker, group } = await (await desktopApi()).inviteRoomLocalWorker(
       selectedAgentId.value,
-      props.group.id,
+      joiningGroup.id,
       {
         role: role.value.trim(),
         instructions: instructions.value.trim(),
-        exitAfterTask: exitAfterTask.value
+        exitAfterTask: exitAfterTask.value,
+        ...(modelId.value.trim() ? { modelId: modelId.value.trim() } : {}),
+        ...(reasoningEffort.value.trim() ? { reasoningEffort: reasoningEffort.value.trim() } : {})
       }
     )
     if (!active) return
-    feedback.value = t('localGroupSettings.agentJoined', { name: roomLocalWorkerName(worker) })
-    role.value = ''
-    instructions.value = ''
+    if (props.open && props.group?.id === joiningGroup.id) {
+      feedback.value = t('localGroupSettings.agentJoined', { name: roomLocalWorkerName(worker) })
+      inviteOpen.value = false
+    }
     emit('changed', group)
   } catch (error) {
-    agentError.value = error instanceof Error ? error.message : String(error)
+    if (props.open && props.group?.id === joiningGroup.id) {
+      inviteError.value = error instanceof Error ? error.message : String(error)
+    }
   } finally {
     joining.value = false
   }
+}
+
+function openInvite (): void {
+  if (!canOpenInvite.value) return
+  role.value = ''
+  instructions.value = ''
+  exitAfterTask.value = false
+  modelId.value = ''
+  reasoningEffort.value = ''
+  inviteError.value = ''
+  inviteOpen.value = true
+  void discoverAgents()
 }
 
 async function removeWorker (worker: RoomLocalWorker): Promise<void> {
@@ -209,18 +235,23 @@ function setAuthMode (value: AIExecutionAuthMode): void {
 function seed (): void {
   if (!props.open || !props.group) return
   feedback.value = ''
-  agentError.value = ''
   workspaceError.value = ''
   void loadWorkspace()
-  void discoverAgents()
 }
 
 watch(() => props.open, (open) => {
   if (open) seed()
+  else inviteOpen.value = false
 }, { immediate: true })
 
 watch(() => props.group?.id, () => {
+  inviteOpen.value = false
   if (props.open) seed()
+})
+
+watch(selectedAgentId, () => {
+  modelId.value = ''
+  reasoningEffort.value = ''
 })
 
 watch(() => [props.taskDirectory, props.targetProjectId], () => {
@@ -293,7 +324,7 @@ onBeforeUnmount(() => {
             <span v-else>{{ $t('localGroupSettings.noFolder') }}</span>
           </div>
           <p
-            v-if="workspace && workspace.source !== 'group' && !loadingWorkspace"
+            v-if="workspace?.source !== 'group' && !loadingWorkspace"
             class="local-group-settings-note"
           >
             {{ $t('localGroupSettings.folderRequired') }}
@@ -329,78 +360,11 @@ onBeforeUnmount(() => {
         <section class="local-group-settings-section">
           <div class="local-group-settings-section-head">
             <h3>{{ $t('localGroupSettings.inviteAgent') }}</h3>
-            <UiButton variant="ghost" size="sm"
-              type="button"
-              class="local-group-settings-link"
-              :disabled="discovering || busy"
-              @click="discoverAgents"
-            >
-              {{ $t('localGroupSettings.refresh') }}
+            <UiButton variant="default" size="sm" type="button" :disabled="!canOpenInvite" @click="openInvite">
+              {{ $t('localGroupSettings.openInvite') }}
             </UiButton>
           </div>
           <p class="local-group-settings-hint">{{ $t('localGroupSettings.inviteAgentHint') }}</p>
-
-          <p v-if="discovering" class="local-group-settings-note" role="status">
-            {{ $t('localGroupSettings.discovering') }}
-          </p>
-          <p v-else-if="!availableProfiles.some(profile => profile.available)" class="local-group-settings-note">
-            {{ $t('localGroupSettings.noAgents') }}
-          </p>
-          <div v-else class="local-group-settings-agent-list" role="radiogroup" :aria-label="$t('localGroupSettings.installedAgents')">
-            <label
-              v-for="profile in availableProfiles"
-              :key="profile.agentId"
-              class="local-group-settings-agent"
-              :class="{ selected: selectedAgentId === profile.agentId, unavailable: !profile.available }"
-            >
-              <span class="local-group-settings-agent-icon" aria-hidden="true">⌘</span>
-              <span>
-                <strong>{{ profile.name }}</strong>
-                <small>{{ profile.version || $t(profile.available ? 'chatUi.roomAgentInstalled' : 'settings.agentWorkspace.localAgentNotFound') }}</small>
-              </span>
-              <UiRadio as-child><input
-                v-model="selectedAgentId"
-                type="radio"
-                name="local-group-settings-agent"
-                :value="profile.agentId"
-                :disabled="!profile.available || busy || running"
-              /></UiRadio>
-            </label>
-          </div>
-
-          <div v-if="selectedAgentId" class="local-group-settings-invite-form">
-            <label>
-              <span>{{ $t('localGroupSettings.role') }}</span>
-              <UiInput as-child><input
-                v-model="role"
-                maxlength="48"
-                :disabled="busy || running"
-                :placeholder="$t('localGroupSettings.rolePlaceholder')"
-              /></UiInput>
-            </label>
-            <label>
-              <span>{{ $t('localGroupSettings.instructions') }}</span>
-              <UiTextarea as-child><textarea
-                v-model="instructions"
-                rows="2"
-                maxlength="2000"
-                :disabled="busy || running"
-                :placeholder="$t('localGroupSettings.instructionsPlaceholder')"
-              /></UiTextarea>
-            </label>
-            <label class="local-group-settings-checkbox">
-              <UiCheckbox as-child><input v-model="exitAfterTask" type="checkbox" :disabled="busy || running" /></UiCheckbox>
-              {{ $t('localGroupSettings.exitAfterTask') }}
-            </label>
-            <UiButton variant="default" size="sm"
-              type="button"
-              class="local-group-settings-primary"
-              :disabled="!canJoin"
-              @click="joinAgent"
-            >
-              {{ joining ? $t('localGroupSettings.adding') : $t('localGroupSettings.addAgent') }}
-            </UiButton>
-          </div>
           <p v-if="agentError" class="local-group-settings-error" role="alert">{{ agentError }}</p>
           <p v-if="feedback" class="local-group-settings-success" role="status">{{ feedback }}</p>
 
@@ -417,7 +381,7 @@ onBeforeUnmount(() => {
               <span class="local-group-settings-agent-icon" aria-hidden="true">⌘</span>
               <span>
                 <strong>{{ roomLocalWorkerName(worker) }}</strong>
-                <small>{{ worker.kind }} · {{ $t(worker.exitAfterTask ? 'chatUi.roomWorkerAutoExit' : 'chatUi.roomWorkerStays') }}</small>
+                <small>{{ [worker.kind, worker.modelId, worker.reasoningEffort, $t(worker.exitAfterTask ? 'chatUi.roomWorkerAutoExit' : 'chatUi.roomWorkerStays')].filter(Boolean).join(' · ') }}</small>
               </span>
               <UiButton variant="ghost" size="sm"
                 type="button"
@@ -440,6 +404,71 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </Transition>
+
+  <CliAgentInviteDialog
+    :open="open && inviteOpen"
+    :title="$t('localGroupSettings.inviteAgent')"
+    :subtitle="group?.name"
+    :busy="joining"
+    @close="inviteOpen = false"
+    @submit="joinAgent"
+  >
+    <div v-if="workspace?.source !== 'group' || props.running" class="local-group-settings-invite-form">
+      <p v-if="props.running" class="local-group-settings-note">{{ $t('localGroupSettings.runningHint') }}</p>
+      <div v-else class="local-group-settings-section-head">
+        <p class="local-group-settings-note">{{ $t('localGroupSettings.folderRequired') }}</p>
+        <UiButton variant="secondary" size="sm" type="button" :disabled="pickingFolder || loadingWorkspace" @click="chooseWorkspace">
+          {{ $t(pickingFolder ? 'localGroupSettings.changingFolder' : 'localGroupSettings.chooseFolder') }}
+        </UiButton>
+      </div>
+      <p v-if="workspaceError" class="local-group-settings-error" role="alert">{{ workspaceError }}</p>
+    </div>
+    <div class="local-group-settings-agent-list">
+      <div class="local-group-settings-section-head">
+        <strong>{{ $t('localGroupSettings.installedAgents') }}</strong>
+        <UiButton variant="ghost" size="sm" type="button" :disabled="discovering || joining" @click="discoverAgents">
+          {{ $t('localGroupSettings.refresh') }}
+        </UiButton>
+      </div>
+      <p v-if="discovering" class="local-group-settings-note" role="status">{{ $t('localGroupSettings.discovering') }}</p>
+      <p v-else-if="!availableProfiles.some(profile => profile.available)" class="local-group-settings-note">{{ $t('localGroupSettings.noAgents') }}</p>
+      <div v-else class="local-group-settings-agent-list" role="radiogroup" :aria-label="$t('localGroupSettings.installedAgents')">
+        <label v-for="profile in availableProfiles" :key="profile.agentId" class="local-group-settings-agent"
+          :class="{ selected: selectedAgentId === profile.agentId, unavailable: !profile.available }">
+          <span class="local-group-settings-agent-icon" aria-hidden="true">⌘</span>
+          <span>
+            <strong>{{ profile.name }}</strong>
+            <small>{{ profile.version || $t(profile.available ? 'chatUi.roomAgentInstalled' : 'settings.agentWorkspace.localAgentNotFound') }}</small>
+          </span>
+          <UiRadio as-child><input v-model="selectedAgentId" type="radio" name="local-group-settings-agent" :value="profile.agentId" :disabled="!profile.available || busy || running" /></UiRadio>
+        </label>
+      </div>
+    </div>
+    <p v-if="agentError || inviteError" class="local-group-settings-error" role="alert">{{ inviteError || agentError }}</p>
+    <div v-if="selectedProfile?.available" class="local-group-settings-invite-form">
+      <label class="local-group-settings-field">
+        <span>{{ $t('localGroupSettings.role') }}</span>
+        <UiInput v-model="role" maxlength="48" :disabled="busy || running" :placeholder="$t('localGroupSettings.rolePlaceholder')" />
+      </label>
+      <CliAgentModelFields v-model:model-id="modelId" v-model:reasoning-effort="reasoningEffort" :key="selectedProfile.agentId"
+        :agent-id="selectedProfile.agentId" :kind="selectedProfile.kind" :group-id="group?.id"
+        :workspace-root="workspace?.source === 'group' ? workspace.path : undefined" :disabled="busy || running" />
+      <label class="local-group-settings-field">
+        <span>{{ $t('localGroupSettings.instructions') }}</span>
+        <UiTextarea v-model="instructions" rows="2" maxlength="2000" :disabled="busy || running" :placeholder="$t('localGroupSettings.instructionsPlaceholder')" />
+      </label>
+      <label class="local-group-settings-checkbox">
+        <UiCheckbox as-child><input v-model="exitAfterTask" type="checkbox" :disabled="busy || running" /></UiCheckbox>
+        {{ $t('localGroupSettings.exitAfterTask') }}
+      </label>
+    </div>
+    <template #actions>
+      <UiButton variant="secondary" size="sm" type="button" :disabled="joining" @click="inviteOpen = false">{{ $t('common.cancel') }}</UiButton>
+      <UiButton variant="default" size="sm" type="submit" :disabled="!canJoin">
+        {{ joining ? $t('localGroupSettings.adding') : $t('localGroupSettings.addAgent') }}
+      </UiButton>
+    </template>
+  </CliAgentInviteDialog>
 </template>
 
 <style scoped>
@@ -682,39 +711,19 @@ onBeforeUnmount(() => {
 .local-group-settings-invite-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 2px;
-  padding: 10px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-muted)];
+  gap: 12px;
 }
-.local-group-settings-invite-form label:not(.local-group-settings-checkbox) {
+.local-group-settings-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  @apply text-(--app-text-faint) text-ui-caption;
-}
-.local-group-settings-invite-form input:not([type='checkbox']),
-.local-group-settings-invite-form textarea {
-  box-sizing: border-box;
-  width: 100%;
-}
-.local-group-settings-invite-form textarea {
-  resize: vertical;
+  @apply text-ui-caption font-medium;
 }
 .local-group-settings-checkbox {
   display: flex;
   align-items: center;
   gap: 6px;
   @apply text-muted-foreground text-ui-caption;
-}
-.local-group-settings-primary {
-  align-self: flex-end;
-  @apply cursor-pointer;
-}
-.local-group-settings-primary:disabled {
-  opacity: 0.42;
-  @apply cursor-default;
 }
 .local-group-settings-error,
 .local-group-settings-success {

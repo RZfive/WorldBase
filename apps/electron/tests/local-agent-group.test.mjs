@@ -10,9 +10,11 @@ import { RustHarnessClient } from '../electron/main-process/rust-harness-client.
 import { mainState } from '../electron/main-process/state.ts'
 import { parseLocalAgentCliLine } from '../src/main/local-agents/cli-parser.ts'
 import { localAgentDefinition } from '../src/main/local-agents/catalog.ts'
+import { readLocalCliModels } from '../src/main/local-agents/default-model.ts'
 import { LocalAgentRegistry } from '../src/main/local-agents/registry.ts'
 import { prepareRoomLocalWorkspace, resolveRoomLocalWorkspace } from '../src/main/local-agents/room-workspace.ts'
-import { runLocalAgent } from '../src/main/local-agents/runtime.ts'
+import { commandFor, runLocalAgent } from '../src/main/local-agents/runtime.ts'
+import { onlineGroupCliSessionKey, readOnlineGroupCliOptions, releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent, saveOnlineGroupCliOptions } from '../src/main/local-agents/online-group-runtime.ts'
 import { inviteRoomLocalWorker, removeRoomLocalWorker, setRoomLocalWorkspace } from '../src/main/local-agents/service.ts'
 import { findGroupMentionQuery } from '../src/shared/group-mentions.ts'
 import { roomLocalWorkerName } from '../src/shared/local-agent-types.ts'
@@ -68,6 +70,80 @@ test('CLI parsers identify sessions, tool events and failure results', () => {
   assert.equal(claude.thinking, 'Check the input')
   assert.equal(claude.text, 'Result')
   assert.equal(parseLocalAgentCliLine('opencode', '{"type":"reasoning","part":{"text":"Inspect dependencies"}}').thinking, 'Inspect dependencies')
+})
+
+test('CLI model and effort overrides are used on fresh and resumed runs', () => {
+  const flags = {
+    codex: ['-c', 'model_reasoning_effort="high"'],
+    claude: ['--effort=high'],
+    opencode: ['--variant=high']
+  }
+  for (const [kind, expected] of Object.entries(flags)) {
+    for (const sessionId of [undefined, 'saved-session']) {
+      const options = { modelId: 'provider/test-model', reasoningEffort: 'high' }
+      const { args } = commandFor({ kind }, 'Review this', sessionId, false, undefined, options)
+      const modelIndex = args.indexOf('--model=provider/test-model')
+      assert.ok(modelIndex >= 0)
+      assert.deepEqual(args.slice(modelIndex + 1, modelIndex + 1 + expected.length), expected)
+      assert.ok(args.indexOf('--') === -1 || modelIndex < args.indexOf('--'))
+    }
+  }
+})
+
+test('online group CLI settings stay local to a group and reach its read-only run', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+cat >/dev/null
+printf '%s\n' "$@" > argv
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
+`)
+  const groupId = 'online-configured'
+  const agentId = 'local_cli_codex'
+  const options = { modelId: 'review-model', reasoningEffort: 'high' }
+  saveOnlineGroupCliOptions(root, groupId, agentId, options)
+  assert.throws(() => saveOnlineGroupCliOptions(root, groupId, agentId, { reasoningEffort: 'unsupported' }))
+  assert.deepEqual(readOnlineGroupCliOptions(root, groupId, agentId), options)
+  assert.deepEqual(readOnlineGroupCliOptions(root, 'online-other', agentId), {})
+  assert.deepEqual(readOnlineGroupCliOptions(root, groupId, 'local_cli_claude'), {})
+  assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId, task: 'Review', context: '' }, registry, root), 'Done')
+  const args = fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', groupId, agentId, 'argv'), 'utf8')
+  assert.match(args, /sandbox_mode="read-only"/)
+  assert.match(args, /--model=review-model\n-c\nmodel_reasoning_effort="high"/)
+  releaseOnlineGroupCliRuntime(groupId, registry, root)
+  assert.deepEqual(readOnlineGroupCliOptions(root, groupId, agentId), {})
+})
+
+test('two online instances of the same CLI keep independent models and sessions', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+cat >/dev/null
+printf '%s\n' "$@" > argv
+printf '{"type":"thread.started","thread_id":"%s"}\n' "\${PWD##*/}"
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
+`)
+  const groupId = 'online-multi-cli'
+  const reviewer = `local_worker_codex_${'a'.repeat(32)}`
+  const planner = `local_worker_codex_${'b'.repeat(32)}`
+  saveOnlineGroupCliOptions(root, groupId, 'local_cli_codex', { modelId: 'legacy-model' })
+  const entries = [
+    { agentId: reviewer, modelId: 'review-model', reasoningEffort: 'high' },
+    { agentId: planner, modelId: 'plan-model', reasoningEffort: 'low' }
+  ]
+  for (const { agentId, ...options } of entries) saveOnlineGroupCliOptions(root, groupId, agentId, options)
+  const run = (agentId) => runOnlineGroupLocalAgent({ groupId, agentId, task: 'Review', context: '' }, registry, root)
+  assert.deepEqual(await Promise.all(entries.map(({ agentId }) => run(agentId))), ['Done', 'Done'])
+  for (const { agentId, modelId, reasoningEffort } of entries) {
+    const directory = path.join(root, 'online-groups', 'cli-workspace', groupId, agentId)
+    const argv = fs.readFileSync(path.join(directory, 'argv'), 'utf8')
+    assert.match(argv, /sandbox_mode="read-only"/)
+    assert.ok(argv.includes(`--model=${modelId}\n-c\nmodel_reasoning_effort="${reasoningEffort}"`))
+    assert.equal(registry.getSession(onlineGroupCliSessionKey(groupId), agentId, directory)?.sessionId, agentId)
+  }
+  assert.equal(await run(reviewer), 'Done')
+  const resumed = fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', groupId, reviewer, 'argv'), 'utf8')
+  assert.ok(resumed.includes(`\nresume\n`))
+  assert.ok(resumed.includes(`\n${reviewer}\n`))
+  assert.deepEqual(readOnlineGroupCliOptions(root, groupId, 'local_cli_codex'), { modelId: 'legacy-model' })
 })
 
 test('mention completions work after spaces, next to Chinese text and with a full-width at sign', () => {
@@ -168,6 +244,58 @@ printf '%s\n' '{"id":2,"result":{"data":[{"id":"thread-id","sessionId":"tree-id"
   const query = JSON.parse(fs.readFileSync(path.join(root, 'thread-query'), 'utf8'))
   assert.equal(query.method, 'thread/list')
   assert.equal(query.params.cwd, root)
+})
+
+test('model catalogs follow the active CLI and workspace configuration', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+test "$1" = 'app-server' || exit 2
+read -r request
+printf '%s\n' '{"id":1,"result":{}}'
+read -r notification
+read -r query
+case "$query" in
+  *config/read*) printf '%s' "$query" > config-query
+    printf '%s\n' '{"id":2,"result":{"config":{"model":"configured-codex","model_provider":"test-provider","privateValue":"internal"}}}' ;;
+  *model/list*) printf '%s' "$query" > models-query
+    printf '%s\n' '{"id":2,"result":{"data":[{"model":"codex-option","displayName":"Codex Option"},{"model":"hidden-model","hidden":true}]}}' ;;
+esac
+`)
+  writeCli('opencode', `
+case "$*" in
+  'debug config --pure') printf '%s\n' '{"model":"local-provider/configured-opencode","provider":{"local-provider":{"models":{"custom":{"name":"Custom Model"}}},"disabled":{"models":{"hidden":{}}}},"disabled_providers":["disabled"]}' ;;
+  'models --pure') printf '%s\n' 'local-provider/custom' 'local-provider/extra' 'disabled/hidden' ;;
+  *) exit 2 ;;
+esac
+`)
+  writeCli('claude', 'exit 2')
+  const userSettings = path.join(root, '.claude')
+  const workspace = path.join(root, 'workspace')
+  fs.mkdirSync(userSettings)
+  fs.mkdirSync(path.join(workspace, '.claude'), { recursive: true })
+  fs.writeFileSync(path.join(userSettings, 'settings.json'), JSON.stringify({ model: 'user-claude', modelPicker: { options: [{ model: 'custom-claude', label: 'Custom Claude' }] } }))
+  fs.writeFileSync(path.join(workspace, '.claude', 'settings.local.json'), JSON.stringify({ model: 'workspace-claude', availableModels: ['workspace-claude', 'custom-claude'] }))
+  const profiles = await registry.discover()
+  const find = kind => profiles.find(profile => profile.kind === kind)
+  assert.deepEqual(await readLocalCliModels(find('codex'), workspace, root), {
+    defaultModelId: 'configured-codex', models: [{ id: 'configured-codex', label: 'configured-codex' }, { id: 'codex-option', label: 'Codex Option' }]
+  })
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(workspace, 'config-query'), 'utf8')), {
+    id: 2, method: 'config/read', params: { includeLayers: false, cwd: workspace }
+  })
+  assert.equal(JSON.parse(fs.readFileSync(path.join(workspace, 'models-query'), 'utf8')).params.modelProvider, 'test-provider')
+  assert.deepEqual(await readLocalCliModels(find('opencode'), workspace, root), {
+    defaultModelId: 'local-provider/configured-opencode', models: [
+      { id: 'local-provider/configured-opencode', label: 'local-provider/configured-opencode' },
+      { id: 'local-provider/custom', label: 'Custom Model' }, { id: 'local-provider/extra', label: 'local-provider/extra' }
+    ]
+  })
+  assert.equal((await readLocalCliModels(find('claude'), undefined, root, {})).defaultModelId, 'user-claude')
+  assert.deepEqual(await readLocalCliModels(find('claude'), workspace, root, {}), {
+    defaultModelId: 'workspace-claude', models: [{ id: 'workspace-claude', label: 'workspace-claude' }, { id: 'custom-claude', label: 'Custom Claude' }]
+  })
+  assert.equal((await readLocalCliModels(find('claude'), workspace, root, { ANTHROPIC_MODEL: 'shell-claude' })).defaultModelId, 'shell-claude')
+  assert.deepEqual(await readLocalCliModels({ ...find('codex'), available: false }), { defaultModelId: null, models: [] })
 })
 
 test('stopping an active CLI turn terminates its child process group', { timeout: 6000 }, async context => {
@@ -447,12 +575,15 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s resul
   assert.equal(group.workspaceRoot, root)
   assert.equal(group.workspaceRootName, 'worker-room')
   const [{ worker: frontend }, { worker: tester }] = await Promise.all([
-    inviteRoomLocalWorker('local_cli_codex', group.id, { role: 'Frontend', instructions: 'Only edit UI components.', exitAfterTask: true }),
-    inviteRoomLocalWorker('local_cli_codex', group.id, { role: 'Tests', instructions: 'Only write tests.', exitAfterTask: false })
+    inviteRoomLocalWorker('local_cli_codex', group.id, { role: 'Frontend', instructions: 'Only edit UI components.', exitAfterTask: true, modelId: 'frontend-model', reasoningEffort: 'medium' }),
+    inviteRoomLocalWorker('local_cli_codex', group.id, { role: 'Tests', instructions: 'Only write tests.', exitAfterTask: false, modelId: 'test-model', reasoningEffort: 'high' })
   ])
   assert.notEqual(frontend.id, tester.id)
   const currentGroup = await client.getAgentGroup(group.id)
   assert.deepEqual(new Set(currentGroup.localWorkers.map(worker => worker.id)), new Set([frontend.id, tester.id]))
+  assert.deepEqual(currentGroup.localWorkers.map(worker => [worker.role, worker.modelId, worker.reasoningEffort]).sort(), [
+    ['Frontend', 'frontend-model', 'medium'], ['Tests', 'test-model', 'high']
+  ])
   assert.deepEqual(await client.listAgents(), [])
   const workspace = await resolveRoomLocalWorkspace(
     path.join(root, 'app-data'),
@@ -474,6 +605,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s resul
   assert.equal(approvals.length, 2)
   assert.match(fs.readFileSync(path.join(workspace.path, 'frontend-prompt'), 'utf8'), /Only edit UI components/)
   assert.match(fs.readFileSync(path.join(workspace.path, 'tester-prompt'), 'utf8'), /Only write tests/)
+  assert.match(fs.readFileSync(path.join(workspace.path, 'frontend-args'), 'utf8'), /--model=frontend-model\n-c\nmodel_reasoning_effort="medium"/)
   assert.equal(registry.getSession(group.id, frontend.id, workspace.path), null)
   assert.equal(registry.getSession(group.id, tester.id, workspace.path)?.sessionId, 'tester-thread')
   const remaining = await client.getAgentGroup(group.id)
@@ -484,6 +616,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"%s resul
   assert.deepEqual((await run(remaining, '@all Check your own result')).map(reply => reply.speakerName), [roomLocalWorkerName(tester)])
   const resumedArgs = fs.readFileSync(path.join(workspace.path, 'tester-args'), 'utf8')
   assert.match(resumedArgs, /exec\nresume\n[\s\S]*tester-thread/)
+  assert.match(resumedArgs, /--model=test-model\n-c\nmodel_reasoning_effort="high"/)
   assert.doesNotMatch(resumedArgs, /frontend-thread/)
   const removed = await removeRoomLocalWorker(group.id, tester.id)
   assert.equal(removed.removed, true)

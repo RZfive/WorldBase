@@ -120,6 +120,7 @@ async function closeWindow () {
 }
 
 onMounted(async () => {
+  window.addEventListener('resize', refreshWindowState)
   await resolveProjectUrl()
   projectChangedCleanup = window.electronAPI?.onProjectChanged?.((event) => {
     if (event.projectId !== props.projectId) return
@@ -142,6 +143,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', refreshWindowState)
   projectChangedCleanup?.()
 })
 </script>
@@ -201,6 +203,11 @@ onUnmounted(() => {
   min-height: 0;
   position: relative;
   border-top: 1px solid var(--app-border);
+}
+
+.project-window-shell:has(> .titlebar-windows) .project-window-body {
+  margin-left: 40px;
+  border-left: 1px solid var(--app-border);
 }
 
 .project-window-frame {

@@ -56,6 +56,7 @@ pub const GROUP_GET: &str = "group.get";
 pub const GROUP_ADD_MEMBER: &str = "group.add_member";
 pub const GROUP_ADD_LOCAL_WORKER: &str = "group.add_local_worker";
 pub const GROUP_REMOVE_LOCAL_WORKER: &str = "group.remove_local_worker";
+pub const GROUP_UPDATE_LOCAL_WORKER: &str = "group.update_local_worker";
 pub const GROUP_CLEAR_CONTEXT: &str = "group.clear_context";
 pub const GROUP_RECORD_HANDOFF: &str = "group.record_handoff";
 pub const GROUP_MESSAGE: &str = "group.message";
@@ -266,6 +267,7 @@ pub fn method_domain(method: &str) -> &'static str {
     match method {
         GROUP_ADD_LOCAL_WORKER
         | GROUP_REMOVE_LOCAL_WORKER
+        | GROUP_UPDATE_LOCAL_WORKER
         | GROUP_CLEAR_CONTEXT
         | LAN_DISCOVERY_START
         | LAN_DISCOVERY_UPDATE
@@ -371,6 +373,7 @@ pub const ALL_METHODS: &[&str] = &[
     GROUP_ADD_MEMBER,
     GROUP_ADD_LOCAL_WORKER,
     GROUP_REMOVE_LOCAL_WORKER,
+    GROUP_UPDATE_LOCAL_WORKER,
     GROUP_CLEAR_CONTEXT,
     GROUP_RECORD_HANDOFF,
     GROUP_MESSAGE,

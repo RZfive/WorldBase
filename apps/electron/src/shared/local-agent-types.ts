@@ -1,5 +1,10 @@
 export type LocalAgentKind = 'codex' | 'claude' | 'opencode'
 
+export function localWorkerKindFromId (id: string): LocalAgentKind | null {
+  const kind = /^local_worker_(codex|claude|opencode)_[0-9a-f]{32}$/.exec(id)?.[1]
+  return (kind as LocalAgentKind | undefined) ?? null
+}
+
 export interface LocalAgentProfile {
   agentId: string
   kind: LocalAgentKind
@@ -33,7 +38,22 @@ export interface RoomLocalWorkspace {
   source: 'group' | 'task' | 'project' | 'room'
 }
 
-export interface RoomLocalWorkerOptions {
+export interface LocalCliRunOptions {
+  modelId?: string
+  reasoningEffort?: string
+}
+
+export interface LocalCliModelCatalog {
+  defaultModelId: string | null
+  models: Array<{ id: string; label: string }>
+}
+
+export const LOCAL_CLI_REASONING_EFFORTS = {
+  codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max']
+} as const
+
+export interface RoomLocalWorkerOptions extends LocalCliRunOptions {
   role: string
   instructions?: string
   exitAfterTask: boolean

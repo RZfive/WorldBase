@@ -346,6 +346,7 @@ interface AgentDefinition {
   systemPrompt: string
   providerId?: string
   modelId?: string
+  temperature?: number | null
   reasoningStrength?: AgentReasoningStrength
   skillIds: string[]
   allowedTools?: string[]
@@ -1271,11 +1272,13 @@ interface DocumentFileChangedDTO {
 
 interface ElectronAPI {
   discoverLocalAgents: () => Promise<LocalAgentProfile[]>
+  getLocalCliModels: (agentId: string, groupId?: string) => Promise<import('./shared/local-agent-types.js').LocalCliModelCatalog | null>
   getRoomLocalWorkspace: (groupId: string, taskDirectory?: string | null, projectId?: string | null) => Promise<RoomLocalWorkspace>
   setRoomLocalWorkspace: (groupId: string, workspaceRoot: string, workspaceRootName?: string) => Promise<AgentGroupDefinition>
   joinLocalAgentGroup: (agentId: string, groupId: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   inviteRoomLocalWorker: (agentId: string, groupId: string, options: RoomLocalWorkerOptions) => Promise<{ worker: RoomLocalWorker; group: AgentGroupDefinition }>
   removeRoomLocalWorker: (groupId: string, workerId: string) => Promise<{ group: AgentGroupDefinition; removed: boolean }>
+  updateRoomLocalWorker: (groupId: string, workerId: string, options: RoomLocalWorkerOptions) => Promise<AgentGroupDefinition>
   listLocalAgentSessions: (agentId: string, workspaceRoot: string) => Promise<LocalAgentSessionSummary[]>
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   // AI
@@ -1360,7 +1363,10 @@ interface ElectronAPI {
    * it by. It is refused if somebody in the group goes by it already; left
    * out, the Agent goes by the name it has on this machine.
    */
-  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string) => Promise<OnlineGroup>
+  addOnlineGroupAgent: (groupId: string, agentId: string, role?: string, description?: string, name?: string, options?: import('./shared/local-agent-types.js').LocalCliRunOptions) => Promise<OnlineGroup>
+  getOnlineGroupAgentSettings: (groupId: string, memberId: string) => Promise<import('./shared/online-group-types.js').OnlineGroupAgentSettings>
+  updateOnlineGroupAgent: (groupId: string, memberId: string, name: string, description: string, options?: import('./shared/local-agent-types.js').LocalCliRunOptions) => Promise<OnlineGroup>
+  setOnlineGroupAgentGrants: (groupId: string, memberId: string, peerIds: string[]) => Promise<string[]>
   /** Which group's chat is open and being looked at; null for none. Opening a group clears its "@me" mark. */
   setOnlineGroupViewed: (groupId: string | null) => Promise<void>
   getOnlineGroupMessageReminders: (groupId: string) => Promise<boolean>

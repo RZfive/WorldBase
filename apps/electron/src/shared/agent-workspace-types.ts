@@ -33,6 +33,7 @@ export interface AgentDefinition {
   systemPrompt: string
   providerId?: string
   modelId?: string
+  temperature?: number | null
   reasoningStrength?: AgentReasoningStrength
   skillIds: string[]
   allowedTools?: string[]

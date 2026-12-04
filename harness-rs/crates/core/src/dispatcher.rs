@@ -180,7 +180,11 @@ pub async fn dispatch(
         GROUP_CREATE => group_create(hub, params),
         GROUP_GET => group_get(hub, params),
         GROUP_ADD_MEMBER => group_add_member(hub, params),
-        GROUP_ADD_LOCAL_WORKER => group_add_local_worker(hub, params),
+        GROUP_ADD_LOCAL_WORKER => group_save_local_worker(hub, params, None),
+        GROUP_UPDATE_LOCAL_WORKER => {
+            let worker_id = required_string_param(&params, &["workerId"], "workerId")?.to_owned();
+            group_save_local_worker(hub, params, Some(&worker_id))
+        }
         GROUP_REMOVE_LOCAL_WORKER => group_remove_local_worker(hub, params),
         GROUP_CLEAR_CONTEXT => group_clear_context(hub, params),
         GROUP_RECORD_HANDOFF => group_record_handoff(hub, params),
@@ -2949,7 +2953,7 @@ fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
     Ok(json!({ "group": group, "added": added, "joinedLive": joined_live }))
 }
 
-fn group_add_local_worker(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+fn group_save_local_worker(hub: &Arc<Hub>, params: Value, worker_id: Option<&str>) -> Result<Value, ErrorObject> {
     let logical_id = required_string_param(&params, &["logicalGroupId"], "logicalGroupId")?;
     let kind = required_string_param(&params, &["kind"], "kind")?;
     if !matches!(kind, "codex" | "claude" | "opencode") {
@@ -2967,16 +2971,37 @@ fn group_add_local_worker(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorO
         return Err(params_err("invalid local worker role or instructions"));
     }
     let worker = RoomLocalWorker {
-        id: format!("local_worker_{kind}_{}", uuid::Uuid::new_v4().simple()),
+        id: worker_id.map(str::to_owned).unwrap_or_else(|| format!("local_worker_{kind}_{}", uuid::Uuid::new_v4().simple())),
         kind: kind.to_owned(),
         role: role.to_owned(),
         instructions: instructions.to_owned(),
+        model_id: optional_string_param_strict(&params, &["modelId"], "modelId")?,
+        reasoning_effort: optional_string_param_strict(
+            &params,
+            &["reasoningEffort"],
+            "reasoningEffort",
+        )?,
         exit_after_task: optional_bool_param(&params, &["exitAfterTask"], false, "exitAfterTask")?,
     };
     let live_id = optional_string_param_strict(&params, &["id"], "id")?;
     let mut sessions = hub.group_sessions.lock().unwrap();
     let (groups, index, mut group) = room_group_for_update(hub, logical_id)?;
     let native_id = native_room_id(&group);
+    if let Some(worker_id) = worker_id {
+        let live = sessions.get_mut(&native_id).filter(|session| session.room);
+        if live.as_ref().is_some_and(|session| session.status == "running") {
+            return Err(params_err("wait for the current room round to finish before editing a worker"));
+        }
+        let existing = group.local_workers.iter_mut().find(|entry| entry.id == worker_id && entry.kind == kind)
+            .ok_or_else(|| params_err("local worker not found"))?;
+        *existing = worker.clone();
+        save_room_group_update(hub, groups, index, &mut group)?;
+        if let Some(member) = live.and_then(|live| live.members.iter_mut().find(|member| group_member_id(member) == Some(worker_id))) {
+            member.name = local_room_worker_name(&worker);
+            member.persona = worker.instructions.clone();
+        }
+        return Ok(json!({ "group": group, "worker": worker }));
+    }
     if live_id.as_deref().is_some_and(|id| id != native_id) {
         return Err(params_err("worker invitation does not match this room"));
     }
@@ -4870,6 +4895,12 @@ fn agent_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     });
     let model_id = agent_string_alias(&value, "modelId", "model_id")?
         .or_else(|| existing.as_ref().and_then(|agent| agent.model_id.clone()));
+    let temperature = match value.get("temperature") {
+        None => existing.as_ref().and_then(|agent| agent.temperature),
+        Some(Value::Null) => None,
+        Some(value) => Some(value.as_f64().filter(|value| (0.0..=2.0).contains(value))
+            .ok_or_else(|| params_err("Agent temperature must be between 0 and 2"))?),
+    };
     let reasoning_strength = agent_string_alias(&value, "reasoningStrength", "reasoning_strength")?
         .filter(|strength| matches!(strength.as_str(), "low" | "medium" | "high" | "max"))
         .or_else(|| {
@@ -4920,6 +4951,7 @@ fn agent_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         system_prompt,
         provider_id,
         model_id,
+        temperature,
         skill_ids,
         reasoning_strength,
         allowed_tools,

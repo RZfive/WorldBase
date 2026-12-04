@@ -76,7 +76,10 @@ import ConversationSidebar from '../../src/renderer/components/chat/layout/Conve
 import ConversationSidebarItemCard from '../../src/renderer/components/chat/layout/ConversationSidebarItemCard.vue';
 import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue';
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
-import type { AgentGroupDefinition } from '../../src/shared/agent-workspace-types';
+import LocalGroupSettingsDialog from '../../src/renderer/components/chat/layout/LocalGroupSettingsDialog.vue';
+import OnlineGroupAddAgentDialog from '../../src/renderer/components/chat/layout/OnlineGroupAddAgentDialog.vue';
+import type { LocalAgentProfile } from '../../src/shared/local-agent-types';
+import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types';
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
 import type { ChatMessage, ChatMessageBlock } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
@@ -96,9 +99,13 @@ import DockBar from '../../src/renderer/components/app/DockBar.vue';
 import WorkspacePanel from '../../src/renderer/components/workspace/WorkspacePanel.vue';
 import { EMOJI_ICON_NAMES, UI_ICON_CHOICES } from '../../src/renderer/lib/ui-icons';
 const headerGroup: AgentGroupDefinition = {id:'header-group',name:'群聊',coordinatorAgentId:'',memberAgentIds:[],maxRounds:0,maxParallelWorkers:0,sharedMemoryScopes:[],visibility:'summary_only',createdAt:'',updatedAt:''};
+const localSettingsGroup = ref<AgentGroupDefinition>({ ...headerGroup, name: '本地开发群' });
+const localSettingsOpen = ref(true);
 const settingsGroup: OnlineGroup = {id:'ui-policy',name:'群聊设置',description:'',ownerPeerId:'ui-self',ownerName:'我',accessRole:'owner',joinPolicy:'open',createdAt:'',updatedAt:'',members:[],messages:[],delegations:[]};
 const memberSettingsGroup: OnlineGroup = { ...settingsGroup, ownerPeerId: 'peer-ui', accessRole: 'member' };
 const settingsIdentity: OnlineGroupIdentity = {instanceId:'ui-self',displayName:'我',role:'',discoveryEnabled:false,advertiseGroups:true,createdAt:'',updatedAt:''};
+const cliFixtureProfile: LocalAgentProfile = { agentId: 'local_cli_codex', kind: 'codex', name: 'Codex CLI', description: '', executablePath: '', available: true, supportsResume: true, supportsStructuredEvents: true, supportsSessionDiscovery: true };
+const registeredCliAgent = { id: cliFixtureProfile.agentId, name: 'Registered Codex', providerId: 'local-cli' } as AgentDefinition;
 const selectedTools = ref<string[]>([]);
 const toolOptions = Array.from({ length: 91 }, (_, index) => ({
   value: `tool-${index}`,
@@ -107,7 +114,7 @@ const toolOptions = Array.from({ length: 91 }, (_, index) => ({
 }));
 const rosterGroup: OnlineGroup = {...settingsGroup,members:[
  {id:'self',peerId:'ui-self',peerName:'我的设计工作室',kind:'human',role:'',avatar:'svg:paw',background:'aurora',tags:['产品设计'],accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
- {id:'self-agent',peerId:'ui-self',peerName:'我的设计工作室',kind:'agent',role:'',agentName:'设计助手',accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
+ {id:'self-agent',peerId:'ui-self',peerName:'我的设计工作室',kind:'agent',role:'',agentId:'design-assistant',agentName:'设计助手',agentDescription:'整理设计反馈，提炼下一步建议。',accessRole:'owner',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'remote',peerId:'peer-ui',peerName:'marin',kind:'human',role:'',avatar:'svg:cat',background:'rose',tags:['研发'],accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''},
  {id:'cli',peerId:'peer-ui',peerName:'marin',kind:'agent',role:'Claude Code',agentName:'Claude Code CLI',agentRuntime:'local-cli',agentDescription:'负责开发与调试',agentIcon:'svg:code',accessRole:'member',baseUrl:'',joinedAt:'',updatedAt:''}
 ]};
@@ -116,6 +123,7 @@ const iconPickerOpen = ref(false);
 const savedProjectIcon = ref('');
 const pickerIcon = ref('🤖');
 const windowEvents = ref({close:0,minimize:0,maximize:0,underlay:0});
+const windowMaximized = ref(false);
 const longIslandTitle = ref(false);
 const groupingMode = ref<'time'|'project'|'folders'>('time');
 const workspaceOpen = ref(false);
@@ -135,11 +143,13 @@ const draft = ref('');
 const search = ref('');
 const events = ref({pin:0,delete:0,send:0,stop:0});
 const sidebarItem = {id:'ui-conversation',title:'你好',subtitle:'',searchText:'',icon:'',isActive:true,isStreaming:false,pendingAuthCount:0,unreadCount:0};
+const sidebarProject = { id: 'ui-project', name: 'Sidebar project' };
 const sidebarItems = Array.from({ length: 60 }, (_, index) => ({
   ...sidebarItem,
   id: `ui-conversation-${index}`,
   title: `Conversation ${index + 1}`,
   isActive: index === 0,
+  projectId: index === 0 ? sidebarProject.id : undefined,
 }));
 const outlineQuestions = Array.from({ length: 8 }, (_, index) => ({
   key: `outline-${index}`,
@@ -296,6 +306,14 @@ onMounted(() => {
   </div>
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy'" :open="true" :group="settingsGroup" :identity="settingsIdentity" />
   <OnlineGroupSettingsDialog v-else-if="polishPage === 'group-policy-member'" :open="true" :group="memberSettingsGroup" :identity="settingsIdentity" />
+  <div v-else-if="polishPage === 'local-worker-invite'" class="group-header-fixture">
+    <div class="fixture-settings-slot">
+      <LocalGroupSettingsDialog :open="localSettingsOpen" :group="localSettingsGroup" :workers="localSettingsGroup.localWorkers"
+        auth-mode="strict" @close="localSettingsOpen = false" @changed="localSettingsGroup = $event" />
+    </div>
+  </div>
+  <OnlineGroupAddAgentDialog v-else-if="polishPage === 'online-worker-invite'" :open="true" :group="settingsGroup"
+    :identity="settingsIdentity" :agents="[registeredCliAgent]" :cli-profiles="[cliFixtureProfile]" cli-checked cli-installed />
   <div v-else-if="polishPage === 'tool-options'" style="width:220px;margin:24px">
     <MultiSelectDropdown v-model="selectedTools" label="允许使用的工具" :options="toolOptions" />
   </div>
@@ -306,7 +324,7 @@ onMounted(() => {
   </div>
   <div v-else-if="polishPage === 'island'" class="island-regression">
     <DockBar current-view="chat" :show-launchpad="false" :running-apps="new Map()" :pinned-apps="[]" :embedded-project-id="null" />
-    <TitleBar floating view-label="对话" :context-title="longIslandTitle ? '很长的对话标题'.repeat(30) : '新对话'" @close="windowEvents.close++" @minimize="windowEvents.minimize++" @maximize="windowEvents.maximize++" />
+    <TitleBar floating view-label="对话" :context-title="longIslandTitle ? '很长的对话标题'.repeat(30) : '新对话'" :is-maximized="windowMaximized" @close="windowEvents.close++" @minimize="windowEvents.minimize++" @maximize="windowEvents.maximize++; windowMaximized = !windowMaximized" />
     <div class="island-body"><button class="island-underlay" @click="windowEvents.underlay++">底层操作</button></div>
   </div>
   <div v-else-if="polishPage === 'icons'" class="icon-regression">
@@ -322,7 +340,7 @@ onMounted(() => {
     <ChatHeader context-label="测试对话" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="workspaceOpen" @toggle-workspace="workspaceOpen = !workspaceOpen" />
     <ChatInput v-model="draft" :is-loading="composerLoading" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
-  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
+  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
   <ImageStudio v-else-if="polishPage === 'studio'" />
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />

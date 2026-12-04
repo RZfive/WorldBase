@@ -34,7 +34,7 @@ import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-go
 import { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-store.js'
 import { DailySuggestionService, type SuggestionProjectContext } from '../../src/main/suggestions/daily-suggestion-service.js'
 import { localAgentCatalogEntry } from '../../src/main/local-agents/catalog.js'
-import { releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent } from '../../src/main/local-agents/online-group-runtime.js'
+import { onlineGroupCliKind, readOnlineGroupCliOptions, releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent, saveOnlineGroupCliOptions } from '../../src/main/local-agents/online-group-runtime.js'
 import { onlineGroupAgentTimeout } from '../../src/main/local-agents/online-group-timeout.js'
 import { localAgentKindFromId } from '../../src/main/local-agents/registry.js'
 import { getMainLocale, t } from '../../src/main/i18n/main-i18n.js'
@@ -434,6 +434,41 @@ export async function callOnlineGroups (method: string, args: unknown[] = []): P
   if (!starter) throw new Error('Online group service is not initialized.')
   await startSelectedRustHarness()
   await starter.ensure()
+  if (method === 'onlineGroups.getAgentSettings' || (method === 'onlineGroups.updateAgent' && args[4] != null)) {
+    const [groupId, memberId] = args
+    if (typeof groupId !== 'string' || typeof memberId !== 'string') throw new Error('Invalid group or Agent.')
+    const client = mainState.rustHarness!
+    const grantedPeerIds = await client.call('onlineGroups.getAgentGrants', [groupId, memberId])
+    const { group, identity } = await client.call('onlineGroups.getGroup', [groupId]) as { group: OnlineGroup; identity: OnlineGroupIdentity }
+    const agentId = group.members.find(member => member.kind === 'agent' && member.id === memberId && member.peerId === identity.instanceId)?.agentId
+    if (!agentId) throw new Error('Agent is not owned by this device.')
+    const userDataPath = app.getPath('userData')
+    const previous = readOnlineGroupCliOptions(userDataPath, groupId, agentId)
+    if (method === 'onlineGroups.getAgentSettings') return { grantedPeerIds, ...previous }
+    saveOnlineGroupCliOptions(userDataPath, groupId, agentId, args[4])
+    try {
+      return await client.call(method, args.slice(0, 4))
+    } catch (error) {
+      saveOnlineGroupCliOptions(userDataPath, groupId, agentId, previous)
+      throw error
+    }
+  }
+  if (method === 'onlineGroups.addAgent') {
+    const [groupId, agentId, , , , options] = args
+    const kind = typeof agentId === 'string' ? localAgentKindFromId(agentId) : null
+    if (kind && typeof groupId === 'string') {
+      const userDataPath = app.getPath('userData')
+      const instanceKey = randomUUID().replaceAll('-', '')
+      const instanceId = `local_worker_${kind}_${instanceKey}`
+      saveOnlineGroupCliOptions(userDataPath, groupId, instanceId, options)
+      try {
+        return await mainState.rustHarness!.call(method, [groupId, agentId, args[2], args[3], args[4], instanceKey])
+      } catch (error) {
+        saveOnlineGroupCliOptions(userDataPath, groupId, instanceId, {})
+        throw error
+      }
+    }
+  }
   // Through what keeps the group being read, which keeps a call once the
   // harness has answered it and not when it failed.
   return await viewedGroup.pass(method, args, mainState.rustHarness!.call(method, args))
@@ -468,7 +503,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
   const { agentId, task, context, groupId } = input
   // A local CLI platform runs on this machine, not in the harness, and in an
   // online group it is always read-only (see runOnlineGroupLocalAgent).
-  if (localAgentKindFromId(agentId)) {
+  if (onlineGroupCliKind(agentId)) {
     const registry = mainState.localAgentRegistry
     if (!registry) throw new Error('Local Agent Registry is unavailable.')
     const timeout = onlineGroupAgentTimeout()
@@ -486,13 +521,16 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
   if (!engine) throw new Error('Rust harness is unavailable.')
   const timeout = onlineGroupAgentTimeout()
   try {
+    const agent = await mainState.rustHarness?.getAgent(agentId)
     const message = await engine.chat([{ role: 'user', content: task }], {
       agentId,
+      providerConfig: resolveProviderConfig(agent?.providerId, agent?.modelId, agent?.reasoningStrength, agent?.temperature ?? undefined),
       conversationId: `online-agent-${agentId}-${randomUUID()}`,
       sessionId: `online-agent-${agentId}-${randomUUID()}`,
       systemPromptSections: context ? [context] : [],
       deniedToolNames: ['ask_user'],
-      customTools: [{
+      allowedToolNames: input.standingGrant ? ['__online_group_no_tools__'] : undefined,
+      customTools: input.standingGrant ? [] : [{
         definition: {
           name: 'delegate_group_agent',
           description: 'Delegate a bounded task to another online-group Agent. The target owner must approve when the Agent belongs to another user. Only use this with an agentMemberId from the group context.',
@@ -527,7 +565,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
           }
         }
       }],
-      autoApprovePermissions: true,
+      autoApprovePermissions: !input.standingGrant,
       abortSignal: timeout.signal
     })
     let reply = ''

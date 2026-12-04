@@ -6865,6 +6865,7 @@ impl Tool for CreateAgentTool {
 
         let now = worldbase_protocol::event::now_rfc3339();
         let agent = worldbase_protocol::types::AgentDefinition {
+            temperature: None,
             id: id.clone(),
             name,
             icon: input

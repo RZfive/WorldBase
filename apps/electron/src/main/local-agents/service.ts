@@ -4,12 +4,23 @@ import { localAgentCatalogEntry, LOCAL_AGENT_RUNTIME_KEY } from './catalog.js'
 import { localAgentKindFromId } from './registry.js'
 import { assertFolderWorkspaceRoot } from '../folder-workspace/folder-workspace-fs.js'
 import { realpath } from 'node:fs/promises'
-import type { RoomLocalWorkerOptions } from '../../shared/local-agent-types.js'
+import type { LocalCliModelCatalog, RoomLocalWorkerOptions } from '../../shared/local-agent-types.js'
+import { normalizeLocalCliRunOptions } from './model-options.js'
+import { readLocalCliModels } from './default-model.js'
 import { localRoomSessionKey } from '../../shared/room-context.js'
 import { t } from '../i18n/main-i18n.js'
 
 export async function discoverLocalAgents () {
   return await mainState.localAgentRegistry?.discover() || []
+}
+
+export async function getLocalCliModels (agentId: string, groupId?: string): Promise<LocalCliModelCatalog | null> {
+  if (typeof agentId !== 'string' || !localAgentKindFromId(agentId)) return null
+  const profile = await mainState.localAgentRegistry?.get(agentId)
+  if (!profile?.available) return null
+  const group = typeof groupId === 'string' ? await mainState.rustHarness?.getAgentGroup(groupId) : null
+  const cwd = group?.workspaceRoot ? await assertFolderWorkspaceRoot(group.workspaceRoot).catch(() => undefined) : undefined
+  return await readLocalCliModels(profile, cwd)
 }
 
 export async function discoverLocalAgentSessions (agentId: string, workspaceRoot: string) {
@@ -63,6 +74,7 @@ export async function inviteRoomLocalWorker (
   if (!role || /[@＠\u0000-\u001f]/u.test(role) || role.length > 48 || instructions.length > 2000) {
     throw new Error(t('mainDialog.roomWorkerInvalidRole'))
   }
+  const runOptions = normalizeLocalCliRunOptions(kind, options)
   const { localAgentRegistry: registry, rustHarness: client } = mainState
   if (!registry || !client) throw new Error('Local Agent Registry is unavailable.')
   if (!(await registry.get(agentId))?.available) throw new Error(`Local agent is unavailable: ${agentId}`)
@@ -70,7 +82,12 @@ export async function inviteRoomLocalWorker (
   if (!group?.workspaceRoot) throw new Error(t('mainDialog.roomWorkspaceRequiredForCli'))
   await assertFolderWorkspaceRoot(group.workspaceRoot)
   signal?.throwIfAborted()
-  const result = await client.addRoomLocalWorker(groupId, kind, { role, instructions, exitAfterTask: options.exitAfterTask }, nativeGroupId)
+  const result = await client.addRoomLocalWorker(groupId, kind, {
+    role,
+    instructions,
+    exitAfterTask: options.exitAfterTask,
+    ...runOptions
+  }, nativeGroupId)
   mainState.agentGroupStore?.save(result.group)
   return result
 }
@@ -88,6 +105,25 @@ export async function removeRoomLocalWorker (groupId: string, workerId: string) 
     }
   }
   return result
+}
+
+export async function updateRoomLocalWorker (groupId: string, workerId: string, options: RoomLocalWorkerOptions) {
+  const { localAgentRegistry: registry, rustHarness: client } = mainState
+  if (!client) throw new Error('Local Agent Registry is unavailable.')
+  const group = await client.getAgentGroup(groupId)
+  const worker = group?.localWorkers?.find(worker => worker.id === workerId)
+  if (!group || !worker) throw new Error('Local worker not found.')
+  const result = await client.updateRoomLocalWorker(groupId, workerId, worker.kind, {
+    ...normalizeLocalCliRunOptions(worker.kind, options),
+    role: options.role,
+    instructions: options.instructions,
+    exitAfterTask: worker.exitAfterTask
+  })
+  mainState.agentGroupStore?.save(result.group)
+  if (worker.modelId !== result.worker.modelId || worker.reasoningEffort !== result.worker.reasoningEffort) {
+    registry?.releaseWorkerSessions(localRoomSessionKey(group), workerId)
+  }
+  return result.group
 }
 
 export async function addLocalAgentToGroup (agentId: string, groupId: string, resume?: { sessionId: string; workspaceRoot: string }, nativeGroupId?: string, signal?: AbortSignal): Promise<{ agent: AgentDefinition; group: AgentGroupDefinition; added: boolean; joinedLive: boolean }> {

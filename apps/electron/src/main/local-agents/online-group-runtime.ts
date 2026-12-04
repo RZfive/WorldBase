@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { LocalAgentRegistry } from './registry.js'
+import { createHash, randomUUID } from 'node:crypto'
+import type { LocalCliRunOptions } from '../../shared/local-agent-types.js'
+import { localWorkerKindFromId } from '../../shared/local-agent-types.js'
+import { normalizeLocalCliRunOptions } from './model-options.js'
+import { localAgentKindFromId, type LocalAgentRegistry } from './registry.js'
 import { runLocalAgent } from './runtime.js'
 
 const BUSY_MESSAGE = 'This local Agent is already working in the room.'
@@ -16,6 +20,50 @@ function safeSegment (value: string): string {
 
 function scratchDirectory (userDataPath: string, groupId: string): string {
   return path.join(userDataPath, 'online-groups', 'cli-workspace', safeSegment(groupId))
+}
+
+function modelOptionsDirectory (userDataPath: string, groupId: string): string {
+  const groupKey = createHash('sha256').update(groupId).digest('hex')
+  return path.join(userDataPath, 'online-groups', 'cli-model-options', groupKey)
+}
+
+export function onlineGroupCliKind (agentId: string) {
+  return localAgentKindFromId(agentId) || localWorkerKindFromId(agentId)
+}
+
+function modelOptionsFile (userDataPath: string, groupId: string, agentId: string, kind: NonNullable<ReturnType<typeof onlineGroupCliKind>>): string {
+  return path.join(modelOptionsDirectory(userDataPath, groupId), `${localAgentKindFromId(agentId) ? kind : agentId}.json`)
+}
+
+export function readOnlineGroupCliOptions (userDataPath: string, groupId: string, agentId: string): LocalCliRunOptions {
+  const kind = onlineGroupCliKind(agentId)
+  if (!kind) return {}
+  const file = modelOptionsFile(userDataPath, groupId, agentId, kind)
+  try {
+    return normalizeLocalCliRunOptions(kind, JSON.parse(fs.readFileSync(file, 'utf8')))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return {}
+  }
+}
+
+export function saveOnlineGroupCliOptions (userDataPath: string, groupId: string, agentId: string, input: unknown): void {
+  const kind = onlineGroupCliKind(agentId)
+  if (!kind) throw new Error('Invalid local CLI agent ID.')
+  const options = normalizeLocalCliRunOptions(kind, input)
+  const file = modelOptionsFile(userDataPath, groupId, agentId, kind)
+  if (!options.modelId && !options.reasoningEffort) {
+    fs.rmSync(file, { force: true })
+    return
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(options), { mode: 0o600 })
+    fs.renameSync(temporary, file)
+  } finally {
+    fs.rmSync(temporary, { force: true })
+  }
 }
 
 export interface OnlineGroupCliRunInput {
@@ -59,6 +107,7 @@ export async function runOnlineGroupLocalAgent (
       agentId: input.agentId,
       prompt: onlineGroupCliPrompt(input),
       workspaceRoot,
+      ...readOnlineGroupCliOptions(userDataPath, input.groupId, input.agentId),
       allowWorkspaceWrites: false,
       abortSignal: input.abortSignal
     }, registry)
@@ -86,6 +135,7 @@ export function releaseOnlineGroupCliRuntime (
   }
   try {
     fs.rmSync(scratchDirectory(userDataPath, groupId), { recursive: true, force: true })
+    fs.rmSync(modelOptionsDirectory(userDataPath, groupId), { recursive: true, force: true })
   } catch (error) {
     console.warn('[local-agents] Online-group CLI directory was not removed:', error)
   }

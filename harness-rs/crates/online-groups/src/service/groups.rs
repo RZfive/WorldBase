@@ -968,11 +968,15 @@ impl Shared {
         self: &Arc<Self>,
         group: &GroupRecord,
         delegation: &Delegation,
+        source_message: Option<&Message>,
     ) {
         let path = Shared::group_path(&group.id, "/delegations");
-        let Ok(body) = serde_json::to_value(delegation) else {
+        let Ok(mut body) = serde_json::to_value(delegation) else {
             return;
         };
+        if let Some(message) = source_message {
+            body["sourceMessage"] = json!(message);
+        }
         self.broadcast_to_members(group, path, body).await;
     }
 

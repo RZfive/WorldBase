@@ -198,6 +198,12 @@ export interface OnlineGroupMessage {
   mentionPeerIds?: string[]
 }
 
+export interface OnlineGroupAgentSettings {
+  modelId?: string
+  reasoningEffort?: string
+  grantedPeerIds: string[]
+}
+
 export interface OnlineGroupMember {
   id: string
   peerId: string

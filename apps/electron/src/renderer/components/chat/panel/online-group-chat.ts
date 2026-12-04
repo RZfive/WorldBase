@@ -279,16 +279,8 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
 
   /** CLI platforms the "add agent" dialog offers for this group. */
   const addableCliProfiles = computed<LocalAgentProfile[]>(() => {
-    const group = activeOnlineGroup.value
-    if (!group || !selfPeerId.value) return []
-    const inGroup = new Set(group.members
-      .filter(member => member.kind === 'agent' && member.peerId === selfPeerId.value)
-      .map(member => member.agentId))
-    // One already registered as an Agent is offered by the ordinary list instead.
-    const listed = new Set(availableAgents.value.map(agent => agent.id))
-    return localCliProfiles.value.filter(profile => (
-      profile.available && !inGroup.has(profile.agentId) && !listed.has(profile.agentId)
-    ))
+    if (!activeOnlineGroup.value || !selfPeerId.value) return []
+    return localCliProfiles.value.filter(profile => profile.available)
   })
   /** Tells "nothing installed" apart from "everything installed is already in the group". */
   const localCliInstalled = computed(() => localCliProfiles.value.some(profile => profile.available))

@@ -1041,6 +1041,51 @@ test('Rust native group keeps its Electron session through child completion and 
   assert.deepEqual(calls.map(call => call.method), ['group.create', 'group.message', 'group.inject'])
 })
 
+test('Rust native group waits for failure cleanup before retrying the same group', async () => {
+  const client = new RustHarnessClient({
+    workspace: process.cwd(),
+    dataDir: os.tmpdir(),
+    onEvent: () => {}
+  })
+  const groupId = 'native-group-retry'
+  let running = false
+  let sequence = 0
+  const sendFrame = frame => client.handleEvent({ streamId: groupId, seq: ++sequence, ts: new Date().toISOString(), ...frame })
+  client.start = async () => {}
+  client.syncSettings = async () => {}
+  client.request = async (method, params) => {
+    assert.equal(method, 'group.message')
+    assert.equal(params.id, groupId)
+    assert.equal(running, false, 'Rust must have released the previous round before the retry')
+    running = true
+    return { streamId: groupId, round: 1 }
+  }
+
+  const failedEvents = []
+  await client.startNativeGroupRound({ sessionId: 'failed-turn', groupId, text: 'First mention', onEvent: frame => failedEvents.push(frame) })
+  const failedTurn = client.waitForSessionEnd('failed-turn', 0)
+  sendFrame({ kind: 'error', message: 'INSUFFICIENT_BALANCE' })
+
+  assert.equal(client.hasSession('failed-turn'), true, 'the error must reach the caller without releasing the session')
+  running = false
+  sendFrame({ kind: 'done', stopReason: 'group_error' })
+  await failedTurn
+  assert.deepEqual(failedEvents.map(frame => frame.kind), ['error', 'done'])
+  assert.equal(failedEvents[0].message, 'INSUFFICIENT_BALANCE')
+  assert.equal(client.hasSession('failed-turn'), false)
+
+  const retryEvents = []
+  await client.startNativeGroupRound({ sessionId: 'retry-turn', groupId, text: 'Retry the mention', onEvent: frame => retryEvents.push(frame) })
+  assert.equal(client.hasSession('retry-turn'), true)
+  assert.deepEqual(retryEvents, [], 'the previous round’s terminal frame must not reach the retry')
+  sendFrame({ kind: 'group_message', member: 'Reviewer', content: 'Reply from the retry', round: 1 })
+  running = false
+  sendFrame({ kind: 'done', stopReason: 'group_complete' })
+  await client.waitForSessionEnd('retry-turn', 0)
+  assert.deepEqual(retryEvents.map(frame => frame.kind), ['group_message', 'done'])
+  assert.equal(client.hasSession('retry-turn'), false)
+})
+
 test('Rust native group routes stateful Electron tools by original member stream', async () => {
   const calls = []
   const responses = []

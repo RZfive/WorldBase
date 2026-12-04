@@ -2,8 +2,18 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
 export async function listCodexSessions (executablePath: string, workspaceRoot: string): Promise<string> {
-  const child = spawn(executablePath, ['app-server', '--listen', 'stdio://'], {
+  return JSON.stringify(await readCodexAppServer(executablePath, workspaceRoot, 'thread/list', {
     cwd: workspaceRoot,
+    limit: 100,
+    modelProviders: [],
+    sourceKinds: ['cli', 'vscode', 'exec', 'appServer'],
+    sortKey: 'updated_at'
+  }))
+}
+
+export async function readCodexAppServer (executablePath: string, cwd: string, method: string, params: Record<string, unknown>, timeoutMs = 8000): Promise<unknown> {
+  const child = spawn(executablePath, ['app-server', '--listen', 'stdio://'], {
+    cwd,
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true
   })
@@ -18,13 +28,13 @@ export async function listCodexSessions (executablePath: string, workspaceRoot: 
       child.stdin.end()
       child.kill()
       if (error) reject(error)
-      else resolve(JSON.stringify(result))
+      else resolve(result)
     }
     const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`)
-    const deadline = setTimeout(() => finish(new Error('Codex session listing timed out.')), 8000)
+    const deadline = setTimeout(() => finish(new Error(`Codex ${method} timed out.`)), timeoutMs)
     child.once('error', finish)
     child.stdin.on('error', finish)
-    child.once('close', code => finish(new Error(`Codex session listing exited (${code}).`)))
+    child.once('close', code => finish(new Error(`Codex ${method} exited (${code}).`)))
     reader.on('line', line => {
       let response
       try {
@@ -34,7 +44,7 @@ export async function listCodexSessions (executablePath: string, workspaceRoot: 
       }
       if (response?.id !== 1 && response?.id !== 2) return
       if (response.error) {
-        finish(new Error(String(response.error.message || 'Codex session listing failed.')))
+        finish(new Error(String(response.error.message || `Codex ${method} failed.`)))
         return
       }
       if (response.id === 2) {
@@ -42,17 +52,7 @@ export async function listCodexSessions (executablePath: string, workspaceRoot: 
         return
       }
       send({ method: 'initialized' })
-      send({
-        id: 2,
-        method: 'thread/list',
-        params: {
-          cwd: workspaceRoot,
-          limit: 100,
-          modelProviders: [],
-          sourceKinds: ['cli', 'vscode', 'exec', 'appServer'],
-          sortKey: 'updated_at'
-        }
-      })
+      send({ id: 2, method, params })
     })
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'worldbase', version: '1' }, capabilities: null } })
   })

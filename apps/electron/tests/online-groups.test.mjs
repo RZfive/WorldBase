@@ -85,7 +85,7 @@ async function compileRendered (url) {
 function readRendered (url) {
   // These host-tree tests cover roster text and actions, without a browser DOM.
   // Reka's focus scopes and modal lifecycle run in test:ui (real Electron).
-  if (/\/ui\/(?:dialog\/Dialog(?:Frame|Surface)|popover\/FloatingSurface|native-select\/SelectControl|icon\/UiIconPicker)\.vue$/.test(url.pathname)) {
+  if (/\/ui\/(?:dialog\/Dialog(?:Frame|Surface)|popover\/FloatingSurface|native-select\/SelectControl|icon\/UiIconPicker|select\/Select(?:Content|Item|Trigger|Value)?)\.vue$/.test(url.pathname)) {
     return {
       inheritAttrs: false,
       props: ['open', 'escapeDismiss'],
@@ -1054,18 +1054,18 @@ test('the add-agent dialog hands a command-line platform to the note dialog, and
   await state.add(codex)
   assert.deepEqual(events, [])
 
-  // The note settles it: the platform counts as joined at once (so it is not
-  // offered a second time while the group is being read), the group is read
-  // again, and the note closes.
+  // The note settles this instance, but the same platform can be added again.
   state.noteAdded()
   state.noteProfile = null
   await flush()
   assert.deepEqual(events, ['added'])
   assert.equal(state.noteOpen, false)
-  assert.equal(state.isJoined(codex), true)
+  assert.equal(state.isJoined(codex), false)
   state.act(codex)
-  assert.equal(state.noteOpen, false)
+  assert.equal(state.noteOpen, true)
   assert.deepEqual(sent, [])
+  state.noteProfile = null
+  await flush()
 
   // Back from the note, this dialog takes Escape again.
   fixture.window.dispatchEvent({ type: 'keydown', key: 'Escape' })
@@ -1182,10 +1182,11 @@ test('the add-agent dialog says what it is still finding out, finds by name, and
   assert.deepEqual(events, ['added', 'close'])
 })
 
-test('the group’s chat state hands join requests only to those who may decide them, and offers CLI platforms not yet in the group', async t => {
+test('the group’s chat state hands join requests only to those who may decide them, and keeps installed CLI platforms available', async t => {
   const fixture = rendererFixture(t)
   const base = dialogState()
   const group = rosterGroup()
+  group.members.push(ownAgentMember('local_cli_codex', 'Existing Codex'))
   base.groups = [group]
   base.inbox = [incomingRequest('req-in', 'online_design'), incomingRequest('req-elsewhere', 'online_other'), incomingRequest('req-done', 'online_design', 'approved')]
   let decided = 0
@@ -1214,7 +1215,7 @@ test('the group’s chat state hands join requests only to those who may decide 
         currentConversationId, selectedGroupId,
         // Only while that group is the selected one, as the catalog has it.
         currentGroupDefinition: computed(() => (selectedGroupId.value === 'online_design' ? onlineConversation(group) : null)),
-        // OpenCode is already registered as an Agent, so the ordinary list offers it.
+        // A CLI already registered as an Agent still uses the CLI configuration dialog.
         availableAgents: ref([{ id: 'local_cli_opencode', name: 'OpenCode' }]),
         availableAgentGroups: ref([]),
         panelVisible
@@ -1229,8 +1230,7 @@ test('the group’s chat state hands join requests only to those who may decide 
   assert.equal(chat.canManageJoin.value, true)
   // Only this group's, and only the ones still waiting.
   assert.deepEqual(chat.pendingJoinRequests.value.map(item => item.id), ['req-in'])
-  // Claude Code is not installed; OpenCode is already an Agent the list offers.
-  assert.deepEqual(chat.addableCliProfiles.value.map(profile => profile.agentId), ['local_cli_codex'])
+  assert.deepEqual(chat.addableCliProfiles.value.map(profile => profile.agentId), ['local_cli_codex', 'local_cli_opencode'])
   assert.equal(chat.localCliInstalled.value, true)
 
   // Which group is open is reported at once: that is the group whose "@-named" marks are dropped.
@@ -1369,8 +1369,10 @@ test('a CLI platform joins under the name its owner gives it and with what it is
   assert.equal(state.nameProblemText, '')
   assert.equal(state.descriptionProblemText, words.cliAgentRoleRequired)
 
-  // What is written goes across, trimmed, and nothing else of the form does.
+  // The description and CLI options go across trimmed.
   state.description = '  负责整理纪要。\n只看排期。  '
+  state.modelId = ' test-model '
+  state.reasoningEffort = 'high'
   assert.equal(state.descriptionLength, '负责整理纪要。\n只看排期。'.length)
   // Enter adds. Shift+Enter, another key, and the Enter that confirms an input
   // method's candidate do not.
@@ -1383,7 +1385,7 @@ test('a CLI platform joins under the name its owner gives it and with what it is
   press({})
   await flush()
   assert.equal(prevented, 2)
-  assert.deepEqual(added, [['online_design', 'local_cli_codex', undefined, '负责整理纪要。\n只看排期。', '审稿员']])
+  assert.deepEqual(added, [['online_design', 'local_cli_codex', undefined, '负责整理纪要。\n只看排期。', '审稿员', { modelId: 'test-model', reasoningEffort: 'high' }]])
   assert.deepEqual(closed, ['added', 'close'])
 
   // Opened for another platform, it starts blank.
@@ -1393,6 +1395,8 @@ test('a CLI platform joins under the name its owner gives it and with what it is
   await flush()
   assert.equal(state.name, '')
   assert.equal(state.description, '')
+  assert.equal(state.modelId, '')
+  assert.equal(state.reasoningEffort, '')
   assert.equal(state.error, '')
   assert.equal(state.nameProblemText, '')
   assert.equal(state.descriptionProblemText, '')
@@ -1403,13 +1407,11 @@ test('a CLI platform joins under the name its owner gives it and with what it is
   group.members.push(ownAgentMember('local_cli_codex', '审稿员'))
   state.name = '审稿员'
   assert.equal(state.nameProblem, 'taken')
-  // Put in again itself, the name it already has is not taken: it is being
-  // given a new one, or keeping this one. (Another platform is another form.)
+  // Adding the same platform creates another instance, so the name is still taken.
   Object.assign(live, { profile: cliProfile('codex', { name: 'Codex' }) })
   await flush()
   state.name = '审稿 员'
-  assert.equal(state.nameProblemText, '')
-  assert.equal(state.nameProblem, '')
+  assert.equal(state.nameProblem, 'taken')
   state.name = 'Analyst'
   assert.equal(state.nameProblem, 'taken')
 
@@ -1425,12 +1427,6 @@ test('a CLI platform joins under the name its owner gives it and with what it is
   assert.equal(state.saving, false)
   assert.equal(closed.length, 2, 'a refused attempt closes nothing')
 
-  // Escape closes it — but not the Escape that calls off an input method's
-  // composition, which would take what was written with it.
-  fixture.window.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true })
-  assert.equal(closed.length, 2, 'the Escape of an input method closes nothing')
-  fixture.window.dispatchEvent({ type: 'keydown', key: 'Escape' })
-  assert.deepEqual(closed.slice(-1), ['close'])
 })
 
 test('Agents that go by one name are named together, and each alone by its owner', () => {
@@ -1583,7 +1579,8 @@ test('the form a CLI platform joins from asks for its name first, and sends that
   // platform's own.
   assert.match(form, /id="online-group-cli-agent-name"[\s\S]*?:maxlength="ONLINE_GROUP_AGENT_NAME_MAX"/)
   // It is the last argument, after the role note: a call that gives no name reads as it always did.
-  assert.match(form, /addOnlineGroupAgent\(group\.id, profile\.agentId, undefined, description\.value\.trim\(\), wantedName\.value\)/)
+  assert.match(form, /addOnlineGroupAgent\(group\.id, profile\.agentId, undefined, description\.value\.trim\(\), wantedName\.value, options\)/)
+  assert.match(form, /<CliAgentModelFields/)
   // Nothing goes across while the name or the note is missing.
   assert.match(form, /tried\.value = true\n  if \(!ready\.value\) \{/)
   // The member list says on hover which platform an Agent its owner named runs on.

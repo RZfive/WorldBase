@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
 import UiInput from '../../ui/input/Input.vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { LocalAgentProfile } from '../../../../shared/local-agent-types'
 import { normalizeMentionToken } from '../../../../shared/group-mentions'
 import { onlineGroupMemberCalled } from '../../../../shared/online-group-mentions'
 import { ONLINE_GROUP_AGENT_DESCRIPTION_MAX, ONLINE_GROUP_AGENT_NAME_MAX } from '../../../../shared/online-group-types'
 import type { OnlineGroup, OnlineGroupIdentity } from '../../../../shared/online-group-types'
+import CliAgentInviteDialog from './CliAgentInviteDialog.vue'
+import CliAgentModelFields from './CliAgentModelFields.vue'
 
 /**
  * What picking a command-line platform in the "add agent" dialog opens. The
@@ -41,7 +41,10 @@ const api = window.electronAPI!
 
 const name = ref('')
 const description = ref('')
+const modelId = ref('')
+const reasoningEffort = ref('')
 const saving = ref(false)
+const saved = ref(false)
 const error = ref('')
 /** Set once adding was tried: until then an empty field is not called empty. */
 const tried = ref(false)
@@ -58,15 +61,8 @@ const descriptionLength = computed(() => description.value.trim().length)
 
 /** The name as it goes to the group: trimmed, and without the `@` a person may well write in front of it. */
 const wantedName = computed(() => name.value.trim().replace(/^[@＠]+/, '').trim())
-/**
- * The row the platform has in this group already, when it is being put in
- * again under another name: that one does not count against the new name.
- */
-const ownRowId = computed(() => (
-  props.identity && props.profile ? `${props.identity.instanceId}:agent:${props.profile.agentId}` : ''
-))
 const nameTakenBy = computed(() => (
-  wantedName.value ? onlineGroupMemberCalled(props.group?.members || [], wantedName.value, ownRowId.value) : undefined
+  wantedName.value ? onlineGroupMemberCalled(props.group?.members || [], wantedName.value) : undefined
 ))
 
 type Problem = 'required' | 'unusable' | 'taken'
@@ -97,8 +93,11 @@ const mentionPreview = computed(() => t('onlineGroups.cliAgentNameMention', { na
 function reset (): void {
   name.value = ''
   description.value = ''
+  modelId.value = ''
+  reasoningEffort.value = ''
   error.value = ''
   tried.value = false
+  saved.value = false
 }
 
 watch([() => props.open, () => props.profile?.agentId], ([open]) => {
@@ -110,7 +109,7 @@ watch([() => props.open, () => props.profile?.agentId], ([open]) => {
 async function submit (): Promise<void> {
   const group = props.group
   const profile = props.profile
-  if (saving.value || !props.open || !group || !profile) return
+  if (saving.value || saved.value || !props.open || !group || !profile) return
   tried.value = true
   if (!ready.value) {
     // To the first field that is not filled in, where what is missing is said.
@@ -122,7 +121,9 @@ async function submit (): Promise<void> {
   try {
     // Electron's bridge structured-clones its arguments and rejects the Proxy
     // a Vue reactive value is, so only plain data goes across.
-    const added = await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim(), wantedName.value)
+    const options = { modelId: modelId.value.trim(), reasoningEffort: reasoningEffort.value.trim() }
+    const added = await api.addOnlineGroupAgent(group.id, profile.agentId, undefined, description.value.trim(), wantedName.value, options)
+    saved.value = true
     emit('added')
     const missed = added.deliveryErrors?.length || 0
     if (missed > 0) {
@@ -148,191 +149,105 @@ function onFieldKeydown (event: KeyboardEvent): void {
   void submit()
 }
 
-/**
- * Escape closes. The Escape that calls off an input method's composition is
- * not that press: what was written so far is still being composed.
- */
-function onKeydown (event: KeyboardEvent): void {
-  if (event.key === 'Escape' && !event.isComposing && props.open && !saving.value) emit('close')
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('keydown', onKeydown)
-  onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
-}
 </script>
 
 <template>
-  <Teleport to="body">
-    <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.profile && props.group)" @close="emit('close')"><template #title v-if="props.open && props.profile && props.group">{{ $t('onlineGroups.cliAgentTitle') }}</template><div v-if="props.open && props.profile && props.group" class="cli-agent-backdrop" @click.self="emit('close')">
-      <UiDialogSurface><section
-        class="cli-agent-dialog"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="$t('onlineGroups.cliAgentTitle')"
-      >
-        <header class="cli-agent-head">
-          <div>
-            <strong>{{ $t('onlineGroups.cliAgentTitle') }}</strong>
-            <small>{{ $t('onlineGroups.cliAgentScope', { group: props.group.name }) }}</small>
-          </div>
-          <UiButton variant="secondary" size="sm" type="button" :aria-label="$t('common.close')" @click="emit('close')">✕</UiButton>
-        </header>
+  <CliAgentInviteDialog
+    v-if="props.profile && props.group"
+    :open="props.open"
+    :title="$t('onlineGroups.cliAgentTitle')"
+    :subtitle="$t('onlineGroups.cliAgentScope', { group: props.group.name })"
+    :busy="saving"
+    @close="emit('close')"
+    @submit="submit"
+  >
+    <div class="cli-agent-platform">
+      <span class="cli-agent-glyph" aria-hidden="true">⌘</span>
+      <div class="cli-agent-platform-copy">
+        <strong>{{ props.profile.name }}</strong>
+        <small>{{ platformNote }}</small>
+      </div>
+      <span class="cli-agent-kind">CLI</span>
+    </div>
 
-        <div class="cli-agent-body">
-          <div class="cli-agent-platform">
-            <!-- The same glyph the Agent's row carries once it is in the group. -->
-            <span class="cli-agent-glyph" aria-hidden="true">⌘</span>
-            <div class="cli-agent-platform-copy">
-              <strong>{{ props.profile.name }}</strong>
-              <small>{{ platformNote }}</small>
-            </div>
-            <span class="cli-agent-kind">CLI</span>
-          </div>
+    <p v-if="error" class="cli-agent-banner error" role="alert">{{ error }}</p>
 
-          <!-- A refusal is read first: it is why nothing was added. -->
-          <p v-if="error" class="cli-agent-banner error">{{ error }}</p>
+    <section class="cli-agent-section">
+      <label class="cli-agent-label" for="online-group-cli-agent-name">
+        <span>{{ $t('onlineGroups.cliAgentNameLabel') }}</span>
+        <span class="cli-agent-count">{{ wantedName.length }} / {{ ONLINE_GROUP_AGENT_NAME_MAX }}</span>
+      </label>
+      <UiInput as-child><input
+        id="online-group-cli-agent-name"
+        ref="nameEl"
+        v-model="name"
+        class="cli-agent-input"
+        type="text"
+        :maxlength="ONLINE_GROUP_AGENT_NAME_MAX"
+        :placeholder="$t('onlineGroups.cliAgentNamePlaceholder')"
+        autocomplete="off"
+        spellcheck="false"
+        :disabled="saving"
+        @keydown="onFieldKeydown"
+      ></UiInput>
+      <p v-if="nameProblemText" class="cli-agent-problem">{{ nameProblemText }}</p>
+      <p v-else-if="wantedName" class="cli-agent-hint">{{ mentionPreview }}</p>
+      <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentNameHint') }}</p>
+    </section>
 
-          <!-- The name first: it is what everybody in the group names this one by. -->
-          <section class="cli-agent-section">
-            <label class="cli-agent-label" for="online-group-cli-agent-name">
-              <span>{{ $t('onlineGroups.cliAgentNameLabel') }}</span>
-              <span class="cli-agent-count">{{ wantedName.length }} / {{ ONLINE_GROUP_AGENT_NAME_MAX }}</span>
-            </label>
-            <UiInput as-child><input
-              id="online-group-cli-agent-name"
-              ref="nameEl"
-              v-model="name"
-              class="cli-agent-input"
-              type="text"
-              :maxlength="ONLINE_GROUP_AGENT_NAME_MAX"
-              :placeholder="$t('onlineGroups.cliAgentNamePlaceholder')"
-              autocomplete="off"
-              spellcheck="false"
-              :disabled="saving"
-              @keydown="onFieldKeydown"
-            ></UiInput>
-            <p v-if="nameProblemText" class="cli-agent-problem">{{ nameProblemText }}</p>
-            <!-- Shown as it is typed, so that the name is seen for what it is used for. -->
-            <p v-else-if="wantedName" class="cli-agent-hint">{{ mentionPreview }}</p>
-            <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentNameHint') }}</p>
-          </section>
+    <section class="cli-agent-section">
+      <label class="cli-agent-label" for="online-group-cli-agent-description">
+        <span>{{ $t('onlineGroups.cliAgentRoleLabel') }}</span>
+        <span class="cli-agent-count">{{ descriptionLength }} / {{ ONLINE_GROUP_AGENT_DESCRIPTION_MAX }}</span>
+      </label>
+      <UiTextarea as-child><textarea
+        id="online-group-cli-agent-description"
+        ref="descriptionEl"
+        v-model="description"
+        class="cli-agent-description"
+        rows="4"
+        :maxlength="ONLINE_GROUP_AGENT_DESCRIPTION_MAX"
+        :placeholder="$t('onlineGroups.cliAgentRolePlaceholder')"
+        :disabled="saving"
+        @keydown="onFieldKeydown"
+      ></textarea></UiTextarea>
+      <p v-if="descriptionProblemText" class="cli-agent-problem">{{ descriptionProblemText }}</p>
+      <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentRoleHint') }}</p>
+    </section>
 
-          <section class="cli-agent-section">
-            <label class="cli-agent-label" for="online-group-cli-agent-description">
-              <span>{{ $t('onlineGroups.cliAgentRoleLabel') }}</span>
-              <span class="cli-agent-count">{{ descriptionLength }} / {{ ONLINE_GROUP_AGENT_DESCRIPTION_MAX }}</span>
-            </label>
-            <UiTextarea as-child><textarea
-              id="online-group-cli-agent-description"
-              ref="descriptionEl"
-              v-model="description"
-              class="cli-agent-description"
-              rows="4"
-              :maxlength="ONLINE_GROUP_AGENT_DESCRIPTION_MAX"
-              :placeholder="$t('onlineGroups.cliAgentRolePlaceholder')"
-              :disabled="saving"
-              @keydown="onFieldKeydown"
-            ></textarea></UiTextarea>
-            <p v-if="descriptionProblemText" class="cli-agent-problem">{{ descriptionProblemText }}</p>
-            <p class="cli-agent-hint">{{ $t('onlineGroups.cliAgentRoleHint') }}</p>
-          </section>
+    <section class="cli-agent-section">
+      <CliAgentModelFields v-model:model-id="modelId" v-model:reasoning-effort="reasoningEffort" :key="props.profile.agentId"
+        :agent-id="props.profile.agentId" :kind="props.profile.kind" :disabled="saving" />
+    </section>
 
-          <!-- Stated, not implied: this is what the platform is told about
-               itself. Last: in a short window the body scrolls, and it is this
-               that goes out of sight, not a field. -->
-          <section class="cli-agent-section">
-            <h3>{{ $t('onlineGroups.cliAgentKnows') }}</h3>
-            <dl class="cli-agent-facts">
-              <div>
-                <dt>{{ $t('onlineGroups.cliAgentFactOwner') }}</dt>
-                <dd>{{ props.identity?.displayName }}</dd>
-              </div>
-              <div>
-                <dt>{{ $t('onlineGroups.cliAgentFactGroup') }}</dt>
-                <dd>{{ props.group.name }}</dd>
-              </div>
-            </dl>
-            <p class="cli-agent-hint">{{ knowsHint }}</p>
-          </section>
-
+    <section class="cli-agent-section">
+      <h3>{{ $t('onlineGroups.cliAgentKnows') }}</h3>
+      <dl class="cli-agent-facts">
+        <div>
+          <dt>{{ $t('onlineGroups.cliAgentFactOwner') }}</dt>
+          <dd>{{ props.identity?.displayName }}</dd>
         </div>
+        <div>
+          <dt>{{ $t('onlineGroups.cliAgentFactGroup') }}</dt>
+          <dd>{{ props.group.name }}</dd>
+        </div>
+      </dl>
+      <p class="cli-agent-hint">{{ knowsHint }}</p>
+    </section>
 
-        <footer class="cli-agent-actions">
-          <span class="cli-agent-enter-hint">{{ $t('onlineGroups.cliAgentEnterHint') }}</span>
-          <UiButton variant="secondary" size="sm" type="button" :disabled="saving" @click="emit('close')">{{ $t('common.cancel') }}</UiButton>
-          <UiButton variant="default" size="sm" class="primary" type="button" :disabled="saving" @click="submit">
-            {{ saving ? $t('onlineGroups.cliAgentAdding') : $t('onlineGroups.cliAgentJoin') }}
-          </UiButton>
-        </footer>
-      </section></UiDialogSurface>
-    </div></UiDialogFrame>
-  </Teleport>
+    <template #actions>
+      <span class="cli-agent-enter-hint">{{ $t('onlineGroups.cliAgentEnterHint') }}</span>
+      <UiButton variant="secondary" size="sm" type="button" :disabled="saving" @click="emit('close')">{{ $t(saved ? 'common.close' : 'common.cancel') }}</UiButton>
+      <UiButton v-if="!saved" variant="default" size="sm" type="submit" :disabled="saving">
+        {{ saving ? $t('onlineGroups.cliAgentAdding') : $t('onlineGroups.cliAgentJoin') }}
+      </UiButton>
+    </template>
+  </CliAgentInviteDialog>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.cli-agent-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 12000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(11, 18, 28, 0.46);
-  backdrop-filter: none;
-}
-.cli-agent-dialog {
-  display: flex;
-  flex-direction: column;
-  width: min(480px, 100%);
-  max-height: min(680px, 92vh);
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--app-border-strong) 78%, transparent);
-  @apply rounded-[var(--ui-radius-dialog)] [background:var(--app-panel)];
-  box-shadow: none;
-  @apply text-foreground;
-}
-.cli-agent-head {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 15px 13px 18px;
-  border-bottom: 1px solid var(--app-border);
-}
-.cli-agent-head > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.cli-agent-head strong {
-  @apply text-ui-caption;
-}
-.cli-agent-head small {
-  overflow: hidden;
-  @apply text-(--app-text-faint) text-ui-caption text-ellipsis whitespace-nowrap;
-}
-.cli-agent-head button {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 28px;
-  @apply cursor-pointer;
-}
-/* Only the body scrolls; the head and the buttons stay put. */
-.cli-agent-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 15px 18px 4px;
-}
 .cli-agent-platform {
   display: flex;
   align-items: center;
@@ -462,24 +377,9 @@ if (typeof window !== 'undefined') {
   font-size: 0.7rem;
   line-height: 1.5;
 }
-.cli-agent-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-  padding: 12px 18px 16px;
-}
 .cli-agent-enter-hint {
   flex: 1;
   min-width: 0;
   @apply text-(--app-text-faint) text-ui-caption;
-}
-.cli-agent-actions button {
-  @apply cursor-pointer;
-}
-.cli-agent-actions button:disabled {
-  opacity: 0.45;
-  @apply cursor-not-allowed;
 }
 </style>

@@ -18,6 +18,7 @@ use super::{
 };
 use crate::error::{GroupError, GroupResult};
 use crate::messages as msg;
+use crate::store::AgentGrant;
 use crate::text::{cut, date_parse_ms, now_iso, now_ms, random_uuid, sanitize_str};
 use crate::types::*;
 
@@ -53,6 +54,84 @@ fn edit_delegation(
 }
 
 impl Shared {
+    pub(crate) fn owns_group_agent<'a>(
+        &self,
+        group: &'a GroupRecord,
+        member_id: &str,
+    ) -> GroupResult<&'a Member> {
+        group
+            .member_by_id(member_id)
+            .filter(|member| member.kind == MemberKind::Agent && member.peer_id == self.instance_id)
+            .filter(|_| group.human_of(&self.instance_id).is_some())
+            .ok_or_else(|| GroupError::forbidden("Only the Agent owner can change its settings."))
+    }
+
+    pub(crate) fn agent_grants(
+        &self,
+        group_id: &str,
+        agent_member_id: &str,
+        peer_ids: Option<&[Value]>,
+    ) -> GroupResult<Vec<String>> {
+        let group = self.require_group(group_id)?;
+        let agent = self.owns_group_agent(&group, agent_member_id)?;
+        self.with_state(|state| {
+            let mut grants = state.store.agent_grants(group_id).map_err(GroupError::io)?;
+            grants.retain(|grant| valid_grant(&group, grant));
+            if let Some(peer_ids) = peer_ids {
+                if peer_ids.len() > MAX_MEMBERS_PER_GROUP {
+                    return Err(GroupError::invalid("Too many Agent grants."));
+                }
+                grants.retain(|grant| grant.agent_member_id != agent.id);
+                for peer_id in peer_ids {
+                    let peer = peer_id
+                        .as_str()
+                        .filter(|peer_id| *peer_id != self.instance_id)
+                        .and_then(|peer_id| group.human_of(peer_id))
+                        .ok_or_else(|| GroupError::invalid(msg::MEMBER_NOT_IN_GROUP))?;
+                    if !grants.iter().any(|grant| {
+                        grant.agent_member_id == agent.id && grant.peer_id == peer.peer_id
+                    }) {
+                        grants.push(AgentGrant {
+                            agent_member_id: agent.id.clone(),
+                            agent_joined_at: agent.joined_at.clone(),
+                            peer_id: peer.peer_id.clone(),
+                            peer_joined_at: peer.joined_at.clone(),
+                        });
+                    }
+                }
+                state
+                    .store
+                    .save_agent_grants(group_id, &grants)
+                    .map_err(GroupError::io)?;
+            }
+            Ok(grants
+                .into_iter()
+                .filter(|grant| grant.agent_member_id == agent.id)
+                .map(|grant| grant.peer_id)
+                .collect())
+        })
+    }
+
+    pub(crate) fn has_agent_grant(
+        &self,
+        group: &GroupRecord,
+        agent_member_id: &str,
+        peer_id: &str,
+    ) -> bool {
+        if self.owns_group_agent(group, agent_member_id).is_err() {
+            return false;
+        }
+        self.with_state(|state| {
+            state.store.agent_grants(&group.id).is_ok_and(|grants| {
+                grants.iter().any(|grant| {
+                    grant.agent_member_id == agent_member_id
+                        && grant.peer_id == peer_id
+                        && valid_grant(group, grant)
+                })
+            })
+        })
+    }
+
     /// Hands a task to an Agent in the group. `source_agent_id` names the
     /// Agent that is handing it on, when it is not a person asking.
     ///
@@ -65,6 +144,18 @@ impl Shared {
         target_member_id: &str,
         task: &str,
         source_agent_id: Option<&str>,
+    ) -> GroupResult<Value> {
+        self.create_delegation_from(group_id, target_member_id, task, source_agent_id, None)
+            .await
+    }
+
+    async fn create_delegation_from(
+        self: &Arc<Self>,
+        group_id: &str,
+        target_member_id: &str,
+        task: &str,
+        source_agent_id: Option<&str>,
+        source_message: Option<&Message>,
     ) -> GroupResult<Value> {
         let mut group = self.require_group(group_id)?;
         let target = group
@@ -141,13 +232,14 @@ impl Shared {
         group.delegations =
             merge_delegations(&group.delegations, std::slice::from_ref(&delegation));
         let saved = self.persist(&group)?;
-        self.broadcast_delegation(&saved, &delegation).await;
+        self.broadcast_delegation(&saved, &delegation, source_message)
+            .await;
         self.emit("delegation-created", Some(&saved.id));
         let executed = delegation.status == DelegationStatus::Approved;
         if executed {
             // Not waited for: an Agent may take minutes, and whoever asked
             // has the delegation on record already.
-            run_in_background(self, saved.id.clone(), delegation.id.clone());
+            run_in_background(self, saved.id.clone(), delegation.id.clone(), false);
         }
         Ok(json!({
             "group": saved.view(),
@@ -192,7 +284,7 @@ impl Shared {
         self.broadcast_delegation_decision(&saved, &decided).await;
         self.emit("delegation-decided", Some(&saved.id));
         if approved {
-            run_in_background(self, saved.id.clone(), decided.id.clone());
+            run_in_background(self, saved.id.clone(), decided.id.clone(), false);
         }
         Ok(saved.view())
     }
@@ -211,6 +303,7 @@ impl Shared {
         self: Arc<Self>,
         group_id: String,
         delegation_id: String,
+        standing_grant: bool,
     ) {
         let Some(group) = self.stored_group(&group_id) else {
             return;
@@ -231,7 +324,7 @@ impl Shared {
             return;
         }
         let key = agent_run_key(&group_id, &delegation.to_agent_member_id);
-        match self.reserve_agent_run(&key, &group_id, &delegation_id) {
+        match self.reserve_agent_run(&key, &group_id, &delegation_id, standing_grant) {
             RunReservation::Started => {}
             RunReservation::Queued => {
                 self.mark_delegation_queued(&group_id, &delegation_id).await;
@@ -249,14 +342,20 @@ impl Shared {
             }
         }
         Arc::clone(&self)
-            .run_delegation(group_id, delegation_id)
+            .run_delegation(group_id, delegation_id, standing_grant)
             .await;
         self.release_agent_run(&key);
     }
 
     /// Takes the one execution slot for an Agent, or puts the task in that
     /// Agent's queue when the slot is taken.
-    fn reserve_agent_run(&self, key: &str, group_id: &str, delegation_id: &str) -> RunReservation {
+    fn reserve_agent_run(
+        &self,
+        key: &str,
+        group_id: &str,
+        delegation_id: &str,
+        standing_grant: bool,
+    ) -> RunReservation {
         self.with_state(|state| {
             if !state.running_agents.contains(key) {
                 state.running_agents.insert(key.to_string());
@@ -275,6 +374,7 @@ impl Shared {
             queue.push_back(QueuedDelegation {
                 group_id: group_id.to_string(),
                 delegation_id: delegation_id.to_string(),
+                standing_grant,
             });
             RunReservation::Queued
         })
@@ -329,7 +429,7 @@ impl Shared {
         let next_key = key.to_string();
         let started = spawn(async move {
             Arc::clone(&shared)
-                .run_delegation(next.group_id, next.delegation_id)
+                .run_delegation(next.group_id, next.delegation_id, next.standing_grant)
                 .await;
             shared.release_agent_run(&next_key);
         });
@@ -344,7 +444,12 @@ impl Shared {
     }
 
     /// Runs one task that already owns its Agent's slot.
-    async fn run_delegation(self: Arc<Self>, group_id: String, delegation_id: String) {
+    async fn run_delegation(
+        self: Arc<Self>,
+        group_id: String,
+        delegation_id: String,
+        standing_grant: bool,
+    ) {
         let Some(mut group) = self.stored_group(&group_id) else {
             return;
         };
@@ -358,6 +463,21 @@ impl Shared {
             DelegationStatus::Approved | DelegationStatus::Queued
         ) || delegation.to_owner_peer_id != self.instance_id
         {
+            return;
+        }
+        if standing_grant
+            && !self.has_agent_grant(
+                &group,
+                &delegation.to_agent_member_id,
+                &delegation.from_peer_id,
+            )
+        {
+            self.delegation_did_not_run(
+                &group_id,
+                &delegation_id,
+                "The Agent authorization was revoked.".to_string(),
+            )
+            .await;
             return;
         }
         let agent = group
@@ -401,7 +521,14 @@ impl Shared {
 
         let context = group_context(&group, agent.as_ref());
         let outcome = self
-            .run_agent(&agent_id, &running.task, &context, &group.name, &group.id)
+            .run_agent(
+                &agent_id,
+                &running.task,
+                &context,
+                &group.name,
+                &group.id,
+                standing_grant,
+            )
             .await;
         let reply = match outcome {
             AgentRun::Said(reply) => {
@@ -631,7 +758,13 @@ impl Shared {
                 .as_ref()
                 .and_then(|agent| agent.agent_id.as_deref());
             if let Err(error) = self
-                .create_delegation(&group.id, &target.id, &task, source_agent_id)
+                .create_delegation_from(
+                    &group.id,
+                    &target.id,
+                    &task,
+                    source_agent_id,
+                    Some(&message),
+                )
                 .await
             {
                 tracing::warn!(
@@ -655,9 +788,25 @@ impl Shared {
 /// follows what a task is made of, from this one to the hand-offs it starts
 /// and back to this one, and only comes round in a circle. Written here, the
 /// circle is never walked.
-fn run_in_background(shared: &Arc<Shared>, group_id: String, delegation_id: String) {
+pub(super) fn run_in_background(
+    shared: &Arc<Shared>,
+    group_id: String,
+    delegation_id: String,
+    standing_grant: bool,
+) {
     let shared = Arc::clone(shared);
-    spawn(shared.execute_delegation(group_id, delegation_id));
+    spawn(shared.execute_delegation(group_id, delegation_id, standing_grant));
+}
+
+fn valid_grant(group: &GroupRecord, grant: &AgentGrant) -> bool {
+    group
+        .member_by_id(&grant.agent_member_id)
+        .is_some_and(|agent| {
+            agent.kind == MemberKind::Agent && agent.joined_at == grant.agent_joined_at
+        })
+        && group
+            .human_of(&grant.peer_id)
+            .is_some_and(|human| human.joined_at == grant.peer_joined_at)
 }
 
 /// Whether a delegation already in the group is this hand-off, made a moment

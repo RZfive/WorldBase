@@ -22,8 +22,7 @@ import SidebarIcon from './SidebarIcon.vue'
  * A WorldBase Agent joins on the press. A command-line platform is handed to
  * the note dialog first, which asks what its owner wants it to be in this
  * group and joins it once that is settled. While that one is up this dialog
- * steps out of the way; when it closes, the list is back as it was, with the
- * platform marked as joined.
+ * steps out of the way; when it closes, the same platform can be added again.
  */
 const props = defineProps<{
   open: boolean
@@ -31,7 +30,7 @@ const props = defineProps<{
   identity: OnlineGroupIdentity | null
   /** Every Agent this person has in WorldBase. The ones the group holds already are left out. */
   agents: AgentDefinition[]
-  /** Command-line Agent platforms installed here that the group does not hold yet. */
+  /** Command-line Agent platforms installed here. */
   cliProfiles: LocalAgentProfile[]
   /** Whether the check for those platforms has finished, and whether any is installed at all. */
   cliChecked: boolean
@@ -52,7 +51,7 @@ type RowKind = 'agent' | 'cli'
 interface Row {
   key: string
   kind: RowKind
-  /** The Agent id, which is also what a command-line platform joins under. */
+  /** The Agent id or the installed CLI platform id. */
   id: string
   name: string
   icon: string
@@ -80,7 +79,8 @@ const inGroupIds = computed(() => new Set(
     .filter(member => member.kind === 'agent' && member.peerId === selfPeerId.value)
     .map(member => member.agentId)
 ))
-const addableAgents = computed(() => props.agents.filter(agent => !inGroupIds.value.has(agent.id)))
+const ordinaryAgents = computed(() => props.agents.filter(agent => agent.providerId !== 'local-cli' && !agent.id.startsWith('local_cli_')))
+const addableAgents = computed(() => ordinaryAgents.value.filter(agent => !inGroupIds.value.has(agent.id)))
 /** Everything on offer right now, whether or not it was offered before. */
 const addableKeys = computed(() => new Set([
   ...addableAgents.value.map(agent => agentKey(agent.id)),
@@ -135,7 +135,7 @@ const pendingJoined = ref(new Set<string>())
  * off the list while this dialog is up.
  */
 function isJoined (row: Row): boolean {
-  return pendingJoined.value.has(row.key) || !addableKeys.value.has(row.key)
+  return row.kind === 'agent' && (pendingJoined.value.has(row.key) || !addableKeys.value.has(row.key))
 }
 
 function markJoined (key: string): void {
@@ -160,13 +160,13 @@ function matches (row: Row): boolean {
 }
 
 const myRows = computed(() => offered.value.filter(row => row.kind === 'agent' && matches(row)))
-const cliRows = computed(() => offered.value.filter(row => row.kind === 'cli' && matches(row)))
+const cliRows = computed(() => offered.value.filter(row => row.kind === 'cli' && addableKeys.value.has(row.key) && matches(row)))
 
 // The agents of WorldBase come first, then the command-line platforms.
 const sections = computed<Section[]>(() => {
   const mine: Section = { kind: 'agent', title: t('onlineGroups.addAgentMine'), rows: myRows.value, notes: [] }
   if (!mine.rows.length && !needle.value) {
-    mine.notes.push(t(props.agents.length === 0 ? 'onlineGroups.noLocalAgents' : 'onlineGroups.addAgentAllIn'))
+    mine.notes.push(t(ordinaryAgents.value.length === 0 ? 'onlineGroups.noLocalAgents' : 'onlineGroups.addAgentAllIn'))
   }
   const cli: Section = { kind: 'cli', title: t('onlineGroups.cliPlatforms'), rows: cliRows.value, notes: [] }
   if (!cli.rows.length && !needle.value) {
@@ -174,11 +174,7 @@ const sections = computed<Section[]>(() => {
     if (!props.cliChecked) cli.notes.push(t('onlineGroups.cliChecking'))
     else if (!props.cliInstalled) cli.notes.push(t('onlineGroups.noCliInstalled'))
   }
-  // One shelf is left out only when there is nothing to say: every platform
-  // installed here is in the group already.
-  const cliToSay = !props.cliChecked || !props.cliInstalled || offered.value.some(row => row.kind === 'cli')
   return [mine, cli]
-    .filter(section => cliToSay || section.kind !== 'cli')
     .filter(section => section.rows.length || !needle.value)
 })
 /** A search that matches nothing at all. */
@@ -259,14 +255,6 @@ function act (row: Row): Promise<void> | void {
 }
 
 function noteAdded (): void {
-  const profile = noteProfile.value
-  if (profile) {
-    const key = cliKey(profile.agentId)
-    // Said at once, so the row does not offer the platform again while the
-    // group is being read.
-    leaveActive(key)
-    markJoined(key)
-  }
   error.value = ''
   emit('added')
 }

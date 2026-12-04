@@ -3,12 +3,12 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { LocalAgentKind, LocalAgentProfile, LocalAgentSession, LocalAgentSessionSummary } from '../../shared/local-agent-types.js'
+import { localWorkerKindFromId } from '../../shared/local-agent-types.js'
 import { parseLocalAgentSessions } from './session-parser.js'
 import { listCodexSessions } from './codex-sessions.js'
 
 const execFileAsync = promisify(execFile)
 const LOCAL_AGENT_PREFIX = 'local_cli_'
-const LOCAL_WORKER_ID = /^local_worker_(codex|claude|opencode)_[0-9a-f]{32}$/
 
 export function localAgentId (kind: LocalAgentKind): string {
   return `${LOCAL_AGENT_PREFIX}${kind}`
@@ -21,8 +21,7 @@ export function localAgentKindFromId (id: string): LocalAgentKind | null {
 }
 
 function localSessionKind (id: string): LocalAgentKind | null {
-  const workerKind = LOCAL_WORKER_ID.exec(id)?.[1] as LocalAgentKind | undefined
-  return localAgentKindFromId(id) || workerKind || null
+  return localAgentKindFromId(id) || localWorkerKindFromId(id)
 }
 
 const CATALOG: Array<Omit<LocalAgentProfile, 'executablePath' | 'available' | 'version'>> = [
@@ -174,7 +173,7 @@ export class LocalAgentRegistry {
   }
 
   releaseWorkerSessions (groupId: string, workerId: string): void {
-    if (!LOCAL_WORKER_ID.test(workerId)) throw new Error('Invalid local worker ID.')
+    if (!localWorkerKindFromId(workerId)) throw new Error('Invalid local worker ID.')
     this.releaseSessions([groupId, workerId], false)
   }
 

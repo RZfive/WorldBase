@@ -164,6 +164,15 @@ test('the member list has no title bar of its own and folds through the human ca
   assert.match(identityCard, /@keydown\.enter\.self\.prevent="props\.toggleable && emit\('toggle'\)"/)
 })
 
+test('opening an Agent branch keeps the member column at the same intrinsic width', async () => {
+  const members = await readFile(layoutUrl('GroupMembersPanel.vue'), 'utf8')
+  const panel = cssRule(members, '.group-members-panel')
+  assert.match(panel, /contain:\s*inline-size;/)
+  assert.match(panel, /contain-intrinsic-inline-size:\s*var\(--group-members-width\);/)
+  assert.match(panel, /min-width:\s*0;/)
+  assert.match(cssRule(members, '.group-members-panel.collapsed'), /max-width:\s*0;/)
+})
+
 test('a member list longer than the panel scrolls inside it instead of being cut off', async () => {
   const [chatPanel, members] = await Promise.all([
     readFile(chatPanelUrl, 'utf8'),

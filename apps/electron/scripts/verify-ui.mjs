@@ -726,7 +726,14 @@ try {
   const capturePolish=async name=>{if(process.argv.includes('--screenshots')){await pause(220);const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(`/tmp/worldbase-polish-${name}.png`,Buffer.from(shot.data,'base64'))}};
   await capturePolish('composer-and-groups');
 
-  await evaluate("window.__businessTest.polish('sidebar')");
+  await evaluate(`(() => {
+    localStorage.setItem('conversation-sidebar-layout', JSON.stringify({
+      folders: [{ id: 'ui-folder', name: 'A long folder name for the sidebar', conversationIds: ['ui-conversation-0'], collapsed: true }],
+      topLevelOrder: ['folder:ui-folder'],
+      pinnedIds: ['ui-folder']
+    }));
+    window.__businessTest.polish('sidebar');
+  })()`);
   await waitFor("document.querySelectorAll('.conv-section-toggle-shell').length >= 3");
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-toolbar')).webkitAppRegion"), 'drag');
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.conv-list')).webkitAppRegion"), 'no-drag');
@@ -749,6 +756,69 @@ try {
     assert.deepEqual(bg,['rgba(0, 0, 0, 0)','rgba(0, 0, 0, 0)']);
   }
   await capturePolish('sidebar-flat-hover');
+  const modeButton = "document.querySelector('.conv-mode-btn')";
+  await hoverElement(modeButton, false);
+  await waitFor(`getComputedStyle(${modeButton}, '::after').opacity === '1'`);
+  assert.ok(await evaluate(`(() => {
+    const button = ${modeButton};
+    const bounds = button.getBoundingClientRect();
+    const x = bounds.right - 8;
+    const y = bounds.bottom + 20;
+    const row = document.elementFromPoint(x, y);
+    const hitTestStyle = document.createElement('style');
+    hitTestStyle.textContent = '.conv-mode-btn:hover::after { pointer-events: auto !important; }';
+    document.head.append(hitTestStyle);
+    const tooltipIsOnTop = document.elementFromPoint(x, y) === button;
+    hitTestStyle.remove();
+    return row?.closest('.conv-section-body-conversations') && tooltipIsOnTop;
+  })()`), 'the grouping tooltip paints in front of the conversation rows');
+  const groupRowBounds = row => evaluate(`(() => {
+    const bounds = (${row}).getBoundingClientRect();
+    return { top: bounds.top, height: bounds.height };
+  })()`);
+  const verifyGroupActions = async (row, selector) => {
+    const buttons = await evaluate(`Array.from((${row}).querySelectorAll('${selector}'), button => {
+      const row = button.closest('.conv-group-head, .conv-folder-shell').getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      return { opacity: Number(style.opacity), withinRow: bounds.top >= row.top && bounds.bottom <= row.bottom, background: style.backgroundColor };
+    })`);
+    assert.ok(buttons.length > 0);
+    for (const button of buttons) {
+      assert.deepEqual(button, { opacity: 1, withinRow: true, background: 'rgba(0, 0, 0, 0)' }, `${selector} are visible and fit the row with transparent backgrounds`);
+    }
+  };
+  await clickElement("document.querySelectorAll('.conv-mode-btn')[1]");
+  const projectRow = "document.querySelector('.conv-group-head-project')";
+  await waitFor(projectRow);
+  const projectBounds = await groupRowBounds(projectRow);
+  await hoverElement(projectRow, false);
+  assert.deepEqual(await groupRowBounds(projectRow), projectBounds, 'hovering a project keeps the row in place');
+  await verifyGroupActions(projectRow, '.conv-group-btn');
+  assert.ok(await evaluate(`(() => {
+    const counts = Array.from(document.querySelectorAll('.conv-group-count'));
+    const projectCount = (${projectRow}).querySelector('.conv-group-count').getBoundingClientRect();
+    return counts.length > 1 && counts.every(count => Math.abs(count.getBoundingClientRect().right - projectCount.right) < 1)
+      && Array.from((${projectRow}).querySelectorAll('.conv-group-btn')).every(button => button.getBoundingClientRect().right <= projectCount.left);
+  })()`), 'group counts align at the right edge after the action buttons');
+
+  await clickElement("document.querySelectorAll('.conv-mode-btn')[2]");
+  const folderRow = "document.querySelector('.conv-folder-shell')";
+  await waitFor(folderRow);
+  const folderBounds = await groupRowBounds(folderRow);
+  assert.ok(await evaluate(`(() => {
+    const pin = (${folderRow}).querySelector('.conv-folder-pin-btn[aria-pressed="true"]');
+    const caret = (${folderRow}).querySelector('.conv-folder-caret-btn');
+    return getComputedStyle(pin).opacity === '1' && Math.abs(pin.getBoundingClientRect().right - caret.getBoundingClientRect().left) < 1;
+  })()`), 'the pinned marker sits next to the expand and collapse button');
+  await hoverElement(folderRow, false);
+  await waitFor(`getComputedStyle((${folderRow}).querySelector('.conv-folder-ungroup-btn')).opacity === '1'`);
+  assert.deepEqual(await groupRowBounds(folderRow), folderBounds, 'hovering a folder keeps the row in place');
+  await hoverElement(`(${folderRow}).querySelector('.conv-folder-ungroup-btn')`, false);
+  await verifyGroupActions(folderRow, '.conv-folder-action-btn, .conv-folder-caret-btn');
+  console.log('Conversation grouping: project and folder rows stay stable with compact, transparent actions');
+  await evaluate("localStorage.removeItem('conversation-sidebar-layout')");
+
   await evaluate("window.__businessTest.polish('studio')");
   await waitFor("Boolean(document.querySelector('.studio-tabs[data-slot=button-group]'))");
   await clickElement("document.querySelector('.task-concurrency-stepper button:last-child')");
@@ -872,16 +942,24 @@ try {
   await waitFor("Boolean(document.querySelector('.titlebar.floating'))");
   assert.equal(await evaluate("document.querySelector('.titlebar-island') === null"),true);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.titlebar')).pointerEvents"),'none');
-  const verticalTraffic=await evaluate(`(() => {
+  const verticalWindowsControls=await evaluate(`(() => {
     const buttons = [...document.querySelectorAll('.titlebar-controls button')];
     const dock = document.querySelector('.island-regression .dock-bar').getBoundingClientRect();
+    const navigation = document.querySelector('.dock-top .dock-item').getBoundingClientRect();
     const bounds = buttons.map(button => button.getBoundingClientRect());
     return bounds.length === 3 && bounds.every((rect, index) =>
       rect.left >= dock.left && rect.right <= dock.right && Math.abs(rect.left - bounds[0].left) < 1
+      && Math.abs(rect.left + rect.right - navigation.left - navigation.right) < 1
       && (index === 0 || rect.top > bounds[index - 1].bottom));
   })()`);
-  assert.equal(verticalTraffic,true,'Windows uses the shared vertical controls within the left rail');
-  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>getComputedStyle(e).cornerShape==='round')"));
+  assert.equal(verticalWindowsControls,true,'Windows controls form a vertical stack centered over the dock navigation');
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('.windows-controls button'), button => ({
+    action: ['minimize', 'maximize', 'close'].find(action => button.classList.contains(action)),
+    background: getComputedStyle(button).backgroundColor,
+    glyphOpacity: getComputedStyle(button.querySelector('svg')).opacity
+  }))`), ['minimize', 'maximize', 'close'].map(action => ({ action, background: 'rgba(0, 0, 0, 0)', glyphOpacity: '1' })));
+  assert.equal(await evaluate("document.querySelector('.titlebar-traffic') === null"), true);
+  await waitFor("document.querySelector('.windows-controls [data-glyph=maximize]')");
 
   const dragStrip=await evaluate("(() => {const bar=document.querySelector('.titlebar.floating'),strip=bar.querySelector('.titlebar-drag');return {height:strip.offsetHeight,region:getComputedStyle(strip).webkitAppRegion,overlayHeight:bar.offsetHeight,buttons:[...bar.querySelectorAll('button')].every(e=>getComputedStyle(e).webkitAppRegion==='no-drag')}})()");
   assert.deepEqual(dragStrip,{height:8,region:'drag',overlayHeight:0,buttons:true});
@@ -893,13 +971,21 @@ try {
       && drag.getBoundingClientRect().top >= controls.getBoundingClientRect().bottom;
   })()`), 'native Dock drag surface does not overlap window controls');
 
-  for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-traffic.${action}')`);
+  for(const action of ['close','minimize','maximize']) await clickElement(`document.querySelector('.titlebar-windows-button.${action}')`);
+  await waitFor("document.querySelector('.windows-controls [data-glyph=restore]')");
   await clickElement("document.querySelector('.island-underlay')");
   assert.deepEqual(await evaluate('window.__businessTest.windowEvents()'),{close:1,minimize:1,maximize:1,underlay:1});
-  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>e.type==='button'&&e.getAttribute('aria-label')&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
-  await evaluate("delete navigator.userAgentData");
-  console.log('Window controls: removed floating notch, preserved vertical traffic actions and pointer pass-through');
+  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-windows-button')].every(e=>e.type==='button'&&e.getAttribute('aria-label')&&getComputedStyle(e).webkitAppRegion==='no-drag')"));
   await evaluate("window.__businessTest.polish('outline')");
+  await waitFor("!document.querySelector('.titlebar.floating')");
+  await evaluate(`(() => {
+    Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'macOS' } });
+    window.__businessTest.polish('island');
+  })()`);
+  await waitFor("document.querySelectorAll('.titlebar-traffic').length === 3");
+  assert.ok(await evaluate("[...document.querySelectorAll('.titlebar-traffic')].every(e=>getComputedStyle(e).cornerShape==='round')"));
+  await evaluate("delete navigator.userAgentData; window.__businessTest.polish('outline')");
+  console.log('Window controls: Windows glyphs and restore state, macOS traffic lights, and pointer pass-through passed');
   await waitFor("document.querySelectorAll('.question-outline-item').length === 8");
   const outlineGeometry=await evaluate(`(()=>{const rail=document.querySelector('.question-outline'),list=rail.querySelector('.question-outline-list'),item=rail.querySelector('.question-outline-item'),line=item.querySelector('.question-outline-line'),r=rail.getBoundingClientRect(),i=item.getBoundingClientRect(),l=line.getBoundingClientRect();return {rail:r.width,item:i.width,line:l.width,row:i.height,railPointer:getComputedStyle(rail).pointerEvents,listPointer:getComputedStyle(list).pointerEvents,itemPointer:getComputedStyle(item).pointerEvents}})()`);
   assert.equal(outlineGeometry.rail,84);
@@ -987,6 +1073,68 @@ try {
   await clickElement(`${reportRow}.querySelector('.tool-group > .execution-summary')`);
   await waitFor(`${reportRow}.querySelector('.tool-group .execution-body') && ${reportOutput} === window.__reportOutput`);
   console.log('Chat output: streamed report, collapsed tools, clickable file and final summary passed');
+  await evaluate("window.__businessTest.polish('local-worker-invite')");
+  const inviteWorkerButton = "document.querySelector('.local-group-settings-drawer button[data-variant=default]')";
+  await waitFor(`${inviteWorkerButton} && !${inviteWorkerButton}.disabled`);
+  await clickElement(inviteWorkerButton);
+  const modal = "document.querySelector('.cli-invite-dialog')";
+  const modelTrigger = `${modal}.querySelector('.cli-model-trigger')`;
+  const effortTrigger = `${modal}.querySelector('.cli-model-fields label [data-slot=select-trigger]')`;
+  const chooseInviteOption = async (trigger, label, waitForLabel = label) => {
+    await clickElement(trigger);
+    const option = `Array.from(document.querySelectorAll('[role=option]')).find(option => option.textContent.trim() === ${JSON.stringify(label)})`;
+    await waitFor(option);
+    await evaluate(`(${option}).focus()`);
+    await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await waitFor(`${trigger}.textContent.trim() === ${JSON.stringify(waitForLabel)} && !document.querySelector('[role=listbox]')`);
+  };
+  await waitFor(`${modelTrigger}?.textContent.trim() === 'Room Default'`);
+  assert.equal(await evaluate(`${modal}.querySelector('button[type=submit]').disabled`), true);
+  await clickElement(`${modal}.querySelector('.local-group-settings-section-head button[data-variant=secondary]')`);
+  await waitFor(`!${modal}.querySelector('.local-group-settings-section-head button[data-variant=secondary]')`);
+  await clickElement(`${modal}.querySelector('.local-group-settings-field input')`);
+  await call('Input.insertText', { text: '测试员' });
+  assert.equal(await evaluate(`${modal}.querySelector('.local-group-settings-field input').value`), '测试员');
+  await clickElement(`${modal}.querySelector('input[value=local_cli_claude]')`);
+  await waitFor(`${modelTrigger}.textContent.trim() === 'Claude Default'`);
+  await chooseInviteOption(modelTrigger, 'Claude Test');
+  await clickElement(`${modal}.querySelector('input[value=local_cli_codex]')`);
+  await waitFor(`${modelTrigger}.textContent.trim() === 'Room Default'`);
+  await chooseInviteOption(modelTrigger, 'Room Test');
+  await chooseInviteOption(effortTrigger, 'high');
+  const joinWorkerButton = `${modal}.querySelector('button[type=submit]')`;
+  await waitFor(`!${joinWorkerButton}.disabled`);
+  await clickElement(joinWorkerButton, false);
+  await waitFor(`!${modal} && document.querySelector('.local-group-settings-worker')?.textContent.includes('test-model · high')`);
+  assert.deepEqual(await evaluate('window.__businessWrites.at(-1)'), {
+    agentId: 'local_cli_codex', groupId: 'header-group', role: '测试员', instructions: '', exitAfterTask: false,
+    modelId: 'test-model', reasoningEffort: 'high'
+  });
+  console.log('Local group CLI invite: modal model and effort controls apply to the new Worker');
+
+  await evaluate("window.__businessTest.polish('online-worker-invite')");
+  await waitFor("document.querySelector('.add-agent-list .add-agent-add')");
+  assert.equal(await evaluate("document.querySelector('.add-agent-list').textContent.includes('Registered Codex')"), false);
+  await clickElement("document.querySelector('.add-agent-list .add-agent-add')");
+  await waitFor(`(${modal})?.querySelector('.cli-model-trigger')?.textContent.trim() === 'CLI Default'`);
+  for (const [selector, text] of [['.cli-agent-input', '线上测试员'], ['.cli-agent-description', '测试在线 Agent']]) {
+    await clickElement(`${modal}.querySelector('${selector}')`);
+    await call('Input.insertText', { text });
+  }
+  await chooseInviteOption(modelTrigger, 'Online Test');
+  await chooseInviteOption(modelTrigger, '手动输入模型 ID');
+  await clickElement(`${modal}.querySelector('.cli-model-custom-input')`);
+  await evaluate(`${modal}.querySelector('.cli-model-custom-input').select()`);
+  await call('Input.insertText', { text: 'online-manual-model' });
+  await chooseInviteOption(effortTrigger, 'high');
+  await clickElement(joinWorkerButton, false);
+  await waitFor(`!${modal} && document.querySelector('.add-agent-joined')`);
+  assert.deepEqual(await evaluate('window.__businessWrites.at(-1)'), {
+    groupId: 'ui-policy', agentId: 'local_cli_codex', description: '测试在线 Agent', name: '线上测试员',
+    options: { modelId: 'online-manual-model', reasoningEffort: 'high' }
+  });
+
   await evaluate("window.__businessTest.polish('group-policy')");
   await waitFor("document.querySelectorAll('.group-settings-radio input').length === 3");
   for(const theme of ['light','dark']) {
@@ -1184,6 +1332,18 @@ try {
   await clickElement(memberAvatar);
   assert.equal(await evaluate('window.__businessTest.memberEdits()'),1);
   assert.equal(await evaluate(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded')`),'true');
+  const ownAgentEdit = "document.querySelector('.fixture-members .group-edit-agent')";
+  await hoverElement("document.querySelector('.fixture-members .group-agent-row strong')");
+  await waitFor(`getComputedStyle(${ownAgentEdit}).opacity === '1'`);
+  await clickElement(ownAgentEdit);
+  await waitFor("document.querySelector('.agent-settings-peer input') && document.querySelector('.agent-settings-fields input[type=number]')");
+  assert.equal(await evaluate("document.querySelector('.agent-settings-fields textarea').value"), '整理设计反馈，提炼下一步建议。');
+  assert.equal(await evaluate("document.querySelector('.agent-settings-fields input[type=number]').value"), '0.4');
+  await clickElement("document.querySelector('.agent-settings-peer input')");
+  await capturePolish('agent-settings');
+  await clickElement("document.querySelector('.cli-invite-dialog button[type=submit]')");
+  await waitFor("!document.querySelector('.agent-settings-fields')");
+  assert.deepEqual(await evaluate('window.__businessWrites.at(-1)'), { memberId: 'self-agent', peerIds: ['peer-ui'] });
   await clickElement("document.querySelector('.fixture-members .identity-name')");
   await waitFor(`(${memberAvatar}).closest('.identity-card').getAttribute('aria-expanded') === 'false'`);
   assert.equal(await evaluate("document.querySelector('.fixture-members .group-agent-platform svg')!==null"),true);
@@ -1655,8 +1815,19 @@ try {
   console.log('Workspace drawer: nonlinear open/close, smooth chat boundary/header and immediate stable text width passed');
   console.log('Polish: sidebar actions, shared groups, composer focus and send, search variant, studio segments/stepper, scheduled fonts/surfaces, online layout and close passed');
 
+  const windowsControlsScreenshot = process.argv.includes('--windows-controls-screenshot');
+  if (windowsControlsScreenshot) {
+    await evaluate("Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'Windows' } })");
+  }
   await evaluate('window.__mountChatShell()');
   await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
+  if (windowsControlsScreenshot) {
+    await waitFor("document.querySelectorAll('.app-root .windows-controls button').length === 3");
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 600, y: 400 });
+    await pause(250);
+    const screenshot = await call('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 470, height: 245, scale: 1 } });
+    await fs.writeFile('/tmp/worldbase-windows-controls-refined.png', Buffer.from(screenshot.data, 'base64'));
+  }
   for (const collapsed of [true, false]) {
     const { frames, panelRadius } = await evaluate(`new Promise(resolve => {
       const shell = document.querySelector('.conversation-sidebar-shell');
@@ -1749,6 +1920,48 @@ try {
   assert.deepEqual(sidebarPixels.edge, [sidebarPixels.canvas, sidebarPixels.canvas], 'chat canvas fills the exposed left edge during the fold');
   assert.deepEqual(sidebarPixels.corners, [[52, 86, 120, 255], [52, 86, 120, 255]], 'the frame keeps its rounded corner cutouts');
   console.log('Chat sidebar: canvas fills the fold with rounded outer corners');
+
+  await waitFor('window.__openEmbeddedPage()');
+  const bubble = "document.querySelector('.task-bubble')";
+  const pageArea = "document.querySelector('.main-content').getBoundingClientRect()";
+  const collapsePageChat = "document.querySelector('.chat-overlay-collapse-btn')";
+  await waitFor(`${bubble}?.offsetWidth === 40`);
+  const dragPageBubble = async (horizontalPosition, verticalPosition) => {
+    const { start, end } = await evaluate(`(() => {
+      const bounds = ${bubble}.getBoundingClientRect();
+      const area = ${pageArea};
+      return {
+        start: { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 },
+        end: { x: area.left + area.width * ${horizontalPosition}, y: area.top + area.height * ${verticalPosition} }
+      };
+    })()`);
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...start });
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, ...end });
+    await waitFor(`${bubble}.classList.contains('is-dragging')`);
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...end });
+  };
+  await dragPageBubble(0.01, 0.35);
+  await waitFor(`${bubble}.dataset.dockEdge === 'left' && ${bubble}.offsetWidth === 24`);
+  assert.ok(await evaluate(`Math.abs(${bubble}.getBoundingClientRect().left - ${pageArea}.left) < 1 && !${collapsePageChat}`));
+  await dragPageBubble(0.5, 0.45);
+  await waitFor(`!${bubble}.dataset.dockEdge && ${bubble}.offsetWidth === 40 && !${collapsePageChat}`);
+  await dragPageBubble(0.99, 0.6);
+  await waitFor(`${bubble}.dataset.dockEdge === 'right' && ${bubble}.offsetWidth === 24`);
+  const bubbleTop = await evaluate(`${bubble}.getBoundingClientRect().top`);
+  await clickElement(bubble, false);
+  await waitFor(`${collapsePageChat} && document.activeElement === ${collapsePageChat}`);
+  assert.ok(await evaluate("document.querySelector('.chat-overlay-banner').offsetHeight <= 36"));
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await waitFor(`!${collapsePageChat} && document.activeElement === ${bubble}`);
+  assert.ok(await evaluate(`${bubble}.dataset.dockEdge === 'right' && Math.abs(${bubble}.getBoundingClientRect().top - ${bubbleTop}) < 1`));
+  await call('Emulation.setDeviceMetricsOverride', { width: 700, height: 520, deviceScaleFactor: 1, mobile: false });
+  await waitFor(`Math.abs(${bubble}.getBoundingClientRect().right - ${pageArea}.right) < 1 && ${bubble}.getBoundingClientRect().bottom < ${pageArea}.bottom`);
+  await clickElement(bubble, false);
+  await waitFor(`${collapsePageChat}`);
+  assert.ok(await evaluate("document.querySelector('.chat-overlay-banner').offsetHeight <= 36"));
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Page operation chat: compact header, drag, two-sided docking, keyboard collapse and resize passed');
 
 } catch (error) {
   console.error(error);

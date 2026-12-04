@@ -577,7 +577,7 @@ function cancelRenameConversation () {
       </section>
 
       <section v-if="props.conversationItems.length > 0 || groupedEntries.length > 0" class="conv-section">
-        <div class="conv-section-toggle-shell">
+        <div class="conv-section-toggle-shell conv-grouping-header">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
             :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
@@ -588,11 +588,12 @@ function cancelRenameConversation () {
               <span class="conv-section-title">{{ $t('appShell.chat') }}</span>
             </span>
           </UiButton>
-          <UiButton variant="ghost" size="icon-sm"
+          <UiButton variant="ghost" size="icon-xs"
             v-if="groupingMode === 'folders'"
             class="conv-folder-add-btn"
             type="button"
             :data-tip="$t('chatUi.newEmptyFolder')"
+            :aria-label="$t('chatUi.newEmptyFolder')"
             @click.stop="createEmptyFolder"
           >
             <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -600,7 +601,7 @@ function cancelRenameConversation () {
               <path d="M8 6.15v3.7M6.15 8h3.7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
             </svg>
           </UiButton>
-          <UiButton variant="secondary" size="sm"
+          <UiButton variant="ghost" size="icon-xs"
             v-if="groupingMode === 'folders'"
             class="conv-folder-add-btn"
             type="button"
@@ -610,7 +611,7 @@ function cancelRenameConversation () {
           >
             <SidebarIcon name="wand" :size="14" />
           </UiButton>
-          <UiButton variant="secondary" size="sm"
+          <UiButton variant="ghost" size="icon-xs"
             v-if="groupingMode === 'project'"
             class="conv-folder-add-btn"
             type="button"
@@ -735,8 +736,8 @@ function cancelRenameConversation () {
                   tabindex="0"
                   :aria-expanded="!entry.collapsed"
                   @click="toggleGroupCollapsed(entry.groupId)"
-                  @keydown.enter.prevent="toggleGroupCollapsed(entry.groupId)"
-                  @keydown.space.prevent="toggleGroupCollapsed(entry.groupId)"
+                  @keydown.enter.self.prevent="toggleGroupCollapsed(entry.groupId)"
+                  @keydown.space.self.prevent="toggleGroupCollapsed(entry.groupId)"
                 >
                   <span class="conv-group-caret" aria-hidden="true"><SidebarIcon name="chevron" :size="12" /></span>
                   <span
@@ -746,9 +747,8 @@ function cancelRenameConversation () {
                     aria-hidden="true"
                   >{{ projectInitial(entry.label) }}</span>
                   <span class="conv-group-name" :title="entry.label">{{ entry.label }}</span>
-                  <span class="conv-group-count">{{ entry.items.length }}</span>
                   <template v-if="entry.groupKind === 'project' && entry.project">
-                    <UiButton variant="secondary" size="sm"
+                    <UiButton variant="ghost" size="icon-xs"
                       class="conv-group-btn"
                       type="button"
                       :data-tip="$t('chatUi.newConversationInProject')"
@@ -757,7 +757,7 @@ function cancelRenameConversation () {
                     >
                       <SidebarIcon name="plus" :size="11" />
                     </UiButton>
-                    <UiButton variant="secondary" size="sm"
+                    <UiButton variant="ghost" size="icon-xs"
                       v-if="!entry.project.rootPath"
                       class="conv-group-btn"
                       type="button"
@@ -768,7 +768,7 @@ function cancelRenameConversation () {
                       <SidebarIcon name="arrowUpRight" :size="11" />
                     </UiButton>
                   </template>
-                  <UiButton variant="secondary" size="sm"
+                  <UiButton variant="ghost" size="icon-xs"
                     v-else-if="entry.groupKind === 'workspace' && entry.workspaceRoot"
                     class="conv-group-btn"
                     type="button"
@@ -778,6 +778,7 @@ function cancelRenameConversation () {
                   >
                     <SidebarIcon name="plus" :size="11" />
                   </UiButton>
+                  <span class="conv-group-count">{{ entry.items.length }}</span>
                 </div>
                 <div v-if="!entry.collapsed" class="conv-group-body">
                   <ConversationSidebarItemCard
@@ -1026,6 +1027,11 @@ function cancelRenameConversation () {
   background: transparent;
 }
 
+.conv-grouping-header {
+  position: relative;
+  z-index: 1;
+}
+
 .conv-section-toggle-embedded {
   flex: 1;
   min-width: 0;
@@ -1035,9 +1041,8 @@ function cancelRenameConversation () {
 .conv-folder-add-btn {
   flex-shrink: 0;
   width: 24px;
-  margin-right: 0;
-  @apply cursor-pointer;
-  transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+  height: 24px;
+  background: transparent;
 }
 
 .conv-folder-add-btn svg {
@@ -1271,20 +1276,27 @@ function cancelRenameConversation () {
 }
 
 .conv-group-count {
-  margin-left: auto;
   flex-shrink: 0;
+  min-width: 3ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   @apply text-ui-caption font-semibold text-(--app-text-faint);
 }
 
 .conv-group-btn {
   flex-shrink: 0;
   width: 20px;
-  @apply cursor-pointer;
-  display: none;
+  height: 20px;
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  outline-offset: -2px;
 }
 
-.conv-group-head:hover .conv-group-btn {
-  display: inline-flex;
+.conv-group-head:hover .conv-group-btn,
+.conv-group-head:focus-within .conv-group-btn {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .conv-group-btn:hover {
@@ -1423,6 +1435,10 @@ function cancelRenameConversation () {
 [data-tip]:focus-visible::after {
   opacity: 1;
   transform: translateY(0);
+}
+
+.conv-mode-btn[data-tip]::after {
+  background: var(--ui-floating);
 }
 
 @media (max-width: 880px) {

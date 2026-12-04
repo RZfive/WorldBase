@@ -6372,6 +6372,7 @@ fn apply_persisted_agent_context(
         return;
     };
 
+    context.temperature = context.temperature.or_else(|| agent.temperature.map(|value| value as f32));
     if context.reasoning_effort.is_none()
         && matches!(
             agent.reasoning_strength.as_str(),

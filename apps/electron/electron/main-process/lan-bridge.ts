@@ -228,6 +228,9 @@ export const ONLINE_GROUP_IPC_ROUTES: readonly OnlineGroupIpcRoute[] = [
   { channel: 'onlineGroups:declineInvitation', action: 'declineInvitation' },
   { channel: 'onlineGroups:decideJoinRequest', action: 'decideJoinRequest' },
   { channel: 'onlineGroups:addAgent', action: 'addAgent' },
+  { channel: 'onlineGroups:getAgentSettings', action: 'getAgentSettings' },
+  { channel: 'onlineGroups:updateAgent', action: 'updateAgent' },
+  { channel: 'onlineGroups:setAgentGrants', action: 'setAgentGrants' },
   { channel: 'onlineGroups:setViewedGroup', action: 'setViewedGroup', answersVoid: true },
   { channel: 'onlineGroups:removeAgent', action: 'removeAgent' },
   { channel: 'onlineGroups:setMessageReaction', action: 'setMessageReaction' },
@@ -377,6 +380,7 @@ export interface LanRunAgentInput {
   context?: string
   groupName?: string
   groupId: string
+  standingGrant?: boolean
 }
 
 /** The three AI settings the 19527 interface reads and writes. Each is there only when the request had it. */
@@ -465,7 +469,8 @@ function runAgentInputOf (input: Record<string, unknown>): LanRunAgentInput {
     task: textOf(input.task),
     context: typeof input.context === 'string' ? input.context : undefined,
     groupName: typeof input.groupName === 'string' ? input.groupName : undefined,
-    groupId: textOf(input.groupId)
+    groupId: textOf(input.groupId),
+    ...(input.standingGrant === true ? { standingGrant: true } : {})
   }
 }
 

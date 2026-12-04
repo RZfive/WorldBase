@@ -35,7 +35,7 @@ import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, Browse
 import type { WorkspaceTabControlResponseEnvelope } from '../../src/shared/workspace-control-types.js'
 import type { ActiveTerminalContext } from '../../src/shared/terminal-types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, ChannelEvent, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
-import { addLocalAgentToGroup, discoverLocalAgents, discoverLocalAgentSessions, inviteRoomLocalWorker, preserveLocalAgentRuntime, removeRoomLocalWorker, setRoomLocalWorkspace } from '../../src/main/local-agents/service.js'
+import { addLocalAgentToGroup, discoverLocalAgents, discoverLocalAgentSessions, getLocalCliModels, inviteRoomLocalWorker, preserveLocalAgentRuntime, removeRoomLocalWorker, setRoomLocalWorkspace, updateRoomLocalWorker } from '../../src/main/local-agents/service.js'
 import type { RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import { resolveRoomLocalWorkspace } from '../../src/main/local-agents/room-workspace.js'
 import type { ActiveCodeViewContext, FolderWorkspacePickResult } from '../../src/shared/folder-workspace-types.js'
@@ -2341,6 +2341,8 @@ export function setupIPC (): void {
     return await discoverLocalAgents()
   })
 
+  ipcMain.handle('localAgents:models', async (_event, agentId: string, groupId?: string) => await getLocalCliModels(agentId, groupId))
+
   ipcMain.handle('localAgents:roomWorkspace', async (_event: IpcMainInvokeEvent, groupId: string, taskDirectory?: string | null, projectId?: string | null) => {
     const client = await selectedRustProjectClient()
     const group = await client.getAgentGroup(groupId)
@@ -2375,6 +2377,14 @@ export function setupIPC (): void {
     const result = await removeRoomLocalWorker(groupId, workerId)
     if (result.removed) notifyAgentWorkspaceChanged({ entity: 'group', action: 'saved', id: result.group.id })
     return result
+  })
+
+  ipcMain.handle('localAgents:updateWorker', async (_event: IpcMainInvokeEvent, groupId: string, workerId: string, options: RoomLocalWorkerOptions) => {
+    await startSelectedRustHarness()
+    if (isNativeRoomRunning(groupId)) throw new Error(t('mainDialog.roomAlreadyRunning'))
+    const group = await updateRoomLocalWorker(groupId, workerId, options)
+    notifyAgentWorkspaceChanged({ entity: 'group', action: 'saved', id: group.id })
+    return group
   })
 
   ipcMain.handle('localAgents:listSessions', async (_event: IpcMainInvokeEvent, agentId: string, workspaceRoot: string) => {

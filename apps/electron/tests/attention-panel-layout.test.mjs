@@ -243,7 +243,7 @@ test('group settings own the working folder, authorization mode and local agent 
     localWorkers: [previous]
   }
   fixture.window.electronAPI = {
-    async getRoomLocalWorkspace () { return { path: '/room/project', source: 'group' } },
+    async getRoomLocalWorkspace () { return { path: '/room/project', source: 'project' } },
     async pickFolderWorkspace () { return { canceled: false, rootPath: '/room/next', rootName: 'next' } },
     async setRoomLocalWorkspace (groupId, rootPath, rootName) {
       return { ...group, workspaceRoot: rootPath, workspaceRootName: rootName }
@@ -272,12 +272,20 @@ test('group settings own the working folder, authorization mode and local agent 
   await flush()
 
   assert.equal(state.workspace.path, '/room/project')
+  assert.equal(state.canOpenInvite, true)
+  state.openInvite()
+  await flush()
   assert.equal(state.selectedAgentId, 'local_cli_codex')
   assert.equal(state.canJoin, false)
-  await state.chooseWorkspace()
   state.role = 'Tester'
+  state.modelId = ' test-codex-model '
+  state.reasoningEffort = 'high'
   state.exitAfterTask = true
   await state.joinAgent()
+  assert.deepEqual(invites, [])
+  await state.chooseWorkspace()
+  await state.joinAgent()
+  assert.equal(state.inviteOpen, false)
   state.setAuthMode('auto')
   await state.removeWorker(previous)
 
@@ -286,7 +294,9 @@ test('group settings own the working folder, authorization mode and local agent 
     groupId: 'room',
     role: 'Tester',
     instructions: '',
-    exitAfterTask: true
+    exitAfterTask: true,
+    modelId: 'test-codex-model',
+    reasoningEffort: 'high'
   }])
   assert.deepEqual(removals, [['room', 'existing-worker']])
   assert.deepEqual(authChanges, ['auto'])

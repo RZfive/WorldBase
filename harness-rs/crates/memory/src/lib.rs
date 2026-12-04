@@ -439,6 +439,7 @@ impl Store {
                 "ALTER TABLE agents ADD COLUMN memory_scopes TEXT NOT NULL DEFAULT '[\"user\",\"agent\",\"project\"]'",
                 "ALTER TABLE agents ADD COLUMN memory_write_policy TEXT NOT NULL DEFAULT '{}'",
                 "ALTER TABLE agents ADD COLUMN auto_reply_policy TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE agents ADD COLUMN temperature REAL",
                 "ALTER TABLE schedules ADD COLUMN next_run_at TEXT",
                 "ALTER TABLE schedules ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'",
             ];
@@ -1117,14 +1118,14 @@ impl Store {
     pub fn upsert_agent(&self, agent: &worldbase_protocol::types::AgentDefinition) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO agents (id, name, icon, description, system_prompt, provider_id, model_id, skill_ids, reasoning_strength, allowed_tools, denied_tools, memory_scopes, memory_write_policy, auto_reply_policy, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            "INSERT INTO agents (id, name, icon, description, system_prompt, provider_id, model_id, skill_ids, reasoning_strength, allowed_tools, denied_tools, memory_scopes, memory_write_policy, auto_reply_policy, created_at, updated_at, temperature)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(id) DO UPDATE SET name=excluded.name, icon=excluded.icon, description=excluded.description,
                system_prompt=excluded.system_prompt, provider_id=excluded.provider_id, model_id=excluded.model_id,
                skill_ids=excluded.skill_ids, reasoning_strength=excluded.reasoning_strength,
                allowed_tools=excluded.allowed_tools, denied_tools=excluded.denied_tools,
                memory_scopes=excluded.memory_scopes, memory_write_policy=excluded.memory_write_policy,
-               auto_reply_policy=excluded.auto_reply_policy, updated_at=excluded.updated_at",
+               auto_reply_policy=excluded.auto_reply_policy, updated_at=excluded.updated_at, temperature=excluded.temperature",
             params![
                 agent.id,
                 agent.name,
@@ -1142,6 +1143,7 @@ impl Store {
                 serde_json::to_string(&agent.auto_reply_policy)?,
                 agent.created_at,
                 agent.updated_at,
+                agent.temperature,
             ],
         )?;
         Ok(())
@@ -1198,6 +1200,7 @@ impl Store {
             system_prompt: row.get("system_prompt")?,
             provider_id: row.get("provider_id")?,
             model_id: row.get("model_id")?,
+            temperature: row.get("temperature")?,
             skill_ids: serde_json::from_str(&row.get::<_, String>("skill_ids")?)
                 .unwrap_or_default(),
             reasoning_strength: row
