@@ -1,0 +1,73 @@
+import { inject } from 'vue'
+import type { Component, InjectionKey } from 'vue'
+import type { QuickAskRequest, QuickAskResult } from '@worldbase/plugin-sdk/quick-ask'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
+import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
+import type { GenerationCapabilities } from './contracts/generation-models'
+import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageLibraryQuery, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from './contracts/image-studio-types'
+
+export type { StudioLanguageModelOption, StudioModelOption } from './ui/image-studio-utils'
+
+export interface CanvasProviderOption {
+  id: string
+  name: string
+  models: string[]
+  activeModel: string
+  modelCapabilities?: Record<string, GenerationCapabilities>
+}
+
+export interface CanvasProvidersConfig {
+  providers: CanvasProviderOption[]
+  activeProviderId: string
+  enabledProviderIds: string[]
+}
+
+type FileOperationResult = { success?: boolean; canceled?: boolean; filePath?: string }
+type ExportResult = FileOperationResult & { count?: number; failed?: number; error?: string }
+
+export interface CanvasServices {
+  getProviders: () => Promise<CanvasProvidersConfig>
+  quickAsk: (request: QuickAskRequest) => Promise<QuickAskResult>
+  generateStudioImage: (request: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
+  submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
+  listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
+  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  generateCreativeCanvasAudio: (request: CreativeCanvasAudioRequest) => Promise<CreativeCanvasAudioAsset>
+  listCreativeCanvasAudio: () => Promise<CreativeCanvasAudioLibrary>
+  saveImageToFile: (dataUrl: string, defaultName?: string) => Promise<FileOperationResult>
+  queryImageLibrary: (query: ImageLibraryQuery) => Promise<ImageLibraryPage>
+  getImageLibraryData: (id: string) => Promise<ImageLibraryData | null>
+  deleteImageLibrary: (ids: string[]) => Promise<{ removed: number }>
+  setImageLibraryFolder: (ids: string[], folder?: string) => Promise<{ updated: number }>
+  setImageLibraryTags: (id: string, tags: string[]) => Promise<{ ok: boolean }>
+  listImageLibraryFolders: () => Promise<ImageLibraryFolderCard[]>
+  createImageLibraryFolder: (name: string) => Promise<ImageLibraryFolderCard[]>
+  exportImageLibraryFolder: (folder: string) => Promise<ExportResult>
+  exportSelectedLibraryImages: (ids: string[]) => Promise<ExportResult>
+  renameImageLibraryFolder: (oldName: string, newName: string) => Promise<{ updated: number }>
+  deleteImageLibraryFolder: (folder: string) => Promise<{ updated: number }>
+  onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
+  optimizeImagePrompt: (request: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
+  drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
+  loadStudioImageTasks: () => Promise<ImageStudioTask[]>
+  saveStudioImageTasks: (tasks: ImageStudioTask[]) => Promise<void>
+  onStudioImageTasksAdded: (callback: (payload: { count: number }) => void) => () => void
+}
+
+export interface CanvasHost {
+  ui: Record<
+    'ProviderModelDropdown' | 'UiButton' | 'UiButtonGroup' | 'UiDialogFrame' | 'UiDialogSurface' |
+    'UiFloatingSurface' | 'UiIcon' | 'UiIconText' | 'UiInput' | 'UiNativeSelect' | 'UiNumberStepper' |
+    'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiScrollArea' | 'UiTextarea',
+    Component
+  >
+  services: Partial<CanvasServices>
+}
+
+export const canvasHostKey: InjectionKey<CanvasHost> = Symbol('creative-canvas-host')
+
+export function useCanvasHost (): CanvasHost {
+  const host = inject(canvasHostKey)
+  if (!host) throw new Error('Creative Canvas host was not provided')
+  return host
+}

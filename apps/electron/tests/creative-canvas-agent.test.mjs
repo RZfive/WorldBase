@@ -1,14 +1,26 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { validateAgentAction } from '../../../packages/creative-canvas/src/agent.ts'
-import { buildCanvasLanguageModelOptions } from '../src/renderer/components/studio/image-studio-utils.ts'
-import { buildCanvasWorkflow, canvasImageReferences } from '../src/renderer/components/studio/creative-canvas-workflow.ts'
+import { validateAgentAction } from '@worldbase/creative-canvas/agent'
+import { canvasHostKey } from '@worldbase/creative-canvas/host-ui'
+import { buildCanvasLanguageModelOptions } from '@worldbase/creative-canvas/image-studio-utils'
+import { buildCanvasWorkflow, canvasImageReferences } from '@worldbase/creative-canvas/workflow'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const CreativeCanvasAgent = await loadSetupComponent(
-  new URL('../src/renderer/components/studio/CreativeCanvasAgent.vue', import.meta.url),
+  new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasAgent.vue', import.meta.url),
 )
+
+function canvasAgentFixture (t) {
+  const fixture = rendererFixture(t)
+  const host = { ui: {}, services: {} }
+  return {
+    host,
+    mount (props) {
+      return fixture.mount(CreativeCanvasAgent, props, [app => app.provide(canvasHostKey, host)])
+    },
+  }
+}
 
 function canvasProject () {
   return {
@@ -57,9 +69,9 @@ function writeSetup (state, key, value) {
 }
 
 test('the node composer calls only quickAsk and waits for explicit Apply', async (t) => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const requests = []
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async (request) => {
       requests.push(request)
       return {
@@ -89,7 +101,7 @@ test('the node composer calls only quickAsk and waits for explicit Apply', async
   }
 
   const emitted = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(),
     selectedId: 'hero',
     dialogMode: 'node',
@@ -142,13 +154,13 @@ test('the node composer calls only quickAsk and waits for explicit Apply', async
 })
 
 test('the composer selects a language model and validates image model choices', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const imageModel = 'images::vivid-2'
   const languageModel = { providerId: 'text-provider', providerName: 'Text', model: 'reasoner-v2', value: 'text-provider::reasoner-v2', label: 'Text · reasoner-v2', supportsVision: false }
   const firstModel = { ...languageModel, model: 'reasoner-v1', value: 'text-provider::reasoner-v1', supportsVision: true }
   const imageOption = { providerId: 'images', providerName: 'Images', model: 'vivid-2', value: imageModel, label: 'Images · vivid-2' }
   const requests = []
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async request => {
       requests.push(request)
       return {
@@ -165,7 +177,7 @@ test('the composer selects a language model and validates image model choices', 
   const emitted = []
   const selectedModels = []
   let visionLoads = 0
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: 'hero',
     languageModels: [firstModel, languageModel], imageModels: [imageOption],
     onLanguageModel: value => selectedModels.push(value),
@@ -194,14 +206,14 @@ test('the composer selects a language model and validates image model choices', 
 })
 
 test('project Agent sees the whole connected graph, remembers turns, and proposes multi-source creation', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const languageModel = { providerId: 'vision-provider', providerName: 'Vision', model: 'vision-chat', value: 'vision-provider::vision-chat', label: 'Vision · vision-chat', supportsVision: true }
   const connections = [
     { sourceId: 'hero', role: 'composition' },
     { sourceId: 'video', role: 'sequence' },
   ]
   const requests = []
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async request => {
       requests.push(request)
       return {
@@ -216,7 +228,7 @@ test('project Agent sees the whole connected graph, remembers turns, and propose
     },
   }
   const emitted = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: 'hero', selectedIds: ['hero', 'video'],
     dialogMode: 'main', languageModels: [languageModel],
     loadVisionImages: async (projectId, nodeIds) => {
@@ -253,16 +265,16 @@ test('project Agent sees the whole connected graph, remembers turns, and propose
 })
 
 test('node Agent inherits the project language model instead of choosing its own', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   let request
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async value => {
       request = value
       return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: 'project-agent', message: 'Noted.', actions: [] }) }
     },
   }
   const languageModel = { providerId: 'shared-provider', providerName: 'Shared', model: 'shared-language-model', value: 'shared-provider::shared-language-model', label: 'Shared · shared-language-model' }
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: 'hero', dialogMode: 'node', languageModel: languageModel.value,
     languageModels: [languageModel], imageModels: [],
   })
@@ -289,10 +301,10 @@ test('canvas model selection includes text and vision models but excludes genera
 })
 
 test('node Agent selects the generation model for its modality and proposes it to apply', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const videoModel = { providerId: 'video-provider', providerName: 'Video', model: 'motion-v2', value: 'video-provider::motion-v2', label: 'Video · motion-v2' }
   const requests = []
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async request => {
       requests.push(request)
       return {
@@ -307,7 +319,7 @@ test('node Agent selects the generation model for its modality and proposes it t
     },
   }
   const emitted = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: 'video', dialogMode: 'node',
     languageModel: 'shared-provider::shared-language-model',
     languageModels: [{ providerId: 'shared-provider', providerName: 'Shared', model: 'shared-language-model', value: 'shared-provider::shared-language-model', label: 'Shared · shared-language-model' }],
@@ -329,7 +341,7 @@ test('node Agent selects the generation model for its modality and proposes it t
 })
 
 test('an invalid or tool-like model response is surfaced without emitting actions', async (t) => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const unsafeAnswer = JSON.stringify({
     schema: 'worldbase.creative-canvas.agent/v1',
     projectId: 'project-agent',
@@ -340,12 +352,12 @@ test('an invalid or tool-like model response is surfaced without emitting action
       url: 'https://example.invalid/private',
     }],
   })
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async () => ({ ok: true, answer: unsafeAnswer }),
   }
 
   const emitted = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(),
     selectedId: 'hero',
     onSelect: (...args) => emitted.push(['select', ...args]),
@@ -365,17 +377,17 @@ test('an invalid or tool-like model response is surfaced without emitting action
 })
 
 test('batch selection reaches the Agent and stages narration without executing it', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const draft = { type: 'draft', kind: 'audio', prompt: 'The scene begins at sunrise.', sourceId: 'video' }
   let context
-  fixture.window.electronAPI = {
+  fixture.host.services = {
     quickAsk: async ({ selection }) => {
       context = JSON.parse(selection.split('\nEND_UNTRUSTED_CANVAS_CONTEXT')[0].split('\n').slice(1).join('\n'))
       return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: 'project-agent', message: '', actions: [draft] }) }
     },
   }
   const emitted = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: 'hero', selectedIds: ['hero', 'video'],
     onStageWorkflow: response => emitted.push(...response.actions),
     onDraft: () => assert.fail('Project plans must not emit single-node generation'),
@@ -388,15 +400,15 @@ test('batch selection reaches the Agent and stages narration without executing i
 })
 
 test('project workflow resolves earlier draft aliases into persistent node IDs before approval', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const project = canvasProject()
   const actions = [
     { type: 'draft', kind: 'image', key: 'first_frame', prompt: 'Generate a first frame' },
     { type: 'draft', kind: 'video', key: 'shot', prompt: 'Move forward', connections: [{ sourceId: 'first_frame', role: 'first-frame' }] },
   ]
-  fixture.window.electronAPI = { quickAsk: async () => ({ ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: project.id, message: 'Image then video', actions }) }) }
+  fixture.host.services = { quickAsk: async () => ({ ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: project.id, message: 'Image then video', actions }) }) }
   const staged = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project, selectedId: null, onStageWorkflow: response => staged.push(response),
   })
   writeSetup(state, 'prompt', 'Make an image and animate it')
@@ -443,7 +455,7 @@ test('all connected image references become ordered inputs without converting te
 })
 
 test('node prompt uses attached images first and the picker offers image editing models', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const project = canvasProject()
   const secondPhoto = { ...project.nodes[0], id: 'other-photo' }
   const target = { ...project.nodes[0], id: 'target', src: undefined, assetId: undefined }
@@ -453,11 +465,11 @@ test('node prompt uses attached images first and the picker offers image editing
   const edit = { value: 'fixture::edit', providerId: 'fixture', model: 'edit' }
   const added = []
   const requests = []
-  fixture.window.electronAPI = { quickAsk: async request => {
+  fixture.host.services = { quickAsk: async request => {
     requests.push(request)
     return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: project.id, message: 'Done', actions: [] }) }
   } }
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project, dialogMode: 'node', selectedId: target.id, languageModel: model.value, languageModels: [model],
     imageReferences: imageRefs, imageEditModels: [edit],
     onAddImageReference: id => added.push(id),
@@ -478,9 +490,9 @@ test('node prompt uses attached images first and the picker offers image editing
 })
 
 test('conversation history expands and collapses without hiding the composer', async t => {
-  const fixture = rendererFixture(t)
+  const fixture = canvasAgentFixture(t)
   const events = []
-  const { state } = fixture.mount(CreativeCanvasAgent, {
+  const { state } = fixture.mount({
     project: canvasProject(), selectedId: null, dialogMode: 'main', collapsed: false,
     onToggleCollapse: () => events.push('collapse'),
   })

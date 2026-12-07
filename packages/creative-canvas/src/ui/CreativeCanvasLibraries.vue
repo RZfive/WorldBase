@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import UiButton from '../ui/button/Button.vue'
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiInput from '../ui/input/Input.vue'
-import UiScrollArea from '../ui/scroll-area/ScrollArea.vue'
+import { useCanvasHost } from '../host-ui'
 
 interface ProjectEntry {
   id: string
@@ -182,6 +179,7 @@ const copyMap: Record<'zh' | 'en', Copy> = {
 }
 
 const { locale } = useI18n()
+const { ui: { UiButton, UiIcon, UiInput, UiScrollArea } } = useCanvasHost()
 
 const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const copy = computed(() => (isZh.value ? copyMap.zh : copyMap.en))
@@ -813,8 +811,6 @@ watch(() => props.view, () => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
-
 .canvas-libraries {
   display: flex;
   flex-direction: column;

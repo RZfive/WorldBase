@@ -4,7 +4,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { parse } from 'vue/compiler-sfc'
 
-const url = new URL('../src/renderer/components/studio/CreativeCanvasViewport.vue', import.meta.url)
+const url = new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasViewport.vue', import.meta.url)
 const source = await readFile(url, 'utf8')
 const { descriptor } = parse(source, { filename: url.pathname })
 const { outputText } = ts.transpileModule(descriptor.script.content, {

@@ -13,6 +13,7 @@ export default defineConfig({
   })],
   base: './',
   resolve: {
+    dedupe: ['vue', 'vue-i18n'],
     alias: {
       '@': fileURLToPath(new URL('./src/renderer', import.meta.url))
     }

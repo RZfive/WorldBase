@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
-import UiButton from '../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ImageLibraryEntry, ImageStudioTask } from '../../../shared/image-studio-types'
+import type { ImageLibraryEntry, ImageStudioTask } from '../contracts/image-studio-types'
+import { useCanvasHost } from '../host-ui'
 import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
@@ -22,6 +19,7 @@ const emit = defineEmits<{
 
 const activeResultIndex = ref(0)
 const { t } = useI18n()
+const { ui: { UiIcon, UiDialogFrame, UiDialogSurface, UiButton } } = useCanvasHost()
 
 function statusLabel (status: ImageStudioTask['status']): string {
   switch (status) {
@@ -128,7 +126,7 @@ watch(() => props.task?.id, () => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .detail-overlay {
   --detail-top-offset: var(--app-titlebar-height, 38px);

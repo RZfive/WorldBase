@@ -2,11 +2,37 @@
   "name": "@worldbase/creative-canvas",
   "private": true,
   "version": "0.1.0",
-  "description": "WorldBase creative canvas document, graph, resources, and workbench preview",
+  "description": "WorldBase built-in creative workbench plugin",
   "license": "Apache-2.0",
   "type": "module",
+  "exports": {
+    "./renderer": "./src/renderer.ts",
+    "./manifest": "./src/manifest.ts",
+    "./messages": "./src/messages.ts",
+    "./host-ui": "./src/host-ui.ts",
+    "./agent": "./src/agent.ts",
+    "./agent-contribution": "./src/agent-contribution.ts",
+    "./workflow": "./src/workflow.ts",
+    "./image-studio-utils": "./src/ui/image-studio-utils.ts",
+    "./contracts/*": "./src/contracts/*.ts"
+  },
+  "dependencies": {
+    "@lucide/vue": "1.85.0",
+    "@worldbase/plugin-sdk": "workspace:*",
+    "pixi.js": "^8.23.0",
+    "three": "0.187.0",
+    "vue-i18n": "^9.14.5"
+  },
+  "peerDependencies": {
+    "vue": "^3.5.31"
+  },
+  "devDependencies": {
+    "@types/three": "^0.183.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "6.0.2",
+    "vue": "3.5.31"
+  },
   "scripts": {
-    "demo": "node scripts/serve-demo.mjs",
     "test": "node --experimental-strip-types --test src/*.test.ts"
   }
 }

@@ -1,0 +1,72 @@
+@theme inline {
+  --color-ui-canvas: var(--ui-canvas);
+  --color-ui-surface: var(--ui-surface);
+  --color-ui-field: var(--ui-field);
+  --color-ui-field-hover: var(--ui-field-hover);
+  --color-ui-hover: var(--ui-hover);
+  --color-ui-floating: var(--ui-floating);
+  --color-ui-stroke: var(--ui-stroke);
+  --color-ui-check-border: var(--ui-check-border);
+  --color-ui-muted: var(--ui-muted);
+  --color-ui-ink: var(--ui-ink);
+  --color-ui-primary: var(--ui-primary);
+  --color-ui-accent: var(--ui-accent-ink);
+  --color-ui-focus: var(--ui-focus);
+}
+
+/* Desktop type roles: explicit metrics prevent browser heading defaults and
+   inherited 16px body styles from changing the density of individual controls. */
+@theme {
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    sans-serif;
+  --text-ui-caption: 12px;
+  --text-ui-caption--line-height: 18px;
+  --text-ui-body: 13px;
+  --text-ui-body--line-height: 20px;
+  --text-ui-section: 14px;
+  --text-ui-section--line-height: 20px;
+  --text-ui-dialog: 16px;
+  --text-ui-dialog--line-height: 24px;
+  --text-ui-title: 20px;
+  --text-ui-title--line-height: 28px;
+  --spacing-ui-field: 8px;
+  --spacing-ui-form: 20px;
+  --spacing-ui-section: 20px;
+  --spacing-ui-panel: 24px;
+  --spacing-ui-copy: 6px;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) / 2);
+  --radius-md: calc(var(--radius) * 0.75);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.25);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}

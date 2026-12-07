@@ -1,0 +1,16 @@
+{
+  "name": "@worldbase/plugin-sdk",
+  "private": true,
+  "version": "0.1.0",
+  "description": "WorldBase built-in plugin contracts and registration",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./quick-ask": "./src/quick-ask.ts",
+    "./workbench-theme.css": "./src/workbench-theme.css"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/*.test.ts"
+  }
+}

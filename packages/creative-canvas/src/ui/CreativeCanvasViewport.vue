@@ -4,7 +4,7 @@ import type {
   CanvasKind,
   CanvasNode,
   CanvasNodeStatus,
-} from '../../../../../../packages/creative-canvas/src/document'
+} from '../document'
 
 export interface Camera {
   x: number

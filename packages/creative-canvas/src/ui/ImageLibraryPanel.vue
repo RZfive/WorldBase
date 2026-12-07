@@ -1,14 +1,8 @@
 <script setup lang="ts">
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
-import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
-import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
-import UiButton from '../ui/button/Button.vue'
-import UiInput from '../ui/input/Input.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ImageLibraryItem, StudioMediaAsset } from '../../../shared/image-studio-types'
+import type { ImageLibraryItem, StudioMediaAsset } from '../contracts/image-studio-types'
+import { useCanvasHost } from '../host-ui'
 import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
@@ -42,6 +36,10 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const {
+  ui: { UiIcon, UiIconText, UiFloatingSurface, UiDialogFrame, UiDialogSurface, UiButton, UiInput },
+  services
+} = useCanvasHost()
 
 /** Current folder being browsed; null = root (folders + unfiled images). */
 const currentFolder = ref<string | null>(null)
@@ -637,9 +635,9 @@ function setLightbox (entry: ImageLibraryItem) {
   tagInput.value = entry.tags?.join(', ') ?? ''
   // Edit-mode source images are not part of the lightweight item; fetch on demand.
   lightboxSources.value = []
-  if (entry.mode === 'edit' && window.electronAPI?.getImageLibraryData) {
+  if (entry.mode === 'edit' && services.getImageLibraryData) {
     const targetId = entry.id
-    void window.electronAPI.getImageLibraryData(targetId).then((data) => {
+    void services.getImageLibraryData(targetId).then((data) => {
       if (lightbox.value?.id === targetId) {
         lightboxSources.value = data?.sourceDataUrls ?? []
       }
@@ -1176,7 +1174,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .lib {
   display: flex;

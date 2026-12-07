@@ -231,7 +231,7 @@ sequenceDiagram
 
 | 模块 | 规划改动 |
 | --- | --- |
-| `apps/electron/src/renderer/components/studio/` | `ImageStudio.vue` 逐步成为创作空间入口，新增 Canvas 容器、浮动 Agent 输入和节点操作，复用任务与图库组件 |
+| `packages/creative-canvas/src/ui/` | `ImageStudio.vue` 提供创作空间入口，承载 Canvas 容器、浮动 Agent 输入、节点操作、任务与图库组件 |
 | `packages/creative-canvas/src/` | 规划新增独立 TS controller、camera、scene、spatial-index、renderer、texture-cache、interaction 模块，Electron 通过包入口引入 |
 | `apps/electron/src/shared/` | 增加跨 IPC 的 Canvas/Media 类型契约，与 Rust 序列化 schema 对齐 |
 | `apps/electron/electron/main-process/` | 补充 IPC、媒体本地读取与 Rust client 的增量事件订阅，preload 暴露受限接口 |

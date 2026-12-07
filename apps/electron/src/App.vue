@@ -12,7 +12,8 @@ import { computerUsePermissions } from './renderer/utils/computer-use-permission
 import ChatPanel from './renderer/components/chat/ChatPanel.vue'
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
-import ImageStudio from './renderer/components/studio/ImageStudio.vue'
+import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
+import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
 import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.vue'
 import SourceViewer from './renderer/components/viewer/SourceViewer.vue'
 import TitleBar from './renderer/components/app/TitleBar.vue'
@@ -2666,7 +2667,7 @@ onUnmounted(() => {
           <!-- Cached so the studio's in-memory task queue and form survive leaving
                the view (e.g. switching to a conversation); discarded only on app close. -->
           <KeepAlive>
-            <ImageStudio v-if="currentView === 'studio'" />
+            <PluginWorkbench v-if="currentView === 'studio'" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id" />
           </KeepAlive>
 
           <KeepAlive>

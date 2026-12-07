@@ -1,29 +1,25 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { createNode, createProject, readProjects, writeProjects } from '../../../../../../packages/creative-canvas/src/document'
-import type { CanvasKind, CanvasNode, CanvasProject } from '../../../../../../packages/creative-canvas/src/document'
-import { expandCanvasSelection } from '../../../../../../packages/creative-canvas/src/selection'
-import { deleteCanvasResource, listCanvasResources, saveCanvasResource } from '../../../../../../packages/creative-canvas/src/resources'
-import type { CanvasResource } from '../../../../../../packages/creative-canvas/src/resources'
-import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset } from '../../../shared/image-studio-types'
-import { MAX_STUDIO_INPUT_IMAGES } from '../../../shared/image-studio-types'
+import { createNode, createProject, readProjects, writeProjects } from '../document'
+import type { CanvasKind, CanvasNode, CanvasProject } from '../document'
+import { expandCanvasSelection } from '../selection'
+import { deleteCanvasResource, listCanvasResources, saveCanvasResource } from '../resources'
+import type { CanvasResource } from '../resources'
+import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset } from '../contracts/image-studio-types'
+import { MAX_STUDIO_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type { NodeAnchor, Point } from './CreativeCanvasViewport.vue'
-import type { CreativeCanvasVideoJob } from '../../../shared/creative-canvas-video'
-import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../../../shared/creative-canvas-audio'
-import { generationModels } from '../../../shared/generation-models'
-import type { CreativeCanvasAudioAsset, StudioSpeechVoice } from '../../../shared/creative-canvas-audio'
+import type { CreativeCanvasVideoJob } from '../contracts/creative-canvas-video'
+import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/creative-canvas-audio'
+import { generationModels } from '../contracts/generation-models'
+import type { CreativeCanvasAudioAsset, StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import { buildCanvasLanguageModelOptions } from './image-studio-utils'
 import type { StudioModelOption } from './image-studio-utils'
-import type { AgentConnection, AgentResponseV1 } from '../../../../../../packages/creative-canvas/src/agent'
-import { buildCanvasWorkflow, canvasImageReferences } from './creative-canvas-workflow'
-import type { CanvasGenerationStep, CanvasWorkflowRun } from './creative-canvas-workflow'
-import type { ProvidersConfig } from '../chat/panel/types'
-import UiButton from '../ui/button/Button.vue'
-import UiButtonGroup from '../ui/button-group/ButtonGroup.vue'
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiInput from '../ui/input/Input.vue'
-import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import type { AgentConnection, AgentResponseV1 } from '../agent'
+import { buildCanvasWorkflow, canvasImageReferences } from '../workflow'
+import type { CanvasGenerationStep, CanvasWorkflowRun } from '../workflow'
+import { useCanvasHost } from '../host-ui'
+import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import CreativeCanvasActions from './CreativeCanvasActions.vue'
 import CreativeCanvasAgent from './CreativeCanvasAgent.vue'
 import CreativeCanvasLibraries from './CreativeCanvasLibraries.vue'
@@ -63,6 +59,7 @@ defineSlots<{
   'image-settings'(): unknown
 }>()
 const { locale } = useI18n()
+const { ui: { UiButton, UiButtonGroup, UiIcon, UiInput, UiNativeSelect }, services } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const labels = computed<Record<CanvasKind, string>>(() => ({
   note: say('便签', 'Note'), image: say('图片', 'Image'), video: say('视频', 'Video'), audio: say('音频', 'Audio'),
@@ -731,7 +728,7 @@ async function runWorkflowStep (projectId: string, step: CanvasGenerationStep): 
   const details = workflowStepDetails(projectId, step)
   if (!details) return false
   const target = { projectId, nodeId: step.nodeId }
-  const api = window.electronAPI
+  const api = services
   if (step.kind === 'image') {
     if (!api?.generateStudioImage) return false
     const inputs: string[] = []
@@ -988,7 +985,7 @@ async function imageData (node: CanvasNode): Promise<string | undefined> {
   const resource = resources.value.find(item => item.id === node.assetId && item.mime.startsWith('image/'))
   if (resource) return fileToDataUrl(new File([resource.blob], resource.title, { type: resource.mime }), say('无法读取图片', 'Unable to read image'))
   if (node.src?.startsWith('data:image/')) return node.src
-  if (node.assetId) return (await window.electronAPI?.getImageLibraryData(node.assetId))?.dataUrl
+  if (node.assetId) return (await services.getImageLibraryData?.(node.assetId))?.dataUrl
 }
 
 async function openImage (id: string, variant = false) {
@@ -1116,7 +1113,7 @@ function applyAudioAsset (node: CanvasNode, asset: CreativeCanvasAudioAsset) {
 }
 
 async function submitAudio (form = audioForm.value) {
-  const api = window.electronAPI
+  const api = services
   if (!form || !api?.generateCreativeCanvasAudio || !form.text.trim() || form.text.length > STUDIO_SPEECH_TEXT_LIMIT) return
   const binding = findTarget(form)
   const option = audioOptions.value.find(item => item.value === form.model)
@@ -1148,7 +1145,7 @@ async function submitAudio (form = audioForm.value) {
 }
 
 async function refreshAudio (force = false) {
-  const api = window.electronAPI
+  const api = services
   if (!api?.listCreativeCanvasAudio || audioPollActive) return
   if (!force && !projects.value.some(project => project.nodes.some(node => node.kind === 'audio' && node.status === 'running'))) return
   audioPollActive = true
@@ -1175,7 +1172,7 @@ async function refreshAudio (force = false) {
 }
 
 async function submitVideo (form = videoForm.value, stillApproved?: () => boolean) {
-  const api = window.electronAPI
+  const api = services
   if (!form || busy.value || !form.prompt.trim() || !api?.submitCreativeCanvasVideo) return
   const binding = findTarget(form)
   const source = binding?.project.nodes.find(node => node.id === form.sourceId && node.kind === 'image')
@@ -1194,7 +1191,7 @@ async function submitVideo (form = videoForm.value, stillApproved?: () => boolea
       id, projectId: form.projectId, nodeId: form.nodeId,
       providerId: option.providerId, model: option.model, prompt: form.prompt.trim(), sourceDataUrl, duration: form.duration
     }).catch(async error => {
-      const recorded = await api.listCreativeCanvasVideos().then(jobs => jobs.find(job => job.id === id), () => undefined)
+      const recorded = await api.listCreativeCanvasVideos?.().then(jobs => jobs.find(job => job.id === id), () => undefined)
       if (recorded) return recorded
       if (binding.node.jobId === id) {
         mutate(binding.project, () => Object.assign(binding.node, {
@@ -1232,11 +1229,11 @@ function applyVideoJobs (jobs: CreativeCanvasVideoJob[]) {
 }
 
 async function pollVideo (refresh = false) {
-  if (videoPollActive || !window.electronAPI?.listCreativeCanvasVideos) return
+  if (videoPollActive || !services.listCreativeCanvasVideos) return
   if (!refresh && !projects.value.some(project => project.nodes.some(node => node.kind === 'video' && node.jobId && ['queued', 'running'].includes(node.status ?? '')))) return
   videoPollActive = true
   try {
-    const jobs = await window.electronAPI.listCreativeCanvasVideos()
+    const jobs = await services.listCreativeCanvasVideos()
     videoMaterials.value = jobs.filter(job => job.status === 'success' && job.src)
     applyVideoJobs(jobs)
   } catch {
@@ -1257,7 +1254,7 @@ async function retryNode (id: string) {
   } else if (node.kind === 'video') {
     try {
       const previousId = node.jobId
-      const job = await window.electronAPI?.retryCreativeCanvasVideo(node.jobId)
+      const job = await services.retryCreativeCanvasVideo?.(node.jobId)
       const binding = job ? findTarget(job) : null
       if (job && binding?.node.jobId === previousId) {
         mutate(binding.project, () => { binding.node.jobId = job.id }, false)

@@ -90,6 +90,8 @@
     "@modelcontextprotocol/client": "^2.0.0-alpha.2",
     "@pdf-lib/fontkit": "^1.1.1",
     "@vueuse/core": "^15.1.0",
+    "@worldbase/creative-canvas": "workspace:*",
+    "@worldbase/plugin-sdk": "workspace:*",
     "@xmldom/xmldom": "^0.9.10",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
@@ -151,10 +153,7 @@
       "esbuild",
       "sharp",
       "node-pty"
-    ],
-    "overrides": {
-      "node-gyp": "^13.1.0"
-    }
+    ]
   },
   "packageManager": "pnpm@10.33.0+sha512.10568bb4a6afb58c9eb3630da90cc9516417abebd3fabbe6739f0ae795728da1491e9db5a544c76ad8eb7570f5c4bb3d6c637b2cb41bfdcdb47fa823c8649319"
 }

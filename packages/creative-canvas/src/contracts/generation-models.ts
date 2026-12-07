@@ -1,0 +1,67 @@
+export interface GenerationCapabilities {
+  languageModel?: boolean
+  visionUnderstanding?: boolean
+  imageGeneration?: boolean
+  imageEditing?: boolean
+  videoGeneration?: boolean
+  audioGeneration?: boolean
+}
+
+export interface GenerationProvider {
+  id: string
+  name: string
+  models: string[]
+  baseUrl?: string
+  apiProtocol?: string
+  modelCapabilities?: Record<string, GenerationCapabilities>
+}
+
+export const GENERATION_CAPABILITIES = ['imageGeneration', 'imageEditing', 'videoGeneration', 'audioGeneration'] as const
+
+export type GenerationCapability = (typeof GENERATION_CAPABILITIES)[number]
+
+export function inferMediaModel (model: string): Pick<GenerationCapabilities, 'videoGeneration' | 'audioGeneration'> {
+  if (/seedance/i.test(model) || /^ep-[a-z0-9_-]{4,128}$/i.test(model)) return { videoGeneration: true }
+  if (/(?:^|\/)(?:gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-1106)?)$/i.test(model)) return { audioGeneration: true }
+  return {}
+}
+
+export function hasGenerationCapability (model: string, capability: GenerationCapability, explicit?: GenerationCapabilities): boolean {
+  if (explicit?.[capability] !== undefined) return explicit[capability] === true
+  return capability === 'videoGeneration' || capability === 'audioGeneration'
+    ? inferMediaModel(model)[capability] === true
+    : false
+}
+
+export function isGenerationModel (model: string, capabilities?: GenerationCapabilities): boolean {
+  return GENERATION_CAPABILITIES.some(key => hasGenerationCapability(model, key, capabilities))
+}
+
+export function isLanguageModel (model: string, capabilities?: GenerationCapabilities): boolean {
+  return capabilities?.languageModel ?? !isGenerationModel(model, capabilities)
+}
+
+export function languageModels (provider: Pick<GenerationProvider, 'models' | 'modelCapabilities'>): string[] {
+  return provider.models.filter(model => isLanguageModel(model, provider.modelCapabilities?.[model]))
+}
+
+export function isArkVideoBaseUrl (baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.search && !url.hash &&
+      /^ark\.[a-z0-9-]+\.(?:volces|bytepluses)\.com$/i.test(url.hostname) &&
+      ['', '/api/v3'].includes(url.pathname.replace(/\/+$/, ''))
+  } catch { return false }
+}
+
+export function supportsGeneration (provider: GenerationProvider, model: string, capability: GenerationCapability): boolean {
+  if (!hasGenerationCapability(model, capability, provider.modelCapabilities?.[model])) return false
+  if (capability === 'videoGeneration' && provider.baseUrl) return isArkVideoBaseUrl(provider.baseUrl)
+  return capability !== 'audioGeneration' || provider.apiProtocol !== 'anthropic'
+}
+
+export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability) {
+  return providers.flatMap(provider => provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => ({
+    providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`
+  })))
+}

@@ -720,7 +720,7 @@ function extractJsonObject(raw: string): unknown {
 }
 
 export function parseAgentResponse(
-  raw: string,
+  raw: unknown,
   project: CanvasProject,
   workflow = false,
 ): AgentResponseParseResult {

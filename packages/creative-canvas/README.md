@@ -1,6 +1,6 @@
 # WorldBase Creative Canvas
 
-独立的创作画布包。维护项目文档、非线性关系、本地资源、Agent 上下文与二维交互样例。桌面端通过 WorldBase 原有绘制入口打开创作工作台。
+WorldBase 内置创作工作台插件，包含界面、项目文档、非线性关系、本地资源、媒体工作流和 Agent 能力。桌面端从原有绘制入口打开工作台。
 
 ## 技术方案
 
@@ -9,18 +9,6 @@
 | [产品迭代方案](docs/creative-canvas-proposal.md) | LibTV、TapNow、Lovart 线上调研，现有能力盘点，创作流程与媒体任务 |
 | [无限画布引擎](docs/creative-canvas-engine-architecture.md) | GPU Canvas、空间索引、海量节点、Agent 操作协议、性能指标 |
 | [非线性关系与 2D/3D 导演台](docs/creative-canvas-director-architecture.md) | 类型化关系图、分支和素材血缘、PixiJS / Three.js 双引擎、相机场景模型 |
-
-## 工作台样例
-
-从仓库根目录运行 `pnpm canvas:demo`，浏览器访问 `http://127.0.0.1:4178`。也可以直接打开 [index.html](examples/workbench/index.html)。样例无需安装依赖或配置模型。
-
-![二维创作工作台预览](examples/workbench/preview.png)
-
-- 拖动空白区域平移，滚轮以鼠标位置为中心缩放，拖动节点改变位置。
-- 单击节点，将它带入底部浮动 Agent 输入。使用 `@` 搜索并定位其他节点，或点击节点旁的「关系」查看上下游。
-- 在顶部切换画布、项目库和统一素材库。通过「新建节点」新建便签、图片、视频、导演构图或分镜序列。
-- 切换视频分支，查看镜头关系，使用生成变体动作新增节点。样例项目会写入浏览器本地存储，导入资源仅在当前页面会话内有效。
-- 示例中的 Agent 和生成任务使用本地模拟数据。画布以 Canvas 2D 绘制所有节点和边，导演台展示二维构图示意。
 
 ## 桌面端 V1
 
@@ -40,10 +28,15 @@
 
 ```text
 packages/creative-canvas/
-├── docs/                    # 产品及完整技术规划
-├── examples/workbench/      # 无依赖的二维交互样例
-├── src/                     # 文档、资源、图关系和 Agent 契约
-├── scripts/                 # 独立样例运行脚本
+├── docs/                    # 产品及技术规划
+├── src/
+│   ├── manifest.ts          # 稳定的插件标识和 SDK 版本
+│   ├── renderer.ts          # 工作台贡献入口
+│   ├── host-ui.ts           # 界面和媒体服务注入契约
+│   ├── agent-contribution.ts # 项目、节点提示词及结构化提案工具
+│   ├── contracts/           # 宿主媒体请求、结果与模型能力契约
+│   ├── ui/                  # 工作台、PixiJS/Three.js、资料库和生成表单
+│   └── workflow.ts          # 待审核的节点工作流
 └── package.json
 ```
 
@@ -51,9 +44,9 @@ packages/creative-canvas/
 
 | 模块 | 位置与责任 |
 | --- | --- |
-| 领域库 | 本包 `src/`，维护项目、资源、关系与 Agent 上下文。渲染协调、空间索引和资产调度的演进见技术方案 |
-| 宿主适配 | `apps/electron/`，使用公共包入口，注入 IPC、媒体读取、现有 Agent 对话和应用外壳 |
+| 插件 | 本包 `src/`，维护工作台 UI、项目、资源、关系、提示词和提案校验 |
+| 宿主适配 | `apps/electron/` 通过公共入口注册，注入共享 UI 和 IPC 服务，执行模型调用、媒体持久化及文件访问 |
 | 领域服务 | `harness-rs/crates/creative-canvas/`（规划），提供 Rust 文档及事务、关系图、节点能力和媒体任务契约 |
 | 数据契约 | 现有 `harness-rs/crates/protocol/`，作为跨端协议规范来源 |
 
-本包独立管理前端依赖和测试，接入现有根目录编排脚本。Rust 领域服务保持在原 Cargo workspace。完整实施和验收顺序见以上技术方案。
+新内置插件使用 `@worldbase/plugin-sdk` 定义清单、工作台或 Agent 贡献，分别加入 Electron 渲染层和主进程的内置插件清单。Agent 提案经过插件的 JSON 校验并等待现有审核流程。主进程 Quick Ask 沿用原有工具限制。工作台端到端验收使用 `pnpm --dir apps/electron test:ui`。

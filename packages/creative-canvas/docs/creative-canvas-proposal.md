@@ -24,9 +24,9 @@
 
 | 模块 | 当前仓库 | 迭代需求 |
 | --- | --- | --- |
-| 桌面工作台 | 工作台表单、最新结果预览、任务队列、图库。已有文生图、参考图编辑、提示词优化、重生成和加载历史参数。参考图可从图库选用或本地上传。 [`ImageStudio.vue`](../../../apps/electron/src/renderer/components/studio/ImageStudio.vue#L752) | 项目级画布、素材节点、选区、派生关系、项目恢复和结果原位回填。现有参数控件、图库和任务详情可拆出复用。 |
+| 桌面工作台 | 工作台表单、最新结果预览、任务队列、图库。已有文生图、参考图编辑、提示词优化、重生成和加载历史参数。参考图可从图库选用或本地上传。 [`ImageStudio.vue`](../src/ui/ImageStudio.vue) | 项目级画布、素材节点、选区、派生关系、项目恢复和结果原位回填。现有参数控件、图库和任务详情可拆出复用。 |
 | Agent | Rust 内置 `generate_image`、`edit_image`，现行实现写待处理队列并返回入队回执。`chat.send` 已支持 `agentId`、结构化消息内容和会话级工具范围。 [`compat_tools.rs`](../../../harness-rs/crates/tools/src/compat_tools.rs#L8758) · [`types.rs`](../../../harness-rs/crates/protocol/src/types.rs#L272) | 传入可信的画布与选区上下文，返回稳定任务 ID 和节点定位。增加图生视频能力。现有工具的入队回执只表示已受理。 |
-| 调度 | Rust `studio.generate` 异步执行生图并发出流事件。Electron 组件负责调度和提取 Agent 待处理请求，队列快照只保存排队和失败项。移动端已有独立队列客户端。 [`studio.rs`](../../../harness-rs/crates/core/src/studio.rs#L20) · [`ImageStudio.vue`](../../../apps/electron/src/renderer/components/studio/ImageStudio.vue#L283) · [`ImageStudio.vue`](../../../apps/electron/src/renderer/components/studio/ImageStudio.vue#L409) · [`providers.dart`](../../../apps/mobile/lib/core/providers.dart#L1756) | 视频远端任务 ID、状态恢复、幂等提交、重新查询和结果回填需要持久化。待处理队列的取出即清空语义无法提供这些保证。 [`lib.rs`](../../../harness-rs/crates/memory/src/lib.rs#L2760) |
+| 调度 | Rust `studio.generate` 异步执行生图并发出流事件。工作台负责调度和提取 Agent 待处理请求，队列快照只保存排队和失败项。移动端已有独立队列客户端。 [`studio.rs`](../../../harness-rs/crates/core/src/studio.rs#L20) · [`ImageStudio.vue`](../src/ui/ImageStudio.vue#L287) · [`providers.dart`](../../../apps/mobile/lib/core/providers.dart#L1756) | 视频远端任务 ID、状态恢复、幂等提交、重新查询和结果回填需要持久化。待处理队列的取出即清空语义无法提供这些保证。 [`lib.rs`](../../../harness-rs/crates/memory/src/lib.rs#L2760) |
 | 素材传输 | Rust 管理图库索引、文件与缩略图。桌面已有按需读图协议，其 Rust 路径仍通过 RPC 返回图片 data URL 后在主进程解码。 [`studio.rs`](../../../harness-rs/crates/core/src/studio.rs#L94) · [`main.ts`](../../../apps/electron/electron/main.ts#L173) | 沿用已有图片 ID。新视频持久化到本地，提供封面、可 seek 的文件读取和导出。画布与 Agent 持有素材引用，传给供应商时才按需读取文件。 |
 | 模型配置 | 生图与图片编辑有显式的模型能力标记。Rust 图片适配器已有火山方舟图片协议分支。本次检索未发现工作台的原生视频生成与视频任务接续。 [`types.rs`](../../../harness-rs/crates/protocol/src/types.rs#L522) · [`entry.rs`](../../../harness-rs/crates/providers/src/entry.rs#L274) | 增加图生视频能力及允许的比例、时长和分辨率。Agent 对话模型、图片模型、视频模型分别选择。 |
 

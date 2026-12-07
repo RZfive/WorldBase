@@ -5,30 +5,28 @@ import type {
   CanvasKind,
   CanvasNode,
   CanvasProject,
-} from '../../../../../../packages/creative-canvas/src/document'
+} from '../document'
 import {
   MAX_AGENT_RAW_RESPONSE_CHARS,
   MAX_AGENT_USER_PROMPT_CHARS,
   agentActionKey,
   buildAgentContext,
   buildAgentTextRequest,
-  parseAgentResponse,
   sanitizeCanvasText,
   searchCanvasNodes,
   validateAgentAction,
-} from '../../../../../../packages/creative-canvas/src/agent'
+} from '../agent'
 import type {
   AgentConnection,
   AgentAction,
   AgentNodeMatch,
   AgentResponseV1,
-} from '../../../../../../packages/creative-canvas/src/agent'
+} from '../agent'
+import { canvasActionProposalTool } from '../agent-contribution'
+import { useCanvasHost } from '../host-ui'
 import type { StudioLanguageModelOption, StudioModelOption } from './image-studio-utils'
 import { ChevronDown, MessageSquare } from '@lucide/vue'
-import UiButton from '../ui/button/Button.vue'
-import UiIcon from '../ui/icon/UiIcon.vue'
-import ProviderModelDropdown from '../chat/layout/ProviderModelDropdown.vue'
-import type { CanvasWorkflowRun } from './creative-canvas-workflow'
+import type { CanvasWorkflowRun } from '../workflow'
 
 const props = withDefaults(defineProps<{
   project: CanvasProject | null
@@ -192,6 +190,7 @@ const COPY = {
 } as const
 
 const { locale } = useI18n()
+const { ui: { UiButton, UiIcon, ProviderModelDropdown }, services } = useCanvasHost()
 const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const copy = computed(() => COPY[isZh.value ? 'zh' : 'en'])
 const kinds = computed(() => KIND_COPY[isZh.value ? 'zh' : 'en'])
@@ -687,7 +686,7 @@ async function submit() {
     return
   }
 
-  const api = window.electronAPI?.quickAsk
+  const api = services.quickAsk
   if (!api) {
     responseError.value = copy.value.apiMissing
     response.value = null
@@ -796,7 +795,7 @@ async function submit() {
     const answer = result.answer?.trim()
     if (!answer) throw new Error(copy.value.invalidResponse)
 
-    const parsed = parseAgentResponse(answer, project, props.dialogMode === 'main')
+    const parsed = canvasActionProposalTool.validate(answer, { project, workflow: props.dialogMode === 'main' })
     if (!parsed.ok) {
       response.value = null
       responseError.value = `${copy.value.invalidResponse} ${parsed.error}`
@@ -2025,4 +2024,4 @@ summary:focus-visible {
 
 </style>
 
-<style scoped src="../chat/layout/ask-expand.css"></style>
+<style scoped src="./ask-expand.css"></style>

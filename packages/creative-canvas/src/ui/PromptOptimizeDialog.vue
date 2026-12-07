@@ -1,12 +1,7 @@
 <script setup lang="ts">
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
-import UiButton from '../ui/button/Button.vue'
-import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
-import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useCanvasHost } from '../host-ui'
 
 interface TextModelOption {
   providerId: string
@@ -35,13 +30,14 @@ const optimizedPrompt = ref('')
 const editablePrompt = ref('')
 const selectedValue = ref('')
 const { t } = useI18n()
+const { ui: { UiIcon, UiDialogFrame, UiDialogSurface, UiButton, UiNativeSelect, UiTextarea }, services } = useCanvasHost()
 
 const selectedOption = computed(() => {
   return props.modelOptions.find(option => option.value === selectedValue.value) ?? null
 })
 
 async function doOptimize () {
-  if (!window.electronAPI?.optimizeImagePrompt) {
+  if (!services.optimizeImagePrompt) {
     errorMsg.value = t('studioUi.optimizeUnsupported')
     return
   }
@@ -60,7 +56,7 @@ async function doOptimize () {
   editablePrompt.value = ''
 
   try {
-    const result = await window.electronAPI.optimizeImagePrompt({
+    const result = await services.optimizeImagePrompt({
       providerId: selectedOption.value.providerId,
       model: selectedOption.value.model,
       prompt: props.originalPrompt.trim(),
@@ -166,7 +162,7 @@ defineExpose({ onOpen })
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .opt-overlay {
   position: fixed;

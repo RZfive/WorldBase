@@ -1,13 +1,7 @@
 <script setup lang="ts">
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiNumberStepper from '../ui/number-stepper/NumberStepper.vue'
-import UiButton from '../ui/button/Button.vue'
-import UiInput from '../ui/input/Input.vue'
-import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
-import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../../../shared/image-studio-types'
+import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type {
   ImageStudioImageQuality,
   ImageLibraryEntry,
@@ -18,14 +12,15 @@ import type {
   ImageStudioMode,
   ImageStudioOutputFormat,
   ImageStudioTask
-} from '../../../shared/image-studio-types'
-import type { ProvidersConfig } from '../chat/panel/types'
+} from '../contracts/image-studio-types'
+import { useCanvasHost } from '../host-ui'
+import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
 import PromptOptimizeDialog from './PromptOptimizeDialog.vue'
 import StudioTaskQueue from './StudioTaskQueue.vue'
 import StudioTaskDetail from './StudioTaskDetail.vue'
 import CreativeCanvasWorkbench from './CreativeCanvasWorkbench.vue'
-import type { CanvasNode } from '../../../../../../packages/creative-canvas/src/document'
+import type { CanvasNode } from '../document'
 import {
   RATIO_PRESETS,
   MIN_DIMENSION,
@@ -37,6 +32,7 @@ import {
 } from './image-studio-utils'
 
 const { t } = useI18n()
+const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api } = useCanvasHost()
 
 const MAX_COUNT = 4
 // How many generation/edit jobs may run at the same time. Adjustable from the studio
@@ -200,10 +196,9 @@ watch(aspectRatio, () => {
 })
 
 async function loadProviders () {
-  if (!window.electronAPI?.getProviders) return
+  if (!api.getProviders) return
   try {
-    const config = await window.electronAPI.getProviders()
-    providersConfig.value = config as unknown as ProvidersConfig
+    providersConfig.value = await api.getProviders()
     ensureValidSelection()
   } catch {
     // ignore — empty model list will show the empty state
@@ -211,7 +206,7 @@ async function loadProviders () {
 }
 
 async function loadLibrary () {
-  if (!window.electronAPI?.queryImageLibrary) return
+  if (!api.queryImageLibrary) return
   libraryLoading.value = true
   try {
     // Fetch all library metadata (lightweight: no base64). Images themselves
@@ -219,7 +214,7 @@ async function loadLibrary () {
     const collected: ImageLibraryItem[] = []
     let offset = 0
     for (;;) {
-      const page = await window.electronAPI.queryImageLibrary({ folder: '*', limit: 200, offset })
+      const page = await api.queryImageLibrary({ folder: '*', limit: 200, offset })
       collected.push(...page.items)
       if (page.nextOffset === null) break
       offset = page.nextOffset
@@ -233,9 +228,9 @@ async function loadLibrary () {
 }
 
 async function loadFolders () {
-  if (!window.electronAPI?.listImageLibraryFolders) return
+  if (!api.listImageLibraryFolders) return
   try {
-    folders.value = await window.electronAPI.listImageLibraryFolders()
+    folders.value = await api.listImageLibraryFolders()
   } catch {
     // ignore
   }
@@ -267,7 +262,7 @@ async function executeTask (task: ImageStudioTask) {
     // task.request is a Vue reactive proxy (it lives inside the reactive tasks array);
     // proxies can't be structured-cloned across IPC, so send a plain deep copy.
     const payload = JSON.parse(JSON.stringify(task.request)) as ImageStudioGenerateRequest
-    const response = await window.electronAPI!.generateStudioImage(payload)
+    const response = await api.generateStudioImage!(payload)
     if (response.ok) {
       task.status = 'success'
       task.entries = response.entries
@@ -290,7 +285,7 @@ async function executeTask (task: ImageStudioTask) {
 }
 
 function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?: boolean; canvas?: ImageTarget }) {
-  if (!window.electronAPI?.generateStudioImage) {
+  if (!api.generateStudioImage) {
     errorMsg.value = t('studioUi.imageGenerationUnsupported')
     return
   }
@@ -319,9 +314,9 @@ function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?:
  * never double-enqueues.
  */
 async function drainAgentTasks () {
-  if (!window.electronAPI?.drainPendingStudioImageTasks) return
+  if (!api.drainPendingStudioImageTasks) return
   try {
-    const pending = await window.electronAPI.drainPendingStudioImageTasks()
+    const pending = await api.drainPendingStudioImageTasks()
     for (const req of pending) {
       enqueueTask(req, { createdByAgent: true })
     }
@@ -379,7 +374,7 @@ function retryAllFailedTasks () {
 let persistInFlight = false
 let persistPending = false
 async function persistTasks (): Promise<void> {
-  if (!window.electronAPI?.saveStudioImageTasks) return
+  if (!api.saveStudioImageTasks) return
   // Coalesce concurrent calls: if a save is already in flight, flag a follow-up
   // and let the in-flight one re-check when it finishes. This avoids N parallel
   // IPC writes when several tasks transition in the same tick.
@@ -394,7 +389,7 @@ async function persistTasks (): Promise<void> {
       const snapshot = tasks.value
         .filter(t => t.status === 'queued' || t.status === 'error')
         .map(t => ({ ...t, entries: [] }))
-      await window.electronAPI.saveStudioImageTasks(snapshot)
+      await api.saveStudioImageTasks(snapshot)
     } while (persistPending)
   } catch {
     // Non-fatal — the queue stays in memory; next change retries the checkpoint.
@@ -405,9 +400,9 @@ async function persistTasks (): Promise<void> {
 
 /** Reload any failed/queued tasks left over from a previous session. */
 async function loadPersistedTasks () {
-  if (!window.electronAPI?.loadStudioImageTasks) return
+  if (!api.loadStudioImageTasks) return
   try {
-    const persisted = await window.electronAPI.loadStudioImageTasks()
+    const persisted = await api.loadStudioImageTasks()
     if (!persisted.length) return
     // Drop any whose id already matches a task we already have (e.g. an
     // agent-queued task drained before this resolved) to avoid duplicates.
@@ -513,8 +508,8 @@ async function resolveImageData (source: ImageLibraryItem | ImageLibraryEntry): 
   if ('dataUrl' in source && source.dataUrl) {
     return { dataUrl: source.dataUrl, sourceDataUrls: 'sourceDataUrls' in source ? source.sourceDataUrls : undefined }
   }
-  if (!window.electronAPI?.getImageLibraryData) return null
-  return window.electronAPI.getImageLibraryData(source.id)
+  if (!api.getImageLibraryData) return null
+  return api.getImageLibraryData(source.id)
 }
 
 async function handleRegenerate (item: ImageLibraryItem) {
@@ -557,7 +552,7 @@ async function handleLoadParams (item: ImageLibraryItem) {
   count.value = 1
 
   if (item.mode === 'edit') {
-    const data = window.electronAPI?.getImageLibraryData ? await window.electronAPI.getImageLibraryData(item.id) : null
+    const data = await api.getImageLibraryData?.(item.id)
     if (data?.sourceDataUrls?.length) {
       inputImages.value = [...data.sourceDataUrls].slice(0, MAX_INPUT_IMAGES)
     }
@@ -570,16 +565,16 @@ async function handleUseAsInput (source: ImageLibraryItem | ImageLibraryEntry) {
 }
 
 async function handleSaveToFile (source: ImageLibraryItem | ImageLibraryEntry) {
-  if (!window.electronAPI?.saveImageToFile) return
+  if (!api.saveImageToFile) return
   const data = await resolveImageData(source)
   if (!data?.dataUrl) return
   const stamp = source.createdAt.replace(/[:.]/g, '-')
-  await window.electronAPI.saveImageToFile(data.dataUrl, `worldbase-${stamp}`)
+  await api.saveImageToFile(data.dataUrl, `worldbase-${stamp}`)
 }
 
 async function handleDelete (ids: string[]) {
-  if (!window.electronAPI?.deleteImageLibrary || ids.length === 0) return
-  await window.electronAPI.deleteImageLibrary(ids)
+  if (!api.deleteImageLibrary || ids.length === 0) return
+  await api.deleteImageLibrary(ids)
   // Drop any deleted entries that are still shown inside completed task results.
   const removed = new Set(ids)
   for (const task of tasks.value) {
@@ -592,8 +587,8 @@ async function handleDelete (ids: string[]) {
 
 /** Batch-download the selected library images into one user-picked folder. */
 async function handleDownloadSelected (ids: string[]) {
-  if (!window.electronAPI?.exportSelectedLibraryImages || ids.length === 0) return
-  const result = await window.electronAPI.exportSelectedLibraryImages(ids)
+  if (!api.exportSelectedLibraryImages || ids.length === 0) return
+  const result = await api.exportSelectedLibraryImages(ids)
   if (result?.error) {
     errorMsg.value = result.error
   }
@@ -602,41 +597,41 @@ async function handleDownloadSelected (ids: string[]) {
 /* ---- Folder & Tag actions ---- */
 
 async function handleUpdateFolder (ids: string[], folder: string | undefined) {
-  if (!window.electronAPI?.setImageLibraryFolder) return
-  await window.electronAPI.setImageLibraryFolder(ids, folder)
+  if (!api.setImageLibraryFolder) return
+  await api.setImageLibraryFolder(ids, folder)
   await loadLibrary()
   await loadFolders()
 }
 
 async function handleUpdateTags (id: string, tags: string[]) {
-  if (!window.electronAPI?.setImageLibraryTags) return
-  await window.electronAPI.setImageLibraryTags(id, tags)
+  if (!api.setImageLibraryTags) return
+  await api.setImageLibraryTags(id, tags)
   await loadLibrary()
 }
 
 async function handleCreateFolder (name: string) {
-  if (!window.electronAPI?.createImageLibraryFolder) return
-  folders.value = await window.electronAPI.createImageLibraryFolder(name)
+  if (!api.createImageLibraryFolder) return
+  folders.value = await api.createImageLibraryFolder(name)
 }
 
 async function handleExportFolder (name: string) {
-  if (!window.electronAPI?.exportImageLibraryFolder) return
-  const result = await window.electronAPI.exportImageLibraryFolder(name)
+  if (!api.exportImageLibraryFolder) return
+  const result = await api.exportImageLibraryFolder(name)
   if (result?.error) {
     errorMsg.value = result.error
   }
 }
 
 async function handleRenameFolder (oldName: string, newName: string) {
-  if (!window.electronAPI?.renameImageLibraryFolder) return
-  await window.electronAPI.renameImageLibraryFolder(oldName, newName)
+  if (!api.renameImageLibraryFolder) return
+  await api.renameImageLibraryFolder(oldName, newName)
   await loadLibrary()
   await loadFolders()
 }
 
 async function handleDeleteFolder (name: string) {
-  if (!window.electronAPI?.deleteImageLibraryFolder) return
-  await window.electronAPI.deleteImageLibraryFolder(name)
+  if (!api.deleteImageLibraryFolder) return
+  await api.deleteImageLibraryFolder(name)
   await loadLibrary()
   await loadFolders()
 }
@@ -708,8 +703,8 @@ onMounted(() => {
   refreshStudio()
   document.addEventListener('click', onDocumentClick)
   // Live drain when the agent queues tasks while the studio is already open.
-  unsubscribeAgentTasks = window.electronAPI?.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
-  unsubscribeImageLibraryChanged = window.electronAPI?.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
+  unsubscribeAgentTasks = api.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
+  unsubscribeImageLibraryChanged = api.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
   // Restore any failed/queued tasks left over from the last session so the user
   // can retry or dismiss them.
   void loadPersistedTasks().finally(() => { tasksLoaded.value = true })
@@ -945,7 +940,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .studio {
   --app-main-surface: var(--ui-content-surface);

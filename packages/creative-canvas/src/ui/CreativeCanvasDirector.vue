@@ -6,7 +6,7 @@ import {
   MeshStandardMaterial, PerspectiveCamera, Scene, SphereGeometry, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import UiButton from '../ui/button/Button.vue'
+import { useCanvasHost } from '../host-ui'
 
 type XYZ = [number, number, number]
 type Primitive = 'box' | 'sphere' | 'cylinder'
@@ -21,6 +21,7 @@ const emit = defineEmits<{
   (event: 'capture', image: Blob, state: string): void
 }>()
 const { locale } = useI18n()
+const { ui: { UiButton } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const fallbackPose: Pose = { position: [5, 4, 7], target: [0, 0.6, 0], fov: 42 }
 const primitives: Primitive[] = ['box', 'sphere', 'cylinder']

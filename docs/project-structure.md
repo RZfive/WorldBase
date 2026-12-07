@@ -69,7 +69,8 @@ the-world/
 │   └── fixtures/                     # 跨 workspace 测试数据
 │
 ├── packages/                         # 可复用模块
-│   └── creative-canvas/              # 创作画布独立包、方案及二维交互样例
+│   ├── creative-canvas/              # 内置创作工作台插件与技术方案
+│   └── plugin-sdk/                   # 内置插件注册与 Agent 贡献契约
 ├── docs/                             # 仓库级架构、PRD 和迁移文档
 ├── scripts/                          # 跨 workspace 的编排脚本（仅保留共享脚本）
 ├── .github/                          # CI/CD（Rust、Electron、Flutter 分开构建）
@@ -97,7 +98,7 @@ harness-rs     ── in-process ──> cli；mobile-ffi ── loopback WS ─
 
 依赖方向必须保持单向。`harness-rs` 不依赖 Electron 或 Flutter；Electron 不直接链接 Rust crate；Flutter 不复制 Harness 业务逻辑。Rust `protocol` crate 是线协议的规范来源，Electron 与 Flutter 适配器通过跨端契约测试保持字段兼容。
 
-创作画布库的界面与引擎计划由 `packages/creative-canvas/` 承载，应用通过该包的公共接口接入。画布领域服务与媒体任务的 Rust 实现继续置于唯一 Cargo workspace 中。当前包包含技术方案和可独立运行的交互样例。[创作画布库入口](../packages/creative-canvas/README.md)
+Electron 和前端插件通过根目录的 `pnpm-workspace.yaml` 使用公共包入口，各包保留独立锁文件。`packages/creative-canvas/` 提供界面、图模型、工作流和 Agent 贡献，`packages/plugin-sdk/` 提供内置插件注册契约。Electron 负责应用入口、宿主服务和系统权限。[创作工作台插件入口](../packages/creative-canvas/README.md)
 
 ## 3. Harness workspace 的 crate 分层
 

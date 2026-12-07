@@ -72,7 +72,7 @@
 | `'SF Mono', 'Cascadia Code', 'Consolas', monospace` | [ProcessManagerPanel.vue](src/renderer/components/settings/ProcessManagerPanel.vue), [ProviderPanel.vue](src/renderer/components/settings/ProviderPanel.vue) |
 | `'SF Mono', 'Menlo', monospace` | [SkillManager.vue](src/renderer/components/settings/SkillManager.vue) |
 | `'SFMono-Regular', 'Consolas', monospace` | [VirtualJsonTree.vue](src/renderer/components/settings/VirtualJsonTree.vue) |
-| `var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)` | [StudioTaskDetail.vue](src/renderer/components/studio/StudioTaskDetail.vue) |
+| `var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)` | [StudioTaskDetail.vue](../../packages/creative-canvas/src/ui/StudioTaskDetail.vue) |
 | `'SF Mono', 'Cascadia Code', 'Fira Code', monospace` | [SourceViewer.vue](src/renderer/components/viewer/SourceViewer.vue) |
 | `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif` | [style.css](src/style.css) |
 | `-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif` | [tailwind.css](src/tailwind.css) |

@@ -1,0 +1,8 @@
+packages:
+  - apps/electron
+  - packages/*
+sharedWorkspaceLockfile: false
+nodeLinker: hoisted
+pending: true
+overrides:
+  node-gyp: ^13.1.0

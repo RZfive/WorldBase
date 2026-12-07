@@ -83,7 +83,8 @@ import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/age
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
 import type { ChatMessage, ChatMessageBlock } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
-import ImageStudio from '../../src/renderer/components/studio/ImageStudio.vue';
+import PluginWorkbench from '../../src/renderer/plugins/PluginWorkbench.vue';
+import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest';
 import ScheduledTasksPanel from '../../src/renderer/components/settings/ScheduledTasksPanel.vue';
 import OnlineGroupsDialog from '../../src/renderer/components/chat/layout/OnlineGroupsDialog.vue';
 import Input from '../../src/renderer/components/ui/input/Input.vue';
@@ -346,7 +347,7 @@ onMounted(() => {
   </div>
   <div v-else-if="polishPage === 'sidebar-group'" class="polish-sidebar" style="width:280px"><ConversationSidebarItemCard :item="{...sidebarItem,id:'fixture-group',title:'来聊天了',groupType:'online',humanCount:5,agentCount:4,subtitle:'5 位真人 · 4 个 Agent'}" variant="group" /></div>
   <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
-  <ImageStudio v-else-if="polishPage === 'studio'" />
+  <PluginWorkbench v-else-if="polishPage === 'studio'" :plugin-id="creativeCanvasManifest.id" />
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />
   <div v-else-if="suggestions" class="suggestion-regression">

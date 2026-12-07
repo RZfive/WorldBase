@@ -1,12 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { CanvasKind, CanvasNode } from '../../../../../../packages/creative-canvas/src/document'
-import UiButton from '../ui/button/Button.vue'
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiPopover from '../ui/popover/Popover.vue'
-import UiPopoverContent from '../ui/popover/PopoverContent.vue'
-import UiPopoverTrigger from '../ui/popover/PopoverTrigger.vue'
+import type { CanvasKind, CanvasNode } from '../document'
+import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
   selected: CanvasNode | null
@@ -107,6 +103,7 @@ const NODE_KIND_OPTIONS: ReadonlyArray<{ kind: CanvasKind; icon: string }> = [
 ]
 
 const { locale } = useI18n()
+const { ui: { UiButton, UiIcon, UiPopover, UiPopoverContent, UiPopoverTrigger } } = useCanvasHost()
 const copy = computed(() => COPY[locale.value.toLowerCase().startsWith('zh') ? 'zh' : 'en'])
 
 const createOpen = ref(false)
@@ -273,8 +270,6 @@ watch(() => props.selected?.id, () => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
-
 .canvas-actions {
   display: flex;
   align-items: center;

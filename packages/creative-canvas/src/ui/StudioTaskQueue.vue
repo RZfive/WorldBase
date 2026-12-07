@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import UiIcon from '../ui/icon/UiIcon.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
-import UiButton from '../ui/button/Button.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ImageStudioTask } from '../../../shared/image-studio-types'
+import type { ImageStudioTask } from '../contracts/image-studio-types'
+import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
   tasks: ImageStudioTask[]
@@ -21,6 +19,7 @@ const emit = defineEmits<{
 const hasFinished = computed(() => props.tasks.some(t => t.status === 'success' || t.status === 'error'))
 const failedCount = computed(() => props.tasks.filter(t => t.status === 'error').length)
 const { t } = useI18n()
+const { ui: { UiIcon, UiIconText, UiButton } } = useCanvasHost()
 
 function statusLabel (status: ImageStudioTask['status']): string {
   switch (status) {
@@ -102,7 +101,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .queue { display: flex; flex-direction: column; gap: 8px; }
 

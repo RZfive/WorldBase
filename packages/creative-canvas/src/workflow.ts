@@ -1,8 +1,8 @@
-import { createNode } from '../../../../../../packages/creative-canvas/src/document'
-import type { CanvasEdge, CanvasKind, CanvasNode, CanvasProject } from '../../../../../../packages/creative-canvas/src/document'
-import type { AgentAction, AgentDraftAction } from '../../../../../../packages/creative-canvas/src/agent'
-import type { StudioModelOption } from './image-studio-utils'
-import { MAX_STUDIO_INPUT_IMAGES } from '../../../shared/image-studio-types'
+import { createNode } from './document.js'
+import type { CanvasEdge, CanvasKind, CanvasNode, CanvasProject } from './document.js'
+import type { AgentAction, AgentDraftAction } from './agent.js'
+import type { StudioModelOption } from './ui/image-studio-utils.js'
+import { MAX_STUDIO_INPUT_IMAGES } from './contracts/image-studio-types.js'
 
 const IMAGE_REFERENCE_ROLES = new Set(['image-reference', 'reference', 'style', 'composition', 'variant'])
 

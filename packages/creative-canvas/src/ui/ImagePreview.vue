@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import UiButton from '../ui/button/Button.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
   src: string
   alt?: string
 }>()
+const { ui: { UiButton } } = useCanvasHost()
 
 const MIN_ZOOM = 0.5
 // Baseline upper bound. The effective max is raised per-image so large pictures can
@@ -300,7 +301,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-@reference '../../../tailwind.css';
+@reference './studio-theme.css';
 
 .preview {
   position: relative;

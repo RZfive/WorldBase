@@ -1,6 +1,6 @@
-import type { ImageStudioMode } from '../../../shared/image-studio-types'
-import { generationModels, isLanguageModel } from '../../../shared/generation-models'
-import type { ProviderOption, ProvidersConfig } from '../chat/panel/types'
+import type { ImageStudioMode } from '../contracts/image-studio-types.js'
+import { generationModels, isLanguageModel } from '../contracts/generation-models.js'
+import type { CanvasProviderOption as ProviderOption, CanvasProvidersConfig as ProvidersConfig } from '../host-ui.js'
 
 /** Aspect ratio preset with candidate pixel sizes. */
 export interface SizePreset {

@@ -80,6 +80,10 @@ try {
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if(message.method === 'Page.fileChooserOpened') fileChooserEvents.push(message.params);
+    if (message.method === 'Runtime.exceptionThrown') {
+      const { exception, text } = message.params.exceptionDetails;
+      diagnostics = (diagnostics + '\n' + (exception?.description || text)).slice(-12000);
+    }
     const job = pending.get(message.id);
     if (!job) return;
     pending.delete(message.id);
@@ -104,6 +108,7 @@ try {
       );
     return result.result.value;
   };
+  await call('Runtime.enable');
   let ready = false;
   for (let attempt = 0; attempt < 200 && !ready; attempt++) {
     try {
@@ -942,6 +947,7 @@ try {
   const focusedZoom = (await evaluate(readCamera)).zoom;
   for (let step = 0; step < 3; step++) await clickElement("document.querySelector('.cc-hud [aria-label=\"Zoom out\"]')");
   await waitFor(`${readCamera}.zoom < ${focusedZoom}`);
+  await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   const cameraBeforeProperties = await evaluate(readCamera);
   await clickElement("document.querySelector('.canvas-actions [aria-label=节点参数]')");
   await waitFor("Boolean(document.querySelector('.studio-image-settings .generate-btn'))");
@@ -990,7 +996,11 @@ try {
   assert.equal(await evaluate(savedNodeCount), 1);
   await clickElement("document.querySelector('.canvas-redo')");
   assert.equal(await evaluate(savedNodeCount), 2);
+  assert.equal(await evaluate(`${savedEdges}.length`), 0);
+  await clickElement("document.querySelector('.canvas-redo')");
+  assert.equal(await evaluate(`${savedEdges}[0].role`), 'image-reference');
   assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
+  await clickElement("document.querySelector('.canvas-undo')");
   await clickElement("document.querySelector('.canvas-undo')");
   await clickElement("document.querySelector('.canvas-materials-button')");
   await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-add-canvas'))");
@@ -1001,6 +1011,7 @@ try {
   await waitFor("Boolean(document.querySelector('.studio-tabs [data-view=projects][aria-pressed=true]'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-stage, .canvas-asset-picker'))"), false);
   await evaluate("delete window.__studioTestStage");
+  console.log('Creative Canvas: project, materials, viewport, inspector, connections, undo and redo passed');
   await evaluate("window.__businessTest.polish('scheduled')");
   await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {

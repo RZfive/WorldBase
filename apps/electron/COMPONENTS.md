@@ -14,7 +14,7 @@
 | 设置与管理 | 24 | [src/renderer/components/settings](src/renderer/components/settings) |
 | 应用启动台 | 6 | [src/renderer/components/launchpad](src/renderer/components/launchpad) |
 | 工作区 | 8 | [src/renderer/components/workspace](src/renderer/components/workspace) |
-| 图像工作室 | 6 | [src/renderer/components/studio](src/renderer/components/studio) |
+| 图像工作室 | 6 | [创作画布插件](../../packages/creative-canvas/src/ui) |
 | 源码查看 | 1 | [src/renderer/components/viewer](src/renderer/components/viewer) |
 | 共享 UI 基础组件 | 73 | [src/renderer/components/ui](src/renderer/components/ui) |
 | 开发组件工作台 | 1 | [src/renderer/components/ui/catalog](src/renderer/components/ui/catalog) |
@@ -221,12 +221,12 @@
 
 | 组件 | 用途 | 行数 |
 | --- | --- | ---: |
-| [ImageLibraryPanel](src/renderer/components/studio/ImageLibraryPanel.vue) | 图片素材库管理 | 1,617 |
-| [ImagePreview](src/renderer/components/studio/ImagePreview.vue) | 图片预览 | 370 |
-| [ImageStudio](src/renderer/components/studio/ImageStudio.vue) | 图像工作室主界面 | 1,322 |
-| [PromptOptimizeDialog](src/renderer/components/studio/PromptOptimizeDialog.vue) | 图像提示词优化弹窗 | 291 |
-| [StudioTaskDetail](src/renderer/components/studio/StudioTaskDetail.vue) | 图像任务详情 | 301 |
-| [StudioTaskQueue](src/renderer/components/studio/StudioTaskQueue.vue) | 图像任务队列 | 229 |
+| [ImageLibraryPanel](../../packages/creative-canvas/src/ui/ImageLibraryPanel.vue) | 图片素材库管理 | 1,617 |
+| [ImagePreview](../../packages/creative-canvas/src/ui/ImagePreview.vue) | 图片预览 | 370 |
+| [ImageStudio](../../packages/creative-canvas/src/ui/ImageStudio.vue) | 图像工作室主界面 | 1,322 |
+| [PromptOptimizeDialog](../../packages/creative-canvas/src/ui/PromptOptimizeDialog.vue) | 图像提示词优化弹窗 | 291 |
+| [StudioTaskDetail](../../packages/creative-canvas/src/ui/StudioTaskDetail.vue) | 图像任务详情 | 301 |
+| [StudioTaskQueue](../../packages/creative-canvas/src/ui/StudioTaskQueue.vue) | 图像任务队列 | 229 |
 
 ### 源码查看（1）
 
