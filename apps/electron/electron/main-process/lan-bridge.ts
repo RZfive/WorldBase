@@ -378,6 +378,7 @@ export interface LanRunAgentInput {
   agentId: string
   task: string
   context?: string
+  images?: Array<{ name: string; mimeType: string; dataBase64: string; attachmentId?: string; messageId?: string }>
   groupName?: string
   groupId: string
   standingGrant?: boolean
@@ -464,10 +465,33 @@ function textOf (value: unknown): string {
 }
 
 function runAgentInputOf (input: Record<string, unknown>): LanRunAgentInput {
+  const images: NonNullable<LanRunAgentInput['images']> = []
+  let totalImageChars = 0
+  if (Array.isArray(input.images)) {
+    for (const item of input.images.slice(0, 8)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const image = item as Record<string, unknown>
+      if (typeof image.name !== 'string' || typeof image.mimeType !== 'string' || typeof image.dataBase64 !== 'string') continue
+      const rawMimeType = image.mimeType.trim().toLowerCase()
+      const mimeType = rawMimeType === 'image/jpg' ? 'image/jpeg' : rawMimeType
+      const dataBase64 = image.dataBase64.trim()
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(mimeType) || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) continue
+      if (dataBase64.length > 9_000_000 || totalImageChars + dataBase64.length > 10_000_000) continue
+      totalImageChars += dataBase64.length
+      images.push({
+        name: image.name.trim().slice(0, 240) || 'group-image',
+        mimeType,
+        dataBase64,
+        ...(typeof image.attachmentId === 'string' ? { attachmentId: image.attachmentId.slice(0, 160) } : {}),
+        ...(typeof image.messageId === 'string' ? { messageId: image.messageId.slice(0, 160) } : {})
+      })
+    }
+  }
   return {
     agentId: textOf(input.agentId),
     task: textOf(input.task),
     context: typeof input.context === 'string' ? input.context : undefined,
+    ...(images.length > 0 ? { images } : {}),
     groupName: typeof input.groupName === 'string' ? input.groupName : undefined,
     groupId: textOf(input.groupId),
     ...(input.standingGrant === true ? { standingGrant: true } : {})

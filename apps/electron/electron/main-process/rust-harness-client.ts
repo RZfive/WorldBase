@@ -7,6 +7,7 @@ import readline from 'node:readline'
 import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-store.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
+import { languageModels } from '../../src/shared/generation-models.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import type { AIProvidersConfig, MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
@@ -1493,7 +1494,10 @@ export class RustHarnessClient {
     if (!getProviders) return
 
     const config = getProviders()
-    const fingerprint = JSON.stringify({ config, pricing: this.modelPricing })
+    const languageProviderId = config.providers.find(provider => provider.id === config.activeProviderId && languageModels(provider).length)?.id
+      ?? config.providers.find(provider => config.enabledProviderIds.includes(provider.id) && languageModels(provider).length)?.id
+      ?? config.providers.find(provider => languageModels(provider).length)?.id
+    const fingerprint = JSON.stringify({ config, pricing: this.modelPricing, languageProviderId })
     if (fingerprint === this.providerSyncFingerprint) return
     const configuredIds = new Set((config.providers || []).map(provider => provider.id))
     const existing = await this.request<{
@@ -1539,8 +1543,8 @@ export class RustHarnessClient {
       })
     }
 
-    if (config.activeProviderId) {
-      await this.request('provider.setActive', { id: config.activeProviderId })
+    if (languageProviderId) {
+      await this.request('provider.setActive', { id: languageProviderId })
     }
     this.providerSyncFingerprint = fingerprint
   }

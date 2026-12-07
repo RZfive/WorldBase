@@ -6,8 +6,10 @@ import { localWorkerKindFromId } from '../../shared/local-agent-types.js'
 import { normalizeLocalCliRunOptions } from './model-options.js'
 import { localAgentKindFromId, type LocalAgentRegistry } from './registry.js'
 import { runLocalAgent } from './runtime.js'
+import { isExplicitNewLocalAgentTask, localAgentSessionContinuityInstructions } from './session-continuity.js'
 
 const BUSY_MESSAGE = 'This local Agent is already working in the room.'
+const onlineGroupRunQueues = new Map<string, Promise<void>>()
 
 /** Session key for a group's CLI runs. Keeps them apart from a room that shares the group id. */
 export function onlineGroupCliSessionKey (groupId: string): string {
@@ -71,17 +73,26 @@ export interface OnlineGroupCliRunInput {
   agentId: string
   task: string
   context: string
+  history?: Array<Record<string, unknown>>
+  images?: Array<{ name: string; mimeType: string; dataBase64: string; attachmentId?: string; messageId?: string }>
   abortSignal?: AbortSignal
 }
 
-export function onlineGroupCliPrompt (input: Pick<OnlineGroupCliRunInput, 'task' | 'context'>): string {
+export function onlineGroupCliPrompt (input: Pick<OnlineGroupCliRunInput, 'task' | 'context'> & { previousTask?: string; historyPath?: string; imagePaths?: Array<{ name: string; path: string; attachmentId?: string; messageId?: string }> }): string {
   return [
     input.context,
     [
       '## 你的运行方式',
-      '你通过本机的命令行加入群聊，在一个空的临时目录里以只读方式运行：可以阅读和推理，不能创建或修改文件。',
+      '你通过本机的命令行加入群聊，在只读临时目录里运行：目录仅包含群聊历史档案和本次任务的图片，可以阅读和推理，不能创建或修改文件。',
       '下面这条消息点名了你。直接写出要发回群里的回复：只写结论、依据或方案，不要问候，也不要复述任务。',
-      '需要另一位 Agent 接手时，在回复里用 @Agent名称 写明要它完成的具体任务、需要的上下文和期望的交付物。'
+      ...localAgentSessionContinuityInstructions(input.previousTask),
+      ...(input.previousTask ? [`## 上一轮相关任务\n${input.previousTask}\n当前消息是在此基础上补充或调整目标；继承已完成成果，冲突时以当前消息为准。`] : []),
+      '需要另一位 Agent 接手时，在回复里用 @Agent名称 写明要它完成的具体任务、需要的上下文和期望的交付物。',
+      ...(input.historyPath ? [`完整群聊文字历史保存在只读文件 ${input.historyPath}。最近消息之外的上下文需要时再搜索这个文件，不要把整份历史都读进当前任务。`] : []),
+      ...(input.imagePaths?.length ? [
+        '可读取的群聊图片已保存为只读文件；需要视觉判断时请逐张查看，不要仅凭文件名推断图片内容。',
+        ...input.imagePaths.map(image => `图片「${image.name}」（附件ID：${image.attachmentId || '未知'}；消息ID：${image.messageId || '未知'}）：${image.path}`)
+      ] : [])
     ].join('\n'),
     '## 点名你的消息',
     input.task
@@ -99,14 +110,95 @@ export async function runOnlineGroupLocalAgent (
   registry: LocalAgentRegistry,
   userDataPath: string
 ): Promise<string> {
-  const workspaceRoot = path.join(scratchDirectory(userDataPath, input.groupId), safeSegment(input.agentId))
-  fs.mkdirSync(workspaceRoot, { recursive: true })
+  const queueKey = `${onlineGroupCliSessionKey(input.groupId)}\u001f${input.agentId}`
+  return await queueOnlineGroupAgentRun(queueKey, input.abortSignal, async () =>
+    await runOnlineGroupLocalAgentTurn(input, registry, userDataPath)
+  )
+}
+
+async function queueOnlineGroupAgentRun<T> (key: string, signal: AbortSignal | undefined, runTurn: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted()
+  const previous = onlineGroupRunQueues.get(key) || Promise.resolve()
+  let release = () => {}
+  const current = new Promise<void>(resolve => { release = resolve })
+  onlineGroupRunQueues.set(key, current)
+  const run = previous.then(async () => {
+    try {
+      signal?.throwIfAborted()
+      return await runTurn()
+    } finally {
+      release()
+      if (onlineGroupRunQueues.get(key) === current) onlineGroupRunQueues.delete(key)
+    }
+  })
+  if (!signal) return await run
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<T>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('Local Agent turn stopped.'))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
   try {
+    return await Promise.race([run, aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+async function runOnlineGroupLocalAgentTurn (
+  input: OnlineGroupCliRunInput,
+  registry: LocalAgentRegistry,
+  userDataPath: string
+): Promise<string> {
+  const workspaceRoot = path.join(scratchDirectory(userDataPath, input.groupId), safeSegment(input.agentId))
+  const contextDirectory = path.join(workspaceRoot, `.group-context-${randomUUID()}`)
+  const sessionKey = onlineGroupCliSessionKey(input.groupId)
+  try {
+    const startsNewTask = isExplicitNewLocalAgentTask(input.task)
+    const previousTask = registry.getSessionTask(sessionKey, input.agentId, workspaceRoot)
+    const hasSession = Boolean(registry.getSession(sessionKey, input.agentId, workspaceRoot))
+    if (startsNewTask) {
+      registry.forgetSession(sessionKey, input.agentId, workspaceRoot)
+    }
+    const continuingTask = !startsNewTask && hasSession ? previousTask || undefined : undefined
+    registry.saveSessionTask(sessionKey, input.agentId, workspaceRoot, input.task)
+    fs.mkdirSync(workspaceRoot, { recursive: true })
+    fs.mkdirSync(contextDirectory, { recursive: true, mode: 0o700 })
+    const historyPath = input.history?.length ? path.join(contextDirectory, 'messages.json') : undefined
+    if (historyPath) {
+      const messages = input.history!.map(message => ({
+        id: message.id,
+        createdAt: message.createdAt,
+        senderName: message.senderName,
+        senderRole: message.senderRole,
+        kind: message.kind,
+        content: message.content,
+        attachments: Array.isArray(message.attachments)
+          ? message.attachments.map(attachment => {
+              if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) return null
+              const item = attachment as Record<string, unknown>
+              return { id: item.id, name: item.name, mimeType: item.mimeType, size: item.size }
+            }).filter(Boolean)
+          : []
+      }))
+      fs.writeFileSync(historyPath, JSON.stringify({ messages }), { mode: 0o400 })
+    }
+    const imagePaths: Array<{ name: string; path: string; attachmentId?: string; messageId?: string }> = []
+    for (const [index, image] of (input.images || []).entries()) {
+      const extension = imageExtension(image.mimeType)
+      if (!extension || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.dataBase64)) continue
+      const bytes = Buffer.from(image.dataBase64, 'base64')
+      if (!bytes.length || bytes.toString('base64') !== image.dataBase64 || bytes.length > 6 * 1024 * 1024) continue
+      const stem = safeSegment(image.attachmentId || image.name.replace(/\.[^.]*$/, '')) || `image-${index + 1}`
+      const imagePath = path.join(contextDirectory, `${index + 1}-${stem}.${extension}`)
+      fs.writeFileSync(imagePath, bytes, { mode: 0o400 })
+      imagePaths.push({ name: image.name, path: imagePath, attachmentId: image.attachmentId, messageId: image.messageId })
+    }
     const result = await runLocalAgent({
       groupId: onlineGroupCliSessionKey(input.groupId),
       agentId: input.agentId,
-      prompt: onlineGroupCliPrompt(input),
+      prompt: onlineGroupCliPrompt({ ...input, previousTask: continuingTask, historyPath, imagePaths }),
       workspaceRoot,
+      contextDirectory,
       ...readOnlineGroupCliOptions(userDataPath, input.groupId, input.agentId),
       allowWorkspaceWrites: false,
       abortSignal: input.abortSignal
@@ -117,6 +209,21 @@ export async function runOnlineGroupLocalAgent (
       throw new Error('这个 Agent 还在处理上一条消息，等它回复后再 @ 它。')
     }
     throw error
+  } finally {
+    fs.rmSync(contextDirectory, { recursive: true, force: true })
+  }
+}
+
+function imageExtension (mimeType: string): string | null {
+  switch (mimeType.trim().toLowerCase()) {
+    case 'image/png': return 'png'
+    case 'image/jpeg':
+    case 'image/jpg': return 'jpg'
+    case 'image/gif': return 'gif'
+    case 'image/webp': return 'webp'
+    case 'image/bmp': return 'bmp'
+    case 'image/tiff': return 'tiff'
+    default: return null
   }
 }
 

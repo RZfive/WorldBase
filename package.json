@@ -14,6 +14,7 @@
   "scripts": {
     "bump": "node scripts/bump-version.mjs",
     "version:check": "node scripts/bump-version.mjs --check",
+    "canvas:demo": "pnpm --dir packages/creative-canvas demo",
     "electron:install": "pnpm --dir apps/electron install --frozen-lockfile",
     "electron:dev": "pnpm --dir apps/electron electron:dev",
     "electron:typecheck": "pnpm --dir apps/electron typecheck",

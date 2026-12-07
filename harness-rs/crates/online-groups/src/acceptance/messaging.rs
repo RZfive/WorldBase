@@ -372,7 +372,18 @@ async fn lan_online_groups_support_invites_chat_files_and_owner_approved_agent_d
         "@{} Summarize the launch risks",
         target.agent_name.clone().unwrap_or_default()
     );
-    let mentioned = a.call("sendMessage", json!([group, naming])).await;
+    let image_base64 = base64_of("image bytes for a vision-capable host");
+    let mentioned = a
+        .call(
+            "sendMessage",
+            json!([group, naming, [{
+                "name": "launch-flow.png",
+                "mimeType": "image/png",
+                "dataBase64": image_base64,
+            }]]),
+        )
+        .await;
+    let source_message_id = text(&mentioned, "messageId").to_string();
     assert_eq!(at(&mentioned, "deliveryErrors"), &json!([]));
     b.wait_for("the delegation on B's copy", || {
         b.the_group(&group)
@@ -394,6 +405,10 @@ async fn lan_online_groups_support_invites_chat_files_and_owner_approved_agent_d
     assert_eq!(pending.from_peer_id, a.id());
     assert_eq!(pending.from_name, "Mac A");
     assert_eq!(pending.to_owner_peer_id, b.id());
+    assert_eq!(
+        pending.source_message_id.as_deref(),
+        Some(source_message_id.as_str())
+    );
     has_keys_with(
         &serde_json::to_value(&pending).expect("the delegation is written"),
         DELEGATION_KEYS,
@@ -401,6 +416,7 @@ async fn lan_online_groups_support_invites_chat_files_and_owner_approved_agent_d
             "fromAgentId",
             "fromAgentName",
             "context",
+            "sourceMessageId",
             "decidedAt",
             "result",
             "error",
@@ -422,6 +438,10 @@ async fn lan_online_groups_support_invites_chat_files_and_owner_approved_agent_d
     assert_eq!(text(&ran[0], "task"), "Summarize the launch risks");
     assert_eq!(text(&ran[0], "groupId"), group);
     assert_eq!(text(&ran[0], "groupName"), "LAN product studio");
+    assert_eq!(text(&ran[0], "images.0.name"), "launch-flow.png");
+    assert_eq!(text(&ran[0], "images.0.mimeType"), "image/png");
+    assert_eq!(text(&ran[0], "images.0.dataBase64"), image_base64);
+    assert_eq!(text(&ran[0], "images.0.messageId"), source_message_id);
     let context = text(&ran[0], "context");
     for pattern in [
         r"你正在参与局域网在线群组「LAN product studio」。",
@@ -441,6 +461,10 @@ async fn lan_online_groups_support_invites_chat_files_and_owner_approved_agent_d
     // It is told whose it is. The owner wrote nothing further for it, so the
     // row keeps what the Agent says of itself, and that is what it is given.
     assert!(!context.contains("Mac B\n"), "{context}");
+    assert!(context.contains(&format!(
+        "launch-flow.png (image/png, id: {}",
+        text(&ran[0], "images.0.attachmentId")
+    )));
     let final_a = a.the_group(&group);
     let completed = delegated(&a, &group, &pending_id);
     assert!(completed
@@ -1141,5 +1165,44 @@ async fn reactions_sync_toggle_persist_and_reject_spoofed_authors() {
             .find(|r| r.peer_id == b.id())
             .unwrap()
             .active
+    );
+}
+
+#[tokio::test]
+async fn group_context_search_returns_matching_messages_and_attachment_ids() {
+    let network = Network::new();
+    let node = network.node("context-search");
+    let created = node.call("create", json!([{"name":"Search room"}])).await;
+    let group = text(&created, "id").to_string();
+    node.call(
+        "sendMessage",
+        json!([&group, "项目采用蓝绿发布，回滚窗口是十五分钟。", []]),
+    )
+    .await;
+    node.call(
+        "sendMessage",
+        json!([&group, "补充：启动检查由研发负责人确认。", [{
+            "name": "release-checklist.png",
+            "mimeType": "image/png",
+            "dataBase64": base64_of("image")
+        }]]),
+    )
+    .await;
+
+    let result = node
+        .call("searchMessages", json!([&group, "蓝绿发布", 8]))
+        .await;
+    assert_eq!(list(&result, "messages").len(), 1);
+    assert!(text(&result, "messages.0.content").contains("十五分钟"));
+
+    let latest = node.call("searchMessages", json!([&group, "", 1])).await;
+    assert_eq!(list(&latest, "messages").len(), 1);
+    assert_eq!(
+        text(&latest, "messages.0.attachments.0.name"),
+        "release-checklist.png"
+    );
+    assert_eq!(
+        text(&latest, "messages.0.attachments.0.mimeType"),
+        "image/png"
     );
 }

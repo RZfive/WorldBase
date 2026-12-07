@@ -66,6 +66,7 @@ async function executableVersion (executablePath: string): Promise<string | unde
 export class LocalAgentRegistry {
   private readonly sessionFile: string
   private readonly retiredSessionFile: string
+  private readonly sessionTaskFile: string
   private discoveryPromise?: Promise<LocalAgentProfile[]>
   private readonly activeRuns = new Set<string>()
 
@@ -74,6 +75,7 @@ export class LocalAgentRegistry {
     fs.mkdirSync(dir, { recursive: true })
     this.sessionFile = path.join(dir, 'sessions.json')
     this.retiredSessionFile = path.join(dir, 'retired-sessions.json')
+    this.sessionTaskFile = path.join(dir, 'session-tasks.json')
   }
 
   async discover (): Promise<LocalAgentProfile[]> {
@@ -172,6 +174,36 @@ export class LocalAgentRegistry {
     this.writeSessions(sessions)
   }
 
+  getSessionTask (groupId: string, agentId: string, cwd: string): string | null {
+    return this.readSessionTasks()[this.sessionKey(groupId, agentId, cwd)] || null
+  }
+
+  saveSessionTask (groupId: string, agentId: string, cwd: string, task: string): void {
+    if (!groupId || !localSessionKind(agentId)) throw new Error('Invalid local Agent task context.')
+    const tasks = this.readSessionTasks()
+    tasks[this.sessionKey(groupId, agentId, cwd)] = task.slice(0, 12_000)
+    this.writeSessionTasks(tasks)
+  }
+
+  forgetSession (groupId: string, agentId: string, cwd: string): void {
+    const key = this.sessionKey(groupId, agentId, cwd)
+    if (this.activeRuns.has(key)) throw new Error('A local Agent is still running.')
+    const sessions = this.readSessions()
+    const sessionId = sessions[key]?.sessionId
+    if (sessionId) {
+      delete sessions[key]
+      this.writeSessions(sessions)
+      const retired = new Set(this.readRetiredSessions())
+      retired.add(sessionId)
+      this.writeRetiredSessions([...retired].slice(-1000))
+    }
+    const tasks = this.readSessionTasks()
+    if (Object.hasOwn(tasks, key)) {
+      delete tasks[key]
+      this.writeSessionTasks(tasks)
+    }
+  }
+
   releaseWorkerSessions (groupId: string, workerId: string): void {
     if (!localWorkerKindFromId(workerId)) throw new Error('Invalid local worker ID.')
     this.releaseSessions([groupId, workerId], false)
@@ -200,6 +232,10 @@ export class LocalAgentRegistry {
     }
     for (const key of keys) delete sessions[key]
     if (keys.length) this.writeSessions(sessions)
+    const tasks = this.readSessionTasks()
+    const taskKeys = Object.keys(tasks).filter(key => key.startsWith(prefix))
+    for (const key of taskKeys) delete tasks[key]
+    if (taskKeys.length) this.writeSessionTasks(tasks)
   }
 
   reserveRun (groupId: string, agentId: string, cwd: string): () => void {
@@ -210,10 +246,16 @@ export class LocalAgentRegistry {
   }
 
   bindSession (groupId: string, agentId: string, cwd: string, sessionId: string): void {
-    if (this.activeRuns.has(this.sessionKey(groupId, agentId, cwd))) {
+    const key = this.sessionKey(groupId, agentId, cwd)
+    if (this.activeRuns.has(key)) {
       throw new Error('Stop the current local Agent turn before changing its session.')
     }
     this.saveSession(groupId, agentId, cwd, sessionId)
+    const tasks = this.readSessionTasks()
+    if (Object.hasOwn(tasks, key)) {
+      delete tasks[key]
+      this.writeSessionTasks(tasks)
+    }
   }
 
   private sessionKey (groupId: string, agentId: string, cwd: string): string {
@@ -224,6 +266,22 @@ export class LocalAgentRegistry {
     const temporary = `${this.sessionFile}.${process.pid}.tmp`
     fs.writeFileSync(temporary, JSON.stringify(sessions, null, 2), 'utf-8')
     fs.renameSync(temporary, this.sessionFile)
+  }
+
+  private readSessionTasks (): Record<string, string> {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.sessionTaskFile, 'utf-8')) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    } catch {
+      return {}
+    }
+  }
+
+  private writeSessionTasks (tasks: Record<string, string>): void {
+    const temporary = `${this.sessionTaskFile}.${process.pid}.tmp`
+    fs.writeFileSync(temporary, JSON.stringify(tasks, null, 2), 'utf-8')
+    fs.renameSync(temporary, this.sessionTaskFile)
   }
 
   private readRetiredSessions (): string[] {

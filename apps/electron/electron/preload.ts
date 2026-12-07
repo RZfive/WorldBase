@@ -1,4 +1,5 @@
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
+import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
@@ -27,6 +28,9 @@ import type {
 } from '../src/shared/terminal-types.js'
 import type { ActiveTerminalContext } from '../src/shared/terminal-types.js'
 import type { ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery, ImageLibraryData, ImageLibraryFolderCard, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../src/shared/image-studio-types.js'
+import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../src/shared/creative-canvas-video.js'
+import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
@@ -195,8 +199,11 @@ interface AIProvider {
   models: string[]
   modelContextWindows?: Record<string, number>
   modelCapabilities?: Record<string, {
+    languageModel?: boolean
     imageGeneration?: boolean
     imageEditing?: boolean
+    videoGeneration?: boolean
+    audioGeneration?: boolean
     reasoningEfforts?: string[]
     defaultReasoningEffort?: string
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
@@ -722,6 +729,11 @@ export interface ElectronAPI {
   saveImageToFile: (imageUrl: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   saveMarkdownToFile: (markdown: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
+  submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
+  listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
+  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  generateCreativeCanvasAudio: (request: CreativeCanvasAudioRequest) => Promise<CreativeCanvasAudioAsset>
+  listCreativeCanvasAudio: () => Promise<CreativeCanvasAudioLibrary>
   queryImageLibrary: (opts: ImageLibraryQuery) => Promise<ImageLibraryPage>
   getImageLibraryData: (id: string) => Promise<ImageLibraryData | null>
   deleteImageLibrary: (ids: string[]) => Promise<{ removed: number }>
@@ -736,7 +748,7 @@ export interface ElectronAPI {
   deleteImageLibraryFolder: (folderName: string) => Promise<{ updated: number }>
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
-  quickAsk: (req: { question: string; selection: string; mode?: 'quick' | 'detailed'; providerId?: string; model?: string; reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; temperature?: number }) => Promise<{ ok: boolean; answer?: string; error?: string }>
+  quickAsk: (req: QuickAskRequest) => Promise<QuickAskResult>
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
   loadStudioImageTasks: () => Promise<ImageStudioTask[]>
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => Promise<void>
@@ -1135,6 +1147,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveImageToFile: (imageUrl: string, defaultName?: string) => ipcRenderer.invoke('media:saveImage', imageUrl, defaultName),
   saveMarkdownToFile: (markdown: string, defaultName?: string) => ipcRenderer.invoke('media:saveMarkdown', markdown, defaultName),
   generateStudioImage: (req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> => ipcRenderer.invoke('image:generate', req),
+  submitCreativeCanvasVideo: (request) => ipcRenderer.invoke('creative-canvas:video:submit', request),
+  listCreativeCanvasVideos: () => ipcRenderer.invoke('creative-canvas:video:list'),
+  retryCreativeCanvasVideo: (id) => ipcRenderer.invoke('creative-canvas:video:retry', id),
+  generateCreativeCanvasAudio: (request) => ipcRenderer.invoke(CREATIVE_CANVAS_AUDIO_CHANNELS.generate, request),
+  listCreativeCanvasAudio: () => ipcRenderer.invoke(CREATIVE_CANVAS_AUDIO_CHANNELS.list),
   queryImageLibrary: (opts: ImageLibraryQuery): Promise<ImageLibraryPage> => ipcRenderer.invoke('image:library:query', opts),
   getImageLibraryData: (id: string): Promise<ImageLibraryData | null> => ipcRenderer.invoke('image:library:getData', id),
   deleteImageLibrary: (ids: string[]): Promise<{ removed: number }> => ipcRenderer.invoke('image:library:delete', ids),
@@ -1153,7 +1170,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => { ipcRenderer.removeListener('image:library:changed', handler) }
   },
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }): Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }> => ipcRenderer.invoke('image:prompt:optimize', req),
-  quickAsk: (req: { question: string; selection: string; mode?: 'quick' | 'detailed'; providerId?: string; model?: string; reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; temperature?: number }): Promise<{ ok: boolean; answer?: string; error?: string }> => ipcRenderer.invoke('ai:quickAsk', req),
+  quickAsk: (req: QuickAskRequest): Promise<QuickAskResult> => ipcRenderer.invoke('ai:quickAsk', req),
   drainPendingStudioImageTasks: (): Promise<ImageStudioGenerateRequest[]> => ipcRenderer.invoke('image:studio:drainPendingTasks'),
   loadStudioImageTasks: (): Promise<ImageStudioTask[]> => ipcRenderer.invoke('image:studio:loadTasks'),
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => ipcRenderer.invoke('image:studio:saveTasks', tasks),

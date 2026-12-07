@@ -1,6 +1,6 @@
 # WorldBase Monorepo 目录规划
 
-本文档是仓库目录和 workspace 边界的单一说明。当前 Electron 代码已位于 `apps/electron/`，默认且唯一持续开发的 Rust Agent Loop 位于 `harness-rs/`，Flutter 移动端位于 `apps/mobile/`。目录规划固定三个 workspace 的边界；Node Agent Loop 仅作为冻结兼容代码保留。
+本文档是仓库目录和 workspace 边界的单一说明。当前 Electron 代码已位于 `apps/electron/`，默认且唯一持续开发的 Rust Agent Loop 位于 `harness-rs/`，Flutter 移动端位于 `apps/mobile/`。三个主 workspace 之外，共享创作画布库位于 `packages/creative-canvas/`，以独立包管理。Node Agent Loop 仅作为冻结兼容代码保留。
 
 ## 1. 目标目录
 
@@ -68,6 +68,8 @@ the-world/
 │   ├── tests/                        # Rust 单元、集成和协议契约测试
 │   └── fixtures/                     # 跨 workspace 测试数据
 │
+├── packages/                         # 可复用模块
+│   └── creative-canvas/              # 创作画布独立包、方案及二维交互样例
 ├── docs/                             # 仓库级架构、PRD 和迁移文档
 ├── scripts/                          # 跨 workspace 的编排脚本（仅保留共享脚本）
 ├── .github/                          # CI/CD（Rust、Electron、Flutter 分开构建）
@@ -94,6 +96,8 @@ harness-rs     ── in-process ──> cli；mobile-ffi ── loopback WS ─
 ```
 
 依赖方向必须保持单向。`harness-rs` 不依赖 Electron 或 Flutter；Electron 不直接链接 Rust crate；Flutter 不复制 Harness 业务逻辑。Rust `protocol` crate 是线协议的规范来源，Electron 与 Flutter 适配器通过跨端契约测试保持字段兼容。
+
+创作画布库的界面与引擎计划由 `packages/creative-canvas/` 承载，应用通过该包的公共接口接入。画布领域服务与媒体任务的 Rust 实现继续置于唯一 Cargo workspace 中。当前包包含技术方案和可独立运行的交互样例。[创作画布库入口](../packages/creative-canvas/README.md)
 
 ## 3. Harness workspace 的 crate 分层
 

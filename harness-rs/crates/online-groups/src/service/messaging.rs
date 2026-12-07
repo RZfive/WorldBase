@@ -378,6 +378,73 @@ impl Shared {
         }))
     }
 
+    pub(crate) fn search_messages(
+        &self,
+        group_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> GroupResult<Value> {
+        let group = self.require_group(group_id)?;
+        let query = trim(query)
+            .chars()
+            .take(200)
+            .collect::<String>()
+            .to_lowercase();
+        let terms = search_terms(&query);
+        let mut matches = group
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| {
+                let content = message.content.to_lowercase();
+                let attachment_names = message
+                    .attachments
+                    .iter()
+                    .map(|attachment| attachment.name.to_lowercase())
+                    .collect::<Vec<_>>();
+                let score = if terms.is_empty() {
+                    1
+                } else {
+                    terms
+                        .iter()
+                        .map(|term| {
+                            usize::from(content.contains(term.as_str()))
+                                + usize::from(
+                                    attachment_names.iter().any(|name| name.contains(term)),
+                                )
+                        })
+                        .sum()
+                };
+                (score > 0).then_some((score, index, message))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|(score_a, index_a, _), (score_b, index_b, _)| {
+            score_b.cmp(score_a).then_with(|| index_b.cmp(index_a))
+        });
+        matches.truncate(limit.clamp(1, 20));
+        matches.sort_by_key(|(_, index, _)| *index);
+        let messages = matches
+            .into_iter()
+            .map(|(_, _, message)| {
+                json!({
+                    "id": message.id,
+                    "createdAt": message.created_at,
+                    "senderName": message.sender_name,
+                    "senderRole": message.sender_role,
+                    "kind": message.kind,
+                    "content": message_snippet(&message.content, &query),
+                    "attachments": message.attachments.iter().map(|attachment| json!({
+                        "id": attachment.id,
+                        "name": attachment.name,
+                        "mimeType": attachment.mime_type,
+                        "size": attachment.size,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(json!({ "messages": messages }))
+    }
+
     /// Puts one of this instance's Agents into the group.
     ///
     /// `role` is what it does here, and its own name when nothing is said.
@@ -563,6 +630,66 @@ impl Shared {
         self.broadcast_member_removal(&saved, member_id).await;
         self.emit("member-removed", Some(&saved.id));
         Ok(saved.view())
+    }
+}
+
+fn search_terms(query: &str) -> Vec<String> {
+    let chunks = query
+        .split(|character: char| {
+            character.is_whitespace()
+                || character.is_ascii_punctuation()
+                || matches!(
+                    character,
+                    '，' | '。' | '；' | '？' | '！' | '、' | '：' | '（' | '）'
+                )
+        })
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    let mut terms = Vec::new();
+    for chunk in chunks {
+        let chars = chunk.chars().collect::<Vec<_>>();
+        if !terms.iter().any(|term| term == chunk) {
+            terms.push(chunk.to_string());
+        }
+        if chars.len() > 2
+            && chars
+                .iter()
+                .any(|character| ('\u{4e00}'..='\u{9fff}').contains(character))
+        {
+            for pair in chars.windows(2) {
+                let term = pair.iter().collect::<String>();
+                if !terms.contains(&term) {
+                    terms.push(term);
+                }
+            }
+        }
+    }
+    terms
+}
+
+fn message_snippet(content: &str, query: &str) -> String {
+    const MAX_SNIPPET_CHARS: usize = 3_000;
+    let chars = content.chars().collect::<Vec<_>>();
+    if chars.len() <= MAX_SNIPPET_CHARS {
+        return content.to_string();
+    }
+    let lower = content.to_lowercase();
+    let start_char = search_terms(query)
+        .iter()
+        .filter_map(|term| {
+            lower
+                .find(term)
+                .map(|start_byte| lower[..start_byte].chars().count())
+        })
+        .min()
+        .unwrap_or_else(|| chars.len().saturating_sub(MAX_SNIPPET_CHARS));
+    let start_char = start_char.saturating_sub(MAX_SNIPPET_CHARS / 3);
+    let end_char = (start_char + MAX_SNIPPET_CHARS).min(chars.len());
+    let excerpt = chars[start_char..end_char].iter().collect::<String>();
+    if start_char == 0 {
+        format!("{excerpt}…")
+    } else {
+        format!("…{excerpt}…")
     }
 }
 
@@ -1224,6 +1351,12 @@ impl Shared {
             context: text("context")
                 .filter(|context| !context.is_empty())
                 .map(|context| sanitize_str(context, DELEGATION_CONTEXT_MAX)),
+            source_message_id: value
+                .get("sourceMessage")
+                .and_then(|source| source.get("id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(|id| cut(id, RECORD_ID_MAX).to_string()),
             status: if standing_grant {
                 DelegationStatus::Approved
             } else {

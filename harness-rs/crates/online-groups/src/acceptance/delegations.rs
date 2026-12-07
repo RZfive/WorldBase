@@ -334,6 +334,7 @@ async fn a_task_from_another_instance_cannot_arrive_already_approved() {
             "fromAgentId",
             "fromAgentName",
             "context",
+            "sourceMessageId",
             "decidedAt",
             "result",
             "error",

@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import ts from 'typescript'
+import { parse } from 'vue/compiler-sfc'
+
+const url = new URL('../src/renderer/components/studio/CreativeCanvasViewport.vue', import.meta.url)
+const source = await readFile(url, 'utf8')
+const { descriptor } = parse(source, { filename: url.pathname })
+const { outputText } = ts.transpileModule(descriptor.script.content, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+})
+const camera = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+
+test('canvas zoom has no fixed minimum or maximum', () => {
+  const zoomedIn = camera.zoomCameraAt({ x: 0, y: 0, zoom: 1 }, 320, 180, 24)
+  const zoomedOut = camera.zoomCameraAt({ x: 0, y: 0, zoom: 1 }, 320, 180, 0.01)
+
+  assert.equal(zoomedIn.zoom, 24)
+  assert.equal(zoomedOut.zoom, 0.01)
+})
+
+test('grid spacing scales with the camera and dot centers stay anchored to world coordinates', () => {
+  const start = { x: 100, y: -75, zoom: 1 }
+  const zoomedIn = camera.zoomCameraAt(start, 320, 180, 2)
+  const zoomedOut = camera.zoomCameraAt(start, 320, 180, 0.5)
+
+  for (const [view, spacing] of [[start, 22], [zoomedIn, 44], [zoomedOut, 11]]) {
+    const grid = camera.gridPatternForCamera(view)
+    assert.equal(grid.spacing, spacing)
+    const dot = camera.worldToScreen(view, 44, -22)
+    assert.ok(Number.isInteger((dot.x - grid.offset.x - spacing / 2) / spacing))
+    assert.ok(Number.isInteger((dot.y - grid.offset.y - spacing / 2) / spacing))
+  }
+  assert.equal(camera.gridPatternForCamera({ ...start, zoom: 0.01 }), null)
+})
+
+test('fit and focus can enlarge small content without a zoom cap', () => {
+  const fitted = camera.cameraForBounds({ left: 0, top: 0, right: 100, bottom: 80 }, 1200, 800, 40)
+  const focused = camera.focusCameraOnNode({ id: 'small', kind: 'note', title: 'Small', x: 0, y: 0, width: 100, height: 80 }, 1200, 800, 40)
+
+  assert.ok(fitted.zoom > 2.5)
+  assert.ok(focused.zoom > 2.5)
+  const anchor = { x: 420, y: 310 }
+  const before = camera.screenToWorld({ x: 15, y: 25, zoom: 3 }, anchor.x, anchor.y)
+  const after = camera.screenToWorld(camera.zoomCameraAt({ x: 15, y: 25, zoom: 3 }, anchor.x, anchor.y, 12), anchor.x, anchor.y)
+  assert.ok(Math.abs(before.x - after.x) < 1e-10)
+  assert.ok(Math.abs(before.y - after.y) < 1e-10)
+})
+
+test('media nodes match the decoded aspect ratio without new padding or minimum sizes', () => {
+  const image = { id: 'image', kind: 'image', title: 'Portrait', x: 20, y: 30, width: 320, height: 220 }
+  const video = { ...image, id: 'video', kind: 'video', width: 360 }
+
+  assert.deepEqual(camera.nodeRect(image, { width: 1080, height: 1920 }), { x: 20, y: 30, width: 123.75, height: 220 })
+  assert.deepEqual(camera.nodeRect(video, { width: 1920, height: 240 }), { x: 20, y: 30, width: 360, height: 45 })
+  assert.deepEqual(camera.nodeRect(image, { width: 0, height: 100 }), { x: 20, y: 30, width: 320, height: 220 })
+  assert.deepEqual(camera.nodeRect({ ...image, kind: 'note' }, { width: 1080, height: 1920 }), { x: 20, y: 30, width: 320, height: 220 })
+})
+
+test('high zoom switches studio media from thumbnail to the original image', () => {
+  const image = { id: 'image', kind: 'image', title: 'Portrait', x: 0, y: 0, width: 320, height: 220, src: 'studio-img://i/image/thumb' }
+  assert.equal(camera.imageSourceForNode(image), 'studio-img://i/image/thumb')
+  assert.equal(camera.imageSourceForNode(image, true), 'studio-img://i/image/full')
+  assert.equal(camera.imageSourceForNode({ ...image, src: 'https://cdn.example.test/original.png' }, true), 'https://cdn.example.test/original.png')
+})
+
+test('individual connection strokes are hit-testable and independently deletable', () => {
+  const source = { id: 'source', kind: 'image', title: 'Source', x: 0, y: 0, width: 100, height: 100 }
+  const target = { id: 'target', kind: 'image', title: 'Target', x: 200, y: 0, width: 100, height: 100 }
+  const edge = { id: 'edge', from: source.id, to: target.id, role: 'image-reference' }
+  const edges = [edge]
+
+  assert.equal(camera.hitTestCanvasEdges(edges, [source, target], 150, 50, 3), edge)
+  assert.equal(camera.hitTestCanvasEdges(edges, [source, target], 150, 65, 3), null)
+  assert.equal(camera.hitTestCanvasEdges([], [source, target], 150, 50, 3), null)
+})
+
+test('media bounds drive fitting, hit testing, and edge anchors', () => {
+  const image = { id: 'image', kind: 'image', title: 'Portrait', x: 20, y: 30, width: 320, height: 220 }
+  const getRect = node => camera.nodeRect(node, { width: 1080, height: 1920 })
+
+  assert.deepEqual(camera.contentBounds([image], getRect), { left: 20, top: 30, right: 143.75, bottom: 250 })
+  assert.equal(camera.hitTestNodes([image], 80, 90, getRect), image)
+  assert.equal(camera.hitTestNodes([image], 200, 90, getRect), null)
+  assert.deepEqual(camera.edgeCurve(getRect(image), { x: 400, y: 80, width: 200, height: 100 }).start, { x: 143.75, y: 140 })
+})
+
+test('media titles are short single-line labels with a Unicode-safe ellipsis', () => {
+  assert.equal(camera.mediaNodeTitle('  城市\n 夜景  '), '城市 夜景')
+  assert.equal(camera.mediaNodeTitle(`${'🌆'.repeat(17)}城市夜景`), `${'🌆'.repeat(17)}…`)
+})
+
+test('note text wraps long unbroken lines and truncates only at its bounds', () => {
+  const measure = value => Array.from(value).length * 10
+
+  assert.deepEqual(camera.wrapCanvasNote('春夏秋冬\nMMMMMMMMMMMM', 40, 3, measure), ['春夏秋冬', 'MMMM', 'MMM…'])
+  assert.deepEqual(camera.wrapCanvasNote('一\n二', 40, 2, measure), ['一', '二'])
+  assert.deepEqual(camera.wrapCanvasNote('A\nB', 5, 2, measure), [''])
+  assert.equal(camera.fitCanvasText('没有空格的节点名称', 50, measure), '没有空格…')
+  assert.equal(camera.fitCanvasText('No space', 3, measure), '')
+})
+
+test('marquee selection keeps every intersecting media rectangle and shift-selected node', () => {
+  const image = { id: 'image', kind: 'image', x: 0, y: 0, width: 320, height: 220 }
+  const video = { ...image, id: 'video', kind: 'video', x: 170 }
+  const outside = { ...image, id: 'outside', x: 400 }
+  const nodes = [image, video, outside]
+  const box = { left: 80, top: 55, right: 190, bottom: 100 }
+  const getRect = node => camera.nodeRect(node, { width: 1, height: 2 })
+  assert.deepEqual(camera.marqueeSelection(nodes, box, [], getRect), ['image', 'video'])
+  assert.deepEqual(camera.marqueeSelection(nodes, box, ['outside', 'video'], getRect), ['outside', 'video', 'image'])
+  assert.deepEqual(camera.marqueeSelection(nodes, { ...box, left: 115 }, [], getRect), ['video'])
+})
+
+test('wheel and pinch zoom respond quickly in both directions without changing the anchor', () => {
+  const factor = camera.wheelZoomFactor(-100, 0, false, 800)
+  assert.ok(factor >= 1.4)
+  assert.equal(camera.wheelZoomFactor(-1, 1, false, 800), camera.wheelZoomFactor(-16, 0, false, 800))
+  assert.ok(camera.wheelZoomFactor(-10, 0, true, 800) > camera.wheelZoomFactor(-10, 0, false, 800))
+  assert.ok(Math.abs(factor * camera.wheelZoomFactor(100, 0, false, 800) - 1) < 1e-10)
+  const start = { x: 40, y: -100, zoom: 3 }
+  const next = camera.zoomCameraAt(start, 300, 200, start.zoom * factor)
+  const anchor = camera.screenToWorld(start, 300, 200)
+  assert.ok(Math.abs(camera.screenToWorld(next, 300, 200).x - anchor.x) < 1e-10)
+  assert.ok(Math.abs(camera.screenToWorld(next, 300, 200).y - anchor.y) < 1e-10)
+})

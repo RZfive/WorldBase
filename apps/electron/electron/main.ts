@@ -12,6 +12,10 @@ import { createWindow, setupEmbeddedAppCorsWorkaround } from './main-process/win
 import { reportStartup } from '../src/main/app-start-report/startup-report-service.js'
 import { ensureLoginShellPath } from '../src/main/system-capabilities/shell-path.js'
 import { isHotPayloadActive, markHotBootOk } from '../src/main/app-update/hot-payload-store.js'
+import { CREATIVE_CANVAS_VIDEO_SCHEME } from '../src/shared/creative-canvas-video.js'
+import { CREATIVE_CANVAS_AUDIO_SCHEME } from '../src/shared/creative-canvas-audio.js'
+import { registerCreativeCanvasAudio } from './main-process/creative-canvas-audio.js'
+import { registerCreativeCanvasVideoIpc, registerCreativeCanvasVideoProtocol } from './main-process/creative-canvas-video.js'
 
 app.setName(APP_DISPLAY_NAME)
 app.setAppUserModelId('com.theworld.app')
@@ -32,6 +36,14 @@ protocol.registerSchemesAsPrivileged([
   {
     scheme: STUDIO_IMAGE_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true }
+  },
+  {
+    scheme: CREATIVE_CANVAS_VIDEO_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+  },
+  {
+    scheme: CREATIVE_CANVAS_AUDIO_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
   }
 ])
 
@@ -63,6 +75,11 @@ app.whenReady().then(async () => {
   // very first interaction (the renderer reconciles its own locale separately).
   setMainLocale(mainState.settingsStore!.getLanguagePreference())
   setupIPC()
+  await registerCreativeCanvasAudio()
+  await registerCreativeCanvasVideoProtocol()
+  await registerCreativeCanvasVideoIpc().catch(error => {
+    console.warn('[creative-canvas] Unable to resume video jobs:', error instanceof Error ? error.message : String(error))
+  })
 
   // Stream image-library thumbnails/originals from disk. Thumbnails are generated
   // eagerly at save time (see ImageLibraryStore.resolveImageRequest), so this never

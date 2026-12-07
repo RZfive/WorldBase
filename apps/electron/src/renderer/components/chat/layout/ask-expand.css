@@ -1,0 +1,18 @@
+.ask-expand-enter-active,
+.ask-expand-leave-active {
+  transition: opacity 160ms ease, transform 160ms ease;
+  transform-origin: bottom center;
+}
+
+.ask-expand-enter-from,
+.ask-expand-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-expand-enter-active,
+  .ask-expand-leave-active {
+    transition: none;
+  }
+}

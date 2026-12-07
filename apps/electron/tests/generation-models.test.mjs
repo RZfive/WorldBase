@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import './register-ts-hooks.mjs'
+import { GENERATION_CAPABILITIES, generationModels, languageModels, hasGenerationCapability, isGenerationModel, isLanguageModel } from '../src/shared/generation-models.ts'
+import { normalizeModelCapabilities } from '../src/main/settings/model-capabilities.ts'
+import { SettingsStore } from '../src/main/settings/settings-store.ts'
+
+test('generation capabilities and optional chat support survive provider settings normalization', () => {
+  const models = ['chat', 'paint', 'voice-alias', 'tts-1', 'motion', 'hybrid']
+  const modelCapabilities = normalizeModelCapabilities({
+    paint: { imageEditing: true }, 'voice-alias': { audioGeneration: true }, 'tts-1': { audioGeneration: false, languageModel: false },
+    motion: { videoGeneration: true }, hybrid: { imageGeneration: true, languageModel: true }
+  }, models)
+  const provider = { id: 'vendor', name: 'Vendor', models, modelCapabilities, baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }
+  assert.deepEqual(languageModels(provider), ['chat', 'hybrid'])
+  assert.deepEqual(generationModels([provider], 'audioGeneration').map(item => item.model), ['voice-alias'])
+  assert.deepEqual(generationModels([provider], 'videoGeneration').map(item => item.model), ['motion'])
+  assert.deepEqual(generationModels([{ ...provider, baseUrl: 'https://example.net/v1' }], 'videoGeneration'), [])
+  assert.equal(hasGenerationCapability('tts-1', 'audioGeneration'), true)
+  assert.equal(hasGenerationCapability('ep-001234', 'videoGeneration'), true)
+  assert.equal(hasGenerationCapability('paint', 'imageGeneration', modelCapabilities.paint), false)
+})
+
+test('equal model IDs remain independently selectable across providers', () => {
+  const providers = ['first', 'second'].map(id => ({ id, name: id, models: ['tts-1'] }))
+  assert.deepEqual(generationModels(providers, 'audioGeneration').map(item => item.value), ['first::tts-1', 'second::tts-1'])
+})
+
+test('vision understanding accepts only explicit booleans and does not affect model classification', () => {
+  const models = ['vision', 'vision-only', 'hybrid', 'disabled', 'invalid', 'legacy']
+  const modelCapabilities = normalizeModelCapabilities({
+    vision: { visionUnderstanding: true },
+    'vision-only': { visionUnderstanding: true, languageModel: false },
+    hybrid: { visionUnderstanding: true, imageGeneration: true },
+    disabled: { visionUnderstanding: false },
+    invalid: { visionUnderstanding: 'true' }
+  }, models)
+  assert.equal(modelCapabilities.vision.visionUnderstanding, true)
+  assert.equal(modelCapabilities.disabled.visionUnderstanding, false)
+  assert.equal(Object.hasOwn(modelCapabilities.invalid, 'visionUnderstanding'), false)
+  assert.equal(Object.hasOwn(modelCapabilities.legacy, 'visionUnderstanding'), false)
+  assert.equal(isLanguageModel('vision', modelCapabilities.vision), true)
+  assert.equal(isLanguageModel('vision-only', modelCapabilities['vision-only']), false)
+  assert.equal(isLanguageModel('hybrid', modelCapabilities.hybrid), false)
+  assert.equal(isGenerationModel('vision', modelCapabilities.vision), false)
+  assert.equal(isGenerationModel('vision-only', modelCapabilities['vision-only']), false)
+
+  const provider = { id: 'vendor', name: 'Vendor', models, modelCapabilities }
+  for (const capability of GENERATION_CAPABILITIES) {
+    assert.deepEqual(generationModels([provider], capability).map(item => item.model), capability === 'imageGeneration' ? ['hybrid'] : [])
+  }
+})
+
+test('saved providers retain vision flags on disk and in portable config exports', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-vision-settings-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new SettingsStore(directory)
+  store.saveProviders({
+    providers: [{
+      id: 'vendor', name: 'Vendor', baseUrl: 'https://example.net/v1', apiKey: '',
+      models: ['vision', 'disabled', 'legacy'], activeModel: 'vision',
+      modelCapabilities: { vision: { visionUnderstanding: true }, disabled: { visionUnderstanding: false } }
+    }],
+    activeProviderId: 'vendor',
+    enabledProviderIds: ['vendor']
+  })
+
+  const reloaded = new SettingsStore(directory)
+  const saved = reloaded.getProviders()
+  const exported = JSON.parse(JSON.stringify(reloaded.exportPortableConfig()))
+  const restored = reloaded.importPortableConfig(exported)
+  for (const config of [saved, exported.providers, restored.providers]) {
+    const provider = config.providers[0]
+    assert.equal(provider.activeModel, 'vision')
+    assert.equal(provider.modelCapabilities.vision.visionUnderstanding, true)
+    assert.equal(provider.modelCapabilities.disabled.visionUnderstanding, false)
+    assert.equal(Object.hasOwn(provider.modelCapabilities.legacy, 'visionUnderstanding'), false)
+  }
+})

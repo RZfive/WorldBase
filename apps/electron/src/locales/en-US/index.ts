@@ -1315,6 +1315,7 @@ const enUS: MessageSchema = {
     waitingSlot: 'Waiting for an available slot…',
     saveToFile: 'Save to file',
     useAsInput: 'Use as edit input',
+    addToCanvas: 'Add to canvas',
     mode: 'Mode',
     imageEdit: 'Image edit',
     textToImage: 'Text-to-image',

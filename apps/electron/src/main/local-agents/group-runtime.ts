@@ -16,6 +16,7 @@ import type { LocalAgentRegistry } from './registry.js'
 import { prepareRoomLocalWorkspace } from './room-workspace.js'
 import { runLocalAgent, type LocalAgentRunResult } from './runtime.js'
 import { inviteRoomLocalWorker } from './service.js'
+import { isExplicitNewLocalAgentTask, localAgentSessionContinuityInstructions } from './session-continuity.js'
 
 export interface LocalGroupRuntimeOptions {
   group: AgentGroupDefinition
@@ -134,6 +135,14 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
       try {
         const historyPath = path.join(contextDirectory, 'messages.json')
         await writeFile(historyPath, JSON.stringify(await readMessages()), { mode: 0o400 })
+        const sessionGroupId = localRoomSessionKey(group)
+        const previousTask = registry.getSessionTask(sessionGroupId, agent.id, workspaceRoot)
+        const startsNewTask = isExplicitNewLocalAgentTask(task)
+        if (startsNewTask) registry.forgetSession(sessionGroupId, agent.id, workspaceRoot)
+        const continuingTask = !startsNewTask && registry.getSession(sessionGroupId, agent.id, workspaceRoot)
+          ? previousTask || undefined
+          : undefined
+        registry.saveSessionTask(sessionGroupId, agent.id, workspaceRoot, task)
         const prompt = [
           task,
           `## Your room role\nName: ${agent.name}\nRole: ${agent.description}\n${agent.systemPrompt}`,
@@ -142,6 +151,7 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
           `Room members:\n${getMembers().map(member => (
             `- @${member.name} (${member.id}): ${member.description?.trim() || 'No additional role description'}`
           )).join('\n')}`,
+          ...localAgentSessionContinuityInstructions(continuingTask),
           ...(catalog.length ? [
             `Installed CLI platforms: ${catalog.map(item => `${item.name} (${item.agentId})`).join(', ')}`,
             'To create a Worker for a distinct assignment, use a platform ID in the handoff and include a short "role". Multiple Workers can use one platform. The Worker leaves after its result unless you include "exitAfterTask": false.'

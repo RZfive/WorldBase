@@ -249,6 +249,7 @@ export interface OnlineGroupDelegation {
   toOwnerPeerId: string
   task: string
   context?: string
+  sourceMessageId?: string
   status: OnlineGroupDelegationStatus
   createdAt: string
   updatedAt: string

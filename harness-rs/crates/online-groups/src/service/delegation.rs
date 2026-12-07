@@ -217,6 +217,7 @@ impl Shared {
             to_owner_peer_id: target.peer_id.clone(),
             task: text,
             context: None,
+            source_message_id: source_message.map(|message| message.id.clone()),
             // Somebody else's Agent is not run on this person's word alone.
             status: if target.peer_id == identity.instance_id {
                 DelegationStatus::Approved
@@ -520,11 +521,44 @@ impl Shared {
         self.emit("delegation-running", Some(&group.id));
 
         let context = group_context(&group, agent.as_ref());
+        let images = if let Some(source_message) = delegation
+            .source_message_id
+            .as_deref()
+            .and_then(|id| group.messages.iter().find(|message| message.id == id))
+        {
+            let mut images = Vec::new();
+            for attachment in source_message
+                .attachments
+                .iter()
+                .filter(|attachment| attachment.mime_type.starts_with("image/"))
+            {
+                match self.read_attachment(&group.id, &attachment.id).await {
+                    Ok(data) => images.push(json!({
+                        "name": data.get("name").and_then(Value::as_str).unwrap_or(&attachment.name),
+                        "mimeType": data.get("mimeType").and_then(Value::as_str).unwrap_or(&attachment.mime_type),
+                        "dataBase64": data.get("dataBase64").and_then(Value::as_str).unwrap_or_default(),
+                        "attachmentId": attachment.id,
+                        "messageId": source_message.id,
+                    })),
+                    Err(error) => tracing::warn!(
+                        code = %error.code,
+                        message = %error.message,
+                        group = %group.id,
+                        attachment = %attachment.id,
+                        "online groups: an image attached to an Agent task could not be read"
+                    ),
+                }
+            }
+            images
+        } else {
+            Vec::new()
+        };
         let outcome = self
             .run_agent(
                 &agent_id,
                 &running.task,
                 &context,
+                &images,
                 &group.name,
                 &group.id,
                 standing_grant,

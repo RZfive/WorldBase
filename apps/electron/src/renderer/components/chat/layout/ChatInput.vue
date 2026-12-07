@@ -144,7 +144,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || hasMultilineDraft.value
+const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value
   || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
@@ -155,7 +155,7 @@ watch(() => props.isLoading, loading => {
 })
 defineExpose({insertMention})
 
-const composerState = computed(() => hasMultilineDraft.value ? 'multiline' : composerExpanded.value ? 'focused' : 'compact')
+const composerState = computed(() => composerExpanded.value ? hasMultilineDraft.value ? 'multiline' : 'focused' : 'compact')
 
 function handleComposerFocusIn(event: FocusEvent) {
   if (!(event.target as HTMLElement | null)?.closest('.composer-stop')) composerFocused.value = true
@@ -182,7 +182,9 @@ function measureComposer() {
   mirror.textContent = `${textarea.value}\u200b`
   const naturalHeight = Math.ceil(mirror.getBoundingClientRect().height)
   hasMultilineDraft.value = naturalHeight > 46
-  composerTextareaHeight.value = Math.min(Math.max(44, naturalHeight), Math.min(204, Math.max(84, window.innerHeight * 0.28)))
+  composerTextareaHeight.value = composerExpanded.value
+    ? Math.min(Math.max(44, naturalHeight), Math.min(204, Math.max(84, window.innerHeight * 0.28)))
+    : 44
 }
 
 function scheduleComposerMeasure() {
@@ -195,6 +197,7 @@ function scheduleComposerMeasure() {
 const dragDepth = ref(0)
 const dragActive = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+watch(composerExpanded, () => scheduleComposerMeasure())
 const { caret: composerCaret, composing: caretComposing } = useComposerCaret(textareaRef, inputFocused)
 function openAttachmentPicker(event: MouseEvent) {
   // Resolve the composed native control locally; the Primitive owns its ref.

@@ -101,6 +101,8 @@ type ActiveCodeViewContext = import('./shared/folder-workspace-types.js').Active
 type ImageStudioGenerateRequest = import('./shared/image-studio-types.js').ImageStudioGenerateRequest
 type ImageStudioGenerateResponse = import('./shared/image-studio-types.js').ImageStudioGenerateResponse
 type ImageStudioTask = import('./shared/image-studio-types.js').ImageStudioTask
+type CreativeCanvasVideoJob = import('./shared/creative-canvas-video.js').CreativeCanvasVideoJob
+type CreativeCanvasVideoRequest = import('./shared/creative-canvas-video.js').CreativeCanvasVideoRequest
 type UsageRecord = import('./main/settings/usage-store.js').UsageRecord
 type UsageSummary = import('./main/settings/usage-store.js').UsageSummary
 type ImageLibraryEntry = import('./shared/image-studio-types.js').ImageLibraryEntry
@@ -751,8 +753,11 @@ interface AIProviderConfig {
   models: string[]
   modelContextWindows?: Record<string, number>
   modelCapabilities?: Record<string, {
+    languageModel?: boolean
     imageGeneration?: boolean
     imageEditing?: boolean
+    videoGeneration?: boolean
+    audioGeneration?: boolean
     /** Reasoning effort values the gateway declares this model accepts. */
     reasoningEfforts?: string[]
     defaultReasoningEffort?: string
@@ -1414,6 +1419,11 @@ interface ElectronAPI {
   saveImageToFile: (imageUrl: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   saveMarkdownToFile: (markdown: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
+  submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
+  listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
+  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  generateCreativeCanvasAudio: (request: import('./shared/creative-canvas-audio.js').CreativeCanvasAudioRequest) => Promise<import('./shared/creative-canvas-audio.js').CreativeCanvasAudioAsset>
+  listCreativeCanvasAudio: () => Promise<import('./shared/creative-canvas-audio.js').CreativeCanvasAudioLibrary>
   queryImageLibrary: (opts: ImageLibraryQuery) => Promise<ImageLibraryPage>
   getImageLibraryData: (id: string) => Promise<ImageLibraryData | null>
   deleteImageLibrary: (ids: string[]) => Promise<{ removed: number }>
@@ -1428,7 +1438,7 @@ interface ElectronAPI {
   deleteImageLibraryFolder: (folderName: string) => Promise<{ updated: number }>
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
-  quickAsk: (req: { question: string; selection: string; mode?: 'quick' | 'detailed'; providerId?: string; model?: string; reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; temperature?: number }) => Promise<{ ok: boolean; answer?: string; error?: string }>
+  quickAsk: (req: import('./shared/quick-ask.js').QuickAskRequest) => Promise<import('./shared/quick-ask.js').QuickAskResult>
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
   loadStudioImageTasks: () => Promise<ImageStudioTask[]>
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => Promise<void>

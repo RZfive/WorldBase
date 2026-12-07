@@ -7,6 +7,7 @@ import { mainState } from '../state.js'
 import { broadcastToAppWindows } from '../windows.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../../../src/main/notifications.js'
 import { getLastUserMessageText, getTaskLabelFromMessages } from '../chat-message-utils.js'
+import { languageModels } from '../../../src/shared/generation-models.js'
 
 export interface ResolvedAgentRuntimeContext {
   agent: AgentDefinition | null
@@ -181,7 +182,7 @@ export function notifyAiTaskStatus (
 
 export function applyActiveProviderToAiEngine (): AIProvidersConfig {
   const normalizedConfig = mainState.settingsStore!.getProviders()
-  const active = normalizedConfig.providers.find(provider => provider.id === normalizedConfig.activeProviderId)
+  const active = selectLanguageProvider(normalizedConfig)
 
   const config = {
     apiKey: active?.apiKey ?? '',
@@ -297,22 +298,16 @@ function effortClampDomain (caps?: { reasoningEfforts?: string[]; allowedReasoni
 
 export function resolveProviderConfig (requestedProviderId?: string, requestedModelId?: string, reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', requestedTemperature?: number) {
   const providersConfig = mainState.settingsStore!.getProviders()
-  const enabledProviderIds = new Set(providersConfig.enabledProviderIds)
-  const enabledProviders = providersConfig.providers.filter(provider => enabledProviderIds.has(provider.id))
   const requestedProvider = requestedProviderId
-    ? providersConfig.providers.find(provider => provider.id === requestedProviderId)
+    ? providersConfig.providers.find(provider => provider.id === requestedProviderId && languageModels(provider).length)
     : null
-  const defaultProvider = enabledProviders.find(provider => provider.id === providersConfig.activeProviderId)
-    || enabledProviders[0]
-    || providersConfig.providers.find(provider => provider.id === providersConfig.activeProviderId)
-    || providersConfig.providers[0]
-
-  const provider = requestedProvider || defaultProvider
+  const provider = requestedProvider || selectLanguageProvider(providersConfig)
   if (!provider) return undefined
 
-  const resolvedModel = requestedModelId && provider.models.includes(requestedModelId)
+  const models = languageModels(provider)
+  const resolvedModel = requestedModelId && models.includes(requestedModelId)
     ? requestedModelId
-    : provider.activeModel
+    : models.includes(provider.activeModel) ? provider.activeModel : models[0]
   // Callers without an explicit session/agent strength fall back to the
   // model's own configured default, then the system default.
   const effectiveReasoningEffort = reasoningEffort ??
@@ -336,6 +331,13 @@ export function resolveProviderConfig (requestedProviderId?: string, requestedMo
     temperature: requestedTemperature ?? provider.temperature,
     contextWindow: provider.modelContextWindows?.[resolvedModel]
   }
+}
+
+function selectLanguageProvider (config: AIProvidersConfig): AIProvider | undefined {
+  const candidates = config.providers.filter(provider => languageModels(provider).length)
+  const enabled = candidates.filter(provider => config.enabledProviderIds.includes(provider.id))
+  return enabled.find(provider => provider.id === config.activeProviderId) || enabled[0] ||
+    candidates.find(provider => provider.id === config.activeProviderId) || candidates[0]
 }
 
 export async function resolveAgentRuntimeContext (input: {

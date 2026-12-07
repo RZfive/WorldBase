@@ -1,0 +1,491 @@
+export type CanvasKind = 'note' | 'image' | 'video' | 'audio' | 'director' | 'sequence'
+
+export type CanvasNodeStatus = 'queued' | 'running' | 'success' | 'error'
+
+export interface CanvasNode {
+  id: string
+  kind: CanvasKind
+  title: string
+  x: number
+  y: number
+  width: number
+  height: number
+  text?: string
+  assetId?: string
+  src?: string
+  mime?: string
+  sourceId?: string
+  status?: CanvasNodeStatus
+  error?: string
+  prompt?: string
+  model?: string
+  providerId?: string
+  jobId?: string
+  directorState?: string
+  groupId?: string
+  voice?: string
+}
+
+export interface CanvasEdge {
+  id: string
+  from: string
+  to: string
+  role: string
+}
+
+export interface CanvasProject {
+  id: string
+  title: string
+  nodes: CanvasNode[]
+  edges: CanvasEdge[]
+  updatedAt: string
+  revision: number
+}
+
+export const CANVAS_PROJECTS_STORAGE_VERSION = 1
+export const CANVAS_PROJECTS_STORAGE_KEY =
+  `worldbase.creative-canvas.projects.v${CANVAS_PROJECTS_STORAGE_VERSION}`
+
+const CANVAS_KINDS = new Set<CanvasKind>([
+  'note',
+  'image',
+  'video',
+  'audio',
+  'director',
+  'sequence',
+])
+const CANVAS_NODE_STATUSES = new Set<CanvasNodeStatus>([
+  'queued',
+  'running',
+  'success',
+  'error',
+])
+const DEFAULT_NODE_SIZES: Record<CanvasKind, { width: number; height: number }> = {
+  note: { width: 260, height: 160 },
+  image: { width: 320, height: 220 },
+  video: { width: 360, height: 220 },
+  audio: { width: 320, height: 94 },
+  director: { width: 320, height: 260 },
+  sequence: { width: 320, height: 180 },
+}
+const DEFAULT_NODE_TITLES: Record<CanvasKind, string> = {
+  note: '未命名便签',
+  image: '未命名图片',
+  video: '未命名视频',
+  audio: '未命名音频',
+  director: '未命名导演构图',
+  sequence: '未命名分镜',
+}
+
+const UNTITLED_PROJECT = '未命名画布'
+const MAX_TITLE_LENGTH = 160
+const MAX_ID_LENGTH = 256
+const MAX_ROLE_LENGTH = 256
+const MAX_TEXT_LENGTH = 20_000
+const MAX_PROMPT_LENGTH = 20_000
+const MAX_ERROR_LENGTH = 4_000
+const MAX_SHORT_STRING_LENGTH = 2_048
+const MAX_SRC_LENGTH = 8_192
+const MIN_NODE_WIDTH = 80
+const MIN_NODE_HEIGHT = 60
+const MAX_NODE_DIMENSION = 10_000
+const MAX_COORDINATE = 1_000_000_000
+const ALLOWED_SRC_PROTOCOLS = new Set([
+  'http:',
+  'https:',
+  'file:',
+  'studio-img:',
+  'creative-video:',
+  'creative-audio:',
+])
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/
+
+type UnknownRecord = Record<string, unknown>
+
+let fallbackIdCounter = 0
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCanvasKind(value: unknown): value is CanvasKind {
+  return typeof value === 'string' && CANVAS_KINDS.has(value as CanvasKind)
+}
+
+function isCanvasNodeStatus(value: unknown): value is CanvasNodeStatus {
+  return typeof value === 'string' && CANVAS_NODE_STATUSES.has(value as CanvasNodeStatus)
+}
+
+function createId(prefix: 'project' | 'node'): string {
+  try {
+    const randomUUID = globalThis.crypto?.randomUUID
+    if (typeof randomUUID === 'function') {
+      return `${prefix}-${randomUUID.call(globalThis.crypto)}`
+    }
+  } catch {
+    // Fall through to the dependency-free counter when Web Crypto is unavailable.
+  }
+
+  fallbackIdCounter += 1
+  const timestamp = Date.now().toString(36)
+  const counter = fallbackIdCounter.toString(36)
+  const random = Math.random().toString(36).slice(2, 10) || '0'
+  return `${prefix}-${timestamp}-${counter}-${random}`
+}
+
+function shortString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, maxLength) : undefined
+}
+
+function requiredId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_ID_LENGTH) return undefined
+  return trimmed
+}
+
+function titleString(value: unknown, fallback?: string): string | undefined {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  if (!trimmed) return fallback
+  return trimmed.slice(0, MAX_TITLE_LENGTH)
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function coordinate(value: unknown): number | undefined {
+  const number = finiteNumber(value)
+  if (number === undefined) return undefined
+  return Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, number))
+}
+
+function factoryCoordinate(value: unknown): number {
+  const normalized = coordinate(value)
+  return normalized === undefined ? 0 : Math.round(normalized)
+}
+
+function dimension(value: unknown): number | undefined {
+  const number = finiteNumber(value)
+  if (number === undefined || number < 0) return undefined
+  return Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_DIMENSION, number))
+}
+
+function nodeHeight(value: unknown): number | undefined {
+  const number = finiteNumber(value)
+  if (number === undefined || number < 0) return undefined
+  return Math.max(MIN_NODE_HEIGHT, Math.min(MAX_NODE_DIMENSION, number))
+}
+
+function normalizedTimestamp(value: unknown): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (
+      ISO_TIMESTAMP_PATTERN.test(trimmed) &&
+      !Number.isNaN(Date.parse(trimmed))
+    ) {
+      try {
+        return new Date(trimmed).toISOString()
+      } catch {
+        // Use the current timestamp below.
+      }
+    }
+  }
+  return new Date().toISOString()
+}
+
+function normalizedRevision(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 1
+}
+
+function normalizedSrc(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const src = value.trim()
+  if (!src || src.length > MAX_SRC_LENGTH || /\s/.test(src)) return undefined
+
+  try {
+    const parsed = new URL(src)
+    return ALLOWED_SRC_PROTOCOLS.has(parsed.protocol) ? src : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normalizedEdge(value: unknown): CanvasEdge | null {
+  if (!isRecord(value)) return null
+
+  const id = requiredId(value.id)
+  const from = requiredId(value.from)
+  const to = requiredId(value.to)
+  const role = shortString(value.role, MAX_ROLE_LENGTH)
+  if (!id || !from || !to || !role) return null
+
+  return { id, from, to, role }
+}
+
+function normalizedNode(value: unknown): CanvasNode | null {
+  if (!isRecord(value)) return null
+
+  const id = requiredId(value.id)
+  const kind = isCanvasKind(value.kind) ? value.kind : undefined
+  const rawTitle =
+    typeof value.title === 'string' && value.title.trim() ? value.title : undefined
+  const title = titleString(rawTitle)
+  const x = coordinate(value.x)
+  const y = coordinate(value.y)
+  const width = dimension(value.width)
+  const height = nodeHeight(value.height)
+  if (!id || !kind || !title || x === undefined || y === undefined ||
+      width === undefined || height === undefined) {
+    return null
+  }
+
+  const node: CanvasNode = { id, kind, title, x, y, width, height }
+
+  const text = shortString(value.text, MAX_TEXT_LENGTH)
+  if (text !== undefined) node.text = text
+
+  const assetId = shortString(value.assetId, MAX_ID_LENGTH)
+  if (assetId !== undefined) node.assetId = assetId
+
+  const src = normalizedSrc(value.src)
+  if (src !== undefined) node.src = src
+
+  const mime = shortString(value.mime, MAX_SHORT_STRING_LENGTH)
+  if (mime !== undefined) node.mime = mime
+
+  const sourceId = shortString(value.sourceId, MAX_ID_LENGTH)
+  if (sourceId !== undefined) node.sourceId = sourceId
+
+  if (isCanvasNodeStatus(value.status)) node.status = value.status
+
+  const error = shortString(value.error, MAX_ERROR_LENGTH)
+  if (error !== undefined) node.error = error
+
+  const prompt = shortString(value.prompt, MAX_PROMPT_LENGTH)
+  if (prompt !== undefined) node.prompt = prompt
+
+  const model = shortString(value.model, MAX_SHORT_STRING_LENGTH)
+  if (model !== undefined) node.model = model
+
+  const providerId = shortString(value.providerId, MAX_ID_LENGTH)
+  if (providerId !== undefined) node.providerId = providerId
+
+  const jobId = shortString(value.jobId, MAX_ID_LENGTH)
+  if (jobId !== undefined) node.jobId = jobId
+  const directorState = shortString(value.directorState, MAX_TEXT_LENGTH)
+  if (node.kind === 'director' && directorState !== undefined) node.directorState = directorState
+  const groupId = requiredId(value.groupId)
+  if (groupId) node.groupId = groupId
+  const voice = shortString(value.voice, 64)
+  if (node.kind === 'audio' && voice) node.voice = voice
+
+  return node
+}
+
+function normalizedProject(value: unknown): CanvasProject | null {
+  if (!isRecord(value)) return null
+
+  const id = requiredId(value.id)
+  if (!id || !Array.isArray(value.nodes) || !Array.isArray(value.edges)) return null
+
+  const title = titleString(value.title, UNTITLED_PROJECT) ?? UNTITLED_PROJECT
+  const nodes: CanvasNode[] = []
+  const nodeIds = new Set<string>()
+  for (const candidate of value.nodes) {
+    const node = normalizedNode(candidate)
+    if (!node || nodeIds.has(node.id)) continue
+    nodeIds.add(node.id)
+    nodes.push(node)
+  }
+
+  const edges: CanvasEdge[] = []
+  const edgeIds = new Set<string>()
+  const relations = new Set<string>()
+  for (const candidate of value.edges) {
+    const edge = normalizedEdge(candidate)
+    if (
+      !edge ||
+      edgeIds.has(edge.id) ||
+      edge.from === edge.to ||
+      !nodeIds.has(edge.from) ||
+      !nodeIds.has(edge.to)
+    ) {
+      continue
+    }
+
+    const relation = JSON.stringify([edge.from, edge.to, edge.role])
+    if (relations.has(relation)) continue
+
+    edgeIds.add(edge.id)
+    relations.add(relation)
+    edges.push(edge)
+  }
+
+  return {
+    id,
+    title,
+    nodes,
+    edges,
+    updatedAt: normalizedTimestamp(value.updatedAt),
+    revision: normalizedRevision(value.revision),
+  }
+}
+
+function normalizedProjects(value: unknown): CanvasProject[] {
+  if (!Array.isArray(value)) return []
+
+  const projects: CanvasProject[] = []
+  const projectIds = new Set<string>()
+  for (const candidate of value) {
+    const project = normalizedProject(candidate)
+    if (!project || projectIds.has(project.id)) continue
+    projectIds.add(project.id)
+    projects.push(project)
+  }
+  return projects
+}
+
+function getStorage(): Storage | undefined {
+  try {
+    const storage = globalThis.localStorage
+    if (
+      !storage ||
+      typeof storage.getItem !== 'function' ||
+      typeof storage.setItem !== 'function'
+    ) {
+      return undefined
+    }
+    return storage
+  } catch {
+    return undefined
+  }
+}
+
+export function readProjects(): CanvasProject[] {
+  const storage = getStorage()
+  if (!storage) return []
+
+  let raw: string | null
+  try {
+    raw = storage.getItem(CANVAS_PROJECTS_STORAGE_KEY)
+  } catch {
+    return []
+  }
+  if (!raw || !raw.trim()) return []
+
+  let stored: unknown
+  try {
+    stored = JSON.parse(raw)
+  } catch {
+    return []
+  }
+
+  if (Array.isArray(stored)) return normalizedProjects(stored)
+  if (!isRecord(stored) || stored.version !== CANVAS_PROJECTS_STORAGE_VERSION) {
+    return []
+  }
+  return normalizedProjects(stored.projects)
+}
+
+export function writeProjects(projects: CanvasProject[]): boolean {
+  const storage = getStorage()
+  if (!storage) return false
+
+  try {
+    const payload = JSON.stringify({
+      version: CANVAS_PROJECTS_STORAGE_VERSION,
+      projects: normalizedProjects(projects),
+    })
+    storage.setItem(CANVAS_PROJECTS_STORAGE_KEY, payload)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function createProject(title: string): CanvasProject {
+  return {
+    id: createId('project'),
+    title: titleString(title, UNTITLED_PROJECT) ?? UNTITLED_PROJECT,
+    nodes: [],
+    edges: [],
+    updatedAt: new Date().toISOString(),
+    revision: 1,
+  }
+}
+
+export function createNode(
+  kind: CanvasKind,
+  title: string,
+  position: { x: number; y: number },
+  fields?: Partial<CanvasNode>,
+): CanvasNode {
+  const safeKind = isCanvasKind(kind) ? kind : 'note'
+  const safeFields: Partial<CanvasNode> =
+    fields && typeof fields === 'object' ? fields : {}
+  const defaults = DEFAULT_NODE_SIZES[safeKind]
+  const suppliedWidth =
+    typeof safeFields.width === 'number' && Number.isFinite(safeFields.width) &&
+      safeFields.width >= 0
+      ? Math.round(safeFields.width)
+      : defaults.width
+  const suppliedHeight =
+    typeof safeFields.height === 'number' && Number.isFinite(safeFields.height) &&
+      safeFields.height >= 0
+      ? Math.round(safeFields.height)
+      : defaults.height
+
+  const node: CanvasNode = {
+    id: createId('node'),
+    kind: safeKind,
+    title: titleString(title, DEFAULT_NODE_TITLES[safeKind]) ??
+      DEFAULT_NODE_TITLES[safeKind],
+    x: factoryCoordinate(position?.x),
+    y: factoryCoordinate(position?.y),
+    width: Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_DIMENSION, suppliedWidth)),
+    height: Math.max(MIN_NODE_HEIGHT, Math.min(MAX_NODE_DIMENSION, suppliedHeight)),
+  }
+
+  const text = shortString(safeFields.text, MAX_TEXT_LENGTH)
+  if (text !== undefined) node.text = text
+
+  const assetId = shortString(safeFields.assetId, MAX_ID_LENGTH)
+  if (assetId !== undefined) node.assetId = assetId
+
+  const src = normalizedSrc(safeFields.src)
+  if (src !== undefined) node.src = src
+
+  const mime = shortString(safeFields.mime, MAX_SHORT_STRING_LENGTH)
+  if (mime !== undefined) node.mime = mime
+
+  const sourceId = shortString(safeFields.sourceId, MAX_ID_LENGTH)
+  if (sourceId !== undefined) node.sourceId = sourceId
+
+  if (isCanvasNodeStatus(safeFields.status)) node.status = safeFields.status
+
+  const error = shortString(safeFields.error, MAX_ERROR_LENGTH)
+  if (error !== undefined) node.error = error
+
+  const prompt = shortString(safeFields.prompt, MAX_PROMPT_LENGTH)
+  if (prompt !== undefined) node.prompt = prompt
+
+  const model = shortString(safeFields.model, MAX_SHORT_STRING_LENGTH)
+  if (model !== undefined) node.model = model
+
+  const providerId = shortString(safeFields.providerId, MAX_ID_LENGTH)
+  if (providerId !== undefined) node.providerId = providerId
+
+  const jobId = shortString(safeFields.jobId, MAX_ID_LENGTH)
+  if (jobId !== undefined) node.jobId = jobId
+  const directorState = shortString(safeFields.directorState, MAX_TEXT_LENGTH)
+  if (node.kind === 'director' && directorState !== undefined) node.directorState = directorState
+  const voice = shortString(safeFields.voice, 64)
+  if (node.kind === 'audio' && voice) node.voice = voice
+
+  return node
+}

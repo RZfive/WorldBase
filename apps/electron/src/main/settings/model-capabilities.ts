@@ -1,12 +1,11 @@
 import { REASONING_EFFORT_ORDER } from '../../shared/reasoning-effort.js'
+import type { GenerationCapabilities } from '../../shared/generation-models.js'
 
 /**
  * Per-model capability record persisted with each provider. Extracted from
  * settings-store so the normalize logic stays electron-free and testable.
  */
-export interface ModelCapabilityEntry {
-  imageGeneration?: boolean
-  imageEditing?: boolean
+export interface ModelCapabilityEntry extends GenerationCapabilities {
   /** Reasoning effort values the gateway declares this model accepts. */
   reasoningEfforts?: string[]
   defaultReasoningEffort?: string
@@ -45,6 +44,9 @@ export function normalizeModelCapabilities (
     const entry: ModelCapabilityEntry = {
       imageGeneration: raw.imageGeneration === true,
       imageEditing: raw.imageEditing === true
+    }
+    for (const key of ['languageModel', 'visionUnderstanding', 'videoGeneration', 'audioGeneration'] as const) {
+      if (typeof raw[key] === 'boolean') entry[key] = raw[key]
     }
     const reasoningEfforts = normalizeStringArray(raw.reasoningEfforts)
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts

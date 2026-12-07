@@ -405,6 +405,7 @@ impl Delegation {
             to_owner_peer_id: kept_id(record.get("toOwnerPeerId")),
             task: field("task", DELEGATION_TASK_MAX),
             context: text("context", DELEGATION_CONTEXT_MAX),
+            source_message_id: text("sourceMessageId", RECORD_ID_MAX),
             status,
             created_at: field("createdAt", TIMESTAMP_MAX),
             updated_at: field("updatedAt", TIMESTAMP_MAX),

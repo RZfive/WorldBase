@@ -1,4 +1,5 @@
 import type { ImageStudioMode } from '../../../shared/image-studio-types'
+import { generationModels, isLanguageModel } from '../../../shared/generation-models'
 import type { ProviderOption, ProvidersConfig } from '../chat/panel/types'
 
 /** Aspect ratio preset with candidate pixel sizes. */
@@ -92,9 +93,12 @@ export interface StudioModelOption {
   label: string
 }
 
+export interface StudioLanguageModelOption extends StudioModelOption {
+  supportsVision: boolean
+}
+
 export function isTextModel (provider: ProviderOption, model: string): boolean {
-  const caps = provider.modelCapabilities?.[model]
-  return caps?.imageGeneration !== true && caps?.imageEditing !== true
+  return isLanguageModel(model, provider.modelCapabilities?.[model])
 }
 
 const MODE_CAPABILITY: Record<ImageStudioMode, 'imageGeneration' | 'imageEditing'> = {
@@ -114,29 +118,7 @@ function prioritizeProviders (config: ProvidersConfig): ProviderOption[] {
  */
 export function buildModelOptions (config: ProvidersConfig | null, mode: ImageStudioMode): StudioModelOption[] {
   if (!config) return []
-
-  const enabledIds = new Set(
-    (config.enabledProviderIds.length > 0 ? config.enabledProviderIds : [config.activeProviderId]).filter(Boolean)
-  )
-  const enabledProviders: ProviderOption[] = config.providers.filter(provider => enabledIds.has(provider.id))
-  const providers = enabledProviders.length > 0 ? enabledProviders : config.providers
-  const capability = MODE_CAPABILITY[mode]
-
-  const options: StudioModelOption[] = []
-  for (const provider of providers) {
-    for (const model of provider.models) {
-      if (provider.modelCapabilities?.[model]?.[capability] === true) {
-        options.push({
-          providerId: provider.id,
-          providerName: provider.name,
-          model,
-          value: `${provider.id}::${model}`,
-          label: `${provider.name} · ${model}`
-        })
-      }
-    }
-  }
-  return options
+  return generationModels(prioritizeProviders(config), MODE_CAPABILITY[mode])
 }
 
 export function buildTextModelOptions (config: ProvidersConfig | null): StudioModelOption[] {
@@ -161,6 +143,15 @@ export function buildTextModelOptions (config: ProvidersConfig | null): StudioMo
   }
 
   return options
+}
+
+export function buildCanvasLanguageModelOptions (config: ProvidersConfig | null): StudioLanguageModelOption[] {
+  if (!config) return []
+  const providers = new Map(config.providers.map(provider => [provider.id, provider]))
+  return buildTextModelOptions(config).map(option => ({
+    ...option,
+    supportsVision: providers.get(option.providerId)?.modelCapabilities?.[option.model]?.visionUnderstanding === true,
+  }))
 }
 
 /** Validate and normalize a custom `WxH` size; returns null when invalid. */

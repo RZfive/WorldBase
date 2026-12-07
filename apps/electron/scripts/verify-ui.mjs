@@ -844,7 +844,25 @@ try {
   console.log('Conversation grouping: project and folder rows stay stable with compact, transparent actions');
   await evaluate("localStorage.removeItem('conversation-sidebar-layout')");
 
-  await evaluate("localStorage.setItem('studio:maxConcurrentTasks','2');window.__businessTest.polish('studio')");
+  await evaluate(`(() => {
+    localStorage.setItem('studio:maxConcurrentTasks', '2');
+    localStorage.removeItem('worldbase.creative-canvas.projects.v1');
+    const src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#5262b3"/></svg>');
+    window.electronAPI.queryImageLibrary = async () => ({ nextOffset: null, items: [{
+      id: 'ui-studio-material', prompt: '画布测试素材', createdAt: new Date().toISOString(), mode: 'generate',
+      providerId: 'main', model: 'image-test', size: '64x64', thumbUrl: src, fullUrl: src,
+    }] });
+    const getProviders = window.electronAPI.getProviders;
+    window.electronAPI.getProviders = async () => {
+      const config = await getProviders();
+      return { ...config, providers: config.providers.map(provider => provider.id === 'main' ? {
+        ...provider, models: [...provider.models, 'image-test'], modelCapabilities: {
+          ...provider.modelCapabilities, 'image-test': { imageGeneration: true, imageEditing: true },
+        },
+      } : provider) };
+    };
+    window.__businessTest.polish('studio');
+  })()`);
   await waitFor("Boolean(document.querySelector('.studio-tabs[data-slot=button-group]'))");
   await clickElement("document.querySelector('.task-concurrency-stepper button:last-child')");
   assert.equal(await evaluate("document.querySelector('.task-concurrency-stepper [data-slot=button-group-value]').textContent.trim()"),'3');
@@ -860,13 +878,129 @@ try {
   assert.equal(await evaluate("document.querySelector('[data-stepper] button:last-child').disabled"),true);
   assert.equal(await evaluate("document.querySelector('[data-stepper] output').textContent.trim()"),'8');
   for(let i=0;i<5;i++) await clickElement("document.querySelector('[data-stepper] button:first-child')");
-  await clickElement("document.querySelectorAll('.studio-tabs button')[1]");
-  await waitFor("document.querySelectorAll('.studio-tabs button')[1].getAttribute('aria-pressed') === 'true'");
-  const studioContrast=await evaluate(`(() => {const b=document.querySelector('.studio-tabs button.active'),s=getComputedStyle(b);return {color:s.color,background:s.backgroundColor,border:getComputedStyle(b.parentElement).borderTopWidth}})()`);
+  await clickElement("document.querySelector('.studio-tabs [data-view=materials]')");
+  await waitFor("document.querySelector('.studio-tabs [data-view=materials]').getAttribute('aria-pressed') === 'true'");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-tabs [data-view]')].map(tab => tab.dataset.view)"), ['projects', 'materials']);
+  await waitFor("Boolean(document.querySelector('.canvas-assets .lib-card img') && document.querySelector('.canvas-assets .lib-breadcrumb [aria-pressed=true]'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('.canvas-assets .lib-import, .canvas-assets .lib-add-canvas'))"), false);
+  await clickElement("document.querySelector('.canvas-assets .lib-card')");
+  await waitFor("Boolean(document.querySelector('.lib-lightbox'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('.lib-lightbox-actions'))"), false);
+  await clickElement("document.querySelector('.lib-lightbox-close')");
+  const studioContrast=await evaluate(`(() => {const b=document.querySelector('.studio-tabs button.view-active'),s=getComputedStyle(b);return {color:s.color,background:s.backgroundColor,border:getComputedStyle(b.parentElement).borderTopWidth}})()`);
   assert.notEqual(studioContrast.color,'rgb(255, 255, 255)');assert.equal(studioContrast.border,'0px');
   const studioGroup=await evaluate("getComputedStyle(document.querySelector('.studio-tabs')).backgroundColor");
   assert.notEqual(studioGroup,'rgba(0, 0, 0, 0)');
   await capturePolish('studio');
+  await clickElement("document.querySelector('.studio-tabs [data-view=projects]')");
+  await clickElement("document.querySelector('.project-create-input')");
+  await call('Input.insertText', { text: '画布测试项目' });
+  await clickElement("document.querySelector('.project-create-btn')");
+  await waitFor("Boolean(document.querySelector('.project-open'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('.canvas-stage'))"), false);
+  await clickElement("document.querySelector('.project-open')");
+  await waitFor("Boolean(document.querySelector('.canvas-stage .cc-viewport'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('.studio-tabs'))"), false);
+  await evaluate("window.__studioTestStage = document.querySelector('.canvas-stage')");
+  const stageBounds = "document.querySelector('.canvas-stage').getBoundingClientRect().toJSON()";
+  const fullStage = await evaluate(stageBounds);
+  const readCamera = `(() => {
+    const view = document.querySelector('.cc-viewport');
+    return { zoom: parseInt(view.querySelector('.cc-zoom-value').textContent, 10), grid: view.style.backgroundPosition };
+  })()`;
+  await waitFor("Boolean(document.querySelector('.cc-viewport').style.backgroundPosition)");
+  const emptyCamera = await evaluate(readCamera);
+  assert.equal(await evaluate("document.querySelector('.canvas-undo').disabled && document.querySelector('.canvas-redo').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('.create-trigger').closest('.canvas-actions') === document.querySelector('.canvas-materials-button').closest('.canvas-actions')"), true);
+  await clickElement("document.querySelector('.canvas-materials-button')");
+  await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-import') && document.querySelector('.canvas-asset-picker .lib-add-canvas'))");
+  assert.deepEqual(await evaluate(stageBounds), fullStage);
+  assert.deepEqual(await evaluate(readCamera), emptyCamera);
+  assert.equal(await evaluate(`(() => {
+    const picker = document.querySelector('.canvas-asset-picker').getBoundingClientRect();
+    const stage = window.__studioTestStage.getBoundingClientRect();
+    return picker.left >= stage.left && picker.right < stage.left + stage.width / 2 && picker.top > stage.top;
+  })()`), true);
+  await clickElement("document.querySelector('.canvas-asset-picker .lib-add-canvas')");
+  assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects.map(project => project.nodes.map(node => node.assetId))"), [['ui-studio-material']]);
+  assert.equal(await evaluate("document.querySelector('.canvas-materials-button').getAttribute('aria-expanded')"), 'true');
+  await evaluate(`(() => {
+    const input = document.querySelector('.canvas-layout > input[type=file]');
+    const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6iQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], 'imported.png', { type: 'image/png' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-extra-asset .lib-extra-actions button'))");
+  await clickElement("document.querySelector('.canvas-asset-picker .lib-extra-asset .lib-extra-actions button')");
+  assert.equal(await evaluate("JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0].nodes[1].title"), 'imported.png');
+  await clickElement("document.querySelector('.lib-picker-close')");
+  assert.equal(await evaluate("Boolean(document.querySelector('.canvas-asset-picker'))"), false);
+  assert.equal(await evaluate("document.querySelector('.canvas-stage') === window.__studioTestStage"), true);
+  await waitFor("document.querySelectorAll('.cc-port').length === 2");
+  const focusedZoom = (await evaluate(readCamera)).zoom;
+  for (let step = 0; step < 3; step++) await clickElement("document.querySelector('.cc-hud [aria-label=\"Zoom out\"]')");
+  await waitFor(`${readCamera}.zoom < ${focusedZoom}`);
+  const cameraBeforeProperties = await evaluate(readCamera);
+  await clickElement("document.querySelector('.canvas-actions [aria-label=节点参数]')");
+  await waitFor("Boolean(document.querySelector('.studio-image-settings .generate-btn'))");
+  assert.deepEqual(await evaluate(stageBounds), fullStage);
+  assert.deepEqual(await evaluate(readCamera), cameraBeforeProperties);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.canvas-undo, .canvas-redo, .delete-action')].map(button => [button.textContent.trim(), button.getAttribute('aria-label')])"), [['', '删除'], ['', '撤销'], ['', '前进']]);
+  assert.equal(await evaluate("document.querySelector('.canvas-actions').textContent.includes('连接到')"), false);
+  assert.equal(await evaluate("Boolean(document.querySelector('.studio-image-modes, .studio-image-settings-head strong'))"), false);
+  assert.equal(await evaluate(`(() => {
+    const inspector = document.querySelector('.canvas-inspector');
+    return inspector.scrollHeight <= inspector.clientHeight + 1;
+  })()`), true, 'the image edit inspector fits the default window');
+  await clickElement("document.querySelector('.studio-image-settings-close')");
+  await clickElement("document.querySelector('.cc-port-out')");
+  await waitFor("Boolean(document.querySelector('.next-node-link'))");
+  await clickElement("document.querySelector('.next-node-link')");
+  await waitFor("document.activeElement === document.querySelector('.next-node-search input')");
+  await call('Input.insertText', { text: '不匹配的节点' });
+  await waitFor("document.querySelector('.next-node-empty')?.textContent.trim() === '没有匹配的节点'");
+  await evaluate(`(() => {
+    const search = document.querySelector('.next-node-search input');
+    search.value = '测试素材';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelectorAll('.next-node-target').length === 1");
+  assert.match(await evaluate("document.querySelector('.next-node-target').textContent"), /画布测试素材/);
+  await clickElement("document.querySelector('.next-node-target')");
+  const savedEdges = "JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0].edges";
+  assert.equal(await evaluate(`${savedEdges}[0].role`), 'image-reference');
+  await clickElement("document.querySelector('.canvas-undo')");
+  assert.equal(await evaluate(`${savedEdges}.length`), 0);
+  const doubleClickPoint = await evaluate(`(() => {
+    const first = document.querySelector('.cc-port-in').getBoundingClientRect();
+    const last = document.querySelector('.cc-port-out').getBoundingClientRect();
+    return { x: (first.left + last.right) / 2, y: (first.top + first.bottom) / 2 };
+  })()`);
+  for (const clickCount of [1, 2]) {
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...doubleClickPoint, button: 'left', clickCount });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...doubleClickPoint, button: 'left', clickCount });
+    if (clickCount === 1) assert.deepEqual(await evaluate(readCamera), cameraBeforeProperties);
+  }
+  await waitFor(`Boolean(document.querySelector('.canvas-inspector .studio-image-settings')) && ${readCamera}.zoom > ${cameraBeforeProperties.zoom}`);
+  assert.deepEqual(await evaluate(stageBounds), fullStage);
+  const savedNodeCount = "JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0].nodes.length";
+  await clickElement("document.querySelector('.canvas-undo')");
+  assert.equal(await evaluate(savedNodeCount), 1);
+  await clickElement("document.querySelector('.canvas-redo')");
+  assert.equal(await evaluate(savedNodeCount), 2);
+  assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
+  await clickElement("document.querySelector('.canvas-undo')");
+  await clickElement("document.querySelector('.canvas-materials-button')");
+  await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-add-canvas'))");
+  await clickElement("document.querySelector('.canvas-asset-picker .lib-add-canvas')");
+  assert.equal(await evaluate(savedNodeCount), 2);
+  assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
+  await clickElement("document.querySelector('.canvas-back')");
+  await waitFor("Boolean(document.querySelector('.studio-tabs [data-view=projects][aria-pressed=true]'))");
+  assert.equal(await evaluate("Boolean(document.querySelector('.canvas-stage, .canvas-asset-picker'))"), false);
+  await evaluate("delete window.__studioTestStage");
   await evaluate("window.__businessTest.polish('scheduled')");
   await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {

@@ -7,6 +7,8 @@ import type { ComputerUsePermissionTarget } from '../../src/shared/computer-use-
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
+import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
 import type { ProgressEvent } from '../../src/main/ai-harness/types.js'
@@ -3118,8 +3120,12 @@ export function setupIPC (): void {
   // One-shot Q&A over a text selection from the conversation (快速问答).
   // Resolves the active provider when the caller does not pin one; the mode
   // only shapes the system prompt - it never grants tools.
-  ipcMain.handle('ai:quickAsk', async (_event: IpcMainInvokeEvent, req: { question: string; selection: string; mode?: 'quick' | 'detailed'; providerId?: string; model?: string; reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'; temperature?: number }): Promise<{ ok: boolean; answer?: string; error?: string }> => {
+  ipcMain.handle('ai:quickAsk', async (_event: IpcMainInvokeEvent, req: QuickAskRequest): Promise<QuickAskResult> => {
     try {
+      const validatedImages = validateQuickAskImages(req.images)
+      if (!validatedImages.ok) return validatedImages
+      const { images } = validatedImages
+
       // Same resolution path as the main conversation so the session's
       // reasoning strength and the provider's thinking/temperature settings
       // reach this completion; models like glm-5.3-flash reject effort
@@ -3136,23 +3142,25 @@ export function setupIPC (): void {
       if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
       if (!providerConfig.model) throw new Error(t('mainDialog.providerNoModels'))
 
-      const detailed = req.mode === 'detailed'
-      const systemPrompt = detailed
-        ? '你是一个问答助手。用户会给你一段从对话中选中的文字，并针对它提问。请给出详尽、深入的回答：解释原理、给出背景、必要时分点展开或举例子。直接回答问题本身，不要复述选中内容，不要添加开场白或结语。使用与用户问题相同的语言。'
-        : '你是一个问答助手。用户会给你一段从对话中选中的文字，并针对它提问。请用简洁的两三句话直接回答，只保留最关键的信息。不要复述选中内容，不要添加开场白或结语。使用与用户问题相同的语言。'
-      const userContent = `【选中的对话内容】\n${req.selection}\n【选中内容结束】\n\n问题：${req.question}`
+      const systemPrompt = buildQuickAskSystemPrompt(req.mode)
+      const userText = `【选中的对话内容】\n${req.selection}\n【选中内容结束】\n\n问题：${req.question}`
+      const userContent = buildQuickAskContent(userText, images)
 
       const rustHarness = await startSelectedRustHarness()
       // The Rust harness is the only execution backend; startSelectedRustHarness
       // throws when it is unavailable instead of degrading to Node providers.
-      const answer = getMessageText((await rustHarness.chat([
+      const reply = await rustHarness.chat([
         { role: 'user', content: userContent }
       ], {
         providerConfig,
         systemPromptSections: [systemPrompt],
         // Intentionally a JSON-free, tool-free completion.
         allowedToolNames: ['__quick_ask_no_tools__']
-      })).content).trim()
+      }).catch(error => {
+        if (images.length > 0) throw new Error(t('chatUi.quickAskFailed'))
+        throw error
+      })
+      const answer = getMessageText(reply.content).trim()
       if (!answer) throw new Error(t('mainDialog.aiNoValidResult'))
 
       return { ok: true, answer }

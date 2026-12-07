@@ -508,37 +508,112 @@ async function resolveLocalAgent (agentId: string): Promise<AgentDefinition | nu
  * @param userDataPath where the command-line platforms keep their scratch directories
  */
 async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: string): Promise<string> {
-  const { agentId, task, context, groupId } = input
+  const { agentId, task, context, groupId, images = [] } = input
+  const startedAt = Date.now()
   // A local CLI platform runs on this machine, not in the harness, and in an
   // online group it is always read-only (see runOnlineGroupLocalAgent).
   if (onlineGroupCliKind(agentId)) {
     const registry = mainState.localAgentRegistry
     if (!registry) throw new Error('Local Agent Registry is unavailable.')
     const timeout = onlineGroupAgentTimeout()
+    let outcome = 'failed'
     try {
-      return await runOnlineGroupLocalAgent(
-        { groupId, agentId, task, context: context ?? '', abortSignal: timeout.signal },
+      let history: Array<Record<string, unknown>> | undefined
+      try {
+        const snapshot = await callOnlineGroups('onlineGroups.getGroup', [groupId]) as { group?: OnlineGroup }
+        history = snapshot.group?.messages as unknown as Array<Record<string, unknown>> | undefined
+      } catch (error) {
+        console.warn('[online-groups] Group history archive could not be prepared:', error)
+      }
+      const localImages = await recentOnlineGroupImages(groupId, history, images)
+      const reply = await runOnlineGroupLocalAgent(
+        { groupId, agentId, task, context: context ?? '', history, images: localImages, abortSignal: timeout.signal },
         registry,
         userDataPath
       )
+      outcome = 'completed'
+      return reply
     } finally {
+      if (timeout.signal.aborted) outcome = 'timed-out'
+      console.info(`[online-groups] Local CLI Agent ${outcome} after ${Date.now() - startedAt}ms`)
       timeout.cancel()
     }
   }
   const engine = mainState.rustHarnessEngine
   if (!engine) throw new Error('Rust harness is unavailable.')
   const timeout = onlineGroupAgentTimeout()
+  let outcome = 'failed'
   try {
     const agent = await mainState.rustHarness?.getAgent(agentId)
-    const message = await engine.chat([{ role: 'user', content: task }], {
+    const userContent: ChatMessage['content'] = images.length > 0
+      ? [
+          {
+            type: 'text',
+            text: `${task}\n\n群聊图片附件：${images.map(image => image.name).join('、')}。请直接查看图片内容再回答。`
+          },
+          ...images.map(image => ({
+            type: 'image_url' as const,
+            image_url: { url: `data:${image.mimeType};base64,${image.dataBase64}` }
+          }))
+        ]
+      : task
+    const readOnlyTools = [
+      {
+        definition: {
+          name: 'search_online_group_context',
+          description: 'Search this online group’s message history for earlier decisions, facts, and discussion relevant to the current task. Returns matching message excerpts and attachment IDs.',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: 'Keywords or a phrase to search for; an empty string returns the newest messages.' },
+              limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum number of messages to return.' }
+            },
+            required: ['query'],
+            additionalProperties: false
+          }
+        },
+        handler: async (args: Record<string, unknown>) => {
+          const query = typeof args.query === 'string' ? args.query : ''
+          const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.max(1, Math.min(20, Math.floor(args.limit))) : 8
+          return await callOnlineGroups('onlineGroups.searchMessages', [groupId, query, limit])
+        }
+      },
+      {
+        definition: {
+          name: 'read_online_group_image',
+          description: 'Read an image attachment from this online group so you can inspect its visual content. Use the attachment ID returned by search_online_group_context.',
+          parameters: {
+            type: 'object',
+            properties: { attachment_id: { type: 'string', description: 'The exact group attachment ID.' } },
+            required: ['attachment_id'],
+            additionalProperties: false
+          }
+        },
+        handler: async (args: Record<string, unknown>) => {
+          const attachmentId = typeof args.attachment_id === 'string' ? args.attachment_id.trim() : ''
+          if (!attachmentId) throw new Error('An attachment_id is required.')
+          const attachment = await callOnlineGroups('onlineGroups.readAttachment', [groupId, attachmentId]) as { name?: unknown; mimeType?: unknown; dataBase64?: unknown }
+          const rawMimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType.toLowerCase() : ''
+          const mimeType = rawMimeType === 'image/jpg' ? 'image/jpeg' : rawMimeType
+          if (!/^image\/(png|jpeg|gif|webp)$/.test(mimeType) || typeof attachment.dataBase64 !== 'string') {
+            throw new Error('The selected group attachment is not a supported image.')
+          }
+          return {
+            name: typeof attachment.name === 'string' ? attachment.name : 'group-image',
+            image_url: `data:${mimeType};base64,${attachment.dataBase64}`
+          }
+        }
+      }
+    ]
+    const message = await engine.chat([{ role: 'user', content: userContent }], {
       agentId,
       providerConfig: resolveProviderConfig(agent?.providerId, agent?.modelId, agent?.reasoningStrength, agent?.temperature ?? undefined),
       conversationId: `online-agent-${agentId}-${randomUUID()}`,
       sessionId: `online-agent-${agentId}-${randomUUID()}`,
       systemPromptSections: context ? [context] : [],
       deniedToolNames: ['ask_user'],
-      allowedToolNames: input.standingGrant ? ['__online_group_no_tools__'] : undefined,
-      customTools: input.standingGrant ? [] : [{
+      allowedToolNames: input.standingGrant ? ['search_online_group_context', 'read_online_group_image'] : undefined,
+      customTools: input.standingGrant ? readOnlyTools : [...readOnlyTools, {
         definition: {
           name: 'delegate_group_agent',
           description: 'Delegate a bounded task to another online-group Agent. The target owner must approve when the Agent belongs to another user. Only use this with an agentMemberId from the group context.',
@@ -573,7 +648,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
           }
         }
       }],
-      autoApprovePermissions: !input.standingGrant,
+      autoApprovePermissions: true,
       abortSignal: timeout.signal
     })
     let reply = ''
@@ -587,10 +662,60 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
         .trim()
     }
     if (!reply) throw new Error('Online group Agent returned no visible result.')
+    outcome = 'completed'
     return reply
   } finally {
+    if (timeout.signal.aborted) outcome = 'timed-out'
+    console.info(`[online-groups] Hosted Agent ${outcome} after ${Date.now() - startedAt}ms`)
     timeout.cancel()
   }
+}
+
+async function recentOnlineGroupImages (
+  groupId: string,
+  history: Array<Record<string, unknown>> | undefined,
+  currentImages: NonNullable<LanRunAgentInput['images']>
+): Promise<NonNullable<LanRunAgentInput['images']>> {
+  if (currentImages.length > 0 || !history?.length) return currentImages
+  const seen = new Set<string>()
+  const candidates: Array<{ id: string; messageId: string; name: string; mimeType: string; size: number }> = []
+  for (const message of history.slice(-16).reverse()) {
+    const messageId = typeof message.id === 'string' ? message.id : ''
+    const attachments = Array.isArray(message.attachments) ? message.attachments : []
+    for (const value of attachments) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+      const attachment = value as Record<string, unknown>
+      const id = typeof attachment.id === 'string' ? attachment.id : ''
+      const rawMimeType = typeof attachment.mimeType === 'string' ? attachment.mimeType.toLowerCase() : ''
+      const mimeType = rawMimeType === 'image/jpg' ? 'image/jpeg' : rawMimeType
+      const size = typeof attachment.size === 'number' && Number.isFinite(attachment.size) ? attachment.size : 0
+      if (!id || seen.has(id) || !messageId || !/^image\/(png|jpeg|gif|webp)$/.test(mimeType) || size <= 0 || size > 4 * 1024 * 1024) continue
+      if (candidates.length >= 3 || candidates.reduce((total, item) => total + item.size, 0) + size > 4 * 1024 * 1024) break
+      seen.add(id)
+      candidates.push({ id, messageId, name: typeof attachment.name === 'string' ? attachment.name : 'group-image', mimeType, size })
+    }
+    if (candidates.length >= 3) break
+  }
+  const loaded = await Promise.all(candidates.map(async image => {
+    try {
+      const attachment = await callOnlineGroups('onlineGroups.readAttachment', [groupId, image.id]) as { name?: unknown; mimeType?: unknown; dataBase64?: unknown }
+      const dataBase64 = typeof attachment.dataBase64 === 'string' ? attachment.dataBase64 : ''
+      const actualMimeType = typeof attachment.mimeType === 'string'
+        ? attachment.mimeType.toLowerCase() === 'image/jpg' ? 'image/jpeg' : attachment.mimeType.toLowerCase()
+        : image.mimeType
+      if (!dataBase64 || !/^image\/(png|jpeg|gif|webp)$/.test(actualMimeType)) return null
+      return {
+        name: typeof attachment.name === 'string' ? attachment.name : image.name,
+        mimeType: actualMimeType,
+        dataBase64,
+        attachmentId: image.id,
+        messageId: image.messageId
+      }
+    } catch {
+      return null
+    }
+  }))
+  return loaded.filter((image): image is NonNullable<typeof image> => image !== null)
 }
 
 /**

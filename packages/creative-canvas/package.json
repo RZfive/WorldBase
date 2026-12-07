@@ -1,0 +1,12 @@
+{
+  "name": "@worldbase/creative-canvas",
+  "private": true,
+  "version": "0.1.0",
+  "description": "WorldBase creative canvas document, graph, resources, and workbench preview",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "demo": "node scripts/serve-demo.mjs",
+    "test": "node --experimental-strip-types --test src/*.test.ts"
+  }
+}

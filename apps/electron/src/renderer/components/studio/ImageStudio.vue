@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import UiIcon from '../ui/icon/UiIcon.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
 import UiNumberStepper from '../ui/number-stepper/NumberStepper.vue'
-import UiButtonGroup from '../ui/button-group/ButtonGroup.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import UiTextarea from '../ui/textarea/Textarea.vue'
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../../../shared/image-studio-types'
 import type {
   ImageStudioImageQuality,
   ImageLibraryEntry,
@@ -25,7 +24,8 @@ import ImageLibraryPanel from './ImageLibraryPanel.vue'
 import PromptOptimizeDialog from './PromptOptimizeDialog.vue'
 import StudioTaskQueue from './StudioTaskQueue.vue'
 import StudioTaskDetail from './StudioTaskDetail.vue'
-import ImagePreview from './ImagePreview.vue'
+import CreativeCanvasWorkbench from './CreativeCanvasWorkbench.vue'
+import type { CanvasNode } from '../../../../../../packages/creative-canvas/src/document'
 import {
   RATIO_PRESETS,
   MIN_DIMENSION,
@@ -38,7 +38,6 @@ import {
 
 const { t } = useI18n()
 
-const MAX_INPUT_IMAGES = 4
 const MAX_COUNT = 4
 // How many generation/edit jobs may run at the same time. Adjustable from the studio
 // header (beside the task queue) and persisted; multiple tasks can be queued while
@@ -48,11 +47,13 @@ const MAX_CONCURRENT_TASKS_LIMIT = 8
 const DEFAULT_CONCURRENT_TASKS = 2
 const CONCURRENCY_STORAGE_KEY = 'studio:maxConcurrentTasks'
 
-type StudioTab = 'workbench' | 'library'
+type ImageTarget = { projectId: string; nodeId: string }
 
 const providersConfig = ref<ProvidersConfig | null>(null)
 const mode = ref<ImageStudioMode>('generate')
-const studioTab = ref<StudioTab>('workbench')
+const canvasWorkbench = ref<InstanceType<typeof CreativeCanvasWorkbench> | null>(null)
+const imageTarget = ref<ImageTarget | null>(null)
+const showImageSettings = ref(false)
 const selectedValue = ref('')
 const prompt = ref('')
 const negativePrompt = ref('')
@@ -68,6 +69,7 @@ const inputImages = ref<string[]>([])
 
 const errorMsg = ref('')
 const tasks = ref<ImageStudioTask[]>([])
+const tasksLoaded = ref(false)
 
 /** User-adjustable cap on concurrent generation/edit jobs (persisted to localStorage). */
 function loadInitialConcurrency (): number {
@@ -124,31 +126,8 @@ const activeTaskCount = computed(() => tasks.value.filter(t => t.status === 'que
 const folderNames = computed(() => folders.value.map(f => f.name))
 const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTaskId.value) ?? null)
 
-// Most recent successful task that produced at least one image. Tasks are stored
-// newest-first, so find() returns the latest. We keep the whole task (not just its
-// first entry) so the workbench can switch between all generated images.
-const latestSuccessTask = computed<ImageStudioTask | null>(() => {
-  return tasks.value.find(t => t.status === 'success' && t.entries.length > 0) ?? null
-})
-const latestSuccessEntries = computed<ImageLibraryEntry[]>(() => latestSuccessTask.value?.entries ?? [])
-
-// Which of the latest task's images is shown in the large preview.
-const workbenchResultIndex = ref(0)
-const latestSuccessEntry = computed<ImageLibraryEntry | null>(() => {
-  const entries = latestSuccessEntries.value
-  return entries[workbenchResultIndex.value] ?? entries[0] ?? null
-})
-
 const QUALITY_OPTIONS: ImageStudioImageQuality[] = ['high', 'auto', 'medium', 'low']
 const OUTPUT_FORMAT_OPTIONS: ImageStudioOutputFormat[] = ['png', 'webp', 'jpeg']
-
-function entryFullSrc (entry: ImageLibraryEntry): string {
-  return entry.fullUrl || entry.dataUrl || ''
-}
-
-function entryThumbSrc (entry: ImageLibraryEntry): string {
-  return entry.thumbUrl || entry.fullUrl || entry.dataUrl || ''
-}
 
 function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem | null {
   if (!entry.thumbUrl || !entry.fullUrl) return null
@@ -186,15 +165,6 @@ function prependLibraryEntries (entries: ImageLibraryEntry[]) {
   ]
 }
 
-// Reset the selection when a different task becomes the latest result, or when the
-// current selection falls out of range (e.g. an image was deleted).
-watch(() => latestSuccessTask.value?.id, () => {
-  workbenchResultIndex.value = 0
-})
-watch(() => latestSuccessEntries.value.length, (len) => {
-  if (workbenchResultIndex.value >= len) workbenchResultIndex.value = 0
-})
-
 const finalSize = computed<string | null>(() => {
   if (sizeMode.value === 'custom') {
     return normalizeCustomSize(customWidth.value, customHeight.value)
@@ -209,6 +179,7 @@ const canGenerate = computed(() => {
   if (!prompt.value.trim()) return false
   if (!finalSize.value) return false
   if (needsInput.value && inputImages.value.length === 0) return false
+  if (imageTarget.value && !canvasWorkbench.value?.canSubmitImage(imageTarget.value)) return false
   return true
 })
 
@@ -318,7 +289,7 @@ async function executeTask (task: ImageStudioTask) {
   }
 }
 
-function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?: boolean }) {
+function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?: boolean; canvas?: ImageTarget }) {
   if (!window.electronAPI?.generateStudioImage) {
     errorMsg.value = t('studioUi.imageGenerationUnsupported')
     return
@@ -336,6 +307,7 @@ function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?:
   }
   // Newest task on top of the queue panel.
   tasks.value = [task, ...tasks.value]
+  if (opts?.canvas) canvasWorkbench.value?.trackImage(opts.canvas, task)
   void persistTasks()
   runScheduler()
 }
@@ -474,7 +446,22 @@ async function onGenerate () {
   if (!canGenerate.value) return
   const req = buildRequestFromForm()
   if (!req) return
-  enqueueTask(req)
+  enqueueTask(req, { canvas: imageTarget.value ?? undefined })
+  if (!errorMsg.value) showImageSettings.value = false
+}
+
+function openCanvasImageSettings (target: ImageTarget, node: CanvasNode, inputs: string[]) {
+  imageTarget.value = target
+  mode.value = inputs.length ? 'edit' : 'generate'
+  prompt.value = node.prompt ?? ''
+  negativePrompt.value = ''
+  inputImages.value = [...inputs]
+  count.value = 1
+  errorMsg.value = ''
+  const savedModel = `${node.providerId}::${node.model}`
+  if (modelOptions.value.some(option => option.value === savedModel)) selectedValue.value = savedModel
+  ensureValidSelection()
+  showImageSettings.value = true
 }
 
 function triggerFilePicker () {
@@ -489,6 +476,7 @@ async function onFilesSelected (event: Event) {
     if (!file.type.startsWith('image/')) continue
     try {
       inputImages.value = [...inputImages.value, await fileToDataUrl(file, t('studioUi.readFileFailed'))]
+      mode.value = 'edit'
     } catch {
       // skip unreadable file
     }
@@ -498,6 +486,7 @@ async function onFilesSelected (event: Event) {
 
 function removeInput (index: number) {
   inputImages.value = inputImages.value.filter((_, i) => i !== index)
+  if (!inputImages.value.length) mode.value = 'generate'
 }
 
 function clampCount () {
@@ -529,29 +518,14 @@ async function resolveImageData (source: ImageLibraryItem | ImageLibraryEntry): 
 }
 
 async function handleRegenerate (item: ImageLibraryItem) {
-  let inputImages: string[] | undefined
-  if (item.mode === 'edit') {
-    const data = window.electronAPI?.getImageLibraryData ? await window.electronAPI.getImageLibraryData(item.id) : null
-    inputImages = data?.sourceDataUrls
-  }
-  enqueueTask({
-    providerId: item.providerId,
-    model: item.model,
-    mode: item.mode,
-    prompt: item.prompt,
-    negativePrompt: item.mode === 'generate' ? item.negativePrompt : undefined,
-    aspectRatio: item.aspectRatio,
-    size: item.size,
-    quality: item.quality,
-    outputFormat: item.outputFormat,
-    n: 1,
-    inputImages
-  })
+  await handleLoadParams(item)
 }
 
 async function handleLoadParams (item: ImageLibraryItem) {
-  studioTab.value = 'workbench'
+  imageTarget.value = null
+  showImageSettings.value = true
   mode.value = item.mode
+  inputImages.value = []
   // selection set after mode so the mode watcher keeps a valid value
   const candidate = `${item.providerId}::${item.model}`
   selectedValue.value = modelOptions.value.some(o => o.value === candidate)
@@ -580,6 +554,7 @@ async function handleLoadParams (item: ImageLibraryItem) {
   }
   quality.value = item.quality ?? 'high'
   outputFormat.value = item.outputFormat ?? 'png'
+  count.value = 1
 
   if (item.mode === 'edit') {
     const data = window.electronAPI?.getImageLibraryData ? await window.electronAPI.getImageLibraryData(item.id) : null
@@ -590,14 +565,8 @@ async function handleLoadParams (item: ImageLibraryItem) {
 }
 
 async function handleUseAsInput (source: ImageLibraryItem | ImageLibraryEntry) {
-  mode.value = 'edit'
-  studioTab.value = 'workbench'
-  ensureValidSelection()
-  if (inputImages.value.length >= MAX_INPUT_IMAGES) return
-  const data = await resolveImageData(source)
-  if (data?.dataUrl) {
-    inputImages.value = [...inputImages.value, data.dataUrl]
-  }
+  const node = canvasWorkbench.value?.addMaterial(source)
+  if (node) await canvasWorkbench.value?.openImage(node.id, true)
 }
 
 async function handleSaveToFile (source: ImageLibraryItem | ImageLibraryEntry) {
@@ -719,25 +688,31 @@ function onDocumentClick () {
 // another view and is only discarded when the app closes. onActivated fires on the
 // initial mount *and* every time the studio is reopened, so external data (providers,
 // library, folders) stays fresh while the cached task queue is preserved.
-onActivated(() => {
+function refreshStudio () {
   void loadProviders()
   void loadLibrary()
   void loadFolders()
-  // Catch any agent-queued tasks buffered while the studio was closed/unmounted.
   void drainAgentTasks()
+}
+
+let activatedOnce = false
+onActivated(() => {
+  if (activatedOnce) refreshStudio()
+  activatedOnce = true
 })
 
 let unsubscribeAgentTasks: (() => void) | null = null
 let unsubscribeImageLibraryChanged: (() => void) | null = null
 
 onMounted(() => {
+  refreshStudio()
   document.addEventListener('click', onDocumentClick)
   // Live drain when the agent queues tasks while the studio is already open.
   unsubscribeAgentTasks = window.electronAPI?.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
   unsubscribeImageLibraryChanged = window.electronAPI?.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
   // Restore any failed/queued tasks left over from the last session so the user
   // can retry or dismiss them.
-  void loadPersistedTasks()
+  void loadPersistedTasks().finally(() => { tasksLoaded.value = true })
 })
 
 onUnmounted(() => {
@@ -751,8 +726,10 @@ onUnmounted(() => {
 
 <template>
   <div class="studio">
-    <header class="studio-header ui-window-drag">
-      <div class="studio-header-left">
+    <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings"
+      @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
+      @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })">
+      <template #queue>
         <!-- Task queue dropdown -->
         <div class="task-dropdown" @click.stop>
           <UiButton variant="secondary" size="sm"
@@ -781,55 +758,59 @@ onUnmounted(() => {
           <UiNumberStepper class="task-concurrency-stepper" :model-value="maxConcurrentTasks" :min="MIN_CONCURRENT_TASKS" :max="MAX_CONCURRENT_TASKS_LIMIT" :label="$t('studioUi.concurrencyTitle')" :decrease-label="$t('studioUi.decreaseConcurrency')" :increase-label="$t('studioUi.increaseConcurrency')" @update:model-value="setConcurrency" />
         </div>
 
-        <div class="studio-title">
-          <span class="studio-emoji"><UiIcon name="palette" /></span>
-          <div>
-            <h2>{{ $t('studioUi.workbenchTitle') }}</h2>
-          </div>
-        </div>
-      </div>
-
-      <UiButtonGroup variant="segmented" class="studio-tabs" :aria-label="$t('studioUi.workbenchTitle')">
-        <UiButton variant="ghost" size="row"
-          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'generate' }]" :aria-pressed="studioTab === 'workbench' && mode === 'generate'"
-          type="button"
-          @click="studioTab = 'workbench'; mode = 'generate'"
-        >{{ $t('studioUi.textToImage') }}</UiButton>
-        <UiButton variant="ghost" size="row"
-          :class="['tab-btn', { active: studioTab === 'workbench' && mode === 'edit' }]" :aria-pressed="studioTab === 'workbench' && mode === 'edit'"
-          type="button"
-          @click="studioTab = 'workbench'; mode = 'edit'"
-        >{{ $t('studioUi.imageEdit') }}</UiButton>
-        <UiButton variant="ghost" size="row"
-          :class="['tab-btn', { active: studioTab === 'library' }]" :aria-pressed="studioTab === 'library'"
-          type="button"
-          @click="studioTab = 'library'"
-        >{{ $t('studioUi.imageLibrary') }}</UiButton>
-      </UiButtonGroup>
-    </header>
-
-    <div class="studio-body">
-      <!-- Workbench tab: parameters + latest result -->
-      <template v-if="studioTab === 'workbench'">
-        <!-- Parameter panel -->
-        <aside class="studio-params">
+      </template>
+      <template #materials="{ assets, picker, importAssets, useAsset, removeAsset, close }">
+        <ImageLibraryPanel
+          class="studio-library"
+          :entries="libraryEntries"
+          :loading="libraryLoading"
+          :folder-names="folderNames"
+          :media="assets"
+          :picker="picker"
+          @close="close"
+          @import-media="importAssets"
+          @use-media="useAsset"
+          @remove-media="removeAsset"
+          @refresh="handleLibraryRefresh"
+          @delete="handleDelete"
+          @download="handleDownloadSelected"
+          @regenerate="handleRegenerate"
+          @load="handleLoadParams"
+          @use-as-input="handleUseAsInput"
+          @add-to-canvas="canvasWorkbench?.addMaterial($event)"
+          @save-to-file="handleSaveToFile"
+          @update-folder="handleUpdateFolder"
+          @update-tags="handleUpdateTags"
+          @create-folder="handleCreateFolder"
+          @export-folder="handleExportFolder"
+          @rename-folder="handleRenameFolder"
+          @delete-folder="handleDeleteFolder"
+        />
+      </template>
+      <template #image-settings>
+        <section class="studio-image-settings" :aria-label="$t('studioUi.workbenchTitle')">
+          <header class="studio-image-settings-head">
+            <label v-if="modelOptions.length" class="param-label" for="studio-image-model">{{ $t('studioUi.model') }}</label>
+            <span v-else class="param-label">{{ $t('studioUi.model') }}</span>
+            <UiButton v-if="mode === 'generate'" variant="ghost" size="icon-xs" type="button" class="studio-add-reference"
+              :aria-label="$t('studioUi.inputImages')" :title="$t('studioUi.inputImages')" @click="triggerFilePicker"><UiIcon name="image" /></UiButton>
+            <UiButton variant="ghost" size="icon-xs" type="button" class="studio-image-settings-close" :aria-label="$t('common.close')" @click="showImageSettings = false"><UiIcon name="x" /></UiButton>
+          </header>
+          <UiInput as-child><input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFilesSelected" /></UiInput>
           <div v-if="modelOptions.length === 0" class="param-empty">
             <p>{{ $t('studioUi.noImageModels', { mode: mode === 'edit' ? $t('studioUi.imageEdit') : $t('studioUi.imageGeneration') }) }}</p>
             <span>{{ $t('studioUi.noImageModelsHint') }}</span>
           </div>
 
         <template v-else>
-          <label class="param-field">
-            <span class="param-label">{{ $t('studioUi.model') }}</span>
-            <UiNativeSelect as-child><select v-model="selectedValue" class="param-input">
+            <UiNativeSelect as-child><select id="studio-image-model" v-model="selectedValue" class="param-input">
               <option v-for="option in modelOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
             </select></UiNativeSelect>
-          </label>
 
           <div class="param-field">
             <div class="param-field-head">
               <label class="param-label" for="studio-prompt">{{ $t('studioUi.prompt') }}</label>
-              <UiButton variant="secondary" size="sm"
+              <UiButton variant="secondary" size="xs"
                 v-if="textModelOptions.length > 0"
                 class="optimize-btn"
                 type="button"
@@ -843,7 +824,7 @@ onUnmounted(() => {
           <div v-if="mode === 'generate'" class="param-field">
             <div class="param-field-head">
               <label class="param-label" for="studio-negative-prompt">{{ $t('studioUi.negativePrompt') }} <span class="param-hint">{{ $t('studioUi.partialProviderSupport') }}</span></label>
-              <UiButton variant="secondary" size="sm"
+              <UiButton variant="secondary" size="xs"
                 v-if="textModelOptions.length > 0"
                 class="optimize-btn"
                 type="button"
@@ -853,8 +834,8 @@ onUnmounted(() => {
             </div>
             <UiTextarea as-child><textarea id="studio-negative-prompt" v-model="negativePrompt" class="param-textarea" rows="2" :placeholder="$t('studioUi.negativePromptPlaceholder')"></textarea></UiTextarea>
           </div>
+        </template>
 
-          <!-- Edit mode inputs -->
           <div v-if="mode === 'edit'" class="param-field">
             <span class="param-label">{{ $t('studioUi.inputImages') }} <span class="param-hint">{{ $t('studioUi.maxImagesHint', { count: MAX_INPUT_IMAGES }) }}</span></span>
             <div class="input-images">
@@ -862,28 +843,30 @@ onUnmounted(() => {
                 <img :src="img" alt="" />
                 <UiButton variant="ghost" size="row" type="button" class="input-thumb-remove" @click="removeInput(index)">✕</UiButton>
               </div>
-              <UiButton variant="secondary" size="sm"
+              <UiButton variant="secondary" size="icon-sm"
                 v-if="inputImages.length < MAX_INPUT_IMAGES"
                 type="button"
                 class="input-add"
+                :aria-label="$t('studioUi.inputImages')"
                 @click="triggerFilePicker"
               >＋</UiButton>
             </div>
-            <UiInput as-child><input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFilesSelected" /></UiInput>
           </div>
 
-          <label class="param-field">
-            <span class="param-label">{{ $t('studioUi.aspectRatio') }}</span>
+        <template v-if="modelOptions.length">
+          <div class="param-field" role="group" aria-labelledby="studio-aspect-ratio">
+            <span id="studio-aspect-ratio" class="param-label">{{ $t('studioUi.aspectRatio') }}</span>
             <div class="ratio-grid">
-              <UiButton variant="ghost" size="row"
+              <UiButton variant="ghost" size="xs"
                 v-for="ratio in RATIO_PRESETS"
                 :key="ratio.label"
                 type="button"
-                :class="['ratio-chip', { active: aspectRatio === ratio.label }]"
+                class="ratio-chip"
+                :aria-pressed="aspectRatio === ratio.label"
                 @click="aspectRatio = ratio.label"
               >{{ ratio.label }}</UiButton>
             </div>
-          </label>
+          </div>
 
           <div class="param-row size-count-row">
             <label class="param-field">
@@ -933,69 +916,14 @@ onUnmounted(() => {
 
           <p v-if="errorMsg" class="param-error param-error-box">{{ errorMsg }}</p>
           </template>
-        </aside>
-
-        <!-- Latest result preview -->
-        <main class="studio-main studio-main-workbench">
-          <div v-if="latestSuccessEntry" class="workbench-result">
-            <div class="workbench-result-head">
-              <h3>{{ $t('studioUi.recentlyFinished') }}<span v-if="latestSuccessEntries.length > 1" class="workbench-result-count">{{ workbenchResultIndex + 1 }} / {{ latestSuccessEntries.length }}</span></h3>
-              <div class="workbench-result-actions">
-                <UiButton variant="secondary" size="sm" class="lib-like-btn" type="button" @click="handleSaveToFile(latestSuccessEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
-                <UiButton variant="secondary" size="sm" class="lib-like-btn" type="button" @click="handleUseAsInput(latestSuccessEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
-              </div>
-            </div>
-            <ImagePreview class="workbench-preview" :src="entryFullSrc(latestSuccessEntry!)" :alt="latestSuccessEntry.prompt" />
-            <!-- Thumbnail strip to switch between multiple generated images -->
-            <div v-if="latestSuccessEntries.length > 1" class="workbench-thumbs">
-              <UiButton variant="ghost" size="row"
-                v-for="(entry, i) in latestSuccessEntries"
-                :key="entry.id"
-                type="button"
-                class="workbench-thumb"
-                :class="{ active: i === workbenchResultIndex }"
-                :title="$t('studioUi.imageIndexTitle', { index: i + 1 })"
-                @click="workbenchResultIndex = i"
-              >
-                <img :src="entryThumbSrc(entry)" alt="" />
-              </UiButton>
-            </div>
-          </div>
-          <div v-else class="workbench-empty">
-            <span class="workbench-empty-emoji"><UiIcon name="image" /></span>
-            <p>{{ activeTaskCount > 0 ? $t('studioUi.tasksRunningPreview') : $t('studioUi.workbenchEmpty') }}</p>
-            <span class="workbench-empty-hint"><UiIconText :text="$t('studioUi.workbenchEmptyHint')" /></span>
-          </div>
-        </main>
+        </section>
       </template>
-
-      <!-- Library tab: full-width image library -->
-      <main v-else class="studio-main studio-main-library">
-        <ImageLibraryPanel
-          class="studio-library"
-          :entries="libraryEntries"
-          :loading="libraryLoading"
-          :folder-names="folderNames"
-          @refresh="handleLibraryRefresh"
-          @delete="handleDelete"
-          @download="handleDownloadSelected"
-          @regenerate="handleRegenerate"
-          @load="handleLoadParams"
-          @use-as-input="handleUseAsInput"
-          @save-to-file="handleSaveToFile"
-          @update-folder="handleUpdateFolder"
-          @update-tags="handleUpdateTags"
-          @create-folder="handleCreateFolder"
-          @export-folder="handleExportFolder"
-          @rename-folder="handleRenameFolder"
-          @delete-folder="handleDeleteFolder"
-        />
-      </main>
-    </div>
+    </CreativeCanvasWorkbench>
 
     <!-- Task detail modal -->
     <StudioTaskDetail
       :task="activeTaskDetail"
+      :can-use-as-input="canvasWorkbench?.hasOpenProject ?? false"
       @close="closeTaskDetail"
       @save-to-file="handleSaveToFile"
       @use-as-input="(entry) => { handleUseAsInput(entry); closeTaskDetail() }"
@@ -1029,6 +957,9 @@ onUnmounted(() => {
   height: 100%;
   @apply [background:var(--app-main-surface)] text-foreground;
 }
+
+.studio-image-settings-head { display: flex; align-items: center; gap: 4px; margin-block-end: -4px; }
+.studio-image-settings-head .param-label { margin-inline-end: auto; }
 
 .studio-header {
   display: flex;
@@ -1067,7 +998,7 @@ onUnmounted(() => {
 .task-panel {
   position: absolute;
   top: calc(100% + 8px);
-  left: 0;
+  right: 0;
   z-index: 10250;
   width: 360px;
   max-width: calc(100vw - 48px);
@@ -1092,16 +1023,14 @@ onUnmounted(() => {
   min-height: 0;
 }
 
-.studio-params {
-  width: 360px;
-  flex-shrink: 0;
-  padding: 16px 18px;
-  overflow-y: auto;
-  border-right: 1px solid var(--app-border);
+.studio-image-settings {
+  width: 100%;
+  min-width: 0;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  @apply [background:var(--app-panel)];
+  gap: 10px;
+  background: var(--ui-surface);
 }
 
 .param-empty {
@@ -1115,7 +1044,7 @@ onUnmounted(() => {
 .param-empty p { margin: 0; @apply text-muted-foreground; }
 .param-empty span { @apply text-ui-caption; }
 
-.param-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.param-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .param-field-head {
   display: flex;
   align-items: center;
@@ -1128,8 +1057,7 @@ onUnmounted(() => {
 
 .param-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 82px;
-  gap: 10px;
+  gap: 8px;
   align-items: start;
 }
 
@@ -1147,7 +1075,8 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-.param-textarea { resize: vertical; }
+.param-input, .studio-image-settings :deep([data-native-select-trigger].param-input) { height: 32px; padding-block: 4px; }
+.param-textarea { min-height: 0; padding-block: 6px; resize: vertical; }
 
 .optimize-btn {
   flex-shrink: 0;
@@ -1164,18 +1093,17 @@ onUnmounted(() => {
 .ratio-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px;
 }
 
 .ratio-chip {
   min-width: 0;
-  padding: 5px 0;
-  @apply cursor-pointer;
-  transition: all 0.12s ease;
+  padding-inline: 0;
 }
 
-.ratio-chip.active {
-  @apply text-(--app-text-strong);
+.ratio-chip[aria-pressed='true'] {
+  background: var(--ui-field);
+  color: var(--ui-accent-ink);
 }
 
 .size-row { display: flex; gap: 7px; min-width: 0; }
@@ -1193,12 +1121,12 @@ onUnmounted(() => {
   border: 1px solid rgba(220, 38, 38, 0.3);
 }
 
-.input-images { display: flex; flex-wrap: wrap; gap: 7px; }
+.input-images { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.input-thumb, .input-add { width: 44px; height: 44px; }
 
 .input-thumb {
   position: relative;
-  width: 52px;
-  height: 52px;
   @apply rounded-[var(--ui-radius-control)];
   overflow: hidden;
   border: 1px solid var(--app-border-strong);
@@ -1219,7 +1147,6 @@ onUnmounted(() => {
 }
 
 .input-add {
-  width: 52px;
   @apply cursor-pointer;
   transition: all 0.12s ease;
 }
@@ -1322,6 +1249,5 @@ onUnmounted(() => {
 
 @media (max-width: 860px) {
   .studio-body { flex-direction: column; }
-  .studio-params { width: 100%; border-right: none; border-bottom: 1px solid var(--app-border); }
 }
 </style>

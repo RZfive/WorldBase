@@ -12,6 +12,7 @@ import { parseLocalAgentCliLine } from '../src/main/local-agents/cli-parser.ts'
 import { localAgentDefinition } from '../src/main/local-agents/catalog.ts'
 import { readLocalCliModels } from '../src/main/local-agents/default-model.ts'
 import { LocalAgentRegistry } from '../src/main/local-agents/registry.ts'
+import { isExplicitNewLocalAgentTask, localAgentSessionContinuityInstructions } from '../src/main/local-agents/session-continuity.ts'
 import { prepareRoomLocalWorkspace, resolveRoomLocalWorkspace } from '../src/main/local-agents/room-workspace.ts'
 import { commandFor, runLocalAgent } from '../src/main/local-agents/runtime.ts'
 import { onlineGroupCliSessionKey, readOnlineGroupCliOptions, releaseOnlineGroupCliRuntime, runOnlineGroupLocalAgent, saveOnlineGroupCliOptions } from '../src/main/local-agents/online-group-runtime.ts'
@@ -72,6 +73,12 @@ test('CLI parsers identify sessions, tool events and failure results', () => {
   assert.equal(parseLocalAgentCliLine('opencode', '{"type":"reasoning","part":{"text":"Inspect dependencies"}}').thinking, 'Inspect dependencies')
 })
 
+test('local Agent sessions continue by default and reset only for explicit new tasks', () => {
+  assert.equal(isExplicitNewLocalAgentTask('继续检查发布流程图的第二步'), false)
+  assert.equal(isExplicitNewLocalAgentTask('新任务：帮我规划周末旅行'), true)
+  assert.ok(localAgentSessionContinuityInstructions('Review the release risks').join('\n').includes('Review the release risks'))
+})
+
 test('CLI model and effort overrides are used on fresh and resumed runs', () => {
   const flags = {
     codex: ['-c', 'model_reasoning_effort="high"'],
@@ -88,6 +95,20 @@ test('CLI model and effort overrides are used on fresh and resumed runs', () => 
       assert.ok(args.indexOf('--') === -1 || modelIndex < args.indexOf('--'))
     }
   }
+})
+
+test('local Agent task continuity is stored per workspace and cleared with its session', context => {
+  const { root, registry } = createFixture(context)
+  const groupId = 'local-session-continuity'
+  const agentId = 'local_cli_codex'
+  registry.saveSessionTask(groupId, agentId, root, 'Review release risks')
+  registry.saveSessionTask(groupId, agentId, path.join(root, 'other'), 'Review UI layout')
+  assert.equal(registry.getSessionTask(groupId, agentId, root), 'Review release risks')
+  assert.equal(registry.getSessionTask(groupId, agentId, path.join(root, 'other')), 'Review UI layout')
+  registry.saveSession(groupId, agentId, root, 'session-1')
+  registry.forgetSession(groupId, agentId, root)
+  assert.equal(registry.getSessionTask(groupId, agentId, root), null)
+  assert.equal(registry.getSessionTask(groupId, agentId, path.join(root, 'other')), 'Review UI layout')
 })
 
 test('online group CLI settings stay local to a group and reach its read-only run', async context => {
@@ -113,12 +134,62 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
   assert.deepEqual(readOnlineGroupCliOptions(root, groupId, agentId), {})
 })
 
-test('two online instances of the same CLI keep independent models and sessions', async context => {
+test('online group CLI turns receive searchable history and readable image files', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+cat > prompt
+history=$(sed -n 's/^.*只读文件 \\(.*\\/messages.json\\)。.*/\\1/p' prompt)
+image=$(sed -n 's/^图片.*：//p' prompt)
+test -r "$history" && test -r "$image" || exit 9
+printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Read the attachment"}}'
+`)
+  const groupId = 'online-history-cli'
+  const agentId = 'local_cli_codex'
+  const history = [{ id: 'message-1', createdAt: 'now', senderName: 'Ada', senderRole: '产品', kind: 'human', content: 'Earlier decision', attachments: [{ id: 'file-1', name: 'diagram.png', mimeType: 'image/png', size: 5 }] }]
+  const images = [{ name: 'diagram.png', mimeType: 'image/png', dataBase64: 'aGVsbG8=', attachmentId: 'file-1' }]
+  assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId, task: 'Review the image', context: '', history, images }, registry, root), 'Read the attachment')
+  const directory = path.join(root, 'online-groups', 'cli-workspace', groupId, agentId)
+  const prompt = fs.readFileSync(path.join(directory, 'prompt'), 'utf8')
+  assert.match(prompt, /messages\.json/)
+  assert.match(prompt, /diagram\.png/)
+  const archivePath = prompt.match(/只读文件 (.+\/messages\.json)。/)?.[1]
+  assert.ok(archivePath)
+  assert.equal(fs.existsSync(path.dirname(archivePath)), false)
+  assert.equal(registry.getSession(onlineGroupCliSessionKey(groupId), agentId, directory), null)
+})
+
+test('overlapping online group requests for one local Agent queue instead of failing as busy', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `
 cat >/dev/null
+printf '%s\\n' run >> runs
+sleep 0.05
+printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
+`)
+  const input = { groupId: 'online-queued-cli', agentId: 'local_cli_codex', task: 'Review', context: '' }
+  assert.deepEqual(await Promise.all([
+    runOnlineGroupLocalAgent(input, registry, root),
+    runOnlineGroupLocalAgent(input, registry, root)
+  ]), ['Done', 'Done'])
+  const runsPath = path.join(root, 'online-groups', 'cli-workspace', input.groupId, input.agentId, 'runs')
+  assert.equal(fs.readFileSync(runsPath, 'utf8').trim().split('\n').length, 2)
+})
+
+test('online group CLI runs reuse related sessions and reset explicitly new tasks', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
 printf '%s\n' "$@" > argv
-printf '{"type":"thread.started","thread_id":"%s"}\n' "\${PWD##*/}"
+cat > prompt
+if printf '%s\n' "$@" | grep -qx 'resume'; then
+  session_id=$(cat session-id)
+else
+  count=$(cat session-count 2>/dev/null || printf '0')
+  count=$((count + 1))
+  printf '%s\n' "$count" > session-count
+  session_id="session-\${PWD##*/}-$count"
+fi
+printf '%s\n' "$session_id" > session-id
+printf '{"type":"thread.started","thread_id":"%s"}\\n' "$session_id"
 printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}'
 `)
   const groupId = 'online-multi-cli'
@@ -137,12 +208,20 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
     const argv = fs.readFileSync(path.join(directory, 'argv'), 'utf8')
     assert.match(argv, /sandbox_mode="read-only"/)
     assert.ok(argv.includes(`--model=${modelId}\n-c\nmodel_reasoning_effort="${reasoningEffort}"`))
-    assert.equal(registry.getSession(onlineGroupCliSessionKey(groupId), agentId, directory)?.sessionId, agentId)
+    assert.ok(registry.getSession(onlineGroupCliSessionKey(groupId), agentId, directory)?.sessionId)
   }
-  assert.equal(await run(reviewer), 'Done')
-  const resumed = fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', groupId, reviewer, 'argv'), 'utf8')
-  assert.ok(resumed.includes(`\nresume\n`))
-  assert.ok(resumed.includes(`\n${reviewer}\n`))
+  assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId: reviewer, task: '继续检查 Review 的发布风险', context: '' }, registry, root), 'Done')
+  const reviewerDirectory = path.join(root, 'online-groups', 'cli-workspace', groupId, reviewer)
+  const resumedSession = registry.getSession(onlineGroupCliSessionKey(groupId), reviewer, reviewerDirectory)?.sessionId
+  assert.ok(resumedSession)
+  assert.match(fs.readFileSync(path.join(reviewerDirectory, 'argv'), 'utf8'), /\nresume\n/)
+  assert.match(fs.readFileSync(path.join(reviewerDirectory, 'prompt'), 'utf8'), /上一轮相关任务\nReview/)
+
+  assert.equal(await runOnlineGroupLocalAgent({ groupId, agentId: reviewer, task: '新任务：规划周末旅行', context: '' }, registry, root), 'Done')
+  const fresh = fs.readFileSync(path.join(reviewerDirectory, 'argv'), 'utf8')
+  assert.doesNotMatch(fresh, /\nresume\n/)
+  assert.doesNotMatch(fs.readFileSync(path.join(reviewerDirectory, 'prompt'), 'utf8'), /## 上一轮相关任务/)
+  assert.notEqual(registry.getSession(onlineGroupCliSessionKey(groupId), reviewer, reviewerDirectory)?.sessionId, resumedSession)
   assert.deepEqual(readOnlineGroupCliOptions(root, groupId, 'local_cli_codex'), { modelId: 'legacy-model' })
 })
 

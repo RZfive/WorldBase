@@ -10,6 +10,7 @@ import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
   task: ImageStudioTask | null
+  canUseAsInput: boolean
 }>()
 
 const emit = defineEmits<{
@@ -94,7 +95,7 @@ watch(() => props.task?.id, () => {
 
             <div v-if="task.status === 'success' && activeEntry" class="detail-actions">
               <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('saveToFile', activeEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
-              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+              <UiButton v-if="canUseAsInput" variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
             </div>
           </div>
 

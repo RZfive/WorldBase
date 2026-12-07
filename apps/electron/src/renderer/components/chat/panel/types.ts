@@ -7,6 +7,7 @@ import type {
   ChannelBinding
 } from '../../../../shared/agent-workspace-types.js'
 import type { ActivePageAutomationContext } from '../../../../shared/page-automation-types.js'
+import type { GenerationCapabilities } from '../../../../shared/generation-models.js'
 import type { ActiveTerminalContext } from '../../../../shared/terminal-types.js'
 import type {
   WorkspaceTabControlRequestEnvelope,
@@ -278,11 +279,10 @@ export interface ProviderOption {
   name: string
   baseUrl: string
   apiKey: string
+  apiProtocol?: string
   models: string[]
   modelContextWindows?: Record<string, number>
-  modelCapabilities?: Record<string, {
-    imageGeneration?: boolean
-    imageEditing?: boolean
+  modelCapabilities?: Record<string, GenerationCapabilities & {
     /** Reasoning effort values the gateway declares this model accepts. */
     reasoningEfforts?: string[]
     defaultReasoningEffort?: string

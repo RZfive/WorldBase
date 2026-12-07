@@ -6,6 +6,7 @@ import type { ProviderTemplateLinks } from '../../shared/provider-templates.js'
 import type { MemoryCompactionSettings, MemoryEmbeddingSettings, ProviderEmbeddingModel } from '../../shared/agent-workspace-types.js'
 import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, DEFAULT_CHAT_FONT_SIZE } from '../../shared/chat-font-preferences.js'
 import { normalizeModelCapabilities, type ModelCapabilityEntry } from './model-capabilities.js'
+import { languageModels } from '../../shared/generation-models.js'
 
 export interface AISettings {
   apiKey: string
@@ -277,7 +278,8 @@ function normalizeProvider (input: AIProvider): AIProvider {
 
   const modelCapabilities = normalizeModelCapabilities(input.modelCapabilities, models)
 
-  const activeModel = models.includes(input.activeModel) ? input.activeModel : (models[0] || '')
+  const chatModels = languageModels({ models, modelCapabilities })
+  const activeModel = chatModels.includes(input.activeModel) ? input.activeModel : (chatModels[0] || '')
 
   const apiProtocol = normalizeApiProtocol(input.apiProtocol)
   let detectedApiProtocol = normalizeDetectedApiProtocol(input.detectedApiProtocol)

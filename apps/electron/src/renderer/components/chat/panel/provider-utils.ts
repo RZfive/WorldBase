@@ -5,14 +5,21 @@ import type {
   ProviderOption,
   ProvidersConfig
 } from './types'
+import { languageModels } from '../../../../shared/generation-models'
+
+export function languageProvider (provider: ProviderOption): ProviderOption {
+  const models = languageModels(provider)
+  return { ...provider, models, activeModel: models.includes(provider.activeModel) ? provider.activeModel : models[0] ?? '' }
+}
 
 export function getEnabledProviders (config: ProvidersConfig): ProviderOption[] {
   const enabledIds = new Set(
     (config.enabledProviderIds.length > 0 ? config.enabledProviderIds : [config.activeProviderId])
       .filter(Boolean)
   )
-  const enabledProviders = config.providers.filter(provider => enabledIds.has(provider.id))
-  return enabledProviders.length > 0 ? enabledProviders : config.providers
+  const providers = config.providers.map(languageProvider).filter(provider => provider.models.length > 0)
+  const enabledProviders = providers.filter(provider => enabledIds.has(provider.id))
+  return enabledProviders.length > 0 ? enabledProviders : providers
 }
 
 export function getAgentIcon (agent?: Pick<AgentDefinition, 'icon'> | null): string {
@@ -36,8 +43,8 @@ export function getAgentModelSelection (
   const provider = agent?.providerId
     ? providersById.get(agent.providerId) || null
     : (activeProviderId ? providersById.get(activeProviderId) || null : null)
-  const modelOptions = provider?.models || []
-  const modelId = agent?.modelId || provider?.activeModel || modelOptions[0] || ''
+  const modelOptions = provider ? languageModels(provider) : []
+  const modelId = [agent?.modelId, provider?.activeModel].find(model => model && modelOptions.includes(model)) || modelOptions[0] || ''
 
   return {
     providerName: provider?.name || fallbackProviderName,

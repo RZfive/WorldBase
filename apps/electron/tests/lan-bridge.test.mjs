@@ -582,6 +582,10 @@ test('each request names one operation, and its answer is put in the shape the h
   assert.deepEqual(await answer(LAN_HOST_REQUESTS.runAgent, run), { text: 'the reply of agent-1' })
   assert.deepEqual(log.pop()[1], run, 'the Agent is run with what the harness sent')
 
+  const image = { name: 'diagram.png', mimeType: 'image/png', dataBase64: 'YWJj', attachmentId: 'file-1' }
+  await answer(LAN_HOST_REQUESTS.runAgent, { ...run, images: [image, { ...image, mimeType: 'text/plain' }] })
+  assert.deepEqual(log.pop()[1].images, [image], 'only bounded, image-typed attachments reach the host')
+
   assert.deepEqual(await answer(LAN_HOST_REQUESTS.resolveAgent, { agentId: 'agent-1' }), {
     agent: { id: 'agent-1', name: 'Reviewer', icon: '', description: 'reads carefully', providerId: 'local-cli' }
   })

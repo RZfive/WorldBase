@@ -3,6 +3,15 @@
 export type ImageStudioMode = 'generate' | 'edit'
 export type ImageStudioImageQuality = 'auto' | 'low' | 'medium' | 'high'
 export type ImageStudioOutputFormat = 'png' | 'jpeg' | 'webp'
+export const MAX_STUDIO_INPUT_IMAGES = 4
+
+export interface StudioMediaAsset {
+  id: string
+  title: string
+  src: string
+  kind: 'image' | 'video' | 'audio'
+  origin: 'imported' | 'generated'
+}
 
 /** Request payload sent from the renderer to generate or edit images. */
 export interface ImageStudioGenerateRequest {

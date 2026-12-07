@@ -1314,6 +1314,7 @@ const zhCN = {
     waitingSlot: '等待空闲槽位…',
     saveToFile: '保存到文件',
     useAsInput: '作为编辑输入',
+    addToCanvas: '添加到画布',
     mode: '模式',
     imageEdit: '图片编辑',
     textToImage: '文生图',

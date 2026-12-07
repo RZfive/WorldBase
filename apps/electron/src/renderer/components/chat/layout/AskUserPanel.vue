@@ -519,23 +519,11 @@ function toggleCollapsed () {
   @apply cursor-not-allowed;
 }
 
-.ask-expand-enter-active,
-.ask-expand-leave-active {
-  transition:
-    opacity 0.16s ease,
-    transform 0.16s ease;
-  transform-origin: bottom center;
-}
-
-.ask-expand-enter-from,
-.ask-expand-leave-to {
-  opacity: 0;
-  transform: translateY(8px) scale(0.98);
-}
-
 @media (max-width: 860px) {
   .ask-strip {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
   }
 }
 </style>
+
+<style scoped src="./ask-expand.css"></style>

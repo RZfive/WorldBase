@@ -19,6 +19,7 @@ const props = withDefaults(defineProps<{
   activeProviderId?: string
   selectedModel?: string
   title?: string
+  automaticLabel?: string
   disabled?: boolean
   /** Show the model tuning section (reasoning strength / temperature). */
   showTuning?: boolean
@@ -354,6 +355,10 @@ onBeforeUnmount(() => {
       @click.stop
       @keydown="handlePanelKeydown"
     >
+      <UiButton v-if="automaticLabel" variant="ghost" size="row" type="button"
+        class="provider-model-automatic" :aria-pressed="!selectedModel" @click="selectModel('', '')">
+        {{ automaticLabel }}
+      </UiButton>
       <div class="provider-model-main">
         <div class="provider-model-providers-column">
           <UiButton variant="secondary" size="sm"
@@ -451,6 +456,17 @@ onBeforeUnmount(() => {
 
 <style scoped>
 @reference '../../../../tailwind.css';
+
+.provider-model-automatic {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  margin: 0 0 4px;
+}
+
+.provider-model-automatic[aria-pressed='true'] {
+  color: var(--ui-accent-ink);
+  background: var(--ui-field);
+}
 
 .provider-model-trigger {
   display: inline-flex;

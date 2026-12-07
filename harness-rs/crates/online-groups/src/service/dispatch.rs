@@ -241,6 +241,16 @@ impl Shared {
                 let attachment_id = args.text(1, "attachmentId")?;
                 self.read_attachment(&group_id, &attachment_id).await
             }
+            "searchMessages" => {
+                let group_id = args.text(0, "groupId")?;
+                let query = args.optional_text(1, "query")?.unwrap_or_default();
+                let limit = args
+                    .optional(2)
+                    .and_then(Value::as_u64)
+                    .map(|limit| limit.min(20) as usize)
+                    .unwrap_or(8);
+                self.search_messages(&group_id, &query, limit)
+            }
             "readFile" => {
                 let path = args.at(0);
                 let name = args.optional(1);

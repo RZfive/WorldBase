@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { languageModels } from '../../../shared/generation-models'
 import UiIconPicker from '../ui/icon/UiIconPicker.vue'
 import UiIconText from '../ui/icon/UiIconText.vue'
 import { plainUiText, normalizeUiIcon } from '../../lib/ui-icons'
@@ -130,8 +131,12 @@ function toggleStringValue<T extends string> (collection: T[], value: T): T[] {
 }
 
 const selectedProvider = computed(() => {
-  return providersConfig.value.providers.find(provider => provider.id === draftAgent.providerId) || null
+  return languageProviders.value.find(provider => provider.id === draftAgent.providerId) || null
 })
+const languageProviders = computed(() => providersConfig.value.providers.flatMap(provider => {
+  const models = languageModels(provider)
+  return models.length ? [{ ...provider, models, activeModel: models.includes(provider.activeModel) ? provider.activeModel : models[0] }] : []
+}))
 const draftIsLocalAgent = computed(() => agents.value.some(agent => agent.id === draftAgent.id && agent.providerId === 'local-cli'))
 
 const availableModels = computed(() => {
@@ -155,8 +160,7 @@ const toolOptions = computed(() => {
 })
 
 function getDefaultProviderSelection (): { providerId: string; modelId: string } {
-  const provider = providersConfig.value.providers.find(item => item.id === providersConfig.value.activeProviderId)
-    || providersConfig.value.providers[0]
+  const provider = languageProviders.value.find(item => item.id === providersConfig.value.activeProviderId) || languageProviders.value[0]
 
   if (!provider) {
     return { providerId: '', modelId: '' }
@@ -189,7 +193,7 @@ function pruneAgentSelections () {
   draftAgent.allowedTools = draftAgent.allowedTools.filter(toolName => validToolNames.has(toolName))
   draftAgent.deniedTools = draftAgent.deniedTools.filter(toolName => validToolNames.has(toolName))
 
-  const validProviderIds = new Set(providersConfig.value.providers.map(provider => provider.id))
+  const validProviderIds = new Set(languageProviders.value.map(provider => provider.id))
   if (!draftIsLocalAgent.value && draftAgent.providerId && !validProviderIds.has(draftAgent.providerId)) {
     const defaults = getDefaultProviderSelection()
     draftAgent.providerId = defaults.providerId
@@ -717,7 +721,7 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
             <UiNativeSelect as-child><select v-model="draftAgent.providerId" class="input" :disabled="draftIsLocalAgent">
               <option v-if="draftIsLocalAgent" value="local-cli">{{ $t('settings.agentWorkspace.localAgents') }}</option>
               <option value="">{{ $t('settings.agentWorkspace.selectProvider') }}</option>
-              <option v-for="provider in providersConfig.providers" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
+              <option v-for="provider in languageProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
             </select></UiNativeSelect>
           </label>
           <label>
