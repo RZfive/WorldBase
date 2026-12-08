@@ -14,9 +14,11 @@ const props = withDefaults(defineProps<{
   tabs: WorkspaceTabInstance[]
   activeTabId?: string | null
   workspaceWidth?: number
+  conversationId?: string | null
 }>(), {
   activeTabId: null,
-  workspaceWidth: 980
+  workspaceWidth: 980,
+  conversationId: null
 })
 
 const emit = defineEmits<{
@@ -483,6 +485,7 @@ watch(
             :key="activeTab.id"
             :tab="activeTab"
             :workspace-width="workspaceWidth"
+            :conversation-id="conversationId"
             v-bind="activeTabProps"
             @insert-selection-tag="(tag: string) => emit('insertSelectionTag', tag)"
             @update-workspace="handleTabStateUpdate"

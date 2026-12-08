@@ -615,7 +615,7 @@ impl Tool for ReadActiveTerminalTool {
         "read_active_terminal"
     }
     fn description(&self) -> &str {
-        "读取用户当前激活的工作区终端会话（工作目录 + 清洗后的屏幕输出尾部）"
+        "读取当前对话的激活工作区终端会话（工作目录 + 清洗后的屏幕输出尾部）。每个对话的终端相互隔离，不会读取其他对话的终端。"
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -663,7 +663,7 @@ impl Tool for WriteActiveTerminalTool {
         "write_active_terminal"
     }
     fn description(&self) -> &str {
-        "向用户当前激活的工作区终端写入内容。text 非空时逐字输入（execute=true 追加回车作为命令执行）；text 为空或缺省时不输入任何内容，仅等待 wait_ms 后返回这段时间的增量输出——轮询长时间运行的命令请用空 text 等待，不要为等待而向终端输入占位字符。"
+        "向当前对话的激活工作区终端写入内容（按对话隔离，不会影响其他对话的终端）。text 非空时逐字输入（execute=true 追加回车作为命令执行）；text 为空或缺省时不输入任何内容，仅等待 wait_ms 后返回这段时间的增量输出——轮询长时间运行的命令请用空 text 等待，不要为等待而向终端输入占位字符。"
     }
     fn input_schema(&self) -> Value {
         json!({

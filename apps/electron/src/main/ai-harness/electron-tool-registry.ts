@@ -13,8 +13,9 @@ import type { ToolDefinition } from './contracts.js'
 
 const INTRINSIC_RUST_TOOL_NAMES = new Set(['enter_plan_mode', 'exit_plan_mode'])
 
-export interface ElectronToolRegistryServices extends Omit<ToolServices, 'workspaceRoot'> {
+export interface ElectronToolRegistryServices extends Omit<ToolServices, 'workspaceRoot' | 'setRunWorkspaceRoot'> {
   getMainWindow?: () => BrowserWindow | null
+  updateRunWorkspaceRoot?: (target: { sessionId?: string; conversationId?: string }, rootPath: string) => Promise<boolean>
 }
 
 export interface ElectronToolRunContext extends AIRequestOptions {
@@ -148,8 +149,20 @@ export class ElectronToolRegistry {
     // child runs, nesting limits, and parent cancellation. No host shim.
     const toolServices: ToolServices = {
       ...this.services,
-      workspaceRoot: context.workspaceRoot ?? null,
-      conversationId: sessionState.conversationId || undefined
+      get workspaceRoot () {
+        return sessionState.workspaceRoot ?? null
+      },
+      conversationId: sessionState.conversationId || undefined,
+      setRunWorkspaceRoot: this.services.updateRunWorkspaceRoot
+        ? async (rootPath: string) => {
+          const updated = await this.services.updateRunWorkspaceRoot!(
+            { sessionId: sessionState.sessionId, conversationId: sessionState.conversationId },
+            rootPath
+          )
+          if (updated) sessionState.workspaceRoot = rootPath
+          return updated
+        }
+        : undefined
     }
 
     // `registerAllTools` is only a domain-tool registration function here.

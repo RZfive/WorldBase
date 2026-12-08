@@ -1090,6 +1090,30 @@ export class RustHarnessClient {
     this.sessionAuthModes.set(sessionId, authMode)
   }
 
+  /**
+   * Propagates a mid-run folder workspace binding to the active Rust run so
+   * `run_shell_command` and folder-workspace tools take effect immediately
+   * without waiting for the next user turn.
+   */
+  async setRunWorkspaceRoot (
+    target: { sessionId?: string; streamId?: string; conversationId?: string },
+    workspaceRoot: string
+  ): Promise<boolean> {
+    const normalizedRoot = workspaceRoot.trim()
+    if (!normalizedRoot) return false
+    const streamId = target.streamId?.trim()
+      || (target.sessionId ? this.sessionToStream.get(target.sessionId) : undefined)
+    const conversationId = target.conversationId?.trim()
+      || (target.sessionId ? this.sessionToConversation.get(target.sessionId) : undefined)
+    if (!streamId && !conversationId) return false
+    const result = await this.callRunning<{ ok?: boolean; updated?: number }>('chat.setWorkspaceRoot', {
+      ...(streamId ? { streamId } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      workspaceRoot: normalizedRoot
+    })
+    return Boolean(result && (result.updated ?? 0) > 0)
+  }
+
   isSessionAutoApproved (sessionId: string): boolean {
     return this.sessionAuthModes.get(sessionId) === 'auto'
   }
