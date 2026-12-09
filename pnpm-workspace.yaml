@@ -4,5 +4,10 @@ packages:
 sharedWorkspaceLockfile: false
 nodeLinker: hoisted
 pending: true
+onlyBuiltDependencies:
+  - electron
+  - esbuild
+  - sharp
+  - node-pty
 overrides:
   node-gyp: ^13.1.0
