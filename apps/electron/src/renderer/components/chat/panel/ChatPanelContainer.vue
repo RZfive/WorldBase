@@ -1558,7 +1558,15 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
 
   if (kind === 'terminal') {
     const cwd = typeof payload?.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : ''
-    await revealWorkspaceTab(ensureWorkspaceTab('terminal', cwd ? { cwd } : undefined))
+    const sessionId = typeof payload?.sessionId === 'string' && payload.sessionId.trim() ? payload.sessionId.trim() : ''
+    const conversationId = typeof payload?.conversationId === 'string' && payload.conversationId.trim()
+      ? payload.conversationId.trim()
+      : (currentConversationId.value || '')
+    const tabPayload: Record<string, unknown> = {}
+    if (cwd) tabPayload.cwd = cwd
+    if (sessionId) tabPayload.sessionId = sessionId
+    if (conversationId) tabPayload.conversationId = conversationId
+    await revealWorkspaceTab(ensureWorkspaceTab('terminal', Object.keys(tabPayload).length > 0 ? tabPayload : undefined))
     return
   }
 
@@ -1895,11 +1903,18 @@ function handleBackgroundWorkspaceTabRequest (conversationId: string, kind: stri
 
 function handleBackgroundWorkspaceControl (conversationId: string, request: WorkspaceTabControlRequest): WorkspaceTabControlResult {
   let result: WorkspaceTabControlResult | null = null
-  const closedTab: { value: { id: string; kind: string } | null } = { value: null }
+  const closedTab: { value: { id: string; kind: string; sessionId?: string } | null } = { value: null }
   const outcome = applyBackgroundWorkspaceChange(conversationId, state => {
     const beforeTabs = request.action === 'close' && Array.isArray(state.tabs)
       ? state.tabs.map(tab => buildSnapshotTabSummary(tab, state.activeTabId))
       : []
+    const beforeTerminalSessions = new Map<string, string>()
+    if (request.action === 'close' && Array.isArray(state.tabs)) {
+      for (const tab of state.tabs) {
+        const sid = typeof tab.state?.sessionId === 'string' ? tab.state.sessionId.trim() : ''
+        if (tab.id && tab.kind === 'terminal' && sid) beforeTerminalSessions.set(tab.id, sid)
+      }
+    }
     const applied = applyWorkspaceControlToSnapshot(state, request)
     result = applied.result
     if (request.action === 'close') {
@@ -1907,7 +1922,13 @@ function handleBackgroundWorkspaceControl (conversationId: string, request: Work
       // tab is still reported to the app shell for host cleanup.
       const remainingIds = new Set((applied.result.tabs || []).map(tab => tab.id))
       const closed = applied.result.tab || beforeTabs.find(tab => !remainingIds.has(tab.id))
-      if (closed) closedTab.value = { id: closed.id, kind: closed.kind }
+      if (closed) {
+        closedTab.value = {
+          id: closed.id,
+          kind: closed.kind,
+          sessionId: beforeTerminalSessions.get(closed.id)
+        }
+      }
     }
     return applied.state
   })
@@ -1920,7 +1941,28 @@ function handleBackgroundWorkspaceControl (conversationId: string, request: Work
   }
   if (request.action === 'activate') {
     emitBackgroundWorkspaceTabOpened(conversationId, outcome)
+    const activeEntry = outcome?.activeTabId
+      ? outcome.tabs?.find(tab => tab.id === outcome.activeTabId)
+      : undefined
+    const activeSessionId = activeEntry?.kind === 'terminal' && typeof activeEntry.state?.sessionId === 'string'
+      ? activeEntry.state.sessionId.trim()
+      : ''
+    if (activeSessionId && window.electronAPI?.setActiveTerminalSession) {
+      void window.electronAPI.setActiveTerminalSession(activeSessionId, conversationId)
+    }
   } else if (request.action === 'close' && closedTab.value) {
+    if (closedTab.value.kind === 'terminal' && closedTab.value.sessionId && window.electronAPI?.killTerminalSession) {
+      void window.electronAPI.killTerminalSession(closedTab.value.sessionId)
+    }
+    const nextActive = outcome?.activeTabId
+      ? outcome.tabs?.find(tab => tab.id === outcome.activeTabId)
+      : undefined
+    const nextSessionId = nextActive?.kind === 'terminal' && typeof nextActive.state?.sessionId === 'string'
+      ? nextActive.state.sessionId.trim()
+      : ''
+    if (nextSessionId && window.electronAPI?.setActiveTerminalSession) {
+      void window.electronAPI.setActiveTerminalSession(nextSessionId, conversationId)
+    }
     emit('backgroundWorkspaceTabClosed', {
       conversationId,
       tabId: closedTab.value.id,
@@ -1980,6 +2022,14 @@ async function applyWorkspaceTabControl (request: WorkspaceTabControlRequest) {
 
   if (request.action === 'activate') {
     activateWorkspaceTab(target.id)
+    if (target.kind === 'terminal') {
+      const sid = (typeof target.state?.sessionId === 'string' && target.state.sessionId.trim())
+        || workspaceTerminalSurfaces.get(target.id)?.sessionId
+        || ''
+      if (sid && window.electronAPI?.setActiveTerminalSession) {
+        void window.electronAPI.setActiveTerminalSession(sid, currentConversationId.value || undefined)
+      }
+    }
     await openWorkspace()
   } else {
     removeWorkspaceTab(target.id)
@@ -2560,6 +2610,7 @@ watch(
         :tabs="workspaceStore.tabs.value"
         :active-tab-id="workspaceStore.activeTabId.value"
         :workspace-width="workspaceStore.width.value"
+        :conversation-id="currentConversationId"
         @close="closeWorkspace"
         @close-tab="closeWorkspaceTab"
         @activate-tab="handleWorkspaceTabActivate"

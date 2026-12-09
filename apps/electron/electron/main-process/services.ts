@@ -48,6 +48,8 @@ import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types.js'
 import { mainState } from './state.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
+import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
+import { assertFolderWorkspaceRoot } from '../../src/main/folder-workspace/folder-workspace-fs.js'
 import { applyActiveProviderToAiEngine, notifyAgentWorkspaceChanged, refreshProviderReasoningMetadata, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selected-execution-engine.js'
 
@@ -958,7 +960,18 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
       }
       payload.url = validation.url
     }
-    if (typeof request.payload.rootPath === 'string' && request.payload.rootPath.trim()) payload.rootPath = request.payload.rootPath
+    let resolvedFolderRoot: string | null = null
+    if (kind === 'folder' && typeof request.payload.rootPath === 'string' && request.payload.rootPath.trim()) {
+      try {
+        resolvedFolderRoot = await assertFolderWorkspaceRoot(request.payload.rootPath)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(`open_workspace_tab: invalid folder root_path "${request.payload.rootPath.trim()}": ${reason}`)
+      }
+      payload.rootPath = resolvedFolderRoot
+    } else if (typeof request.payload.rootPath === 'string' && request.payload.rootPath.trim()) {
+      payload.rootPath = request.payload.rootPath
+    }
     if (typeof request.payload.filePath === 'string' && request.payload.filePath.trim()) payload.filePath = request.payload.filePath
     const markdown = kind === 'document' && typeof request.payload.markdown === 'string'
       ? request.payload.markdown
@@ -975,18 +988,36 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
     if (!rawBrowserUrl && typeof request.payload.url === 'string' && request.payload.url.trim()) payload.url = request.payload.url
     if (typeof request.payload.activeFilePath === 'string' && request.payload.activeFilePath.trim()) payload.activeFilePath = request.payload.activeFilePath
     if (typeof request.payload.projectId === 'string' && request.payload.projectId.trim()) payload.projectId = request.payload.projectId
+    const ownerConversationId = typeof request.conversationId === 'string' && request.conversationId.trim()
+      ? request.conversationId.trim()
+      : undefined
+    let terminalSession: { id: string; cwd: string } | null = null
+    if (kind === 'terminal' && ownerConversationId && mainState.terminalManager) {
+      const ensured = mainState.terminalManager.ensureSessionForConversation(ownerConversationId)
+      terminalSession = { id: ensured.session.id, cwd: ensured.session.cwd }
+      payload.sessionId = terminalSession.id
+      payload.conversationId = ownerConversationId
+      if (terminalSession.cwd) payload.cwd = terminalSession.cwd
+    }
     if (win.isMinimized()) win.restore()
     win.focus()
     win.webContents.send('workspace:openTab', {
       kind,
       ...(Object.keys(payload).length > 0 ? { payload } : {}),
-      ...(typeof request.conversationId === 'string' && request.conversationId.trim()
-        ? { conversationId: request.conversationId.trim() }
-        : {})
+      ...(ownerConversationId ? { conversationId: ownerConversationId } : {})
     })
+    let workspaceRootActive = false
+    if (resolvedFolderRoot && mainState.rustHarness) {
+      workspaceRootActive = await mainState.rustHarness.setRunWorkspaceRoot(
+        { streamId: request.streamId, conversationId: ownerConversationId },
+        resolvedFolderRoot
+      )
+    }
     return {
       success: true,
       kind,
+      ...(workspaceRootActive ? { workspaceRootActive: true } : {}),
+      ...(terminalSession ? { sessionId: terminalSession.id, cwd: terminalSession.cwd } : {}),
       ...(typeof payload.documentId === 'string' ? { documentId: payload.documentId } : {})
     }
   }
@@ -1089,34 +1120,10 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
   if (request.requestKind === 'terminal_automation') {
     const manager = mainState.terminalManager
     if (!manager) throw new Error('terminal_automation requires the terminal manager')
-    const action = request.payload.action
-    if (action === 'read') {
-      const snapshot = manager.readActiveTerminal({
-        lines: typeof request.payload.lines === 'number' ? request.payload.lines : undefined,
-        maxChars: typeof request.payload.maxChars === 'number' ? request.payload.maxChars : undefined
-      })
-      return {
-        ok: true,
-        sessionId: snapshot.id,
-        cwd: snapshot.cwd,
-        exited: snapshot.exited,
-        text: snapshot.text,
-        truncated: snapshot.truncated
-      }
-    }
-    if (action === 'write') {
-      // Empty text is a valid wait-only poll (type nothing, wait, return the
-      // incremental output); the Rust tool contract owns argument validation.
-      const text = typeof request.payload.text === 'string' ? request.payload.text : ''
-      const result = await manager.writeActiveTerminal({
-        text,
-        execute: request.payload.execute !== false,
-        waitMs: typeof request.payload.waitMs === 'number' ? request.payload.waitMs : undefined,
-        maxChars: typeof request.payload.maxChars === 'number' ? request.payload.maxChars : undefined
-      })
-      return result as unknown as JsonRpcResult
-    }
-    throw new Error('terminal_automation requires action "read" or "write"')
+    return await handleTerminalAutomationRequest(manager, {
+      conversationId: request.conversationId,
+      payload: request.payload
+    }) as unknown as JsonRpcResult
   }
 
   if (request.requestKind === 'application.host.capability.invoke') {
@@ -1504,6 +1511,16 @@ export async function initializeServices (): Promise<void> {
     },
     requestWorkspaceTabControl: async (request) => {
       return await requestWorkspaceTabControlFromRenderer(request)
+    },
+    updateRunWorkspaceRoot: async (target, rootPath) => {
+      if (!mainState.rustHarness) return false
+      return await mainState.rustHarness.setRunWorkspaceRoot(target, rootPath)
+    },
+    ensureTerminalSession: (conversationId, cwd) => {
+      const manager = mainState.terminalManager
+      if (!manager) throw new Error('Terminal manager is not initialized')
+      const { session } = manager.ensureSessionForConversation(conversationId, cwd ? { cwd } : {})
+      return { id: session.id, cwd: session.cwd }
     },
     notifySkillsChanged: (event) => {
       broadcastToAppWindows('skills:changed', event)

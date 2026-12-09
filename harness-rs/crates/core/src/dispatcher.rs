@@ -133,6 +133,7 @@ pub async fn dispatch(
         CHAT_RESUME => chat_resume(hub, params).await,
         CHAT_ABORT => chat_abort(hub, params),
         CHAT_RESPOND => chat_respond(hub, params),
+        CHAT_SET_WORKSPACE_ROOT => chat_set_workspace_root(hub, params),
 
         TOOL_LIST => Ok(json!({
             "tools": worldbase_tools::descriptors(&hub.tools_for(&ctx.effective_capabilities()))
@@ -1011,6 +1012,38 @@ fn chat_respond(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let allow = required_bool_param(&params, &["allow"], "allow")?;
     let delivered = crate::permissions::respond(hub, request_id, allow);
     Ok(json!({ "delivered": delivered }))
+}
+
+fn chat_set_workspace_root(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let stream_id = optional_string_param(&params, &["streamId", "stream_id"])?;
+    let conversation_id = optional_string_param(&params, &["conversationId", "conversation_id"])?;
+    if stream_id.is_none() && conversation_id.is_none() {
+        return Err(params_err("streamId or conversationId is required"));
+    }
+    let raw_root = required_string_param(&params, &["workspaceRoot", "workspace_root"], "workspaceRoot")?;
+    let canonical = PathBuf::from(raw_root)
+        .canonicalize()
+        .map_err(|error| params_err(format!("invalid folder workspace: {error}")))?;
+    if !canonical.is_dir() {
+        return Err(params_err("folder workspace is not a directory"));
+    }
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let mut updated = 0usize;
+    let mut runs = hub.runs.lock().unwrap();
+    for (run_stream_id, run) in runs.iter_mut() {
+        let matches = stream_id.as_deref() == Some(run_stream_id.as_str())
+            || (stream_id.is_none()
+                && conversation_id.as_deref() == Some(run.conversation_id.as_str()));
+        if matches {
+            run.context.workspace_root = Some(canonical_str.clone());
+            updated += 1;
+        }
+    }
+    Ok(json!({
+        "ok": true,
+        "updated": updated,
+        "workspaceRoot": canonical_str,
+    }))
 }
 
 // ---------- tools ----------

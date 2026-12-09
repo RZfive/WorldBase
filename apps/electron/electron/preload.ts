@@ -19,6 +19,7 @@ import type { AppAboutInfo, AppUpdateChannel, AppUpdateConfig, AppUpdateState, A
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageContextMenuPayload, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationRequestEnvelope, PageAutomationResponseEnvelope } from '../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequestEnvelope, WorkspaceTabControlResponseEnvelope } from '../src/shared/workspace-control-types.js'
 import type {
+  TerminalAttachResult,
   TerminalDataEvent,
   TerminalExitEvent,
   TerminalSessionCreateOptions,
@@ -955,11 +956,12 @@ export interface ElectronAPI {
 
   // Terminal sessions (workspace terminal tabs)
   createTerminalSession: (options: TerminalSessionCreateOptions) => Promise<TerminalSessionInfo>
+  attachTerminalSession: (sessionId: string) => Promise<TerminalAttachResult | null>
   writeTerminalSession: (sessionId: string, data: string) => Promise<{ ok: boolean }>
   resizeTerminalSession: (sessionId: string, cols: number, rows: number) => Promise<{ ok: boolean }>
   killTerminalSession: (sessionId: string) => Promise<{ ok: boolean }>
   snapshotTerminalSession: (sessionId: string, request?: TerminalSnapshotRequest) => Promise<TerminalSnapshot>
-  setActiveTerminalSession: (sessionId: string | null) => Promise<{ ok: boolean }>
+  setActiveTerminalSession: (sessionId: string | null, conversationId?: string | null) => Promise<{ ok: boolean }>
   onTerminalData: (sessionId: string, callback: (event: TerminalDataEvent) => void) => () => void
   onTerminalExit: (sessionId: string, callback: (event: TerminalExitEvent) => void) => () => void
 
@@ -1518,11 +1520,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Terminal sessions (workspace terminal tabs)
   createTerminalSession: (options: TerminalSessionCreateOptions) => ipcRenderer.invoke('terminal:create', options),
+  attachTerminalSession: (sessionId: string) => ipcRenderer.invoke('terminal:attach', sessionId),
   writeTerminalSession: (sessionId: string, data: string) => ipcRenderer.invoke('terminal:write', sessionId, data),
   resizeTerminalSession: (sessionId: string, cols: number, rows: number) => ipcRenderer.invoke('terminal:resize', sessionId, cols, rows),
   killTerminalSession: (sessionId: string) => ipcRenderer.invoke('terminal:kill', sessionId),
   snapshotTerminalSession: (sessionId: string, request?: TerminalSnapshotRequest) => ipcRenderer.invoke('terminal:snapshot', sessionId, request),
-  setActiveTerminalSession: (sessionId: string | null) => ipcRenderer.invoke('terminal:setActive', sessionId),
+  setActiveTerminalSession: (sessionId: string | null, conversationId?: string | null) => ipcRenderer.invoke('terminal:setActive', sessionId, conversationId),
   onTerminalData: (sessionId: string, callback: (event: TerminalDataEvent) => void) => {
     const channel = `terminal:data:${sessionId}`
     const handler = (_e: Electron.IpcRendererEvent, event: TerminalDataEvent) => callback(event)

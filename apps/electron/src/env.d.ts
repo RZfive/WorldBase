@@ -92,6 +92,7 @@ type WorkspaceTabSummary = import('./shared/workspace-control-types.js').Workspa
 type BrowserPageContextMenuPayload = import('./shared/page-automation-types.js').BrowserPageContextMenuPayload
 type TerminalSessionCreateOptions = import('./shared/terminal-types.js').TerminalSessionCreateOptions
 type TerminalSessionInfo = import('./shared/terminal-types.js').TerminalSessionInfo
+type TerminalAttachResult = import('./shared/terminal-types.js').TerminalAttachResult
 type TerminalSnapshot = import('./shared/terminal-types.js').TerminalSnapshot
 type TerminalSnapshotRequest = import('./shared/terminal-types.js').TerminalSnapshotRequest
 type TerminalDataEvent = import('./shared/terminal-types.js').TerminalDataEvent
@@ -1642,11 +1643,12 @@ interface ElectronAPI {
 
   // Terminal sessions (workspace terminal tabs)
   createTerminalSession: (options: TerminalSessionCreateOptions) => Promise<TerminalSessionInfo>
+  attachTerminalSession: (sessionId: string) => Promise<TerminalAttachResult | null>
   writeTerminalSession: (sessionId: string, data: string) => Promise<{ ok: boolean }>
   resizeTerminalSession: (sessionId: string, cols: number, rows: number) => Promise<{ ok: boolean }>
   killTerminalSession: (sessionId: string) => Promise<{ ok: boolean }>
   snapshotTerminalSession: (sessionId: string, request?: TerminalSnapshotRequest) => Promise<TerminalSnapshot>
-  setActiveTerminalSession: (sessionId: string | null) => Promise<{ ok: boolean }>
+  setActiveTerminalSession: (sessionId: string | null, conversationId?: string | null) => Promise<{ ok: boolean }>
   onTerminalData: (sessionId: string, callback: (event: TerminalDataEvent) => void) => () => void
   onTerminalExit: (sessionId: string, callback: (event: TerminalExitEvent) => void) => () => void
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import type { ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -9,17 +9,23 @@ import { workspaceStore, workspaceTerminalSurfaces } from '../workspace-store'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
 const props = defineProps<{
-  /** The owning workspace tab; state carries { cwd, sessionId }. */
+  /** The owning workspace tab; state carries { cwd, sessionId, conversationId }. */
   tab: WorkspaceTabInstance
+  /** Displayed conversation id at mount time; frozen onto this tab instance once known. */
+  conversationId?: string | null
 }>()
 
 const emit = defineEmits<{
   (e: 'updateWorkspace', state: Record<string, unknown> | null): void
 }>()
 
-const state = props.tab.state as { cwd?: string; sessionId?: string } | undefined
+const state = props.tab.state as { cwd?: string; sessionId?: string; conversationId?: string } | undefined
 const initialCwd = (state?.cwd || '').trim() || workspaceStore.folderRootPath.value || ''
 const persistedSessionId = (state?.sessionId || '').trim()
+// Freeze ownership to the conversation that created/opened this tab so Vue
+// KeepAlive switching to another conversation can never rebind this PTY.
+let ownerConversationId: string | undefined =
+  ((state?.conversationId || props.conversationId || '').trim()) || undefined
 
 const hostRef = ref<HTMLDivElement | null>(null)
 let term: Terminal | null = null
@@ -30,6 +36,7 @@ let dataCleanup: (() => void) | null = null
 let exitCleanup: (() => void) | null = null
 let sessionId = ''
 let exited = false
+let unmounted = false
 /** Streams PTY data through the zsh partial-line-mark filter before display. */
 const eolMarkFilter = new PromptEolMarkFilter()
 
@@ -66,9 +73,26 @@ function persistState (): void {
   emit('updateWorkspace', {
     cwd: initialCwd || undefined,
     sessionId,
+    ...(ownerConversationId ? { conversationId: ownerConversationId } : {}),
     title: props.tab.title
   })
 }
+
+// If a terminal tab was manually opened in an unsaved draft conversation
+// (conversationId === null) and the user then sends the first message, adopt
+// the newly assigned conversation id once.
+watch(() => props.conversationId, (nextId) => {
+  const normalized = typeof nextId === 'string' ? nextId.trim() : ''
+  if (!ownerConversationId && normalized) {
+    ownerConversationId = normalized
+    if (sessionId) {
+      persistState()
+      if (!exited && window.electronAPI?.setActiveTerminalSession) {
+        void window.electronAPI.setActiveTerminalSession(sessionId, ownerConversationId)
+      }
+    }
+  }
+})
 
 function registerSurface (): void {
   if (!sessionId) return
@@ -80,16 +104,46 @@ function registerSurface (): void {
 
 async function createSession (): Promise<void> {
   if (!window.electronAPI?.createTerminalSession) return
-  // A persisted sessionId cannot be revived across app restarts - PTYs are
-  // process-bound - so always start a fresh session in the persisted cwd.
-  // Columns MUST match the fitted xterm or the shell wraps/misaligns output.
-  const info = await window.electronAPI.createTerminalSession({
-    cwd: initialCwd || undefined,
-    cols: term?.cols || 80,
-    rows: term?.rows || 24,
-    colorScheme: colorScheme.value
-  })
-  sessionId = info.id
+  // Reuse an already-live PTY (e.g. opened by a background AI run or kept alive
+  // while the workspace panel was hidden); fall back to spawning a fresh PTY
+  // when none exists (such as after an app restart).
+  let attachedRawScrollback = ''
+  let spawnedFresh = false
+  if (persistedSessionId && window.electronAPI.attachTerminalSession) {
+    const attached = await window.electronAPI.attachTerminalSession(persistedSessionId)
+    if (attached) {
+      sessionId = attached.info.id
+      exited = attached.info.exited
+      attachedRawScrollback = attached.rawScrollback
+      if (!ownerConversationId && attached.info.conversationId) {
+        ownerConversationId = attached.info.conversationId
+      }
+      if (!exited && term && window.electronAPI.resizeTerminalSession) {
+        void window.electronAPI.resizeTerminalSession(sessionId, term.cols, term.rows)
+      }
+    }
+  }
+  if (!sessionId) {
+    // Columns MUST match the fitted xterm or the shell wraps/misaligns output.
+    const info = await window.electronAPI.createTerminalSession({
+      cwd: initialCwd || undefined,
+      cols: term?.cols || 80,
+      rows: term?.rows || 24,
+      colorScheme: colorScheme.value,
+      ...(ownerConversationId ? { conversationId: ownerConversationId } : {})
+    })
+    sessionId = info.id
+    exited = info.exited
+    spawnedFresh = true
+  }
+  if (unmounted) {
+    // Only kill a freshly spawned session if its tab was already closed before
+    // the IPC returned; a merely hidden panel keeps the PTY alive.
+    if (spawnedFresh && !workspaceStore.tabs.value.some(tab => tab.id === props.tab.id)) {
+      void window.electronAPI.killTerminalSession?.(sessionId)
+    }
+    return
+  }
 
   if (!props.tab.title) {
     const label = initialCwd ? initialCwd.split(/[\\/]/).filter(Boolean).pop() || initialCwd : 'terminal'
@@ -97,7 +151,16 @@ async function createSession (): Promise<void> {
   }
   registerSurface()
   persistState()
-  void window.electronAPI.setActiveTerminalSession(sessionId)
+  if (!exited) {
+    void window.electronAPI.setActiveTerminalSession(sessionId, ownerConversationId)
+  }
+
+  if (attachedRawScrollback) {
+    term?.write(eolMarkFilter.push(attachedRawScrollback))
+  }
+  if (exited) {
+    term?.write('\r\n\x1b[90m[exited]\x1b[0m\r\n')
+  }
 
   dataCleanup = window.electronAPI.onTerminalData(sessionId, event => {
     term?.write(eolMarkFilter.push(event.data))
@@ -170,13 +233,14 @@ onActivated(() => {
     fitAddon?.fit()
   } catch { /* retried by ResizeObserver */ }
   if (sessionId && !exited && window.electronAPI?.setActiveTerminalSession) {
-    void window.electronAPI.setActiveTerminalSession(sessionId)
+    void window.electronAPI.setActiveTerminalSession(sessionId, ownerConversationId)
   }
   registerSurface()
   term?.focus()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   themeObserver?.disconnect()
   themeObserver = null
   resizeObserver?.disconnect()
@@ -185,9 +249,10 @@ onBeforeUnmount(() => {
   dataCleanup = null
   exitCleanup?.()
   exitCleanup = null
-  if (sessionId && window.electronAPI?.killTerminalSession) {
-    void window.electronAPI.killTerminalSession(sessionId)
-  }
+  // Do not kill the PTY here: hiding the workspace panel or switching to a
+  // conversation without tabs unmounts KeepAlive while background runs may
+  // still use this terminal. Explicit tab close (removeWorkspaceTab /
+  // background close), conversation deletion, and app quit own PTY disposal.
   workspaceTerminalSurfaces.delete(props.tab.id)
   term?.dispose()
   term = null

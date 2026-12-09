@@ -156,6 +156,9 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     defaultWidth: 760,
     component: TerminalWorkspaceTab,
     matches: (tab, payload) => {
+      const tabSession = typeof tab.state?.sessionId === 'string' ? tab.state.sessionId.trim() : ''
+      const payloadSession = typeof payload?.sessionId === 'string' ? payload.sessionId.trim() : ''
+      if (tabSession && payloadSession && tabSession === payloadSession) return true
       const tabCwd = normalizeCwdKey(tab.state?.cwd)
       const payloadCwd = normalizeCwdKey(payload?.cwd)
       // Two payload-less terminals are the "default" terminal - dedupe them.

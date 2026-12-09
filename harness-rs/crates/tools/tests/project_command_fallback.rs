@@ -164,9 +164,14 @@ async fn missing_folder_workspace_and_target_project_returns_original_error() {
         .execute(json!({ "command": "echo ok" }), &fixture.services)
         .await
         .expect_err("shell command must not run without a workspace or project");
-    assert_eq!(
-        shell.to_string(),
-        "no folder workspace is selected for this conversation"
+    let shell_err = shell.to_string();
+    assert!(
+        shell_err.starts_with("no folder workspace is selected for this conversation"),
+        "unexpected error: {shell_err}"
+    );
+    assert!(
+        shell_err.contains("open_workspace_tab"),
+        "error should guide the model to bind a folder workspace: {shell_err}"
     );
 
     let workspace = WorkspaceCommandTool

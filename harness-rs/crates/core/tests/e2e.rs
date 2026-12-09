@@ -2264,6 +2264,169 @@ async fn rust_chat_uses_native_folder_workspace_tools() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+#[tokio::test]
+async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
+    let folder =
+        std::env::temp_dir().join(format!("mid-run-workspace-e2e-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("marker.txt"), "mid-run folder binding works").unwrap();
+
+    let script = vec![
+        MockTurn {
+            text: "Binding folder workspace mid-run.".into(),
+            tool_calls: vec![(
+                "open-folder".into(),
+                "open_workspace_tab".into(),
+                serde_json::json!({
+                    "kind": "folder",
+                    "root_path": folder.to_string_lossy(),
+                }),
+            )],
+            stream_in_chunks: false,
+        },
+        MockTurn {
+            text: "Now running shell and workspace read in the bound folder.".into(),
+            tool_calls: vec![
+                (
+                    "shell-after-bind".into(),
+                    "run_shell_command".into(),
+                    serde_json::json!({
+                        "command": if cfg!(target_os = "windows") { "type marker.txt" } else { "cat marker.txt" }
+                    }),
+                ),
+                (
+                    "read-after-bind".into(),
+                    "read_workspace_file".into(),
+                    serde_json::json!({ "file_path": "marker.txt" }),
+                ),
+            ],
+            stream_in_chunks: false,
+        },
+        MockTurn {
+            text: "Done.".into(),
+            tool_calls: vec![],
+            stream_in_chunks: false,
+        },
+    ];
+    let hub = test_hub(script).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let mut events = hub.event_tx.subscribe();
+
+    // Non-existent path must be rejected by chat.setWorkspaceRoot.
+    let bad = dispatch(
+        &hub,
+        &ctx,
+        method::CHAT_SET_WORKSPACE_ROOT,
+        serde_json::json!({
+            "streamId": "missing-stream",
+            "workspaceRoot": folder.join("does-not-exist"),
+        }),
+    )
+    .await;
+    assert!(bad.is_err(), "non-existent workspaceRoot should fail");
+
+    let conv = dispatch(
+        &hub,
+        &ctx,
+        method::CONVERSATION_CREATE,
+        serde_json::json!({ "title": "Mid-run workspace binding" }),
+    )
+    .await
+    .unwrap();
+    let conversation_id = conv["id"].as_str().unwrap();
+    let result = dispatch(
+        &hub,
+        &ctx,
+        method::CHAT_SEND,
+        serde_json::json!({
+            "conversationId": conversation_id,
+            "text": "Bind the folder and inspect marker.txt.",
+            "autoApprovePermissions": true,
+            "customTools": [{
+                "name": "open_workspace_tab",
+                "description": "Open a workspace tab in Electron.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "type": "string" },
+                        "root_path": { "type": "string" }
+                    },
+                    "required": ["kind"]
+                },
+                "domain": "electron_host_override",
+                "permission": "allow"
+            }]
+        }),
+    )
+    .await
+    .unwrap();
+    let stream_id = result["streamId"].as_str().unwrap().to_string();
+
+    let mut saw_open_folder = false;
+    let mut saw_shell_ok = false;
+    let mut saw_read_ok = false;
+    loop {
+        let frame = events.recv().await.unwrap();
+        if frame.stream_id != stream_id {
+            continue;
+        }
+        match frame.kind {
+            EventKind::HostRequest {
+                ref request_id,
+                ref request_kind,
+                ref payload,
+            } if request_kind == "tool.execute"
+                && payload["name"] == "open_workspace_tab" =>
+            {
+                saw_open_folder = true;
+                let updated = dispatch(
+                    &hub,
+                    &ctx,
+                    method::CHAT_SET_WORKSPACE_ROOT,
+                    serde_json::json!({
+                        "streamId": stream_id,
+                        "workspaceRoot": folder,
+                    }),
+                )
+                .await
+                .unwrap();
+                assert_eq!(updated["ok"], serde_json::json!(true));
+                assert_eq!(updated["updated"], serde_json::json!(1));
+                hub.host_respond(
+                    request_id,
+                    serde_json::json!({ "success": true, "kind": "folder" }),
+                );
+            }
+            EventKind::ToolResult {
+                ref name,
+                ref content,
+                is_error,
+                ..
+            } if name == "run_shell_command" => {
+                assert!(!is_error, "run_shell_command should succeed after mid-run bind: {content}");
+                assert!(content.contains("mid-run folder binding works"), "unexpected shell output: {content}");
+                saw_shell_ok = true;
+            }
+            EventKind::ToolResult {
+                ref name,
+                ref content,
+                is_error,
+                ..
+            } if name == "read_workspace_file" => {
+                assert!(!is_error, "read_workspace_file should unlock after mid-run bind: {content}");
+                assert!(content.contains("mid-run folder binding works"), "unexpected read output: {content}");
+                saw_read_ok = true;
+            }
+            EventKind::Done { .. } | EventKind::Error { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(saw_open_folder, "open_workspace_tab host override did not fire");
+    assert!(saw_shell_ok, "run_shell_command did not execute after mid-run bind");
+    assert!(saw_read_ok, "read_workspace_file did not execute after mid-run bind");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn multimodal_parts_reach_rust_llm_messages() {
     let messages = vec![ChatMessage {
