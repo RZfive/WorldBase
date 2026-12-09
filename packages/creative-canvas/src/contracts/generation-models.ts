@@ -4,6 +4,7 @@ export interface GenerationCapabilities {
   imageGeneration?: boolean
   imageEditing?: boolean
   videoGeneration?: boolean
+  videoReferenceInput?: boolean
   audioGeneration?: boolean
 }
 
@@ -31,6 +32,10 @@ export function hasGenerationCapability (model: string, capability: GenerationCa
   return capability === 'videoGeneration' || capability === 'audioGeneration'
     ? inferMediaModel(model)[capability] === true
     : false
+}
+
+export function supportsVideoReferenceInput (_model: string, capabilities?: GenerationCapabilities): boolean {
+  return capabilities?.videoReferenceInput === true
 }
 
 export function isGenerationModel (model: string, capabilities?: GenerationCapabilities): boolean {
@@ -62,6 +67,7 @@ export function supportsGeneration (provider: GenerationProvider, model: string,
 
 export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability) {
   return providers.flatMap(provider => provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => ({
-    providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`
+    providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`,
+    ...(capability === 'videoGeneration' ? { videoReferenceInput: supportsVideoReferenceInput(model, provider.modelCapabilities?.[model]) } : {})
   })))
 }

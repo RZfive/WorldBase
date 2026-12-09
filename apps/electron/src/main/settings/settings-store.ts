@@ -37,6 +37,9 @@ export interface AIProvider {
   name: string
   baseUrl: string
   apiKey: string
+  catalogAccessKeyId?: string
+  catalogSecretAccessKey?: string
+  catalogEdition?: 'personal' | 'enterprise'
   /** Wire protocol selection; see {@link ProviderApiProtocol}. */
   apiProtocol?: ProviderApiProtocol
   /** Last successful auto-detection result (only meaningful while `apiProtocol` is `''`). */
@@ -297,6 +300,7 @@ function normalizeProvider (input: AIProvider): AIProvider {
     baseUrl: normalizeBaseUrl(input.baseUrl),
     apiKey: input.apiKey,
     apiProtocol,
+    ...(input.catalogEdition ? { catalogEdition: input.catalogEdition === 'enterprise' ? 'enterprise' : 'personal' } : {}),
     detectedApiProtocol,
     models,
     modelContextWindows,

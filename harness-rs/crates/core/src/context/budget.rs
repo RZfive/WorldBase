@@ -93,6 +93,7 @@ impl TokenEstimator {
                 .estimate_text(thinking)
                 .saturating_add(self.estimate_text(signature)),
             ContentBlock::RedactedThinking { data } => self.estimate_text(data),
+            ContentBlock::OpenAiReasoning { text } => self.estimate_text(text),
             ContentBlock::ToolUse {
                 id,
                 name,

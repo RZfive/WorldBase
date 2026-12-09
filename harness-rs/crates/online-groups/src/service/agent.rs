@@ -49,9 +49,16 @@ impl Agent {
 
 /// How asking the host to run an Agent ended.
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AgentReply {
+    pub text: String,
+    pub attachments: Vec<Value>,
+}
+
+/// How asking the host to run an Agent ended.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AgentRun {
-    /// What the Agent said.
-    Said(String),
+    /// What the Agent said and the files it generated for its reply.
+    Said(AgentReply),
     /// The host went to run it and something went wrong. The words are the
     /// host's: they are for the person to read.
     Failed(String),
@@ -121,7 +128,22 @@ impl Shared {
             }
         }
         match answer.get("text").and_then(Value::as_str) {
-            Some(text) if !text.is_empty() => AgentRun::Said(text.to_string()),
+            Some(text)
+                if !text.is_empty()
+                    || answer
+                        .get("attachments")
+                        .and_then(Value::as_array)
+                        .is_some_and(|files| !files.is_empty()) =>
+            {
+                AgentRun::Said(AgentReply {
+                    text: text.to_string(),
+                    attachments: answer
+                        .get("attachments")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+            }
             _ => AgentRun::Silent,
         }
     }
@@ -163,8 +185,20 @@ impl Shared {
             )
             .await
         {
-            AgentRun::Said(reply) if !trim(&reply).is_empty() => {
-                self.post_agent_message(&group, member, &reply).await
+            AgentRun::Said(reply)
+                if !trim(&reply.text).is_empty() || !reply.attachments.is_empty() =>
+            {
+                if reply.attachments.is_empty() {
+                    self.post_agent_message(&group, member, &reply.text).await
+                } else {
+                    self.post_agent_message_with_files(
+                        &group,
+                        member,
+                        &reply.text,
+                        &reply.attachments,
+                    )
+                    .await
+                }
             }
             AgentRun::Said(_) => Err(GroupError::unavailable(msg::AGENT_NO_RESULT)),
             AgentRun::Silent => Err(GroupError::unavailable(msg::AGENT_NO_RESULT)),

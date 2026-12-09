@@ -1,18 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import type { AIProvider, AIProvidersConfig } from '../../src/main/settings/settings-store.js'
+import type { AIProvidersConfig } from '../../src/main/settings/settings-store.js'
 import {
   buildCreativeCanvasVideoAssetUrl,
   CREATIVE_CANVAS_VIDEO_CHANNELS,
   CREATIVE_CANVAS_VIDEO_SCHEME,
+  MAX_VIDEO_REFERENCE_IMAGES,
+  MAX_VIDEO_REFERENCE_VIDEOS,
+  VIDEO_MAX_DURATION,
+  VIDEO_MIN_DURATION,
+  VIDEO_RATIOS,
+  VIDEO_REFERENCE_TASK_TYPES,
+  VIDEO_RESOLUTIONS,
+  seedanceVariant,
+  supportsOmniReferenceTaskType,
+  videoModelIssue,
+  type CanvasVideoSettings,
   type CreativeCanvasVideoJob,
   type CreativeCanvasVideoRequest,
   type CreativeCanvasVideoStatus
 } from '../../src/shared/creative-canvas-video.js'
-import { hasGenerationCapability, isArkVideoBaseUrl } from '../../src/shared/generation-models.js'
+import { hasGenerationCapability, isArkVideoBaseUrl, supportsVideoReferenceInput } from '../../src/shared/generation-models.js'
 import { mainState } from './state.js'
 
 export { CREATIVE_CANVAS_VIDEO_SCHEME }
@@ -22,14 +33,12 @@ const JOBS_DIRECTORY_NAME = 'jobs'
 const SOURCES_DIRECTORY_NAME = 'sources'
 const ASSETS_DIRECTORY_NAME = 'assets'
 
-const MAX_ID_LENGTH = 128
 const MAX_PROVIDER_ID_LENGTH = 200
 const MAX_MODEL_LENGTH = 200
 const MAX_PROMPT_CHARACTERS = 2_000
 const MAX_PROMPT_BYTES = 12_000
-const MIN_DURATION_SECONDS = 4
-const MAX_DURATION_SECONDS = 12
 const MAX_SOURCE_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_TOTAL_SOURCE_BYTES = 45 * 1024 * 1024
 const MAX_SOURCE_DATA_URL_CHARACTERS = Math.ceil(MAX_SOURCE_IMAGE_BYTES * 4 / 3) + 64
 const MAX_VIDEO_BYTES = 256 * 1024 * 1024
 const MAX_API_RESPONSE_BYTES = 1024 * 1024
@@ -49,17 +58,19 @@ const REQUEST_KEYS = new Set([
   'nodeId',
   'providerId',
   'model',
+  'title',
   'prompt',
   'sourceDataUrl',
-  'duration'
+  'lastFrameDataUrl',
+  'referenceImageDataUrls',
+  'referenceVideoJobIds',
+  'duration',
+  'referenceTaskType',
+  'ratio',
+  'resolution',
+  'seed',
+  'generateAudio'
 ])
-
-const SOURCE_MIME_BY_EXTENSION: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp'
-}
 
 const SOURCE_EXTENSION_BY_MIME: Record<string, string> = {
   'image/png': 'png',
@@ -91,23 +102,34 @@ type JobPhase =
   | 'done'
   | 'failed'
 
-interface StoredCreativeCanvasVideoJob {
-  version: 1
-  id: string
-  projectId: string
-  nodeId: string
-  providerId: string
-  model: string
-  prompt: string
-  duration?: number
+type VideoJobRequest = Omit<CreativeCanvasVideoRequest, 'sourceDataUrl' | 'lastFrameDataUrl' | 'referenceImageDataUrls'>
+type VideoSourceRole = 'first_frame' | 'last_frame' | 'reference_image'
+interface StoredReferenceVideoSource { jobId: string; url: string }
+
+interface VideoSource {
+  role: VideoSourceRole
+  mimeType: string
+  sha256: string
+}
+
+interface BufferedVideoSource extends VideoSource {
+  bytes: Buffer
+}
+
+interface StoredVideoSource extends VideoSource {
+  fileName: string
+}
+
+interface StoredCreativeCanvasVideoJob extends VideoJobRequest {
+  version: 1 | 2 | 3
   status: CreativeCanvasVideoStatus
   phase: JobPhase
   remoteId?: string
   src?: string
   error?: string
-  sourceFile: string
-  sourceMime: string
-  sourceSha256: string
+  remoteVideoUrl?: string
+  referenceVideoSources: StoredReferenceVideoSource[]
+  sources: StoredVideoSource[]
   outputFile?: string
   outputMime?: string
   createdAt: string
@@ -123,13 +145,7 @@ interface ResolvedArkProvider {
   baseUrl: string
   apiKey: string
   model: string
-}
-
-interface ValidatedVideoRequest {
-  request: CreativeCanvasVideoRequest
-  sourceMime: string
-  sourceBytes: Buffer
-  sourceSha256: string
+  supportsVideoReferenceInput: boolean
 }
 
 interface RemotePollResult {
@@ -235,53 +251,83 @@ class CreativeCanvasVideoService {
   }
 
   async submit (rawRequest: unknown): Promise<CreativeCanvasVideoJob> {
-    let providers: AIProvidersConfig
-    try {
-      providers = this.getProviders()
-    } catch {
-      throw new Error('Provider settings are not initialized.')
-    }
+    const providers = this.configuredProviders()
+    const { request, sources } = validateCreativeCanvasVideoRequest(rawRequest, providers)
+    const referenceVideoSources = await this.resolveVideoReferences(request, providers)
+    const useLegacyFormat = sources.length === 1 && sources[0].role === 'first_frame' &&
+      request.ratio === undefined && request.resolution === undefined &&
+      request.seed === undefined && request.generateAudio === undefined &&
+      /^1-[05](?:-|$)/.test(seedanceVariant(request.model))
+    return await this.acceptJob(request, sources, referenceVideoSources.length ? 3 : useLegacyFormat ? 1 : 2, referenceVideoSources)
+  }
 
-    const validated = validateCreativeCanvasVideoRequest(rawRequest, providers)
+  private configuredProviders (): AIProvidersConfig {
+    try { return this.getProviders() } catch { throw new Error('Provider settings are not initialized.') }
+  }
+
+  private async resolveVideoReferences (request: VideoJobRequest, providers: AIProvidersConfig): Promise<StoredReferenceVideoSource[]> {
+    const ids = request.referenceVideoJobIds ?? []
+    if (!ids.length) return []
+    const provider = resolveArkProvider(providers, request.providerId, request.model)
+    if (!provider.supportsVideoReferenceInput) throw new Error('The selected video model is not enabled for video-reference input.')
+    const references: StoredReferenceVideoSource[] = []
+    for (const id of ids) {
+      if (id === request.id) throw new Error('A video job cannot reference itself.')
+      const source = await this.readJob(id)
+      if (!source || source.status !== 'success' || !source.remoteVideoUrl || !isSafeRemoteVideoUrl(source.remoteVideoUrl)) {
+        throw new Error(`Reference video ${id} is not a completed, remotely available Ark video.`)
+      }
+      if (source.providerId !== provider.providerId) throw new Error('Reference videos must be generated by the selected provider.')
+      references.push({ jobId: id, url: source.remoteVideoUrl })
+    }
+    return references
+  }
+
+  private async acceptJob (
+    request: VideoJobRequest,
+    sources: BufferedVideoSource[],
+    version: StoredCreativeCanvasVideoJob['version'],
+    referenceVideoSources: StoredReferenceVideoSource[] = [],
+    allowExisting = true
+  ): Promise<CreativeCanvasVideoJob> {
     await this.ensureStorage()
 
-    const job = await this.withJobLock(validated.request.id, async () => {
-      const existing = await this.readJob(validated.request.id)
+    const job = await this.withJobLock(request.id, async () => {
+      const existing = await this.readJob(request.id)
       if (existing) {
-        if (!sameAcceptedRequest(existing, validated.request, validated.sourceSha256)) {
+        if (!allowExisting) throw new Error('Retry generated a video job id that is already in use.')
+        if (acceptedRequestSignature(existing, existing.sources) !== acceptedRequestSignature(request, sources)) {
           throw new Error('This video job id is already in use for a different request.')
         }
         return existing
       }
 
-      const sourceExtension = SOURCE_EXTENSION_BY_MIME[validated.sourceMime]
-      const sourceFile = `${validated.request.id}.${sourceExtension}`
-      await this.atomicWriteBuffer(
-        path.join(this.sourcesDirectory, sourceFile),
-        validated.sourceBytes
-      )
-
       const now = this.now()
       const stored: StoredCreativeCanvasVideoJob = {
-        version: 1,
-        id: validated.request.id,
-        projectId: validated.request.projectId,
-        nodeId: validated.request.nodeId,
-        providerId: validated.request.providerId,
-        model: validated.request.model,
-        prompt: validated.request.prompt,
-        ...(validated.request.duration === undefined ? {} : { duration: validated.request.duration }),
+        ...request,
+        version,
         status: 'queued',
         phase: 'accepted',
-        sourceFile,
-        sourceMime: validated.sourceMime,
-        sourceSha256: validated.sourceSha256,
+        sources: [],
+        referenceVideoSources: [...referenceVideoSources],
         createdAt: new Date(now).toISOString(),
         updatedAt: new Date(now).toISOString(),
         deadlineAt: new Date(now + this.overallTimeoutMs).toISOString(),
         pollAttempts: 0
       }
-      await this.writeJob(stored)
+      try {
+        for (const [index, { role, mimeType, sha256, bytes }] of sources.entries()) {
+          const fileName = sourceFileName(request.id, role, mimeType, index)
+          await this.atomicWriteBuffer(path.join(this.sourcesDirectory, fileName), bytes)
+          stored.sources.push({ role, fileName, mimeType, sha256 })
+        }
+        await this.writeJob(stored)
+      } catch (error) {
+        await Promise.all(stored.sources.map(source =>
+          fs.rm(path.join(this.sourcesDirectory, source.fileName), { force: true }).catch(() => undefined)
+        ))
+        throw error
+      }
       return stored
     })
 
@@ -305,29 +351,13 @@ class CreativeCanvasVideoService {
       throw new Error('The video job is still active; wait for it to finish before retrying.')
     }
 
-    const sourcePath = path.join(this.sourcesDirectory, previous.sourceFile)
-    const sourceBytes = await fs.readFile(sourcePath).catch(() => null)
-    if (!sourceBytes || sourceBytes.byteLength === 0 || sourceBytes.byteLength > MAX_SOURCE_IMAGE_BYTES) {
-      throw new Error('The original first-frame image is unavailable for retry.')
-    }
-    const sourceSha256 = sha256(sourceBytes)
-    if (sourceSha256 !== previous.sourceSha256 || !hasExpectedImageMagic(sourceBytes, previous.sourceMime)) {
-      throw new Error('The original first-frame image failed its integrity check.')
-    }
-
     const newId = validateJobId(this.randomId(), 'new video job id')
     if (newId === previous.id) throw new Error('Retry generated an invalid video job id.')
-    const request: CreativeCanvasVideoRequest = {
-      id: newId,
-      projectId: previous.projectId,
-      nodeId: previous.nodeId,
-      providerId: previous.providerId,
-      model: previous.model,
-      prompt: previous.prompt,
-      sourceDataUrl: `data:${previous.sourceMime};base64,${sourceBytes.toString('base64')}`
-    }
-    if (previous.duration !== undefined) request.duration = previous.duration
-    return await this.submit(request)
+    const request = validateVideoJobRequest({ ...previous, id: newId })
+    const provider = resolveArkProvider(this.configuredProviders(), request.providerId, request.model)
+    validateModelOptions(request, previous.sources, provider.supportsVideoReferenceInput)
+    const sources = await this.readSourcesForJob(previous)
+    return await this.acceptJob(request, sources, previous.version, previous.referenceVideoSources, false)
   }
 
   async resumeQueuedJobs (): Promise<void> {
@@ -362,9 +392,10 @@ class CreativeCanvasVideoService {
           await this.writeJob(current)
         }
 
-        const sourcePath = path.join(this.sourcesDirectory, current.sourceFile)
-        if (!await fileExists(sourcePath)) {
-          await this.failJob(current, 'The persisted first-frame image is missing; the job was not resumed.')
+        try {
+          await this.inspectSourcesForJob(current)
+        } catch (error) {
+          await this.failJob(current, `${safeErrorMessage(error)} The job was not resumed.`)
           return
         }
 
@@ -423,16 +454,11 @@ class CreativeCanvasVideoService {
 
   private async submitRemoteJob (job: StoredCreativeCanvasVideoJob): Promise<void> {
     let provider: ResolvedArkProvider
+    let sources: BufferedVideoSource[]
     try {
       provider = resolveArkProvider(this.getProviders(), job.providerId, job.model)
-    } catch (error) {
-      await this.failJob(job, safeErrorMessage(error))
-      return
-    }
-
-    let sourceBytes: Buffer
-    try {
-      sourceBytes = await this.readSourceForJob(job)
+      validateModelOptions(job, job.sources, provider.supportsVideoReferenceInput)
+      sources = await this.readSourcesForJob(job)
     } catch (error) {
       await this.failJob(job, safeErrorMessage(error))
       return
@@ -446,7 +472,7 @@ class CreativeCanvasVideoService {
 
     let remoteId: string
     try {
-      remoteId = await this.submitRemoteTask(provider, job, sourceBytes)
+      remoteId = await this.submitRemoteTask(provider, job, sources)
     } catch (error) {
       const reason = safeErrorMessage(error, provider.apiKey)
       if (error instanceof RemoteRequestError && error.status >= 400) {
@@ -526,6 +552,7 @@ class CreativeCanvasVideoService {
       const completedAt = new Date(this.now()).toISOString()
       job.outputFile = downloaded.fileName
       job.outputMime = downloaded.mimeType
+      job.remoteVideoUrl = pollResult.videoUrl
       job.phase = 'done'
       job.status = 'success'
       job.src = buildCreativeCanvasVideoAssetUrl(job.id)
@@ -552,20 +579,19 @@ class CreativeCanvasVideoService {
   private async submitRemoteTask (
     provider: ResolvedArkProvider,
     job: StoredCreativeCanvasVideoJob,
-    sourceBytes: Buffer
+    sources: BufferedVideoSource[]
   ): Promise<string> {
-    const content: Array<Record<string, unknown>> = [
-      {
-        type: 'text',
-        text: `${job.prompt}${job.duration === undefined ? '' : ` --duration ${job.duration}`}`
-      },
-      {
+    const text = job.version === 1 && job.duration !== undefined ? `${job.prompt} --duration ${job.duration}` : job.prompt
+    const content = [
+      { type: 'text', text },
+      ...sources.map(source => ({
         type: 'image_url',
-        image_url: {
-          url: `data:${job.sourceMime};base64,${sourceBytes.toString('base64')}`
-        },
-        role: 'first_frame'
-      }
+        image_url: { url: `data:${source.mimeType};base64,${source.bytes.toString('base64')}` },
+        role: source.role
+      })),
+      ...(job.referenceVideoSources ?? []).map(source => ({
+        type: 'video_url', video_url: { url: source.url }, role: 'reference_video'
+      }))
     ]
     const response = await this.fetchWithTimeout(
       `${provider.baseUrl}/contents/generations/tasks`,
@@ -579,7 +605,14 @@ class CreativeCanvasVideoService {
         },
         body: JSON.stringify({
           model: provider.model,
-          content
+          content,
+          duration: job.version >= 2 ? job.duration : undefined,
+          omni_reference_task_type: job.referenceVideoSources.length && supportsOmniReferenceTaskType(job.model)
+            ? job.referenceTaskType ?? 'auto' : undefined,
+          ratio: job.ratio,
+          resolution: job.resolution,
+          seed: job.seed,
+          generate_audio: job.generateAudio
         })
       }
     )
@@ -727,25 +760,41 @@ class CreativeCanvasVideoService {
     return { fileName, mimeType }
   }
 
-  private async readSourceForJob (job: StoredCreativeCanvasVideoJob): Promise<Buffer> {
-    const sourcePath = path.join(this.sourcesDirectory, job.sourceFile)
-    const sourceBytes = await fs.readFile(sourcePath).catch(() => null)
-    if (!sourceBytes || sourceBytes.byteLength === 0) {
-      throw new Error('The persisted first-frame image is missing.')
+  private async inspectSourcesForJob (job: StoredCreativeCanvasVideoJob): Promise<number[]> {
+    const sizes: number[] = []
+    let remainingBytes = MAX_TOTAL_SOURCE_BYTES
+    for (const [index, source] of job.sources.entries()) {
+      const sourcePath = path.join(this.sourcesDirectory, source.fileName)
+      const label = sourceLabel(source.role, index)
+      const stat = await fs.lstat(sourcePath).catch(() => null)
+      if (!stat?.isFile() || stat.size === 0) {
+        throw new Error(`The persisted ${label} is missing, empty, or not a regular file.`)
+      }
+      validateSourceSize(stat.size, remainingBytes, `persisted ${label}`)
+      remainingBytes -= stat.size
+      sizes.push(stat.size)
     }
-    if (sourceBytes.byteLength > MAX_SOURCE_IMAGE_BYTES) {
-      throw new Error('The persisted first-frame image exceeds the allowed size.')
+    return sizes
+  }
+
+  private async readSourcesForJob (job: StoredCreativeCanvasVideoJob): Promise<BufferedVideoSource[]> {
+    const sizes = await this.inspectSourcesForJob(job)
+    const sources: BufferedVideoSource[] = []
+    for (const [index, { role, mimeType, sha256: expectedHash, fileName }] of job.sources.entries()) {
+      const sourcePath = path.join(this.sourcesDirectory, fileName)
+      const bytes = await readBoundedSourceFile(sourcePath, sizes[index]).catch(() => null)
+      if (!bytes || sha256(bytes) !== expectedHash || !hasExpectedImageMagic(bytes, mimeType)) {
+        throw new Error(`The persisted ${sourceLabel(role, index)} failed its integrity check.`)
+      }
+      sources.push({ role, mimeType, sha256: expectedHash, bytes })
     }
-    if (sha256(sourceBytes) !== job.sourceSha256 || !hasExpectedImageMagic(sourceBytes, job.sourceMime)) {
-      throw new Error('The persisted first-frame image failed its integrity check.')
-    }
-    return sourceBytes
+    return sources
   }
 
   private async failJob (job: StoredCreativeCanvasVideoJob, message: string): Promise<void> {
     job.status = 'error'
     job.phase = 'failed'
-    job.error = message.slice(0, 500)
+    job.error = redactSecret(message).slice(0, 500)
     job.updatedAt = new Date(this.now()).toISOString()
     delete job.nextPollAt
     await this.writeJob(job)
@@ -841,7 +890,8 @@ class CreativeCanvasVideoService {
       return null
     }
     try {
-      return parseStoredJob(JSON.parse(raw))
+      const job = parseStoredJob(JSON.parse(raw))
+      return job?.id === jobId ? job : null
     } catch {
       return null
     }
@@ -849,9 +899,13 @@ class CreativeCanvasVideoService {
 
   private async writeJob (job: StoredCreativeCanvasVideoJob): Promise<void> {
     await this.ensureStorage()
+    const { sources, ...metadata } = job
+    const stored = job.version === 1
+      ? { ...metadata, sourceFile: sources[0].fileName, sourceMime: sources[0].mimeType, sourceSha256: sources[0].sha256 }
+      : job
     await this.atomicWriteBuffer(
       path.join(this.jobsDirectory, `${job.id}.json`),
-      Buffer.from(`${JSON.stringify(job, null, 2)}\n`, 'utf8')
+      Buffer.from(`${JSON.stringify(stored, null, 2)}\n`, 'utf8')
     )
   }
 
@@ -908,9 +962,9 @@ export async function registerCreativeCanvasVideoIpc (
     requestTimeoutMs: options.requestTimeoutMs
   })
 
-  ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.submit, async (_event, rawRequest) => {
-    return await service.submit(rawRequest)
-  })
+  const submit = (request: unknown) => service.submit(request)
+  mainState.submitCreativeCanvasVideo = submit
+  ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.submit, (_event, rawRequest) => submit(rawRequest))
   ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.list, async () => {
     return await service.list()
   })
@@ -952,37 +1006,84 @@ function defaultProviderConfig (): AIProvidersConfig {
 function validateCreativeCanvasVideoRequest (
   rawRequest: unknown,
   providers: AIProvidersConfig
-): ValidatedVideoRequest {
+): { request: VideoJobRequest; sources: BufferedVideoSource[] } {
   if (!isPlainRecord(rawRequest)) throw new Error('The video request must be an object.')
   for (const key of Object.keys(rawRequest)) {
     if (!REQUEST_KEYS.has(key)) throw new Error(`Unsupported video request field: ${key.slice(0, 80)}`)
   }
 
-  const id = validateJobId(rawRequest.id, 'video job id')
-  const projectId = validateJobId(rawRequest.projectId, 'project id')
-  const nodeId = validateJobId(rawRequest.nodeId, 'node id')
-  const providerId = validateBoundedString(rawRequest.providerId, 'provider id', MAX_PROVIDER_ID_LENGTH)
-  const model = validateModel(rawRequest.model)
-  const prompt = validatePrompt(rawRequest.prompt)
-  const duration = validateDuration(rawRequest.duration)
-  const source = validateSourceDataUrl(rawRequest.sourceDataUrl)
-  resolveArkProvider(providers, providerId, model)
-
-  const request: CreativeCanvasVideoRequest = {
-    id,
-    projectId,
-    nodeId,
-    providerId,
-    model,
-    prompt,
-    sourceDataUrl: rawRequest.sourceDataUrl as string
+  const request = validateVideoJobRequest(rawRequest)
+  if (/data:image\/[^\s,]+;base64,/i.test(request.prompt)) {
+    throw new Error('Provide images as video inputs rather than embedding them in the video prompt.')
   }
-  if (duration !== undefined) request.duration = duration
+  const { sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls } = rawRequest
+  const referenceVideoJobIds = request.referenceVideoJobIds ?? []
+  if (referenceVideoJobIds.length && (sourceDataUrl !== undefined || lastFrameDataUrl !== undefined)) {
+    throw new Error('Reference videos cannot be mixed with first- or last-frame images.')
+  }
+  const inputs: Array<{ role: VideoSourceRole; dataUrl: unknown }> = []
+  if (referenceImageDataUrls !== undefined) {
+    if (sourceDataUrl !== undefined || lastFrameDataUrl !== undefined) {
+      throw new Error('Reference images cannot be mixed with first- or last-frame images.')
+    }
+    if (!Array.isArray(referenceImageDataUrls) || referenceImageDataUrls.length === 0 ||
+        referenceImageDataUrls.length > MAX_VIDEO_REFERENCE_IMAGES) {
+      throw new Error(`Supply an array of 1-${MAX_VIDEO_REFERENCE_IMAGES} reference images.`)
+    }
+    for (const url of referenceImageDataUrls) inputs.push({ role: 'reference_image', dataUrl: url })
+  } else if (sourceDataUrl !== undefined) {
+    inputs.push({ role: 'first_frame', dataUrl: sourceDataUrl })
+    if (lastFrameDataUrl !== undefined) inputs.push({ role: 'last_frame', dataUrl: lastFrameDataUrl })
+  } else if (lastFrameDataUrl !== undefined) {
+    throw new Error('A last-frame image requires a first-frame image.')
+  }
+  const provider = resolveArkProvider(providers, request.providerId, request.model)
+  if (referenceVideoJobIds.length && !provider.supportsVideoReferenceInput) throw new Error('The selected video model is not enabled for video-reference input.')
+  validateModelOptions(request, inputs, provider.supportsVideoReferenceInput)
+
+  let remainingBytes = MAX_TOTAL_SOURCE_BYTES
+  const sources = inputs.map(({ role, dataUrl }, index) => {
+    const source = validateSourceDataUrl(dataUrl, sourceLabel(role, index), remainingBytes)
+    remainingBytes -= source.bytes.byteLength
+    return { role, ...source, sha256: sha256(source.bytes) }
+  })
+  return { request, sources }
+}
+
+function validateVideoJobRequest (value: Record<string, unknown>): VideoJobRequest {
+  const { seed, generateAudio } = value
+  if (seed !== undefined &&
+      (typeof seed !== 'number' || !Number.isInteger(seed) || seed < -1 || seed > 0xffffffff)) {
+    throw new Error('Video seed must be an integer from -1 to 4294967295.')
+  }
+  if (generateAudio !== undefined && typeof generateAudio !== 'boolean') {
+    throw new Error('Video generateAudio must be a boolean.')
+  }
+  const referenceTaskType = value.referenceTaskType
+  if (referenceTaskType !== undefined && !VIDEO_REFERENCE_TASK_TYPES.includes(referenceTaskType as typeof VIDEO_REFERENCE_TASK_TYPES[number])) {
+    throw new Error('Invalid video reference task type.')
+  }
+  const referenceVideoJobIds = value.referenceVideoJobIds
+  if (referenceVideoJobIds !== undefined && (!Array.isArray(referenceVideoJobIds) || referenceVideoJobIds.length === 0 ||
+      referenceVideoJobIds.length > MAX_VIDEO_REFERENCE_VIDEOS || referenceVideoJobIds.some(id => typeof id !== 'string' || !ID_PATTERN.test(id)) ||
+      new Set(referenceVideoJobIds).size !== referenceVideoJobIds.length)) {
+    throw new Error(`Supply 1-${MAX_VIDEO_REFERENCE_VIDEOS} unique completed video job IDs as references.`)
+  }
   return {
-    request,
-    sourceMime: source.mimeType,
-    sourceBytes: source.bytes,
-    sourceSha256: sha256(source.bytes)
+    id: validateJobId(value.id, 'video job id'),
+    projectId: validateJobId(value.projectId, 'project id'),
+    nodeId: validateJobId(value.nodeId, 'node id'),
+    providerId: validateBoundedString(value.providerId, 'provider id', MAX_PROVIDER_ID_LENGTH),
+    model: validateModel(value.model),
+    ...(value.title === undefined ? {} : { title: validateBoundedString(value.title, 'video title', 160) }),
+    prompt: validatePrompt(value.prompt),
+    ...(referenceVideoJobIds === undefined ? {} : { referenceVideoJobIds: [...referenceVideoJobIds] as string[] }),
+    duration: validateDuration(value.duration),
+    ...(referenceTaskType === undefined ? {} : { referenceTaskType: referenceTaskType as typeof VIDEO_REFERENCE_TASK_TYPES[number] }),
+    ratio: validateVideoChoice(value.ratio, VIDEO_RATIOS, 'ratio'),
+    resolution: validateVideoChoice(value.resolution, VIDEO_RESOLUTIONS, 'resolution'),
+    seed,
+    generateAudio
   }
 }
 
@@ -1026,34 +1127,75 @@ function validatePrompt (value: unknown): string {
 
 function validateDuration (value: unknown): number | undefined {
   if (value === undefined) return undefined
+  if (value === -1) return value
   if (typeof value !== 'number' || !Number.isInteger(value) ||
-      value < MIN_DURATION_SECONDS || value > MAX_DURATION_SECONDS) {
-    throw new Error(`Video duration must be an integer from ${MIN_DURATION_SECONDS} to ${MAX_DURATION_SECONDS} seconds.`)
+      value < VIDEO_MIN_DURATION || value > VIDEO_MAX_DURATION) {
+    throw new Error(`Video duration must be -1 or an integer from ${VIDEO_MIN_DURATION} to ${VIDEO_MAX_DURATION} seconds.`)
   }
   return value
 }
 
-function validateSourceDataUrl (value: unknown): { mimeType: string; bytes: Buffer } {
-  if (typeof value !== 'string') throw new Error('The first-frame image must be a base64 data URL.')
+function validateVideoChoice<Choice extends string> (value: unknown, choices: readonly Choice[], label: string): Choice | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || !choices.includes(value as Choice)) {
+    throw new Error(`Invalid video ${label}. Choose one of: ${choices.join(', ')}.`)
+  }
+  return value as Choice
+}
+
+function sourceLabel (role: VideoSourceRole, index: number): string {
+  if (role === 'first_frame') return 'first-frame image'
+  if (role === 'last_frame') return 'last-frame image'
+  return `reference image ${index + 1}`
+}
+
+function sourceFileName (id: string, role: VideoSourceRole, mimeType: string, index: number): string {
+  const suffix = role === 'first_frame' ? '' : role === 'last_frame' ? '.last' : `.ref-${index + 1}`
+  return `${id}${suffix}.${SOURCE_EXTENSION_BY_MIME[mimeType]}`
+}
+
+function validateSourceSize (size: number, remainingBytes: number, label: string): void {
+  if (size > MAX_SOURCE_IMAGE_BYTES) throw new Error(`The ${label} exceeds the 20 MiB decoded size limit.`)
+  if (size > remainingBytes) throw new Error('The input images exceed the combined 45 MiB decoded size limit. Resize them and try again.')
+}
+
+function validateSourceDataUrl (value: unknown, label: string, remainingBytes: number): { mimeType: string; bytes: Buffer } {
+  if (typeof value !== 'string') throw new Error(`The ${label} must be a base64 data URL.`)
   if (value.length > MAX_SOURCE_DATA_URL_CHARACTERS) {
-    throw new Error('The first-frame image exceeds the 20 MiB decoded size limit.')
+    throw new Error(`The ${label} exceeds the 20 MiB decoded size limit.`)
   }
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value)
   if (!match) {
-    throw new Error('The first-frame image must be a base64 PNG, JPEG, or WebP data URL.')
+    throw new Error(`The ${label} must be a base64 PNG, JPEG, or WebP data URL.`)
   }
   const mimeType = match[1]
   const base64 = match[2]
-  if (base64.length % 4 !== 0) throw new Error('The first-frame image has invalid base64 padding.')
+  if (base64.length % 4 !== 0) throw new Error(`The ${label} has invalid base64 padding.`)
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  validateSourceSize(base64.length / 4 * 3 - padding, remainingBytes, label)
   const bytes = Buffer.from(base64, 'base64')
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_SOURCE_IMAGE_BYTES) {
-    throw new Error('The first-frame image exceeds the 20 MiB decoded size limit.')
-  }
-  if (bytes.toString('base64') !== base64) throw new Error('The first-frame image has invalid base64 content.')
+  if (bytes.toString('base64') !== base64) throw new Error(`The ${label} has invalid base64 content.`)
   if (!hasExpectedImageMagic(bytes, mimeType)) {
-    throw new Error('The first-frame image bytes do not match the declared image type.')
+    throw new Error(`The ${label} bytes do not match the declared image type.`)
   }
   return { mimeType, bytes }
+}
+
+function videoInputMode (request: VideoJobRequest, sources: ReadonlyArray<Pick<VideoSource, 'role'>>): CanvasVideoSettings['mode'] {
+  return request.referenceVideoJobIds?.length ? 'video-references'
+    : sources[0]?.role === 'reference_image' ? 'references' : sources[0]?.role === 'first_frame' ? 'frames' : 'text'
+}
+
+function validateModelOptions (request: VideoJobRequest, sources: ReadonlyArray<Pick<VideoSource, 'role'>>, supportsVideoRef = false): void {
+  const issue = videoModelIssue(request.model, {
+    ...request,
+    mode: videoInputMode(request, sources),
+    hasLastFrame: sources[1]?.role === 'last_frame',
+    referenceImageCount: sources.filter(source => source.role === 'reference_image').length,
+    referenceVideoCount: request.referenceVideoJobIds?.length ?? 0,
+    supportsVideoReferenceInput: supportsVideoRef
+  })
+  if (issue) throw new Error(issue)
 }
 
 function resolveArkProvider (
@@ -1080,7 +1222,8 @@ function resolveArkProvider (
     providerId: provider.id,
     baseUrl,
     apiKey: provider.apiKey,
-    model
+    model,
+    supportsVideoReferenceInput: supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
   }
 }
 
@@ -1088,49 +1231,40 @@ function normalizeArkBaseUrl (value: string): string | null {
   return isArkVideoBaseUrl(value) ? `${new URL(value).origin}/api/v3` : null
 }
 
-function sameAcceptedRequest (
-  stored: StoredCreativeCanvasVideoJob,
-  request: CreativeCanvasVideoRequest,
-  sourceSha256: string
-): boolean {
-  return stored.projectId === request.projectId &&
-    stored.nodeId === request.nodeId &&
-    stored.providerId === request.providerId &&
-    stored.model === request.model &&
-    stored.prompt === request.prompt &&
-    stored.duration === request.duration &&
-    stored.sourceSha256 === sourceSha256
+function acceptedRequestSignature (request: VideoJobRequest, sources: readonly VideoSource[]): string {
+  return JSON.stringify([
+    request.id, request.projectId, request.nodeId, request.providerId, request.model, request.prompt,
+    request.duration, request.referenceTaskType, request.ratio, request.resolution, request.seed, request.generateAudio,
+    sources.map(({ role, mimeType, sha256 }) => [role, mimeType, sha256]), request.referenceVideoJobIds, request.title
+  ])
+}
+
+function parseStoredSources (id: string, value: unknown): StoredVideoSource[] | null {
+  if (!Array.isArray(value) || value.length > MAX_VIDEO_REFERENCE_IMAGES) return null
+  const sources: StoredVideoSource[] = []
+  for (const [index, raw] of value.entries()) {
+    if (!isPlainRecord(raw)) return null
+    const { role, mimeType, fileName, sha256 } = raw
+    if (role !== 'first_frame' && role !== 'last_frame' && role !== 'reference_image') return null
+    if (typeof mimeType !== 'string' || !Object.hasOwn(SOURCE_EXTENSION_BY_MIME, mimeType) ||
+        fileName !== sourceFileName(id, role, mimeType, index) ||
+        typeof sha256 !== 'string' || !SHA256_PATTERN.test(sha256)) return null
+    sources.push({ role, mimeType, fileName, sha256 })
+  }
+  if (!sources.length) return sources
+  if (sources[0].role === 'reference_image') {
+    return sources.every(source => source.role === 'reference_image') ? sources : null
+  }
+  return sources[0].role === 'first_frame' &&
+    (sources.length === 1 || (sources.length === 2 && sources[1].role === 'last_frame')) ? sources : null
 }
 
 function parseStoredJob (value: unknown): StoredCreativeCanvasVideoJob | null {
-  if (!isPlainRecord(value) || value.version !== 1) return null
-  const id = value.id
-  const projectId = value.projectId
-  const nodeId = value.nodeId
-  const providerId = value.providerId
-  const model = value.model
-  const prompt = value.prompt
-  const status = value.status
-  const phase = value.phase
-  const sourceFile = value.sourceFile
-  const sourceMime = value.sourceMime
-  const sourceSha256 = value.sourceSha256
-  const createdAt = value.createdAt
-  const updatedAt = value.updatedAt
-  const deadlineAt = value.deadlineAt
+  if (!isPlainRecord(value) || (value.version !== 1 && value.version !== 2 && value.version !== 3)) return null
+  const { version, status, phase, createdAt, updatedAt, deadlineAt } = value
   if (
-    typeof id !== 'string' || !ID_PATTERN.test(id) ||
-    typeof projectId !== 'string' || !ID_PATTERN.test(projectId) ||
-    typeof nodeId !== 'string' || !ID_PATTERN.test(nodeId) ||
-    typeof providerId !== 'string' || !providerId ||
-    typeof model !== 'string' || !MODEL_PATTERN.test(model) ||
-    typeof prompt !== 'string' || !prompt ||
     !isJobStatus(status) ||
     !isJobPhase(phase) ||
-    typeof sourceFile !== 'string' ||
-    typeof sourceMime !== 'string' || !SOURCE_EXTENSION_BY_MIME[sourceMime] ||
-    sourceFile !== `${id}.${SOURCE_EXTENSION_BY_MIME[sourceMime]}` ||
-    typeof sourceSha256 !== 'string' || !SHA256_PATTERN.test(sourceSha256) ||
     typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt)) ||
     typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt)) ||
     typeof deadlineAt !== 'string' || !Number.isFinite(Date.parse(deadlineAt)) ||
@@ -1139,12 +1273,14 @@ function parseStoredJob (value: unknown): StoredCreativeCanvasVideoJob | null {
     return null
   }
 
-  const duration = value.duration
-  if (duration !== undefined &&
-      (typeof duration !== 'number' || !Number.isInteger(duration) ||
-       duration < MIN_DURATION_SECONDS || duration > MAX_DURATION_SECONDS)) {
-    return null
-  }
+  const request = validateVideoJobRequest(value)
+  const { id } = request
+  if (version === 1 && (value.sources !== undefined || request.referenceTaskType !== undefined || request.ratio !== undefined || request.resolution !== undefined ||
+      request.seed !== undefined || request.generateAudio !== undefined || request.referenceVideoJobIds?.length)) return null
+  const sources = parseStoredSources(id, version === 1
+    ? [{ role: 'first_frame', fileName: value.sourceFile, mimeType: value.sourceMime, sha256: value.sourceSha256 }]
+    : value.sources)
+  if (!sources) return null
   const remoteId = value.remoteId
   if (remoteId !== undefined && (typeof remoteId !== 'string' || !REMOTE_ID_PATTERN.test(remoteId))) return null
   const outputFile = value.outputFile
@@ -1158,47 +1294,76 @@ function parseStoredJob (value: unknown): StoredCreativeCanvasVideoJob | null {
       (typeof submissionStartedAt !== 'string' || !Number.isFinite(Date.parse(submissionStartedAt)))) return null
   const error = value.error
   if (error !== undefined && typeof error !== 'string') return null
+  const remoteVideoUrl = value.remoteVideoUrl
+  if (remoteVideoUrl !== undefined && (typeof remoteVideoUrl !== 'string' || !isSafeRemoteVideoUrl(remoteVideoUrl))) return null
+  const referenceVideoSources = parseStoredReferenceVideoSources(value.referenceVideoSources)
+  if (!referenceVideoSources || (version < 3 && referenceVideoSources.length) ||
+      (request.referenceVideoJobIds ?? []).join('\n') !== referenceVideoSources.map(source => source.jobId).join('\n')) return null
 
   const job: StoredCreativeCanvasVideoJob = {
-    version: 1,
-    id,
-    projectId,
-    nodeId,
-    providerId,
-    model,
-    prompt,
+    ...request,
+    version,
     status,
     phase,
-    sourceFile,
-    sourceMime,
-    sourceSha256,
+    sources,
+    referenceVideoSources,
     createdAt,
     updatedAt,
     deadlineAt,
     pollAttempts: value.pollAttempts
   }
-  if (typeof duration === 'number') job.duration = duration
   if (typeof remoteId === 'string') job.remoteId = remoteId
   if (typeof outputFile === 'string') job.outputFile = outputFile
   if (typeof outputMime === 'string') job.outputMime = outputMime
   if (typeof nextPollAt === 'string') job.nextPollAt = nextPollAt
   if (typeof submissionStartedAt === 'string') job.submissionStartedAt = submissionStartedAt
   if (typeof error === 'string') job.error = error
+  if (typeof remoteVideoUrl === 'string') job.remoteVideoUrl = remoteVideoUrl
   if (job.status === 'success' && job.outputFile) {
     job.src = buildCreativeCanvasVideoAssetUrl(job.id)
   }
   return job
 }
 
+function parseStoredReferenceVideoSources (value: unknown): StoredReferenceVideoSource[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > MAX_VIDEO_REFERENCE_VIDEOS) return null
+  const references: StoredReferenceVideoSource[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isPlainRecord(item) || typeof item.jobId !== 'string' || !ID_PATTERN.test(item.jobId) ||
+        seen.has(item.jobId) || typeof item.url !== 'string' || !isSafeRemoteVideoUrl(item.url)) return null
+    seen.add(item.jobId)
+    references.push({ jobId: item.jobId, url: item.url })
+  }
+  return references
+}
+
 function toPublicJob (job: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob {
+  const { prompt, duration, ratio, resolution, seed, generateAudio, referenceTaskType } = job
   const result: CreativeCanvasVideoJob = {
     id: job.id,
     projectId: job.projectId,
     nodeId: job.nodeId,
+    providerId: job.providerId,
+    model: job.model,
+    generation: {
+      prompt,
+      settings: {
+        mode: videoInputMode(job, job.sources), duration: duration ?? 5,
+        ...(ratio !== undefined ? { ratio } : {}),
+        ...(resolution !== undefined ? { resolution } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+        ...(generateAudio !== undefined ? { generateAudio } : {}),
+        ...(referenceTaskType !== undefined ? { referenceTaskType } : {}),
+      },
+    },
     status: job.status
   }
+  if (job.title) result.title = job.title
   if (job.remoteId) result.remoteId = job.remoteId
   if (job.status === 'success') result.src = job.src ?? buildCreativeCanvasVideoAssetUrl(job.id)
+  if (job.outputMime) result.mime = job.outputMime
   if (job.error) result.error = job.error
   return result
 }
@@ -1341,6 +1506,7 @@ function redactSecret (message: string, apiKey?: string): string {
   return result
     .replace(/(Bearer\s+)[^\s]+/gi, '$1[redacted]')
     .replace(/(api[_-]?key["'\s:=]+)[^\s,"'}]+/gi, '$1[redacted]')
+    .replace(/data:image\/[^\s,]+;base64,[A-Za-z0-9+/=]*/gi, '[redacted image]')
 }
 
 function recordValue (value: unknown, key: string): unknown {
@@ -1364,12 +1530,21 @@ function nextScheduledAt (job: StoredCreativeCanvasVideoJob, fallback: number): 
   return Math.min(Number.isFinite(next) ? next : fallback, Date.parse(job.deadlineAt))
 }
 
-async function fileExists (filePath: string): Promise<boolean> {
+async function readBoundedSourceFile (filePath: string, size: number): Promise<Buffer | null> {
+  const file = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    const stat = await fs.stat(filePath)
-    return stat.isFile()
-  } catch {
-    return false
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size !== size) return null
+    const bytes = Buffer.allocUnsafe(size)
+    let offset = 0
+    while (offset < size) {
+      const { bytesRead } = await file.read(bytes, offset, size - offset, offset)
+      if (!bytesRead) return null
+      offset += bytesRead
+    }
+    return (await file.stat()).size === size ? bytes : null
+  } finally {
+    await file.close()
   }
 }
 
@@ -1424,7 +1599,8 @@ async function serveCreativeCanvasVideoAsset (
     'Cache-Control': 'private, max-age=31536000, immutable',
     'Content-Type': mimeType,
     'Content-Disposition': 'inline',
-    'Access-Control-Allow-Origin': '*'
+    'Access-Control-Allow-Origin': '*',
+    'X-Content-Type-Options': 'nosniff'
   })
   const rangeHeader = request.headers.get('range')
   if (!rangeHeader) {

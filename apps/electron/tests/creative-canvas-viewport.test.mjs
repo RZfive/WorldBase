@@ -6,11 +6,49 @@ import { parse } from 'vue/compiler-sfc'
 
 const url = new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasViewport.vue', import.meta.url)
 const source = await readFile(url, 'utf8')
+const workbenchSource = await readFile(new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasWorkbench.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: url.pathname })
 const { outputText } = ts.transpileModule(descriptor.script.content, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 })
 const camera = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+
+test('only node IDs added after the initial project load start an entry animation', () => {
+  const entries = new Map()
+
+  camera.updateNodeEntries(entries, undefined, ['loaded'], 100, false)
+  assert.equal(entries.size, 0)
+  camera.updateNodeEntries(entries, ['loaded'], ['loaded', 'first', 'second'], 120, false)
+  assert.deepEqual([...entries], [['first', 120], ['second', 120]])
+  camera.updateNodeEntries(entries, ['loaded', 'first', 'second'], ['second', 'loaded'], 150, false)
+  assert.deepEqual([...entries], [['second', 120]])
+})
+
+test('reducing motion skips new entries and clears active entries', () => {
+  const entries = new Map([['active', 120]])
+
+  camera.updateNodeEntries(entries, ['active'], ['active', 'added-while-reduced'], 135, true)
+  assert.equal(entries.size, 0)
+  camera.updateNodeEntries(entries, ['active', 'added-while-reduced'], ['active', 'added-while-reduced', 'new'], 150, false)
+  assert.deepEqual([...entries], [['new', 150]])
+})
+
+test('node entry grows and fades around its center and settles at its unchanged bounds', () => {
+  const rect = { x: 10, y: 25, width: 120, height: 50 }
+  const start = camera.nodeEntryAppearance(rect, 0)
+  const middle = camera.nodeEntryAppearance(rect, camera.NODE_ENTRY_DURATION / 2)
+  const end = camera.nodeEntryAppearance(rect, camera.NODE_ENTRY_DURATION)
+
+  assert.ok(start.scale > 0.9 && start.scale < middle.scale && middle.scale < 1)
+  assert.ok(start.alpha > 0 && start.alpha < middle.alpha && middle.alpha < 1)
+  for (const { x, y, scale } of [start, middle, end]) {
+    assert.ok(Math.abs(x + rect.width * scale / 2 - (rect.x + rect.width / 2)) < 1e-10)
+    assert.ok(Math.abs(y + rect.height * scale / 2 - (rect.y + rect.height / 2)) < 1e-10)
+  }
+  assert.deepEqual(end, { x: rect.x, y: rect.y, scale: 1, alpha: 1 })
+  assert.deepEqual(camera.nodeEntryAppearance(rect, -1), start)
+  assert.deepEqual(camera.nodeEntryAppearance(rect, camera.NODE_ENTRY_DURATION * 2), end)
+})
 
 test('canvas zoom has no fixed minimum or maximum', () => {
   const zoomedIn = camera.zoomCameraAt({ x: 0, y: 0, zoom: 1 }, 320, 180, 24)
@@ -18,6 +56,25 @@ test('canvas zoom has no fixed minimum or maximum', () => {
 
   assert.equal(zoomedIn.zoom, 24)
   assert.equal(zoomedOut.zoom, 0.01)
+})
+
+test('video playback stays anchored to the node on the canvas as camera zoom and position change', () => {
+  const rect = { x: 100, y: 40, width: 320, height: 180 }
+  assert.deepEqual(camera.nodePlaybackScreenRect({ x: 120, y: 80, zoom: 1.5 }, rect), {
+    left: 270,
+    top: 140,
+    width: 480,
+    height: 270
+  })
+  assert.deepEqual(camera.nodePlaybackScreenRect({ x: 20, y: -10, zoom: 0.5 }, rect), {
+    left: 70,
+    top: 10,
+    width: 160,
+    height: 90
+  })
+  assert.match(source, /class="cc-video-playback" :style="videoPlaybackStyle"/)
+  assert.match(source, /class="cc-video-playback"[\s\S]*?<video[^>]+controls autoplay playsinline/)
+  assert.doesNotMatch(workbenchSource, /<video v-if="preview\.kind === 'video'"/)
 })
 
 test('grid spacing scales with the camera and dot centers stay anchored to world coordinates', () => {

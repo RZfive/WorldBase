@@ -55,9 +55,11 @@ import { generateImGatewayReply } from './ai/im-replies.js'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './ai/rust-ask-user-contract.js'
 import { broadcastToAppWindows, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
 import { migrateUserDataForRename } from './user-data-migration.js'
-import { RustHarnessClient, type JsonRpcResult, type RustHostRequest } from './rust-harness-client.js'
-import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanStarter } from './lan-bridge.js'
+import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest } from './rust-harness-client.js'
+import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
 import { createRustHarnessRestarter } from './rust-harness-restart.js'
+import { generateCreativeMediaFromHarness } from './creative-media-host.js'
+import { createGroupImageTool, generateGroupImages, GROUP_IMAGE_TOOL_DEFINITION, type GroupGeneratedImage } from './group-image.js'
 import { buildDocumentRenderPreview, readDocumentRenderAsset } from '../../src/main/document-preview/document-render-service.js'
 import type { DocumentFileType } from '../../src/main/document-workbench/document-types.js'
 
@@ -507,7 +509,7 @@ async function resolveLocalAgent (agentId: string): Promise<AgentDefinition | nu
  * @param input what the Agent is asked, and for which group
  * @param userDataPath where the command-line platforms keep their scratch directories
  */
-async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: string): Promise<string> {
+async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: string): Promise<string | LanRunAgentResult> {
   const { agentId, task, context, groupId, images = [] } = input
   const startedAt = Date.now()
   // A local CLI platform runs on this machine, not in the harness, and in an
@@ -526,13 +528,44 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
         console.warn('[online-groups] Group history archive could not be prepared:', error)
       }
       const localImages = await recentOnlineGroupImages(groupId, history, images)
+      const generatedImages: GroupGeneratedImage[] = []
       const reply = await runOnlineGroupLocalAgent(
-        { groupId, agentId, task, context: context ?? '', history, images: localImages, abortSignal: timeout.signal },
+        {
+          groupId,
+          agentId,
+          task,
+          context: context ?? '',
+          history,
+          images: localImages,
+          abortSignal: timeout.signal,
+          generateGroupImage: async args => {
+            const client = mainState.rustHarness
+            if (!client) throw new Error('Rust harness is unavailable.')
+            let totalBytes = generatedImages.reduce((sum, image) => sum + Buffer.byteLength(image.dataBase64, 'base64'), 0)
+            if (generatedImages.length >= 5) throw new Error('This group reply already contains the maximum number of image attachments.')
+            const requestedCount = typeof args.n === 'number' && Number.isFinite(args.n) ? Math.max(1, Math.min(4, Math.floor(args.n))) : 1
+            const images = await generateGroupImages(client, { ...args, n: Math.min(requestedCount, 5 - generatedImages.length) }, timeout.signal)
+            for (const image of images) {
+              const bytes = Buffer.byteLength(image.dataBase64, 'base64')
+              if (bytes > 6 * 1024 * 1024 || totalBytes + bytes > 7 * 1024 * 1024) {
+                throw new Error('Generated image exceeds the online group attachment size limit.')
+              }
+              totalBytes += bytes
+              generatedImages.push(image)
+            }
+            return { images: images.map(({ id, prompt, fullUrl, providerId, model }) => ({ id, prompt, fullUrl, providerId, model })) }
+          }
+        },
         registry,
         userDataPath
       )
       outcome = 'completed'
-      return reply
+      return generatedImages.length
+        ? {
+            text: reply || '已生成图片并发送到群聊。',
+            attachments: generatedImages.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 }))
+          }
+        : reply
     } finally {
       if (timeout.signal.aborted) outcome = 'timed-out'
       console.info(`[online-groups] Local CLI Agent ${outcome} after ${Date.now() - startedAt}ms`)
@@ -557,7 +590,7 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
           }))
         ]
       : task
-    const readOnlyTools = [
+    const groupTools: RustCustomToolRegistration[] = [
       {
         definition: {
           name: 'search_online_group_context',
@@ -605,15 +638,43 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
         }
       }
     ]
+    const generatedImages: GroupGeneratedImage[] = []
+    const imageGenerationTool = createGroupImageTool(async args => {
+      const client = mainState.rustHarness
+      if (!client) throw new Error('Rust harness is unavailable.')
+      let totalBytes = generatedImages.reduce((sum, image) => sum + Buffer.byteLength(image.dataBase64, 'base64'), 0)
+      if (generatedImages.length >= 5) throw new Error('This group reply already contains the maximum number of image attachments.')
+      const requestedCount = typeof args.n === 'number' && Number.isFinite(args.n) ? Math.max(1, Math.min(4, Math.floor(args.n))) : 1
+      const images = await generateGroupImages(client, { ...args, n: Math.min(requestedCount, 5 - generatedImages.length) }, timeout.signal)
+      for (const image of images) {
+        const bytes = Buffer.byteLength(image.dataBase64, 'base64')
+        if (bytes > 6 * 1024 * 1024 || totalBytes + bytes > 7 * 1024 * 1024) {
+          throw new Error('Generated image exceeds the online group attachment size limit.')
+        }
+        totalBytes += bytes
+        generatedImages.push(image)
+      }
+      return {
+        ok: true,
+        images: images.map(({ id, prompt, providerId, model, fullUrl }) => ({ id, prompt, providerId, model, fullUrl }))
+      }
+    })
+    groupTools.push(imageGenerationTool)
     const message = await engine.chat([{ role: 'user', content: userContent }], {
       agentId,
       providerConfig: resolveProviderConfig(agent?.providerId, agent?.modelId, agent?.reasoningStrength, agent?.temperature ?? undefined),
       conversationId: `online-agent-${agentId}-${randomUUID()}`,
       sessionId: `online-agent-${agentId}-${randomUUID()}`,
-      systemPromptSections: context ? [context] : [],
+      systemPromptSections: [
+        ...(context ? [context] : []),
+        '## Group image generation',
+        `When the request asks for an image, call ${GROUP_IMAGE_TOOL_DEFINITION.definition.name}. It runs synchronously, selects an image provider/model automatically, and publishes generated images as attachments on your group reply. Do not use the queued generate_image task for group image requests.`
+      ],
       deniedToolNames: ['ask_user'],
-      allowedToolNames: input.standingGrant ? ['search_online_group_context', 'read_online_group_image'] : undefined,
-      customTools: input.standingGrant ? readOnlyTools : [...readOnlyTools, {
+      allowedToolNames: input.standingGrant
+        ? ['search_online_group_context', 'read_online_group_image', GROUP_IMAGE_TOOL_DEFINITION.definition.name]
+        : undefined,
+      customTools: input.standingGrant ? groupTools : [...groupTools, {
         definition: {
           name: 'delegate_group_agent',
           description: 'Delegate a bounded task to another online-group Agent. The target owner must approve when the Agent belongs to another user. Only use this with an agentMemberId from the group context.',
@@ -661,9 +722,14 @@ async function runOnlineGroupAgent (input: LanRunAgentInput, userDataPath: strin
         .join('\n')
         .trim()
     }
-    if (!reply) throw new Error('Online group Agent returned no visible result.')
+    if (!reply && generatedImages.length === 0) throw new Error('Online group Agent returned no visible result.')
     outcome = 'completed'
-    return reply
+    return {
+      text: reply || '已生成图片并发送到群聊。',
+      ...(generatedImages.length ? {
+        attachments: generatedImages.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 }))
+      } : {})
+    }
   } finally {
     if (timeout.signal.aborted) outcome = 'timed-out'
     console.info(`[online-groups] Hosted Agent ${outcome} after ${Date.now() - startedAt}ms`)
@@ -787,6 +853,17 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
   // of it. What they need is the main process's own, so it is answered here.
   if (isLanHostRequest(request.requestKind)) {
     return await answerLanHostRequest(request.requestKind, request.payload, lanHostOperations())
+  }
+
+  if (request.requestKind === 'creative.media.generate') {
+    const providers = mainState.settingsStore?.getProviders()
+    if (!providers) throw new Error('Provider settings are not initialized.')
+    return await generateCreativeMediaFromHarness(request.payload, {
+      providers,
+      submitVideo: mainState.submitCreativeCanvasVideo ?? undefined,
+      generateAudio: mainState.generateCreativeCanvasAudio ?? undefined,
+      readLibraryImage: async id => (await mainState.rustHarness?.studioLibraryRead(id))?.dataUrl,
+    })
   }
 
   if (request.requestKind === 'page_automation') {

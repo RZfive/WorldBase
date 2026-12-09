@@ -9,7 +9,7 @@ import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
 import { languageModels } from '../../src/shared/generation-models.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
-import type { AIProvidersConfig, MCPServerConfig } from '../../src/main/settings/settings-store.js'
+import type { AIProvidersConfig, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
@@ -1489,6 +1489,28 @@ export class RustHarnessClient {
     }
   }
 
+  async fetchProviderCatalog (input: { baseUrl: string; apiKey: string; apiProtocol?: ProviderApiProtocol; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }): Promise<{
+    models: string[]
+    catalog: unknown
+  }> {
+    const result = await this.call<Record<string, unknown>>('provider.fetchModels', {
+      baseUrl: input.baseUrl,
+      apiKey: input.apiKey,
+      apiProtocol: input.apiProtocol || '',
+      catalogAccessKeyId: input.catalogAccessKeyId,
+      catalogSecretAccessKey: input.catalogSecretAccessKey,
+      catalogEdition: input.catalogEdition || 'personal'
+    })
+    return {
+      models: Array.isArray(result.models) ? result.models.filter((model): model is string => typeof model === 'string') : [],
+      catalog: result.catalog ?? {
+        data: Array.isArray(result.models)
+          ? result.models.filter((model): model is string => typeof model === 'string').map(id => ({ id }))
+          : []
+      }
+    }
+  }
+
   private async syncProviderSettings (): Promise<void> {
     const getProviders = this.options.getProviders
     if (!getProviders) return
@@ -1674,7 +1696,7 @@ export class RustHarnessClient {
       // operation without first creating a chat session. They still arrive as
       // regular `host_request` events, so dispatch them before the session
       // backlog gate; otherwise the request would never be answered.
-      if (frame.kind === 'host_request') {
+      if (frame.kind === 'host_request' && frame.requestKind !== 'tool.execute') {
         void this.handleHostRequest(frame, frame.streamId)
         return
       }

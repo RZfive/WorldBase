@@ -5,6 +5,15 @@ export type ImageStudioImageQuality = 'auto' | 'low' | 'medium' | 'high'
 export type ImageStudioOutputFormat = 'png' | 'jpeg' | 'webp'
 export const MAX_STUDIO_INPUT_IMAGES = 4
 
+export interface StudioMediaTask {
+  id: string
+  kind: 'video' | 'audio'
+  title: string
+  status: ImageStudioTask['status']
+  error?: string
+  src?: string
+}
+
 export interface StudioMediaAsset {
   id: string
   title: string

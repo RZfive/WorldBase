@@ -90,6 +90,43 @@ test('fetched provider models are offered and counted before any is selected', a
   assert.equal(state.statusMsg, '已添加 2 个远端模型')
 })
 
+test('Ark Agent Plan passes separate catalog credentials and edition', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  const fetches = []
+  fixture.window.electronAPI = {
+    getProviders: async () => ({ providers: [], activeProviderId: '', enabledProviderIds: [] }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    fetchProviderModels: async input => {
+      fetches.push(input)
+      return { models: ['glm-5.3'] }
+    },
+    detectProviderProtocol: async () => { throw new Error('an explicit protocol must not be probed') }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.useTemplate(getRecommendedProviderTemplate())
+  state.editDraft.baseUrl = 'https://ark.cn-beijing.volces.com/api/plan/v3'
+  state.editDraft.apiKey = 'inference-api-key'
+  state.editDraft.apiProtocol = 'openai-responses'
+  state.editDraft.catalogAccessKeyId = 'catalog-access-key-id'
+  state.editDraft.catalogSecretAccessKey = 'catalog-secret-access-key'
+  state.editDraft.catalogEdition = 'enterprise'
+  await flush()
+
+  await state.fetchRemoteModels()
+  await flush()
+
+  assert.equal(state.isArkAgentPlanProvider, true)
+  assert.equal(state.canFetchRemoteModels, true)
+  assert.equal(fetches.length, 1)
+  assert.equal(fetches[0].apiKey, 'inference-api-key')
+  assert.equal(fetches[0].catalogAccessKeyId, 'catalog-access-key-id')
+  assert.equal(fetches[0].catalogSecretAccessKey, 'catalog-secret-access-key')
+  assert.equal(fetches[0].catalogEdition, 'enterprise')
+  assert.deepEqual(state.remoteModels, ['glm-5.3'])
+})
+
 test('adding a generation model keeps it out of the default language model picker', async t => {
   const fixture = rendererFixture(t)
   fixture.window.electronAPI = {
@@ -113,6 +150,53 @@ test('adding a generation model keeps it out of the default language model picke
   state.setModelCapability('vendor-narration', 'languageModel', true)
   assert.equal(state.languageOptions.includes('vendor-narration'), true)
   assert.equal(state.editDraft.modelCapabilities['vendor-narration'].visionUnderstanding, true)
+})
+
+test('only video models offer the video reference input chip and both toggle states survive reopening', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  const seedance = 'doubao-seedance-2-0-260128'
+  let config = {
+    providers: [{
+      id: 'vendor', name: 'Vendor', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', apiKey: '',
+      models: ['chat', seedance, 'ep-000123', 'ep-000456', 'speech'], activeModel: 'chat',
+      modelCapabilities: {
+        'ep-000456': { videoReferenceInput: true },
+        speech: { audioGeneration: true }
+      }
+    }],
+    activeProviderId: 'vendor',
+    enabledProviderIds: ['vendor']
+  }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {}
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+
+  state.startEdit()
+  const chips = () => state.generationModelRows.map(({ model, videoReferenceInput }) => [model, videoReferenceInput])
+  assert.deepEqual(chips(), [[seedance, false], ['ep-000123', false], ['ep-000456', true], ['speech', undefined]])
+  state.setModelCapability('ep-000123', 'videoReferenceInput', true)
+  state.setModelCapability('ep-000456', 'videoReferenceInput', false)
+  const updatedChips = [[seedance, false], ['ep-000123', true], ['ep-000456', false], ['speech', undefined]]
+  assert.deepEqual(chips(), updatedChips)
+  assert.deepEqual(state.languageOptions, ['chat'])
+  assert.equal(state.editDraft.activeModel, 'chat')
+  await state.saveEdit()
+
+  const saved = config.providers[0].modelCapabilities
+  assert.equal(saved['ep-000123'].videoReferenceInput, true)
+  assert.equal(saved['ep-000456'].videoReferenceInput, false)
+  assert.equal(Object.hasOwn(saved[seedance], 'videoReferenceInput'), false)
+  assert.equal(Object.hasOwn(saved.speech, 'videoReferenceInput'), false)
+
+  await state.loadSettings()
+  state.startEdit()
+  assert.deepEqual(chips(), updatedChips)
 })
 
 test('vision understanding survives toggling, renaming, saving, and reopening a model', async t => {

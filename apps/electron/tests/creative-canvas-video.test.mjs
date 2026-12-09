@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { MAX_VIDEO_REFERENCE_IMAGES, MAX_VIDEO_REFERENCE_VIDEOS } from '@worldbase/creative-canvas/contracts/creative-canvas-video'
 import './register-ts-hooks.mjs'
-import {
+
+const {
   CreativeCanvasVideoService,
   creativeCanvasVideoPollDelayMs,
   registerCreativeCanvasVideoIpc,
   registerCreativeCanvasVideoProtocol
-} from '../electron/main-process/creative-canvas-video.ts'
+} = await import('../electron/main-process/creative-canvas-video.ts')
 
 const MODEL = 'doubao-seedance-1-0-pro-250528'
+const LEGACY_FAST_MODEL = 'doubao-seedance-1-0-pro-fast-251015'
+const MODERN_MODEL = 'doubao-seedance-2-0-260128'
+const FAST_MODEL = 'doubao-seedance-2-0-fast-260128'
+const NEW_MODEL = 'doubao-seedance-2-5-260628'
+const ENDPOINT_MODEL = 'ep-video-test'
 const API_KEY = 'ark-secret-key-that-must-never-leak'
 const PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -22,6 +30,9 @@ const MP4 = Buffer.from([
   0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00,
   0x69, 0x73, 0x6f, 0x6d, 0x69, 0x73, 0x6f, 0x32
 ])
+const PNG_URL = `data:image/png;base64,${PNG.toString('base64')}`
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9])
+const JPEG_URL = `data:image/jpeg;base64,${JPEG.toString('base64')}`
 
 function providers (baseUrl = 'https://ark.cn-beijing.volces.com/api/v3') {
   return {
@@ -32,10 +43,19 @@ function providers (baseUrl = 'https://ark.cn-beijing.volces.com/api/v3') {
       name: 'Ark',
       baseUrl,
       apiKey: API_KEY,
-      models: [MODEL],
+      models: [MODEL, LEGACY_FAST_MODEL, MODERN_MODEL, FAST_MODEL, NEW_MODEL, ENDPOINT_MODEL],
       activeModel: MODEL
     }]
   }
+}
+
+function videoReferenceProviders (capability = true) {
+  const config = providers()
+  config.providers[0].modelCapabilities = {
+    [MODERN_MODEL]: { videoGeneration: true, ...(capability === undefined ? {} : { videoReferenceInput: capability }) },
+    [NEW_MODEL]: { videoGeneration: true, ...(capability === undefined ? {} : { videoReferenceInput: capability }) }
+  }
+  return config
 }
 
 function request (overrides = {}) {
@@ -46,7 +66,7 @@ function request (overrides = {}) {
     providerId: 'ark-primary',
     model: MODEL,
     prompt: 'The camera slowly pushes toward the subject.',
-    sourceDataUrl: `data:image/png;base64,${PNG.toString('base64')}`,
+    sourceDataUrl: PNG_URL,
     duration: 5,
     ...overrides
   }
@@ -64,8 +84,22 @@ function service (userDataPath, fetchImpl, overrides = {}) {
   })
 }
 
-async function tempUserData () {
-  return await fs.mkdtemp(path.join(os.tmpdir(), 'worldbase-creative-video-'))
+async function tempUserData (context) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'worldbase-creative-video-'))
+  context?.after(() => fs.rm(directory, { recursive: true, force: true }))
+  return directory
+}
+
+function storagePath (userData, ...parts) {
+  return path.join(userData, 'creative-canvas-video', ...parts)
+}
+
+function postBodies (calls) {
+  return calls.filter(call => call.init.method === 'POST').map(call => JSON.parse(call.init.body))
+}
+
+function imageContent (role, url) {
+  return { type: 'image_url', image_url: { url }, role }
 }
 
 async function waitFor (predicate, timeoutMs = 2_000) {
@@ -133,6 +167,9 @@ test('submit persists and returns immediately without waiting for Ark', async ()
       id: 'job-1',
       projectId: 'project-1',
       nodeId: 'node-1',
+      providerId: 'ark-primary',
+      model: MODEL,
+      generation: { prompt: request().prompt, settings: { mode: 'frames', duration: 5 } },
       status: 'queued'
     })
     assert.equal(calls.length, 0)
@@ -151,6 +188,191 @@ test('submit persists and returns immediately without waiting for Ark', async ()
   }
 })
 
+test('Ark receives structured text-only, first-frame, and frame-pair requests', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls), { randomId: () => 'text-retry' })
+  const text = request({
+    id: 'text', model: MODERN_MODEL, sourceDataUrl: undefined,
+    duration: 4, ratio: '9:16', resolution: '720p', generateAudio: false
+  })
+  const firstFrame = request({ id: 'first', model: MODERN_MODEL })
+  const frames = request({
+    id: 'frames', lastFrameDataUrl: JPEG_URL,
+    duration: 12, ratio: '16:9', resolution: '1080p', seed: 0
+  })
+  for (const input of [text, firstFrame, frames]) await video.submit(input)
+
+  assert.deepEqual((await fs.readdir(storagePath(userData, 'sources'))).sort(), [
+    'first.png', 'frames.last.jpg', 'frames.png'
+  ])
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'sources', 'frames.last.jpg')), JPEG)
+  const framesJson = await fs.readFile(storagePath(userData, 'jobs', 'frames.json'), 'utf8')
+  assert.doesNotMatch(framesJson, /data:image|DataUrl/)
+
+  const resumed = service(userData, successfulFetch(calls), { randomId: () => 'text-retry' })
+  await resumed.list()
+  for (const input of [text, firstFrame, frames]) await resumed.processJobNow(input.id)
+  const textContent = { type: 'text', text: text.prompt }
+  assert.deepEqual(postBodies(calls), [
+    { model: MODERN_MODEL, content: [textContent], duration: 4, ratio: '9:16', resolution: '720p', generate_audio: false },
+    { model: MODERN_MODEL, content: [textContent, imageContent('first_frame', PNG_URL)], duration: 5 },
+    {
+      model: MODEL,
+      content: [textContent, imageContent('first_frame', PNG_URL), imageContent('last_frame', JPEG_URL)],
+      duration: 12, ratio: '16:9', resolution: '1080p', seed: 0
+    }
+  ])
+
+  await resumed.processJobNow('text')
+  assert.equal((await resumed.retry('text')).id, 'text-retry')
+  await resumed.processJobNow('text-retry')
+  assert.deepEqual(postBodies(calls).at(-1), postBodies(calls)[0])
+  assert.equal((await fs.readdir(storagePath(userData, 'sources'))).length, 3)
+})
+
+test('Seedance 2.5 receives ordered reference images at its model-specific limit', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls))
+  const images = Array.from({ length: MAX_VIDEO_REFERENCE_IMAGES }, (_, index) => Buffer.concat([PNG, Buffer.from([index])]))
+  const references = images.map(bytes => `data:image/png;base64,${bytes.toString('base64')}`)
+  const input = request({
+    model: NEW_MODEL, sourceDataUrl: undefined, referenceImageDataUrls: references, generateAudio: true
+  })
+  await video.submit(input)
+  const metadata = await fs.readFile(storagePath(userData, 'jobs', 'job-1.json'), 'utf8')
+  assert.doesNotMatch(metadata, /data:image|DataUrl/)
+  for (const [index, bytes] of images.entries()) {
+    assert.deepEqual(await fs.readFile(storagePath(userData, 'sources', `job-1.ref-${index + 1}.png`)), bytes)
+  }
+  await video.processJobNow('job-1')
+  assert.deepEqual(postBodies(calls), [{
+    model: NEW_MODEL,
+    content: [{ type: 'text', text: input.prompt }, ...references.map(url => imageContent('reference_image', url))],
+    duration: 5,
+    generate_audio: true
+  }])
+})
+
+test('completed same-provider video references are persisted and sent as Ark video_url inputs', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls), { getProviders: videoReferenceProviders })
+  await video.submit(request({ id: 'source-video', model: MODERN_MODEL }))
+  for (let attempt = 0; attempt < 3; attempt += 1) await video.processJobNow('source-video')
+  assert.equal((await video.list()).find(job => job.id === 'source-video')?.status, 'success')
+
+  await video.submit(request({
+    id: 'referenced-video', model: NEW_MODEL, sourceDataUrl: undefined,
+    referenceVideoJobIds: ['source-video'], referenceImageDataUrls: [PNG_URL],
+    duration: -1, referenceTaskType: 'edit', ratio: 'adaptive', resolution: '720p'
+  }))
+  const persisted = JSON.parse(await fs.readFile(storagePath(userData, 'jobs', 'referenced-video.json'), 'utf8'))
+  assert.equal(persisted.version, 3)
+  assert.deepEqual(persisted.referenceVideoSources.map(source => source.jobId), ['source-video'])
+
+  const resumed = service(userData, successfulFetch(calls), { getProviders: videoReferenceProviders })
+  assert.equal((await resumed.list()).find(job => job.id === 'referenced-video')?.status, 'queued')
+  await resumed.processJobNow('referenced-video')
+  const body = postBodies(calls).at(-1)
+  assert.equal(body.model, NEW_MODEL)
+  assert.deepEqual(body.content, [
+    { type: 'text', text: request().prompt },
+    imageContent('reference_image', PNG_URL),
+    { type: 'video_url', video_url: { url: 'https://cdn.example.com/generated/video.mp4' }, role: 'reference_video' }
+  ])
+  assert.equal(body.omni_reference_task_type, 'edit')
+  assert.equal(body.duration, -1)
+  assert.equal(body.ratio, 'adaptive')
+  assert.equal(body.resolution, '720p')
+})
+
+test('reference input limits follow Seedance model families', async context => {
+  const userData = await tempUserData(context)
+  const video = service(userData, successfulFetch([]), { getProviders: videoReferenceProviders })
+  await assert.rejects(video.submit(request({
+    id: 'too-many-seedance-2-videos', model: MODERN_MODEL, sourceDataUrl: undefined,
+    referenceVideoJobIds: ['ref-1', 'ref-2', 'ref-3', 'ref-4']
+  })), /accepts at most 3 reference videos/)
+  await assert.rejects(video.submit(request({
+    id: 'too-many-seedance-2-5-videos', model: NEW_MODEL, sourceDataUrl: undefined,
+    referenceVideoJobIds: Array.from({ length: MAX_VIDEO_REFERENCE_VIDEOS + 1 }, (_, index) => `ref-${index}`)
+  })), /unique completed video job IDs/)
+  await assert.rejects(video.submit(request({
+    id: 'four-seedance-2-5-videos', model: NEW_MODEL, sourceDataUrl: undefined,
+    referenceVideoJobIds: ['ref-1', 'ref-2', 'ref-3', 'ref-4']
+  })), /not a completed, remotely available Ark video/)
+  await assert.rejects(video.submit(request({
+    id: 'too-many-seedance-2-images', model: MODERN_MODEL, sourceDataUrl: undefined,
+    referenceImageDataUrls: Array.from({ length: 10 }, () => PNG_URL)
+  })), /accepts at most 9 reference images/)
+  await video.submit(request({
+    id: 'many-seedance-2-5-images', model: NEW_MODEL, sourceDataUrl: undefined,
+    referenceImageDataUrls: Array.from({ length: 10 }, () => PNG_URL)
+  }))
+})
+
+test('video references require an explicitly enabled capability and the same provider', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const target = request({
+    id: 'target-video', model: MODERN_MODEL, sourceDataUrl: undefined,
+    referenceVideoJobIds: ['source-video']
+  })
+  await assert.rejects(
+    service(userData, successfulFetch(calls), { getProviders: () => providers() }).submit(target),
+    /not enabled for video-reference input/
+  )
+  await assert.rejects(
+    service(userData, successfulFetch(calls), { getProviders: () => videoReferenceProviders(false) }).submit(target),
+    /not enabled for video-reference input/
+  )
+  assert.equal(calls.length, 0)
+
+  const base = videoReferenceProviders()
+  const second = { ...base.providers[0], id: 'ark-secondary', name: 'Ark Secondary' }
+  const crossProviderConfig = { ...base, providers: [...base.providers, second] }
+  const video = service(userData, successfulFetch(calls), { getProviders: () => crossProviderConfig })
+  await video.submit(request({ id: 'source-video', model: MODERN_MODEL }))
+  for (let attempt = 0; attempt < 3; attempt += 1) await video.processJobNow('source-video')
+  await assert.rejects(
+    video.submit({ ...target, providerId: 'ark-secondary' }),
+    /must be generated by the selected provider/
+  )
+})
+
+test('a pre-update first-frame job keeps its legacy duration through restart and retry', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls), { randomId: () => 'legacy-retry' })
+  const input = request({ model: MODERN_MODEL })
+  await fs.mkdir(storagePath(userData, 'jobs'), { recursive: true })
+  await fs.mkdir(storagePath(userData, 'sources'), { recursive: true })
+  await fs.writeFile(storagePath(userData, 'sources', 'job-1.png'), PNG)
+  await fs.writeFile(storagePath(userData, 'jobs', 'job-1.json'), JSON.stringify({
+    version: 1,
+    id: 'job-1', projectId: 'project-1', nodeId: 'node-1', providerId: 'ark-primary',
+    model: MODERN_MODEL, prompt: input.prompt, duration: 5,
+    status: 'queued', phase: 'accepted', pollAttempts: 0,
+    createdAt: '2026-12-06T00:00:00.000Z', updatedAt: '2026-12-06T00:00:00.000Z', deadlineAt: '2026-12-06T00:30:00.000Z',
+    sourceFile: 'job-1.png', sourceMime: 'image/png', sourceSha256: createHash('sha256').update(PNG).digest('hex')
+  }))
+
+  const [stored] = await video.list()
+  assert.equal(stored.status, 'queued')
+  assert.deepEqual(await video.submit(input), stored)
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  await video.retry('job-1')
+  await video.processJobNow('legacy-retry')
+  const expected = {
+    model: MODERN_MODEL,
+    content: [{ type: 'text', text: `${input.prompt} --duration 5` }, imageContent('first_frame', PNG_URL)]
+  }
+  assert.deepEqual(postBodies(calls), [expected, expected])
+})
+
 test('resume submits once, polls with the persisted task id, downloads, and exposes a video URL', async () => {
   const userData = await tempUserData()
   try {
@@ -163,6 +385,9 @@ test('resume submits once, polls with the persisted task id, downloads, and expo
       id: 'job-1',
       projectId: 'project-1',
       nodeId: 'node-1',
+      providerId: 'ark-primary',
+      model: MODEL,
+      generation: { prompt: request().prompt, settings: { mode: 'frames', duration: 5 } },
       status: 'queued'
     }])
     await resumed.processJobNow('job-1')
@@ -277,8 +502,8 @@ test('provider, source URL, prompt, duration, and image-type validation is stric
       /at most 2000 characters/
     )
     await assert.rejects(
-      video.submit(request({ duration: 13 })),
-      /duration must be an integer/
+      video.submit(request({ duration: 31 })),
+      /duration must be -1 or an integer/
     )
     await assert.rejects(
       service(userData, successfulFetch([]), {
@@ -301,14 +526,80 @@ test('provider, source URL, prompt, duration, and image-type validation is stric
   }
 })
 
-test('failed tasks become serializable errors and redact the provider key', async () => {
+test('malformed modes, images, and render options fail before accepting a job', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls))
+  const text = { model: MODERN_MODEL, sourceDataUrl: undefined }
+  const invalidCases = [
+    [{ referenceImageDataUrls: [PNG_URL] }, /cannot be mixed/],
+    [{ ...text, lastFrameDataUrl: JPEG_URL, referenceImageDataUrls: [PNG_URL] }, /cannot be mixed/],
+    [{ ...text, lastFrameDataUrl: JPEG_URL }, /requires a first-frame image/],
+    [{ ...text, referenceImageDataUrls: [] }, /array of 1-/],
+    [{ ...text, referenceImageDataUrls: PNG_URL }, /array of 1-/],
+    [{ ...text, referenceImageDataUrls: Array(MAX_VIDEO_REFERENCE_IMAGES + 1).fill(PNG_URL) }, /array of 1-/],
+    [{ ...text, referenceImageDataUrls: [PNG_URL, undefined] }, /reference image 2 must be a base64 data URL/],
+    [{ ...text, referenceImageDataUrls: [PNG_URL, 'https://example.com/image.jpg'] }, /reference image 2 must be a base64 PNG/],
+    [{ lastFrameDataUrl: 'data:image/png;base64,abc' }, /last-frame image has invalid base64 padding/],
+    [{ lastFrameDataUrl: `data:image/png;base64,${JPEG.toString('base64')}` }, /last-frame image bytes do not match/],
+    [{ sourceDataUrl: null }, /first-frame image must be a base64 data URL/],
+    [{ prompt: PNG_URL }, /rather than embedding them in the video prompt/],
+    [{ ratio: '16/9' }, /Invalid video ratio/],
+    [{ resolution: '4k' }, /Invalid video resolution/],
+    [{ seed: 1.5 }, /seed must be an integer/],
+    [{ seed: 0x100000000 }, /seed must be an integer/],
+    [{ generateAudio: 'false' }, /generateAudio must be a boolean/]
+  ]
+  for (const [invalid, error] of invalidCases) await assert.rejects(video.submit(request(invalid)), error)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(await fs.readdir(userData), [])
+})
+
+test('image size limits apply to single sources and the combined request', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls))
+  const paddedPng = Buffer.alloc(16 * 1024 * 1024)
+  PNG.copy(paddedPng)
+  const large = `data:image/png;base64,${paddedPng.toString('base64')}`
+  await assert.rejects(
+    video.submit(request({ lastFrameDataUrl: `${large}${'A'.repeat(7 * 1024 * 1024)}` })),
+    /last-frame image exceeds the 20 MiB/
+  )
+  await assert.rejects(
+    video.submit(request({ model: MODERN_MODEL, sourceDataUrl: undefined, referenceImageDataUrls: [large, large, large] })),
+    /combined 45 MiB/
+  )
+  assert.equal(calls.length, 0)
+  assert.deepEqual(await fs.readdir(userData), [])
+})
+
+test('known model restrictions return actionable errors instead of dropping options', async context => {
+  const userData = await tempUserData(context)
+  const video = service(userData, successfulFetch([]))
+  const unsupported = [
+    [{ sourceDataUrl: undefined, referenceImageDataUrls: [PNG_URL] }, /does not support reference images/],
+    [{ model: LEGACY_FAST_MODEL, lastFrameDataUrl: JPEG_URL }, /does not support a last-frame image/],
+    [{ generateAudio: false }, /does not support generateAudio/],
+    [{ sourceDataUrl: undefined, ratio: 'adaptive' }, /does not support adaptive ratio for text-to-video/],
+    [{ seed: 0x80000000 }, /seed from -1 to 2147483647/],
+    [{ model: MODERN_MODEL, seed: 0 }, /does not support specifying a seed/],
+    [{ model: FAST_MODEL, resolution: '1080p' }, /Choose 480p or 720p/],
+    [{ model: NEW_MODEL, ratio: '16:9' }, /only supports adaptive ratio/],
+    [{ duration: 13 }, /accepts a duration up to 12 seconds/]
+  ]
+  for (const [invalid, error] of unsupported) await assert.rejects(video.submit(request(invalid)), error)
+  assert.deepEqual(await fs.readdir(userData), [])
+})
+
+test('failed tasks become serializable errors and redact the provider key and echoed source URLs', async () => {
   const userData = await tempUserData()
   try {
     let calls = 0
     const video = service(userData, async (url, init = {}) => {
       calls += 1
       if (String(url).endsWith('/contents/generations/tasks') && init.method === 'POST') {
-        return json({ error: { message: `invalid key ${API_KEY}` } }, 400)
+        return json({ error: { message: `invalid key ${API_KEY} while processing ${PNG_URL}` } }, 400)
       }
       throw new Error('unexpected request')
     })
@@ -319,6 +610,8 @@ test('failed tasks become serializable errors and redact the provider key', asyn
     assert.equal(jobs[0].status, 'error')
     assert.match(jobs[0].error, /Ark video submission failed/)
     assert.equal(jobs[0].error.includes(API_KEY), false)
+    assert.doesNotMatch(jobs[0].error, /data:image/)
+    assert.doesNotMatch(await fs.readFile(storagePath(userData, 'jobs', 'job-1.json'), 'utf8'), /data:image/)
     assert.deepEqual(JSON.parse(JSON.stringify(jobs[0])), jobs[0])
 
     const failedUserData = await tempUserData()
@@ -362,6 +655,90 @@ test('retry creates a fresh local job id and copies the persisted first frame', 
   } finally {
     await fs.rm(userData, { recursive: true, force: true })
   }
+})
+
+test('idempotency, restart, and retry preserve ordered inputs and every render setting', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const fetch = successfulFetch(calls)
+  const original = service(userData, fetch)
+  const input = request({
+    model: ENDPOINT_MODEL, sourceDataUrl: undefined, referenceImageDataUrls: [PNG_URL, JPEG_URL],
+    duration: 7, ratio: '21:9', resolution: '720p', seed: 0, generateAudio: false
+  })
+  const results = await Promise.all([original.submit(input), original.submit(input)])
+  assert.deepEqual(results[0], results[1])
+
+  const resumed = service(userData, fetch, { randomId: () => 'reference-retry' })
+  assert.deepEqual(await resumed.submit(input), results[0])
+  const changes = [
+    { projectId: 'another-project' }, { nodeId: 'another-node' }, { model: MODERN_MODEL, seed: undefined },
+    { prompt: 'Different motion' }, { duration: 8 }, { ratio: '4:3' }, { resolution: '480p' },
+    { seed: -1 }, { generateAudio: true }, { generateAudio: undefined },
+    { referenceImageDataUrls: [JPEG_URL, PNG_URL] }, { referenceImageDataUrls: [PNG_URL, PNG_URL] },
+    { referenceImageDataUrls: undefined, sourceDataUrl: PNG_URL, lastFrameDataUrl: JPEG_URL }
+  ]
+  for (const changed of changes) {
+    await assert.rejects(resumed.submit({ ...input, ...changed }), /id is already in use for a different request/)
+  }
+  await resumed.processJobNow('job-1')
+  assert.equal(postBodies(calls).length, 1)
+
+  const polling = service(userData, fetch, { randomId: () => 'reference-retry' })
+  assert.equal((await polling.list())[0].remoteId, 'task-123')
+  await polling.processJobNow('job-1')
+  assert.equal((await polling.list())[0].status, 'success')
+  assert.equal(postBodies(calls).length, 1)
+  const retry = await polling.retry('job-1')
+  assert.equal(retry.id, 'reference-retry')
+  assert.equal(retry.status, 'queued')
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'sources', 'reference-retry.ref-1.png')), PNG)
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'sources', 'reference-retry.ref-2.jpg')), JPEG)
+  await polling.processJobNow(retry.id)
+  const expected = {
+    model: ENDPOINT_MODEL,
+    content: [{ type: 'text', text: input.prompt }, imageContent('reference_image', PNG_URL), imageContent('reference_image', JPEG_URL)],
+    duration: 7, ratio: '21:9', resolution: '720p', seed: 0, generate_audio: false
+  }
+  assert.deepEqual(postBodies(calls), [expected, expected])
+})
+
+test('restart and retry reject missing, tampered, and unsafe persisted inputs', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls))
+  const frameIds = ['tampered', 'unsafe-path', 'foreign-file', 'invalid-layout']
+  for (const id of frameIds) await video.submit(request({ id, lastFrameDataUrl: JPEG_URL }))
+  const references = request({ id: 'missing', model: MODERN_MODEL, sourceDataUrl: undefined, referenceImageDataUrls: [PNG_URL, JPEG_URL] })
+  await video.submit(references)
+
+  await fs.unlink(storagePath(userData, 'sources', 'missing.ref-2.jpg'))
+  const changedJpeg = Buffer.from(JPEG)
+  changedJpeg[3] = 0xe1
+  await fs.writeFile(storagePath(userData, 'sources', 'tampered.last.jpg'), changedJpeg)
+  const edits = [
+    ['unsafe-path', sources => { sources[1].fileName = '../outside.jpg' }],
+    ['foreign-file', sources => { sources[1].fileName = 'tampered.last.jpg' }],
+    ['invalid-layout', sources => sources.reverse()]
+  ]
+  for (const [id, edit] of edits) {
+    const jobPath = storagePath(userData, 'jobs', `${id}.json`)
+    const job = JSON.parse(await fs.readFile(jobPath, 'utf8'))
+    edit(job.sources)
+    await fs.writeFile(jobPath, JSON.stringify(job))
+  }
+
+  const resumed = service(userData, successfulFetch(calls), { randomId: () => 'unused-retry' })
+  const jobs = await resumed.list()
+  assert.deepEqual(jobs.map(job => job.id).sort(), ['missing', 'tampered'])
+  assert.match(jobs.find(job => job.id === 'missing').error, /reference image 2 is missing/)
+  await resumed.processJobNow('tampered')
+  const tampered = (await resumed.list()).find(job => job.id === 'tampered')
+  assert.equal(tampered.status, 'error')
+  assert.match(tampered.error, /last-frame image failed its integrity check/)
+  await assert.rejects(resumed.retry('tampered'), /last-frame image failed its integrity check/)
+  await assert.rejects(resumed.retry('missing'), /reference image 2 is missing/)
+  assert.equal(calls.length, 0)
 })
 
 test('protocol serves full and byte-range video responses', async () => {

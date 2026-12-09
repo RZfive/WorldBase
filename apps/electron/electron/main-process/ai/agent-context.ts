@@ -2,7 +2,7 @@ import type { AIExecutionPreferences, AIProvidersConfig, AIProvider } from '../.
 import type { MessageContent } from '../../../src/main/ai-harness/contracts.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, MemoryEmbeddingRuntimeConfig } from '../../../src/shared/agent-workspace-types.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
-import { clampReasoningEffort, fetchProviderCatalog, type ProviderModelMetadata } from '../../../src/main/settings/provider-model-service.js'
+import { clampReasoningEffort, parseProviderCatalog, type ProviderModelMetadata } from '../../../src/main/settings/provider-model-service.js'
 import { mainState } from '../state.js'
 import { broadcastToAppWindows } from '../windows.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../../../src/main/notifications.js'
@@ -219,11 +219,14 @@ export async function refreshProviderReasoningMetadata (): Promise<void> {
     if ((provider.apiProtocol || provider.detectedApiProtocol) === 'anthropic') continue
     let modelMetadata: Record<string, ProviderModelMetadata>
     try {
-      ;({ modelMetadata } = await fetchProviderCatalog({
+      const harness = mainState.rustHarness
+      if (!harness?.isAvailable()) continue
+      const result = await harness.fetchProviderCatalog({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
         apiProtocol: provider.apiProtocol || provider.detectedApiProtocol || ''
-      }))
+      })
+      ;({ modelMetadata } = parseProviderCatalog(result.catalog))
     } catch {
       continue
     }

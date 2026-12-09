@@ -3,7 +3,7 @@ use super::{admitted, arrived, group_on};
 use crate::acceptance::at;
 use crate::testing::real::Lan;
 use serde_json::json;
-use worldbase_lan::channel::{PeerRequest, PeerChannel};
+use worldbase_lan::channel::{PeerChannel, PeerRequest};
 
 #[tokio::test]
 #[ignore = "requires WORLD_BASE_RELAY_URL and WORLD_BASE_RELAY_TOKEN; real Elixir server"]
@@ -116,8 +116,28 @@ async fn original_groups_over_public_relay() {
         ),
         "changed certificate was not refused: {refused:?}"
     );
-    let retrusted = alice.channel().retrust(&bob.id(), "https://127.0.0.1:1").await.unwrap();
-    assert!(matches!(retrusted, worldbase_lan::channel::api::RetrustOutcome::Replaced { at_known_address: false }));
-    assert_eq!(alice.send(PeerRequest::get(bob.id(), "https://127.0.0.1:1", "/api/online-groups/profile")).await.unwrap().status, 200);
+    let retrusted = alice
+        .channel()
+        .retrust(&bob.id(), "https://127.0.0.1:1")
+        .await
+        .unwrap();
+    assert!(matches!(
+        retrusted,
+        worldbase_lan::channel::api::RetrustOutcome::Replaced {
+            at_known_address: false
+        }
+    ));
+    assert_eq!(
+        alice
+            .send(PeerRequest::get(
+                bob.id(),
+                "https://127.0.0.1:1",
+                "/api/online-groups/profile"
+            ))
+            .await
+            .unwrap()
+            .status,
+        200
+    );
     lan.close().await;
 }

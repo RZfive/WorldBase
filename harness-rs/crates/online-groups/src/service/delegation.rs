@@ -564,10 +564,10 @@ impl Shared {
                 standing_grant,
             )
             .await;
-        let reply = match outcome {
-            AgentRun::Said(reply) => {
-                let reply = sanitize_str(&reply, MAX_MESSAGE_CHARS);
-                if reply.is_empty() {
+        let (reply, reply_files) = match outcome {
+            AgentRun::Said(result) => {
+                let reply = sanitize_str(&result.text, MAX_MESSAGE_CHARS);
+                if reply.is_empty() && result.attachments.is_empty() {
                     self.delegation_did_not_run(
                         &group_id,
                         &delegation_id,
@@ -576,7 +576,12 @@ impl Shared {
                     .await;
                     return;
                 }
-                reply
+                let reply = if reply.is_empty() {
+                    "图片已生成".to_string()
+                } else {
+                    reply
+                };
+                (reply, result.attachments)
             }
             AgentRun::Silent => {
                 self.delegation_did_not_run(
@@ -612,6 +617,15 @@ impl Shared {
         let Some(agent) = agent.as_ref() else {
             return;
         };
+        let prepared = match self.prepare_attachments(&latest.id, &reply_files) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.delegation_did_not_run(&group_id, &delegation_id, error.message)
+                    .await;
+                return;
+            }
+        };
+        let carried: Vec<_> = prepared.iter().map(|file| file.carried()).collect();
         let now = now_iso();
         let completed = edit_delegation(&mut latest, &delegation_id, |delegation| {
             delegation.status = DelegationStatus::Completed;
@@ -644,7 +658,7 @@ impl Shared {
             // An Agent can @-name a person as well as another Agent.
             mention_peer_ids: mentioned_peers(&reply, &latest, &identity.instance_id),
             content: reply,
-            attachments: Vec::new(),
+            attachments: prepared.iter().map(|file| file.metadata.clone()).collect(),
             created_at: now,
             delegation_id: Some(delegation_id.clone()),
         };
@@ -661,7 +675,7 @@ impl Shared {
         }
         self.broadcast_delegation_decision(&latest, &completed)
             .await;
-        self.broadcast_message(&latest, &message, &[]).await;
+        self.broadcast_message(&latest, &message, &carried).await;
         self.emit("delegation-completed", Some(&latest.id));
         // Not waited for: whoever the answer hands a task on to is told
         // while the answer itself is already in the timeline.
@@ -712,8 +726,31 @@ impl Shared {
         member: &Member,
         reply: &str,
     ) -> GroupResult<Value> {
+        self.post_agent_message_with_files(group, member, reply, &[])
+            .await
+    }
+
+    /// Puts an Agent's reply and any generated files in the timeline, and
+    /// tells the rest of the group.
+    pub(crate) async fn post_agent_message_with_files(
+        self: &Arc<Self>,
+        group: &GroupRecord,
+        member: &Member,
+        reply: &str,
+        files: &[Value],
+    ) -> GroupResult<Value> {
         let identity = self.identity();
         let reply = sanitize_str(reply, MAX_MESSAGE_CHARS);
+        if reply.is_empty() && files.is_empty() {
+            return Err(GroupError::unavailable(msg::AGENT_NO_RESULT));
+        }
+        let reply = if reply.is_empty() {
+            "图片已生成".to_string()
+        } else {
+            reply
+        };
+        let prepared = self.prepare_attachments(&group.id, files)?;
+        let carried: Vec<_> = prepared.iter().map(|file| file.carried()).collect();
         let message = Message {
             reactions: Vec::new(),
             receipts: Vec::new(),
@@ -733,7 +770,7 @@ impl Shared {
             sender_tags: Some(identity.tags.clone()),
             kind: MessageKind::Agent,
             content: reply.clone(),
-            attachments: Vec::new(),
+            attachments: prepared.iter().map(|file| file.metadata.clone()).collect(),
             created_at: now_iso(),
             delegation_id: None,
             mention_peer_ids: mentioned_peers(&reply, group, &identity.instance_id),
@@ -741,7 +778,7 @@ impl Shared {
         let mut group = group.clone();
         group.messages = merge_messages(&group.messages, std::slice::from_ref(&message));
         let saved = self.persist(&group)?;
-        let delivery_errors = self.broadcast_message(&saved, &message, &[]).await;
+        let delivery_errors = self.broadcast_message(&saved, &message, &carried).await;
         self.emit("agent-message", Some(&saved.id));
         let group_id = saved.id.clone();
         spawn(Arc::clone(self).route_mention_delegations(group_id, message, Some(member.clone())));

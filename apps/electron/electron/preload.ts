@@ -27,8 +27,11 @@ import type {
   TerminalSnapshotRequest
 } from '../src/shared/terminal-types.js'
 import type { ActiveTerminalContext } from '../src/shared/terminal-types.js'
+import type { GenerationCapabilities } from '../src/shared/generation-models.js'
 import type { ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery, ImageLibraryData, ImageLibraryFolderCard, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../src/shared/image-studio-types.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../src/shared/creative-canvas-video.js'
+import { CANVAS_AGENT_CHANNELS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
@@ -198,12 +201,7 @@ interface AIProvider {
   detectedApiProtocol?: 'openai-chat' | 'openai-responses' | 'anthropic'
   models: string[]
   modelContextWindows?: Record<string, number>
-  modelCapabilities?: Record<string, {
-    languageModel?: boolean
-    imageGeneration?: boolean
-    imageEditing?: boolean
-    videoGeneration?: boolean
-    audioGeneration?: boolean
+  modelCapabilities?: Record<string, GenerationCapabilities & {
     reasoningEfforts?: string[]
     defaultReasoningEffort?: string
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
@@ -749,6 +747,8 @@ export interface ElectronAPI {
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
   quickAsk: (req: QuickAskRequest) => Promise<QuickAskResult>
+  runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
+  stopCreativeCanvasAgent: (id: string) => Promise<void>
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
   loadStudioImageTasks: () => Promise<ImageStudioTask[]>
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => Promise<void>
@@ -826,7 +826,7 @@ export interface ElectronAPI {
   getAISettings: () => Promise<AISettings>
   saveAISettings: (config: AISettings) => Promise<{ success: boolean }>
   getProviders: () => Promise<AIProvidersConfig>
-  fetchProviderModels: (input: { baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
   detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => Promise<{ protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | null; probes: Array<{ protocol: string; ok: boolean; error?: string }> }>
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
@@ -1171,6 +1171,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }): Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }> => ipcRenderer.invoke('image:prompt:optimize', req),
   quickAsk: (req: QuickAskRequest): Promise<QuickAskResult> => ipcRenderer.invoke('ai:quickAsk', req),
+  runCreativeCanvasAgent: async (request, onEvent) => {
+    const listener = async (_event: unknown, runId: string, event: CanvasAgentEvent) => {
+      if (request.id !== runId) return
+      let result: CanvasAgentToolResult | void
+      try {
+        result = await onEvent(event)
+      } catch (error) {
+        result = { error: error instanceof Error ? error.message : String(error) }
+      }
+      if (event.type === 'tool') {
+        await ipcRenderer.invoke(CANVAS_AGENT_CHANNELS.respond, runId, event.call.id, result ?? { error: 'No canvas tool response.' }).catch(() => {})
+      }
+    }
+    ipcRenderer.on(CANVAS_AGENT_CHANNELS.event, listener)
+    try {
+      return await ipcRenderer.invoke(CANVAS_AGENT_CHANNELS.run, request)
+    } finally {
+      ipcRenderer.removeListener(CANVAS_AGENT_CHANNELS.event, listener)
+    }
+  },
+  stopCreativeCanvasAgent: id => ipcRenderer.invoke(CANVAS_AGENT_CHANNELS.stop, id),
   drainPendingStudioImageTasks: (): Promise<ImageStudioGenerateRequest[]> => ipcRenderer.invoke('image:studio:drainPendingTasks'),
   loadStudioImageTasks: (): Promise<ImageStudioTask[]> => ipcRenderer.invoke('image:studio:loadTasks'),
   saveStudioImageTasks: (tasks: ImageStudioTask[]) => ipcRenderer.invoke('image:studio:saveTasks', tasks),
@@ -1277,7 +1298,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAISettings: () => ipcRenderer.invoke('settings:getAI'),
   saveAISettings: (config: AISettings) => ipcRenderer.invoke('settings:saveAI', config),
   getProviders: () => ipcRenderer.invoke('settings:getProviders'),
-  fetchProviderModels: (input: { baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' }) => ipcRenderer.invoke('settings:fetchProviderModels', input),
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => ipcRenderer.invoke('settings:fetchProviderModels', input),
   detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => ipcRenderer.invoke('settings:detectProviderProtocol', input),
   saveProviders: (config: AIProvidersConfig) => ipcRenderer.invoke('settings:saveProviders', config),
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => ipcRenderer.invoke('settings:testEmbeddingModel', input),

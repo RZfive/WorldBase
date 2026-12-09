@@ -1512,6 +1512,51 @@ async fn what_the_host_says_of_a_run_is_what_the_group_is_told() {
     assert_eq!(received.sender_peer_id, owner_id);
     assert!(received.delegation_id.is_none());
 
+    host.answers(vec![Reply::TextWithAttachments {
+        text: "Generated the requested image.".to_string(),
+        attachments: vec![json!({
+            "name": "generated.png",
+            "mimeType": "image/png",
+            "dataBase64": "aW1hZ2U="
+        })],
+    }]);
+    let generated = owner
+        .call("runAgentMessage", run("draw a small icon", &mine.id))
+        .await;
+    let generated_message = owner
+        .the_group(&group)
+        .messages
+        .into_iter()
+        .find(|message| message.content == "Generated the requested image.")
+        .expect("the Agent image reply is in the timeline");
+    assert_eq!(generated_message.attachments.len(), 1);
+    let attachment_id = generated_message.attachments[0].id.clone();
+    let image = owner
+        .call("readAttachment", json!([group, &attachment_id]))
+        .await;
+    assert_eq!(text(&image, "name"), "generated.png");
+    assert_eq!(text(&image, "mimeType"), "image/png");
+    assert_eq!(text(&image, "dataBase64"), "aW1hZ2U=");
+    member
+        .wait_for("the Agent image reply on the member's copy", || {
+            member.the_group(&group).messages.iter().any(|message| {
+                message.content == "Generated the requested image."
+                    && message.attachments.len() == 1
+            })
+        })
+        .await;
+    let received_image = said_on(&member, &group, "Generated the requested image.");
+    let remote_image = member
+        .call(
+            "readAttachment",
+            json!([group, &received_image.attachments[0].id]),
+        )
+        .await;
+    assert_eq!(text(&remote_image, "dataBase64"), "aW1hZ2U=");
+    assert!(list(&generated, "group.messages")
+        .iter()
+        .any(|message| message["content"] == "Generated the requested image."));
+
     // A task that comes in by an @-name ends the same way, on the task's own
     // record. A failed one does not stand in the way of the next ask.
     let naming = format!("@{}", mine.agent_name.clone().unwrap_or_default());
@@ -1575,7 +1620,7 @@ async fn what_the_host_says_of_a_run_is_what_the_group_is_told() {
         }),
         "{told:?}"
     );
-    // No Agent's message came of any of them.
+    // Only the two successful Agent messages made it into the group.
     assert_eq!(
         owner
             .the_group(&group)
@@ -1583,7 +1628,7 @@ async fn what_the_host_says_of_a_run_is_what_the_group_is_told() {
             .iter()
             .filter(|message| message.kind == MessageKind::Agent)
             .count(),
-        1
+        2
     );
 
     // An Agent this machine does not have.

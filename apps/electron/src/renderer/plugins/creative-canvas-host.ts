@@ -2,6 +2,9 @@ import type { CanvasHost, CanvasServices } from '@worldbase/creative-canvas/host
 import ProviderModelDropdown from '../components/chat/layout/ProviderModelDropdown.vue'
 import UiButton from '../components/ui/button/Button.vue'
 import UiButtonGroup from '../components/ui/button-group/ButtonGroup.vue'
+import UiCollapsible from '../components/ui/collapsible/Collapsible.vue'
+import UiCollapsibleContent from '../components/ui/collapsible/CollapsibleContent.vue'
+import UiCollapsibleTrigger from '../components/ui/collapsible/CollapsibleTrigger.vue'
 import UiDialogFrame from '../components/ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../components/ui/dialog/DialogSurface.vue'
 import UiFloatingSurface from '../components/ui/popover/FloatingSurface.vue'
@@ -13,12 +16,15 @@ import UiNumberStepper from '../components/ui/number-stepper/NumberStepper.vue'
 import UiPopover from '../components/ui/popover/Popover.vue'
 import UiPopoverContent from '../components/ui/popover/PopoverContent.vue'
 import UiPopoverTrigger from '../components/ui/popover/PopoverTrigger.vue'
+import UiRadio from '../components/ui/radio/Radio.vue'
 import UiScrollArea from '../components/ui/scroll-area/ScrollArea.vue'
 import UiTextarea from '../components/ui/textarea/Textarea.vue'
+import CanvasTranscriptTurn from './CreativeCanvasTranscriptTurn.vue'
 
 export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | undefined): CanvasHost {
   const services: Partial<CanvasServices> = {
-    quickAsk: api?.quickAsk,
+    runCreativeCanvasAgent: api?.runCreativeCanvasAgent,
+    stopCreativeCanvasAgent: api?.stopCreativeCanvasAgent,
     generateStudioImage: api?.generateStudioImage,
     submitCreativeCanvasVideo: api?.submitCreativeCanvasVideo,
     listCreativeCanvasVideos: api?.listCreativeCanvasVideos,
@@ -51,17 +57,18 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
       return {
         activeProviderId,
         enabledProviderIds,
-        providers: providers.map(({ id, name, models, activeModel, modelCapabilities }) => ({
-          id, name, models, activeModel, modelCapabilities,
+        providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities }) => ({
+          id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities,
         })),
       }
     }
   }
   return {
     ui: {
-      ProviderModelDropdown, UiButton, UiButtonGroup, UiDialogFrame, UiDialogSurface,
+      CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
+      UiCollapsibleTrigger, UiDialogFrame, UiDialogSurface,
       UiFloatingSurface, UiIcon, UiIconText, UiInput, UiNativeSelect, UiNumberStepper,
-      UiPopover, UiPopoverContent, UiPopoverTrigger, UiScrollArea, UiTextarea,
+      UiPopover, UiPopoverContent, UiPopoverTrigger, UiRadio, UiScrollArea, UiTextarea,
     },
     services,
   }

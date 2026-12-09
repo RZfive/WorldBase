@@ -34,6 +34,7 @@ pub mod host_bridge;
 pub mod host_tools;
 pub mod lightapp_tool;
 pub mod mcp_tools;
+mod media_tools;
 pub mod memory_tools;
 pub mod project_tools;
 pub mod recall_context;
@@ -261,6 +262,8 @@ impl ToolServices {
                 | "project_dev_restart"
                 | "computer_observe"
                 | "computer_action"
+                | "generate_video"
+                | "generate_audio"
         )
     }
 
@@ -802,6 +805,8 @@ pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(SaveCurrentPageAsDocumentTool),
         Arc::new(GenerateImageTool),
         Arc::new(EditImageTool),
+        Arc::new(media_tools::MediaGenerationTool::Video),
+        Arc::new(media_tools::MediaGenerationTool::Audio),
         Arc::new(DocumentListTool),
         Arc::new(DocumentReadTool),
         Arc::new(CreateScheduledTaskTool),

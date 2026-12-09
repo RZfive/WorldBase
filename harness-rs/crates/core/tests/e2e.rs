@@ -771,6 +771,118 @@ async fn mobile_generate_image_is_allowed_queued_and_agent_continues() {
 }
 
 #[tokio::test]
+async fn electron_media_tools_ask_then_return_host_queue_and_asset_receipts() {
+    let hub = test_hub(vec![
+        MockTurn {
+            text: "I will request both media tasks.".into(),
+            tool_calls: vec![
+                (
+                    "video-call".into(),
+                    "generate_video".into(),
+                    serde_json::json!({"prompt": "A moving train", "firstFrameId": "train-still", "duration": 5}),
+                ),
+                (
+                    "audio-call".into(),
+                    "generate_audio".into(),
+                    serde_json::json!({"prompt": "Next stop, the coast.", "voice": "nova"}),
+                ),
+            ],
+            stream_in_chunks: false,
+        },
+        MockTurn {
+            text: "The video is queued, and the narration is in the library.".into(),
+            tool_calls: vec![],
+            stream_in_chunks: false,
+        },
+    ])
+    .await;
+    let mut capabilities = Capabilities::desktop();
+    capabilities.platform = "electron".into();
+    let ctx = ConnectionContext::new(capabilities);
+    let mut events = hub.event_tx.subscribe();
+    let conversation = dispatch(
+        &hub,
+        &ctx,
+        method::CONVERSATION_CREATE,
+        serde_json::json!({"title": "Desktop media generation"}),
+    )
+    .await
+    .unwrap();
+    let started = dispatch(
+        &hub,
+        &ctx,
+        method::CHAT_SEND,
+        serde_json::json!({
+            "conversationId": conversation["id"],
+            "text": "Generate a short video and narration."
+        }),
+    )
+    .await
+    .unwrap();
+    let stream_id = started["streamId"].as_str().unwrap();
+
+    let mut approved = std::collections::HashSet::new();
+    let mut results = std::collections::HashMap::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let frame = events.recv().await.unwrap();
+            if frame.stream_id != stream_id {
+                continue;
+            }
+            match frame.kind {
+                EventKind::PermissionRequest { request_id, tool_name, .. } => {
+                    assert!(matches!(tool_name.as_str(), "generate_video" | "generate_audio"));
+                    assert!(approved.insert(tool_name));
+                    let response = dispatch(
+                        &hub,
+                        &ctx,
+                        method::CHAT_RESPOND,
+                        serde_json::json!({"requestId": request_id, "allow": true}),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(response["delivered"], true);
+                }
+                EventKind::HostRequest { request_id, request_kind, payload } => {
+                    assert_eq!(request_kind, "creative.media.generate");
+                    let result = match payload["kind"].as_str() {
+                        Some("video") => {
+                            assert!(approved.contains("generate_video"));
+                            assert_eq!(payload, serde_json::json!({"kind": "video", "prompt": "A moving train", "firstFrameId": "train-still", "duration": 5}));
+                            serde_json::json!({"kind": "video", "jobId": "video-job", "status": "queued"})
+                        }
+                        Some("audio") => {
+                            assert!(approved.contains("generate_audio"));
+                            assert_eq!(payload, serde_json::json!({"kind": "audio", "prompt": "Next stop, the coast.", "voice": "nova"}));
+                            serde_json::json!({"kind": "audio", "assetId": "audio-asset", "status": "success"})
+                        }
+                        _ => panic!("invalid media request: {payload}"),
+                    };
+                    assert!(hub.host_respond(&request_id, result));
+                }
+                EventKind::ToolResult { name, content, is_error, .. } => {
+                    assert!(!is_error, "{name} failed: {content}");
+                    results.insert(name, serde_json::from_str::<serde_json::Value>(&content).unwrap());
+                }
+                EventKind::Done { .. } => break,
+                EventKind::Error { .. } => panic!("unexpected media conversation failure"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("media conversation should finish");
+
+    let video = &results["generate_video"];
+    assert_eq!(video["jobId"], "video-job");
+    assert_eq!(video["status"], "queued");
+    assert!(video.get("assetId").is_none());
+    let audio = &results["generate_audio"];
+    assert_eq!(audio["assetId"], "audio-asset");
+    assert_eq!(audio["status"], "success");
+}
+
+#[tokio::test]
 async fn native_group_injection_preserves_directed_recipients() {
     let hub = test_hub(vec![]).await;
     let ctx = ConnectionContext::new(Capabilities::desktop());

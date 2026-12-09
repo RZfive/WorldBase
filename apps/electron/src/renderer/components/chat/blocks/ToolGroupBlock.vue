@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoomReplyStatus } from '../../../../shared/agent-workspace-types.js'
-import type { ChatMessageBlock } from '../types'
+import type { ChatMessageBlock, ToolRun } from '../types'
 import {
   deriveWorkGroupStatus,
   formatElapsedDuration,
@@ -32,6 +32,10 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'openFilePath', filePath: string): void
+}>()
+
+defineSlots<{
+  'tool-action'?: (props: { run: ToolRun }) => unknown
 }>()
 
 const { t } = useI18n()
@@ -221,6 +225,10 @@ function isInnerThinkingStreaming (block: ThinkingBlockModel, index: number): bo
             :block="entry.block"
             class="tool-group-item"
           />
+          <div v-else-if="entry.block.kind === 'tool' && $slots['tool-action']" class="tool-group-item tool-group-action-row">
+            <ToolRunBlock :block="entry.block" @open-file-path="filePath => emit('openFilePath', filePath)" />
+            <slot name="tool-action" :run="entry.block.toolRun" />
+          </div>
           <ToolRunBlock
             v-else-if="entry.block.kind === 'tool'"
             :block="entry.block"
@@ -245,6 +253,9 @@ function isInnerThinkingStreaming (block: ThinkingBlockModel, index: number): bo
 .tool-group-item {
   margin: 0;
 }
+
+.tool-group-action-row { display: flex; align-items: flex-start; gap: 4px; }
+.tool-group-action-row > .tool-run { flex: 1; }
 
 .tool-group-ticker-sep {
   flex: 0 0 auto;

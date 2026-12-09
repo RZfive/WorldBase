@@ -45,7 +45,7 @@ pub use entry::{
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAIProvider;
 pub use openai_responses::OpenAIResponsesProvider;
-pub use remote_models::fetch_remote_models;
+pub use remote_models::{fetch_remote_catalog, fetch_remote_models, parse_remote_models};
 
 /// 消息内容块（对齐 Anthropic content blocks / OpenAI tool 消息）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +70,9 @@ pub enum ContentBlock {
     /// opaque payload must also be replayed unchanged on continuation.
     RedactedThinking {
         data: String,
+    },
+    OpenAiReasoning {
+        text: String,
     },
     ToolUse {
         id: String,

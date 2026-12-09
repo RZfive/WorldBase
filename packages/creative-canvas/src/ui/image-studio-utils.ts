@@ -91,6 +91,7 @@ export interface StudioModelOption {
   /** Combined value `${providerId}::${model}`. */
   value: string
   label: string
+  videoReferenceInput?: boolean
 }
 
 export interface StudioLanguageModelOption extends StudioModelOption {

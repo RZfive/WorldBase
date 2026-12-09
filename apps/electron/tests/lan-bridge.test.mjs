@@ -582,6 +582,29 @@ test('each request names one operation, and its answer is put in the shape the h
   assert.deepEqual(await answer(LAN_HOST_REQUESTS.runAgent, run), { text: 'the reply of agent-1' })
   assert.deepEqual(log.pop()[1], run, 'the Agent is run with what the harness sent')
 
+  const generatedAttachment = { name: 'group-image.png', mimeType: 'image/png', dataBase64: 'YWJj' }
+  operations.runGroupAgent = async input => {
+    log.push(['runGroupAgent', input])
+    return { text: 'I generated the requested image.', attachments: [generatedAttachment] }
+  }
+  assert.deepEqual(await answer(LAN_HOST_REQUESTS.runAgent, run), {
+    text: 'I generated the requested image.',
+    attachments: [generatedAttachment]
+  })
+  assert.deepEqual(log.pop()[1], run)
+
+  operations.runGroupAgent = async () => ({ text: 'SVG result', attachments: [{
+    name: 'icon.svg', mimeType: 'image/svg+xml', dataBase64: 'PHN2Zz48L3N2Zz4='
+  }] })
+  assert.deepEqual(await answer(LAN_HOST_REQUESTS.runAgent, run), {
+    text: 'SVG result',
+    attachments: [{ name: 'icon.svg', mimeType: 'image/svg+xml', dataBase64: 'PHN2Zz48L3N2Zz4=' }]
+  })
+  operations.runGroupAgent = async input => {
+    log.push(['runGroupAgent', input])
+    return `the reply of ${input.agentId}`
+  }
+
   const image = { name: 'diagram.png', mimeType: 'image/png', dataBase64: 'YWJj', attachmentId: 'file-1' }
   await answer(LAN_HOST_REQUESTS.runAgent, { ...run, images: [image, { ...image, mimeType: 'text/plain' }] })
   assert.deepEqual(log.pop()[1].images, [image], 'only bounded, image-typed attachments reach the host')

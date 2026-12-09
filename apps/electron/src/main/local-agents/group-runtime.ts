@@ -1,5 +1,6 @@
 import type { AgentDefinition, AgentGroupDefinition } from '../../shared/agent-workspace-types.js'
 import type { LocalCliRunOptions, RoomLocalWorkspace } from '../../shared/local-agent-types.js'
+import { GROUP_IMAGE_TOOL_CLI_INSTRUCTIONS, parseGroupImageToolCall } from '../../shared/group-image-tool.js'
 import {
   isVerbatimRoomForward,
   normalizeMentionToken,
@@ -23,6 +24,7 @@ export interface LocalGroupRuntimeOptions {
   workspace?: RoomLocalWorkspace
   nativeGroupId: string
   agent: AgentDefinition
+  groupImageTool?: RustCustomToolRegistration
   cliOptions?: LocalCliRunOptions
   userRequest: string
   registry?: LocalAgentRegistry | null
@@ -115,6 +117,7 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
     invite_local_agent: async args => await assign(args, true),
     handoff_room_task: async args => await assign(args, false)
   }, allowInvites)
+  if (options.groupImageTool) tools.push(options.groupImageTool)
   if (!isLocalCliAgent(agent)) return tools
 
   return [...tools, {
@@ -156,6 +159,7 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
             `Installed CLI platforms: ${catalog.map(item => `${item.name} (${item.agentId})`).join(', ')}`,
             'To create a Worker for a distinct assignment, use a platform ID in the handoff and include a short "role". Multiple Workers can use one platform. The Worker leaves after its result unless you include "exitAfterTask": false.'
           ] : []),
+          ...(options.groupImageTool ? [GROUP_IMAGE_TOOL_CLI_INSTRUCTIONS] : []),
           'Work as an autonomous teammate, not an assistant waiting for the user to dispatch others.',
           'Treat the user message as the overall goal, not as a handoff payload. Decide and do your own contribution first, then split concrete subtasks for collaborators.',
           'Never forward or lightly paraphrase the user’s original request as a handoff. Tell the recipient exactly which part they own, what inputs/constraints matter, and what real deliverable or evidence you need back.',
@@ -172,7 +176,7 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
           '{"message":"your visible result", "handoffs":[{"agentId":"stable ID or @exact member name","task":"specific next task with evidence and acceptance criteria"}]}',
           'The handoff is shown as your direct @member message with the full task. Add only a brief result or next-step note if needed; do not repeat the task or emit a separate handoff report. Do not request a handoff for an ordinary chat reply or unrelated task.'
         ].join('\n\n')
-        const result = await runLocalAgent({
+        const runRequest = {
           groupId: localRoomSessionKey(group),
           agentId: agent.id,
           prompt,
@@ -182,11 +186,27 @@ export function localGroupRuntimeTools (options: LocalGroupRuntimeOptions): Rust
           reasoningEffort: options.cliOptions?.reasoningEffort,
           allowWorkspaceWrites: true,
           abortSignal: signal,
-          onEvent: event => {
+          onEvent: (event: { kind: 'progress' | 'tool' | 'thinking'; detail: string }) => {
             if (event.kind === 'thinking') options.onThinking(`${event.detail}\n\n`)
             else onProgress?.(agent.name, event.detail)
           }
-        }, registry)
+        }
+        let result = await runLocalAgent(runRequest, registry)
+        const imageToolCall = parseGroupImageToolCall(result.text)
+        if (imageToolCall && options.groupImageTool) {
+          signal.throwIfAborted()
+          const toolResult = await options.groupImageTool.handler(imageToolCall)
+          signal.throwIfAborted()
+          result = await runLocalAgent({
+            ...runRequest,
+            prompt: [
+              prompt,
+              '## generate_group_image tool result',
+              JSON.stringify(toolResult),
+              'The host completed the tool call and posted the generated image in the room. Now write the concise final reply. Do not call the image tool again.'
+            ].join('\n\n')
+          }, registry)
+        }
         const reply = parseRoomReply(result)
         const failures: string[] = []
         for (const handoff of reply.handoffs) {

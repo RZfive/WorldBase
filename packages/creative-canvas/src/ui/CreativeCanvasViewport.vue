@@ -27,6 +27,11 @@ export interface NodeRect extends MediaSize {
   y: number
 }
 
+interface NodeEntryAppearance extends Point {
+  scale: number
+  alpha: number
+}
+
 export interface NodeAnchor {
   id: string
   x: number
@@ -63,6 +68,7 @@ export const MIN_NODE_WIDTH = 96
 export const MIN_NODE_HEIGHT = 64
 export const FOCUS_PADDING = 140
 export const MIN_LABEL_ZOOM = 0.62
+export const NODE_ENTRY_DURATION = 210
 
 const GRID_DOT_SPACING = 22
 const FALLBACK_BASE_URL = 'https://creative-canvas.invalid/'
@@ -80,6 +86,34 @@ function positiveZoom (value: unknown, fallback = 1): number {
 
 export function clampNumber (value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
+}
+
+export function updateNodeEntries (
+  entries: Map<string, number>,
+  previousIds: readonly string[] | undefined,
+  ids: readonly string[],
+  time: number,
+  reducedMotion: boolean,
+): void {
+  if (!previousIds || reducedMotion) {
+    entries.clear()
+    return
+  }
+  const previous = new Set(previousIds)
+  const current = new Set(ids)
+  for (const id of entries.keys()) if (!current.has(id)) entries.delete(id)
+  for (const id of ids) if (!previous.has(id)) entries.set(id, time)
+}
+
+export function nodeEntryAppearance (rect: NodeRect, elapsed: number): NodeEntryAppearance {
+  const remaining = (1 - clampNumber(elapsed / NODE_ENTRY_DURATION, 0, 1)) ** 3
+  const scale = 1 - 0.06 * remaining
+  return {
+    x: rect.x + rect.width * (1 - scale) / 2,
+    y: rect.y + rect.height * (1 - scale) / 2,
+    scale,
+    alpha: 1 - 0.7 * remaining,
+  }
 }
 
 export function nodeRect (node: CanvasNode, media?: MediaSize): NodeRect {
@@ -187,6 +221,16 @@ export function worldToScreen (camera: Camera, x: number, y: number): Point {
   return {
     x: x * camera.zoom + camera.x,
     y: y * camera.zoom + camera.y,
+  }
+}
+
+export function nodePlaybackScreenRect (camera: Camera, rect: NodeRect): { left: number; top: number; width: number; height: number } {
+  const zoom = positiveZoom(camera.zoom)
+  return {
+    left: camera.x + rect.x * zoom,
+    top: camera.y + rect.y * zoom,
+    width: rect.width * zoom,
+    height: rect.height * zoom,
   }
 }
 
@@ -499,6 +543,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js'
 import { Keyboard } from '@lucide/vue'
+import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
   nodes: CanvasNode[]
@@ -514,9 +559,10 @@ const emit = defineEmits<{
   (event: 'move-many', positions: Array<{ id: string; x: number; y: number }>): void
   (event: 'group', ungroup: boolean): void
   (event: 'node-click', id: string): void
+  (event: 'video-playback-error', id: string): void
   (event: 'remove-edge', id: string): void
   (event: 'dismiss-node-chat'): void
-  (event: 'toggle-agent'): void
+  (event: 'focus-agent'): void
   (event: 'remove-selection'): void
   (event: 'undo'): void
   (event: 'redo'): void
@@ -527,11 +573,12 @@ const emit = defineEmits<{
 }>()
 
 const { locale } = useI18n()
+const { ui: { UiButton } } = useCanvasHost()
 const isZh = computed(() => locale.value.startsWith('zh'))
 const shortcutRows = computed(() => [
   { label: isZh.value ? '选择 / 平移' : 'Select / Pan', keys: 'V / H' },
   { label: isZh.value ? '临时平移' : 'Temporary pan', keys: isZh.value ? '空格' : 'Space' },
-  { label: isZh.value ? '项目 Agent' : 'Project Agent', keys: 'A' },
+  { label: isZh.value ? '聚焦项目 Agent' : 'Focus project Agent', keys: 'A' },
   { label: isZh.value ? '缩放 / 适应画布' : 'Zoom / Fit', keys: '+ / - / 0' },
   { label: isZh.value ? '定位选中节点' : 'Focus selection', keys: 'F' },
   { label: isZh.value ? '编组 / 解组' : 'Group / Ungroup', keys: '⌘/Ctrl + G / ⇧G' },
@@ -540,8 +587,8 @@ const shortcutRows = computed(() => [
   { label: isZh.value ? '查看快捷键' : 'Show shortcuts', keys: '?' },
 ])
 const relationNames: Record<string, string> = {
-  reference: '参考', 'first-frame': '首帧', 'image-reference': '参考图', style: '风格',
-  continuation: '续接', sequence: '分镜', 'camera-capture': '相机截图', variant: '变体', narration: '配音'
+  reference: '参考', 'first-frame': '首帧', 'last-frame': '尾帧', 'image-reference': '参考图', style: '风格',
+  continuation: '续接', sequence: '分镜', 'camera-capture': '导演导出', 'motion-reference': '运镜参考', variant: '变体', narration: '配音'
 }
 function relationLabel (role: string) {
   return (locale.value.startsWith('zh') && relationNames[role]) || role.replace(/[-_]+/g, ' ')
@@ -643,6 +690,8 @@ const ART_ACCENTS: Record<CanvasKind, string[]> = {
 const hostRef = ref<HTMLElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const pixiHostRef = ref<HTMLElement | null>(null)
+const playingVideoId = ref<string | null>(null)
+const videoPlaybackStyle = ref({ left: '0px', top: '0px', width: '0px', height: '0px' })
 const zoomLabel = ref('100%')
 const canvasTool = ref<'select' | 'pan'>('select')
 const moreToolsOpen = ref(false)
@@ -678,6 +727,14 @@ let resizeObserver: ResizeObserver | null = null
 let dprQuery: MediaQueryList | null = null
 let themeObserver: MutationObserver | null = null
 let colorSchemeQuery: MediaQueryList | null = null
+let reducedMotionQuery: MediaQueryList | null = null
+const nodeEntries = new Map<string, number>()
+
+interface VisibleNode {
+  node: CanvasNode
+  rect: NodeRect
+  entry?: NodeEntryAppearance
+}
 
 interface PixiNodeView {
   root: Container
@@ -728,6 +785,9 @@ const mediaSources = computed(() => {
   }
   return sources
 })
+const playingVideoNode = computed(() => props.nodes.find(node => (
+  node.id === playingVideoId.value && node.kind === 'video' && Boolean(safeImageUrl(node.src))
+)) ?? null)
 const videoPosters = new Map<string, { src: string | null; seen: number }>()
 let stopPoster: (() => void) | null = null
 
@@ -1006,6 +1066,35 @@ function effectiveRect (node: CanvasNode): NodeRect {
   return rect
 }
 
+function updateVideoPlaybackPosition (): void {
+  const host = hostRef.value
+  const node = playingVideoNode.value
+  if (!host || !node) {
+    if (playingVideoId.value) playingVideoId.value = null
+    return
+  }
+  const rect = effectiveRect(node)
+  const screenRect = nodePlaybackScreenRect(camera, rect)
+  videoPlaybackStyle.value = {
+    left: `${screenRect.left}px`,
+    top: `${screenRect.top}px`,
+    width: `${screenRect.width}px`,
+    height: `${screenRect.height}px`,
+  }
+}
+
+function playVideo (id: string): void {
+  const node = props.nodes.find(item => item.id === id)
+  if (node?.kind !== 'video' || !safeImageUrl(node.src)) return
+  playingVideoId.value = id
+  updateVideoPlaybackPosition()
+  schedule()
+}
+
+function stopVideoPlayback (): void {
+  playingVideoId.value = null
+}
+
 function marqueeIds (first: Point, last: Point, session: PointerSession): string[] {
   const start = screenToWorld(camera, first.x, first.y)
   const end = screenToWorld(camera, last.x, last.y)
@@ -1019,9 +1108,20 @@ function nodeIsSelected (id: string): boolean {
   return selectedOnFrame.has(id) || Boolean(dragPreview?.ids.has(id))
 }
 
-function outlineRect (rect: NodeRect): NodeRect {
+function nodeEntry (id: string, rect: NodeRect, time: number): NodeEntryAppearance | undefined {
+  const started = nodeEntries.get(id)
+  return started === undefined ? undefined : nodeEntryAppearance(rect, time - started)
+}
+
+function outlineRect (rect: NodeRect, entry?: NodeEntryAppearance): NodeRect {
   const inset = 2 / camera.zoom
-  return { x: rect.x - inset, y: rect.y - inset, width: rect.width + inset * 2, height: rect.height + inset * 2 }
+  const scale = entry?.scale ?? 1
+  return {
+    x: (entry?.x ?? rect.x) - inset,
+    y: (entry?.y ?? rect.y) - inset,
+    width: rect.width * scale + inset * 2,
+    height: rect.height * scale + inset * 2,
+  }
 }
 
 function addArrowhead (
@@ -1252,9 +1352,10 @@ function drawStatusChip (
 ): void {
   roundRectPath(context, x, y, width, 17, 5.5)
   context.fillStyle = status.color
-  context.globalAlpha = 0.16
+  const alpha = context.globalAlpha
+  context.globalAlpha = alpha * 0.16
   context.fill()
-  context.globalAlpha = 1
+  context.globalAlpha = alpha
   context.beginPath()
   context.arc(x + 7.5, y + 8.5, 2.1, 0, TAU)
   context.fillStyle = status.color
@@ -1581,8 +1682,7 @@ function drawFallbackArt (
   } else if (node.kind === 'sequence') {
     drawSequenceFallback(context, node, x, y, width, height, accent)
   }
-  context.globalAlpha = 0.05
-  context.strokeStyle = '#ffffff'
+  context.strokeStyle = 'rgba(255, 255, 255, 0.05)'
   context.lineWidth = Math.max(0.5, width * 0.003)
   for (let index = 0; index < 3; index += 1) {
     const lineY = y + height * (0.15 + index * 0.28)
@@ -1591,7 +1691,6 @@ function drawFallbackArt (
     context.lineTo(x + width, lineY - height * 0.1)
     context.stroke()
   }
-  context.globalAlpha = 1
 }
 
 function drawImageCover (
@@ -1653,10 +1752,11 @@ function drawMediaBody (
   context.restore()
   roundRectPath(context, x, y, width, height, radius)
   context.strokeStyle = palette.outline
-  context.globalAlpha = 0.55
+  const alpha = context.globalAlpha
+  context.globalAlpha = alpha * 0.55
   context.lineWidth = 1 / zoom
   context.stroke()
-  context.globalAlpha = 1
+  context.globalAlpha = alpha
 }
 
 function drawNoteBody (
@@ -1668,8 +1768,10 @@ function drawNoteBody (
   height: number,
 ): void {
   const text = (node.text || node.prompt || '').trim()
+  const alpha = context.globalAlpha
   if (!text) {
     context.fillStyle = palette.outline
+    context.globalAlpha = alpha * 0.62
     const widths = [0.72, 0.54, 0.38]
     for (let index = 0; index < widths.length; index += 1) {
       if (y + index * 17 + 6 > y + height) break
@@ -1681,10 +1783,9 @@ function drawNoteBody (
         4,
         2,
       )
-      context.globalAlpha = 0.62
       context.fill()
-      context.globalAlpha = 1
     }
+    context.globalAlpha = alpha
     return
   }
   setFont(context, 400, 11.5)
@@ -1692,19 +1793,20 @@ function drawNoteBody (
   const maxLines = Math.min(6, Math.floor((height - 4) / lineHeight))
   const lines = wrapCanvasNote(text, width, maxLines, value => canvasTextWidth(context, value))
   context.fillStyle = palette.ink
-  context.globalAlpha = 0.88
+  context.globalAlpha = alpha * 0.88
   let lineY = y + 2
   for (const line of lines) {
     context.fillText(line, x, lineY + lineHeight / 2)
     lineY += lineHeight
   }
-  context.globalAlpha = 1
+  context.globalAlpha = alpha
 }
 
 function drawNode (
   context: CanvasRenderingContext2D,
   node: CanvasNode,
   rect: NodeRect,
+  entry?: NodeEntryAppearance,
 ): void {
   const zoom = camera.zoom
   const width = rect.width
@@ -1713,10 +1815,15 @@ function drawNode (
   const screenHeight = height * zoom
   const selected = nodeIsSelected(node.id)
   const hovered = node.id === hoverId && !pointer
+  context.save()
+  context.translate(entry?.x ?? rect.x, entry?.y ?? rect.y)
+  if (entry) {
+    context.scale(entry.scale, entry.scale)
+    context.globalAlpha *= entry.alpha
+  }
+  const alpha = context.globalAlpha
   if (node.kind === 'image' || node.kind === 'video' || node.kind === 'audio') {
     const visual = node.kind !== 'audio'
-    context.save()
-    context.translate(rect.x, rect.y)
     const src = visualSource(node)
     const entry = src ? thumbs.get(src) : undefined
     if (entry?.state === 'ready') {
@@ -1758,12 +1865,10 @@ function drawNode (
   }
   const radius = Math.max(6, Math.min(13, Math.min(width, height) * 0.07))
   const accent = KIND_META[node.kind].accent
-  context.save()
-  context.translate(rect.x, rect.y)
   if (screenWidth < 12 || screenHeight < 9) {
     roundRectPath(context, 0, 0, width, height, radius)
     context.fillStyle = accent
-    context.globalAlpha = selected ? 0.9 : 0.36
+    context.globalAlpha = alpha * (selected ? 0.9 : 0.36)
     context.fill()
     context.restore()
     return
@@ -1777,9 +1882,9 @@ function drawNode (
     const barWidth = Math.max(1.5, 3 / zoom)
     roundRectPath(context, 0, 10, barWidth, Math.max(4, height - 20), barWidth / 2)
     context.fillStyle = accent
-    context.globalAlpha = 0.9
+    context.globalAlpha = alpha * 0.9
     context.fill()
-    context.globalAlpha = 1
+    context.globalAlpha = alpha
     const iconSize = Math.max(12, Math.min(18, height - 24))
     drawKindIcon(context, node.kind, 12, height / 2 - iconSize / 2, iconSize, accent, zoom)
     if (screenWidth >= 96) {
@@ -1802,9 +1907,8 @@ function drawNode (
     roundRectPath(context, 0, 0, width, height, radius)
     context.lineWidth = (hovered ? 1.2 : 1) / zoom
     context.strokeStyle = hovered ? palette.muted : palette.outline
-    context.globalAlpha = hovered && !selected ? 0.9 : 1
+    context.globalAlpha = alpha * (hovered && !selected ? 0.9 : 1)
     context.stroke()
-    context.globalAlpha = 1
     context.restore()
     return
   }
@@ -1814,9 +1918,9 @@ function drawNode (
   const tileY = 10
   roundRectPath(context, tileX, tileY, tile, tile, 7)
   context.fillStyle = accent
-  context.globalAlpha = 0.13
+  context.globalAlpha = alpha * 0.13
   context.fill()
-  context.globalAlpha = 1
+  context.globalAlpha = alpha
   drawKindIcon(context, node.kind, tileX + 5, tileY + 5, 16, accent, zoom)
 
   const status = node.status ? STATUS_META[node.status] : null
@@ -1869,30 +1973,27 @@ function drawNode (
   }
   if (hasFooter) {
     context.strokeStyle = palette.outline
-    context.globalAlpha = 0.5
+    context.globalAlpha = alpha * 0.5
     context.lineWidth = 1 / zoom
     context.beginPath()
     context.moveTo(10, height - 27)
     context.lineTo(width - 10, height - 27)
     context.stroke()
-    context.globalAlpha = 1
     setFont(context, 400, 9.5)
     context.fillStyle = node.error ? STATUS_META.error.color : palette.muted
-    context.globalAlpha = 0.92
+    context.globalAlpha = alpha * 0.92
     context.fillText(
       truncateText(context, footerText.replace(/\s+/g, ' '), width - 22),
       11,
       height - 13,
     )
-    context.globalAlpha = 1
   }
 
   roundRectPath(context, 0, 0, width, height, radius)
   context.lineWidth = (hovered ? 1.2 : 1) / zoom
   context.strokeStyle = hovered ? palette.muted : palette.outline
-  context.globalAlpha = hovered && !selected ? 0.9 : 1
+  context.globalAlpha = alpha * (hovered && !selected ? 0.9 : 1)
   context.stroke()
-  context.globalAlpha = 1
   context.restore()
 }
 
@@ -2177,7 +2278,6 @@ function drawPixiNode (
     setFont(context2d, weight, size)
     return truncateText(context2d, value, maxWidth)
   }
-  view.root.position.set(rect.x, rect.y)
   view.root.visible = true
 
   if (node.kind === 'image' || node.kind === 'video' || node.kind === 'audio') {
@@ -2454,18 +2554,21 @@ function renderPixiEdges (
 }
 
 function renderPixiNodes (
-  visibleNodes: Array<{ node: CanvasNode; rect: NodeRect }>,
+  visibleNodes: VisibleNode[],
 ): void {
   const layer = pixiNodeLayer
   if (!layer) return
   const seen = new Set<string>()
-  for (const { node, rect } of visibleNodes) {
+  for (const { node, rect, entry } of visibleNodes) {
     let view = pixiNodeViews.get(node.id)
     if (!view) {
       view = createPixiNodeView()
       layer.addChild(view.root)
       pixiNodeViews.set(node.id, view)
     }
+    view.root.position.set(entry?.x ?? rect.x, entry?.y ?? rect.y)
+    view.root.scale.set(entry?.scale ?? 1)
+    view.root.alpha = entry?.alpha ?? 1
     drawPixiNode(view, node, rect, camera.zoom)
     seen.add(node.id)
   }
@@ -2476,7 +2579,7 @@ function renderPixiNodes (
   }
 }
 
-function renderPixiFrame (): boolean {
+function renderPixiFrame (time: number): boolean {
   const app = pixiApp
   const world = pixiWorld
   if (!app || !world) return false
@@ -2498,12 +2601,12 @@ function renderPixiFrame (): boolean {
     const cullRect = visibleWorldRect(camera, width, height, CULL_PADDING)
     const nodeMap = new Map<string, CanvasNode>()
     const rects = new Map<string, NodeRect>()
-    const visibleNodes: Array<{ node: CanvasNode; rect: NodeRect }> = []
+    const visibleNodes: VisibleNode[] = []
     for (const node of props.nodes) {
       const rect = effectiveRect(node)
       nodeMap.set(node.id, node)
       rects.set(node.id, rect)
-      if (rectsIntersect(rectBounds(rect), cullRect)) visibleNodes.push({ node, rect })
+      if (rectsIntersect(rectBounds(rect), cullRect)) visibleNodes.push({ node, rect, entry: nodeEntry(node.id, rect, time) })
     }
     const visibleThumbs = new Set<string>()
     for (const { node } of visibleNodes) {
@@ -2514,11 +2617,11 @@ function renderPixiFrame (): boolean {
     renderPixiNodes(visibleNodes)
     if (pixiSelection) {
       pixiSelection.clear()
-      for (const { node, rect } of visibleNodes) {
+      for (const { node, rect, entry } of visibleNodes) {
         if (!nodeIsSelected(node.id)) continue
-        const outline = outlineRect(rect)
+        const outline = outlineRect(rect, entry)
         pixiSelection.rect(outline.x, outline.y, outline.width, outline.height)
-          .stroke({ color: palette.accent, width: 1.8 / camera.zoom })
+          .stroke({ color: palette.accent, width: 1.8 / camera.zoom, alpha: entry?.alpha ?? 1 })
       }
     }
     evictThumbs(visibleThumbs)
@@ -2667,18 +2770,23 @@ async function initPixi (): Promise<void> {
   }
 }
 
-function renderFrame (): void {
+function renderFrame (time: number): void {
   rafId = 0
   if (!mounted) return
+  for (const [id, started] of nodeEntries) {
+    if (time - started >= NODE_ENTRY_DURATION) nodeEntries.delete(id)
+  }
+  if (nodeEntries.size) schedule()
   updateGrid()
   const box = marquee.value
   selectedOnFrame = new Set(pointer?.mode === 'marquee' && box
     ? marqueeIds({ x: box.left, y: box.top }, { x: box.left + box.width, y: box.top + box.height }, pointer)
     : props.selectedIds)
   updateNodeOverlays()
+  updateVideoPlaybackPosition()
   if (pixiActive && pixiApp) {
     frameSequence += 1
-    if (renderPixiFrame()) {
+    if (renderPixiFrame(time)) {
       updateZoomLabel()
       return
     }
@@ -2706,13 +2814,13 @@ function renderFrame (): void {
   const exactRect = visibleWorldRect(camera, width, height, 0)
   const nodeMap = new Map<string, CanvasNode>()
   const rects = new Map<string, NodeRect>()
-  const visibleNodes: Array<{ node: CanvasNode; rect: NodeRect }> = []
+  const visibleNodes: VisibleNode[] = []
   for (const node of props.nodes) {
     const rect = effectiveRect(node)
     nodeMap.set(node.id, node)
     rects.set(node.id, rect)
     if (rectsIntersect(rectBounds(rect), cullRect)) {
-      visibleNodes.push({ node, rect })
+      visibleNodes.push({ node, rect, entry: nodeEntry(node.id, rect, time) })
     }
   }
   const visibleThumbs = new Set<string>()
@@ -2726,12 +2834,13 @@ function renderFrame (): void {
   context.translate(camera.x, camera.y)
   context.scale(camera.zoom, camera.zoom)
   drawEdges(context, nodeMap, rects, cullRect)
-  for (const item of visibleNodes) drawNode(context, item.node, item.rect)
+  for (const { node, rect, entry } of visibleNodes) drawNode(context, node, rect, entry)
   context.strokeStyle = palette.accent
   context.lineWidth = 1.8 / camera.zoom
-  for (const { node, rect } of visibleNodes) {
+  for (const { node, rect, entry } of visibleNodes) {
     if (!nodeIsSelected(node.id)) continue
-    const outline = outlineRect(rect)
+    const outline = outlineRect(rect, entry)
+    context.globalAlpha = entry?.alpha ?? 1
     context.strokeRect(outline.x, outline.y, outline.width, outline.height)
   }
   context.restore()
@@ -2767,6 +2876,12 @@ function attachDprWatcher (): void {
   dprQuery.addEventListener('change', onDprChange)
 }
 
+function onReducedMotionChange (): void {
+  if (!reducedMotionQuery?.matches || !nodeEntries.size) return
+  nodeEntries.clear()
+  schedule()
+}
+
 function attach (): void {
   const host = hostRef.value
   const canvas = canvasRef.value
@@ -2791,6 +2906,8 @@ function attach (): void {
   })
   colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
   colorSchemeQuery.addEventListener('change', onColorSchemeChange)
+  reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotionQuery.addEventListener('change', onReducedMotionChange)
 }
 
 function detach (): void {
@@ -2807,6 +2924,8 @@ function detach (): void {
   themeObserver = null
   colorSchemeQuery?.removeEventListener('change', onColorSchemeChange)
   colorSchemeQuery = null
+  reducedMotionQuery?.removeEventListener('change', onReducedMotionChange)
+  reducedMotionQuery = null
 }
 
 function eventPoint (event: { offsetX: number, offsetY: number }): Point {
@@ -3211,7 +3330,7 @@ function onKeyDown (event: KeyboardEvent): void {
     return
   }
   if (key.toLowerCase() === 'a' && !event.shiftKey) {
-    if (!event.repeat) emit('toggle-agent')
+    if (!event.repeat) emit('focus-agent')
     event.preventDefault()
     return
   }
@@ -3322,6 +3441,7 @@ onBeforeUnmount(() => {
   }
   dragPreview = null
   hoverId = null
+  nodeEntries.clear()
   detach()
   stopPoster?.()
   for (const poster of videoPosters.values()) if (poster.src) URL.revokeObjectURL(poster.src)
@@ -3344,6 +3464,15 @@ watch(
 watch(locale, schedule)
 
 watch(
+  () => props.nodes.map(node => node.id),
+  (ids, previousIds) => {
+    updateNodeEntries(nodeEntries, previousIds, ids, performance.now(), !!reducedMotionQuery?.matches)
+    schedule()
+  },
+  { immediate: true },
+)
+
+watch(
   [() => props.nodes, () => props.edges, () => props.selectedId, () => props.selectedIds],
   () => {
     if (hoverId && !props.nodes.some(node => node.id === hoverId)) hoverId = null
@@ -3357,6 +3486,8 @@ defineExpose({
   frameNodes,
   focus: focusNode,
   makeRoomBelowNode,
+  playVideo,
+  stopVideoPlayback,
   focusCanvas: () => hostRef.value?.focus({ preventScroll: true }),
   center,
 })
@@ -3387,25 +3518,34 @@ defineExpose({
       @dblclick="onDoubleClick"
     />
     <div ref="pixiHostRef" class="cc-pixi-host" aria-hidden="true" />
+    <div v-if="playingVideoNode" class="cc-video-playback" :style="videoPlaybackStyle" role="group"
+      :aria-label="isZh ? `正在画布中播放：${playingVideoNode.title}` : `Playing on canvas: ${playingVideoNode.title}`"
+      @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @wheel.stop
+      @keydown.esc.stop.prevent="stopVideoPlayback">
+      <video :key="playingVideoNode.id" :src="safeImageUrl(playingVideoNode.src) || undefined" controls autoplay playsinline preload="auto"
+        :aria-label="playingVideoNode.title" @error="emit('video-playback-error', playingVideoNode.id)" />
+      <UiButton as-child variant="custom"><button type="button" class="cc-video-playback-close" :aria-label="isZh ? '停止并关闭视频播放' : 'Stop and close video playback'"
+        @pointerdown.stop @click.stop="stopVideoPlayback">×</button></UiButton>
+    </div>
     <div v-if="marquee" class="cc-marquee" aria-hidden="true"
       :style="{ left: `${marquee.left}px`, top: `${marquee.top}px`, width: `${marquee.width}px`, height: `${marquee.height}px` }" />
     <svg v-if="wire" class="cc-wire" aria-hidden="true">
       <path :d="`M ${wire.start.x},${wire.start.y} C ${wire.start.x + 48},${wire.start.y} ${wire.end.x - 48},${wire.end.y} ${wire.end.x},${wire.end.y}`" />
     </svg>
-    <button v-for="port in ports" :key="`${port.id}:${port.side}`" type="button" class="cc-port"
+    <UiButton v-for="port in ports" :key="`${port.id}:${port.side}`" as-child variant="custom"><button type="button" class="cc-port"
       :class="`cc-port-${port.side}`" :data-node-id="port.id" :style="{ left: `${port.x}px`, top: `${port.y}px` }"
       :aria-label="port.side === 'out' ? '连接或添加下一个节点' : '连接输入节点'"
       @pointerdown.stop="pointerOnPort($event, port)" @pointermove.stop="movePort" @pointerup.stop="finishPort"
       @pointercancel="cancelPort" @lostpointercapture="cancelPort" @click.stop="openPortFromKeyboard($event, port)">
       {{ port.side === 'out' ? '+' : '·' }}
-    </button>
-    <button v-if="edgeDeletePosition" type="button" class="cc-edge-delete"
+    </button></UiButton>
+    <UiButton v-if="edgeDeletePosition" as-child variant="custom"><button type="button" class="cc-edge-delete"
       :style="{ left: `${edgeDeletePosition.x}px`, top: `${edgeDeletePosition.y}px` }"
       :aria-label="isZh ? '删除这条连线' : 'Delete connection'"
       :title="isZh ? '删除连线 · Delete' : 'Delete connection · Delete'"
       @pointerdown.stop @dblclick.stop @click.stop="selectedEdgeId && emit('remove-edge', selectedEdgeId); selectedEdgeId = null; schedule()">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3h6M6 3V2h4v1m-6 2 .6 8.2h4.8L10 5M7 7v4m2-4v4" /></svg>
-    </button>
+    </button></UiButton>
     <div
       class="cc-hud"
       role="group"
@@ -3413,11 +3553,11 @@ defineExpose({
       @pointerdown.stop
       @dblclick.stop
     >
-      <button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'" :aria-label="locale.startsWith('zh') ? '选择工具（默认）' : 'Select tool (default)'" title="V" @click="setCanvasTool('select')">
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'" :aria-label="locale.startsWith('zh') ? '选择工具（默认）' : 'Select tool (default)'" title="V" @click="setCanvasTool('select')">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 2.5 9 6.5-4.9.8L6 14z" /></svg>
-      </button>
+      </button></UiButton>
       <span class="cc-hud-divider" aria-hidden="true" />
-      <button
+      <UiButton as-child variant="custom"><button
         type="button"
         class="cc-hud-button"
         aria-label="Zoom out"
@@ -3425,14 +3565,14 @@ defineExpose({
         @click="zoomAtCenter(1 / 1.25)"
       >
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7" /></svg>
-      </button>
-      <button
+      </button></UiButton>
+      <UiButton as-child variant="custom"><button
         type="button"
         class="cc-zoom-value"
         title="Fit canvas to content (0)"
         @click="fit()"
-      >{{ zoomLabel }}</button>
-      <button
+      >{{ zoomLabel }}</button></UiButton>
+      <UiButton as-child variant="custom"><button
         type="button"
         class="cc-hud-button"
         aria-label="Zoom in"
@@ -3440,9 +3580,9 @@ defineExpose({
         @click="zoomAtCenter(1.25)"
       >
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.5v7M4.5 8h7" /></svg>
-      </button>
+      </button></UiButton>
       <span class="cc-hud-divider" aria-hidden="true" />
-      <button
+      <UiButton as-child variant="custom"><button
         type="button"
         class="cc-hud-button cc-fit-button"
         aria-label="Fit canvas to content"
@@ -3451,23 +3591,23 @@ defineExpose({
       >
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5H3.5V6M10 3.5h2.5V6M12.5 10v2.5H10M6 12.5H3.5V10" /></svg>
         <span>Fit</span>
-      </button>
+      </button></UiButton>
       <span class="cc-hud-divider" aria-hidden="true" />
       <div class="cc-hud-more">
-        <button type="button" class="cc-hud-button" :aria-expanded="moreToolsOpen" :aria-label="locale.startsWith('zh') ? '更多画布工具' : 'More canvas tools'"
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-expanded="moreToolsOpen" :aria-label="locale.startsWith('zh') ? '更多画布工具' : 'More canvas tools'"
           :title="isZh ? '更多工具' : 'More tools'" @click="toggleMoreTools()">
           <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="13" cy="8" r="1" /></svg>
-        </button>
+        </button></UiButton>
         <div v-if="moreToolsOpen" class="cc-hud-more-menu" role="group" :aria-label="locale.startsWith('zh') ? '备用画布工具' : 'Optional canvas tools'">
-          <button type="button" class="cc-hud-more-item" :aria-pressed="canvasTool === 'pan'" @click="setCanvasTool(canvasTool === 'pan' ? 'select' : 'pan'); moreToolsOpen = false">
+          <UiButton as-child variant="custom"><button type="button" class="cc-hud-more-item" :aria-pressed="canvasTool === 'pan'" @click="setCanvasTool(canvasTool === 'pan' ? 'select' : 'pan'); moreToolsOpen = false">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 8V4a1 1 0 0 1 2 0v3-4a1 1 0 0 1 2 0v4-3a1 1 0 0 1 2 0v4-2a1 1 0 0 1 2 0v4a4 4 0 0 1-4 4H8a4 4 0 0 1-3.3-1.6L2.5 9a1 1 0 0 1 1.5-1.2L5 9" /></svg>
             {{ locale.startsWith('zh') ? (canvasTool === 'pan' ? '返回选择 · V' : '连续平移 · H') : (canvasTool === 'pan' ? 'Return to select · V' : 'Continuous pan · H') }}
-          </button>
-          <button type="button" class="cc-hud-more-item" :aria-expanded="shortcutsOpen" @click="shortcutsOpen = !shortcutsOpen">
+          </button></UiButton>
+          <UiButton as-child variant="custom"><button type="button" class="cc-hud-more-item" :aria-expanded="shortcutsOpen" @click="shortcutsOpen = !shortcutsOpen">
             <Keyboard aria-hidden="true" />
             {{ isZh ? '快捷键' : 'Keyboard shortcuts' }}
             <kbd>?</kbd>
-          </button>
+          </button></UiButton>
           <dl v-if="shortcutsOpen" class="cc-shortcuts">
             <div v-for="shortcut in shortcutRows" :key="shortcut.keys">
               <dt>{{ shortcut.label }}</dt><dd><kbd>{{ shortcut.keys }}</kbd></dd>
@@ -3542,6 +3682,33 @@ defineExpose({
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.cc-video-playback {
+  position: absolute;
+  z-index: 2;
+  overflow: hidden;
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-control);
+  background: #05080d;
+  box-shadow: var(--ui-shadow-floating);
+}
+.cc-video-playback video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.cc-video-playback-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, white 35%, transparent);
+  border-radius: 50%;
+  color: white;
+  background: color-mix(in srgb, #080b10 76%, transparent);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .cc-hud {

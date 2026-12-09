@@ -11,7 +11,8 @@ import type {
   ImageStudioGenerateRequest,
   ImageStudioMode,
   ImageStudioOutputFormat,
-  ImageStudioTask
+  ImageStudioTask,
+  StudioMediaTask
 } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
@@ -119,6 +120,7 @@ const textModelOptions = computed(() => buildTextModelOptions(providersConfig.va
 const defaultTextModelValue = computed(() => textModelOptions.value[0]?.value ?? '')
 
 const activeTaskCount = computed(() => tasks.value.filter(t => t.status === 'queued' || t.status === 'running').length)
+const dismissedMediaTasks = ref(new Set<string>())
 const folderNames = computed(() => folders.value.map(f => f.name))
 const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTaskId.value) ?? null)
 
@@ -343,6 +345,32 @@ function retryTask (id: string) {
 function clearFinishedTasks () {
   tasks.value = tasks.value.filter(t => t.status === 'queued' || t.status === 'running')
   void persistTasks()
+}
+
+function mediaTaskKey (task: StudioMediaTask) {
+  return `${task.kind}:${task.id}`
+}
+
+function visibleMediaTasks (mediaTasks: StudioMediaTask[]) {
+  return mediaTasks.filter(task => !dismissedMediaTasks.value.has(mediaTaskKey(task)))
+}
+
+function dismissMediaTask (task: StudioMediaTask) {
+  dismissedMediaTasks.value.add(mediaTaskKey(task))
+}
+
+function clearFinishedQueue (mediaTasks: StudioMediaTask[]) {
+  clearFinishedTasks()
+  for (const task of mediaTasks) if (task.status === 'error' || task.status === 'success') dismissMediaTask(task)
+}
+
+function retryMediaTask (task: StudioMediaTask, retryVideo: (id: string) => Promise<void>) {
+  if (task.kind === 'video' && task.status === 'error') void retryVideo(task.id).then(() => dismissMediaTask(task), () => undefined)
+}
+
+function retryFailedQueue (mediaTasks: StudioMediaTask[], retryVideo: (id: string) => Promise<void>) {
+  retryAllFailedTasks()
+  for (const task of visibleMediaTasks(mediaTasks)) retryMediaTask(task, retryVideo)
 }
 
 /**
@@ -721,10 +749,10 @@ onUnmounted(() => {
 
 <template>
   <div class="studio">
-    <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings"
+    <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings" :queue-open="showTaskDropdown"
       @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
-      @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })">
-      <template #queue>
+      @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })" @queue-quick-image="enqueueTask($event)">
+      <template #queue="{ mediaTasks, retryVideo }">
         <!-- Task queue dropdown -->
         <div class="task-dropdown" @click.stop>
           <UiButton variant="secondary" size="sm"
@@ -733,16 +761,19 @@ onUnmounted(() => {
             :class="{ active: showTaskDropdown }"
             @click="toggleTaskDropdown"
           > <UiIcon name="clipboard" /> {{ $t('studioUi.taskQueue') }}
-            <span v-if="activeTaskCount > 0" class="task-trigger-badge">{{ activeTaskCount }}</span>
+            <span v-if="activeTaskCount || mediaTasks.some(task => task.status === 'queued' || task.status === 'running')" class="task-trigger-badge">{{ activeTaskCount + mediaTasks.filter(task => task.status === 'queued' || task.status === 'running').length }}</span>
           </UiButton>
           <div v-if="showTaskDropdown" class="task-panel">
             <StudioTaskQueue
               :tasks="tasks"
+              :media-tasks="visibleMediaTasks(mediaTasks)"
               @open="openTaskDetail"
               @remove="removeTask"
               @retry="retryTask"
-              @retry-all-failed="retryAllFailedTasks"
-              @clear-finished="clearFinishedTasks"
+              @dismiss-media="dismissMediaTask"
+              @retry-media="retryMediaTask($event, retryVideo)"
+              @retry-all-failed="retryFailedQueue(mediaTasks, retryVideo)"
+              @clear-finished="clearFinishedQueue(mediaTasks)"
             />
           </div>
         </div>
@@ -754,7 +785,7 @@ onUnmounted(() => {
         </div>
 
       </template>
-      <template #materials="{ assets, picker, importAssets, useAsset, removeAsset, close }">
+      <template #materials="{ assets, picker, referencePicker, importAssets, useAsset, useImage, previewAsset, loadImage, removeAsset, close }">
         <ImageLibraryPanel
           class="studio-library"
           :entries="libraryEntries"
@@ -762,17 +793,19 @@ onUnmounted(() => {
           :folder-names="folderNames"
           :media="assets"
           :picker="picker"
+          :reference-picker="referencePicker"
           @close="close"
           @import-media="importAssets"
           @use-media="useAsset"
+          @preview-media="previewAsset"
           @remove-media="removeAsset"
           @refresh="handleLibraryRefresh"
           @delete="handleDelete"
           @download="handleDownloadSelected"
-          @regenerate="handleRegenerate"
-          @load="handleLoadParams"
+          @regenerate="loadImage ? loadImage($event) : handleRegenerate($event)"
+          @load="loadImage ? loadImage($event) : handleLoadParams($event)"
           @use-as-input="handleUseAsInput"
-          @add-to-canvas="canvasWorkbench?.addMaterial($event)"
+          @add-to-canvas="useImage ? useImage($event) : canvasWorkbench?.addMaterial($event)"
           @save-to-file="handleSaveToFile"
           @update-folder="handleUpdateFolder"
           @update-tags="handleUpdateTags"

@@ -501,8 +501,15 @@ impl Shared {
             hosted_updates.spawn(async move {
                 while updates.changed().await.is_ok() {
                     tokio::time::sleep(Duration::from_millis(80)).await;
-                    let ids = shared.with_state(|state| state.store.list_groups().into_iter()
-                        .filter(|g| g.hosted).map(|g| g.id).collect::<Vec<_>>());
+                    let ids = shared.with_state(|state| {
+                        state
+                            .store
+                            .list_groups()
+                            .into_iter()
+                            .filter(|g| g.hosted)
+                            .map(|g| g.id)
+                            .collect::<Vec<_>>()
+                    });
                     futures::future::join_all(ids.iter().map(|id| shared.sync_one_group(id))).await;
                 }
             });

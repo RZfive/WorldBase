@@ -13,6 +13,8 @@ import type { ImageLibraryStore } from '../../src/main/settings/image-library-st
 import type { StudioTaskStore } from '../../src/main/settings/studio-task-store.js'
 import type { UsageStore } from '../../src/main/settings/usage-store.js'
 import type { ImageStudioGenerateRequest } from '../../src/shared/image-studio-types.js'
+import type { CreativeCanvasAudioAsset } from '../../src/shared/creative-canvas-audio.js'
+import type { CreativeCanvasVideoJob } from '../../src/shared/creative-canvas-video.js'
 import type { SkillStore } from '../../src/main/settings/skill-store.js'
 import type { AgentStore } from '../../src/main/settings/agent-store.js'
 import type { AgentGroupStore } from '../../src/main/settings/agent-group-store.js'
@@ -108,6 +110,8 @@ export const mainState = {
   documentStore: null as DocumentStore | null,
   imageLibraryStore: null as ImageLibraryStore | null,
   studioTaskStore: null as StudioTaskStore | null,
+  generateCreativeCanvasAudio: null as ((request: unknown) => Promise<CreativeCanvasAudioAsset>) | null,
+  submitCreativeCanvasVideo: null as ((request: unknown) => Promise<CreativeCanvasVideoJob>) | null,
   usageStore: null as UsageStore | null,
   pendingStudioImageTasks: [] as ImageStudioGenerateRequest[],
   mcpService: null as MCPService | null,

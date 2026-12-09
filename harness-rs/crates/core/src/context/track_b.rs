@@ -271,7 +271,8 @@ impl TrackBExtractor {
                         match block {
                             ContentBlock::Text { .. }
                             | ContentBlock::Thinking { .. }
-                            | ContentBlock::RedactedThinking { .. } => {}
+                            | ContentBlock::RedactedThinking { .. }
+                            | ContentBlock::OpenAiReasoning { .. } => {}
                             _ => bail!("provider returned non-text content for Track B"),
                         }
                     }

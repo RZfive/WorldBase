@@ -4760,13 +4760,27 @@ fn doc_blocks(params: &Value) -> Result<Vec<worldbase_docs::edit::DocBlock>, Err
 
 async fn provider_fetch_models(params: Value) -> Result<Value, ErrorObject> {
     let base_url = required_string_param(&params, &["baseUrl", "base_url"], "baseUrl")?;
-    let api_key = required_string_param(&params, &["apiKey", "api_key"], "apiKey")?;
+    let api_key = optional_string_value(&params, &["apiKey", "api_key"])?.unwrap_or_default();
     let api_protocol =
         optional_string_value(&params, &["apiProtocol", "api_protocol"])?.unwrap_or_default();
-    let models = worldbase_providers::fetch_remote_models(base_url, api_key, api_protocol)
-        .await
-        .map_err(internal)?;
-    Ok(json!({ "models": models }))
+    let catalog_access_key_id =
+        optional_string_value(&params, &["catalogAccessKeyId", "catalog_access_key_id"])?;
+    let catalog_secret_access_key =
+        optional_string_value(&params, &["catalogSecretAccessKey", "catalog_secret_access_key"])?;
+    let catalog_edition = optional_string_value(&params, &["catalogEdition", "catalog_edition"])?
+        .unwrap_or("personal");
+    let catalog = worldbase_providers::fetch_remote_catalog(
+        base_url,
+        api_key,
+        api_protocol,
+        catalog_access_key_id,
+        catalog_secret_access_key,
+        catalog_edition,
+    )
+    .await
+    .map_err(internal)?;
+    let models = worldbase_providers::parse_remote_models(&catalog);
+    Ok(json!({ "models": models, "catalog": catalog }))
 }
 
 /// 自动探测：以最简消息 "hi" 逐个尝试 Responses → Chat → Anthropic，首个

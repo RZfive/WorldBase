@@ -23,9 +23,9 @@
 //! is shown.
 
 mod channel;
-mod relay;
-mod hosted;
 mod flow;
+mod hosted;
+mod relay;
 mod trust;
 
 use base64::Engine as _;

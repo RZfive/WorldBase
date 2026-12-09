@@ -1,65 +1,82 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowReactive, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createNode, createProject, readProjects, writeProjects } from '../document'
-import type { CanvasKind, CanvasNode, CanvasProject } from '../document'
+import type { CanvasConversationTurn, CanvasKind, CanvasNode, CanvasProject, CanvasWorkflowOperation } from '../document'
 import { expandCanvasSelection } from '../selection'
 import { deleteCanvasResource, listCanvasResources, saveCanvasResource } from '../resources'
 import type { CanvasResource } from '../resources'
-import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset } from '../contracts/image-studio-types'
+import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset, StudioMediaTask } from '../contracts/image-studio-types'
 import { MAX_STUDIO_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type { NodeAnchor, Point } from './CreativeCanvasViewport.vue'
-import type { CreativeCanvasVideoJob } from '../contracts/creative-canvas-video'
+import { MAX_VIDEO_REFERENCE_IMAGES, QUICK_MEDIA_PROJECT_ID, maxVideoReferenceImages, maxVideoReferenceVideos, normalizeVideoSettings, videoModelIssue } from '../contracts/creative-canvas-video'
+import { supportsVideoReferenceInput } from '../contracts/generation-models'
+import type { CanvasVideoSettings, CreativeCanvasVideoJob } from '../contracts/creative-canvas-video'
+import type { CanvasAgentPermission, CanvasAgentRequest, CanvasAgentToolName } from '../contracts/creative-canvas-agent'
+import { DEFAULT_CANVAS_AGENT_PERMISSION } from '../contracts/creative-canvas-agent'
 import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/creative-canvas-audio'
 import { generationModels } from '../contracts/generation-models'
-import type { CreativeCanvasAudioAsset, StudioSpeechVoice } from '../contracts/creative-canvas-audio'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, StudioSpeechVoice } from '../contracts/creative-canvas-audio'
+import type { QuickMediaDraft, QuickMediaGeneration, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import { buildCanvasLanguageModelOptions } from './image-studio-utils'
 import type { StudioModelOption } from './image-studio-utils'
-import type { AgentConnection, AgentResponseV1 } from '../agent'
-import { buildCanvasWorkflow, canvasImageReferences } from '../workflow'
-import type { CanvasGenerationStep, CanvasWorkflowRun } from '../workflow'
+import type { DirectorFrame } from '../director-scene'
+import { executeCanvasTool } from '../canvas-tools'
+import type { CanvasToolAsset } from '../canvas-tools'
+import { canvasDraftStep, canvasImageReferences, canvasMotionReferences, canvasVideoInputs, canvasVideoSettings, executeCanvasSteps, orderStoryboardSteps } from '../workflow'
+import type { CanvasGenerationStep, CanvasRuntimeStep, CanvasWorkflowRun } from '../workflow'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import CreativeCanvasActions from './CreativeCanvasActions.vue'
 import CreativeCanvasAgent from './CreativeCanvasAgent.vue'
 import CreativeCanvasLibraries from './CreativeCanvasLibraries.vue'
+import CreativeCanvasStoryboard from './CreativeCanvasStoryboard.vue'
+import CreativeCanvasVideoSettings from './CreativeCanvasVideoSettings.vue'
+import CreativeCanvasQuickGenerate from './CreativeCanvasQuickGenerate.vue'
 import { fileToDataUrl } from './image-studio-utils'
 
 const CreativeCanvasViewport = defineAsyncComponent(() => import('./CreativeCanvasViewport.vue'))
 const CreativeCanvasDirector = defineAsyncComponent(() => import('./CreativeCanvasDirector.vue'))
 
-type LibraryView = 'projects' | 'materials'
+type LibraryView = 'projects' | 'materials' | 'quick'
 type HistoryDirection = 'undo' | 'redo'
 type ImageTarget = { projectId: string; nodeId: string }
 type VisibleResource = CanvasResource & { src: string }
 type AudioForm = ImageTarget & { text: string; model: string; voice: StudioSpeechVoice }
+type VideoForm = ImageTarget & { sourceId: string; lastFrameId: string; referenceIds: string[]; videoReferenceIds: string[]; prompt: string; model: string; settings: CanvasVideoSettings }
 
 const props = defineProps<{
   providers: ProvidersConfig | null
   tasks: ImageStudioTask[]
   tasksLoaded: boolean
   imageSettingsOpen: boolean
+  queueOpen?: boolean
 }>()
 const emit = defineEmits<{
   (event: 'image-settings', target: ImageTarget, node: CanvasNode, inputs: string[]): void
   (event: 'retry-image', id: string): void
   (event: 'queue-image', target: ImageTarget, request: ImageStudioGenerateRequest): void
+  (event: 'queue-quick-image', request: ImageStudioGenerateRequest): void
   (event: 'close-image-settings'): void
 }>()
 defineSlots<{
-  queue(): unknown
+  queue(props: { mediaTasks: StudioMediaTask[]; retryVideo: (id: string) => Promise<void> }): unknown
   materials(props: {
     assets: StudioMediaAsset[]
     picker: boolean
+    referencePicker?: boolean
     importAssets?: () => void
     useAsset?: (asset: StudioMediaAsset) => void
+    useImage?: (image: ImageLibraryItem) => void
+    previewAsset?: (asset: StudioMediaAsset) => void
+    loadImage?: (image: ImageLibraryItem) => void
     removeAsset?: (asset: StudioMediaAsset) => void
     close?: () => void
   }): unknown
   'image-settings'(): unknown
 }>()
 const { locale } = useI18n()
-const { ui: { UiButton, UiButtonGroup, UiIcon, UiInput, UiNativeSelect }, services } = useCanvasHost()
+const { ui: { UiButton, UiButtonGroup, UiIcon, UiInput, UiNativeSelect, UiTextarea }, services } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const labels = computed<Record<CanvasKind, string>>(() => ({
   note: say('便签', 'Note'), image: say('图片', 'Image'), video: say('视频', 'Video'), audio: say('音频', 'Audio'),
@@ -80,8 +97,16 @@ const activeProject = computed(() => projects.value.find(project => project.id =
 const hasOpenProject = computed(() => activeProject.value !== null)
 const libraryView = ref<LibraryView>('projects')
 const assetPickerOpen = ref(false)
-const videoMaterials = ref<CreativeCanvasVideoJob[]>([])
+const videoJobs = ref<CreativeCanvasVideoJob[]>([])
 const audioMaterials = ref<CreativeCanvasAudioAsset[]>([])
+const audioJobs = ref<CreativeCanvasAudioJob[]>([])
+const quickPickerOpen = ref(false)
+const quickGenerate = ref<InstanceType<typeof CreativeCanvasQuickGenerate> | null>(null)
+const quickDraftReferences = ref<QuickMediaReference[]>([])
+const quickLibraryImages = ref<QuickMediaPreview[]>([])
+const quickBusy = ref(false)
+const quickError = ref('')
+const quickNotice = ref('')
 const selectedIds = ref<string[]>([])
 const selectedId = ref<string | null>(null)
 const selected = computed(() => activeProject.value?.nodes.find(node => node.id === selectedId.value) ?? null)
@@ -90,8 +115,8 @@ const canGroup = computed(() => selectedIds.value.length > 1 && (!selected.value
 const resources = ref<VisibleResource[]>([])
 const viewport = ref<InstanceType<typeof CreativeCanvasViewport> | null>(null)
 const mainAgent = ref<InstanceType<typeof CreativeCanvasAgent> | null>(null)
-const mainAgentCollapsed = ref(false)
 const workflows = ref(new Map<string, CanvasWorkflowRun>())
+const workflowControllers = new Map<string, AbortController>()
 const activeWorkflow = computed(() => activeId.value ? workflows.value.get(activeId.value) : undefined)
 const nodeAgent = ref<InstanceType<typeof CreativeCanvasAgent> | null>(null)
 const nodeAgentId = ref<string | null>(null)
@@ -111,6 +136,10 @@ const linkRoles = computed(() => [
   { value: 'auto', title: say('自动匹配', 'Automatic') },
   { value: 'reference', title: say('参考', 'Reference') },
   { value: 'first-frame', title: say('首帧', 'First frame') },
+  { value: 'last-frame', title: say('尾帧', 'Last frame') },
+  { value: 'image-reference', title: say('图片参考', 'Image reference') },
+  { value: 'video-reference', title: say('参考视频（兼容模型）', 'Video reference (compatible models)') },
+  { value: 'motion-reference', title: say('运镜参考（本地预览）', 'Motion reference (local preview)') },
   { value: 'style', title: say('风格', 'Style') },
   { value: 'continuation', title: say('延续 / 后续', 'Continuation') },
 ])
@@ -129,19 +158,24 @@ const director = ref<ImageTarget | null>(null)
 const directorState = computed(() => director.value ? findTarget(director.value)?.node.directorState : undefined)
 const storyboard = ref<ImageTarget | null>(null)
 const storyboardNode = computed(() => storyboard.value ? findTarget(storyboard.value)?.node : undefined)
-const storyboardCandidates = computed(() => canvasNodes.value.filter(node => node.kind === 'video' && node.src))
+const storyboardCandidates = computed(() => canvasNodes.value.filter(node => node.kind === 'video'))
 const storyboardItems = computed(() => {
   const target = storyboard.value
-  if (!target) return []
-  return activeProject.value?.edges.filter(edge => edge.role === 'sequence' && edge.to === target.nodeId).flatMap(edge => {
+  const project = activeProject.value
+  if (!target || !project) return []
+  return project.edges.filter(edge => edge.role === 'sequence' && edge.to === target.nodeId).flatMap(edge => {
     const node = canvasNodes.value.find(item => item.id === edge.from)
-    return node ? [{ edge, node }] : []
-  }) ?? []
+    if (!node || node.kind !== 'video') return []
+    const { sourceId, lastFrameId, referenceIds } = canvasVideoInputs(project, node)
+    const findNode = (id: string) => canvasNodes.value.find(item => item.id === id)
+    return [{ edge, node, first: findNode(sourceId), last: findNode(lastFrameId), references: referenceIds.flatMap(id => findNode(id) ?? []), videoReferences: providerVideoReferencesFor(project, node.id), motionReferences: motionReferencesFor(node.id) }]
+  })
 })
-const storyboardSelection = ref('')
-const videoForm = ref<{ projectId: string; nodeId: string; sourceId: string; prompt: string; model: string; duration: number } | null>(null)
+const videoForm = ref<VideoForm | null>(null)
 const audioForm = ref<AudioForm | null>(null)
-const busy = ref(false)
+const submittingVideos = reactive(new Set<string>())
+const retryingVideos = new Map<string, Promise<void>>()
+const busy = computed(() => Boolean(videoForm.value && submittingVideos.has(videoForm.value.nodeId)))
 const historyByProject = shallowReactive(new Map<string, Record<HistoryDirection, CanvasProject[]>>())
 const activeHistory = computed(() => activeId.value ? historyByProject.get(activeId.value) : undefined)
 let timer: ReturnType<typeof setInterval> | undefined
@@ -162,9 +196,38 @@ const canvasNodes = computed(() => (activeProject.value?.nodes ?? []).map(node =
 }))
 const assetEntries = computed<StudioMediaAsset[]>(() => [
   ...resources.value.map(resource => ({ id: resource.id, title: resource.title, src: resource.src, kind: resourceKind(resource.mime), origin: 'imported' as const })),
-  ...videoMaterials.value.flatMap(job => job.src ? [{ id: job.id, title: videoMaterialTitle(job), src: job.src, kind: 'video' as const, origin: 'generated' as const }] : []),
+  ...videoJobs.value.flatMap(job => job.status === 'success' && job.src ? [{ id: job.id, title: videoMaterialTitle(job), src: job.src, kind: 'video' as const, origin: 'generated' as const }] : []),
   ...audioMaterials.value.map(asset => ({ ...asset, title: asset.title || say('生成音频', 'Generated audio'), kind: 'audio' as const, origin: 'generated' as const }))
 ])
+const quickReferenceAssets = computed(() => assetEntries.value.filter(asset => asset.kind === 'image'))
+const mediaTasks = computed<StudioMediaTask[]>(() => {
+  const audioSources = new Map(audioMaterials.value.map(asset => [asset.id, asset.src]))
+  return [
+    ...videoJobs.value.map(job => ({ ...job, kind: 'video' as const, title: videoMaterialTitle(job) })),
+    ...audioJobs.value.map(job => ({ ...job, kind: 'audio' as const, title: job.title || labels.value.audio, src: audioSources.get(job.id) })),
+  ]
+})
+const quickPreviewAssets = computed<QuickMediaPreview[]>(() => {
+  const imageTasks = props.tasks.flatMap<QuickMediaPreview>(task => task.entries.length
+    ? task.entries.map(entry => quickImagePreview(entry, task.request))
+    : task.status === 'queued' || task.status === 'running' || task.status === 'error'
+      ? [{ id: task.id, title: task.label || say('图片生成任务', 'Image generation'), src: task.request.inputImages?.[0] ?? '', kind: 'image', status: task.status, error: task.error, generation: quickImageGeneration(task.request) }]
+      : [])
+  const imageTaskIds = new Set(imageTasks.map(preview => preview.id))
+  const libraryImages = quickLibraryImages.value.filter(image => !imageTaskIds.has(image.id))
+  const videos = videoJobs.value.map<QuickMediaPreview>(job => ({
+    id: job.id, title: videoMaterialTitle(job), src: job.src ?? '', kind: 'video', status: job.status, error: job.error,
+    generation: job.generation && job.providerId && job.model ? { kind: 'video', providerId: job.providerId, model: job.model, ...job.generation } : undefined,
+  }))
+  const audioById = new Map(audioMaterials.value.map(asset => [asset.id, asset]))
+  const audio = audioJobs.value.map<QuickMediaPreview>(job => {
+    const asset = audioById.get(job.id)
+    audioById.delete(job.id)
+    return asset ? quickAudioPreview(asset) : { id: job.id, title: job.title || labels.value.audio, src: '', kind: 'audio', status: job.status, error: job.error }
+  })
+  for (const asset of audioById.values()) audio.push(quickAudioPreview(asset))
+  return [...imageTasks, ...libraryImages, ...videos, ...audio]
+})
 const enabledProviders = computed(() => {
   const config = props.providers
   if (!config) return []
@@ -173,24 +236,24 @@ const enabledProviders = computed(() => {
   return providers.length ? providers : config.providers
 })
 const videoOptions = computed(() => generationModels(enabledProviders.value, 'videoGeneration'))
-const videoSources = computed(() => canvasNodes.value.filter(node => node.kind === 'image' && (node.src || node.assetId)))
-const videoSourcePreview = computed(() => videoSources.value.find(node => node.id === videoForm.value?.sourceId)?.src)
+const videoSources = computed(() => canvasNodes.value.filter(node => node.kind === 'image'))
+const videoMotionReferences = computed(() => videoForm.value ? motionReferencesFor(videoForm.value.nodeId) : [])
+const videoReferenceVideos = computed(() => videoForm.value ? referenceVideoNodesFor(videoForm.value.nodeId) : [])
 const audioOptions = computed(() => generationModels(enabledProviders.value, 'audioGeneration'))
+const imageGenerationModels = computed(() => generationModels(enabledProviders.value, 'imageGeneration'))
+const imageEditModels = computed(() => generationModels(enabledProviders.value, 'imageEditing'))
 const agentLanguageModels = computed(() => {
   const config = props.providers
   return buildCanvasLanguageModelOptions(config ? { ...config, providers: enabledProviders.value } : null)
 })
 const agentImageModels = computed<StudioModelOption[]>(() => {
-  const generated = generationModels(enabledProviders.value, 'imageGeneration')
-  const editable = generationModels(enabledProviders.value, 'imageEditing')
   const options = new Map<string, StudioModelOption>()
-  for (const model of generated) options.set(model.value, { ...model, label: `${model.label} · ${say('生成', 'generate')}` })
-  for (const model of editable) {
+  for (const model of imageGenerationModels.value) options.set(model.value, { ...model, label: `${model.label} · ${say('生成', 'generate')}` })
+  for (const model of imageEditModels.value) {
     if (!options.has(model.value)) options.set(model.value, { ...model, label: `${model.label} · ${say('编辑', 'edit')}` })
   }
   return [...options.values()]
 })
-const imageEditModels = computed(() => generationModels(enabledProviders.value, 'imageEditing'))
 
 async function downscaleAgentImage (dataUrl: string): Promise<string | null> {
   if (!dataUrl.startsWith('data:image/')) return null
@@ -272,7 +335,8 @@ function save () {
 }
 
 function pushSnapshot (stack: CanvasProject[], project: CanvasProject): CanvasProject[] {
-  return [...stack.slice(-19), JSON.parse(JSON.stringify(project)) as CanvasProject]
+  const editable = { ...project, conversation: undefined, agentPermission: undefined }
+  return [...stack.slice(-19), JSON.parse(JSON.stringify(editable)) as CanvasProject]
 }
 
 function mutate (project: CanvasProject, edit: () => void, undoable = true) {
@@ -287,7 +351,7 @@ function mutate (project: CanvasProject, edit: () => void, undoable = true) {
 }
 
 function restoreHistory (direction: HistoryDirection) {
-  if (busy.value) return
+  if (busy.value || activeWorkflow.value?.state === 'planning' || activeWorkflow.value?.state === 'running') return
   const project = activeProject.value
   const history = activeHistory.value
   const snapshot = history?.[direction].at(-1)
@@ -308,6 +372,8 @@ function restoreHistory (direction: HistoryDirection) {
   }
   snapshot.revision = project.revision + 1
   snapshot.updatedAt = new Date().toISOString()
+  snapshot.conversation = project.conversation
+  snapshot.agentPermission = project.agentPermission
   projects.value.splice(projects.value.indexOf(project), 1, snapshot)
   selectMany(selectedIds.value.filter(id => snapshot.nodes.some(node => node.id === id)), selectedId.value ?? undefined)
   closeInspector()
@@ -328,8 +394,8 @@ function closeProject () {
 }
 
 function pickLocalAssets () {
-  if (!activeProject.value) return
-  assetPickerOpen.value = true
+  if (activeProject.value) assetPickerOpen.value = true
+  else if (libraryView.value !== 'quick') return
   importInput.value?.click()
 }
 
@@ -379,6 +445,7 @@ function renameProject (id: string, title: string) {
 }
 
 function removeProject (id: string) {
+  stopWorkflow(id)
   if (activeId.value === id) closeProject()
   projects.value = projects.value.filter(project => project.id !== id)
   historyByProject.delete(id)
@@ -386,7 +453,7 @@ function removeProject (id: string) {
   save()
 }
 
-function addNode (kind: CanvasKind, fields: Partial<CanvasNode> = {}, sourceId?: string, role = 'reference', at?: Point, connections?: AgentConnection[]): CanvasNode | undefined {
+function addNode (kind: CanvasKind, fields: Partial<CanvasNode> = {}, sourceId?: string, role = 'reference', at?: Point): CanvasNode | undefined {
   const project = activeProject.value
   if (!project) return
   const source = sourceId ? project.nodes.find(node => node.id === sourceId) : undefined
@@ -402,12 +469,6 @@ function addNode (kind: CanvasKind, fields: Partial<CanvasNode> = {}, sourceId?:
   mutate(project, () => {
     project.nodes.push(node)
     if (source) project.edges.push({ id: crypto.randomUUID(), from: source.id, to: node.id, role })
-    for (const connection of connections ?? []) {
-      if (project.edges.some(edge => edge.from === connection.sourceId && edge.to === node.id && edge.role === connection.role)) continue
-      if (connection.role === 'first-frame') project.edges = project.edges.filter(edge => edge.role !== connection.role || edge.to !== node.id)
-      project.edges.push({ id: crypto.randomUUID(), from: connection.sourceId, to: node.id, role: connection.role })
-      if ((connection.role === 'first-frame' || connection.role === 'image-reference') && !node.sourceId) node.sourceId = connection.sourceId
-    }
   })
   selectMany([node.id], node.id)
   if (!at) void nextTick(() => viewport.value?.focus(node.id))
@@ -439,6 +500,7 @@ function changeGroup (ungroup: boolean) {
 }
 
 function closeInspector () {
+  viewport.value?.stopVideoPlayback()
   editor.value = null
   storyboard.value = null
   preview.value = null
@@ -447,9 +509,8 @@ function closeInspector () {
   emit('close-image-settings')
 }
 
-function toggleMainAgent () {
-  mainAgentCollapsed.value = !mainAgentCollapsed.value
-  if (!mainAgentCollapsed.value) mainAgent.value?.focusInput()
+function focusMainAgent () {
+  mainAgent.value?.focusInput()
 }
 
 function openNodeAgent (id: string | null = selectedId.value, focus = false) {
@@ -476,10 +537,15 @@ function focusRevealedNodeAgent () {
 
 watch(nodeAgentPosition, focusRevealedNodeAgent, { flush: 'post' })
 
-function edgeRole (from: CanvasNode, to: CanvasKind) {
+function edgeRole (from: CanvasNode, to: CanvasKind, target?: CanvasNode) {
   if (from.kind === 'audio' && (to === 'video' || to === 'sequence')) return 'narration'
   if (from.kind === 'image' && to === 'video' && (from.src || from.assetId)) return 'first-frame'
   if (from.kind === 'video' && to === 'sequence') return 'sequence'
+  if (from.kind === 'video' && to === 'video' && (from.src || from.assetId)) {
+    const targetSupportsVideoReference = target ? supportsNodeVideoReference(target) : videoOptions.value.some(option => option.videoReferenceInput)
+    if (targetSupportsVideoReference && isProviderVideoReference(from)) return 'video-reference'
+    return 'motion-reference'
+  }
   if (from.kind === 'image' && to === 'image' && (from.src || from.assetId)) return 'image-reference'
   return 'reference'
 }
@@ -487,7 +553,7 @@ function edgeRole (from: CanvasNode, to: CanvasKind) {
 function connectPorts (fromId: string, toId: string) {
   const from = activeProject.value?.nodes.find(node => node.id === fromId)
   const to = activeProject.value?.nodes.find(node => node.id === toId)
-  if (from && to) connect(from.id, to.id, edgeRole(from, to.kind))
+  if (from && to) connect(from.id, to.id, edgeRole(from, to.kind, to))
 }
 
 function addNodeImageReference (sourceId: string) {
@@ -587,17 +653,34 @@ function moveNodes (positions: Array<{ id: string; x: number; y: number }>) {
 
 function connect (from: string, to: string, role: string) {
   const project = activeProject.value
-  if (!project || from === to || ![from, to].every(id => project.nodes.some(node => node.id === id))) return
+  if (project) connectInProject(project, from, to, role)
+}
+
+function connectInProject (project: CanvasProject, from: string, to: string, role: string) {
+  const source = project.nodes.find(node => node.id === from)
+  const target = project.nodes.find(node => node.id === to)
+  if (from === to || !source || !target) return
+  if (role === 'motion-reference' && (source.kind !== 'video' || target.kind !== 'video')) {
+    alert.value = say('运镜参考只能连接两个视频节点。', 'Motion references connect two video nodes.')
+    return
+  }
+  if (role === 'video-reference' && (source.kind !== 'video' || target.kind !== 'video' ||
+      !isProviderVideoReference(source) || (target.providerId && source.providerId !== target.providerId) || !supportsNodeVideoReference(target))) {
+    alert.value = say('只有兼容模型可以连入已完成的供应商视频参考。', 'Only compatible models can accept completed provider video references.')
+    return
+  }
   if (project.edges.some(edge => edge.from === from && edge.to === to && edge.role === role)) return
   mutate(project, () => {
-    if (role === 'first-frame') project.edges = project.edges.filter(edge => edge.role !== role || edge.to !== to)
+    if (role === 'first-frame' || role === 'last-frame') project.edges = project.edges.filter(edge => edge.role !== role || edge.to !== to)
     project.edges.push({ id: crypto.randomUUID(), from, to, role })
-    if (role === 'first-frame' || role === 'image-reference') {
-      const target = project.nodes.find(node => node.id === to)!
+    if (role === 'first-frame' || role === 'last-frame' || role === 'image-reference') {
       if (role === 'first-frame') {
         target.sourceId = from
         if (videoForm.value?.nodeId === to) videoForm.value.sourceId = from
-      } else target.sourceId ??= from
+      } else if (role === 'last-frame') {
+        if (videoForm.value?.nodeId === to) videoForm.value.lastFrameId = from
+      } else if (target.kind === 'image') target.sourceId ??= from
+      else if (videoForm.value?.nodeId === to && !videoForm.value.referenceIds.includes(from)) videoForm.value.referenceIds.push(from)
     }
   })
 }
@@ -619,51 +702,11 @@ function removeEdge (id: string) {
         videoForm.value.sourceId = project.edges.find(item => item.to === edge.to && item.role === 'first-frame')?.from ?? ''
       }
     }
+    if (videoForm.value?.nodeId === edge.to && edge.role === 'last-frame') videoForm.value.lastFrameId = ''
+    if (videoForm.value?.nodeId === edge.to && edge.role === 'image-reference') {
+      videoForm.value.referenceIds = videoForm.value.referenceIds.filter(id => id !== edge.from)
+    }
   })
-}
-
-function canApplyAgentConnections (connections: AgentConnection[]): boolean {
-  if (connections.some(connection => !activeProject.value?.nodes.some(node => node.id === connection.sourceId))) {
-    alert.value = say('连线来源已不存在，请重新请求 Agent。', 'A connection source no longer exists. Ask the Agent again.')
-    return false
-  }
-  if (connections.filter(connection => connection.role === 'first-frame').length > 1) {
-    alert.value = say('一条视频只能有一个首帧来源；请重新请求 Agent 并为其余来源选择参考关系。', 'A video can have only one first-frame source. Ask the Agent to use reference links for the other sources.')
-    return false
-  }
-  return true
-}
-
-function positionForAgentTarget (connections: AgentConnection[], sourceId?: string): Point | undefined {
-  const project = activeProject.value
-  const sourceIds = [...new Set([...connections.map(connection => connection.sourceId), ...(sourceId ? [sourceId] : [])])]
-  const sources = project?.nodes.filter(node => sourceIds.includes(node.id)) ?? []
-  if (!sources.length) return undefined
-  return {
-    x: Math.max(...sources.map(node => node.x + node.width)) + 96,
-    y: sources.reduce((sum, node) => sum + node.y + node.height / 2, 0) / sources.length - 90,
-  }
-}
-
-function agentCreate (kind: CanvasKind, title: string, text: string, sourceId?: string, connections?: AgentConnection[]) {
-  const links = connections?.length ? connections : []
-  if (links.length && !canApplyAgentConnections(links)) return
-  if (links.filter(connection => connection.role === 'first-frame').length > 1) {
-    alert.value = say('一条视频只能有一个首帧来源；请重新请求 Agent 并为其余来源选择参考关系。', 'A video can have only one first-frame source. Ask the Agent to use reference links for the other sources.')
-    return
-  }
-  const legacySource = links.length ? undefined : sourceId
-  const source = legacySource ? activeProject.value?.nodes.find(node => node.id === legacySource) : undefined
-  const role = source ? edgeRole(source, kind) : 'reference'
-  const node = addNode(
-    kind,
-    { title, text, sourceId: source && (role === 'first-frame' || role === 'image-reference') ? source.id : undefined },
-    source?.id,
-    role,
-    links.length ? positionForAgentTarget(links) : undefined,
-    links,
-  )
-  if (node && links.length) void nextTick(() => viewport.value?.focus(node.id))
 }
 
 function workflowModels (kind: CanvasGenerationStep['kind'], editing: boolean) {
@@ -671,115 +714,285 @@ function workflowModels (kind: CanvasGenerationStep['kind'], editing: boolean) {
     : kind === 'video' ? videoOptions.value : audioOptions.value
 }
 
-function stageWorkflow (response: AgentResponseV1) {
+function placeAgentNode (project: CanvasProject, center: Point, kind: CanvasKind, fields: Partial<CanvasNode>, sourceId?: string, role?: string) {
+  const source = project.nodes.find(node => node.id === sourceId)
+  const node = createNode(kind, fields.title || labels.value[kind], source
+    ? { x: source.x + source.width + 105, y: source.y }
+    : { x: center.x - 150, y: center.y - 100 }, fields)
+  for (const other of [...project.nodes].sort((first, second) => first.y - second.y)) {
+    if (other.x < node.x + node.width + 36 && other.x + other.width + 36 > node.x &&
+      other.y < node.y + node.height + 36 && other.y + other.height + 36 > node.y) node.y = other.y + other.height + 36
+  }
+  mutate(project, () => {
+    project.nodes.push(node)
+    if (source && role) project.edges.push({ id: crypto.randomUUID(), from: source.id, to: node.id, role })
+  })
+  return node
+}
+
+async function searchAgentAssets (query: string, kind?: CanvasToolAsset['kind']): Promise<CanvasToolAsset[]> {
+  const [images] = await Promise.all([
+    !kind || kind === 'image' ? services.queryImageLibrary?.({ folder: '*', search: query || undefined, limit: 12 }).catch(() => undefined) : undefined,
+    !kind || kind === 'video' ? pollVideo(true) : undefined,
+    !kind || kind === 'audio' ? refreshAudio(true) : undefined,
+  ])
+  const term = query.toLocaleLowerCase()
+  const local = assetEntries.value.filter(asset => (!kind || asset.kind === kind) && (!term || asset.title.toLocaleLowerCase().includes(term)))
+    .map((asset): CanvasToolAsset => ({ kind: asset.kind, title: asset.title, fields: asset.origin === 'imported'
+      ? { assetId: asset.id, mime: resources.value.find(resource => resource.id === asset.id)?.mime }
+      : { src: asset.src, mime: asset.kind === 'video' ? 'video/mp4' : 'audio/mpeg' } }))
+  const library = (images?.items ?? []).map((image): CanvasToolAsset => ({ kind: 'image', title: image.prompt.trim().slice(0, 100) || labels.value.image,
+    fields: { assetId: image.id, src: image.fullUrl, mime: 'image/*', prompt: image.prompt } }))
+  return [...local, ...library].slice(0, 12)
+}
+
+function operationLabel (name: CanvasAgentToolName | string) {
+  const names: Record<CanvasAgentToolName, string> = {
+    canvas_read_graph: say('查看画布', 'Read canvas'), canvas_search_assets: say('搜索素材库', 'Search assets'),
+    canvas_use_asset: say('引用素材', 'Use asset'), canvas_create_node: say('创建节点', 'Create node'),
+    canvas_prepare_media: say('配置生成节点', 'Prepare media node'),
+    canvas_connect: say('连接节点', 'Connect nodes'), canvas_update_node: say('更新节点', 'Update node'),
+    canvas_set_director: say('布置导演场景', 'Stage director scene'), canvas_record_director_keyframe: say('记录导演关键帧', 'Record director keyframe'),
+    canvas_capture_frame: say('添加构图帧', 'Add camera frame'), canvas_capture_motion: say('添加运镜动画', 'Add motion animation'),
+  }
+  return names[name as CanvasAgentToolName] ?? name
+}
+
+function logOperation (turn: CanvasConversationTurn, id: string, label: string) {
+  turn.operations ??= []
+  turn.operations.push({ id, label, state: 'running', startedAt: Date.now() })
+  return turn.operations[turn.operations.length - 1]
+}
+
+function completeOperation (operation: CanvasWorkflowOperation, state: 'done' | 'error', detail?: string) {
+  Object.assign(operation, { state, detail, endedAt: Date.now() })
+  if (!workbenchDisposed) save()
+}
+
+function setAgentPermission (mode: CanvasAgentPermission) {
   const project = activeProject.value
-  if (!project || project.id !== response.projectId || activeWorkflow.value?.state === 'running' || activeWorkflow.value?.state === 'review') return
+  if (!project || (mode !== 'review' && mode !== 'auto')) return
+  project.agentPermission = mode
+  save()
+}
+
+async function runAgent (request: CanvasAgentRequest) {
+  const project = activeProject.value
+  const existing = activeWorkflow.value
+  if (!project || project.id !== request.projectId || (existing && ['planning', 'review', 'running'].includes(existing.state))) return
+  const permission = project.agentPermission ?? DEFAULT_CANVAS_AGENT_PERMISSION
+  const controller = new AbortController()
+  workflowControllers.set(project.id, controller)
+  const workflow = reactive<CanvasWorkflowRun>({ id: request.id, scope: request.scope, selectedId: request.selectedId,
+    state: 'planning', totalNodes: 0, completed: 0, failed: 0, unavailable: 0, steps: [] })
+  const selectedNode = request.scope === 'node' ? project.nodes.find(node => node.id === request.selectedId) : undefined
+  project.conversation ??= []
+  project.conversation.push({ id: request.id, prompt: request.prompt, scope: selectedNode?.title })
+  workflows.value.set(project.id, workflow)
+  save()
+  const turn = project.conversation.at(-1)!
+  const created = new Set<string>()
+  const drafts = new Set<string>()
+  const catalog = new Map<string, CanvasToolAsset>()
+  const center = viewport.value?.center() ?? { x: 0, y: 0 }
+  const isLive = () => !controller.signal.aborted && !workbenchDisposed && workflows.value.get(project.id) === workflow && projects.value.includes(project)
   try {
-    const center = viewport.value?.center() ?? { x: 0, y: 0 }
-    const plan = buildCanvasWorkflow(project, response.actions, center, labels.value, workflowModels)
-    if (!plan.nodes.length) {
-      const selection = response.actions.find(action => action.type === 'select')
-      if (selection) selectNode(selection.id, true)
-      return
-    }
-    mutate(project, () => {
-      project.nodes.push(...plan.nodes)
-      project.edges.push(...plan.edges)
+    if (!services.runCreativeCanvasAgent) throw new Error(say('画布 Agent 接口不可用。', 'The canvas Agent is unavailable.'))
+    const result = await services.runCreativeCanvasAgent(request, async event => {
+      if (!isLive() || workflow.state !== 'planning') return { error: 'This canvas Agent run is no longer active.' }
+      if (event.type === 'tool-error') {
+        const operation = logOperation(turn, crypto.randomUUID(), operationLabel(event.name))
+        completeOperation(operation, 'error', event.error)
+        return
+      }
+      const { call } = event
+      const operation = logOperation(turn, call.id, operationLabel(call.name))
+      const previousSize = created.size
+      try {
+        const output = await executeCanvasTool(call, {
+          project, drafts, created, catalog,
+          models: kind => kind === 'image' ? agentImageModels.value : workflowModels(kind, false),
+          search: searchAgentAssets,
+          create: (kind, fields, source, role) => placeAgentNode(project, center, kind, fields, source, role),
+          connect: (from, to, role) => connectInProject(project, from, to, role),
+          change: edit => mutate(project, edit),
+        })
+        if (!isLive()) return { error: 'This canvas Agent run is no longer active.' }
+        if (typeof output.nodeId === 'string') operation.nodeId = output.nodeId
+        const detail = typeof output.title === 'string' ? output.title
+          : Array.isArray(output.assets) ? say(`找到 ${output.assets.length} 项素材`, `${output.assets.length} assets found`)
+            : Array.isArray(output.nodes) ? say(`读取 ${output.nodes.length} 个节点`, `${output.nodes.length} nodes read`) : undefined
+        completeOperation(operation, 'done', detail)
+        workflow.totalNodes = created.size
+        if (created.size > previousSize && operation.nodeId && activeId.value === project.id) {
+          void nextTick(() => {
+            if (activeId.value !== project.id) return
+            const dock = stage.value?.querySelector<HTMLElement>('.canvas-project-agent')
+            viewport.value?.frameNodes([...created].slice(-4), (dock?.offsetHeight ?? 0) + 18)
+          })
+        }
+        return output
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        if (isLive()) completeOperation(operation, 'error', detail)
+        return { error: detail, reported: true }
+      }
     })
-    workflows.value.set(project.id, {
-      state: plan.unavailable.length ? 'blocked' : plan.steps.length ? 'review' : 'done',
-      steps: plan.steps, totalNodes: plan.nodes.length, unavailable: plan.unavailable.length, completed: 0, failed: 0,
+    if (!isLive()) return
+    if (!result.ok) throw new Error(result.error)
+    turn.reply = result.answer || say('已完成画布规划。', 'Canvas planning completed.')
+    save()
+    workflow.steps = [...drafts].flatMap(id => {
+      const node = project.nodes.find(item => item.id === id)
+      return (node && canvasDraftStep(project, node, workflowModels)) || []
     })
-    const stagedIds = plan.nodes.map(node => node.id)
-    selectMany(stagedIds)
-    void nextTick(() => {
-      if (activeProject.value?.id !== project.id) return
-      const dock = stage.value?.querySelector<HTMLElement>('.canvas-project-agent')
-      viewport.value?.frameNodes(stagedIds, (dock?.offsetHeight ?? 0) + 32)
-    })
+    workflow.unavailable = workflow.steps.filter(step => step.issue).length
+    if (!workflow.steps.length) workflow.state = 'done'
+    else if (permission === 'auto') await generateWorkflow(project.id, turn, workflow, controller, 3)
+    else workflow.state = 'review'
   } catch (error) {
-    alert.value = error instanceof Error ? error.message : String(error)
+    if (!isLive()) return
+    turn.error = error instanceof Error ? error.message : String(error)
+    save()
+    workflow.state = 'blocked'
+  } finally {
+    if (workflow.state !== 'review' && workflowControllers.get(project.id) === controller) workflowControllers.delete(project.id)
   }
 }
 
-function workflowStepDetails (projectId: string, step: CanvasGenerationStep) {
-  const binding = findTarget({ projectId, nodeId: step.nodeId })
-  const option = workflowModels(step.kind, step.inputs.length > 0).find(model => model.value === step.model)
-  if (!binding || !option || binding.node.kind !== step.kind || binding.node.prompt !== step.prompt ||
-      binding.node.providerId !== option.providerId || binding.node.model !== option.model || binding.node.jobId ||
-      binding.node.status === 'running' || binding.node.status === 'queued') return
-  const incoming = canvasImageReferences(binding.project, binding.node)
-  if (incoming.length !== step.inputs.length || incoming.some((source, index) => source.id !== step.inputs[index])) return
-  return { ...binding, option }
+function workflowStepDetails (target: ImageTarget, step: CanvasRuntimeStep) {
+  const binding = findTarget(target)
+  if (!binding || binding.node.jobId || binding.node.src || binding.node.assetId) return
+  const current = canvasDraftStep(binding.project, binding.node, workflowModels)
+  if (JSON.stringify(current) !== JSON.stringify(step)) return
+  return binding
 }
 
-async function waitForWorkflowJob (target: ImageTarget, jobId: string) {
+async function waitForWorkflowJob (target: ImageTarget, jobId: string, signal: AbortSignal) {
   const deadline = Date.now() + 30 * 60_000
-  while (!workbenchDisposed && Date.now() < deadline) {
+  while (!workbenchDisposed && !signal.aborted && Date.now() < deadline) {
     const node = findTarget(target)?.node
-    if (!node || node.jobId !== jobId || node.status === 'error') return false
-    if (node.status === 'success') return Boolean(node.src || node.assetId)
+    if (!node || node.jobId !== jobId || node.status === 'error') throw new Error(node?.error || say('生成任务已中断。', 'The generation job was interrupted.'))
+    if (node.status === 'success' && (node.src || node.assetId)) return
     await new Promise(resolve => setTimeout(resolve, 400))
   }
-  return false
+  signal.throwIfAborted()
+  throw new Error(say('等待生成超时。', 'Timed out waiting for generation.'))
 }
 
-async function runWorkflowStep (projectId: string, step: CanvasGenerationStep): Promise<boolean> {
-  const details = workflowStepDetails(projectId, step)
-  if (!details) return false
+async function runWorkflowStep (projectId: string, step: CanvasRuntimeStep, signal: AbortSignal) {
   const target = { projectId, nodeId: step.nodeId }
-  const api = services
+  signal.throwIfAborted()
+  if (step.issue) throw new Error(step.issue === 'model' ? step.issueDetail || say('缺少可用的生成模型。', 'No compatible generation model.')
+    : step.issue === 'prompt' ? say('提示词太长。', 'The prompt is too long.') : say('请检查该节点的素材连线。', 'Check this node’s media inputs.'))
+  const details = workflowStepDetails(target, step)
+  if (!details) throw new Error(say('节点已更改，保留草稿。', 'The node changed; its draft was kept.'))
+  const stillApproved = () => !signal.aborted && !workbenchDisposed && Boolean(workflowStepDetails(target, step))
+  if (step.kind === 'capture' && step.capture) {
+    const { renderDirectorAnimation, renderDirectorFrame } = await import('../director-render')
+    const { frame, state } = step.capture
+    signal.throwIfAborted()
+    const blob = frame === 'motion' ? await renderDirectorAnimation(state, { signal }) : await renderDirectorFrame(state, frame)
+    if (!stillApproved()) throw new Error(say('导演镜头已更改或停止。', 'The director shot changed or was stopped.'))
+    const resource = await storeDirectorCapture(blob, details.node.title, frame === 'motion' ? 'video' : 'image')
+    if (!stillApproved()) throw new Error(say('导演镜头已更改或停止。', 'The director shot changed or was stopped.'))
+    mutate(details.project, () => Object.assign(details.node, { assetId: resource.id, mime: resource.mime, status: 'success' }), false)
+    return
+  }
   if (step.kind === 'image') {
-    if (!api?.generateStudioImage) return false
-    const inputs: string[] = []
-    for (const id of step.inputs) {
+    const option = workflowModels('image', step.inputs.length > 0).find(model => model.value === step.model)
+    if (!services.generateStudioImage || !option) throw new Error(say('图片生成不可用。', 'Image generation is unavailable.'))
+    const inputs = await Promise.all(step.inputs.map(async id => {
       const source = details.project.nodes.find(node => node.id === id)
       const data = source && await imageData(source)
-      if (!data) return false
-      inputs.push(data)
-    }
-    if (!workflowStepDetails(projectId, step) || workbenchDisposed) return false
+      if (!data) throw new Error(say(`参考图不可用：${source?.title ?? id}`, `Reference image unavailable: ${source?.title ?? id}`))
+      return data
+    }))
+    if (!stillApproved()) throw new Error(say('图片节点已更改或停止。', 'The image draft changed or was stopped.'))
     emit('queue-image', target, {
-      providerId: details.option.providerId, model: details.option.model, prompt: step.prompt,
+      providerId: option.providerId, model: option.model, prompt: step.prompt,
       mode: inputs.length ? 'edit' : 'generate', size: '1024x1024', n: 1,
       ...(inputs.length ? { inputImages: inputs } : {}),
     })
-  } else if (step.kind === 'video') {
-    await submitVideo({ ...target, sourceId: step.inputs[0], prompt: step.prompt, model: step.model, duration: 5 },
-      () => Boolean(!workbenchDisposed && workflowStepDetails(projectId, step)))
-  } else {
-    await submitAudio({ ...target, text: step.prompt, model: step.model, voice: STUDIO_SPEECH_VOICES[0] })
+  } else if (step.kind === 'video' && step.video) {
+    const { sourceId, lastFrameId, referenceIds, videoReferenceIds, ...settings } = step.video
+    await submitVideo({ ...target, sourceId, lastFrameId, referenceIds, videoReferenceIds, settings, prompt: step.prompt, model: step.model }, stillApproved)
+  } else if (step.kind === 'audio') {
+    void submitAudio({ ...target, text: step.prompt, model: step.model, voice: STUDIO_SPEECH_VOICES[0] })
   }
   const jobId = findTarget(target)?.node.jobId
-  return jobId ? waitForWorkflowJob(target, jobId) : false
+  if (!jobId) throw new Error(findTarget(target)?.node.error || say('未能启动生成任务。', 'The generation job could not start.'))
+  await waitForWorkflowJob(target, jobId, signal)
 }
 
-async function approveWorkflow () {
+async function generateWorkflow (projectId: string, turn: CanvasConversationTurn, workflow: CanvasWorkflowRun, controller: AbortController, concurrency: number) {
+  workflow.state = 'running'
+  const running = new Map<string, CanvasWorkflowOperation>()
+  await executeCanvasSteps(workflow.steps, concurrency, step => runWorkflowStep(projectId, step, controller.signal), (step, state, detail) => {
+    const kind = step.kind === 'capture' ? step.capture?.frame === 'motion' ? 'video' : 'image' : step.kind
+    const title = findTarget({ projectId, nodeId: step.nodeId })?.node.title ?? labels.value[kind]
+    const label = step.capture?.frame === 'motion' ? say('渲染运镜动画', 'Render motion animation')
+      : step.kind === 'capture' ? say('渲染构图帧', 'Render camera frame') : say('生成素材', 'Generate media')
+    const operation = running.get(step.nodeId) ?? logOperation(turn, `generate:${step.nodeId}`, `${label} · ${title}`)
+    operation.nodeId = step.nodeId
+    if (state === 'running') running.set(step.nodeId, operation)
+    else {
+      running.delete(step.nodeId)
+      const progress = detail || (state === 'skipped' ? controller.signal.aborted ? say('已停止。', 'Stopped.') : say('上游素材未就绪。', 'An upstream asset was not available.') : undefined)
+      completeOperation(operation, state === 'done' ? 'done' : 'error', progress)
+      if (state === 'done') workflow.completed += 1
+      else workflow.failed += 1
+    }
+    workflow.current = [...running.values()].map(item => item.label.split(' · ').at(-1)).join(' / ')
+  }, controller.signal)
+  workflow.current = undefined
+  workflow.state = controller.signal.aborted ? 'skipped' : 'done'
+  if (!workbenchDisposed && projects.value.some(item => item.id === projectId)) {
+    const status = controller.signal.aborted ? say('已停止后续生成。', 'Remaining generation stopped.')
+      : say(`生成结果：${workflow.completed} 项完成，${workflow.failed} 项失败或跳过。`, `Generation: ${workflow.completed} completed, ${workflow.failed} failed or skipped.`)
+    turn.reply = [turn.reply, status].filter(Boolean).join('\n\n')
+    save()
+  }
+  if (workflowControllers.get(projectId) === controller) workflowControllers.delete(projectId)
+}
+
+function approveWorkflow () {
   const project = activeProject.value
   const workflow = activeWorkflow.value
-  if (!project || !workflow || workflow.state !== 'review') return
-  if (workflow.steps.some(step => !workflowStepDetails(project.id, step))) {
-    workflow.state = 'blocked'
-    return
-  }
-  workflow.state = 'running'
-  const failed = new Set<string>()
-  for (const step of workflow.steps) {
-    if (workbenchDisposed || workflows.value.get(project.id) !== workflow) break
-    workflow.current = findTarget({ projectId: project.id, nodeId: step.nodeId })?.node.title ?? labels.value[step.kind]
-    const succeeded = !step.inputs.some(id => failed.has(id)) && await runWorkflowStep(project.id, step).catch(() => false)
-    if (succeeded) workflow.completed += 1
-    else {
-      failed.add(step.nodeId)
-      workflow.failed += 1
-    }
-  }
-  workflow.current = undefined
-  workflow.state = 'done'
+  const controller = project ? workflowControllers.get(project.id) : undefined
+  const turn = project?.conversation?.find(item => item.id === workflow?.id)
+  if (!project || workflow?.state !== 'review' || !controller || !turn) return
+  workflow.steps = orderStoryboardSteps(project, workflow.steps.map(step => {
+    const target = findTarget({ projectId: project.id, nodeId: step.nodeId })
+    return (target && canvasDraftStep(project, target.node, workflowModels)) || step
+  }))
+  workflow.unavailable = workflow.steps.filter(step => step.issue).length
+  void generateWorkflow(project.id, turn, workflow, controller, 1)
 }
 
 function skipWorkflow () {
-  if (activeWorkflow.value?.state === 'review') activeWorkflow.value.state = 'skipped'
+  if (activeWorkflow.value?.state === 'review') stopWorkflow()
+}
+
+function stopWorkflow (projectId = activeId.value) {
+  if (!projectId) return
+  const workflow = workflows.value.get(projectId)
+  if (!workflow || !['planning', 'review', 'running'].includes(workflow.state)) return
+  workflowControllers.get(projectId)?.abort()
+  const turn = projects.value.find(project => project.id === projectId)?.conversation?.find(item => item.id === workflow.id)
+  if (workflow.state === 'planning' && workflow.id) {
+    void services.stopCreativeCanvasAgent?.(workflow.id).catch(() => {})
+    if (turn) turn.reply = say('已停止规划，保留已添加的节点。', 'Planning stopped. Existing nodes were kept.')
+    for (const operation of turn?.operations ?? []) {
+      if (operation.state === 'running') Object.assign(operation, { state: 'error', detail: say('已停止。', 'Stopped.'), endedAt: Date.now() })
+    }
+    save()
+  } else if (turn && workflow.state === 'review') {
+    turn.reply = [turn.reply, say('已保留草稿，未提交生成。', 'Drafts kept. No media jobs were submitted.')].filter(Boolean).join('\n\n')
+    save()
+  }
+  workflow.state = 'skipped'
+  workflowControllers.delete(projectId)
 }
 
 function removeSelectedNodes () {
@@ -800,8 +1013,8 @@ function removeSelectedNodes () {
 function duplicateNode (id: string) {
   const node = activeProject.value?.nodes.find(item => item.id === id)
   if (!node) return
-  const { kind, title, text, prompt, mime, assetId, src, directorState, voice } = node
-  addNode(kind, { title: `${title} ${say('副本', 'copy')}`, text, prompt, mime, assetId, src, directorState, voice }, id, 'variant')
+  const { kind, title, text, prompt, mime, assetId, src, directorState, voice, video } = node
+  addNode(kind, { title: `${title} ${say('副本', 'copy')}`, text, prompt, mime, assetId, src, directorState, voice, video }, id, 'variant')
 }
 
 function editNode (id: string) {
@@ -812,6 +1025,7 @@ function editNode (id: string) {
   if (node.kind === 'image') return openImage(id)
   if (node.kind === 'video') { openVideo(id); return }
   if (node.kind === 'audio') { openAudio(id); return }
+  if (node.kind === 'director' || node.kind === 'sequence') { previewNode(id); return }
   closeInspector()
   editor.value = { projectId: project.id, nodeId: id, title: node.title, text: node.text ?? '' }
 }
@@ -819,13 +1033,26 @@ function editNode (id: string) {
 async function focusAndEditNode (id: string) {
   const projectId = activeId.value
   selectNode(id)
-  await editNode(id)
+  const node = activeProject.value?.nodes.find(item => item.id === id)
+  if (node?.kind === 'video' && node.src) previewNode(id)
+  else await editNode(id)
   await nextTick()
   if (activeId.value !== projectId || selectedId.value !== id) return
   viewport.value?.focus(id, {
     left: assetPicker.value ? assetPicker.value.offsetWidth + 32 : undefined,
     right: inspector.value ? inspector.value.offsetWidth + 32 : undefined,
   })
+}
+
+function activateCanvasNode (id: string) {
+  const node = canvasNodes.value.find(item => item.id === id)
+  if (node?.kind === 'video' && node.src) {
+    selectNode(id)
+    playVideoNode(id)
+    return
+  }
+  viewport.value?.stopVideoPlayback()
+  openNodeAgent(id)
 }
 
 function saveEditor () {
@@ -839,14 +1066,26 @@ function saveEditor () {
 
 function previewNode (id: string) {
   const node = canvasNodes.value.find(item => item.id === id)
-  if (node?.kind === 'director' && activeProject.value) director.value = { projectId: activeProject.value.id, nodeId: id }
+  if (node?.kind === 'director' && activeProject.value) {
+    closeInspector()
+    nodeAgentId.value = null
+    director.value = { projectId: activeProject.value.id, nodeId: id }
+  }
   else if (node?.kind === 'sequence' && activeProject.value) {
     closeInspector()
-    storyboardSelection.value = ''
     storyboard.value = { projectId: activeProject.value.id, nodeId: id }
   }
+  else if (node?.kind === 'video' && node.src) playVideoNode(id)
   else if (node?.src) { closeInspector(); preview.value = node }
   else editNode(id)
+}
+
+function playVideoNode (id: string): void {
+  const node = canvasNodes.value.find(item => item.id === id)
+  if (node?.kind !== 'video' || !node.src) return
+  closeInspector()
+  nodeAgentId.value = null
+  viewport.value?.playVideo(id)
 }
 
 function editPreviewImage () {
@@ -856,10 +1095,19 @@ function editPreviewImage () {
   void nextTick(() => editNode(node.id))
 }
 
-function addStoryboardClip () {
-  if (!storyboard.value || !storyboardSelection.value) return
-  connect(storyboardSelection.value, storyboard.value.nodeId, 'sequence')
-  storyboardSelection.value = ''
+function addStoryboardClip (nodeId: string) {
+  if (storyboard.value) connect(nodeId, storyboard.value.nodeId, 'sequence')
+}
+
+function createStoryboardClip () {
+  const node = storyboardNode.value
+  const project = activeProject.value
+  if (!node || !project) return
+  const shotNumber = storyboardItems.value.length + 1
+  const shot = placeAgentNode(project, { x: node.x - 280, y: node.y + 100 }, 'video', {
+    title: say(`镜头 ${shotNumber}`, `Shot ${shotNumber}`), video: { mode: 'frames', duration: 5 },
+  })
+  connect(shot.id, node.id, 'sequence')
 }
 
 function editStoryboardClip (id: string, offset?: number) {
@@ -890,19 +1138,62 @@ function saveDirector (state: string) {
   director.value = null
 }
 
-async function captureDirector (blob: Blob, state: string) {
+function motionReferencesFor (id: string) {
+  const project = activeProject.value
+  return project ? canvasMotionReferences({ nodes: canvasNodes.value, edges: project.edges }, id) : []
+}
+
+function isProviderVideoReference (node: CanvasNode) {
+  return node.kind === 'video' && Boolean(node.jobId && videoJobs.value.find(job => job.id === node.jobId && job.status === 'success' && job.remoteId))
+}
+
+function supportsNodeVideoReference (node: CanvasNode) {
+  if (node.kind !== 'video') return false
+  const model = node.providerId && node.model
+    ? videoOptions.value.find(option => option.providerId === node.providerId && option.model === node.model)
+    : videoOptions.value.find(option => !videoModelIssue(option.model, { mode: 'text' }))
+  return model ? Boolean(model.videoReferenceInput ?? supportsVideoReferenceInput(model.model)) : false
+}
+
+function providerVideoReferencesFor (project: CanvasProject, nodeId: string) {
+  const ids = new Set(project.edges.filter(edge => edge.to === nodeId && edge.role === 'video-reference').map(edge => edge.from))
+  const generated = project.nodes.filter(node => ids.has(node.id) && node.kind === 'video' && isProviderVideoReference(node))
+  return generated.map(node => ({ ...node, src: node.src }))
+}
+
+function referenceVideoNodesFor (nodeId: string) {
+  const project = activeProject.value
+  const target = project?.nodes.find(node => node.id === nodeId)
+  return project && target?.kind === 'video' && supportsNodeVideoReference(target) ? providerVideoReferencesFor(project, nodeId) : []
+}
+
+async function storeDirectorCapture (blob: Blob, title: string, kind: 'image' | 'video' = 'image') {
+  const mime = kind === 'video' ? 'video/webm' : 'image/png'
+  const resource = { id: crypto.randomUUID(), title: `${title}.${kind === 'video' ? 'webm' : 'png'}`, mime, blob }
+  await saveCanvasResource(resource)
+  if (!workbenchDisposed) resources.value.push({ ...resource, src: URL.createObjectURL(blob) })
+  return resource
+}
+
+async function captureDirector (blob: Blob, state: string, frame: DirectorFrame = 'current', kind: 'image' | 'video' = 'image') {
   const target = director.value
-  const binding = target ? findTarget(target) : null
+  if (!target) return
+  const binding = findTarget(target)
   if (!binding) return
-  const resource = { id: crypto.randomUUID(), title: `${binding.node.title}.png`, mime: 'image/png', blob }
+  const previousState = binding.node.directorState
+  const label = kind === 'video' ? say('位移动画', 'Motion reference')
+    : frame === 'start' ? say('首帧', 'First frame') : frame === 'end' ? say('尾帧', 'Last frame') : say('截图', 'Capture')
+  const title = `${binding.node.title} · ${label}`
   try {
-    await saveCanvasResource(resource)
-    resources.value.push({ ...resource, src: URL.createObjectURL(blob) })
-    if (director.value !== target || activeProject.value?.id !== binding.project.id) return
-    saveDirector(state)
-    addNode('image', { title: `${binding.node.title} · ${say('截图', 'capture')}`, assetId: resource.id, mime: resource.mime }, binding.node.id, 'camera-capture')
+    const resource = await storeDirectorCapture(blob, title, kind)
+    const latest = findTarget(target)
+    if (!latest || workbenchDisposed) return
+    if (director.value === target && latest.node.directorState === previousState && state !== previousState) {
+      mutate(latest.project, () => { latest.node.directorState = state })
+    }
+    placeAgentNode(latest.project, { x: 0, y: 0 }, kind, { title, assetId: resource.id, mime: resource.mime }, latest.node.id, 'camera-capture')
   } catch {
-    alert.value = say('无法保存构图截图。', 'Could not save the director frame.')
+    alert.value = say('无法保存导演构图导出。', 'Could not save the director export.')
   }
 }
 
@@ -915,18 +1206,20 @@ function addMaterial (source: ImageLibraryItem | ImageLibraryEntry) {
 }
 
 function videoMaterialTitle (job: CreativeCanvasVideoJob) {
-  return findTarget(job)?.node.title || `${say('生成视频', 'Generated video')} · ${job.id.slice(0, 8)}`
+  return findTarget(job)?.node.title || job.title || `${say('生成视频', 'Generated video')} · ${job.id.slice(0, 8)}`
 }
 
 function addVideoMaterial (job: CreativeCanvasVideoJob) {
-  if (job.src && job.status === 'success') addNode('video', { title: videoMaterialTitle(job), src: job.src, mime: 'video/mp4' })
+  if (job.src && job.status === 'success') addNode('video', {
+    title: videoMaterialTitle(job), src: job.src, mime: 'video/mp4', jobId: job.id, status: 'success', providerId: job.providerId, model: job.model
+  })
 }
 
 function useAsset (asset: StudioMediaAsset) {
   if (asset.origin === 'imported') useResource(asset.id)
   else if (asset.kind === 'audio') addNode('audio', { title: asset.title, src: asset.src, mime: 'audio/mpeg' })
   else {
-    const job = videoMaterials.value.find(item => item.id === asset.id)
+    const job = videoJobs.value.find(item => item.id === asset.id)
     if (job) addVideoMaterial(job)
   }
 }
@@ -948,17 +1241,22 @@ async function importResources (event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
-  if (!activeProject.value) return
+  const quick = !activeProject.value && libraryView.value === 'quick'
+  if (!activeProject.value && !quick) return
   alert.value = ''
   for (const file of files) {
-    if (!allowedMediaTypes.has(file.type) || file.size > 100 * 1024 * 1024 || !file.size) {
+    if (!allowedMediaTypes.has(file.type) || (quick && !file.type.startsWith('image/')) || file.size > 100 * 1024 * 1024 || !file.size) {
       alert.value = say('请选择受支持的图片、视频或音频，大小不超过 100 MB。', 'Choose a supported image, video or audio file up to 100 MB.')
       continue
     }
     const resource = { id: crypto.randomUUID(), title: file.name, mime: file.type, blob: file }
     try {
       await saveCanvasResource(resource)
-      resources.value.push({ ...resource, src: URL.createObjectURL(file) })
+      if (!workbenchDisposed) {
+        const visible = { ...resource, src: URL.createObjectURL(file) }
+        resources.value.push(visible)
+        if (quick) appendQuickReference(visible)
+      }
     } catch {
       alert.value = say('导入失败。请检查本地存储空间。', 'Import failed. Check local storage.')
     }
@@ -976,6 +1274,7 @@ async function removeResource (id: string) {
     await deleteCanvasResource(id)
     URL.revokeObjectURL(resource.src)
     resources.value = resources.value.filter(item => item.id !== id)
+    removeQuickReference(id)
   } catch {
     alert.value = say('无法删除资源。', 'Could not remove the resource.')
   }
@@ -986,6 +1285,12 @@ async function imageData (node: CanvasNode): Promise<string | undefined> {
   if (resource) return fileToDataUrl(new File([resource.blob], resource.title, { type: resource.mime }), say('无法读取图片', 'Unable to read image'))
   if (node.src?.startsWith('data:image/')) return node.src
   if (node.assetId) return (await services.getImageLibraryData?.(node.assetId))?.dataUrl
+}
+
+async function videoInputData (data: string, title: string) {
+  const usable = /^data:image\/(?:png|jpeg|webp);base64,/.test(data) && data.length < 20_000_000 ? data : await downscaleAgentImage(data)
+  if (!usable) throw new Error(say(`视频参考图不可用：${title}`, `Video reference image unavailable: ${title}`))
+  return usable
 }
 
 async function openImage (id: string, variant = false) {
@@ -1084,9 +1389,9 @@ function openVideo (id: string) {
   if (!project || !node) return
   closeInspector()
   videoForm.value = {
-    projectId: project.id, nodeId: id,
-    sourceId: canvasImageReferences(project, node)[0]?.id ?? (videoSources.value.length === 1 ? videoSources.value[0].id : ''),
-    prompt: node.prompt ?? '', model: videoOptions.value.find(option => option.providerId === node.providerId && option.model === node.model)?.value ?? videoOptions.value[0]?.value ?? '', duration: 5
+    projectId: project.id, nodeId: id, ...canvasVideoInputs(project, node), settings: { ...canvasVideoSettings(project, node) },
+    videoReferenceIds: canvasVideoInputs(project, node).videoReferenceIds,
+    prompt: node.prompt ?? '', model: videoOptions.value.find(option => option.providerId === node.providerId && option.model === node.model)?.value ?? videoOptions.value[0]?.value ?? '',
   }
 }
 
@@ -1147,11 +1452,14 @@ async function submitAudio (form = audioForm.value) {
 async function refreshAudio (force = false) {
   const api = services
   if (!api?.listCreativeCanvasAudio || audioPollActive) return
-  if (!force && !projects.value.some(project => project.nodes.some(node => node.kind === 'audio' && node.status === 'running'))) return
+  if (!force && !props.queueOpen && !requestedAudioJobs.size && !audioJobs.value.some(job => job.status === 'running') &&
+      !projects.value.some(project => project.nodes.some(node => node.kind === 'audio' && node.status === 'running'))) return
   audioPollActive = true
   try {
-    const { assets, runningIds } = await api.listCreativeCanvasAudio()
+    const { assets, runningIds, jobs } = await api.listCreativeCanvasAudio()
+    if (workbenchDisposed) return
     audioMaterials.value = assets
+    audioJobs.value = jobs ?? []
     const index = new Map(assets.map(asset => [asset.id, asset]))
     const running = new Set(runningIds)
     for (const project of projects.value) {
@@ -1171,27 +1479,94 @@ async function refreshAudio (force = false) {
   }
 }
 
-async function submitVideo (form = videoForm.value, stillApproved?: () => boolean) {
-  const api = services
-  if (!form || busy.value || !form.prompt.trim() || !api?.submitCreativeCanvasVideo) return
+function boundVideoForm (form: VideoForm) {
   const binding = findTarget(form)
-  const source = binding?.project.nodes.find(node => node.id === form.sourceId && node.kind === 'image')
+  const settings = normalizeVideoSettings(form.settings)
+  if (!binding || binding.node.kind !== 'video' || !settings || binding.node.status === 'queued' || binding.node.status === 'running') return
+  const sourceId = settings.mode === 'frames' ? form.sourceId : ''
+  const lastFrameId = settings.mode === 'frames' ? form.lastFrameId : ''
+  const referenceIds = settings.mode === 'references' || settings.mode === 'video-references' ? [...new Set(form.referenceIds)] : []
+  const videoReferenceIds = settings.mode === 'video-references' ? [...new Set(form.videoReferenceIds ?? [])] : []
   const option = videoOptions.value.find(item => item.value === form.model)
-  if (!binding || !source || !option || binding.node.status === 'queued' || binding.node.status === 'running') return
-  busy.value = true
-  alert.value = ''
+  const modelForLimits = option?.model ?? form.model
+  const images = new Map(binding.project.nodes.filter(node => node.kind === 'image').map(node => [node.id, node]))
+  const inputs = [sourceId, lastFrameId, ...referenceIds].filter(Boolean)
+  if (referenceIds.length > maxVideoReferenceImages(modelForLimits) || inputs.some(id => !images.has(id))) return
+  const compatibleVideoReferences = providerVideoReferencesFor(binding.project, form.nodeId).filter(node => node.providerId === option?.providerId)
+  if (videoReferenceIds.length > maxVideoReferenceVideos(modelForLimits) || videoReferenceIds.some(id => !compatibleVideoReferences.some(node => node.id === id))) return
+  if (settings.mode === 'video-references' && !option?.videoReferenceInput) return
+  return { ...binding, settings, images, sourceId, lastFrameId, referenceIds, videoReferenceIds, option }
+}
+
+function applyVideoForm (draft: NonNullable<ReturnType<typeof boundVideoForm>>, prompt: string) {
+  const { node, project, settings, sourceId, lastFrameId, referenceIds, videoReferenceIds, option } = draft
+  Object.assign(node, { prompt: prompt.trim() || undefined, providerId: option?.providerId, model: option?.model, video: settings, sourceId: sourceId || undefined })
+  const previous = project.edges.filter(edge => edge.to === node.id && (edge.role === 'first-frame' || edge.role === 'last-frame' || edge.role === 'image-reference' || edge.role === 'video-reference'))
+  project.edges = project.edges.filter(edge => !previous.includes(edge))
+  const addInput = (id: string, role: string) => {
+    if (!id) return
+    project.edges.push(previous.find(edge => edge.from === id && edge.role === role) ?? { id: crypto.randomUUID(), from: id, to: node.id, role })
+  }
+  addInput(sourceId, 'first-frame')
+  addInput(lastFrameId, 'last-frame')
+  for (const id of referenceIds) addInput(id, 'image-reference')
+  for (const id of videoReferenceIds) addInput(id, 'video-reference')
+}
+
+function saveVideoForm (form: VideoForm) {
+  const draft = boundVideoForm(form)
+  if (!draft || submittingVideos.has(form.nodeId)) return
+  mutate(draft.project, () => applyVideoForm(draft, form.prompt))
+  videoForm.value = null
+}
+
+async function submitVideo (form: VideoForm, stillApproved?: () => boolean) {
+  const submit = services.submitCreativeCanvasVideo
+  const draft = boundVideoForm(form)
+  if (!submit || !draft?.option || submittingVideos.has(form.nodeId)) throw new Error(say('视频节点或模型不可用。', 'The video node or model is unavailable.'))
+  const { option, settings, sourceId, lastFrameId, referenceIds, videoReferenceIds, images } = draft
+  if ((settings.mode === 'frames' && !sourceId) || (settings.mode === 'references' && !referenceIds.length) ||
+      (settings.mode === 'video-references' && !videoReferenceIds.length)) {
+    throw new Error(say('请选择该模式对应的图片。', 'Choose image inputs for this mode.'))
+  }
+  const prompt = [form.prompt.trim(), settings.motion ? `Camera: ${settings.motion}` : ''].filter(Boolean).join('\n')
+  if (!form.prompt.trim() || Array.from(prompt).length > 2000) throw new Error(say('请输入不超过 2000 字的镜头提示词（含运镜）。', 'Enter a shot prompt of up to 2,000 characters, including camera motion.'))
+  submittingVideos.add(form.nodeId)
   try {
-    const sourceDataUrl = await imageData(source)
-    if (!sourceDataUrl) throw new Error(say('首帧图片不可用。', 'The first-frame image is unavailable.'))
-    if (stillApproved && !stillApproved()) return
+    const loadImage = async (id: string) => {
+      const source = images.get(id)
+      const data = source && await imageData(source)
+      if (!data) throw new Error(say(`图片不可用：${source?.title ?? id}`, `Image unavailable: ${source?.title ?? id}`))
+      return videoInputData(data, source?.title ?? id)
+    }
+    const [sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls] = await Promise.all([
+      sourceId ? loadImage(sourceId) : undefined, lastFrameId ? loadImage(lastFrameId) : undefined,
+      referenceIds.length ? Promise.all(referenceIds.map(loadImage)) : undefined,
+    ])
+    const referenceVideoJobIds = videoReferenceIds.flatMap(nodeId => {
+      const source = draft.project.nodes.find(node => node.id === nodeId)
+      return source?.jobId ? [source.jobId] : []
+    })
+    if (settings.mode === 'video-references' && (!option.videoReferenceInput || referenceVideoJobIds.length !== videoReferenceIds.length)) {
+      throw new Error(say('请选择兼容模型和已完成的视频参考。', 'Choose a compatible model and completed video references.'))
+    }
+    const binding = findTarget(form)
+    if (!binding || binding.node !== draft.node || workbenchDisposed || (stillApproved && !stillApproved())) {
+      throw new Error(say('视频节点已更改或停止。', 'The video draft changed or was stopped.'))
+    }
     const id = crypto.randomUUID()
     const previousJobId = binding.node.jobId
-    mutate(binding.project, () => Object.assign(binding.node, { jobId: id, status: 'queued', error: undefined }), false)
-    const job = await api.submitCreativeCanvasVideo({
+    mutate(binding.project, () => {
+      applyVideoForm(draft, form.prompt)
+      Object.assign(binding.node, { jobId: id, status: 'queued', error: undefined, mime: 'video/mp4' })
+    }, false)
+    const job = await submit({
       id, projectId: form.projectId, nodeId: form.nodeId,
-      providerId: option.providerId, model: option.model, prompt: form.prompt.trim(), sourceDataUrl, duration: form.duration
+      providerId: option.providerId, model: option.model, prompt, sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls,
+      referenceVideoJobIds: referenceVideoJobIds.length ? referenceVideoJobIds : undefined,
+      duration: settings.duration, referenceTaskType: settings.referenceTaskType, ratio: settings.ratio, resolution: settings.resolution, seed: settings.seed, generateAudio: settings.generateAudio,
     }).catch(async error => {
-      const recorded = await api.listCreativeCanvasVideos?.().then(jobs => jobs.find(job => job.id === id), () => undefined)
+      const recorded = await services.listCreativeCanvasVideos?.().then(jobs => jobs.find(job => job.id === id), () => undefined)
       if (recorded) return recorded
       if (binding.node.jobId === id) {
         mutate(binding.project, () => Object.assign(binding.node, {
@@ -1200,23 +1575,16 @@ async function submitVideo (form = videoForm.value, stillApproved?: () => boolea
       }
       throw error
     })
-    mutate(binding.project, () => {
-      Object.assign(binding.node, {
-        jobId: job.id, status: job.status, sourceId: source.id, prompt: form.prompt.trim(),
-        providerId: option.providerId, model: option.model, mime: 'video/mp4'
-      })
-      if (!binding.project.edges.some(edge => edge.from === source.id && edge.to === binding.node.id && edge.role === 'first-frame')) {
-        binding.project.edges = binding.project.edges.filter(edge => edge.to !== binding.node.id || edge.role !== 'first-frame')
-        binding.project.edges.push({ id: crypto.randomUUID(), from: source.id, to: binding.node.id, role: 'first-frame' })
-      }
-    }, false)
-    applyVideoJobs([job])
-    if (videoForm.value?.nodeId === form.nodeId) videoForm.value = null
-  } catch (error) {
-    alert.value = error instanceof Error ? error.message : String(error)
+    recordVideoJob(job)
+    if (videoForm.value?.nodeId === form.nodeId && videoForm.value.projectId === form.projectId) videoForm.value = null
   } finally {
-    busy.value = false
+    submittingVideos.delete(form.nodeId)
   }
+}
+
+function submitManualVideo (form: VideoForm) {
+  alert.value = ''
+  void submitVideo(form).catch(error => { alert.value = error instanceof Error ? error.message : String(error) })
 }
 
 function applyVideoJobs (jobs: CreativeCanvasVideoJob[]) {
@@ -1228,19 +1596,213 @@ function applyVideoJobs (jobs: CreativeCanvasVideoJob[]) {
   }
 }
 
+function recordVideoJob (job: CreativeCanvasVideoJob) {
+  videoJobs.value = [job, ...videoJobs.value.filter(item => item.id !== job.id)]
+  applyVideoJobs([job])
+}
+
 async function pollVideo (refresh = false) {
   if (videoPollActive || !services.listCreativeCanvasVideos) return
-  if (!refresh && !projects.value.some(project => project.nodes.some(node => node.kind === 'video' && node.jobId && ['queued', 'running'].includes(node.status ?? '')))) return
+  if (!refresh && !props.queueOpen && !videoJobs.value.some(job => job.status === 'queued' || job.status === 'running') &&
+      !projects.value.some(project => project.nodes.some(node => node.kind === 'video' && node.jobId && ['queued', 'running'].includes(node.status ?? '')))) return
   videoPollActive = true
   try {
     const jobs = await services.listCreativeCanvasVideos()
-    videoMaterials.value = jobs.filter(job => job.status === 'success' && job.src)
+    if (workbenchDisposed) return
+    videoJobs.value = [...jobs].reverse()
     applyVideoJobs(jobs)
   } catch {
     return
   } finally {
     videoPollActive = false
   }
+}
+
+function appendQuickReference (reference: QuickMediaReference) {
+  if (quickDraftReferences.value.some(item => item.id === reference.id)) return
+  if (quickDraftReferences.value.length >= MAX_VIDEO_REFERENCE_IMAGES) {
+    quickError.value = say(`最多选择 ${MAX_VIDEO_REFERENCE_IMAGES} 张图片。`, `Select up to ${MAX_VIDEO_REFERENCE_IMAGES} images.`)
+    return
+  }
+  quickError.value = ''
+  quickDraftReferences.value.push({ id: reference.id, title: reference.title, src: reference.src })
+}
+
+function addQuickLibraryImage (image: ImageLibraryItem) {
+  appendQuickReference({ id: image.id, title: quickTitle(image.prompt) || labels.value.image, src: image.fullUrl || image.thumbUrl })
+}
+
+function removeQuickReference (id: string) {
+  quickError.value = ''
+  quickDraftReferences.value = quickDraftReferences.value.filter(item => item.id !== id)
+}
+
+function restoreQuickReferences (references: QuickMediaReference[]) {
+  quickError.value = ''
+  quickNotice.value = ''
+  quickDraftReferences.value = references
+}
+
+async function quickReferenceData (id: string, video = false) {
+  const entry = quickDraftReferences.value.find(item => item.id === id)
+  const resource = entry && resources.value.find(item => item.id === id && item.mime.startsWith('image/'))
+  const data = resource
+    ? await fileToDataUrl(new File([resource.blob], resource.title, { type: resource.mime }), say('无法读取图片', 'Unable to read image'))
+    : entry?.src.startsWith('data:image/') && id.startsWith('original:') ? entry.src
+      : entry && (await services.getImageLibraryData?.(id))?.dataUrl
+  if (!data) throw new Error(say(`图片不可用：${entry?.title ?? id}`, `Image unavailable: ${entry?.title ?? id}`))
+  return video ? videoInputData(data, entry?.title ?? id) : data
+}
+
+function quickImageGeneration (record: ImageStudioGenerateRequest | ImageLibraryEntry | ImageLibraryItem): QuickMediaGeneration | undefined {
+  const { providerId, model, prompt, mode, size, aspectRatio, quality, outputFormat, negativePrompt } = record
+  if (!providerId || !model || typeof prompt !== 'string' || (mode !== 'generate' && mode !== 'edit')) return
+  return { kind: 'image', providerId, model, prompt, mode, size, aspectRatio, quality, outputFormat, negativePrompt, n: 'n' in record ? record.n : undefined }
+}
+
+function quickImagePreview (image: ImageLibraryEntry | ImageLibraryItem, request?: ImageStudioGenerateRequest): QuickMediaPreview {
+  return {
+    id: image.id, title: quickTitle(image.prompt) || labels.value.image,
+    src: image.fullUrl || image.thumbUrl || '', thumbSrc: image.thumbUrl, kind: 'image', status: 'success',
+    generation: quickImageGeneration(request ?? image),
+  }
+}
+
+function quickAudioPreview (asset: CreativeCanvasAudioAsset): QuickMediaPreview {
+  const saved = asset.generation
+  return {
+    id: asset.id, title: asset.title || labels.value.audio, src: asset.src, kind: 'audio', status: 'success',
+    generation: saved && { kind: 'audio', providerId: saved.providerId, model: saved.model, prompt: saved.text, voice: saved.voice },
+  }
+}
+
+async function loadQuickImageSources (id: string): Promise<QuickMediaReference[]> {
+  const task = props.tasks.find(item => item.id === id || item.entries.some(entry => entry.id === id))
+  const sources = task?.request.inputImages ?? (await services.getImageLibraryData?.(id))?.sourceDataUrls ?? []
+  return sources.filter(src => src.startsWith('data:image/')).slice(0, MAX_STUDIO_INPUT_IMAGES).map((src, index) => ({
+    id: `original:${id}:${index}`, src, title: say(`原参考图 ${index + 1}`, `Original reference ${index + 1}`),
+  }))
+}
+
+function selectQuickLibraryImage (image: ImageLibraryItem) {
+  quickGenerate.value?.selectLibraryPreview(quickImagePreview(image))
+  quickPickerOpen.value = false
+}
+
+function previewQuickAsset (asset: StudioMediaAsset) {
+  const { id, title, src, kind } = asset
+  quickGenerate.value?.selectLibraryPreview({ id, title, src, kind, status: 'success' })
+  quickPickerOpen.value = false
+}
+
+let quickLibraryRequest = 0
+async function refreshQuickPreviewLibrary () {
+  if (!services.queryImageLibrary) return
+  const request = ++quickLibraryRequest
+  try {
+    const page = await services.queryImageLibrary({ folder: '*', limit: 40 })
+    if (workbenchDisposed || request !== quickLibraryRequest) return
+    quickLibraryImages.value = page.items.map(item => quickImagePreview(item))
+  } catch {
+    if (request === quickLibraryRequest) quickLibraryImages.value = []
+  }
+}
+
+function quickTitle (prompt: string) {
+  return prompt.trim().replace(/\s+/g, ' ').slice(0, 100)
+}
+
+async function submitQuickMedia (draft: QuickMediaDraft) {
+  if (quickBusy.value) return
+  quickBusy.value = true
+  quickError.value = ''
+  quickNotice.value = ''
+  const accepted = say('已提交，可在任务队列查看。', 'Submitted. Track it in the task queue.')
+  try {
+    if (draft.kind === 'image') {
+      const editing = draft.references.length > 0
+      const model = workflowModels('image', editing).find(item => item.value === draft.model)
+      if (!model || !services.generateStudioImage) throw new Error(say('图片生成服务暂不可用。', 'Image generation is unavailable.'))
+      if (draft.references.length > MAX_STUDIO_INPUT_IMAGES) throw new Error(say('参考图数量超过上限。', 'Too many reference images.'))
+      const inputImages = editing ? await Promise.all(draft.references.map(id => quickReferenceData(id))) : undefined
+      if (workbenchDisposed) return
+      emit('queue-quick-image', {
+        providerId: model.providerId, model: model.model, mode: editing ? 'edit' : 'generate', prompt: draft.prompt,
+        size: draft.size, aspectRatio: draft.aspectRatio, negativePrompt: draft.negativePrompt,
+        quality: draft.quality, outputFormat: draft.outputFormat, n: draft.count, inputImages,
+      })
+      quickNotice.value = accepted
+      return
+    }
+    if (draft.kind === 'audio') {
+      const model = audioOptions.value.find(item => item.value === draft.model)
+      const api = services.generateCreativeCanvasAudio
+      if (!model || !api) throw new Error(say('配音生成服务暂不可用。', 'Speech generation is unavailable.'))
+      const id = crypto.randomUUID()
+      const pending = api({ id, title: quickTitle(draft.prompt), text: draft.prompt, voice: draft.voice,
+        providerId: model.providerId, model: model.model })
+      requestedAudioJobs.add(id)
+      quickNotice.value = accepted
+      void pending.then(asset => {
+        if (!workbenchDisposed) audioMaterials.value = [asset, ...audioMaterials.value.filter(item => item.id !== asset.id)]
+      }, error => {
+        if (!workbenchDisposed) {
+          quickNotice.value = ''
+          quickError.value = error instanceof Error ? error.message : String(error)
+        }
+      }).finally(() => {
+        requestedAudioJobs.delete(id)
+        if (!workbenchDisposed) void refreshAudio(true)
+      })
+      return
+    }
+    const model = videoOptions.value.find(item => item.value === draft.model)
+    const submit = services.submitCreativeCanvasVideo
+    if (!model || !submit) throw new Error(say('视频生成服务暂不可用。', 'Video generation is unavailable.'))
+    const settings = normalizeVideoSettings(draft.settings)
+    if (!settings) throw new Error(say('视频参数无效。', 'Video parameters are invalid.'))
+    const issue = videoModelIssue(model.model, { ...settings, hasLastFrame: Boolean(draft.lastFrameId) })
+    if (issue) throw new Error(issue)
+    const [sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls] = await Promise.all([
+      settings.mode === 'frames' && draft.firstFrameId ? quickReferenceData(draft.firstFrameId, true) : undefined,
+      settings.mode === 'frames' && draft.lastFrameId ? quickReferenceData(draft.lastFrameId, true) : undefined,
+      settings.mode === 'references' ? Promise.all(draft.references.map(id => quickReferenceData(id, true))) : undefined,
+    ])
+    if (workbenchDisposed) return
+    const id = crypto.randomUUID()
+    const job = await submit({
+      id, projectId: QUICK_MEDIA_PROJECT_ID, nodeId: id, providerId: model.providerId, model: model.model, title: quickTitle(draft.prompt),
+      prompt: [draft.prompt.trim(), settings.motion ? `Camera: ${settings.motion}` : ''].filter(Boolean).join('\n'),
+      sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls,
+      duration: settings.duration, ratio: settings.ratio, resolution: settings.resolution, seed: settings.seed, generateAudio: settings.generateAudio,
+    })
+    if (!workbenchDisposed) {
+      recordVideoJob(job)
+      quickNotice.value = accepted
+    }
+  } catch (error) {
+    quickError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    quickBusy.value = false
+  }
+}
+
+async function retryVideoTask (id: string) {
+  const retry = services.retryCreativeCanvasVideo
+  if (!retry) return
+  const pending = retryingVideos.get(id)
+  if (pending) return pending
+  const task = retry(id).then(job => {
+    if (workbenchDisposed) return
+    const binding = findTarget(job)
+    if (binding?.node.jobId === id) mutate(binding.project, () => { binding.node.jobId = job.id }, false)
+    recordVideoJob(job)
+  }).catch(error => {
+    alert.value = error instanceof Error ? error.message : String(error)
+    throw error
+  }).finally(() => retryingVideos.delete(id))
+  retryingVideos.set(id, task)
+  return task
 }
 
 async function retryNode (id: string) {
@@ -1252,87 +1814,8 @@ async function retryNode (id: string) {
   } else if (node.kind === 'audio') {
     openAudio(id)
   } else if (node.kind === 'video') {
-    try {
-      const previousId = node.jobId
-      const job = await services.retryCreativeCanvasVideo?.(node.jobId)
-      const binding = job ? findTarget(job) : null
-      if (job && binding?.node.jobId === previousId) {
-        mutate(binding.project, () => { binding.node.jobId = job.id }, false)
-        applyVideoJobs([job])
-      }
-    } catch (error) {
-      alert.value = error instanceof Error ? error.message : String(error)
-    }
+    await retryVideoTask(node.jobId).catch(() => undefined)
   }
-}
-
-function agentDraft (kind: 'image' | 'video' | 'audio', prompt: string, sourceId?: string, targetId?: string, modelValue?: string, connections?: AgentConnection[]) {
-  const links = connections ? [...connections] : []
-  const project = activeProject.value
-  const current = project?.nodes.find(node => node.id === targetId)
-  if (kind === 'image' && project && current?.kind === 'image') {
-    if (sourceId && sourceId !== current.id && !links.some(link => link.sourceId === sourceId)) links.push({ sourceId, role: 'image-reference' })
-    if ((current.src || current.assetId) && !links.some(link => link.sourceId === current.id)) links.unshift({ sourceId: current.id, role: 'image-reference' })
-    for (const reference of canvasImageReferences(project, current)) {
-      if (reference.id !== current.id && !links.some(link => link.sourceId === reference.id) &&
-        links.filter(link => project.nodes.some(node => node.id === link.sourceId && node.kind === 'image')).length < MAX_STUDIO_INPUT_IMAGES) {
-        links.push({ sourceId: reference.id, role: 'image-reference' })
-      }
-    }
-  }
-  const referenceImageCount = links.filter(link => project?.nodes.some(node => node.id === link.sourceId && node.kind === 'image')).length
-  if (kind === 'image' && referenceImageCount > MAX_STUDIO_INPUT_IMAGES) {
-    alert.value = say(`最多使用 ${MAX_STUDIO_INPUT_IMAGES} 张参考图，请减少连线。`, `Use no more than ${MAX_STUDIO_INPUT_IMAGES} image references.`)
-    return
-  }
-  if (links.length && !canApplyAgentConnections(links)) return
-  if (links.filter(connection => connection.role === 'first-frame').length > 1) {
-    alert.value = say('一条视频只能有一个首帧来源；请重新请求 Agent 并为其余来源选择参考关系。', 'A video can have only one first-frame source. Ask the Agent to use reference links for the other sources.')
-    return
-  }
-  const modelOptions = kind === 'image' ? agentImageModels.value : kind === 'video' ? videoOptions.value : audioOptions.value
-  const preferredModel = modelOptions.find(model => model.value === modelValue)
-  if (modelValue && !preferredModel) {
-    alert.value = say('生成模型已不可用，请重新选择。', 'The generation model is no longer available. Choose another model.')
-    return
-  }
-  const useCurrent = current?.kind === kind && !current.src && !current.assetId && !current.jobId && current.id !== sourceId && !links.some(link => link.sourceId === current.id)
-  const source = project?.nodes.find(node => node.id === (sourceId ?? (!links.length ? current?.sourceId : undefined))) ??
-    (kind === 'audio' && current?.kind === 'note' ? current : current?.kind === 'image' && (current.src || current.assetId) ? current : undefined)
-  const modelFields = preferredModel ? { providerId: preferredModel.providerId, model: preferredModel.model } : {}
-  const node = useCurrent
-    ? current
-    : addNode(
-      kind,
-      { prompt, sourceId: links.length ? undefined : source?.id, ...modelFields },
-      links.length ? undefined : source?.id,
-      source && !links.length ? edgeRole(source, kind) : 'reference',
-      links.length ? positionForAgentTarget(links) : undefined,
-      links,
-    )
-  if (!node) return
-  if (useCurrent && activeProject.value) {
-    mutate(activeProject.value, () => Object.assign(node, { prompt, ...modelFields }))
-    if (source) connect(source.id, node.id, edgeRole(source, kind))
-    for (const link of links) connect(link.sourceId, node.id, link.role)
-  }
-  if (links.length) {
-    void nextTick(() => viewport.value?.focus(node.id))
-  }
-  if (kind === 'image') void openImage(node.id)
-  else if (kind === 'audio') openAudio(node.id)
-  else openVideo(node.id)
-}
-
-function applyAgentEdit (id: string, changes: { title?: string; text?: string }) {
-  const project = activeProject.value
-  const node = project?.nodes.find(item => item.id === id)
-  if (!project || !node) return
-  mutate(project, () => {
-    if (changes.title !== undefined) node.title = changes.title
-    if (changes.text !== undefined) node.text = changes.text
-  })
-  if (editor.value?.nodeId === id) editor.value = { projectId: project.id, nodeId: id, title: node.title, text: node.text ?? '' }
 }
 
 watch(() => [props.tasksLoaded, props.tasks.map(task => [task.id, task.status, task.error])], syncImageJobs, { immediate: true })
@@ -1344,23 +1827,35 @@ watch(activeId, () => {
   videoForm.value = null
   closeInspector()
 }, { flush: 'sync' })
-watch(() => libraryView.value === 'materials' || assetPickerOpen.value, visible => {
-  if (visible) { void pollVideo(true); void refreshAudio(true) }
+watch([libraryView, assetPickerOpen, () => props.queueOpen], ([view, picking, queueOpen]) => {
+  if (view !== 'quick') quickPickerOpen.value = false
+  else void refreshQuickPreviewLibrary()
+  if (view !== 'projects' || picking || queueOpen) { void pollVideo(true); void refreshAudio(true) }
+})
+
+watch(() => props.tasks.map(task => [task.id, task.status, task.entries.map(entry => entry.id)]), () => {
+  if (libraryView.value === 'quick' && props.tasks.some(task => task.entries.length)) void refreshQuickPreviewLibrary()
 })
 
 onMounted(async () => {
   timer = setInterval(() => { void pollVideo(); void refreshAudio() }, 2400)
-  void pollVideo()
+  void pollVideo(true)
   void refreshAudio(true)
   try {
-    resources.value = (await listCanvasResources()).map(resource => ({ ...resource, src: URL.createObjectURL(resource.blob) }))
+    const stored = await listCanvasResources()
+    if (workbenchDisposed) return
+    const added = new Set(resources.value.map(resource => resource.id))
+    resources.value.push(...stored.filter(resource => !added.has(resource.id)).map(resource => ({ ...resource, src: URL.createObjectURL(resource.blob) })))
   } catch {
     alert.value = say('无法读取本地资源库。', 'Could not open local resources.')
   }
 })
 
+onActivated(() => { void pollVideo(true); void refreshAudio(true) })
+
 onUnmounted(() => {
   workbenchDisposed = true
+  for (const projectId of workflowControllers.keys()) stopWorkflow(projectId)
   clearInterval(timer)
   for (const resource of resources.value) URL.revokeObjectURL(resource.src)
 })
@@ -1381,20 +1876,22 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
       <UiButtonGroup v-if="!activeProject" variant="segmented" class="studio-tabs" :aria-label="say('工作台视图', 'Workbench view')">
         <UiButton v-for="item in [
           { key: 'projects', title: say('项目库', 'Projects') },
-          { key: 'materials', title: say('素材库', 'Assets') }
+          { key: 'materials', title: say('素材库', 'Assets') },
+          { key: 'quick', title: say('快速生成', 'Quick Generate') },
         ] as const" :key="item.key" variant="ghost" size="row" :aria-pressed="libraryView === item.key" :class="{ 'view-active': libraryView === item.key }" :data-view="item.key"
           @click="libraryView = item.key">{{ item.title }}</UiButton>
       </UiButtonGroup>
-      <div class="canvas-header-tools"><slot name="queue" /></div>
+      <div class="canvas-header-tools"><slot name="queue" :media-tasks="mediaTasks" :retry-video="retryVideoTask" /></div>
     </header>
     <div v-if="alert" class="canvas-alert" role="alert">
-      <span>{{ alert }}</span><button type="button" :aria-label="say('关闭', 'Dismiss')" @click="alert = ''">×</button>
+      <span>{{ alert }}</span><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Dismiss')" @click="alert = ''">×</button></UiButton>
     </div>
     <div class="canvas-layout">
     <section v-if="activeProject" ref="stage" class="canvas-stage" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
       <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
         @select="selectNode" @select-many="selectMany" @move="moveNode" @move-many="moveNodes" @group="changeGroup"
-        @node-click="openNodeAgent" @dismiss-node-chat="nodeAgentId = null" @toggle-agent="toggleMainAgent" @open="focusAndEditNode"
+      @node-click="activateCanvasNode" @dismiss-node-chat="nodeAgentId = null" @focus-agent="focusMainAgent" @open="focusAndEditNode"
+        @video-playback-error="alert = say('视频无法播放，请确认素材格式并检查本机解码支持。', 'Video playback failed. Check its format and local decoder support.')"
         @remove-selection="removeSelectedNodes" @undo="restoreHistory('undo')" @redo="restoreHistory('redo')"
         @remove-edge="removeEdge" @connect="connectPorts" @next-node="openNextNode" @anchor="nodeAnchor = $event" />
       <div v-if="!activeProject.nodes.length" class="canvas-empty">
@@ -1405,35 +1902,51 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
         <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample">{{ say('添加连线示例', 'Add connected example') }}</UiButton>
       </div>
       <section class="canvas-project-agent" :aria-label="say('项目级创作 Agent', 'Project creative Agent')">
-        <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds" :collapsed="mainAgentCollapsed"
+        <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds"
           :workflow="activeWorkflow"
           :language-model="agentLanguageModelValue" :language-models="agentLanguageModels" :image-models="agentImageModels" :video-models="videoOptions" :audio-models="audioOptions"
           :load-vision-images="loadAgentVisionImages"
+          @select="selectNode($event, true)"
           @language-model="agentLanguageModelValue = $event"
-          @toggle-collapse="toggleMainAgent"
-          @stage-workflow="stageWorkflow" @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
+          @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
+          @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
       </section>
       <section v-if="nodeAgentNode" v-show="nodeAgentPosition" class="canvas-node-agent" :style="nodeAgentPosition ?? undefined" :aria-label="say('节点创作子对话', 'Node creative subdialog')">
         <CreativeCanvasAgent ref="nodeAgent" :key="`${activeProject.id}:${nodeAgentNode.id}`" dialog-mode="node" :project="activeProject"
           :selected-id="nodeAgentNode.id" :selected-ids="[nodeAgentNode.id]" :language-model="agentLanguageModelValue"
+          :workflow="activeWorkflow"
           :image-references="nodeAgentReferences"
           :image-edit-models="imageEditModels"
           :language-models="agentLanguageModels" :image-models="agentImageModels" :video-models="videoOptions" :audio-models="audioOptions"
           :load-vision-images="loadAgentVisionImages"
           @select="selectNode($event, true)"
           @add-image-reference="addNodeImageReference"
-          @create="agentCreate"
-          @draft="agentDraft" @update-node="applyAgentEdit" />
+          @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
+          @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
       </section>
     </section>
     <CreativeCanvasLibraries v-else-if="libraryView === 'projects'" view="projects" :projects="projectSummaries" :active-id="null" :resources="[]"
       @create-project="newProject" @rename-project="renameProject" @open-project="openProject" @delete-project="removeProject"
     />
-    <div v-else class="canvas-assets">
+    <div v-else-if="libraryView === 'materials'" class="canvas-assets">
       <slot name="materials" :assets="assetEntries" :picker="false" />
     </div>
-    <input v-if="activeProject" ref="importInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,audio/*" multiple hidden @change="importResources">
-    <div v-if="activeProject && nextNodeMenu" ref="nextNodePanel" class="canvas-next-menu" :class="{ 'next-node-targets': pickingLinkTarget }"
+    <section v-show="!activeProject && libraryView === 'quick'" class="canvas-quick-view">
+      <div class="canvas-quick-form">
+        <CreativeCanvasQuickGenerate ref="quickGenerate" :image-models="imageGenerationModels" :image-edit-models="imageEditModels"
+          :video-models="videoOptions" :audio-models="audioOptions" :references="quickDraftReferences" :previews="quickPreviewAssets"
+          :busy="quickBusy" :error="quickError" :notice="quickNotice" :load-image-sources="loadQuickImageSources"
+          @pick-assets="quickPickerOpen = !quickPickerOpen" @remove-reference="removeQuickReference" @restore-references="restoreQuickReferences" @submit="submitQuickMedia" />
+      </div>
+      <aside v-if="quickPickerOpen" class="canvas-quick-picker" :aria-label="say('选择参考图', 'Choose reference images')"
+        @keydown.esc.stop="quickPickerOpen = false">
+        <slot name="materials" :assets="quickReferenceAssets" :picker="true" :reference-picker="true"
+          :import-assets="pickLocalAssets" :use-asset="appendQuickReference" :use-image="addQuickLibraryImage" :load-image="selectQuickLibraryImage"
+          :preview-asset="previewQuickAsset" :close="() => { quickPickerOpen = false }" />
+      </aside>
+    </section>
+    <UiInput as-child><input ref="importInput" type="file" :accept="activeProject ? 'image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,audio/*' : 'image/png,image/jpeg,image/webp,image/gif,image/avif'" multiple hidden @change="importResources"></UiInput>
+      <div v-if="activeProject && nextNodeMenu" ref="nextNodePanel" class="canvas-next-menu" :class="{ 'next-node-targets': pickingLinkTarget }"
       role="group" :aria-label="pickingLinkTarget ? say('连接到节点', 'Connect to a node') : say('添加下一个节点', 'Add next node')"
       :style="{ '--next-node-x': `${nextNodeMenu.screen.x}px`, '--next-node-y': `${nextNodeMenu.screen.y}px` }"
       @keydown.esc.stop.prevent="pickingLinkTarget ? backFromLinkTargets() : closeNextNodeMenu(true)">
@@ -1494,80 +2007,53 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
           <slot name="materials" :assets="assetEntries" :picker="true" :import-assets="pickLocalAssets" :use-asset="useAsset"
             :remove-asset="(asset: StudioMediaAsset) => removeResource(asset.id)" :close="closeAssetPicker" />
         </aside>
-        <aside v-if="imageSettingsOpen || videoForm || audioForm || editor || storyboard || preview" ref="inspector" class="canvas-inspector" :aria-label="say('节点参数', 'Node properties')" @keydown.esc.stop="closeInspector">
+        <aside v-if="imageSettingsOpen || videoForm || audioForm || editor || storyboard || preview" ref="inspector" class="canvas-inspector"
+          :class="{ 'canvas-rich-inspector': videoForm || storyboard }" :aria-label="say('节点参数', 'Node properties')" @keydown.esc.stop="closeInspector">
     <slot v-if="imageSettingsOpen" name="image-settings" />
-    <template v-else-if="storyboard && storyboardNode">
-      <section class="canvas-dialog" @keydown.esc="storyboard = null">
-        <header><strong>{{ storyboardNode.title }}</strong><button type="button" :aria-label="say('关闭', 'Close')" @click="storyboard = null">×</button></header>
-        <p v-if="!storyboardItems.length">{{ say('选择视频节点加入分镜。', 'Add video nodes to this storyboard.') }}</p>
-        <ol v-else class="storyboard-clips">
-          <li v-for="(item, index) in storyboardItems" :key="item.edge.id">
-            <button type="button" @click="storyboard = null; previewNode(item.node.id)">{{ item.node.title }}</button>
-            <button type="button" :disabled="!index" :aria-label="say('上移', 'Move up')" @click="editStoryboardClip(item.edge.id, -1)">↑</button>
-            <button type="button" :disabled="index === storyboardItems.length - 1" :aria-label="say('下移', 'Move down')" @click="editStoryboardClip(item.edge.id, 1)">↓</button>
-            <button type="button" :aria-label="say('移除片段', 'Remove clip')" @click="editStoryboardClip(item.edge.id)">×</button>
-          </li>
-        </ol>
-        <label>{{ say('视频片段', 'Video clip') }}<select v-model="storyboardSelection">
-          <option disabled value="">{{ say('选择视频', 'Select a video') }}</option>
-          <option v-for="clip in storyboardCandidates.filter(node => !storyboardItems.some(item => item.node.id === node.id))" :key="clip.id" :value="clip.id">{{ clip.title }}</option>
-        </select></label>
-        <UiButton variant="default" size="sm" :disabled="!storyboardSelection" @click="addStoryboardClip">{{ say('加入分镜', 'Add clip') }}</UiButton>
-      </section>
-    </template>
+    <CreativeCanvasStoryboard v-else-if="storyboard && storyboardNode" :sequence="storyboardNode" :items="storyboardItems" :candidates="storyboardCandidates"
+      @add="addStoryboardClip" @create="createStoryboardClip" @move="editStoryboardClip" @remove="editStoryboardClip"
+      @edit="openVideo" @preview="previewNode" @close="storyboard = null" />
     <template v-else-if="editor">
       <form class="canvas-dialog" @submit.prevent="saveEditor">
-        <header><strong>{{ say('编辑节点', 'Edit node') }}</strong><button type="button" @click="editor = null">×</button></header>
-        <label>{{ say('标题', 'Title') }}<input v-model="editor.title" maxlength="160" required></label>
-        <label>{{ say('内容', 'Content') }}<textarea v-model="editor.text" rows="5" maxlength="4000" /></label>
+        <header><strong>{{ say('编辑节点', 'Edit node') }}</strong><UiButton as-child variant="custom"><button type="button" @click="editor = null">×</button></UiButton></header>
+        <label>{{ say('标题', 'Title') }}<UiInput as-child><input v-model="editor.title" maxlength="160" required></UiInput></label>
+        <label>{{ say('内容', 'Content') }}<UiTextarea as-child><textarea v-model="editor.text" rows="5" maxlength="4000" /></UiTextarea></label>
         <UiButton type="submit" variant="default" size="sm">{{ say('保存', 'Save') }}</UiButton>
       </form>
     </template>
-    <form v-else-if="videoForm" class="canvas-dialog" @submit.prevent="submitVideo()">
-        <header><strong>{{ say('视频参数', 'Video properties') }}</strong><button type="button" :disabled="busy" :aria-label="say('关闭', 'Close')" @click="videoForm = null">×</button></header>
-        <label>{{ say('首帧', 'First frame') }}<select v-model="videoForm.sourceId" required>
-          <option disabled value="">{{ say('请选择图片节点', 'Choose an image node') }}</option>
-          <option v-for="item in videoSources" :key="item.id" :value="item.id">{{ item.title }}</option>
-        </select></label>
-        <img v-if="videoSourcePreview" class="video-source-preview" :src="videoSourcePreview" :alt="say('首帧预览', 'First-frame preview')">
-        <label>{{ say('模型', 'Model') }}<select v-model="videoForm.model" required>
-          <option disabled value="">{{ say('在供应商 → 生成模型配置视频模型', 'Configure video under Provider → Generation models') }}</option>
-          <option v-for="item in videoOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
-        </select></label>
-        <label>{{ say('运镜提示词', 'Motion prompt') }}<textarea v-model="videoForm.prompt" rows="4" required maxlength="2000" /></label>
-        <label>{{ say('时长（秒）', 'Duration (seconds)') }}<input v-model.number="videoForm.duration" type="number" min="4" max="12" required></label>
-        <p v-if="alert" role="alert">{{ alert }}</p>
-        <UiButton type="submit" variant="default" size="sm" :disabled="busy || !videoOptions.length || !videoSources.length">{{ say('提交生成', 'Submit generation') }}</UiButton>
-    </form>
+    <CreativeCanvasVideoSettings v-else-if="videoForm" :key="`${videoForm.projectId}:${videoForm.nodeId}`"
+      :form="videoForm" :nodes="videoSources" :models="videoOptions" :motion-references="videoMotionReferences" :reference-videos="videoReferenceVideos"
+      :busy="busy || ['queued', 'running'].includes(findTarget(videoForm)?.node.status ?? '')"
+      :error="alert || findTarget(videoForm)?.node.error" @save="saveVideoForm" @submit="submitManualVideo" @close="videoForm = null" />
     <form v-else-if="audioForm" class="canvas-dialog canvas-audio-settings" @submit.prevent="submitAudio()">
-      <header><strong>{{ say('音频参数', 'Audio properties') }}</strong><button type="button" :aria-label="say('关闭', 'Close')" @click="audioForm = null">×</button></header>
-      <label>{{ say('朗读文本', 'Script') }}<textarea v-model="audioForm.text" rows="6" :maxlength="STUDIO_SPEECH_TEXT_LIMIT" required /></label>
-      <label>{{ say('语音模型', 'Speech model') }}<select v-model="audioForm.model" required>
+      <header><strong>{{ say('音频参数', 'Audio properties') }}</strong><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Close')" @click="audioForm = null">×</button></UiButton></header>
+      <label>{{ say('朗读文本', 'Script') }}<UiTextarea as-child><textarea v-model="audioForm.text" rows="6" :maxlength="STUDIO_SPEECH_TEXT_LIMIT" required /></UiTextarea></label>
+      <label>{{ say('语音模型', 'Speech model') }}<UiNativeSelect as-child><select v-model="audioForm.model" required>
         <option disabled value="">{{ say('在供应商 → 生成模型配置音频模型', 'Configure speech under Provider → Generation models') }}</option>
         <option v-for="option in audioOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-      </select></label>
+      </select></UiNativeSelect></label>
       <p v-if="!audioOptions.length">{{ say('在「供应商 → 生成模型」为兼容语音模型启用音频生成。', 'Enable audio generation for a compatible speech model under Provider → Generation models.') }}</p>
-      <label>{{ say('音色', 'Voice') }}<select v-model="audioForm.voice">
+      <label>{{ say('音色', 'Voice') }}<UiNativeSelect as-child><select v-model="audioForm.voice">
         <option v-for="voice in STUDIO_SPEECH_VOICES" :key="voice" :value="voice">{{ voice }}</option>
-      </select></label>
+      </select></UiNativeSelect></label>
       <p v-if="selected?.kind === 'audio' && selected.error" role="alert">{{ selected.error }}</p>
       <UiButton type="submit" variant="default" size="sm" :disabled="!audioOptions.length || !audioForm.text.trim() || selected?.status === 'running'">{{ say('生成配音', 'Generate narration') }}</UiButton>
     </form>
       <div v-else-if="preview" class="canvas-dialog canvas-preview">
-        <header><strong>{{ preview.title }}</strong><button type="button" @click="preview = null">×</button></header>
-        <video v-if="preview.kind === 'video'" :src="preview.src" controls playsinline />
-        <audio v-else-if="preview.kind === 'audio'" :src="preview.src" controls preload="metadata" :aria-label="preview.title" />
-        <img v-else :src="preview.src" :alt="preview.title" @dblclick="editPreviewImage">
+        <header><strong>{{ preview.title }}</strong><UiButton as-child variant="custom"><button type="button" @click="preview = null">×</button></UiButton></header>
+        <audio v-if="preview.kind === 'audio'" :src="preview.src" controls preload="metadata" :aria-label="preview.title" />
+        <img v-if="preview.kind === 'image'" :src="preview.src" :alt="preview.title" @dblclick="editPreviewImage">
         <div class="canvas-preview-actions">
           <UiButton v-if="preview.kind === 'image'" variant="secondary" size="sm" @click="imageToVideo(preview.id); preview = null">{{ say('图生视频', 'Image to video') }}</UiButton>
-          <UiButton as="a" variant="ghost" size="sm" :href="preview.src" :download="preview.kind === 'audio' && preview.src?.startsWith('creative-audio:') ? `${preview.title}.mp3` : preview.title">{{ say('下载', 'Download') }}</UiButton>
+          <UiButton as="a" variant="ghost" size="sm" :href="preview.src" :download="resources.find(resource => resource.id === preview?.assetId)?.title || (preview.kind === 'audio' && preview.src?.startsWith('creative-audio:') ? `${preview.title}.mp3` : preview.title)">{{ say('下载', 'Download') }}</UiButton>
         </div>
       </div>
         </aside>
       </div>
     </div>
     </div>
-    <CreativeCanvasDirector v-if="director" :initial-state="directorState" @close="director = null" @save="saveDirector" @capture="captureDirector" />
+    <CreativeCanvasDirector v-if="director" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
+      @close="director = null" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
   </div>
 </template>
 
@@ -1581,11 +2067,19 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
 .canvas-layout { position: relative; isolation: isolate; display: flex; flex: 1; min-height: 0; min-width: 0; }
 .canvas-stage { position: relative; isolation: isolate; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
 .canvas-assets { flex: 1; display: flex; min-width: 0; min-height: 0; padding: 14px 20px; }
+.canvas-quick-view { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.canvas-quick-form { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.canvas-quick-picker { display: flex; width: clamp(240px, 32%, 390px); min-height: 0; padding: 14px; border-inline-start: 1px solid var(--ui-stroke); background: var(--ui-surface); }
+@media (max-width: 680px) {
+  .canvas-quick-view { position: relative; }
+  .canvas-quick-picker { position: absolute; z-index: 1; inset: 0 0 0 auto; width: min(320px, 85%); box-shadow: var(--ui-shadow-floating); }
+}
 .canvas-overlay { position: absolute; z-index: 5; inset: 14px 16px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; pointer-events: none; }
 .canvas-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
 .canvas-panels > aside { min-width: 0; min-height: 0; pointer-events: auto; overflow: auto; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-panel); background: var(--ui-surface); box-shadow: var(--ui-shadow-floating); }
 .canvas-asset-picker { grid-column: 1; display: flex; width: min(100%, clamp(230px, 24vw, 300px)); margin-bottom: 48px; padding: 12px; }
 .canvas-inspector { grid-column: 2; justify-self: end; align-self: start; width: min(100%, clamp(230px, 30vw, 350px)); max-height: 100%; }
+.canvas-rich-inspector { width: min(100%, clamp(280px, 40vw, 520px)); }
 .canvas-inspector .canvas-dialog { width: auto; max-height: none; overflow: visible; border-radius: 0; padding: 16px; box-shadow: none; }
 .canvas-next-menu { --next-node-width: min(178px, calc(100% - 16px)); --next-node-height: 270px; position: absolute; z-index: 6; left: clamp(8px, var(--next-node-x), calc(100% - var(--next-node-width) - 8px)); top: clamp(8px, var(--next-node-y), calc(100% - var(--next-node-height) - 8px)); display: flex; flex-direction: column; gap: 4px; width: var(--next-node-width); max-height: min(var(--next-node-height), calc(100% - 16px)); padding: 5px; background: var(--ui-floating); border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-control); box-shadow: var(--ui-shadow-floating); }
 .canvas-next-menu.next-node-targets { --next-node-width: min(280px, calc(100% - 16px)); --next-node-height: 330px; }
@@ -1617,14 +2111,9 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
 .canvas-dialog { width: min(440px, 100%); display: grid; gap: 14px; max-height: 90vh; overflow: auto; padding: 20px; background: var(--ui-surface); border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-floating); }
 .canvas-dialog header { display: flex; align-items: center; justify-content: space-between; }
 .canvas-dialog label { display: grid; gap: 5px; }
-.canvas-dialog :is(input, select, textarea) { min-width: 0; padding: 7px 9px; background: var(--ui-field); color: var(--ui-ink); border: 1px solid var(--ui-stroke); border-radius: 10px; }
+.canvas-dialog :is(input, select, textarea), .canvas-dialog :deep([data-native-select-trigger]) { min-width: 0; padding: 7px 9px; background: var(--ui-field); color: var(--ui-ink); border: 1px solid var(--ui-stroke); border-radius: 10px; }
 .canvas-dialog :is(img, video) { display: block; max-width: 100%; max-height: 64vh; margin: auto; }
 .canvas-dialog audio { width: 100%; }
-.canvas-dialog .video-source-preview { width: 100%; max-height: 144px; object-fit: contain; border-radius: var(--ui-radius-sm); background: var(--ui-field); }
 .canvas-preview { width: min(850px, 100%); }
 .canvas-preview-actions { display: flex; justify-content: flex-end; gap: 6px; }
-.storyboard-clips { margin-block: 0; padding-inline-start: 19px; }
-.storyboard-clips li { margin-block: 3px; }
-.storyboard-clips button { padding: 4px 6px; border: 0; border-radius: 6px; color: var(--ui-muted); background: var(--ui-field); cursor: pointer; margin-inline: 2px; }
-.storyboard-clips button:disabled { opacity: .4; cursor: default; }
 </style>

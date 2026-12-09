@@ -17,13 +17,24 @@ export interface CreativeCanvasAudioRequest {
   voice: StudioSpeechVoice
 }
 
+export type CreativeCanvasAudioGeneration = Pick<CreativeCanvasAudioRequest, 'providerId' | 'model' | 'text' | 'voice'>
+
 export interface CreativeCanvasAudioAsset {
   id: string
   title: string
   src: string
+  generation?: CreativeCanvasAudioGeneration
+}
+
+export interface CreativeCanvasAudioJob {
+  id: string
+  title: string
+  status: 'running' | 'success' | 'error'
+  error?: string
 }
 
 export interface CreativeCanvasAudioLibrary {
   assets: CreativeCanvasAudioAsset[]
   runningIds: string[]
+  jobs: CreativeCanvasAudioJob[]
 }

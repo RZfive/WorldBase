@@ -46,12 +46,14 @@ const emit = defineEmits<{
   (e: 'select', payload: { providerId: string; model: string }): void
   (e: 'update:reasoning-strength', value: ReasoningStrength): void
   (e: 'update:temperature', value: number | null): void
+  (e: 'update:open', value: boolean): void
 }>()
 
 const { t } = useI18n()
 
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
+watch(open, value => emit('update:open', value), { flush: 'sync' })
 const expandedProviderId = ref('')
 const panelRef = ref<HTMLElement | null>(null)
 const modelListRef = ref<HTMLElement | null>(null)

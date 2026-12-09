@@ -3,6 +3,10 @@ import type { CanvasEdge, CanvasKind, CanvasNode, CanvasProject } from './docume
 import type { AgentAction, AgentDraftAction } from './agent.js'
 import type { StudioModelOption } from './ui/image-studio-utils.js'
 import { MAX_STUDIO_INPUT_IMAGES } from './contracts/image-studio-types.js'
+import { maxVideoReferenceImages, maxVideoReferenceVideos, videoModelIssue } from './contracts/creative-canvas-video.js'
+import type { CanvasVideoSettings } from './contracts/creative-canvas-video.js'
+import { readDirectorScene } from './director-scene.js'
+import type { DirectorFrame } from './director-scene.js'
 
 const IMAGE_REFERENCE_ROLES = new Set(['image-reference', 'reference', 'style', 'composition', 'variant'])
 
@@ -35,13 +39,190 @@ export interface CanvasGenerationStep {
 }
 
 export interface CanvasWorkflowRun {
-  state: 'review' | 'running' | 'done' | 'skipped' | 'blocked'
-  steps: CanvasGenerationStep[]
+  state: 'planning' | 'review' | 'running' | 'done' | 'skipped' | 'blocked'
+  steps: CanvasRuntimeStep[]
   totalNodes: number
   unavailable: number
   completed: number
   failed: number
   current?: string
+  id?: string
+  scope?: 'project' | 'node'
+  selectedId?: string
+}
+
+export interface CanvasRuntimeStep extends Omit<CanvasGenerationStep, 'kind'> {
+  kind: CanvasGenerationStep['kind'] | 'capture'
+  issue?: 'model' | 'inputs' | 'prompt'
+  issueDetail?: string
+  video?: CanvasVideoSettings & { sourceId: string; lastFrameId: string; referenceIds: string[]; videoReferenceIds: string[] }
+  capture?: { frame: DirectorFrame | 'motion'; state?: string }
+}
+
+export function canvasVideoInputs (project: Pick<CanvasProject, 'nodes' | 'edges'>, node: CanvasNode) {
+  const images = new Set(project.nodes.filter(source => source.kind === 'image').map(source => source.id))
+  const incoming = project.edges.filter(edge => edge.to === node.id && images.has(edge.from))
+  const sourceId = incoming.find(edge => edge.role === 'first-frame')?.from ?? (images.has(node.sourceId ?? '') ? node.sourceId : '') ?? ''
+  const lastFrameId = incoming.find(edge => edge.role === 'last-frame')?.from ?? ''
+  const referenceIds = [...new Set(incoming.filter(edge => edge.role === 'image-reference').map(edge => edge.from))]
+  const videoIds = new Set(project.nodes.filter(source => source.kind === 'video').map(source => source.id))
+  const videoReferenceIds = [...new Set(project.edges.filter(edge => edge.to === node.id && edge.role === 'video-reference' && videoIds.has(edge.from)).map(edge => edge.from))]
+  return { sourceId, lastFrameId, referenceIds, videoReferenceIds }
+}
+
+export function canvasMotionReferences (project: Pick<CanvasProject, 'nodes' | 'edges'>, nodeId: string): CanvasNode[] {
+  const ids = new Set(project.edges.filter(edge => edge.to === nodeId && edge.role === 'motion-reference').map(edge => edge.from))
+  if (!ids.size) return []
+  const videos = new Map(project.nodes.filter(node => ids.has(node.id) && node.kind === 'video' && node.id !== nodeId).map(node => [node.id, node]))
+  return [...ids].flatMap(id => videos.get(id) ?? [])
+}
+
+export function canvasVideoSettings (project: Pick<CanvasProject, 'nodes' | 'edges'>, node: CanvasNode): CanvasVideoSettings {
+  const inputs = canvasVideoInputs(project, node)
+  if (node.video) {
+    if (inputs.videoReferenceIds.length) return { ...node.video, mode: 'video-references' }
+    if (node.video.mode === 'video-references') {
+      return { ...node.video, mode: inputs.sourceId || inputs.lastFrameId ? 'frames' : inputs.referenceIds.length ? 'references' : 'text' }
+    }
+    if (inputs.sourceId || inputs.lastFrameId) return { ...node.video, mode: 'frames' }
+    if (inputs.referenceIds.length) return { ...node.video, mode: 'references' }
+    return node.video
+  }
+  return { mode: inputs.sourceId || inputs.lastFrameId ? 'frames'
+    : inputs.videoReferenceIds.length ? 'video-references'
+      : inputs.referenceIds.length ? 'references' : 'text', duration: 5 }
+}
+
+export function canvasGenerationInputs (project: Pick<CanvasProject, 'nodes' | 'edges'>, node: CanvasNode): string[] {
+  if (node.directorFrame || node.directorMotion) return project.edges.filter(edge => edge.to === node.id && edge.role === 'camera-capture').map(edge => edge.from)
+  if (node.kind === 'image') return canvasImageReferences(project, node).map(source => source.id)
+  if (node.kind !== 'video') return []
+  const { sourceId, lastFrameId, referenceIds } = canvasVideoInputs(project, node)
+  const { mode } = canvasVideoSettings(project, node)
+  return mode === 'frames' ? [...new Set([sourceId, lastFrameId].filter(Boolean))]
+    : mode === 'references' ? referenceIds
+      : mode === 'video-references' ? [...new Set([...referenceIds, ...canvasVideoInputs(project, node).videoReferenceIds])] : []
+}
+
+export function canvasDraftStep (
+  project: CanvasProject,
+  node: CanvasNode,
+  modelsFor: (kind: CanvasGenerationStep['kind'], editing: boolean) => StudioModelOption[],
+): CanvasRuntimeStep | undefined {
+  const inputs = canvasGenerationInputs(project, node)
+  const frame = node.directorMotion ? 'motion' : node.directorFrame
+  if (frame) {
+    const director = project.nodes.find(source => source.id === inputs[0] && source.kind === 'director')
+    const scene = frame === 'motion' ? readDirectorScene(director?.directorState) : undefined
+    const hasMotion = !scene || Boolean(scene.keyframes?.length || (scene.start && scene.end))
+    return { nodeId: node.id, kind: 'capture', model: '', inputs, prompt: '', capture: { frame, state: director?.directorState },
+      ...(!director || inputs.length !== 1 || !hasMotion ? { issue: 'inputs' as const } : {}) }
+  }
+  if (node.kind !== 'image' && node.kind !== 'video' && node.kind !== 'audio') return
+  if (!node.prompt?.trim()) return
+  const video = node.kind === 'video' ? { ...canvasVideoSettings(project, node), ...canvasVideoInputs(project, node) } : undefined
+  const options = modelsFor(node.kind, inputs.length > 0)
+  const optionFor = (model: string, providerId?: string) => options.find(option => option.model === model && (!providerId || option.providerId === providerId))
+  const modelIssue = (model: string) => {
+    const option = optionFor(model, node.providerId)
+    return video && videoModelIssue(model, {
+      ...video,
+      hasLastFrame: Boolean(video.lastFrameId),
+      referenceImageCount: video.referenceIds.length,
+      referenceVideoCount: video.videoReferenceIds.length,
+      supportsVideoReferenceInput: option?.videoReferenceInput
+    })
+  }
+  const pinned = node.model ? optionFor(node.model, node.providerId) : undefined
+  const model = pinned ?? options.find(option => !modelIssue(option.model))
+  const step: CanvasRuntimeStep = { nodeId: node.id, kind: node.kind, inputs, model: model?.value ?? '', prompt: node.prompt }
+  if (!model || modelIssue(model.model)) {
+    step.issue = 'model'
+    step.issueDetail = model ? modelIssue(model.model) : undefined
+  }
+  if (node.kind === 'image' && inputs.length > MAX_STUDIO_INPUT_IMAGES) step.issue = 'inputs'
+  if (video) {
+    const modelForLimits = model?.model ?? node.model ?? ''
+    step.video = video
+    if ((video.mode === 'frames' && (!video.sourceId || video.referenceIds.length > 0 || video.videoReferenceIds.length > 0)) ||
+      (video.mode === 'references' && (video.sourceId || video.lastFrameId || !video.referenceIds.length || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || video.videoReferenceIds.length > 0)) ||
+      (video.mode === 'video-references' && (video.sourceId || video.lastFrameId || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || !video.videoReferenceIds.length || video.videoReferenceIds.length > maxVideoReferenceVideos(modelForLimits))) ||
+      (video.mode === 'text' && (video.sourceId || video.lastFrameId || video.referenceIds.length || video.videoReferenceIds.length))) step.issue = 'inputs'
+    const prompt = video.motion ? `${node.prompt}\nCamera: ${video.motion}` : node.prompt
+    if (Array.from(prompt).length > 2000) step.issue = 'prompt'
+  }
+  return step
+}
+
+export type CanvasStepState = 'running' | 'done' | 'failed' | 'skipped'
+
+export function orderStoryboardSteps (project: CanvasProject, steps: CanvasRuntimeStep[]): CanvasRuntimeStep[] {
+  const ordered = [...steps]
+  const byId = new Map(steps.map(step => [step.nodeId, step]))
+  const sequences = new Map<string, CanvasRuntimeStep[]>()
+  const sequenceIds = new Set(project.nodes.filter(node => node.kind === 'sequence').map(node => node.id))
+  for (const edge of project.edges) {
+    const step = byId.get(edge.from)
+    if (edge.role !== 'sequence' || step?.kind !== 'video' || !sequenceIds.has(edge.to)) continue
+    const sequence = sequences.get(edge.to) ?? []
+    sequence.push(step)
+    sequences.set(edge.to, sequence)
+  }
+  const orderedIds = new Set<string>()
+  for (const sequence of sequences.values()) {
+    const shots = sequence.filter(step => !orderedIds.has(step.nodeId))
+    if (shots.length < 2) continue
+    const ids = new Set(shots.map(step => step.nodeId))
+    let shotIndex = 0
+    for (const [index, step] of ordered.entries()) {
+      if (ids.has(step.nodeId)) ordered[index] = shots[shotIndex++]
+    }
+    for (const id of ids) orderedIds.add(id)
+  }
+  return ordered
+}
+
+export async function executeCanvasSteps (
+  steps: readonly CanvasRuntimeStep[],
+  concurrency: number,
+  execute: (step: CanvasRuntimeStep) => Promise<void>,
+  report: (step: CanvasRuntimeStep, state: CanvasStepState, error?: string) => void,
+  signal: AbortSignal,
+) {
+  const pending = new Map(steps.map(step => [step.nodeId, step]))
+  const allIds = new Set(pending.keys())
+  const states = new Map<string, CanvasStepState>()
+  const jobs = new Map<string, Promise<void>>()
+  const limit = Math.max(1, Math.trunc(concurrency) || 1)
+  while (pending.size || jobs.size) {
+    const sizeBefore = pending.size
+    for (const [id, step] of pending) {
+      const dependencies = step.inputs.filter(input => allIds.has(input))
+      if (signal.aborted || dependencies.some(input => states.get(input) === 'failed' || states.get(input) === 'skipped')) {
+        pending.delete(id)
+        states.set(id, 'skipped')
+        report(step, 'skipped')
+        continue
+      }
+      if (jobs.size >= limit || dependencies.some(input => states.get(input) !== 'done')) continue
+      pending.delete(id)
+      states.set(id, 'running')
+      report(step, 'running')
+      jobs.set(id, Promise.resolve().then(() => execute(step)).then(() => {
+        states.set(id, 'done')
+        report(step, 'done')
+      }, error => {
+        const state = signal.aborted ? 'skipped' : 'failed'
+        states.set(id, state)
+        report(step, state, error instanceof Error ? error.message : String(error))
+      }).finally(() => jobs.delete(id)))
+    }
+    if (jobs.size) await Promise.race(jobs.values())
+    else if (pending.size === sizeBefore) {
+      for (const step of pending.values()) report(step, 'skipped', 'The media dependencies contain a cycle.')
+      pending.clear()
+    }
+  }
 }
 
 export function buildCanvasWorkflow (

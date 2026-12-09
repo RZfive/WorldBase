@@ -593,7 +593,7 @@ watch(() => props.view, () => {
               </div>
 
               <template v-else>
-                <button
+                <UiButton as-child variant="custom"><button
                   type="button"
                   class="project-open"
                   :aria-current="project.id === activeId ? 'true' : undefined"
@@ -619,7 +619,7 @@ watch(() => props.view, () => {
                     :title="formatFullDate(project.updatedAt)"
                   >{{ projectUpdatedText(project) }}</time>
                   </span></span>
-                </button>
+                </button></UiButton>
                 <div class="project-actions">
                   <UiButton
                     variant="ghost"
@@ -730,8 +730,7 @@ watch(() => props.view, () => {
                   :alt="resourceTitle(resource)"
                   @error="markBroken(resource)"
                 />
-                <button
-                  v-else-if="mediaKind(resource) === 'video'"
+                <UiButton v-else-if="mediaKind(resource) === 'video'" as-child variant="custom"><button
                   type="button"
                   class="video-shell"
                   :class="{ 'is-playing': isPlaying(resource.id) }"
@@ -753,7 +752,7 @@ watch(() => props.view, () => {
                     <span v-if="isPlaying(resource.id)" class="pause-glyph"><span></span><span></span></span>
                     <UiIcon v-else name="play" />
                   </span>
-                </button>
+                </button></UiButton>
                 <span v-else class="resource-placeholder" :title="copy.previewUnavailable">
                   <UiIcon :name="placeholderIcon(resource)" />
                   <span>{{ mediaTypeLabel(resource) }}</span>

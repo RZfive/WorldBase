@@ -9,6 +9,7 @@ import {
   writeProjects,
 } from './document.ts'
 import type { CanvasNode, CanvasProject } from './document.ts'
+import { DEFAULT_DIRECTOR_POSE, MAX_DIRECTOR_STATE_LENGTH, readDirectorScene } from './director-scene.ts'
 
 class MemoryStorage {
   values = new Map<string, string>()
@@ -110,6 +111,40 @@ test('readProjects resolves storage lazily and tolerates no storage', () => {
   Reflect.deleteProperty(globalThis, 'localStorage')
   assert.deepEqual(readProjects(), [])
   assert.doesNotThrow(() => writeProjects([]))
+})
+
+test('a director timeline retains complete JSON beyond the ordinary text limit', () => {
+  const objects = Array.from({ length: 32 }, (_, index) => ({ id: `object-${index}-${'a'.repeat(22)}`, kind: 'box', position: [0, 0.5, 0] }))
+  const state = JSON.stringify({ objects, pose: DEFAULT_DIRECTOR_POSE, duration: 30,
+    keyframes: Array.from({ length: 24 }, (_, time) => ({ time, pose: DEFAULT_DIRECTOR_POSE,
+      objects: Object.fromEntries(objects.map(object => [object.id, [time, 0.5, 2]])) })) })
+  assert.ok(state.length > 20_000 && state.length <= MAX_DIRECTOR_STATE_LENGTH)
+  const project = createProject('Timeline')
+  project.nodes.push(createNode('director', 'Director', { x: 0, y: 0 }, { directorState: state }))
+  writeProjects([project])
+  const saved = readProjects()[0].nodes[0].directorState
+  assert.equal(saved, state)
+  assert.equal(readDirectorScene(saved).keyframes?.length, 24)
+  assert.equal(createNode('director', 'Over budget', { x: 0, y: 0 }, { directorState: 'x'.repeat(MAX_DIRECTOR_STATE_LENGTH + 1) }).directorState, undefined)
+})
+
+test('saved conversation turns retain Markdown and validated operation details', () => {
+  const project = projectWith('project-1', [])
+  storeRaw([{ ...project, conversation: [
+    { id: 'old-turn', prompt: 'An older turn', reply: 'No tool record' },
+    { id: 'new-turn', prompt: '> Stage an opening shot', reply: '**Shot ready**', scope: 'Opening', operations: [
+      { id: 'node-created', label: 'Create node', state: 'done', nodeId: 'node-1', detail: 'Opening shot', startedAt: 1000, endedAt: 2500, rawArgs: 'drop this' },
+      { id: 'node-created', label: 'Duplicate', state: 'done' },
+      { id: 'invalid', label: 'Invalid status', state: 'unknown' },
+    ] },
+  ] }])
+  const [first, second] = readProjects()[0].conversation!
+  assert.equal(first.operations, undefined)
+  assert.equal(second.prompt, '> Stage an opening shot')
+  assert.equal(second.reply, '**Shot ready**')
+  assert.deepEqual(second.operations, [{
+    id: 'node-created', label: 'Create node', state: 'done', nodeId: 'node-1', detail: 'Opening shot', startedAt: 1000, endedAt: 2500,
+  }])
 })
 
 test('missing, empty, corrupt, and mismatched storage read as empty', () => {

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import type { LocalCliRunOptions } from '../../shared/local-agent-types.js'
+import { GROUP_IMAGE_TOOL_CLI_INSTRUCTIONS, parseGroupImageToolCall } from '../../shared/group-image-tool.js'
 import { localWorkerKindFromId } from '../../shared/local-agent-types.js'
 import { normalizeLocalCliRunOptions } from './model-options.js'
 import { localAgentKindFromId, type LocalAgentRegistry } from './registry.js'
@@ -76,9 +77,10 @@ export interface OnlineGroupCliRunInput {
   history?: Array<Record<string, unknown>>
   images?: Array<{ name: string; mimeType: string; dataBase64: string; attachmentId?: string; messageId?: string }>
   abortSignal?: AbortSignal
+  generateGroupImage?: (args: Record<string, unknown>) => Promise<unknown>
 }
 
-export function onlineGroupCliPrompt (input: Pick<OnlineGroupCliRunInput, 'task' | 'context'> & { previousTask?: string; historyPath?: string; imagePaths?: Array<{ name: string; path: string; attachmentId?: string; messageId?: string }> }): string {
+export function onlineGroupCliPrompt (input: Pick<OnlineGroupCliRunInput, 'task' | 'context' | 'generateGroupImage'> & { previousTask?: string; historyPath?: string; imagePaths?: Array<{ name: string; path: string; attachmentId?: string; messageId?: string }> }): string {
   return [
     input.context,
     [
@@ -87,6 +89,7 @@ export function onlineGroupCliPrompt (input: Pick<OnlineGroupCliRunInput, 'task'
       '下面这条消息点名了你。直接写出要发回群里的回复：只写结论、依据或方案，不要问候，也不要复述任务。',
       ...localAgentSessionContinuityInstructions(input.previousTask),
       ...(input.previousTask ? [`## 上一轮相关任务\n${input.previousTask}\n当前消息是在此基础上补充或调整目标；继承已完成成果，冲突时以当前消息为准。`] : []),
+      ...(input.generateGroupImage ? [GROUP_IMAGE_TOOL_CLI_INSTRUCTIONS] : []),
       '需要另一位 Agent 接手时，在回复里用 @Agent名称 写明要它完成的具体任务、需要的上下文和期望的交付物。',
       ...(input.historyPath ? [`完整群聊文字历史保存在只读文件 ${input.historyPath}。最近消息之外的上下文需要时再搜索这个文件，不要把整份历史都读进当前任务。`] : []),
       ...(input.imagePaths?.length ? [
@@ -193,16 +196,33 @@ async function runOnlineGroupLocalAgentTurn (
       fs.writeFileSync(imagePath, bytes, { mode: 0o400 })
       imagePaths.push({ name: image.name, path: imagePath, attachmentId: image.attachmentId, messageId: image.messageId })
     }
-    const result = await runLocalAgent({
+    const prompt = onlineGroupCliPrompt({ ...input, previousTask: continuingTask, historyPath, imagePaths })
+    const request = {
       groupId: onlineGroupCliSessionKey(input.groupId),
       agentId: input.agentId,
-      prompt: onlineGroupCliPrompt({ ...input, previousTask: continuingTask, historyPath, imagePaths }),
+      prompt,
       workspaceRoot,
       contextDirectory,
       ...readOnlineGroupCliOptions(userDataPath, input.groupId, input.agentId),
       allowWorkspaceWrites: false,
       abortSignal: input.abortSignal
-    }, registry)
+    }
+    let result = await runLocalAgent(request, registry)
+    const imageToolCall = parseGroupImageToolCall(result.text)
+    if (imageToolCall && input.generateGroupImage) {
+      input.abortSignal?.throwIfAborted()
+      const toolResult = await input.generateGroupImage(imageToolCall)
+      input.abortSignal?.throwIfAborted()
+      result = await runLocalAgent({
+        ...request,
+        prompt: [
+          prompt,
+          '## generate_group_image tool result',
+          JSON.stringify(toolResult),
+          'The host completed the tool call and sent the generated image to the group. Now write the concise final reply. Do not call the image tool again.'
+        ].join('\n\n')
+      }, registry)
+    }
     return result.text
   } catch (error) {
     if (error instanceof Error && error.message === BUSY_MESSAGE) {

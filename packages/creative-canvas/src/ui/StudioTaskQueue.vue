@@ -1,25 +1,39 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ImageStudioTask } from '../contracts/image-studio-types'
+import type { ImageStudioTask, StudioMediaTask } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
   tasks: ImageStudioTask[]
+  mediaTasks: StudioMediaTask[]
 }>()
 
 const emit = defineEmits<{
   (e: 'open', task: ImageStudioTask): void
   (e: 'remove', id: string): void
   (e: 'retry', id: string): void
+  (e: 'dismissMedia', task: StudioMediaTask): void
+  (e: 'retryMedia', task: StudioMediaTask): void
   (e: 'retryAllFailed'): void
   (e: 'clearFinished'): void
 }>()
 
-const hasFinished = computed(() => props.tasks.some(t => t.status === 'success' || t.status === 'error'))
-const failedCount = computed(() => props.tasks.filter(t => t.status === 'error').length)
-const { t } = useI18n()
+const items = computed(() => [
+  ...props.tasks.map(task => ({ kind: 'image' as const, id: task.id, title: task.label, status: task.status, error: task.error, task })),
+  ...props.mediaTasks,
+].sort((first, second) => Number(isActive(second)) - Number(isActive(first))))
+const hasFinished = computed(() => items.value.some(item => !isActive(item)))
+const failedCount = computed(() => items.value.filter(item => item.kind !== 'audio' && item.status === 'error').length)
+const selectedMedia = ref<string>()
+const { t, locale } = useI18n()
 const { ui: { UiIcon, UiIconText, UiButton } } = useCanvasHost()
+const mediaLabel = (kind: StudioMediaTask['kind']) => locale.value.startsWith('zh')
+  ? (kind === 'video' ? '视频' : '音频') : (kind === 'video' ? 'Video' : 'Audio')
+
+function isActive (item: { status: ImageStudioTask['status'] }) {
+  return item.status === 'queued' || item.status === 'running'
+}
 
 function statusLabel (status: ImageStudioTask['status']): string {
   switch (status) {
@@ -52,48 +66,52 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
       </div>
     </header>
 
-    <p v-if="tasks.length === 0" class="queue-empty">{{ $t('studioUi.emptyQueue') }}</p>
+    <p v-if="items.length === 0" class="queue-empty">{{ $t('studioUi.emptyQueue') }}</p>
 
     <ul v-else class="queue-list">
       <li
-        v-for="task in tasks"
-        :key="task.id"
+        v-for="item in items"
+        :key="`${item.kind}:${item.id}`"
         class="queue-item"
-        :class="`is-${task.status}`"
-        @click="emit('open', task)"
+        :class="[`is-${item.status}`, { 'queue-item-actionable': item.kind === 'image' }]"
+        :data-kind="item.kind"
+        @click="item.kind === 'image' && emit('open', item.task)"
       >
-        <img v-if="task.inputPreview" :src="task.inputPreview" class="queue-thumb" alt="" />
-        <img v-else-if="task.entries[0]" :src="taskEntryThumbSrc(task)" class="queue-thumb" alt="" />
-        <span v-else class="queue-thumb queue-thumb-placeholder"><UiIconText :text="task.request.mode === 'edit' ? 'svg:pencil' : 'svg:palette'" /></span>
+        <img v-if="item.kind === 'image' && item.task.inputPreview" :src="item.task.inputPreview" class="queue-thumb" alt="" />
+        <img v-else-if="item.kind === 'image' && item.task.entries[0]" :src="taskEntryThumbSrc(item.task)" class="queue-thumb" alt="" />
+        <span v-else class="queue-thumb queue-thumb-placeholder"><UiIconText :text="item.kind === 'image'
+          ? (item.task.request.mode === 'edit' ? 'svg:pencil' : 'svg:palette') : item.kind === 'video' ? 'svg:play' : 'svg:headphones'" /></span>
 
         <div class="queue-body">
-          <span class="queue-label" :title="task.label">{{ task.label || $t('studioUi.noPrompt') }}</span>
-          <span class="queue-status" :class="`status-${task.status}`">
-            <span v-if="task.createdByAgent" class="queue-agent-tag" :title="$t('studioUi.createdByAi')">AI</span>
-            <span v-if="task.status === 'running'" class="queue-spinner"><UiIcon name="hourglass" /></span>
-            {{ task.request.mode === 'edit' ? $t('studioUi.editModeShort') : $t('studioUi.generateModeShort') }} · {{ statusLabel(task.status) }}
+          <span class="queue-label" :title="item.title">{{ item.title || $t('studioUi.noPrompt') }}</span>
+          <span class="queue-status" :class="`status-${item.status}`">
+            <span v-if="item.kind === 'image' && item.task.createdByAgent" class="queue-agent-tag" :title="$t('studioUi.createdByAi')">AI</span>
+            <span v-if="item.status === 'running'" class="queue-spinner"><UiIcon name="hourglass" /></span>
+            {{ item.kind === 'image' ? $t(item.task.request.mode === 'edit' ? 'studioUi.editModeShort' : 'studioUi.generateModeShort') : mediaLabel(item.kind) }} · {{ statusLabel(item.status) }}
           </span>
-          <span
-            v-if="task.status === 'error' && task.error"
-            class="queue-error"
-            :title="task.error"
-            @click.stop="emit('open', task)"
-          >{{ task.error }}</span>
+          <span v-if="item.status === 'error' && item.error" class="queue-error" :title="item.error">{{ item.error }}</span>
+          <template v-if="item.kind !== 'image' && item.src && selectedMedia === `${item.kind}:${item.id}`">
+            <video v-if="item.kind === 'video'" :src="item.src" controls playsinline preload="metadata" :aria-label="item.title" />
+            <audio v-else :src="item.src" controls preload="metadata" :aria-label="item.title" />
+          </template>
         </div>
 
+        <UiButton v-if="item.kind !== 'image' && item.src" variant="ghost" size="icon-sm" type="button" class="queue-icon-btn"
+          :aria-label="`${$t('studioUi.view')}: ${item.title}`" :aria-expanded="selectedMedia === `${item.kind}:${item.id}`"
+          @click.stop="selectedMedia = selectedMedia === `${item.kind}:${item.id}` ? undefined : `${item.kind}:${item.id}`"><UiIcon name="play" /></UiButton>
         <UiButton variant="ghost" size="icon-sm"
-          v-if="task.status === 'error'"
+          v-if="item.kind !== 'audio' && item.status === 'error'"
           class="queue-icon-btn"
           type="button"
           :title="$t('common.retry')"
-          @click.stop="emit('retry', task.id)"
+          @click.stop="item.kind === 'image' ? emit('retry', item.id) : emit('retryMedia', item)"
         >↻</UiButton>
         <UiButton variant="ghost" size="icon-sm"
-          v-if="task.status !== 'running'"
+          v-if="item.kind === 'image' ? item.status !== 'running' : !isActive(item)"
           class="queue-icon-btn"
           type="button"
           :title="$t('studioUi.remove')"
-          @click.stop="emit('remove', task.id)"
+          @click.stop="item.kind === 'image' ? emit('remove', item.id) : emit('dismissMedia', item)"
         >✕</UiButton>
       </li>
     </ul>
@@ -147,11 +165,12 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
   padding: 8px;
   @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--app-border);
-  @apply [background:var(--app-panel)] cursor-pointer;
+  @apply [background:var(--app-panel)];
   transition: all 0.12s ease;
 }
 
-.queue-item:hover { border-color: var(--app-border-strong); @apply [background:var(--app-panel-muted)]; }
+.queue-item-actionable { cursor: pointer; }
+.queue-item-actionable:hover { border-color: var(--app-border-strong); @apply [background:var(--app-panel-muted)]; }
 .queue-item.is-error { border-color: rgba(220, 38, 38, 0.4); }
 .queue-item.is-running { border-color: var(--app-accent-glow); }
 
@@ -173,6 +192,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
 }
 
 .queue-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.queue-body :is(audio, video) { width: 100%; }
 
 .queue-label {
   @apply text-ui-caption text-(--app-text-soft) whitespace-nowrap;
@@ -196,7 +216,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
   margin-top: 2px;
   @apply text-ui-caption;
   line-height: 1.35;
-  @apply text-(--app-danger) cursor-pointer;
+  @apply text-(--app-danger);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -206,7 +226,7 @@ function taskEntryThumbSrc (task: ImageStudioTask): string {
   word-break: break-word;
   white-space: pre-wrap;
 }
-.queue-error:hover { text-decoration: underline; }
+.queue-item-actionable .queue-error:hover { text-decoration: underline; }
 
 .queue-agent-tag {
   flex-shrink: 0;

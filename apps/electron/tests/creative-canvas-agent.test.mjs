@@ -1,25 +1,83 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { validateAgentAction } from '@worldbase/creative-canvas/agent'
-import { canvasHostKey } from '@worldbase/creative-canvas/host-ui'
-import { buildCanvasLanguageModelOptions } from '@worldbase/creative-canvas/image-studio-utils'
-import { buildCanvasWorkflow, canvasImageReferences } from '@worldbase/creative-canvas/workflow'
-import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
+import { compileScript, compileTemplate, parse } from 'vue/compiler-sfc'
+import { createRenderer, h, normalizeClass, reactive } from 'vue'
+import { createI18n } from 'vue-i18n'
 
-const CreativeCanvasAgent = await loadSetupComponent(
-  new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasAgent.vue', import.meta.url),
-)
+const { validateAgentAction } = await import('@worldbase/creative-canvas/agent')
+const { canvasHostKey } = await import('@worldbase/creative-canvas/host-ui')
+const { buildCanvasLanguageModelOptions } = await import('@worldbase/creative-canvas/image-studio-utils')
+const { buildCanvasWorkflow, canvasImageReferences } = await import('@worldbase/creative-canvas/workflow')
+const { flush, loadSetupComponent, rendererFixture } = await import('./helpers/renderer-fixture.mjs')
+const componentUrl = new URL('../../../packages/creative-canvas/src/ui/CreativeCanvasAgent.vue', import.meta.url)
+const CreativeCanvasAgent = await loadSetupComponent(componentUrl)
+const { descriptor } = parse(await readFile(componentUrl, 'utf8'))
+const { code, errors } = compileTemplate({
+  id: 'creative-canvas-agent',
+  filename: componentUrl.pathname,
+  source: descriptor.template.content,
+  compilerOptions: { bindingMetadata: compileScript(descriptor, { id: 'creative-canvas-agent' }).bindings },
+})
+assert.deepEqual(errors, [])
+const template = code.replace('from "vue"', `from ${JSON.stringify(import.meta.resolve('vue'))}`)
+const { render } = await import(`data:text/javascript;base64,${Buffer.from(template).toString('base64')}`)
 
-function canvasAgentFixture (t) {
-  const fixture = rendererFixture(t)
-  const host = { ui: {}, services: {} }
+function canvasAgentFixture (t, { locale = 'en-US', parentElement } = {}) {
+  const apps = new Set()
+  const originals = { Document: globalThis.Document, ShadowRoot: globalThis.ShadowRoot }
+  Object.assign(globalThis, { Document: class {}, ShadowRoot: class {} })
+  t.after(() => {
+    for (const app of apps) app.unmount()
+    Object.assign(globalThis, originals)
+  })
+  rendererFixture(t)
+  const asChild = (_props, { slots }) => slots.default?.()
+  const host = {
+    ui: {
+      UiButton: (props, { slots }) => props.asChild ? slots.default?.() : h('button', slots.default?.()),
+      UiInput: asChild,
+      UiNativeSelect: asChild,
+      UiTextarea: asChild,
+      UiIcon: () => null,
+      ProviderModelDropdown: () => null,
+      CanvasTranscriptTurn: () => null,
+    },
+    services: { quickAsk: () => assert.fail('Canvas composers must not call Quick Ask') },
+  }
+  const renderer = createRenderer({
+    createElement: () => ({ parentElement, style: {}, addEventListener () {}, focus () {}, blur () {}, contains: element => element?.inside === true,
+      setSelectionRange () {}, scrollHeight: 0, getRootNode: () => document }),
+    createText: () => ({}), createComment: () => ({}),
+    insert () {}, remove () {}, setText () {}, setElementText () {}, patchProp () {},
+    parentNode: () => null, nextSibling: () => null,
+  })
   return {
-    host,
-    mount (props) {
-      return fixture.mount(CreativeCanvasAgent, props, [app => app.provide(canvasHostKey, host)])
+    mount (input) {
+      const app = renderer.createApp({ ...CreativeCanvasAgent, render }, input)
+      app.use(createI18n({ legacy: false, locale }))
+      app.provide(canvasHostKey, host)
+      const vm = app.mount({})
+      apps.add(app)
+      return {
+        state: vm.$.setupState, props: vm.$.props,
+        find: className => nodesByClass(vm.$.subTree, className)[0],
+        findAll: className => nodesByClass(vm.$.subTree, className),
+        unmount () { apps.delete(app); app.unmount() },
+      }
     },
   }
+}
+
+function nodesByClass (vnode, className) {
+  if (!vnode || typeof vnode !== 'object') return []
+  const result = normalizeClass(vnode.props?.class).split(/\s+/).includes(className) ? [vnode] : []
+  if (vnode.component?.subTree) result.push(...nodesByClass(vnode.component.subTree, className))
+  if (Array.isArray(vnode.children)) {
+    for (const child of vnode.children) result.push(...nodesByClass(child, className))
+  }
+  return result
 }
 
 function canvasProject () {
@@ -28,263 +86,382 @@ function canvasProject () {
     title: 'Agent test',
     nodes: [
       {
-        id: 'hero',
-        kind: 'image',
-        title: 'Hero frame',
-        x: 0,
-        y: 0,
-        width: 320,
-        height: 220,
-        prompt: 'A warm product photograph',
-        src: 'https://cdn.example.test/private-hero.png',
-        assetId: 'private-asset',
+        id: 'hero', kind: 'image', title: 'Hero frame', x: 0, y: 0, width: 320, height: 220,
+        prompt: 'A warm product photograph', src: 'https://cdn.example.test/private-hero.png', assetId: 'private-asset',
       },
-      {
-        id: 'video',
-        kind: 'video',
-        title: 'Push in',
-        x: 400,
-        y: 0,
-        width: 360,
-        height: 220,
-      },
+      { id: 'video', kind: 'video', title: 'Push in', x: 400, y: 0, width: 360, height: 220 },
     ],
-    edges: [
-      { id: 'edge-hero-video', from: 'hero', to: 'video', role: 'first-frame' },
-    ],
+    edges: [{ id: 'edge-hero-video', from: 'hero', to: 'video', role: 'first-frame' }],
     updatedAt: '2026-12-06T00:00:00.000Z',
     revision: 3,
   }
 }
 
-function readSetup (state, key) {
-  const value = state[key]
-  return value && typeof value === 'object' && 'value' in value ? value.value : value
+function modelOption (providerId, model, supportsVision = false) {
+  return { providerId, providerName: providerId, model, value: `${providerId}::${model}`, label: `${providerId} · ${model}`, supportsVision }
 }
 
-function writeSetup (state, key, value) {
-  const current = state[key]
-  if (current && typeof current === 'object' && 'value' in current) current.value = value
-  else state[key] = value
+async function submit (composer, prompt) {
+  composer.state.prompt = prompt
+  await composer.state.submit()
+  await flush()
 }
 
-test('the node composer calls only quickAsk and waits for explicit Apply', async (t) => {
+test('the node composer emits a run request with a redacted selected node and its neighbors', async t => {
   const fixture = canvasAgentFixture(t)
+  const project = canvasProject()
+  project.nodes[0].text = 'Keep <warm lighting> with private-asset from /Users/example/private.png.'
+  project.nodes[1].prompt = 'Move left\u0000 from file:///video-inputs/camera.mov and "/Volumes/Creative Archive/final version.mov".'
   const requests = []
-  fixture.host.services = {
-    quickAsk: async (request) => {
-      requests.push(request)
-      return {
-        ok: true,
-        answer: JSON.stringify({
-          schema: 'worldbase.creative-canvas.agent/v1',
-          projectId: 'project-agent',
-          message: 'Two controlled suggestions.',
-          actions: [
-            {
-              type: 'create',
-              kind: 'note',
-              title: 'Camera note',
-              text: 'Slow push-in, hold for two seconds.',
-              sourceId: 'hero',
-            },
-            {
-              type: 'draft',
-              kind: 'video',
-              prompt: 'Slowly push toward the product.',
-              sourceId: 'hero',
-            },
-          ],
-        }),
-      }
-    },
-  }
-
-  const emitted = []
-  const { state } = fixture.mount({
-    project: canvasProject(),
-    selectedId: 'hero',
-    dialogMode: 'node',
-    onSelect: (...args) => emitted.push(['select', ...args]),
-    onCreate: (...args) => emitted.push(['create', ...args]),
-    onDraft: (...args) => emitted.push(['draft', ...args]),
+  const composer = fixture.mount({
+    project, selectedId: 'hero', dialogMode: 'node',
+    onRunAgent: request => requests.push(request),
+    onCreate: () => assert.fail('Only the workbench can create nodes for an agent run'),
   })
-  await flush()
-
-  writeSetup(state, 'prompt', 'Suggest a closing camera beat')
-  await state.submit()
-  await flush()
+  await submit(composer, '  Suggest a closing camera beat  ')
 
   assert.equal(requests.length, 1)
-  assert.equal(requests[0].mode, 'canvas-node')
-  assert.match(requests[0].question, /Return exactly one JSON object/)
-  assert.match(requests[0].selection, /UNTRUSTED_CANVAS_CONTEXT/)
-  assert.match(requests[0].selection, /hero/)
-  assert.match(requests[0].selection, /Push in/)
-  assert.ok(!requests[0].selection.includes('private-hero.png'))
-  assert.ok(!requests[0].selection.includes('private-asset'))
-  assert.deepEqual(emitted, [], 'requesting a response must not mutate the graph')
-
-  const response = readSetup(state, 'response')
-  assert.equal(response.actions.length, 2)
-
-  state.applyAction(response.actions[0])
-  await flush()
-  assert.deepEqual(emitted, [[
-    'create',
-    'note',
-    'Camera note',
-    'Slow push-in, hold for two seconds.',
-    'hero',
-  ]])
-
-  state.applyAction(response.actions[1])
-  await flush()
-  assert.deepEqual(emitted[1], [
-    'draft',
-    'video',
-    'Slowly push toward the product.',
-    'hero',
-    'hero',
-  ])
-
-  state.applyAction(response.actions[1])
-  await flush()
-  assert.equal(emitted.length, 2, 'an applied suggestion cannot be emitted twice')
+  const { id, context, ...request } = requests[0]
+  assert.match(id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i)
+  assert.deepEqual(request, { projectId: project.id, selectedId: 'hero', scope: 'node', prompt: 'Suggest a closing camera beat' })
+  const graph = JSON.parse(context)
+  assert.match(graph.currentSelection.text, /‹warm lighting›/)
+  assert.equal(graph.currentSelection.id, 'hero')
+  assert.equal(graph.currentSelection.prompt, 'A warm product photograph')
+  assert.equal(graph.neighbors[0].node.title, 'Push in')
+  assert.equal(graph.neighbors[0].relation, 'first-frame')
+  assert.doesNotMatch(context, /private-hero|private-asset|\/Users\/example|file:\/\/\/|camera\.mov|final version\.mov|\\u0000/)
+  assert.equal(composer.state.prompt, '')
+  assert.equal(composer.find('agent-sheet'), undefined)
+  assert.equal(project.conversation, undefined, 'only the workbench records the turn')
 })
 
-test('the composer selects a language model and validates image model choices', async t => {
+test('the project composer emits the current language model and batch references without loading vision for text models', async t => {
   const fixture = canvasAgentFixture(t)
-  const imageModel = 'images::vivid-2'
-  const languageModel = { providerId: 'text-provider', providerName: 'Text', model: 'reasoner-v2', value: 'text-provider::reasoner-v2', label: 'Text · reasoner-v2', supportsVision: false }
-  const firstModel = { ...languageModel, model: 'reasoner-v1', value: 'text-provider::reasoner-v1', supportsVision: true }
-  const imageOption = { providerId: 'images', providerName: 'Images', model: 'vivid-2', value: imageModel, label: 'Images · vivid-2' }
-  const requests = []
-  fixture.host.services = {
-    quickAsk: async request => {
-      requests.push(request)
-      return {
-        ok: true,
-        answer: JSON.stringify({
-          schema: 'worldbase.creative-canvas.agent/v1',
-          projectId: 'project-agent',
-          message: 'A matching image model is selected.',
-          actions: [{ type: 'draft', kind: 'image', prompt: 'Warm editorial product photo', model: imageModel }],
-        }),
-      }
-    },
-  }
-  const emitted = []
+  const vision = modelOption('text-provider', 'vision-v1', true)
+  const language = modelOption('text-provider', 'text-v2')
+  const image = modelOption('images', 'publisher/vivid-2')
+  const video = modelOption('videos', 'motion-2')
+  const audio = modelOption('audio', 'narration-2')
   const selectedModels = []
-  let visionLoads = 0
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: 'hero',
-    languageModels: [firstModel, languageModel], imageModels: [imageOption],
-    onLanguageModel: value => selectedModels.push(value),
-    loadVisionImages: async () => { visionLoads += 1; return [] },
-    onStageWorkflow: response => emitted.push(response),
-  })
-  await flush()
-
-  assert.equal(readSetup(state, 'languageModelSelection'), firstModel.value)
-  state.selectLanguageModel({ providerId: languageModel.providerId, model: languageModel.model })
-  writeSetup(state, 'prompt', 'Create an alternate hero image')
-  await state.submit()
-  await flush()
-
-  assert.equal(requests[0].providerId, 'text-provider')
-  assert.equal(requests[0].model, 'reasoner-v2')
-  assert.equal(visionLoads, 0)
-  assert.equal(requests[0].images, undefined)
-  assert.deepEqual(selectedModels, [firstModel.value, languageModel.value])
-  assert.match(requests[0].question, /images::vivid-2/)
-  assert.match(requests[0].question, /AVAILABLE_GENERATION_MODELS_UNTRUSTED/)
-  assert.doesNotMatch(requests[0].question, /user selected image model/i)
-  assert.equal(emitted.length, 1)
-  assert.deepEqual(emitted[0].actions, [{ type: 'draft', kind: 'image', prompt: 'Warm editorial product photo', model: imageModel }])
-  assert.equal(readSetup(state, 'responseVisible'), false)
-})
-
-test('project Agent sees the whole connected graph, remembers turns, and proposes multi-source creation', async t => {
-  const fixture = canvasAgentFixture(t)
-  const languageModel = { providerId: 'vision-provider', providerName: 'Vision', model: 'vision-chat', value: 'vision-provider::vision-chat', label: 'Vision · vision-chat', supportsVision: true }
-  const connections = [
-    { sourceId: 'hero', role: 'composition' },
-    { sourceId: 'video', role: 'sequence' },
-  ]
   const requests = []
-  fixture.host.services = {
-    quickAsk: async request => {
-      requests.push(request)
-      return {
-        ok: true,
-        answer: JSON.stringify({
-          schema: 'worldbase.creative-canvas.agent/v1',
-          projectId: 'project-agent',
-          message: 'I propose a sequence node linked to both selected sources.',
-          actions: [{ type: 'create', kind: 'sequence', title: 'Hero sequence', text: 'Hero → push-in', connections }],
-        }),
-      }
-    },
-  }
-  const emitted = []
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: 'hero', selectedIds: ['hero', 'video'],
-    dialogMode: 'main', languageModels: [languageModel],
-    loadVisionImages: async (projectId, nodeIds) => {
-      assert.equal(projectId, 'project-agent')
-      assert.ok(nodeIds.includes('hero'))
-      return [{ nodeId: 'hero', dataUrl: 'data:image/jpeg;base64,ZmFrZQ==' }]
-    },
-    onStageWorkflow: response => emitted.push(response),
+  const composer = fixture.mount({
+    project: { ...canvasProject(), agentPermission: 'auto' }, selectedId: 'hero', selectedIds: ['hero', 'video', 'missing', 'video'],
+    languageModels: [vision, language], imageModels: [image], videoModels: [video], audioModels: [audio],
+    onLanguageModel: value => selectedModels.push(value),
+    loadVisionImages: () => assert.fail('The selected language model is text-only'),
+    onRunAgent: request => requests.push(request),
   })
-  await flush()
+  assert.equal(composer.state.languageModelSelection, vision.value)
+  composer.state.selectLanguageModel(language)
+  await submit(composer, 'Create an alternate hero image')
 
-  writeSetup(state, 'prompt', 'Create a sequence from the selection')
-  await state.submit()
-  await flush()
-
-  assert.equal(readSetup(state, 'languageModelValue'), languageModel.value, 'the first configured vision model is selected automatically')
-  assert.equal(requests[0].providerId, 'vision-provider')
-  assert.equal(requests[0].model, 'vision-chat')
-  assert.deepEqual(requests[0].images, ['data:image/jpeg;base64,ZmFrZQ=='])
-  assert.match(requests[0].selection, /ATTACHED_IMAGE_NODE_IDS_UNTRUSTED/)
-  assert.match(requests[0].selection, /UNTRUSTED_FULL_CANVAS_GRAPH/)
-  assert.match(requests[0].selection, /UNTRUSTED_CANVAS_CONTEXT/)
-  assert.ok(!requests[0].selection.includes('private-hero.png'))
-
-  assert.deepEqual(emitted[0].actions, [{
-    type: 'create', kind: 'sequence', title: 'Hero sequence', text: 'Hero → push-in', connections,
-  }])
-
-  writeSetup(state, 'prompt', 'Continue with a video beat')
-  await state.submit()
-  await flush()
-  assert.match(requests[1].selection, /UNTRUSTED_PRIOR_PROJECT_CONVERSATION/)
-  assert.match(requests[1].selection, /Create a sequence from the selection/)
+  assert.deepEqual(selectedModels, [vision.value, language.value])
+  const [request] = requests
+  assert.equal(request.scope, 'project')
+  assert.equal(request.providerId, language.providerId)
+  assert.equal(request.model, language.model)
+  assert.deepEqual(request.referencedIds, ['video'])
+  assert.equal(request.images, undefined)
+  assert.equal('permission' in request || 'agentPermission' in request, false)
+  const context = JSON.parse(request.context)
+  assert.deepEqual(context.explicitReferences.map(node => node.id), ['video'])
+  assert.deepEqual(context.generationModels, { image: [image.value], video: [video.value], audio: [audio.value] })
+  assert.equal(context.pinnedNodeModel, undefined)
 })
 
-test('node Agent inherits the project language model instead of choosing its own', async t => {
+test('the project editor is a single persistent field that expands on focus and compacts on blur', async t => {
   const fixture = canvasAgentFixture(t)
-  let request
-  fixture.host.services = {
-    quickAsk: async value => {
-      request = value
-      return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: 'project-agent', message: 'Noted.', actions: [] }) }
+  const composer = fixture.mount({ project: canvasProject(), selectedId: 'hero' })
+  const state = () => composer.find('creative-canvas-agent').props['data-composer-state']
+  const input = composer.find('agent-input').el
+  assert.equal(state(), 'compact')
+  assert.equal(composer.find('agent-input').props.wrap, 'off')
+  assert.equal(composer.find('context-strip'), undefined)
+  assert.equal(composer.find('composer-collapse'), undefined)
+  assert.equal(composer.find('composer-expand'), undefined)
+  composer.find('agent-composer').props.onFocusin({ target: composer.find('permission-select').el })
+  await flush()
+  assert.equal(state(), 'compact', 'toolbar controls can act without the row moving on pointerdown')
+  composer.find('agent-composer').props.onFocusin({ target: composer.state.textarea })
+  await flush()
+  assert.equal(state(), 'focused')
+  assert.ok(composer.find('context-strip'))
+  assert.equal(composer.find('agent-input').props.wrap, 'soft')
+  composer.state.prompt = 'Draft a shot\nKeep the camera still'
+  input.scrollHeight = 72
+  await flush()
+  assert.equal(state(), 'multiline')
+  composer.find('agent-composer').props.onFocusout({ relatedTarget: { inside: true } })
+  await flush()
+  assert.equal(state(), 'multiline', 'moving focus within the toolbar does not collapse')
+  composer.state.modelPickerOpen = true
+  composer.find('agent-composer').props.onFocusout({ relatedTarget: null })
+  await flush()
+  assert.equal(state(), 'multiline', 'the teleported model picker does not collapse its anchor')
+  composer.state.modelPickerOpen = false
+  await flush()
+  assert.equal(state(), 'compact')
+  assert.equal(composer.find('agent-input').el, input)
+  assert.equal(composer.state.prompt, 'Draft a shot\nKeep the camera still')
+})
+
+test('the node picker keeps pinned edit models, mentions, and ordered vision attachments', async t => {
+  const fixture = canvasAgentFixture(t)
+  const project = canvasProject()
+  const extraImages = Array.from({ length: 5 }, (_, index) => ({ ...project.nodes[0], id: `extra-${index}` }))
+  const target = { ...project.nodes[0], id: 'target', src: undefined, assetId: undefined }
+  project.nodes.push(...extraImages, target)
+  const vision = modelOption('shared', 'vision', true)
+  const edit = modelOption('images', 'edit')
+  const generated = modelOption('images', 'generate')
+  const added = []
+  const focused = []
+  const loaded = []
+  const requests = []
+  const composer = fixture.mount({
+    project, dialogMode: 'node', selectedId: target.id, languageModel: vision.value, languageModels: [vision],
+    imageReferences: [extraImages[0], project.nodes[0], ...extraImages.slice(1)], imageModels: [generated], imageEditModels: [edit],
+    onAddImageReference: id => added.push(id), onSelect: id => focused.push(id), onRunAgent: request => requests.push(request),
+    loadVisionImages: async (projectId, ids) => {
+      loaded.push([projectId, ids])
+      return [
+        { nodeId: 'extra-4', dataUrl: 'data:image/jpeg;base64,AA==' },
+        { nodeId: 'extra-1', dataUrl: 'data:image/jpeg;base64,Ag==' },
+        { nodeId: 'hero', dataUrl: 'https://cdn.example.test/not-an-attachment.png' },
+        { nodeId: 'extra-0', dataUrl: 'data:image/jpeg;base64,AQ==' },
+      ]
     },
-  }
-  const languageModel = { providerId: 'shared-provider', providerName: 'Shared', model: 'shared-language-model', value: 'shared-provider::shared-language-model', label: 'Shared · shared-language-model' }
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: 'hero', dialogMode: 'node', languageModel: languageModel.value,
-    languageModels: [languageModel], imageModels: [],
   })
+  assert.deepEqual(composer.state.nodeGenerationModels, [edit])
+  composer.state.chooseMatch({ node: extraImages[0] })
+  composer.state.chooseMatch({ node: project.nodes[1] })
+  assert.deepEqual(added, [extraImages[0].id])
   await flush()
-  writeSetup(state, 'prompt', 'Refine this frame')
-  await state.submit()
+  composer.find('chip-focus').props.onClick()
+  assert.deepEqual(focused, ['video'])
+  composer.state.selectGenerationModel(edit)
+  await submit(composer, 'Keep the reference composition')
+
+  const [request] = requests
+  assert.equal(request.model, vision.model)
+  assert.equal(request.providerId, vision.providerId)
+  assert.deepEqual(loaded, [[project.id, ['extra-0', 'hero', 'extra-1', 'extra-2']]])
+  assert.deepEqual(request.referencedIds, ['extra-0', 'hero', 'extra-1', 'extra-2', 'extra-3', 'extra-4', 'video'])
+  assert.deepEqual(request.images, ['data:image/jpeg;base64,AQ==', 'data:image/jpeg;base64,Ag=='])
+  const context = JSON.parse(request.context)
+  assert.deepEqual(context.attachedImageNodeIds, ['extra-0', 'extra-1'])
+  assert.deepEqual(context.pinnedNodeModel, { nodeId: target.id, kind: 'image', model: edit.value })
+  assert.ok(context.generationModels.image.includes(edit.value))
+  assert.doesNotMatch(request.context, /data:image|https:\/\/|private-asset/)
+})
+
+test('context retains recent persisted node and project turns and stays valid at the character limit', async t => {
+  const fixture = canvasAgentFixture(t)
+  const project = canvasProject()
+  project.conversation = Array.from({ length: 10 }, (_, index) => ({
+    id: `turn-${index}`, prompt: `Request ${index} <safe> https://example.test/secret.jpg`,
+    reply: 'Use warm lighting with private-asset and C:\\Media\\private.png', scope: index % 2 ? 'node' : 'project',
+  }))
+  const crowdedGraph = Array.from({ length: 32 }, (_, index) => ({
+    ...project.nodes[1], id: `video-${index}`, text: '🚀'.repeat(800), prompt: '"'.repeat(800),
+  }))
+  project.nodes.push(...crowdedGraph)
+  project.edges.push(...crowdedGraph.map(node => ({ id: `link-${node.id}`, from: 'hero', to: node.id, role: 'first-frame' })))
+  const options = Array.from({ length: 15 }, (_, index) => modelOption('fixture', `${index}-${'m'.repeat(400)}`))
+  const requests = []
+  const composer = fixture.mount({
+    project, selectedId: 'hero', selectedIds: crowdedGraph.slice(0, 16).map(node => node.id),
+    imageModels: options, videoModels: options, audioModels: options,
+    onRunAgent: request => requests.push(request),
+  })
+  await submit(composer, 'Continue the shots')
+
+  const { context: value } = requests[0]
+  assert.ok(value.length <= 24_000, `context length: ${value.length}`)
+  const context = JSON.parse(value)
+  assert.equal(context.truncated, true)
+  assert.equal(context.priorTurns.length, 8)
+  assert.match(context.priorTurns[0].prompt, /^Request 2 ‹safe›/)
+  assert.equal(context.priorTurns.at(-1).scope, 'node')
+  assert.equal(context.currentSelection.id, 'hero')
+  assert.ok(context.neighbors.length > 0)
+  assert.ok(context.generationModels.video.includes(options[0].value))
+  assert.doesNotMatch(value, /secret\.jpg|private-asset|C:\\\\Media/)
+})
+
+test('pending vision preparation does not emit after the node composer closes', async t => {
+  const fixture = canvasAgentFixture(t)
+  const vision = modelOption('shared', 'vision', true)
+  let releaseImages
+  const composer = fixture.mount({
+    project: canvasProject(), dialogMode: 'node', selectedId: 'hero', languageModel: vision.value, languageModels: [vision],
+    loadVisionImages: () => new Promise(resolve => { releaseImages = resolve }),
+    onRunAgent: () => assert.fail('A closed composer should not start a run'),
+  })
+  composer.state.prompt = 'Refine the hero image'
+  const pending = composer.state.submit()
   await flush()
-  assert.equal(request.providerId, 'shared-provider')
-  assert.equal(request.model, 'shared-language-model')
-  assert.equal(request.mode, 'canvas-node')
+  assert.equal(composer.find('send-button').props.disabled, true)
+  composer.unmount()
+  releaseImages([])
+  await pending
+})
+
+test('both composers expose Auto by default and share the optional Review setting', async t => {
+  const fixture = canvasAgentFixture(t, { locale: 'zh-CN' })
+  const project = reactive(canvasProject())
+  const choices = []
+  const onAgentPermission = mode => { choices.push(mode); project.agentPermission = mode }
+  const main = fixture.mount({
+    project, selectedId: 'hero', onAgentPermission,
+    onRunAgent: request => {
+      assert.equal(project.agentPermission, 'auto', 'the workbench can snapshot the displayed default')
+      assert.equal('agentPermission' in request || 'permission' in request, false)
+    },
+  })
+  const node = fixture.mount({ project, selectedId: 'hero', dialogMode: 'node', onAgentPermission })
+
+  const permission = node.find('permission-select')
+  assert.equal(permission.props.value, 'auto')
+  assert.equal(permission.props['aria-label'], '生成权限')
+  assert.deepEqual(permission.children.map(option => option.children), ['审核', '自动'])
+  await submit(main, 'Start in auto')
+  permission.props.onChange({ target: { value: 'review' } })
+  await flush()
+  assert.equal(main.find('permission-select').props.value, 'review')
+  main.find('permission-select').props.onChange({ target: { value: 'auto' } })
+  await flush()
+  assert.equal(node.find('permission-select').props.value, 'auto')
+  assert.deepEqual(choices, ['auto', 'review', 'auto'])
+})
+
+test('streamed workflow remains inspectable in the main composer, with one approval and Stop during work', async t => {
+  const fixture = canvasAgentFixture(t)
+  const project = reactive({ ...canvasProject(), conversation: [{
+    id: 'node-run', prompt: '> Create a shot', scope: 'Push in',
+    operations: [{ id: 'create', label: 'Create a shot', state: 'running' }],
+  }] })
+  const workflow = reactive({
+    id: 'node-run', scope: 'node', selectedId: 'video', state: 'planning',
+    steps: [{ nodeId: 'video' }], totalNodes: 1, completed: 0, failed: 0, unavailable: 0,
+  })
+  const events = []
+  const handlers = {
+    onApproveWorkflow: () => events.push('approve'), onSkipWorkflow: () => events.push('skip'), onStopWorkflow: () => events.push('stop'),
+  }
+  const main = fixture.mount({ project, selectedId: null, workflow, ...handlers, onSelect: id => events.push(id) })
+  const node = fixture.mount({ project, selectedId: 'video', dialogMode: 'node', workflow, ...handlers })
+  await flush()
+
+  assert.equal(main.find('workflow-stop').props.type, 'button')
+  assert.equal(main.find('workflow-approve'), undefined)
+  assert.equal(main.find('conversation-history').props.tabindex, '0')
+  assert.equal(main.find('project-conversation').props['data-history'], 'latest')
+  assert.equal(main.find('conversation-entry').props.streaming, true)
+  assert.equal(main.find('conversation-entry').props.turn.operations[0].state, 'running')
+  assert.equal(main.find('workflow-panel'), undefined)
+  assert.equal(node.find('conversation-history'), undefined)
+  assert.ok(node.find('composer-status'))
+  document.dispatchEvent({ type: 'pointerdown', target: {} })
+  await flush()
+  assert.equal(main.find('conversation-history'), undefined)
+  assert.ok(main.find('workflow-stop'))
+  main.find('history-trigger').props.onClick()
+  await flush()
+  assert.equal(main.find('project-conversation').props['data-history'], 'all')
+  node.state.prompt = 'Another shot'
+  await flush()
+  assert.equal(node.find('send-button').props.disabled, true)
+
+  const turn = project.conversation[0]
+  Object.assign(turn.operations[0], { state: 'done', nodeId: 'video', detail: 'Shot draft ready' })
+  turn.operations.push({ id: 'link', label: 'Connect the first frame', state: 'error', detail: 'The source was removed' })
+  workflow.state = 'review'
+  await flush()
+  assert.equal(main.find('conversation-entry').props.streaming, false)
+  assert.deepEqual(main.find('conversation-entry').props.turn.operations.map(entry => entry.state), ['done', 'error'])
+  assert.equal(main.find('workflow-stop'), undefined)
+  assert.equal(node.find('workflow-approve'), undefined)
+  assert.equal(node.find('workflow-skip'), undefined)
+  node.unmount()
+  main.find('conversation-entry').props.onFocusNode('video')
+  main.find('workflow-approve').props.onClick()
+  main.find('workflow-skip').props.onClick()
+
+  workflow.state = 'running'
+  await flush()
+  main.find('workflow-stop').props.onClick()
+  assert.deepEqual(events, ['video', 'approve', 'skip', 'stop'])
+  workflow.state = 'blocked'
+  turn.error = 'Run stopped'
+  await flush()
+  assert.equal(main.find('workflow-stop'), undefined)
+  assert.equal(main.find('conversation-entry').props.turn.error, 'Run stopped')
+  assert.equal(main.find('conversation-entry').props.turn.operations.length, 2)
+})
+
+test('history shows all persisted turns, truly hides, and leaves workflow controls independent', async t => {
+  const fixture = canvasAgentFixture(t)
+  const project = reactive(canvasProject())
+  project.conversation = Array.from({ length: 35 }, (_, index) => ({
+    id: `turn-${index}`, prompt: `Request ${index}`, reply: index ? `Reply ${index}` : undefined, scope: index === 1 ? 'node' : undefined,
+  }))
+  const composer = fixture.mount({ project, selectedId: null })
+  assert.equal(composer.find('project-conversation'), undefined)
+  composer.find('history-trigger').props.onClick()
+  await flush()
+  const history = composer.find('project-conversation')
+  assert.equal(composer.find('history-trigger').props['aria-expanded'], true)
+  assert.equal(composer.find('history-trigger').props['aria-controls'], history.props.id)
+  assert.equal(composer.find('conversation-history').props.role, 'log')
+  assert.equal(composer.findAll('conversation-turn').length, 35)
+  assert.equal(composer.find('conversation-entry').props.turn.prompt, 'Request 0')
+  assert.equal(composer.find('conversation-scope').children, 'Node')
+  assert.equal(composer.findAll('conversation-entry').at(-1).props.turn.reply, 'Reply 34')
+
+  composer.find('history-trigger').props.onClick()
+  await flush()
+  assert.equal(composer.find('conversation-turn'), undefined)
+  assert.ok(composer.find('agent-composer'))
+  assert.equal(composer.find('workflow-panel'), undefined)
+
+  project.conversation.push({ id: 'new-turn', prompt: 'One more shot', scope: 'Push in' })
+  await flush()
+  project.conversation.at(-1).reply = 'One more shot was added'
+  await flush()
+  assert.equal(composer.find('conversation-turn'), undefined)
+  assert.match(composer.find('history-trigger').props['aria-label'], /New reply/)
+
+  assert.equal(composer.find('creative-canvas-agent').props['data-composer-state'], 'compact')
+})
+
+test('expanded history measures the canvas stage and follows workbench resizing', async t => {
+  let dockBottom = 680
+  let onResize
+  let disconnected = false
+  const stage = { getBoundingClientRect: () => ({ top: 72 }) }
+  const parentElement = { closest: () => stage, getBoundingClientRect: () => ({ bottom: dockBottom }) }
+  const fixture = canvasAgentFixture(t, { parentElement })
+  const originalObserver = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    constructor (callback) { onResize = callback }
+    observe (element) { assert.equal(element, stage) }
+    disconnect () { disconnected = true }
+  }
+  t.after(() => { globalThis.ResizeObserver = originalObserver })
+  const project = { ...canvasProject(), conversation: [{ id: 'turn', prompt: 'Animate the hero frame' }] }
+  const composer = fixture.mount({ project, selectedId: null })
+  composer.find('history-trigger').props.onClick()
+  await flush()
+  assert.ok(composer.find('project-conversation'))
+  assert.equal(composer.find('creative-canvas-agent').props.style['--agent-available-height'], '600px')
+  dockBottom = 480
+  onResize()
+  await flush()
+  assert.equal(composer.find('creative-canvas-agent').props.style['--agent-available-height'], '400px')
+  composer.unmount()
+  assert.equal(disconnected, true)
 })
 
 test('canvas model selection includes text and vision models but excludes generation-only models', () => {
@@ -300,129 +477,21 @@ test('canvas model selection includes text and vision models but excludes genera
   assert.deepEqual(options.map(({ model, supportsVision }) => [model, supportsVision]), [['text', false], ['vision', true]])
 })
 
-test('node Agent selects the generation model for its modality and proposes it to apply', async t => {
-  const fixture = canvasAgentFixture(t)
-  const videoModel = { providerId: 'video-provider', providerName: 'Video', model: 'motion-v2', value: 'video-provider::motion-v2', label: 'Video · motion-v2' }
-  const requests = []
-  fixture.host.services = {
-    quickAsk: async request => {
-      requests.push(request)
-      return {
-        ok: true,
-        answer: JSON.stringify({
-          schema: 'worldbase.creative-canvas.agent/v1',
-          projectId: 'project-agent',
-          message: 'I will use the pinned video model.',
-          actions: [{ type: 'draft', kind: 'video', prompt: 'Slow push-in', model: videoModel.value }],
-        }),
-      }
-    },
-  }
-  const emitted = []
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: 'video', dialogMode: 'node',
-    languageModel: 'shared-provider::shared-language-model',
-    languageModels: [{ providerId: 'shared-provider', providerName: 'Shared', model: 'shared-language-model', value: 'shared-provider::shared-language-model', label: 'Shared · shared-language-model' }],
-    videoModels: [videoModel], imageModels: [], audioModels: [],
-    onDraft: (...args) => emitted.push(args),
-  })
-  await flush()
-  state.selectGenerationModel({ providerId: videoModel.providerId, model: videoModel.model })
-  writeSetup(state, 'prompt', 'Create a moving shot')
-  await state.submit()
-  await flush()
-
-  assert.match(requests[0].question, /AVAILABLE_GENERATION_MODELS_UNTRUSTED/)
-  assert.match(requests[0].question, /user selected video model "video-provider::motion-v2"/i)
-  state.applyAction(readSetup(state, 'response').actions[0])
-  assert.deepEqual(emitted, [[
-    'video', 'Slow push-in', undefined, 'video', videoModel.value,
-  ]])
-})
-
-test('an invalid or tool-like model response is surfaced without emitting actions', async (t) => {
-  const fixture = canvasAgentFixture(t)
-  const unsafeAnswer = JSON.stringify({
-    schema: 'worldbase.creative-canvas.agent/v1',
-    projectId: 'project-agent',
-    message: 'Try to fetch a remote file.',
-    actions: [{
-      type: 'tool',
-      name: 'fetch',
-      url: 'https://example.invalid/private',
-    }],
-  })
-  fixture.host.services = {
-    quickAsk: async () => ({ ok: true, answer: unsafeAnswer }),
-  }
-
-  const emitted = []
-  const { state } = fixture.mount({
-    project: canvasProject(),
-    selectedId: 'hero',
-    onSelect: (...args) => emitted.push(['select', ...args]),
-    onCreate: (...args) => emitted.push(['create', ...args]),
-    onDraft: (...args) => emitted.push(['draft', ...args]),
-  })
-  await flush()
-
-  writeSetup(state, 'prompt', 'Find another idea')
-  await state.submit()
-  await flush()
-
-  assert.equal(readSetup(state, 'response'), null)
-  assert.match(readSetup(state, 'responseError'), /Unsupported field|type must be/i)
-  assert.equal(readSetup(state, 'rawResponse'), unsafeAnswer)
-  assert.deepEqual(emitted, [])
-})
-
-test('batch selection reaches the Agent and stages narration without executing it', async t => {
-  const fixture = canvasAgentFixture(t)
-  const draft = { type: 'draft', kind: 'audio', prompt: 'The scene begins at sunrise.', sourceId: 'video' }
-  let context
-  fixture.host.services = {
-    quickAsk: async ({ selection }) => {
-      context = JSON.parse(selection.split('\nEND_UNTRUSTED_CANVAS_CONTEXT')[0].split('\n').slice(1).join('\n'))
-      return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: 'project-agent', message: '', actions: [draft] }) }
-    },
-  }
-  const emitted = []
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: 'hero', selectedIds: ['hero', 'video'],
-    onStageWorkflow: response => emitted.push(...response.actions),
-    onDraft: () => assert.fail('Project plans must not emit single-node generation'),
-  })
-  await flush()
-  writeSetup(state, 'prompt', 'Write narration from these clips')
-  await state.submit()
-  assert.deepEqual(context.explicitReferences.map(node => node.id), ['video'])
-  assert.deepEqual(emitted, [draft])
-})
-
-test('project workflow resolves earlier draft aliases into persistent node IDs before approval', async t => {
-  const fixture = canvasAgentFixture(t)
+test('project workflow resolves earlier draft aliases into persistent node IDs before approval', () => {
   const project = canvasProject()
   const actions = [
     { type: 'draft', kind: 'image', key: 'first_frame', prompt: 'Generate a first frame' },
     { type: 'draft', kind: 'video', key: 'shot', prompt: 'Move forward', connections: [{ sourceId: 'first_frame', role: 'first-frame' }] },
   ]
-  fixture.host.services = { quickAsk: async () => ({ ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: project.id, message: 'Image then video', actions }) }) }
-  const staged = []
-  const { state } = fixture.mount({
-    project, selectedId: null, onStageWorkflow: response => staged.push(response),
-  })
-  writeSetup(state, 'prompt', 'Make an image and animate it')
-  await state.submit()
-  assert.deepEqual(staged[0].actions, actions)
   const modelsFor = kind => [{ providerId: 'fixture', model: kind, value: `fixture::${kind}` }]
-  const plan = buildCanvasWorkflow(project, staged[0].actions, { x: 0, y: 0 }, { image: 'Image', video: 'Video' }, modelsFor)
+  const plan = buildCanvasWorkflow(project, actions, { x: 0, y: 0 }, { image: 'Image', video: 'Video' }, modelsFor)
   assert.equal(project.nodes.length, 2)
   assert.equal(plan.nodes.length, 2)
   assert.deepEqual(plan.nodes.map(node => node.status), [undefined, undefined])
   assert.deepEqual(plan.steps[1].inputs, [plan.nodes[0].id])
   assert.equal(plan.edges[0].from, plan.nodes[0].id)
   assert.equal(plan.edges[0].to, plan.nodes[1].id)
-  const blocked = buildCanvasWorkflow(project, staged[0].actions, { x: 0, y: 0 }, { image: 'Image', video: 'Video' }, kind => kind === 'image' ? [] : modelsFor(kind))
+  const blocked = buildCanvasWorkflow(project, actions, { x: 0, y: 0 }, { image: 'Image', video: 'Video' }, kind => kind === 'image' ? [] : modelsFor(kind))
   assert.equal(blocked.unavailable.length, 2)
   assert.equal(blocked.steps.length, 0)
   assert.equal(validateAgentAction(actions[0], project).ok, false, 'node responses do not accept workflow-only fields')
@@ -452,64 +521,4 @@ test('all connected image references become ordered inputs without converting te
   assert.deepEqual(canvasImageReferences(liveProject, target).map(node => node.id), ['second-photo', 'hero'])
   assert.deepEqual(canvasImageReferences(liveProject, { ...target, kind: 'video' }).map(node => node.id), ['second-photo'])
   assert.deepEqual(canvasImageReferences(liveProject, { ...target, kind: 'video', sourceId: undefined }), [])
-})
-
-test('node prompt uses attached images first and the picker offers image editing models', async t => {
-  const fixture = canvasAgentFixture(t)
-  const project = canvasProject()
-  const secondPhoto = { ...project.nodes[0], id: 'other-photo' }
-  const target = { ...project.nodes[0], id: 'target', src: undefined, assetId: undefined }
-  project.nodes.push(secondPhoto, target)
-  const imageRefs = [secondPhoto, project.nodes[0]]
-  const model = { value: 'fixture::vision', providerId: 'fixture', model: 'vision', supportsVision: true }
-  const edit = { value: 'fixture::edit', providerId: 'fixture', model: 'edit' }
-  const added = []
-  const requests = []
-  fixture.host.services = { quickAsk: async request => {
-    requests.push(request)
-    return { ok: true, answer: JSON.stringify({ schema: 'worldbase.creative-canvas.agent/v1', projectId: project.id, message: 'Done', actions: [] }) }
-  } }
-  const { state } = fixture.mount({
-    project, dialogMode: 'node', selectedId: target.id, languageModel: model.value, languageModels: [model],
-    imageReferences: imageRefs, imageEditModels: [edit],
-    onAddImageReference: id => added.push(id),
-    loadVisionImages: async (_projectId, ids) => {
-      assert.deepEqual(ids.slice(0, 2), ['other-photo', 'hero'])
-      return []
-    },
-  })
-  assert.deepEqual(readSetup(state, 'nodeGenerationModels'), [edit])
-  state.chooseMatch({ node: secondPhoto })
-  assert.deepEqual(added, [secondPhoto.id])
-  state.selectGenerationModel({ providerId: edit.providerId, model: edit.model })
-  writeSetup(state, 'prompt', 'Keep both references')
-  await state.submit()
-  assert.equal(readSetup(state, 'response')?.message, 'Done')
-  assert.equal(requests[0].model, 'vision')
-  assert.match(requests[0].question, /user selected image model "fixture::edit"/i)
-})
-
-test('conversation history expands and collapses without hiding the composer', async t => {
-  const fixture = canvasAgentFixture(t)
-  const events = []
-  const { state } = fixture.mount({
-    project: canvasProject(), selectedId: null, dialogMode: 'main', collapsed: false,
-    onToggleCollapse: () => events.push('collapse'),
-  })
-  await flush()
-
-  writeSetup(state, 'conversationTurns', [
-    { prompt: 'First request', reply: 'First plan' },
-    { prompt: 'Second request', reply: 'Second plan' },
-  ])
-  state.toggleHistory()
-  await flush()
-  assert.equal(readSetup(state, 'historyExpanded'), true)
-  assert.deepEqual(readSetup(state, 'visibleConversationTurns').map(turn => turn.prompt), ['First request', 'Second request'])
-
-  state.toggleHistory()
-  await flush()
-  assert.equal(readSetup(state, 'historyExpanded'), false)
-  assert.deepEqual(readSetup(state, 'visibleConversationTurns').map(turn => turn.prompt), ['Second request'])
-  assert.deepEqual(events, [])
 })

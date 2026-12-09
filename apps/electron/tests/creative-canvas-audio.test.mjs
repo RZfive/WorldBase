@@ -29,11 +29,12 @@ test('speech persists a playable asset and supports byte ranges without double s
     return new Response(bytes)
   })
   const asset = await service.generate(request)
+  assert.deepEqual(asset.generation, { providerId: request.providerId, model: request.model, text: request.text, voice: request.voice })
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, 'https://api.openai.com/v1/audio/speech')
   assert.deepEqual(JSON.parse(calls[0].options.body), { model: request.model, input: request.text, voice: request.voice, response_format: 'mp3' })
   const reloaded = createStudioAudioService(folder, () => [provider], () => { throw new Error('must not resubmit') })
-  assert.deepEqual(await reloaded.list(), { assets: [asset], runningIds: [] })
+  assert.deepEqual(await reloaded.list(), { assets: [asset], runningIds: [], jobs: [] })
   assert.deepEqual(await reloaded.generate(request), asset)
   const response = await reloaded.serve(new Request(asset.src, { headers: { Range: 'bytes=1-3' } }))
   assert.equal(response.status, 206)
@@ -42,12 +43,38 @@ test('speech persists a playable asset and supports byte ranges without double s
   assert.equal((await reloaded.serve(new Request('creative-audio://asset/invalid'))).status, 404)
 })
 
+test('older title-only speech remains available without inferred generation settings', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  await fs.writeFile(path.join(folder, `${id}.mp3`), bytes)
+  await fs.writeFile(path.join(folder, `${id}.title`), 'Legacy clip')
+  const service = createStudioAudioService(folder, () => [provider])
+  const { assets } = await service.list()
+  assert.deepEqual(assets, [{ id, title: 'Legacy clip', src: `creative-audio://asset/${id}` }])
+})
+
 test('failed or invalid speech does not stay in the library or expose provider response text', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
   t.after(() => fs.rm(folder, { recursive: true, force: true }))
   const failed = createStudioAudioService(folder, () => [provider], async () => new Response('fixture-key', { status: 401 }))
   await assert.rejects(failed.generate(request), { message: 'Speech generation failed (HTTP 401).' })
+  assert.deepEqual((await failed.list()).jobs, [{ id, title: 'Voice-over', status: 'error', error: 'Speech generation failed (HTTP 401).' }])
   const invalid = createStudioAudioService(folder, () => [provider], async () => new Response('This is not MP3'))
   await assert.rejects(invalid.generate(request), /did not return an MP3/)
-  assert.deepEqual(await invalid.list(), { assets: [], runningIds: [] })
+  assert.deepEqual(await invalid.list(), {
+    assets: [], runningIds: [], jobs: [{ id, title: 'Voice-over', status: 'error', error: 'The speech provider did not return an MP3 file.' }]
+  })
+})
+
+test('the same service exposes in-flight speech to the shared queue before it is an asset', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  let respond
+  const response = new Promise(resolve => { respond = resolve })
+  const service = createStudioAudioService(folder, () => [provider], () => response)
+  const generation = service.generate(request)
+  assert.deepEqual(await service.list(), { assets: [], runningIds: [id], jobs: [{ id, title: 'Voice-over', status: 'running' }] })
+  respond(new Response(bytes))
+  const asset = await generation
+  assert.deepEqual(await service.list(), { assets: [asset], runningIds: [], jobs: [{ id, title: 'Voice-over', status: 'success' }] })
 })

@@ -12,6 +12,7 @@ const props = defineProps<{
   folderNames?: string[]
   media?: StudioMediaAsset[]
   picker: boolean
+  referencePicker?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   (e: 'addToCanvas', entry: ImageLibraryItem): void
   (e: 'importMedia'): void
   (e: 'useMedia', asset: StudioMediaAsset): void
+  (e: 'previewMedia', asset: StudioMediaAsset): void
   (e: 'removeMedia', asset: StudioMediaAsset): void
   (e: 'saveToFile', entry: ImageLibraryItem): void
   (e: 'updateFolder', ids: string[], folder: string | undefined): void
@@ -36,6 +38,9 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const addAssetLabel = computed(() => props.referencePicker
+  ? (locale.value.startsWith('zh') ? '添加为参考图' : 'Add as reference')
+  : t('studioUi.addToCanvas'))
 const {
   ui: { UiIcon, UiIconText, UiFloatingSurface, UiDialogFrame, UiDialogSurface, UiButton, UiInput },
   services
@@ -160,14 +165,22 @@ function toggleSelection (id: string) {
   selectedIds.value = next
 }
 
-/** Plain click opens the preview; ⌘/Ctrl-click toggles selection (multi-select). */
 function onImageClick (entry: ImageLibraryItem, event: MouseEvent) {
   if (suppressClick) return // a marquee just ended; ignore its trailing click
   if (props.picker && (event.metaKey || event.ctrlKey)) {
     toggleSelection(entry.id)
   } else {
-    openLightbox(entry)
+    activateImage(entry)
   }
+}
+
+function activateImage (entry: ImageLibraryItem) {
+  if (props.referencePicker) emit('load', entry)
+  else openLightbox(entry)
+}
+
+function previewReferenceMedia (asset: StudioMediaAsset) {
+  if (props.referencePicker) emit('previewMedia', asset)
 }
 
 /** The always-visible corner checkbox toggles selection without opening the preview. */
@@ -807,7 +820,7 @@ onUnmounted(() => {
         @dragleave="onFolderDragLeave('')"
         @drop.prevent="dropOnFolder(undefined)"
       ><UiIcon name="folder-open" /> {{ media ? label('全部素材', 'All assets') : $t('studioUi.allImages') }}</UiButton>
-      <template v-if="media">
+      <template v-if="media && !referencePicker">
         <UiButton v-for="filter in (['all', 'image', 'video', 'audio'] as const)" :key="filter" variant="ghost" :size="picker ? 'xs' : 'sm'" type="button"
           :aria-pressed="mediaKind === filter" @click="goRoot(); mediaKind = filter">
           {{ filter === 'all' ? label('全部', 'All') : filter === 'image' ? label('图片', 'Images') : filter === 'video' ? label('视频', 'Videos') : label('音频', 'Audio') }}
@@ -827,7 +840,7 @@ onUnmounted(() => {
     <nav v-if="picker && selectedCount > 0" class="lib-selection-bar">
       <span class="lib-sel-label">{{ $t('studioUi.selectedCountLabel', { count: selectedCount }) }}</span>
       <UiButton variant="default" size="sm" class="lib-btn" type="button" @click="addSelectionToCanvas">
-        ＋ {{ $t('studioUi.addToCanvas') }}
+        ＋ {{ addAssetLabel }}
       </UiButton>
       <UiButton variant="secondary" size="sm"
         class="lib-btn"
@@ -917,16 +930,19 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-else-if="pc.cell.kind === 'media' && pc.cell.media" class="lib-cell lib-card lib-extra-asset" :style="cellStyle(pc)" @click.stop>
+          <div v-else-if="pc.cell.kind === 'media' && pc.cell.media" class="lib-cell lib-card lib-extra-asset" :style="cellStyle(pc)"
+            :role="referencePicker ? 'button' : undefined" :tabindex="referencePicker ? 0 : undefined" :aria-label="referencePicker ? pc.cell.media.title : undefined"
+            @click.stop="previewReferenceMedia(pc.cell.media)" @keydown.enter.self.prevent="previewReferenceMedia(pc.cell.media)"
+            @keydown.space.self.prevent="previewReferenceMedia(pc.cell.media)">
             <video v-if="pc.cell.media.kind === 'video'" class="lib-thumb" :src="pc.cell.media.src" preload="metadata" controls playsinline />
             <div v-else-if="pc.cell.media.kind === 'audio'" class="lib-audio-tile"><audio :src="pc.cell.media.src" controls preload="none" :aria-label="pc.cell.media.title" /></div>
             <img v-else class="lib-thumb" :src="pc.cell.media.src" :alt="pc.cell.media.title" loading="lazy" />
             <div class="lib-extra-footer">
               <span :title="pc.cell.media.title">{{ pc.cell.media.title }}</span>
               <div v-if="picker" class="lib-extra-actions">
-                <UiButton variant="default" size="icon-xs" type="button" :title="$t('studioUi.addToCanvas')"
-                  :aria-label="`${$t('studioUi.addToCanvas')}: ${pc.cell.media.title}`" @click="emit('useMedia', pc.cell.media!)">＋</UiButton>
-                <UiButton v-if="pc.cell.media.origin === 'imported'" variant="secondary" size="icon-xs" type="button"
+                <UiButton variant="default" size="icon-xs" type="button" :title="addAssetLabel"
+                  :aria-label="`${addAssetLabel}: ${pc.cell.media.title}`" @click.stop="emit('useMedia', pc.cell.media!)">＋</UiButton>
+                <UiButton v-if="pc.cell.media.origin === 'imported' && !referencePicker" variant="secondary" size="icon-xs" type="button"
                   :title="removingMediaId === pc.cell.media.id ? label('确认删除', 'Confirm') : label('删除导入素材', 'Remove imported asset')"
                   :aria-label="removingMediaId === pc.cell.media.id ? label('确认删除', 'Confirm') : label('删除导入素材', 'Remove imported asset')"
                   @click="removingMediaId === pc.cell.media!.id ? (emit('removeMedia', pc.cell.media!), removingMediaId = null) : removingMediaId = pc.cell.media!.id">
@@ -943,11 +959,12 @@ onUnmounted(() => {
             :class="{ selected: selectedIds.has(pc.cell.entry!.id), dragging: draggingIds.includes(pc.cell.entry!.id) }"
             :style="cellStyle(pc)"
             :draggable="picker"
-            :role="picker ? undefined : 'button'"
-            :tabindex="picker ? undefined : 0"
+            :role="!picker || referencePicker ? 'button' : undefined"
+            :tabindex="!picker || referencePicker ? 0 : undefined"
+            :title="referencePicker ? $t('studioUi.loadParams') : undefined"
             @click.stop="onImageClick(pc.cell.entry!, $event)"
-            @keydown.enter.self.prevent="openLightbox(pc.cell.entry!)"
-            @keydown.space.self.prevent="openLightbox(pc.cell.entry!)"
+            @keydown.enter.self.prevent="activateImage(pc.cell.entry!)"
+            @keydown.space.self.prevent="activateImage(pc.cell.entry!)"
             @contextmenu.prevent.stop="openImageMenu(pc.cell.entry!, $event)"
             @dragstart="onImageDragStart(pc.cell.entry!, $event)"
             @dragend="onImageDragEnd"
@@ -956,8 +973,8 @@ onUnmounted(() => {
             <span class="lib-badge">{{ pc.cell.entry!.mode === 'edit' ? $t('studioUi.editModeShort') : $t('studioUi.generateModeShort') }}</span>
             <span v-if="pc.cell.entry!.folder && isSearching" class="lib-folder-badge"><UiIcon name="folder" /> {{ pc.cell.entry!.folder }}</span>
             <UiButton v-if="picker" variant="default" size="icon-xs" class="lib-add-canvas" type="button"
-              :aria-label="`${$t('studioUi.addToCanvas')}: ${pc.cell.entry!.prompt || $t('studioUi.noPrompt')}`"
-              :title="$t('studioUi.addToCanvas')"
+              :aria-label="`${addAssetLabel}: ${pc.cell.entry!.prompt || $t('studioUi.noPrompt')}`"
+              :title="addAssetLabel"
               @click.stop="emit('addToCanvas', pc.cell.entry!)">
               ＋
             </UiButton>
@@ -1025,8 +1042,8 @@ onUnmounted(() => {
               <span v-if="moveTargets.length === 0 && currentFolder === null" class="lib-menu-hint">{{ $t('studioUi.noOtherFolders') }}</span>
             </div>
           </div>
-          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('addToCanvas', menuSingleEntry!); closeContextMenu()">＋ {{ $t('studioUi.addToCanvas') }}</UiButton>
-          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('useAsInput', menuSingleEntry!); closeContextMenu()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+          <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('addToCanvas', menuSingleEntry!); closeContextMenu()">＋ {{ addAssetLabel }}</UiButton>
+          <UiButton variant="ghost" size="row" v-if="menuSingleEntry && !referencePicker" class="lib-menu-item" type="button" @click="emit('useAsInput', menuSingleEntry!); closeContextMenu()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
           <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('saveToFile', menuSingleEntry!); closeContextMenu()">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
           <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" :title="$t('studioUi.batchDownloadHint')" @click="downloadSelection">⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
           <div class="lib-menu-divider"></div>
@@ -1142,8 +1159,8 @@ onUnmounted(() => {
               <div v-if="picker" class="lib-lightbox-actions">
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('regenerate', lightbox!); closeLightbox()">↻ {{ $t('studioUi.regenerate') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('load', lightbox!); closeLightbox()"><UiIcon name="pencil" /> {{ $t('studioUi.loadParams') }}</UiButton>
-                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('addToCanvas', lightbox!); closeLightbox()">＋ {{ $t('studioUi.addToCanvas') }}</UiButton>
-                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('useAsInput', lightbox!); closeLightbox()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('addToCanvas', lightbox!); closeLightbox()">＋ {{ addAssetLabel }}</UiButton>
+                <UiButton v-if="!referencePicker" variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('useAsInput', lightbox!); closeLightbox()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('saveToFile', lightbox!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
               </div>
             </div>

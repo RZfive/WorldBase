@@ -14,6 +14,11 @@ use worldbase_lan::bridge::{event, request, HostBridge};
 pub(crate) enum Reply {
     /// The Agent said this.
     Text(String),
+    /// The Agent said this with files for its group reply.
+    TextWithAttachments {
+        text: String,
+        attachments: Vec<Value>,
+    },
     /// The Agent was run and something went wrong, in the host's own words.
     Error(String),
     /// The Agent ran and said nothing.
@@ -178,6 +183,9 @@ impl HostBridge for RecordingHost {
             if kind == request::RUN_AGENT {
                 return match within.runs.pop_front() {
                     Some(Reply::Text(text)) => Answer::Ready(Ok(json!({ "text": text }))),
+                    Some(Reply::TextWithAttachments { text, attachments }) => {
+                        Answer::Ready(Ok(json!({ "text": text, "attachments": attachments })))
+                    }
                     Some(Reply::Error(error)) => Answer::Ready(Ok(json!({ "error": error }))),
                     Some(Reply::Silent) | None => Answer::Ready(Ok(json!({}))),
                     Some(Reply::Unanswered) => {

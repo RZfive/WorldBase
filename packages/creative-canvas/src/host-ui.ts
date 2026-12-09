@@ -1,18 +1,21 @@
 import { inject } from 'vue'
 import type { Component, InjectionKey } from 'vue'
-import type { QuickAskRequest, QuickAskResult } from '@worldbase/plugin-sdk/quick-ask'
+import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from './contracts/creative-canvas-agent'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
 import type { GenerationCapabilities } from './contracts/generation-models'
 import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageLibraryQuery, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from './contracts/image-studio-types'
 
 export type { StudioLanguageModelOption, StudioModelOption } from './ui/image-studio-utils'
+export type { CanvasConversationTurn } from './document'
 
 export interface CanvasProviderOption {
   id: string
   name: string
   models: string[]
   activeModel: string
+  baseUrl?: string
+  apiProtocol?: string
   modelCapabilities?: Record<string, GenerationCapabilities>
 }
 
@@ -27,7 +30,8 @@ type ExportResult = FileOperationResult & { count?: number; failed?: number; err
 
 export interface CanvasServices {
   getProviders: () => Promise<CanvasProvidersConfig>
-  quickAsk: (request: QuickAskRequest) => Promise<QuickAskResult>
+  runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
+  stopCreativeCanvasAgent: (id: string) => Promise<void>
   generateStudioImage: (request: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
@@ -56,9 +60,10 @@ export interface CanvasServices {
 
 export interface CanvasHost {
   ui: Record<
-    'ProviderModelDropdown' | 'UiButton' | 'UiButtonGroup' | 'UiDialogFrame' | 'UiDialogSurface' |
+    'CanvasTranscriptTurn' | 'ProviderModelDropdown' | 'UiButton' | 'UiButtonGroup' | 'UiCollapsible' | 'UiCollapsibleContent' |
+    'UiCollapsibleTrigger' | 'UiDialogFrame' | 'UiDialogSurface' |
     'UiFloatingSurface' | 'UiIcon' | 'UiIconText' | 'UiInput' | 'UiNativeSelect' | 'UiNumberStepper' |
-    'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiScrollArea' | 'UiTextarea',
+    'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiRadio' | 'UiScrollArea' | 'UiTextarea',
     Component
   >
   services: Partial<CanvasServices>

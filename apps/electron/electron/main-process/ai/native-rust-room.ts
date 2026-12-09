@@ -5,6 +5,7 @@ import { t } from '../../../src/main/i18n/main-i18n.js'
 import { isLocalCliAgent, roomLocalWorkerAgent } from '../../../src/main/local-agents/catalog.js'
 import { localGroupRuntimeTools } from '../../../src/main/local-agents/group-runtime.js'
 import { getRoomToolDefinitions } from '../../../src/main/local-agents/group-tools.js'
+import { createGroupImageTool, generateGroupImages, groupImageToolCatalog } from '../group-image.js'
 import type { LocalAgentRegistry } from '../../../src/main/local-agents/registry.js'
 import type {
   AgentDefinition,
@@ -342,6 +343,7 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
     const agent = agentsById.get(memberIdFromStream(nativeGroupId, streamId))
     if (!agent) return hostTools
     const signal = abortSignal ? AbortSignal.any([abortSignal, streamSignal]) : streamSignal
+    const generatedImageIds = new Set<string>()
     return [...hostTools, ...localGroupRuntimeTools({
       group,
       nativeGroupId,
@@ -367,6 +369,20 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
         if (!await approval) throw new Error(t('mainDialog.roomWorkspaceDenied'))
       },
       signal,
+      groupImageTool: createGroupImageTool(async args => {
+        const remaining = Math.max(0, 5 - generatedImageIds.size)
+        if (!remaining) throw new Error('This room reply already contains the maximum number of generated images.')
+        const requestedCount = typeof args.n === 'number' && Number.isFinite(args.n) ? Math.max(1, Math.min(4, Math.floor(args.n))) : 1
+        const images = await generateGroupImages(client, { ...args, n: Math.min(requestedCount, remaining) }, signal)
+        for (const image of images) {
+          generatedImageIds.add(image.id)
+          publishReply(agent, `![生成图片](${image.fullUrl})`)
+        }
+        return {
+          ok: true,
+          images: images.map(({ id, prompt, fullUrl, providerId, model }) => ({ id, prompt, fullUrl, providerId, model }))
+        }
+      }),
       onThinking: content => {
         if (tracksMember(agent.id)) onProgress?.({ type: 'thinking', content })
       },
@@ -410,7 +426,7 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
     memoryScopes,
     allowedToolNames: [],
     deniedToolNames: retiredRoomTools,
-    customTools: createHostTools(`${sessionId}:catalog`),
+    customTools: [...createHostTools(`${sessionId}:catalog`), groupImageToolCatalog()],
     systemPromptSections: [
       ...(input.context?.systemPromptSections || []),
       '## Shared room collaboration',
@@ -418,6 +434,7 @@ async function runRoomTurn (input: NativeRoomInput): Promise<RoomMemberMessage[]
       ...roomCollaborationSections,
       '- If one message names several members with different tasks, perform only the task addressed to you.',
       '- Stay within the current request and later user clarifications. Use read_room_messages when earlier messages are relevant.',
+      '- For image requests, call generate_group_image. It waits for generation and posts the images into this room; do not use generate_image, which only queues work for the studio.',
       ...(allowInvites ? ['- For distinct work that needs a new Worker, use discover_local_agents then invite_local_agent with each Worker’s role and task. The same CLI can host multiple Workers; avoid overlapping file edits.'] : [])
     ]
   }

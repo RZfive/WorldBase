@@ -18,7 +18,7 @@ import {
   type ProviderTemplateLinks
 } from '../../../shared/provider-templates'
 import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS } from '../../../shared/reasoning-effort'
-import { GENERATION_CAPABILITIES, hasGenerationCapability, isGenerationModel, isLanguageModel, languageModels } from '../../../shared/generation-models'
+import { GENERATION_CAPABILITIES, hasGenerationCapability, isGenerationModel, isLanguageModel, languageModels, supportsVideoReferenceInput } from '../../../shared/generation-models'
 import type { GenerationCapabilities, GenerationCapability } from '../../../shared/generation-models'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
 import EffortLevelSelect from './EffortLevelSelect.vue'
@@ -43,6 +43,9 @@ interface AIProvider {
   name: string
   baseUrl: string
   apiKey: string
+  catalogAccessKeyId?: string
+  catalogSecretAccessKey?: string
+  catalogEdition?: 'personal' | 'enterprise'
   /** '' = auto-detect (probe-based, cached in detectedApiProtocol). */
   apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'
   /** Last successful probe-based detection result while apiProtocol is ''. */
@@ -122,10 +125,17 @@ const generationModelName = ref('')
 const generationModelKind = ref<GenerationCapability>('imageGeneration')
 const mediaLabel = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const visionUnderstandingLabel = computed(() => mediaLabel('视觉理解', 'Vision understanding'))
+const videoReferenceInputLabel = computed(() => mediaLabel('视频参考输入', 'Video reference input'))
 const draftModelSettingsRows = computed(() => editDraft.value ? modelSettingsRows(editDraft.value) : [])
-const generationModelRows = computed(() => editDraft.value?.models.flatMap((model, index) =>
-  isGenerationModel(model, editDraft.value?.modelCapabilities?.[model]) ? [{ model, index }] : []) ?? [])
+const generationModelRows = computed(() => editDraft.value?.models.flatMap((model, index) => {
+  const capabilities = editDraft.value?.modelCapabilities?.[model]
+  return isGenerationModel(model, capabilities) ? [{ model, index, videoReferenceInput: videoReferenceInputState(model, capabilities) }] : []
+}) ?? [])
 const languageOptions = computed(() => editDraft.value ? languageModels(editDraft.value) : [])
+
+function videoReferenceInputState (model: string, capabilities?: GenerationCapabilities): boolean | undefined {
+  if (hasGenerationCapability(model, 'videoGeneration', capabilities)) return supportsVideoReferenceInput(model, capabilities)
+}
 
 function modelSettingsRows (provider: AIProvider) {
   return provider.models.flatMap((model, index) => {
@@ -239,6 +249,9 @@ function useTemplate (template: ProviderTemplate) {
     name: uniqueProviderName(template.name),
     baseUrl: template.baseUrl,
     apiKey: '',
+    catalogAccessKeyId: '',
+    catalogSecretAccessKey: '',
+    catalogEdition: 'personal',
     apiProtocol: template.apiProtocol,
     models: template.models.map(model => model.id),
     modelContextWindows,
@@ -361,6 +374,27 @@ const remoteModelsPlaceholder = computed(() => {
   if (remoteModelsLoading.value) return t('settings.provider.remoteModelsLoading')
   if (remoteModels.value.length > 0 && remoteModelOptions.value.length === 0) return t('settings.provider.remoteModelsAllAdded')
   return t('settings.provider.remoteModelsPlaceholder')
+})
+
+const isArkAgentPlanProvider = computed(() => isArkAgentPlanUrl(editDraft.value?.baseUrl || ''))
+
+function isArkAgentPlanUrl (baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl.trim())
+    return url.hostname.startsWith('ark.')
+      && url.hostname.endsWith('.volces.com')
+      && /\/api\/plan\/v\d+\/?$/i.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+const canFetchRemoteModels = computed(() => {
+  const draft = editDraft.value
+  if (!draft?.baseUrl.trim()) return false
+  return Boolean(draft.apiKey.trim()) || Boolean(
+    isArkAgentPlanProvider.value && draft.catalogAccessKeyId?.trim() && draft.catalogSecretAccessKey?.trim()
+  )
 })
 
 // Per-model reasoning strength: a custom multi-select dropdown (cc-switch
@@ -578,8 +612,8 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => [editDraft.value?.baseUrl.trim() ?? '', editDraft.value?.apiKey.trim() ?? '', editDraft.value?.apiProtocol ?? ''],
-  ([baseUrl, apiKey]) => {
+  () => [editDraft.value?.baseUrl.trim() ?? '', editDraft.value?.apiKey.trim() ?? '', editDraft.value?.apiProtocol ?? '', editDraft.value?.catalogAccessKeyId?.trim() ?? '', editDraft.value?.catalogSecretAccessKey?.trim() ?? ''],
+  ([baseUrl, apiKey, , catalogAccessKeyId, catalogSecretAccessKey]) => {
     if (remoteModelsTimer !== undefined) window.clearTimeout(remoteModelsTimer)
     remoteModelsRequestId += 1
     remoteModels.value = []
@@ -587,7 +621,8 @@ watch(
     selectedRemoteModels.value = []
     remoteModelsError.value = ''
     remoteModelsLoading.value = false
-    if (!editing.value || !baseUrl || !apiKey) return
+    const canUseArkCatalogAuth = isArkAgentPlanUrl(baseUrl) && Boolean(catalogAccessKeyId && catalogSecretAccessKey)
+    if (!editing.value || !baseUrl || (!apiKey && !canUseArkCatalogAuth)) return
     remoteModelsTimer = window.setTimeout(() => void fetchRemoteModels(), 700)
   }
 )
@@ -610,7 +645,7 @@ watch(
 
 async function fetchRemoteModels () {
   const draft = editDraft.value
-  if (!draft?.baseUrl.trim() || !draft.apiKey.trim() || !window.electronAPI?.fetchProviderModels) return
+  if (!draft?.baseUrl.trim() || !canFetchRemoteModels.value || !window.electronAPI?.fetchProviderModels) return
 
   if (remoteModelsTimer !== undefined) {
     window.clearTimeout(remoteModelsTimer)
@@ -621,9 +656,13 @@ async function fetchRemoteModels () {
   remoteModelsError.value = ''
   try {
     const result = await window.electronAPI.fetchProviderModels({
+      providerId: draft.id,
       baseUrl: draft.baseUrl.trim(),
       apiKey: draft.apiKey.trim(),
-      apiProtocol: draft.apiProtocol || draft.detectedApiProtocol || ''
+      apiProtocol: draft.apiProtocol || draft.detectedApiProtocol || '',
+      catalogAccessKeyId: draft.catalogAccessKeyId?.trim(),
+      catalogSecretAccessKey: draft.catalogSecretAccessKey?.trim(),
+      catalogEdition: draft.catalogEdition || 'personal'
     })
     if (requestId !== remoteModelsRequestId) return
     remoteModels.value = result.models
@@ -800,6 +839,9 @@ function startAdd () {
     name: '',
     baseUrl: '',
     apiKey: '',
+    catalogAccessKeyId: '',
+    catalogSecretAccessKey: '',
+    catalogEdition: 'personal',
     models: [],
     modelContextWindows: {},
     modelPricing: {},
@@ -834,6 +876,9 @@ function startEdit () {
 
   editDraft.value = {
     ...provider,
+    catalogAccessKeyId: '',
+    catalogSecretAccessKey: '',
+    catalogEdition: provider.catalogEdition || 'personal',
     models: [...provider.models],
     modelContextWindows: { ...(provider.modelContextWindows || {}) },
     modelCapabilities,
@@ -1046,6 +1091,7 @@ function getModelCapabilities (provider: AIProvider, model: string): {
   imageGeneration: boolean
   imageEditing: boolean
   videoGeneration?: boolean
+  videoReferenceInput?: boolean
   audioGeneration?: boolean
   languageModel?: boolean
   visionUnderstanding?: boolean
@@ -1060,6 +1106,7 @@ function getModelCapabilities (provider: AIProvider, model: string): {
     ...(typeof provider.modelCapabilities?.[model]?.languageModel === 'boolean' ? { languageModel: provider.modelCapabilities[model].languageModel } : {}),
     ...(typeof provider.modelCapabilities?.[model]?.visionUnderstanding === 'boolean' ? { visionUnderstanding: provider.modelCapabilities[model].visionUnderstanding } : {}),
     ...(typeof provider.modelCapabilities?.[model]?.videoGeneration === 'boolean' ? { videoGeneration: provider.modelCapabilities[model].videoGeneration } : {}),
+    ...(typeof provider.modelCapabilities?.[model]?.videoReferenceInput === 'boolean' ? { videoReferenceInput: provider.modelCapabilities[model].videoReferenceInput } : {}),
     ...(typeof provider.modelCapabilities?.[model]?.audioGeneration === 'boolean' ? { audioGeneration: provider.modelCapabilities[model].audioGeneration } : {}),
     // Declared reasoning-effort metadata must survive hydrate/save round-trips;
     // it drives the reasoning-effort clamp on every request.
@@ -1083,7 +1130,7 @@ function setModelCapability (model: string, field: keyof GenerationCapabilities,
   if (!draft) return
   if (!draft.modelCapabilities) draft.modelCapabilities = {}
   const next = { ...getModelCapabilities(draft, model), [field]: value }
-  const affectsChat = field !== 'visionUnderstanding'
+  const affectsChat = field !== 'visionUnderstanding' && field !== 'videoReferenceInput'
   if (affectsChat && !isGenerationModel(model, next)) next.languageModel = true
   draft.modelCapabilities[model] = next
   if (affectsChat) normalizeDraftLanguageModel()
@@ -1680,6 +1727,19 @@ function formatContextWindow (value: number): string {
             <span class="pp-hint">{{ $t('settings.provider.apiKeyHint') }}</span>
           </div>
 
+          <div v-if="isArkAgentPlanProvider" class="pp-field">
+            <label>{{ $t('settings.provider.catalogAccessKeyId') }}</label>
+            <UiInput as-child><input v-model="editDraft.catalogAccessKeyId" type="text" autocomplete="off" /></UiInput>
+            <label>{{ $t('settings.provider.catalogSecretAccessKey') }}</label>
+            <UiInput as-child><input v-model="editDraft.catalogSecretAccessKey" type="password" autocomplete="new-password" /></UiInput>
+            <label>{{ $t('settings.provider.catalogEdition') }}</label>
+            <UiNativeSelect as-child><select v-model="editDraft.catalogEdition" class="pp-select">
+              <option value="personal">{{ $t('settings.provider.catalogEditionPersonal') }}</option>
+              <option value="enterprise">{{ $t('settings.provider.catalogEditionEnterprise') }}</option>
+            </select></UiNativeSelect>
+            <span class="pp-hint">{{ $t('settings.provider.catalogCredentialsHint') }}</span>
+          </div>
+
           <div class="pp-separator" />
 
           <div class="pp-field">
@@ -1701,7 +1761,7 @@ function formatContextWindow (value: number): string {
                 <UiButton variant="ghost" size="sm"
                   class="pp-btn-ghost pp-btn-small"
                   type="button"
-                  :disabled="remoteModelsLoading || !editDraft.baseUrl.trim() || !editDraft.apiKey.trim()"
+                  :disabled="remoteModelsLoading || !canFetchRemoteModels"
                   @click="fetchRemoteModels"
                 >
                   {{ $t('settings.provider.remoteModelsRefresh') }}
@@ -1731,7 +1791,7 @@ function formatContextWindow (value: number): string {
               <UiButton variant="secondary" size="sm" type="button" :disabled="!generationModelName.trim()" @click="addGenerationModel">{{ mediaLabel('添加生成模型', 'Add generation model') }}</UiButton>
             </div>
             <p v-if="!generationModelRows.length" class="pp-hint">{{ mediaLabel('还没有生成模型。可输入供应商给出的实际模型 ID 或视频接入点 ID。', 'No generation models yet. Enter a model ID or video endpoint ID supplied by the provider.') }}</p>
-            <div v-for="{ model, index } in generationModelRows" :key="model" class="pp-model-row pp-generation-row">
+            <div v-for="{ model, index, videoReferenceInput } in generationModelRows" :key="model" class="pp-model-row pp-generation-row">
               <div class="pp-model-row-top">
                 <UiInput v-if="renamingModelIndex === index" as-child><input ref="renameInputRef" v-model="renamingModelName" class="pp-model-rename-input" :aria-label="$t('settings.provider.renameModelAction')" @keydown.enter.prevent="confirmRenameModel(index)" @keydown.esc.prevent="cancelRenameModel" @blur="confirmRenameModel(index)"></UiInput>
                 <span v-else class="pp-model-name" :title="model">{{ model }}</span>
@@ -1745,6 +1805,9 @@ function formatContextWindow (value: number): string {
                   :class="{ on: hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model]) }"
                   :aria-pressed="hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model])"
                   @click="setModelCapability(model, capability, !hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model]))">{{ capabilityLabel(capability) }}</UiButton>
+                <UiButton v-if="videoReferenceInput !== undefined" variant="ghost" size="row" type="button" class="pp-capability-chip"
+                  :class="{ on: videoReferenceInput }" :aria-pressed="videoReferenceInput"
+                  @click="setModelCapability(model, 'videoReferenceInput', !videoReferenceInput)">{{ videoReferenceInputLabel }}</UiButton>
                 <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip" :class="{ on: isLanguageModel(model, editDraft.modelCapabilities?.[model]) }"
                   :aria-pressed="isLanguageModel(model, editDraft.modelCapabilities?.[model])"
                   @click="setModelCapability(model, 'languageModel', !isLanguageModel(model, editDraft.modelCapabilities?.[model]))">{{ mediaLabel('同时用于对话', 'Also use for chat') }}</UiButton>
@@ -1753,7 +1816,7 @@ function formatContextWindow (value: number): string {
                   @click="setModelCapability(model, 'visionUnderstanding', editDraft.modelCapabilities?.[model]?.visionUnderstanding !== true)">{{ visionUnderstandingLabel }}</UiButton>
               </div>
             </div>
-            <p class="pp-hint">{{ mediaLabel('图片使用供应商的 Images 接口；视频当前支持火山方舟 / BytePlus Ark；音频使用 OpenAI 兼容的语音接口。', 'Images use the provider’s Images API. Video currently uses Volcengine / BytePlus Ark, and audio uses an OpenAI-compatible speech API.') }}</p>
+            <p class="pp-hint">{{ mediaLabel('图片使用供应商的 Images 接口；视频当前支持火山方舟 / BytePlus Ark；音频使用 OpenAI 兼容的语音接口。仅为供应商确认支持参考视频的模型启用「视频参考输入」。', 'Images use the provider’s Images API. Video currently uses Volcengine / BytePlus Ark, and audio uses an OpenAI-compatible speech API. Enable video reference input only for models whose provider confirms support.') }}</p>
           </section>
 
           <div class="pp-separator" />
@@ -2195,6 +2258,7 @@ function formatContextWindow (value: number): string {
                 <template v-for="capability in GENERATION_CAPABILITIES" :key="capability">
                   <span v-if="hasGenerationCapability(model, capability, selectedProvider.modelCapabilities?.[model])">{{ capabilityLabel(capability) }}</span>
                 </template>
+                <span v-if="videoReferenceInputState(model, selectedProvider.modelCapabilities?.[model])">{{ videoReferenceInputLabel }}</span>
                 <span v-if="selectedProvider.modelCapabilities?.[model]?.visionUnderstanding === true">{{ visionUnderstandingLabel }}</span>
               </div>
             </div>

@@ -240,7 +240,7 @@ defineExpose({ onOpen })
   resize: vertical;
 }
 
-.opt-select {
+.opt-select, :deep([data-native-select-trigger].opt-select) {
   width: 100%;
   box-sizing: border-box;
 }

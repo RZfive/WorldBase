@@ -494,7 +494,9 @@ fn render_source_message(output: &mut String, message: &LlmMessage) {
         match block {
             ContentBlock::Text { text } => output.push_str(text),
             ContentBlock::ImageUrl { .. } => output.push_str("[image omitted from summary source]"),
-            ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. } => {
+            ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. }
+            | ContentBlock::OpenAiReasoning { .. } => {
                 output.push_str("[provider-private reasoning omitted]")
             }
             ContentBlock::ToolUse {

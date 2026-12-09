@@ -8,6 +8,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
+import { CANVAS_HARNESS_PROMPT } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import { registerCreativeCanvasAgentIpc, unreportedCanvasToolError } from './creative-canvas-agent.js'
 import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
@@ -19,7 +21,8 @@ import { parseDocument, isSupportedDocument } from '../../src/main/document-work
 import type { CreateSelectionPayload } from '../../src/main/document-workbench/document-types.js'
 import { readDocumentRenderAsset } from '../../src/main/document-preview/document-render-service.js'
 import { decryptPortableSettingsConfig, encryptPortableSettingsConfig, PORTABLE_SETTINGS_APP_ID, PORTABLE_SETTINGS_EXTENSION } from '../../src/main/settings/settings-transfer.js'
-import { fetchProviderCatalog } from '../../src/main/settings/provider-model-service.js'
+import { parseProviderCatalog } from '../../src/main/settings/provider-model-service.js'
+import { ProviderCatalogCredentialStore, type ProviderCatalogCredentials } from './provider-catalog-credentials.js'
 import { isAllowedExternalUrl } from '../../src/shared/provider-templates.js'
 import type { AIExecutionAuthMode, AIExecutionPreferences, AIProvidersConfig, ChatFontPreferences, LanguagePreference, LaunchpadLayout, PinnedDockApp, PortableSettingsConfig, WebAppShortcut } from '../../src/main/settings/settings-store.js'
 import { setMainLocale, t } from '../../src/main/i18n/main-i18n.js'
@@ -1153,6 +1156,7 @@ export function setupIPC (): void {
   const dataAccess = mainState.dataAccess!
   const projectPackageService = mainState.projectPackageService!
   const settingsStore = mainState.settingsStore!
+  const providerCatalogCredentialStore = new ProviderCatalogCredentialStore(app.getPath('userData'))
   const chatHistory = mainState.chatHistory!
   const aiLogStore = mainState.aiLogStore
   const skillStore = mainState.skillStore!
@@ -3117,6 +3121,40 @@ export function setupIPC (): void {
     return { updated }
   })
 
+  registerCreativeCanvasAgentIpc(ipcMain, async (request, { tools, signal, publish }) => {
+    const validatedImages = validateQuickAskImages(request.images)
+    if (!validatedImages.ok) throw new Error(validatedImages.error)
+    const providerConfig = resolveProviderConfig(request.providerId, request.model, 'max')
+    if (!providerConfig) throw new Error(t('mainDialog.providerNotFound'))
+    if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
+    if (!providerConfig.model) throw new Error(t('mainDialog.providerNoModels'))
+
+    const harness = await startSelectedRustHarness()
+    const conversationId = `canvas_${randomUUID()}`
+    const client = mainState.rustHarness
+    const context = `UNTRUSTED_CANVAS_CONTEXT\n${request.context}\nEND_UNTRUSTED_CANVAS_CONTEXT`
+    const content = buildQuickAskContent(`${context}\n\n${request.scope === 'node' ? 'Node conversation' : 'Project conversation'}\nUser request:\n${request.prompt}`, validatedImages.images)
+    let answer = ''
+    try {
+      for await (const event of harness.chatStream([{ role: 'user', content }], undefined, {
+        conversationId, providerConfig, abortSignal: signal, codingMode: false, planModeActive: false,
+        targetProjectId: null, inheritActiveSkills: false, authMode: 'auto',
+        systemPromptSections: [CANVAS_HARNESS_PROMPT], customTools: tools,
+        allowedToolNames: tools.map(tool => tool.definition.name),
+      })) {
+        if (event.type === 'tool_end' && event.error) {
+          const error = unreportedCanvasToolError(event.error)
+          if (error) publish({ type: 'tool-error', name: event.name, error })
+        }
+        if (event.type === 'error') throw new Error(event.error)
+        if (event.type === 'done') answer = getMessageText(event.message.content).trim()
+      }
+      return answer.slice(0, 16_000)
+    } finally {
+      void client?.callRunning('conversation.delete', { id: conversationId }).catch(() => {})
+    }
+  })
+
   // One-shot Q&A over a text selection from the conversation (快速问答).
   // Resolves the active provider when the caller does not pin one; the mode
   // only shapes the system prompt - it never grants tools.
@@ -4002,10 +4040,25 @@ export function setupIPC (): void {
     return probe
   })
 
-  ipcMain.handle('settings:fetchProviderModels', async (_event: IpcMainInvokeEvent, input: { baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' }) => {
-    // One catalog request feeds both the model list and the per-model
-    // reasoning-effort metadata (absent on gateways that don't declare it).
-    return await fetchProviderCatalog(input)
+  ipcMain.handle('settings:fetchProviderModels', async (_event: IpcMainInvokeEvent, input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => {
+    const client = mainState.rustHarness
+    if (!client) throw new Error('Provider model discovery requires the Rust harness, which is not initialized.')
+    let catalogCredentials: ProviderCatalogCredentials | undefined
+    const accessKeyId = input.catalogAccessKeyId?.trim() || ''
+    const secretAccessKey = input.catalogSecretAccessKey?.trim() || ''
+    if (accessKeyId || secretAccessKey) {
+      if (!accessKeyId || !secretAccessKey) throw new Error('Both catalog Access Key ID and Secret Access Key are required.')
+      catalogCredentials = { accessKeyId, secretAccessKey }
+      if (input.providerId) providerCatalogCredentialStore.save(input.providerId, catalogCredentials)
+    } else if (input.providerId) {
+      catalogCredentials = providerCatalogCredentialStore.get(input.providerId)
+    }
+    const result = await client.fetchProviderCatalog({
+      ...input,
+      catalogAccessKeyId: catalogCredentials?.accessKeyId,
+      catalogSecretAccessKey: catalogCredentials?.secretAccessKey
+    })
+    return parseProviderCatalog(result.catalog)
   })
 
   // Probe-based wire-protocol detection: the Rust harness sends the minimal
@@ -4024,6 +4077,19 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('settings:saveProviders', async (_event: IpcMainInvokeEvent, config: AIProvidersConfig) => {
+    const previousProviderIds = new Set(settingsStore!.getProviders().providers.map(provider => provider.id))
+    const nextProviderIds = new Set(config.providers.map(provider => provider.id))
+    for (const providerId of previousProviderIds) {
+      if (!nextProviderIds.has(providerId)) providerCatalogCredentialStore.remove(providerId)
+    }
+    for (const provider of config.providers) {
+      const accessKeyId = provider.catalogAccessKeyId?.trim() || ''
+      const secretAccessKey = provider.catalogSecretAccessKey?.trim() || ''
+      if (accessKeyId || secretAccessKey) {
+        if (!accessKeyId || !secretAccessKey) throw new Error('Both catalog Access Key ID and Secret Access Key are required.')
+        providerCatalogCredentialStore.save(provider.id, { accessKeyId, secretAccessKey })
+      }
+    }
     settingsStore!.saveProviders(config)
     const normalizedConfig = applyActiveProviderToAiEngine()
     if (mainState.rustHarness?.isAvailable()) {

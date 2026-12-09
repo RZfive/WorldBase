@@ -810,6 +810,25 @@ test('Rust client answers direct document host requests without a session mappin
   assert.equal(client.backlog.has('document-open-direct'), false)
 })
 
+test('Rust queues session tools published before their chat response is mapped', async () => {
+  const replies = []
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {} })
+  client.start = async () => {}
+  client.syncSettings = async () => {}
+  client.ensureConversation = async () => {}
+  client.respondHost = async (id, result) => { replies.push({ id, result }) }
+  client.request = async () => {
+    client.handleEvent({ streamId: 'early-stream', kind: 'host_request', requestId: 'early-request', requestKind: 'tool.execute',
+      payload: { name: 'canvas_create_node', args: { title: 'Beat' } } })
+    return { streamId: 'early-stream' }
+  }
+  await client.chatStream('canvas-session', 'canvas-conversation', 'Test', {
+    customTools: [{ definition: { name: 'canvas_create_node', description: 'Create a node', parameters: {} }, handler: async args => ({ title: args.title }) }]
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(replies, [{ id: 'early-request', result: { title: 'Beat' } }])
+})
+
 test('Rust usage is persisted once for native room and regular chat frames', async context => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'worldbase-rust-usage-'))
   context.after(() => fs.rm(dataDir, { recursive: true, force: true }))

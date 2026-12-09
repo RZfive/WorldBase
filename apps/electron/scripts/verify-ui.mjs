@@ -852,19 +852,63 @@ try {
   await evaluate(`(() => {
     localStorage.setItem('studio:maxConcurrentTasks', '2');
     localStorage.removeItem('worldbase.creative-canvas.projects.v1');
-    const src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#5262b3"/></svg>');
-    window.electronAPI.queryImageLibrary = async () => ({ nextOffset: null, items: [{
-      id: 'ui-studio-material', prompt: '画布测试素材', createdAt: new Date().toISOString(), mode: 'generate',
-      providerId: 'main', model: 'image-test', size: '64x64', thumbUrl: src, fullUrl: src,
-    }] });
+    const thumb = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#5262b3"/></svg>');
+    const src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="2048"><rect width="256" height="2048" fill="#5262b3"/><rect y="2000" width="256" height="48" fill="#ef8300"/></svg>');
+    const image = {
+      id: 'ui-studio-material', prompt: '画布测试素材：' + '竖版构图，保留光线、背景和远处的景物。'.repeat(8), createdAt: new Date().toISOString(), mode: 'generate',
+      providerId: 'main', model: 'image-test', aspectRatio: '2:3', size: '1152x1728', quality: 'medium', outputFormat: 'webp',
+      negativePrompt: '不要镜头炫光', thumbUrl: thumb, fullUrl: src,
+    };
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6iQAAAAASUVORK5CYII=';
+    const legacyAudio = { id: 'legacy-audio', title: '旧版配音', src: 'creative-audio://asset/legacy-audio' };
+    const media = window.__quickMedia = { requests: {}, counts: { image: 0, video: 0, audio: 0 }, images: [image], videos: [], audio: [legacyAudio] };
+    window.electronAPI.queryImageLibrary = async () => ({ nextOffset: null, items: media.images });
+    window.electronAPI.getImageLibraryData = async id => id === image.id ? { dataUrl: png } : null;
+    window.electronAPI.generateStudioImage = async request => {
+      media.counts.image++;
+      media.requests.image = request;
+      const entry = { ...image, ...request, id: 'ui-quick-image', fileName: 'generated.png' };
+      media.images.push(entry);
+      return { ok: true, entries: [entry] };
+    };
+    window.electronAPI.submitCreativeCanvasVideo = async request => {
+      media.counts.video++;
+      media.requests.video = request;
+      const { id, projectId, nodeId, title, providerId, model, prompt, duration, ratio, resolution } = request;
+      const job = { id, projectId, nodeId, title, providerId, model, status: 'queued', generation: {
+        prompt, settings: { mode: request.sourceDataUrl ? 'frames' : 'text', duration, ratio, resolution },
+      } };
+      media.videos.push(job);
+      return job;
+    };
+    window.electronAPI.listCreativeCanvasVideos = async () => media.videos;
+    window.electronAPI.generateCreativeCanvasAudio = async request => {
+      media.counts.audio++;
+      media.requests.audio = request;
+      const { id, title, providerId, model, text, voice } = request;
+      const asset = { id, title, src: 'creative-audio://asset/' + id, generation: { providerId, model, text, voice } };
+      media.audio.push(asset);
+      return asset;
+    };
+    window.electronAPI.listCreativeCanvasAudio = async () => ({ assets: media.audio, runningIds: [], jobs: media.audio.filter(asset => asset.generation).map(({ id, title }) => ({ id, title, status: 'success' })) });
+    window.electronAPI.runCreativeCanvasAgent = async (_request, dispatch) => {
+      const tool = (name, args) => dispatch({ type: 'tool', call: { id: crypto.randomUUID(), name, args } });
+      const director = await tool('canvas_create_node', { kind: 'director', title: '导演测试场景' });
+      await new Promise(resolve => { window.__finishCanvasDraft = resolve });
+      const story = await tool('canvas_create_node', { kind: 'sequence', title: '分镜测试序列' });
+      const shot = await tool('canvas_create_node', { kind: 'video', title: '测试镜头', video: { mode: 'frames', duration: 7 } });
+      await tool('canvas_connect', { from: shot.nodeId, to: story.nodeId, role: 'sequence' });
+      return { ok: true, answer: director.nodeId ? '**分镜已安排**' : '未创建导演节点' };
+    };
     const getProviders = window.electronAPI.getProviders;
     window.electronAPI.getProviders = async () => {
       const config = await getProviders();
-      return { ...config, providers: config.providers.map(provider => provider.id === 'main' ? {
-        ...provider, models: [...provider.models, 'image-test'], modelCapabilities: {
+      const ark = { id: 'ark', name: 'Ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', activeModel: 'doubao-seedance-2-0', models: ['doubao-seedance-2-0'] };
+      return { ...config, enabledProviderIds: ['main', 'ark'], providers: [...config.providers.map(provider => provider.id === 'main' ? {
+        ...provider, models: [...provider.models, 'image-test', 'tts-1'], modelCapabilities: {
           ...provider.modelCapabilities, 'image-test': { imageGeneration: true, imageEditing: true },
         },
-      } : provider) };
+      } : provider), ark] };
     };
     window.__businessTest.polish('studio');
   })()`);
@@ -885,7 +929,7 @@ try {
   for(let i=0;i<5;i++) await clickElement("document.querySelector('[data-stepper] button:first-child')");
   await clickElement("document.querySelector('.studio-tabs [data-view=materials]')");
   await waitFor("document.querySelector('.studio-tabs [data-view=materials]').getAttribute('aria-pressed') === 'true'");
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-tabs [data-view]')].map(tab => tab.dataset.view)"), ['projects', 'materials']);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-tabs [data-view]')].map(tab => tab.dataset.view)"), ['projects', 'materials', 'quick']);
   await waitFor("Boolean(document.querySelector('.canvas-assets .lib-card img') && document.querySelector('.canvas-assets .lib-breadcrumb [aria-pressed=true]'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-assets .lib-import, .canvas-assets .lib-add-canvas'))"), false);
   await clickElement("document.querySelector('.canvas-assets .lib-card')");
@@ -897,6 +941,164 @@ try {
   const studioGroup=await evaluate("getComputedStyle(document.querySelector('.studio-tabs')).backgroundColor");
   assert.notEqual(studioGroup,'rgba(0, 0, 0, 0)');
   await capturePolish('studio');
+  await clickElement("document.querySelector('.studio-tabs [data-view=quick]')");
+  await waitFor("document.querySelector('.studio-tabs [data-view=quick]').getAttribute('aria-pressed') === 'true'");
+  assert.equal(await evaluate("Boolean(document.querySelector('.canvas-stage'))"), false);
+  const quickPrompt = "document.querySelector('.quick-form textarea')";
+  const quickSubmit = "document.querySelector('.quick-submit')";
+  const quickThumb = text => `[...document.querySelectorAll('.quick-preview-thumb')].find(button => button.title.startsWith(${JSON.stringify(text)}))`;
+  const setQuickPrompt = value => evaluate(`(() => { const input = ${quickPrompt}; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const readQuickOptions = () => evaluate("[...document.querySelectorAll('.quick-parameters select')].map(input => input.value)");
+  await waitFor(`Boolean(${quickThumb('画布测试素材')})`);
+  assert.equal(await evaluate(`${quickPrompt}.value`), '', 'the default preview does not load a draft');
+  await clickElement(quickThumb('画布测试素材'));
+  await waitFor(`${quickPrompt}.value === window.__quickMedia.images[0].prompt`);
+  assert.deepEqual(await readQuickOptions(), ['main::image-test', '2:3', '1152x1728', 'medium', 'webp']);
+  assert.equal(await evaluate("document.querySelector('.quick-parameters textarea').value"), '不要镜头炫光');
+  assert.equal(await evaluate('window.__quickMedia.counts.image'), 0, 'loading a thumb does not send a generation request');
+  await setQuickPrompt('未提交的编辑');
+  await clickElement("document.querySelector('.quick-pick-assets')");
+  await waitFor("Boolean(document.querySelector('.canvas-quick-picker .lib-card:not(.lib-extra-asset)'))");
+  await clickElement("document.querySelector('.canvas-quick-picker .lib-card:not(.lib-extra-asset)')");
+  await waitFor(`${quickPrompt}.value === window.__quickMedia.images[0].prompt && !document.querySelector('.canvas-quick-picker')`);
+  assert.equal(await evaluate("document.querySelector('.quick-reference-list')"), null, 'loading library parameters does not attach the result as input');
+  assert.equal(await evaluate('window.__quickMedia.counts.image'), 0);
+  await setQuickPrompt('');
+  await clickElement("document.querySelector('.quick-pick-assets')");
+  await waitFor("Boolean(document.querySelector('.canvas-quick-picker .lib-add-canvas'))");
+  await clickElement("document.querySelector('.canvas-quick-picker .lib-add-canvas')");
+  await waitFor("document.querySelector('.quick-reference-label')?.textContent.includes('画布测试素材')");
+  assert.equal(await evaluate(`${quickPrompt}.value`), '', 'the plus button only attaches a reference');
+  await clickElement("document.querySelector('.canvas-quick-picker .lib-picker-close')");
+  await waitFor("document.querySelector('.quick-preview-image')?.naturalHeight === 2048 && document.querySelector('.quick-zoom-reset')?.textContent.trim() === '100%'");
+  const quickMediaFit = async selector => evaluate(`(() => {
+    const media = document.querySelector(${JSON.stringify(selector)});
+    const stage = media.parentElement.getBoundingClientRect();
+    const preview = media.closest('.quick-preview').getBoundingClientRect();
+    const strip = document.querySelector('.quick-preview-strip').getBoundingClientRect();
+    const bounds = media.getBoundingClientRect();
+    const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.top >= outer.top - 1 && inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1;
+    return {
+      fitted: getComputedStyle(media).objectFit === 'contain',
+      visible: bounds.width > 0 && bounds.height > 0 && contains(stage, bounds) && contains(preview, stage),
+      fillsPreview: Math.abs(stage.left - preview.left) < 1 && Math.abs(stage.right - preview.right) < 1 && Math.abs(stage.top - preview.top) < 1 && Math.abs(stage.bottom - strip.top) < 1 && Math.abs(strip.bottom - preview.bottom) < 1,
+      height: bounds.height,
+    };
+  })()`);
+  const fittedImage = await quickMediaFit('.quick-preview-image');
+  assert.equal(fittedImage.fitted && fittedImage.visible && fittedImage.fillsPreview, true, 'the full portrait image uses all the space above the thumbnail strip');
+  assert.equal(await evaluate(`(() => {
+    const stage = document.querySelector('.quick-preview-stage');
+    const controls = stage.querySelector('.quick-zoom-controls');
+    return !document.querySelector('.quick-preview-header') && controls.offsetHeight <= 32 && controls.offsetWidth <= 100 && getComputedStyle(controls).backdropFilter !== 'none';
+  })()`), true, 'zoom floats in a compact translucent overlay without a header');
+  assert.equal(await evaluate("document.querySelector('.quick-zoom-controls button[aria-label=\"缩小预览\"]')?.disabled"), true);
+  assert.equal(await evaluate("(() => { const stage = document.querySelector('.quick-preview-stage'); const bounds = stage.getBoundingClientRect(); return stage.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2, bubbles: true, cancelable: true })) })()"), false);
+  assert.equal(await evaluate("document.querySelector('.quick-zoom-reset')?.textContent.trim()"), '125%');
+  await clickElement("document.querySelector('.quick-zoom-controls button[aria-label=\"放大预览\"]')");
+  assert.equal(await evaluate("document.querySelector('.quick-zoom-reset')?.textContent.trim()"), '150%');
+  assert.equal(await evaluate("document.querySelector('.quick-preview-stage').classList.contains('is-zoomed')"), true);
+  assert.ok(Math.abs((await quickMediaFit('.quick-preview-image')).height / fittedImage.height - 1.5) < 0.01, 'zoom scales the fitted image');
+  await clickElement("document.querySelector('.quick-zoom-controls button[aria-label=\"缩小预览\"]')");
+  assert.equal(await evaluate("document.querySelector('.quick-zoom-reset')?.textContent.trim()"), '125%');
+  await clickElement("document.querySelector('.quick-zoom-reset')");
+  assert.equal(await evaluate("document.querySelector('.quick-zoom-reset')?.textContent.trim()"), '100%');
+  assert.equal(await evaluate("document.querySelector('.quick-preview-stage').classList.contains('is-zoomed')"), false);
+  assert.deepEqual(await quickMediaFit('.quick-preview-image'), fittedImage, 'reset returns to the full fitted image');
+  await call('Emulation.setDeviceMetricsOverride', { width: 900, height: 480, deviceScaleFactor: 1, mobile: false });
+  const resizedImage = await quickMediaFit('.quick-preview-image');
+  assert.equal(resizedImage.fitted && resizedImage.visible && resizedImage.fillsPreview && resizedImage.height < fittedImage.height, true, 'the full image still fits when the window gets shorter');
+  await call('Emulation.clearDeviceMetricsOverride');
+  await clickElement(quickPrompt);
+  await call('Input.insertText', { text: '快速修图测试' });
+  await clickElement(quickSubmit);
+  await waitFor("window.__quickMedia.requests.image?.inputImages.length === 1");
+  assert.equal(await evaluate("window.__quickMedia.requests.image.mode"), 'edit');
+  await waitFor(`Boolean(${quickThumb('快速修图测试')})`);
+  await setQuickPrompt('另一个提示词');
+  await clickElement(quickThumb('快速修图测试'));
+  await waitFor(`${quickPrompt}.value === '快速修图测试' && document.querySelector('.quick-reference-label')?.textContent.includes('原参考图 1')`);
+  assert.equal(await evaluate('window.__quickMedia.counts.image'), 1, 'restoring a completed edit keeps the original reference without submitting');
+  await clickElement("document.querySelector('.quick-kind[data-kind=video]')");
+  await clickElement("document.querySelector('.quick-video-mode input[value=frames]')");
+  await clickElement(quickPrompt);
+  await call('Input.insertText', { text: '快速运镜测试' });
+  await evaluate(`(() => {
+    const [model, ratio, resolution] = document.querySelectorAll('.quick-parameters select');
+    ratio.value = '9:16';
+    resolution.value = '1080p';
+    for (const input of [ratio, resolution]) input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await clickElement(quickSubmit);
+  await waitFor("Boolean(window.__quickMedia.requests.video)");
+  assert.equal(await evaluate("window.__quickMedia.requests.video.projectId"), 'quick');
+  assert.match(await evaluate("window.__quickMedia.requests.video.sourceDataUrl"), /^data:image\/png;base64,/);
+  await clickElement("document.querySelector('.quick-kind[data-kind=audio]')");
+  await clickElement(quickPrompt);
+  await call('Input.insertText', { text: '这里是快速旁白。' });
+  await clickElement(quickSubmit);
+  await waitFor("window.__quickMedia.requests.audio?.text === '这里是快速旁白。'");
+  await waitFor(`Boolean(${quickThumb('这里是快速旁白。')})`);
+  await setQuickPrompt('音频草稿');
+  await clickElement(quickThumb('旧版配音'));
+  assert.equal(await evaluate(`${quickPrompt}.value`), '音频草稿', 'title-only assets change the preview without replacing the form');
+  await clickElement(quickThumb('这里是快速旁白。'));
+  await waitFor(`${quickPrompt}.value === '这里是快速旁白。'`);
+  assert.deepEqual(await readQuickOptions(), ['main::tts-1', 'alloy']);
+  assert.equal(await evaluate('window.__quickMedia.counts.audio'), 1);
+  await clickElement("document.querySelector('.task-trigger')");
+  await waitFor("['image','audio','video'].every(kind => document.querySelector('.task-panel .queue-item[data-kind=' + kind + ']'))");
+  assert.ok(await evaluate("Boolean(document.querySelector('.task-panel .queue-item[data-kind=video].is-queued') && document.querySelector('.task-panel .queue-item[data-kind=audio].is-success'))"));
+  await evaluate(`(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 480;
+    const context = canvas.getContext('2d');
+    const draw = () => {
+      context.fillStyle = '#5262b3';
+      context.fillRect(0, 0, 120, 480);
+      context.fillStyle = '#ef8300';
+      context.fillRect(0, 440, 120, 40);
+    };
+    draw();
+    const stream = canvas.captureStream(10);
+    try {
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      const clip = await new Promise((resolve, reject) => {
+        recorder.addEventListener('dataavailable', event => resolve(event.data), { once: true });
+        recorder.addEventListener('error', event => reject(event.error), { once: true });
+        recorder.start();
+        setTimeout(draw, 100);
+        setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 300);
+      });
+      const jobs = window.__quickMedia.videos;
+      jobs[0] = { ...jobs[0], status: 'success', src: URL.createObjectURL(clip) };
+    } finally {
+      stream.getTracks().forEach(track => track.stop());
+    }
+  })()`);
+  await clickElement("document.querySelector('.task-trigger')");
+  await clickElement("document.querySelector('.quick-kind[data-kind=video]')");
+  const quickVideo = "document.querySelector('.quick-preview-stage > video')";
+  await waitFor(`${quickVideo}?.videoHeight === 480 && document.querySelector('.quick-zoom-reset')?.textContent.trim() === '100%'`);
+  await setQuickPrompt('视频草稿');
+  await clickElement(quickThumb('快速运镜测试'));
+  await waitFor(`${quickPrompt}.value === '快速运镜测试' && document.querySelector('.quick-video-mode input[value=frames]').checked`);
+  assert.deepEqual((await readQuickOptions()).slice(0, 3), ['ark::doubao-seedance-2-0', '9:16', '1080p']);
+  assert.equal(await evaluate('window.__quickMedia.counts.video'), 1);
+  const fittedVideo = await quickMediaFit('.quick-preview-stage > video');
+  assert.equal(fittedVideo.fitted && fittedVideo.visible && fittedVideo.fillsPreview, true, 'the full portrait video fits the whole preview by default');
+  assert.equal(await evaluate(`getComputedStyle(${quickVideo}).objectViewBox`), 'none');
+  await clickElement("document.querySelector('.quick-zoom-controls button[aria-label=\"放大预览\"]')");
+  const videoCrop = await evaluate(`getComputedStyle(${quickVideo}).objectViewBox`);
+  assert.match(videoCrop, /^inset\(/);
+  assert.ok(Math.abs(Number.parseFloat(videoCrop.slice(6)) - 10) < 0.05, '125% video zoom crops 10% of each vertical edge of the fitted frame');
+  assert.deepEqual(await quickMediaFit('.quick-preview-stage > video'), fittedVideo, 'zoom leaves the video player within the preview');
+  assert.equal(await evaluate(`${quickVideo}.controls`), true);
+  await clickElement("document.querySelector('.quick-zoom-controls button[aria-label=\"缩小预览\"]')");
+  assert.equal(await evaluate(`getComputedStyle(${quickVideo}).objectViewBox`), 'none', 'zooming back to 100% restores the whole video');
+  await capturePolish('studio-quick');
+  console.log('Quick Generate: edge-to-edge fit and compact zoom; media selection reloads recorded settings without submitting');
   await clickElement("document.querySelector('.studio-tabs [data-view=projects]')");
   await clickElement("document.querySelector('.project-create-input')");
   await call('Input.insertText', { text: '画布测试项目' });
@@ -926,7 +1128,7 @@ try {
     const stage = window.__studioTestStage.getBoundingClientRect();
     return picker.left >= stage.left && picker.right < stage.left + stage.width / 2 && picker.top > stage.top;
   })()`), true);
-  await clickElement("document.querySelector('.canvas-asset-picker .lib-add-canvas')");
+  await clickElement("[...document.querySelectorAll('.canvas-asset-picker .lib-add-canvas')].find(button => button.getAttribute('aria-label').includes('画布测试素材'))");
   assert.deepEqual(await evaluate("JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects.map(project => project.nodes.map(node => node.assetId))"), [['ui-studio-material']]);
   assert.equal(await evaluate("document.querySelector('.canvas-materials-button').getAttribute('aria-expanded')"), 'true');
   await evaluate(`(() => {
@@ -937,8 +1139,9 @@ try {
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-extra-asset .lib-extra-actions button'))");
-  await clickElement("document.querySelector('.canvas-asset-picker .lib-extra-asset .lib-extra-actions button')");
+  const importedAsset = "[...document.querySelectorAll('.canvas-asset-picker .lib-extra-asset .lib-extra-actions button')].find(button => button.getAttribute('aria-label').includes('imported.png'))";
+  await waitFor(`Boolean(${importedAsset})`);
+  await clickElement(importedAsset);
   assert.equal(await evaluate("JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0].nodes[1].title"), 'imported.png');
   await clickElement("document.querySelector('.lib-picker-close')");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-asset-picker'))"), false);
@@ -1007,11 +1210,107 @@ try {
   await clickElement("document.querySelector('.canvas-asset-picker .lib-add-canvas')");
   assert.equal(await evaluate(savedNodeCount), 2);
   assert.equal(await evaluate("document.querySelector('.canvas-redo').disabled"), true);
+  await clickElement("document.querySelector('.lib-picker-close')");
+  assert.equal(await evaluate("document.querySelector('.agent-main .permission-select').value"), 'auto');
+  const canvasComposerState = "document.querySelector('.agent-main').dataset.composerState";
+  const canvasComposerHeight = "document.querySelector('.agent-main .agent-composer').getBoundingClientRect().height";
+  assert.equal(await evaluate(canvasComposerState), 'compact');
+  assert.equal(await evaluate("Boolean(document.querySelector('.composer-collapse, .composer-expand'))"), false);
+  assert.ok(await evaluate(`(() => {
+    const model = document.querySelector('.agent-main .provider-model-trigger').getBoundingClientRect();
+    const permission = document.querySelector('.agent-main [data-native-select-trigger].permission-select').getBoundingClientRect();
+    return model.right < permission.left;
+  })()`));
+  const compactCanvasHeight = await evaluate(canvasComposerHeight);
+  await capturePolish('canvas-composer-compact');
+  const canvasInput = "document.querySelector('.agent-main .agent-input')";
+  await clickElement(canvasInput);
+  await waitFor(`${canvasComposerState} === 'focused'`);
+  assert.ok(await evaluate(canvasComposerHeight) > compactCanvasHeight);
+  await call('Input.insertText', { text: '**安排一个镜头**' });
+  await evaluate("document.querySelector('.cc-viewport').focus()");
+  await waitFor(`${canvasComposerState} === 'compact'`);
+  assert.equal(await evaluate(canvasComposerHeight), compactCanvasHeight);
+  assert.equal(await evaluate(`${canvasInput}.value`), '**安排一个镜头**');
+  await clickElement(canvasInput);
+  await clickElement("document.querySelector('.agent-main .send-button')");
+  await waitFor("typeof window.__finishCanvasDraft === 'function' && Boolean(document.querySelector('.conversation-turn .tool-group.running'))");
+  assert.equal(await evaluate(savedNodeCount), 3, 'a node appears before the Harness turn completes');
+  await evaluate("window.__finishCanvasDraft(); delete window.__finishCanvasDraft");
+  await waitFor("document.querySelector('.conversation-reply.markdown-body strong')?.textContent === '分镜已安排'");
+  assert.equal(await evaluate("document.querySelector('.conversation-user.markdown-body strong')?.textContent"), '安排一个镜头');
+  assert.equal(await evaluate("Boolean(document.querySelector('.workflow-panel'))"), false);
+  await clickElement("document.querySelector('.agent-main .history-trigger')");
+  await waitFor("document.querySelector('.project-conversation').dataset.history === 'all'");
+  assert.ok(await evaluate(`(() => {
+    const history = document.querySelector('.project-conversation').getBoundingClientRect();
+    const stage = document.querySelector('.canvas-stage').getBoundingClientRect();
+    return history.height > stage.height * .40 && history.height < stage.height * .53;
+  })()`));
+  await capturePolish('canvas-transcript');
+  await clickElement("document.querySelector('.agent-main .history-trigger')");
+  assert.equal(await evaluate("Boolean(document.querySelector('.conversation-history'))"), false);
+  const focusCanvasTool = async (index) => {
+    await clickElement("document.querySelector('.agent-main .history-trigger')");
+    await clickElement("document.querySelector('.conversation-turn .tool-group > .execution-summary')");
+    await waitFor("document.querySelectorAll('.conversation-turn .tool-run.completed').length === 4");
+    await clickElement(`document.querySelectorAll('.conversation-turn .canvas-tool-focus')[${index}]`);
+    await clickElement("document.querySelector('.agent-main .history-trigger')");
+  };
+  await focusCanvasTool(0);
+  await waitFor("document.querySelectorAll('.cc-port').length === 2");
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const directorPoint = await evaluate(`(() => {
+    const portIn = document.querySelector('.cc-port-in').getBoundingClientRect();
+    const portOut = document.querySelector('.cc-port-out').getBoundingClientRect();
+    return { x: (portIn.left + portOut.right) / 2, y: (portIn.top + portIn.bottom) / 2 };
+  })()`);
+  for (const clickCount of [1, 2]) {
+    await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...directorPoint, button: 'left', clickCount });
+    await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...directorPoint, button: 'left', clickCount });
+  }
+  await waitFor("Boolean(document.querySelector('.director-dialog[role=dialog][data-state=open]'))");
+  await waitFor("Boolean(document.querySelector('.director-viewport canvas, .director-viewport [role=alert]'))");
+  if (await evaluate("Boolean(document.querySelector('.director-viewport canvas'))")) {
+    await clickElement("document.querySelector('.director-capture-button')");
+    const savedNodes = "JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0].nodes";
+    await waitFor(`${savedNodes}.some(node => node.mime === 'image/png' && node.title.includes('导演测试场景'))`);
+    if (await evaluate("typeof MediaRecorder === 'function' && MediaRecorder.isTypeSupported('video/webm')")) {
+      await evaluate(`(() => {
+        const duration = document.querySelector('.director-duration input');
+        duration.value = '0.5';
+        duration.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      const directorButton = text => `[...document.querySelectorAll('.director-dialog button')].find(button => button.textContent.trim() === '${text}')`;
+      await clickElement(directorButton('记录关键帧'));
+      await evaluate(`(() => {
+        const time = document.querySelector('.director-timeline-track input');
+        time.value = '0.5';
+        time.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await clickElement(directorButton('记录关键帧'));
+      await clickElement(directorButton('导出动画视频到画布'));
+      await waitFor(`${savedNodes}.some(node => node.mime === 'video/webm' && node.title.includes('导演测试场景'))`);
+      assert.equal(await evaluate(`${savedEdges}.filter(edge => edge.role === 'camera-capture').length`), 2);
+    }
+  }
+  await clickElement("document.querySelector('.director-dialog header button')");
+  await focusCanvasTool(1);
+  await clickElement("document.querySelector('.canvas-actions [aria-label=节点参数]')");
+  await waitFor("document.querySelector('.shot-card h3')?.textContent.includes('测试镜头')");
+  await clickElement("document.querySelector('.shot-actions button')");
+  await waitFor("Boolean(document.querySelector('.video-settings'))");
+  assert.equal(await evaluate("document.querySelector('.video-settings input[type=radio]:checked')?.value"), 'frames');
   await clickElement("document.querySelector('.canvas-back')");
   await waitFor("Boolean(document.querySelector('.studio-tabs [data-view=projects][aria-pressed=true]'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-stage, .canvas-asset-picker'))"), false);
+  await clickElement("document.querySelector('.project-open')");
+  await waitFor("Boolean(document.querySelector('.agent-main .history-trigger'))");
+  await clickElement("document.querySelector('.agent-main .history-trigger')");
+  await waitFor("Boolean(document.querySelector('.conversation-turn .tool-group.completed'))");
+  await clickElement("document.querySelector('.canvas-back')");
   await evaluate("delete window.__studioTestStage");
-  console.log('Creative Canvas: project, materials, viewport, inspector, connections, undo and redo passed');
+  console.log('Creative Canvas: single-line composer, Markdown transcript, persisted tool cards, director, storyboard, materials, and canvas editing passed');
   await evaluate("window.__businessTest.polish('scheduled')");
   await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {

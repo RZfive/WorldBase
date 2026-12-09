@@ -134,6 +134,37 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"D
   assert.deepEqual(readOnlineGroupCliOptions(root, groupId, agentId), {})
 })
 
+test('online group CLI Agents execute image tool calls synchronously and continue to a final reply', async context => {
+  const { root, writeCli, registry } = createFixture(context)
+  writeCli('codex', `
+cat >/dev/null
+count=$(cat run-count 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s' "$count" > run-count
+if [ "$count" -eq 1 ]; then
+  printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"worldbaseTool\\":\\"generate_group_image\\",\\"arguments\\":{\\"prompt\\":\\"A paper lantern\\",\\"n\\":2}}"}}'
+else
+  printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"The paper lantern image is ready."}}'
+fi
+`)
+
+  const calls = []
+  const reply = await runOnlineGroupLocalAgent({
+    groupId: 'online-image-room',
+    agentId: 'local_cli_codex',
+    task: 'Generate a paper lantern image and share it.',
+    context: '',
+    generateGroupImage: async args => {
+      calls.push(args)
+      return { images: [{ id: 'image-1', fullUrl: 'studio-img://i/image-1/full' }] }
+    }
+  }, registry, root)
+
+  assert.deepEqual(calls, [{ prompt: 'A paper lantern', n: 2 }])
+  assert.equal(reply, 'The paper lantern image is ready.')
+  assert.equal(fs.readFileSync(path.join(root, 'online-groups', 'cli-workspace', 'online-image-room', 'local_cli_codex', 'run-count'), 'utf8'), '2')
+})
+
 test('online group CLI turns receive searchable history and readable image files', async context => {
   const { root, writeCli, registry } = createFixture(context)
   writeCli('codex', `

@@ -7,11 +7,12 @@ import {
 } from '../../src/shared/creative-canvas-audio.js'
 import { hasGenerationCapability } from '../../src/shared/generation-models.js'
 import type { GenerationCapabilities } from '../../src/shared/generation-models.js'
-import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioGeneration, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 
 const ASSET_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const MAX_AUDIO_BYTES = 24 * 1024 * 1024
 const MAX_RUNNING = 3
+const MAX_RECENT_JOBS = 100
 
 interface SpeechProvider {
   id: string
@@ -45,7 +46,7 @@ export function validateSpeechRequest (raw: unknown, providers: SpeechProvider[]
   if (!provider?.apiKey.trim()) throw new Error('Configure an OpenAI-compatible speech provider and API key.')
   if (!hasGenerationCapability(request.model, 'audioGeneration', provider.modelCapabilities?.[request.model])) throw new Error('Enable audio generation for this model in provider settings.')
   return {
-    id: request.id, text: request.text.trim(), model: request.model, voice: request.voice,
+    id: request.id, providerId: provider.id, text: request.text.trim(), model: request.model, voice: request.voice,
     title: typeof request.title === 'string' ? request.title.trim().slice(0, 160) : '',
     url: studioSpeechEndpoint(provider.baseUrl), apiKey: provider.apiKey.trim()
   }
@@ -89,15 +90,28 @@ export async function synthesizeSpeech (request: ReturnType<typeof validateSpeec
   return audio
 }
 
-function audioAsset (id: string, title: string): CreativeCanvasAudioAsset {
-  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}` }
+function audioAsset (id: string, title: string, generation?: CreativeCanvasAudioGeneration): CreativeCanvasAudioAsset {
+  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}`, ...(generation ? { generation } : {}) }
 }
 
 export function createStudioAudioService (folder: string, providers: () => SpeechProvider[], fetcher: typeof fetch = fetch) {
   const runningIds = new Set<string>()
+  const jobs = new Map<string, CreativeCanvasAudioJob>()
   const mp3 = (id: string) => path.join(folder, `${id}.mp3`)
-  const info = (id: string) => path.join(folder, `${id}.title`)
-  const titleOf = async (id: string) => fs.readFile(info(id), 'utf8').then(value => value.slice(0, 160), () => '')
+  const info = (id: string) => path.join(folder, `${id}.json`)
+
+  async function readAsset (id: string) {
+    const metadata = await fs.readFile(info(id), 'utf8').then(value => JSON.parse(value) as Partial<CreativeCanvasAudioRequest> | null).catch(() => null)
+    if (metadata) {
+      const { title, providerId, model, text, voice } = metadata
+      if (typeof title === 'string' && typeof providerId === 'string' && providerId && typeof model === 'string' && model &&
+          typeof text === 'string' && text.trim() && text.length <= STUDIO_SPEECH_TEXT_LIMIT && voice && STUDIO_SPEECH_VOICES.includes(voice)) {
+        return audioAsset(id, title.slice(0, 160), { providerId, model, text, voice })
+      }
+    }
+    const title = await fs.readFile(path.join(folder, `${id}.title`), 'utf8').then(value => value.slice(0, 160), () => '')
+    return audioAsset(id, title)
+  }
 
   return {
     async generate (raw: unknown) {
@@ -106,15 +120,34 @@ export function createStudioAudioService (folder: string, providers: () => Speec
       if (runningIds.has(id)) throw new Error('Speech generation is already in progress.')
       if (runningIds.size >= MAX_RUNNING) throw new Error('Too many speech jobs. Wait for one to finish.')
       runningIds.add(id)
+      const job: CreativeCanvasAudioJob = { id, title: request.title, status: 'running' }
+      jobs.delete(id)
+      jobs.set(id, job)
+      if (jobs.size > MAX_RECENT_JOBS) {
+        const oldest = [...jobs.values()].find(entry => entry.status !== 'running')
+        if (oldest) jobs.delete(oldest.id)
+      }
       const temporary = path.join(folder, `${id}.part`)
       try {
         await fs.mkdir(folder, { recursive: true, mode: 0o700 })
-        if (await fs.stat(mp3(id)).then(stat => stat.isFile(), () => false)) return audioAsset(id, await titleOf(id))
+        if (await fs.stat(mp3(id)).then(stat => stat.isFile(), () => false)) {
+          const asset = await readAsset(id)
+          job.title = asset.title
+          job.status = 'success'
+          return asset
+        }
         const audio = await synthesizeSpeech(request, fetcher)
+        const { title, providerId, model, text, voice } = request
+        const generation = { providerId, model, text, voice }
         await fs.writeFile(temporary, audio, { mode: 0o600 })
-        await fs.writeFile(info(id), request.title, { mode: 0o600 })
+        await fs.writeFile(info(id), JSON.stringify({ title, ...generation }), { mode: 0o600 })
         await fs.rename(temporary, mp3(id))
-        return audioAsset(id, request.title)
+        job.status = 'success'
+        return audioAsset(id, title, generation)
+      } catch (error) {
+        job.status = 'error'
+        job.error = error instanceof Error ? error.message : 'Speech generation failed.'
+        throw error
       } finally {
         await fs.rm(temporary, { force: true }).catch(() => undefined)
         runningIds.delete(id)
@@ -126,8 +159,8 @@ export function createStudioAudioService (folder: string, providers: () => Speec
         throw error
       })
       const ids = files.filter(file => file.endsWith('.mp3')).map(file => file.slice(0, -4)).filter(id => ASSET_ID.test(id))
-      const assets = await Promise.all(ids.map(async id => audioAsset(id, await titleOf(id))))
-      return { runningIds: [...runningIds], assets }
+      const assets = await Promise.all(ids.map(readAsset))
+      return { runningIds: [...runningIds], assets, jobs: [...jobs.values()].reverse().map(job => ({ ...job })) }
     },
     async serve (request: Request): Promise<Response> {
       const url = new URL(request.url)
@@ -166,7 +199,9 @@ export async function registerCreativeCanvasAudio () {
   const { mainState } = await import('./state.js')
   const service = createStudioAudioService(path.join(app.getPath('userData'), 'creative-canvas-audio'), () =>
     mainState.settingsStore?.getProviders().providers ?? [])
-  ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.generate, (_event, request: unknown) => service.generate(request))
+  const generate = (request: unknown) => service.generate(request)
+  mainState.generateCreativeCanvasAudio = generate
+  ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.generate, (_event, request: unknown) => generate(request))
   ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.list, () => service.list())
   protocol.handle(CREATIVE_CANVAS_AUDIO_SCHEME, request => service.serve(request))
 }

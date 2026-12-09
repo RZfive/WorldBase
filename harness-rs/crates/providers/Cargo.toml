@@ -6,11 +6,14 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+chrono = { workspace = true }
 base64 = "0.22"
 bytes = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
+hmac = "0.12"
 reqwest = { workspace = true }
+sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

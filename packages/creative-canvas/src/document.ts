@@ -1,3 +1,8 @@
+import { normalizeVideoSettings } from './contracts/creative-canvas-video.ts'
+import type { CanvasVideoSettings } from './contracts/creative-canvas-video.ts'
+import { DIRECTOR_FRAMES, MAX_DIRECTOR_STATE_LENGTH } from './director-scene.ts'
+import type { DirectorFrame } from './director-scene.ts'
+
 export type CanvasKind = 'note' | 'image' | 'video' | 'audio' | 'director' | 'sequence'
 
 export type CanvasNodeStatus = 'queued' | 'running' | 'success' | 'error'
@@ -22,6 +27,9 @@ export interface CanvasNode {
   providerId?: string
   jobId?: string
   directorState?: string
+  directorFrame?: DirectorFrame
+  directorMotion?: true
+  video?: CanvasVideoSettings
   groupId?: string
   voice?: string
 }
@@ -40,6 +48,27 @@ export interface CanvasProject {
   edges: CanvasEdge[]
   updatedAt: string
   revision: number
+  conversation?: CanvasConversationTurn[]
+  agentPermission?: 'review' | 'auto'
+}
+
+export interface CanvasConversationTurn {
+  id: string
+  prompt: string
+  reply?: string
+  scope?: string
+  operations?: CanvasWorkflowOperation[]
+  error?: string
+}
+
+export interface CanvasWorkflowOperation {
+  id: string
+  label: string
+  state: 'running' | 'done' | 'error'
+  nodeId?: string
+  detail?: string
+  startedAt?: number
+  endedAt?: number
 }
 
 export const CANVAS_PROJECTS_STORAGE_VERSION = 1
@@ -277,14 +306,26 @@ function normalizedNode(value: unknown): CanvasNode | null {
 
   const jobId = shortString(value.jobId, MAX_ID_LENGTH)
   if (jobId !== undefined) node.jobId = jobId
-  const directorState = shortString(value.directorState, MAX_TEXT_LENGTH)
-  if (node.kind === 'director' && directorState !== undefined) node.directorState = directorState
+  const directorState = value.directorState
+  if (node.kind === 'director' && typeof directorState === 'string' && directorState.length <= MAX_DIRECTOR_STATE_LENGTH) node.directorState = directorState
   const groupId = requiredId(value.groupId)
   if (groupId) node.groupId = groupId
   const voice = shortString(value.voice, 64)
   if (node.kind === 'audio' && voice) node.voice = voice
+  applyMediaSettings(node, value)
 
   return node
+}
+
+function applyMediaSettings (node: CanvasNode, value: UnknownRecord | Partial<CanvasNode>) {
+  if (node.kind === 'video') {
+    const video = normalizeVideoSettings(value.video)
+    if (video) node.video = video
+    if (value.directorMotion === true) node.directorMotion = true
+  }
+  if (node.kind === 'image' && DIRECTOR_FRAMES.includes(value.directorFrame as DirectorFrame)) {
+    node.directorFrame = value.directorFrame as DirectorFrame
+  }
 }
 
 function normalizedProject(value: unknown): CanvasProject | null {
@@ -326,7 +367,7 @@ function normalizedProject(value: unknown): CanvasProject | null {
     edges.push(edge)
   }
 
-  return {
+  const project: CanvasProject = {
     id,
     title,
     nodes,
@@ -334,6 +375,38 @@ function normalizedProject(value: unknown): CanvasProject | null {
     updatedAt: normalizedTimestamp(value.updatedAt),
     revision: normalizedRevision(value.revision),
   }
+  if (value.agentPermission === 'auto' || value.agentPermission === 'review') project.agentPermission = value.agentPermission
+  if (Array.isArray(value.conversation)) {
+    const seen = new Set<string>()
+    project.conversation = value.conversation.flatMap(turn => {
+      if (!isRecord(turn)) return []
+      const id = requiredId(turn.id)
+      const prompt = shortString(turn.prompt, MAX_TEXT_LENGTH)
+      if (!id || !prompt || seen.has(id)) return []
+      seen.add(id)
+      const operations = normalizedOperations(turn.operations)
+      return [{
+        id, prompt, reply: shortString(turn.reply, MAX_TEXT_LENGTH), scope: shortString(turn.scope, MAX_TITLE_LENGTH),
+        error: shortString(turn.error, MAX_ERROR_LENGTH), ...(operations.length ? { operations } : {}),
+      }]
+    })
+  }
+  return project
+}
+
+function normalizedOperations (value: unknown): CanvasWorkflowOperation[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  return value.slice(0, 256).flatMap(operation => {
+    if (!isRecord(operation)) return []
+    const id = requiredId(operation.id)
+    const label = shortString(operation.label, 512)
+    const { state } = operation
+    if (!id || !label || seen.has(id) || (state !== 'running' && state !== 'done' && state !== 'error')) return []
+    seen.add(id)
+    return [{ id, label, state, nodeId: requiredId(operation.nodeId), detail: shortString(operation.detail, MAX_ERROR_LENGTH),
+      startedAt: finiteNumber(operation.startedAt), endedAt: finiteNumber(operation.endedAt) }]
+  })
 }
 
 function normalizedProjects(value: unknown): CanvasProject[] {
@@ -482,10 +555,11 @@ export function createNode(
 
   const jobId = shortString(safeFields.jobId, MAX_ID_LENGTH)
   if (jobId !== undefined) node.jobId = jobId
-  const directorState = shortString(safeFields.directorState, MAX_TEXT_LENGTH)
-  if (node.kind === 'director' && directorState !== undefined) node.directorState = directorState
+  const directorState = safeFields.directorState
+  if (node.kind === 'director' && typeof directorState === 'string' && directorState.length <= MAX_DIRECTOR_STATE_LENGTH) node.directorState = directorState
   const voice = shortString(safeFields.voice, 64)
   if (node.kind === 'audio' && voice) node.voice = voice
+  applyMediaSettings(node, safeFields)
 
   return node
 }

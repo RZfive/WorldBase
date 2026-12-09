@@ -45,7 +45,7 @@ export function normalizeModelCapabilities (
       imageGeneration: raw.imageGeneration === true,
       imageEditing: raw.imageEditing === true
     }
-    for (const key of ['languageModel', 'visionUnderstanding', 'videoGeneration', 'audioGeneration'] as const) {
+    for (const key of ['languageModel', 'visionUnderstanding', 'videoGeneration', 'videoReferenceInput', 'audioGeneration'] as const) {
       if (typeof raw[key] === 'boolean') entry[key] = raw[key]
     }
     const reasoningEfforts = normalizeStringArray(raw.reasoningEfforts)

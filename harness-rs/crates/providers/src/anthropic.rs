@@ -90,7 +90,7 @@ impl AnthropicProvider {
                 ContentBlock::Text { text } if !text.is_empty() => {
                     Some(json!({ "type": "text", "text": text }))
                 }
-                ContentBlock::Text { .. } => None,
+                ContentBlock::Text { .. } | ContentBlock::OpenAiReasoning { .. } => None,
                 ContentBlock::ImageUrl { url } => {
                     if let Some((media_type, data)) = url
                         .strip_prefix("data:")

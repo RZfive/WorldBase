@@ -384,6 +384,17 @@ export interface LanRunAgentInput {
   standingGrant?: boolean
 }
 
+export interface LanRunAgentAttachment {
+  name: string
+  mimeType: string
+  dataBase64: string
+}
+
+export interface LanRunAgentResult {
+  text: string
+  attachments?: LanRunAgentAttachment[]
+}
+
 /** The three AI settings the 19527 interface reads and writes. Each is there only when the request had it. */
 export interface LanAiSettings {
   apiKey?: string
@@ -397,7 +408,7 @@ export interface LanAiSettings {
  */
 export interface LanHostOperations {
   /** Runs one of this machine's Agents for a group and answers what it said. A throw, or nothing said, is the Agent not having run. */
-  runGroupAgent (input: LanRunAgentInput): Promise<string>
+  runGroupAgent (input: LanRunAgentInput): Promise<string | LanRunAgentResult>
   /** Which Agent of this machine an id is; `null` when there is none. */
   resolveAgent (agentId: string): Promise<LanAgent | null>
   aiChat (messages: unknown): Promise<unknown>
@@ -423,7 +434,29 @@ export async function answerLanHostRequest (kind: string, payload: unknown, oper
   const input = recordOf(payload)
   switch (kind) {
     case LAN_HOST_REQUESTS.runAgent:
-      return { text: await operations.runGroupAgent(runAgentInputOf(input)) }
+      {
+        const result = await operations.runGroupAgent(runAgentInputOf(input))
+        if (typeof result === 'string') return { text: result }
+        let totalImageChars = 0
+        const attachments = (result.attachments || []).slice(0, 5).filter(attachment => {
+          if (
+            !attachment
+            || typeof attachment.name !== 'string'
+            || typeof attachment.mimeType !== 'string'
+            || !/^image\/(png|jpeg|gif|webp|svg\+xml)$/i.test(attachment.mimeType)
+            || typeof attachment.dataBase64 !== 'string'
+            || !/^[A-Za-z0-9+/]+={0,2}$/.test(attachment.dataBase64)
+            || attachment.dataBase64.length > 8_400_000
+            || totalImageChars + attachment.dataBase64.length > 10_000_000
+          ) return false
+          totalImageChars += attachment.dataBase64.length
+          return true
+        }).map(attachment => ({ ...attachment, name: attachment.name.slice(0, 240) }))
+        return {
+          text: typeof result.text === 'string' ? result.text : '',
+          ...(attachments.length ? { attachments } : {})
+        }
+      }
     case LAN_HOST_REQUESTS.resolveAgent:
       // `null` included: it is how the harness is told this machine has no such Agent.
       return { agent: await operations.resolveAgent(textOf(input.agentId)) ?? null }

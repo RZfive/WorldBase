@@ -20,7 +20,12 @@ async function loadModule (entry, stubs) {
 const roomModule = loadModule('electron/main-process/ai/native-rust-room.ts', {
   './service.js': 'export const inviteRoomLocalWorker = (...args) => globalThis.__testRoomJoin(...args)',
   '../../../src/main/i18n/main-i18n.js': 'export function t(key) { return key }',
-  '../../src/main/i18n/main-i18n.js': 'export function t(key) { return key }'
+  '../../src/main/i18n/main-i18n.js': 'export function t(key) { return key }',
+  '../group-image.js': `
+    export function createGroupImageTool(handler) { return { definition: { name: 'generate_group_image', description: 'Generate room images', parameters: {} }, handler } }
+    export async function generateGroupImages() { return [{ id: 'generated-1', fullUrl: 'studio-img://i/generated-1/full' }] }
+    export function groupImageToolCatalog() { return { definition: { name: 'generate_group_image', description: 'Generate room images', parameters: {} }, handler: async () => null } }
+  `
 })
 
 const agents = [
@@ -113,6 +118,29 @@ test('the only member also answers a bare @all', async () => {
   await runNativeRoom(input)
   assert.deepEqual(rounds.map(round => round.memberIds), [['default']])
   assert.equal(rounds[0].text, '@all')
+})
+
+test('local group members receive a synchronous image tool and publish its image into the room', async () => {
+  const { runNativeRoom } = await roomModule
+  const { input, events } = makeRoomRequest('@Reviewer Draw a simple icon.', {
+    client: {
+      async startNativeGroupRound (params) {
+        assert.ok(params.context.customTools.some(tool => tool.definition.name === 'generate_group_image'))
+        const memberStreamId = `${params.groupId}:member:default:child`
+        const tool = params.customToolsForStream(memberStreamId, new AbortController().signal)
+          .find(item => item.definition.name === 'generate_group_image')
+        assert.ok(tool)
+        await tool.handler({ prompt: 'A simple icon' })
+        params.onEvent({ kind: 'start', groupMemberStreamId: memberStreamId })
+        params.onEvent({ kind: 'group_message', agentId: 'default', content: 'The icon is ready.' })
+        params.onEvent({ kind: 'done', stopReason: 'group_complete' })
+      }
+    }
+  })
+
+  await runNativeRoom(input)
+
+  assert.ok(events.some(event => event.type === 'room_message' && event.roomMessage.content === '![生成图片](studio-img://i/generated-1/full)'))
 })
 
 test('a single addressed member streams its own reasoning and tool activity before its final answer', async () => {
@@ -228,7 +256,7 @@ test('a room continues only explicit handoffs, with host tools still scoped to t
           authMode = 'auto'
           const streamId = `${params.groupId}:member:member:child`
           const tools = params.customToolsForStream(streamId, new AbortController().signal)
-          assert.deepEqual(tools.map(tool => tool.definition.name), ['handoff_room_task'])
+          assert.deepEqual(tools.map(tool => tool.definition.name), ['handoff_room_task', 'generate_group_image'])
           await assert.rejects(tools[0].handler({ agentId: '@Unknown', task }), /room member/)
           await assert.rejects(tools[0].handler({ agentId: 'member', task }), /another member/)
           await assert.rejects(tools[0].handler({ agentId: '@Tester', task: params.text }), /specific subtask/)

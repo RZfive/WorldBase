@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { GENERATION_CAPABILITIES, generationModels, languageModels, hasGenerationCapability, isGenerationModel, isLanguageModel } from '../src/shared/generation-models.ts'
+import { GENERATION_CAPABILITIES, generationModels, languageModels, hasGenerationCapability, isGenerationModel, isLanguageModel, supportsVideoReferenceInput } from '../src/shared/generation-models.ts'
 import { normalizeModelCapabilities } from '../src/main/settings/model-capabilities.ts'
 import { SettingsStore } from '../src/main/settings/settings-store.ts'
 
@@ -27,6 +27,61 @@ test('generation capabilities and optional chat support survive provider setting
 test('equal model IDs remain independently selectable across providers', () => {
   const providers = ['first', 'second'].map(id => ({ id, name: id, models: ['tts-1'] }))
   assert.deepEqual(generationModels(providers, 'audioGeneration').map(item => item.value), ['first::tts-1', 'second::tts-1'])
+})
+
+test('video reference input is opt-in per provider and model, not inferred from a model name', () => {
+  const seedance = 'doubao-seedance-2-0-260128'
+  const endpoint = 'ep-000123'
+  assert.equal(supportsVideoReferenceInput(seedance), false)
+  assert.equal(supportsVideoReferenceInput(seedance, { videoGeneration: true }), false)
+  assert.equal(supportsVideoReferenceInput(seedance, { videoReferenceInput: false }), false)
+  assert.equal(supportsVideoReferenceInput(endpoint, { videoReferenceInput: true }), true)
+
+  const providers = [
+    {
+      id: 'first', name: 'First', models: [seedance, endpoint, 'paint', 'chat'],
+      modelCapabilities: {
+        [endpoint]: { videoReferenceInput: true },
+        paint: { imageGeneration: true, videoGeneration: false, videoReferenceInput: true },
+        chat: { videoReferenceInput: true }
+      }
+    },
+    { id: 'second', name: 'Second', models: [endpoint], modelCapabilities: { [endpoint]: { videoReferenceInput: false } } }
+  ]
+  assert.deepEqual(generationModels(providers, 'videoGeneration').map(({ value, videoReferenceInput }) => [value, videoReferenceInput]), [
+    [`first::${seedance}`, false], [`first::${endpoint}`, true], [`second::${endpoint}`, false]
+  ])
+  assert.equal(Object.hasOwn(generationModels(providers, 'imageGeneration')[0], 'videoReferenceInput'), false)
+  assert.deepEqual(languageModels(providers[0]), ['chat'])
+})
+
+test('video reference input settings preserve booleans and drop invalid or absent values on disk and in portable config', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-video-reference-settings-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new SettingsStore(directory)
+  store.saveProviders({
+    providers: [{
+      id: 'vendor', name: 'Vendor', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', apiKey: '',
+      models: ['ep-enabled', 'ep-disabled', 'ep-invalid', 'ep-legacy'], activeModel: '',
+      modelCapabilities: {
+        'ep-enabled': { videoReferenceInput: true },
+        'ep-disabled': { videoReferenceInput: false },
+        'ep-invalid': { videoReferenceInput: 'true' }
+      }
+    }],
+    activeProviderId: 'vendor',
+    enabledProviderIds: ['vendor']
+  })
+
+  const reloaded = new SettingsStore(directory)
+  const exported = JSON.parse(JSON.stringify(reloaded.exportPortableConfig()))
+  for (const config of [reloaded.getProviders(), exported.providers, reloaded.importPortableConfig(exported).providers]) {
+    const { modelCapabilities } = config.providers[0]
+    assert.equal(modelCapabilities['ep-enabled'].videoReferenceInput, true)
+    assert.equal(modelCapabilities['ep-disabled'].videoReferenceInput, false)
+    assert.equal(Object.hasOwn(modelCapabilities['ep-invalid'], 'videoReferenceInput'), false)
+    assert.equal(Object.hasOwn(modelCapabilities['ep-legacy'], 'videoReferenceInput'), false)
+  }
 })
 
 test('vision understanding accepts only explicit booleans and does not affect model classification', () => {

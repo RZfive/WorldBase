@@ -250,6 +250,13 @@ fn is_anthropic_provider(base_url: &str, model: &str) -> bool {
         || model.to_ascii_lowercase().contains("claude")
 }
 
+fn replays_reasoning_content(model: &str) -> bool {
+    model
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("deepseek-"))
+}
+
 fn is_o_series(model: &str) -> bool {
     let bytes = model.as_bytes();
     bytes.len() >= 2 && bytes[0] == b'o' && matches!(bytes[1], b'1'..=b'9')
@@ -424,7 +431,7 @@ impl OpenAIProvider {
     }
 
     /// OpenAI 消息格式：tool_use → assistant.tool_calls；tool_result → role=tool。
-    fn to_wire_messages(messages: &[LlmMessage]) -> Vec<Value> {
+    fn to_wire_messages(messages: &[LlmMessage], replay_reasoning: bool) -> Vec<Value> {
         let mut out = Vec::new();
         for m in messages {
             match m.role {
@@ -436,7 +443,8 @@ impl OpenAIProvider {
                             ContentBlock::Text { text } => text_parts.push(text.clone()),
                             ContentBlock::ImageUrl { .. } => {}
                             ContentBlock::Thinking { .. }
-                            | ContentBlock::RedactedThinking { .. } => {}
+                            | ContentBlock::RedactedThinking { .. }
+                            | ContentBlock::OpenAiReasoning { .. } => {}
                             ContentBlock::ToolResult { .. } => tool_results.push(b),
                             ContentBlock::ToolUse { .. } => {}
                         }
@@ -485,8 +493,11 @@ impl OpenAIProvider {
                                 raw_input,
                                 ..
                             } => {
-                                let arguments =
-                                    raw_input.clone().unwrap_or_else(|| input.to_string());
+                                let arguments = if replay_reasoning {
+                                    input.to_string()
+                                } else {
+                                    raw_input.clone().unwrap_or_else(|| input.to_string())
+                                };
                                 Some(json!({
                                     "id": id,
                                     "type": "function",
@@ -503,6 +514,17 @@ impl OpenAIProvider {
                     let mut msg = json!({ "role": "assistant", "content": text });
                     if !tool_calls.is_empty() {
                         msg["tool_calls"] = Value::Array(tool_calls);
+                        if let Some(reasoning) = replay_reasoning
+                            .then(|| {
+                                m.content.iter().find_map(|block| match block {
+                                    ContentBlock::OpenAiReasoning { text } => Some(text),
+                                    _ => None,
+                                })
+                            })
+                            .flatten()
+                        {
+                            msg["reasoning_content"] = json!(reasoning);
+                        }
                     }
                     out.push(msg);
                 }
@@ -512,7 +534,10 @@ impl OpenAIProvider {
     }
 
     fn wire_messages(&self, system: Option<&str>, messages: &[LlmMessage]) -> Vec<Value> {
-        let mut wire = sanitize_tool_message_sequence(Self::to_wire_messages(messages));
+        let mut wire = sanitize_tool_message_sequence(Self::to_wire_messages(
+            messages,
+            replays_reasoning_content(&self.model),
+        ));
         if let Some(system) = system {
             let content =
                 if !system.is_empty() && is_anthropic_provider(&self.base_url, &self.model) {
@@ -967,16 +992,19 @@ mod tests {
 
     #[test]
     fn assistant_tool_calls_keep_the_explicit_empty_content_field() {
-        let wire = OpenAIProvider::to_wire_messages(&[LlmMessage {
-            role: LlmRole::Assistant,
-            content: vec![ContentBlock::ToolUse {
-                id: "call-1".into(),
-                name: "read_file".into(),
-                input: json!({ "path": "README.md" }),
-                raw_input: None,
-                input_error: None,
+        let wire = OpenAIProvider::to_wire_messages(
+            &[LlmMessage {
+                role: LlmRole::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: "call-1".into(),
+                    name: "read_file".into(),
+                    input: json!({ "path": "README.md" }),
+                    raw_input: None,
+                    input_error: None,
+                }],
             }],
-        }]);
+            false,
+        );
 
         assert_eq!(wire[0]["content"], "");
         assert_eq!(wire[0]["tool_calls"][0]["id"], "call-1");
@@ -1404,6 +1432,55 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[test]
+    fn deepseek_tool_continuation_replays_reasoning_and_repairable_arguments() {
+        let provider = OpenAIProvider::new("test-key".into(), "deepseek-flash".into(), None);
+        let mut state = ChatCompletionsState::new(replays_reasoning_content(&provider.model));
+        let mut parser = SseParser::new();
+        let events = parser.feed(concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"first \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"step\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"canvas_create_node\",\"arguments\":\"{broken\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        ).as_bytes()).unwrap();
+        for event in events {
+            state.on_event(&event);
+        }
+        let mut assistant = None;
+        while let Some(chunk) = state.queue.pop_front() {
+            if let StreamChunk::Completed {
+                assistant: message, ..
+            } = chunk.unwrap()
+            {
+                assistant = Some(message);
+            }
+        }
+        let assistant = assistant.unwrap();
+        assert!(assistant.text_view().is_empty());
+        let history = [
+            LlmMessage::text(LlmRole::User, "Build a storyboard"),
+            assistant,
+            LlmMessage {
+                role: LlmRole::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_1".into(),
+                    content: "Repair malformed arguments".into(),
+                    is_error: true,
+                }],
+            },
+        ];
+        let wire = provider.wire_messages(None, &history);
+        assert_eq!(wire[1]["reasoning_content"], "first step");
+        assert_eq!(
+            wire[1]["tool_calls"][0]["function"]["arguments"],
+            "{\"_raw\":\"{broken\"}"
+        );
+        assert_eq!(wire[2]["tool_call_id"], "call_1");
+        assert!(OpenAIProvider::to_wire_messages(&history, false)[1]
+            .get("reasoning_content")
+            .is_none());
+    }
+
     #[tokio::test]
     async fn streamed_tool_names_are_accumulated_across_deltas() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1616,184 +1693,188 @@ impl Provider for OpenAIProvider {
             .send_compatible_request(url, body, options.session_id.as_deref())
             .await?;
 
-        // 累积状态：content 文本 + 按 index 的 tool_calls 参数分片。
-        struct StreamState {
-            bytes: crate::http::ByteStream,
-            parser: SseParser,
-            text: String,
-            tool_calls: BTreeMap<usize, (String, String, String)>, // index → (id, name, args_acc)
-            input_tokens: u64,
-            output_tokens: u64,
-            cache_read_tokens: u64,
-            finished: bool,
-            queue: std::collections::VecDeque<Result<StreamChunk>>,
-        }
-
-        impl StreamState {
-            fn finish(&mut self) {
-                let content = std::mem::take(&mut self.text);
-                let mut tool_blocks = Vec::new();
-                for (index, (id, name, args)) in std::mem::take(&mut self.tool_calls)
-                    .into_values()
-                    .enumerate()
-                {
-                    // Some OpenAI-compatible gateways stream tool calls
-                    // without an id. The next request would reject an
-                    // assistant.tool_calls entry with an empty id.
-                    let id = if id.trim().is_empty() {
-                        format!("call_{}_{}", index, uuid::Uuid::new_v4().simple())
-                    } else {
-                        id
-                    };
-                    let (input, raw_input, input_error) =
-                        match crate::tool_input::parse_tool_input("openai", &name, &args) {
-                            Ok(input) => (input, None, None),
-                            Err(error) => {
-                                (json!({ "_raw": args }), Some(args), Some(error.to_string()))
-                            }
-                        };
-                    tool_blocks.push(ContentBlock::ToolUse {
-                        id,
-                        name,
-                        input,
-                        raw_input,
-                        input_error,
-                    });
-                }
-                let mut blocks = Vec::new();
-                if !content.is_empty() {
-                    blocks.push(ContentBlock::Text { text: content });
-                }
-                blocks.extend(tool_blocks);
-                self.queue.push_back(Ok(StreamChunk::Completed {
-                    stop_reason: "stop".into(),
-                    assistant: LlmMessage {
-                        role: LlmRole::Assistant,
-                        content: blocks,
-                    },
-                    usage: super::TokenUsage {
-                        input_tokens: self.input_tokens,
-                        output_tokens: self.output_tokens,
-                        cache_read_tokens: self.cache_read_tokens,
-                        cache_creation_tokens: 0,
-                        input_includes_cache_read: true,
-                    },
-                }));
-                self.finished = true;
-            }
-
-            fn on_event(&mut self, ev: &super::sse::SseEvent) {
-                if ev.data == "[DONE]" {
-                    self.finish();
-                    return;
-                }
-                let payload = match serde_json::from_str::<Value>(&ev.data) {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        self.queue.push_back(Err(anyhow::anyhow!(
-                            "openai stream event contains invalid JSON: {error}"
-                        )));
-                        self.finished = true;
-                        return;
+        let bytes: crate::http::ByteStream = Box::pin(resp.bytes_stream());
+        let state = ChatCompletionsState::new(replays_reasoning_content(&self.model));
+        let stream = futures::stream::unfold(
+            (bytes, SseParser::new(), state),
+            |(mut bytes, mut parser, mut state)| async move {
+                loop {
+                    if let Some(event) = state.queue.pop_front() {
+                        return Some((event, (bytes, parser, state)));
                     }
-                };
-                if let Some(u) = payload.get("usage") {
-                    self.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(self.input_tokens);
-                    self.output_tokens = u["completion_tokens"]
-                        .as_u64()
-                        .unwrap_or(self.output_tokens);
-                    self.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"]
-                        .as_u64()
-                        .unwrap_or(self.cache_read_tokens);
-                }
-                let delta = &payload["choices"][0]["delta"];
-                if let Some(t) = delta["content"].as_str() {
-                    if !t.is_empty() {
-                        self.text.push_str(t);
-                        self.queue
-                            .push_back(Ok(StreamChunk::TextDelta(t.to_string())));
-                    }
-                }
-                if let Some(thinking) = delta["reasoning_content"].as_str() {
-                    if !thinking.is_empty() {
-                        self.queue
-                            .push_back(Ok(StreamChunk::ThinkingDelta(thinking.to_string())));
-                    }
-                }
-                if let Some(tcs) = delta["tool_calls"].as_array() {
-                    for tc in tcs {
-                        let idx = tc["index"].as_u64().unwrap_or(0) as usize;
-                        let entry = self.tool_calls.entry(idx).or_default();
-                        if let Some(id) = tc["id"].as_str() {
-                            entry.0 = id.to_string();
-                        }
-                        if let Some(name) = tc["function"]["name"].as_str() {
-                            entry.1.push_str(name);
-                        }
-                        if let Some(args) = tc["function"]["arguments"].as_str() {
-                            entry.2.push_str(args);
-                        }
-                    }
-                }
-            }
-        }
-
-        let state = StreamState {
-            bytes: Box::pin(resp.bytes_stream()),
-            parser: SseParser::new(),
-            text: String::new(),
-            tool_calls: BTreeMap::new(),
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            finished: false,
-            queue: std::collections::VecDeque::new(),
-        };
-
-        let stream = futures::stream::unfold(state, |mut st| async move {
-            loop {
-                if st.finished {
-                    if let Some(ev) = st.queue.pop_front() {
-                        return Some((ev, st));
-                    }
-                    return None;
-                }
-                if let Some(ev) = st.queue.pop_front() {
-                    return Some((ev, st));
-                }
-                match crate::http::next_stream_chunk("openai", &mut st.bytes).await {
-                    Err(error) => {
-                        st.finished = true;
-                        return Some((Err(error), st));
-                    }
-                    Ok(None) => {
-                        if !st.finished && (!st.text.is_empty() || !st.tool_calls.is_empty()) {
-                            st.finish();
-                            continue;
-                        }
+                    if state.finished {
                         return None;
                     }
-                    Ok(Some(chunk)) => match st.parser.feed(&chunk) {
-                        Ok(events) => {
-                            for event in events {
-                                st.on_event(&event);
-                                if st.finished {
-                                    break;
+                    match crate::http::next_stream_chunk("openai", &mut bytes).await {
+                        Err(error) => {
+                            state.finished = true;
+                            return Some((Err(error), (bytes, parser, state)));
+                        }
+                        Ok(None) => {
+                            if !state.text.is_empty() || !state.tool_calls.is_empty() {
+                                state.finish();
+                                continue;
+                            }
+                            return None;
+                        }
+                        Ok(Some(chunk)) => match parser.feed(&chunk) {
+                            Ok(events) => {
+                                for event in events {
+                                    state.on_event(&event);
+                                    if state.finished {
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        Err(error) => {
-                            st.finished = true;
-                            return Some((
-                                Err(anyhow::anyhow!("openai stream is not valid UTF-8: {error}")),
-                                st,
-                            ));
-                        }
-                    },
+                            Err(error) => {
+                                state.finished = true;
+                                return Some((
+                                    Err(anyhow::anyhow!(
+                                        "openai stream is not valid UTF-8: {error}"
+                                    )),
+                                    (bytes, parser, state),
+                                ));
+                            }
+                        },
+                    }
+                }
+            },
+        );
+        Ok(Box::pin(stream))
+    }
+}
+
+#[derive(Default)]
+struct ChatCompletionsState {
+    text: String,
+    reasoning: Option<String>,
+    tool_calls: BTreeMap<usize, (String, String, String)>, // index → (id, name, args_acc)
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    finished: bool,
+    queue: std::collections::VecDeque<Result<StreamChunk>>,
+}
+
+impl ChatCompletionsState {
+    fn new(replay_reasoning: bool) -> Self {
+        Self {
+            reasoning: replay_reasoning.then(String::new),
+            ..Self::default()
+        }
+    }
+    fn finish(&mut self) {
+        let content = std::mem::take(&mut self.text);
+        let mut tool_blocks = Vec::new();
+        for (index, (id, name, args)) in std::mem::take(&mut self.tool_calls)
+            .into_values()
+            .enumerate()
+        {
+            // Some OpenAI-compatible gateways stream tool calls
+            // without an id. The next request would reject an
+            // assistant.tool_calls entry with an empty id.
+            let id = if id.trim().is_empty() {
+                format!("call_{}_{}", index, uuid::Uuid::new_v4().simple())
+            } else {
+                id
+            };
+            let (input, raw_input, input_error) =
+                match crate::tool_input::parse_tool_input("openai", &name, &args) {
+                    Ok(input) => (input, None, None),
+                    Err(error) => (json!({ "_raw": args }), Some(args), Some(error.to_string())),
+                };
+            tool_blocks.push(ContentBlock::ToolUse {
+                id,
+                name,
+                input,
+                raw_input,
+                input_error,
+            });
+        }
+        let mut blocks = Vec::new();
+        if !content.is_empty() {
+            blocks.push(ContentBlock::Text { text: content });
+        }
+        if let Some(text) = self
+            .reasoning
+            .take()
+            .filter(|text| !text.is_empty() && !tool_blocks.is_empty())
+        {
+            blocks.push(ContentBlock::OpenAiReasoning { text });
+        }
+        blocks.extend(tool_blocks);
+        self.queue.push_back(Ok(StreamChunk::Completed {
+            stop_reason: "stop".into(),
+            assistant: LlmMessage {
+                role: LlmRole::Assistant,
+                content: blocks,
+            },
+            usage: super::TokenUsage {
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+                cache_read_tokens: self.cache_read_tokens,
+                cache_creation_tokens: 0,
+                input_includes_cache_read: true,
+            },
+        }));
+        self.finished = true;
+    }
+
+    fn on_event(&mut self, ev: &super::sse::SseEvent) {
+        if ev.data == "[DONE]" {
+            self.finish();
+            return;
+        }
+        let payload = match serde_json::from_str::<Value>(&ev.data) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.queue.push_back(Err(anyhow::anyhow!(
+                    "openai stream event contains invalid JSON: {error}"
+                )));
+                self.finished = true;
+                return;
+            }
+        };
+        if let Some(u) = payload.get("usage") {
+            self.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(self.input_tokens);
+            self.output_tokens = u["completion_tokens"]
+                .as_u64()
+                .unwrap_or(self.output_tokens);
+            self.cache_read_tokens = u["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(self.cache_read_tokens);
+        }
+        let delta = &payload["choices"][0]["delta"];
+        if let Some(t) = delta["content"].as_str() {
+            if !t.is_empty() {
+                self.text.push_str(t);
+                self.queue
+                    .push_back(Ok(StreamChunk::TextDelta(t.to_string())));
+            }
+        }
+        if let Some(thinking) = delta["reasoning_content"].as_str() {
+            if !thinking.is_empty() {
+                if let Some(reasoning) = self.reasoning.as_mut() {
+                    reasoning.push_str(thinking);
+                }
+                self.queue
+                    .push_back(Ok(StreamChunk::ThinkingDelta(thinking.to_string())));
+            }
+        }
+        if let Some(tcs) = delta["tool_calls"].as_array() {
+            for tc in tcs {
+                let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                let entry = self.tool_calls.entry(idx).or_default();
+                if let Some(id) = tc["id"].as_str() {
+                    entry.0 = id.to_string();
+                }
+                if let Some(name) = tc["function"]["name"].as_str() {
+                    entry.1.push_str(name);
+                }
+                if let Some(args) = tc["function"]["arguments"].as_str() {
+                    entry.2.push_str(args);
                 }
             }
-        });
-
-        Ok(Box::pin(stream))
+        }
     }
 }

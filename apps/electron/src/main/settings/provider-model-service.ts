@@ -1,20 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import type { ProviderApiProtocol } from './settings-store.js'
 import { clampReasoningEffort } from '../../shared/reasoning-effort.js'
 
 export { clampReasoningEffort }
 
-export interface FetchProviderModelsInput {
-  baseUrl: string
-  apiKey: string
-  apiProtocol?: ProviderApiProtocol
-}
-
 /** Header style for the model catalog — both OpenAI wire protocols share Bearer auth. */
 export type ModelCatalogStyle = 'openai' | 'anthropic'
-
-const REQUEST_TIMEOUT_MS = 15_000
-const ANTHROPIC_VERSION = '2023-06-01'
 
 export function buildProviderModelsUrl (baseUrl: string, protocol: ModelCatalogStyle): string {
   const url = new URL(baseUrl.trim())
@@ -38,7 +27,9 @@ export function parseProviderModels (payload: unknown): string[] {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
     const record = entry as Record<string, unknown>
     // Zhipu-style catalogs key entries by `slug`; OpenAI-style by `id`.
-    const id = typeof record.id === 'string' ? record.id : typeof record.slug === 'string' ? record.slug : ''
+    const id = typeof record.id === 'string'
+      ? record.id
+      : typeof record.slug === 'string' ? record.slug : typeof record.ModelID === 'string' ? record.ModelID : ''
     return id.trim() ? [id.trim()] : []
   }).filter(Boolean)
 
@@ -67,7 +58,9 @@ export function parseProviderModelMetadata (payload: unknown): Record<string, Pr
   for (const entry of catalogEntries(payload)) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry === 'string') continue
     const record = entry as Record<string, unknown>
-    const id = typeof record.id === 'string' ? record.id : typeof record.slug === 'string' ? record.slug : ''
+    const id = typeof record.id === 'string'
+      ? record.id
+      : typeof record.slug === 'string' ? record.slug : typeof record.ModelID === 'string' ? record.ModelID : ''
     if (!id.trim()) continue
     const efforts = declaredEfforts(record)
     const contextWindow = declaredContextWindow(record)
@@ -118,111 +111,25 @@ function catalogEntries (payload: unknown): unknown[] {
   const record = payload as Record<string, unknown>
   const entries = Array.isArray(record.data)
     ? record.data
-    : Array.isArray(record.models) ? record.models : []
+    : Array.isArray(record.models)
+      ? record.models
+      : record.Result && typeof record.Result === 'object' && Array.isArray((record.Result as Record<string, unknown>).Datas)
+        ? (record.Result as Record<string, unknown>).Datas as unknown[]
+        : []
   return entries
 }
 
-function responseErrorMessage (body: string): string {
-  try {
-    const payload = JSON.parse(body) as { error?: { message?: unknown }; message?: unknown }
-    const message = payload.error?.message ?? payload.message
-    if (typeof message === 'string') return message.trim().slice(0, 300)
-  } catch {
-    // A plain-text error body is still useful to the settings UI.
-  }
-  return body.trim().slice(0, 300)
-}
-
-async function fetchCatalogWithStyle (baseUrl: string, apiKey: string, style: ModelCatalogStyle, sessionId: string): Promise<unknown> {
-  const url = buildProviderModelsUrl(baseUrl, style)
-  const sessionHeaders: Record<string, string> = new URL(url).hostname === 'opencode.ai'
-    ? { 'x-opencode-session': sessionId, 'User-Agent': 'WorldBase/provider-catalog' }
-    : {}
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: style === 'anthropic'
-        ? {
-            'x-api-key': apiKey,
-            'anthropic-version': ANTHROPIC_VERSION,
-            ...sessionHeaders
-          }
-        : { Authorization: `Bearer ${apiKey}`, ...sessionHeaders }
-    })
-    const body = await response.text()
-    if (!response.ok) {
-      const detail = responseErrorMessage(body)
-      throw new Error(`Provider model request failed (${response.status})${detail ? `: ${detail}` : ''}`)
-    }
-
-    try {
-      return JSON.parse(body)
-    } catch {
-      throw new Error('Provider returned invalid JSON')
-    }
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error('Provider model request timed out')
-    throw error
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
 /**
- * A wrong-header-style catalog request fails with auth/routing errors; other
- * failures (network, invalid payload) will not improve by switching styles.
+ * Parse the model catalog fetched by the Rust provider transport. Keeping
+ * network access in the harness ensures catalog requests share the same
+ * HTTP client and protocol authentication as model execution.
  */
-function catalogErrorMightBeHeaderStyle (error: unknown): boolean {
-  const message = error instanceof Error ? error.message : ''
-  return ['(401)', '(403)', '(404)', '(405)'].some(marker => message.includes(marker))
-}
-
-/**
- * Fetch the remote model catalog once and parse both the model ids and the
- * per-model metadata (reasoning levels, context window) out of the same
- * payload.
- */
-export async function fetchProviderCatalog (input: FetchProviderModelsInput): Promise<{
+export function parseProviderCatalog (payload: unknown): {
   models: string[]
   modelMetadata: Record<string, ProviderModelMetadata>
-}> {
-  const baseUrl = input.baseUrl.trim()
-  const apiKey = input.apiKey.trim()
-  if (!baseUrl) throw new Error('Base URL is required')
-  if (!apiKey) throw new Error('API key is required')
-
-  const payload = await fetchCatalogPayload(input, baseUrl, apiKey)
+} {
   return {
     models: parseProviderModels(payload),
     modelMetadata: parseProviderModelMetadata(payload)
-  }
-}
-
-/** Fetch the remote model catalog ids. */
-export async function fetchProviderModels (input: FetchProviderModelsInput): Promise<string[]> {
-  const models = (await fetchProviderCatalog(input)).models
-  if (models.length === 0) throw new Error('Provider returned no models')
-  return models
-}
-
-async function fetchCatalogPayload (input: FetchProviderModelsInput, baseUrl: string, apiKey: string): Promise<unknown> {
-  // Keep one identity across authentication-style fallbacks for this lookup.
-  const sessionId = randomUUID()
-  if (input.apiProtocol === 'anthropic') {
-    return fetchCatalogWithStyle(baseUrl, apiKey, 'anthropic', sessionId)
-  }
-  if (input.apiProtocol === 'openai-chat' || input.apiProtocol === 'openai-responses') {
-    return fetchCatalogWithStyle(baseUrl, apiKey, 'openai', sessionId)
-  }
-
-  try {
-    return await fetchCatalogWithStyle(baseUrl, apiKey, 'openai', sessionId)
-  } catch (error) {
-    if (!catalogErrorMightBeHeaderStyle(error)) throw error
-    return fetchCatalogWithStyle(baseUrl, apiKey, 'anthropic', sessionId)
   }
 }
