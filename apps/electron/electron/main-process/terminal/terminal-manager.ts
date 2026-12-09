@@ -9,8 +9,9 @@ import { buildTerminalSnapshot } from './terminal-ansi.js'
  * TerminalManager — 主进程 PTY 会话池
  *
  * 工作区终端 tab 通过 IPC 在这里创建/读写会话；Rust 宿主请求
- * `terminal_automation` 也直达这里（read/write 激活会话），因此 AI 与
- * 用户共享同一 PTY——AI 敲的每条命令用户在终端 tab 里全程可见。
+ * `terminal_automation` 按 `conversationId` 路由到发起会话自己的激活终端，
+ * 避免不同会话的 Agent 串进同一个 PTY。同一会话内 AI 与用户共享该会话的
+ * 终端 PTY——AI 敲的每条命令用户在终端 tab 里全程可见。
  */
 
 const SCROLLBACK_CHAR_LIMIT = 200_000
@@ -22,6 +23,8 @@ export interface TerminalSessionCreateOptions {
   rows?: number
   /** Brightness of the creating xterm canvas; selects the spawn-time COLORFGBG. */
   colorScheme?: 'dark' | 'light'
+  /** Owning chat conversation id for per-conversation AI terminal isolation. */
+  conversationId?: string
 }
 
 export interface TerminalSessionInfo {
@@ -33,6 +36,13 @@ export interface TerminalSessionInfo {
   exited: boolean
   exitCode: number | null
   createdAt: number
+  /** Owning chat conversation id, when bound to a conversation workspace. */
+  conversationId?: string
+}
+
+export interface TerminalAttachResult {
+  info: TerminalSessionInfo
+  rawScrollback: string
 }
 
 export interface TerminalSnapshotRequest {
@@ -70,9 +80,18 @@ function resolveShell (): string {
   return process.env.SHELL || '/bin/zsh'
 }
 
+function normalizeConversationId (conversationId?: string | null): string | undefined {
+  const trimmed = typeof conversationId === 'string' ? conversationId.trim() : ''
+  return trimmed || undefined
+}
+
+const NO_CONVERSATION_TERMINAL_ERROR =
+  'No active terminal session for this conversation. Call open_workspace_tab(kind="terminal") first, or use run_shell_command for non-interactive shell commands.'
+
 export class TerminalManager {
   private sessions = new Map<string, InternalSession>()
   private activeSessionId: string | null = null
+  private conversationActiveSessions = new Map<string, string>()
 
   listSessions (): TerminalSessionInfo[] {
     return [...this.sessions.values()].map(session => ({ ...session.info }))
@@ -88,12 +107,79 @@ export class TerminalManager {
     return this.getSession(this.activeSessionId)
   }
 
-  setActive (id: string | null): void {
-    if (id !== null && !this.sessions.has(id)) return
-    this.activeSessionId = id
-    for (const session of this.sessions.values()) {
-      session.info.active = session.info.id === id
+  getActiveSessionForConversation (conversationId: string): TerminalSessionInfo | null {
+    const owner = normalizeConversationId(conversationId)
+    if (!owner) return null
+    const id = this.conversationActiveSessions.get(owner)
+    if (!id) return null
+    const info = this.getSession(id)
+    if (!info || info.exited) return null
+    return info
+  }
+
+  attachSession (id: string): TerminalAttachResult | null {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    return {
+      info: { ...session.info },
+      rawScrollback: session.scrollback
     }
+  }
+
+  setActive (id: string | null, conversationId?: string | null): void {
+    const target = id !== null ? this.sessions.get(id) : undefined
+    if (id !== null && !target) return
+    const requestedOwner = normalizeConversationId(conversationId)
+    if (target) {
+      // Never allow a session owned by conversation A to be rebound onto
+      // conversation B.
+      if (target.info.conversationId && requestedOwner && target.info.conversationId !== requestedOwner) {
+        return
+      }
+      const owner = target.info.conversationId ?? requestedOwner
+      if (owner) {
+        if (!target.info.conversationId) target.info.conversationId = owner
+        if (!target.info.exited) {
+          this.conversationActiveSessions.set(owner, target.info.id)
+        }
+      }
+      this.activeSessionId = target.info.id
+    } else if (requestedOwner) {
+      this.conversationActiveSessions.delete(requestedOwner)
+    } else {
+      this.activeSessionId = null
+    }
+    this.syncActiveFlags()
+  }
+
+  ensureSessionForConversation (
+    conversationId: string,
+    options: Omit<TerminalSessionCreateOptions, 'conversationId'> = {}
+  ): { session: TerminalSessionInfo; created: boolean } {
+    const owner = normalizeConversationId(conversationId)
+    if (!owner) {
+      throw new Error('conversationId is required to ensure a conversation terminal session')
+    }
+    const existing = this.getActiveSessionForConversation(owner)
+    const requestedCwd = options.cwd && path.isAbsolute(options.cwd) ? path.resolve(options.cwd) : undefined
+    if (existing && (!requestedCwd || path.resolve(existing.cwd) === requestedCwd)) {
+      return { session: existing, created: false }
+    }
+    if (requestedCwd) {
+      for (const candidate of this.sessions.values()) {
+        if (
+          candidate.info.conversationId === owner &&
+          !candidate.info.exited &&
+          path.resolve(candidate.info.cwd) === requestedCwd
+        ) {
+          this.conversationActiveSessions.set(owner, candidate.info.id)
+          this.syncActiveFlags()
+          return { session: { ...candidate.info }, created: false }
+        }
+      }
+    }
+    const session = this.createSession({ ...options, conversationId: owner })
+    return { session, created: true }
   }
 
   createSession (options: TerminalSessionCreateOptions = {}): TerminalSessionInfo {
@@ -111,6 +197,7 @@ export class TerminalManager {
     const cols = Math.min(500, Math.max(20, Math.floor(options.cols || 80)))
     const rows = Math.min(200, Math.max(5, Math.floor(options.rows || 24)))
     const id = randomUUID()
+    const conversationId = normalizeConversationId(options.conversationId)
 
     const ptyProcess = pty.spawn(resolveShell(), [], {
       name: 'xterm-256color',
@@ -138,12 +225,17 @@ export class TerminalManager {
         active: false,
         exited: false,
         exitCode: null,
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        ...(conversationId ? { conversationId } : {})
       },
       pty: ptyProcess,
       scrollback: ''
     }
     this.sessions.set(id, session)
+    if (conversationId) {
+      this.conversationActiveSessions.set(conversationId, id)
+      this.syncActiveFlags()
+    }
 
     ptyProcess.onData(data => {
       session.scrollback = appendCapped(session.scrollback, data, SCROLLBACK_CHAR_LIMIT)
@@ -155,6 +247,11 @@ export class TerminalManager {
       session.pty = null
       broadcastToAppWindows(`terminal:exit:${id}`, { sessionId: id, exitCode })
       if (this.activeSessionId === id) this.activeSessionId = null
+      const owner = session.info.conversationId
+      if (owner && this.conversationActiveSessions.get(owner) === id) {
+        this.promoteNextConversationSession(owner)
+      }
+      this.syncActiveFlags()
     })
 
     return { ...session.info }
@@ -185,6 +282,17 @@ export class TerminalManager {
     this.disposeSession(id, true)
   }
 
+  killConversationSessions (conversationId: string): void {
+    const owner = normalizeConversationId(conversationId)
+    if (!owner) return
+    for (const [id, session] of [...this.sessions.entries()]) {
+      if (session.info.conversationId === owner) {
+        this.disposeSession(id, true)
+      }
+    }
+    this.conversationActiveSessions.delete(owner)
+  }
+
   snapshot (id: string, request: TerminalSnapshotRequest = {}): TerminalSnapshot {
     const session = this.sessions.get(id)
     if (!session) throw new Error('Terminal session not found')
@@ -192,28 +300,46 @@ export class TerminalManager {
     return { ...session.info, text, truncated }
   }
 
-  /** AI entry point: reads the active session (cwd + cleaned output tail). */
+  /** AI entry point (conversation-scoped): reads this conversation's active terminal without ever falling back to another conversation. */
+  readTerminalForConversation (conversationId: string, request: TerminalSnapshotRequest = {}): TerminalSnapshot {
+    const active = this.getActiveSessionForConversation(conversationId)
+    if (!active) throw new Error(NO_CONVERSATION_TERMINAL_ERROR)
+    return this.snapshot(active.id, request)
+  }
+
+  /** AI entry point (conversation-scoped): writes to this conversation's active terminal without ever falling back to another conversation. */
+  async writeTerminalForConversation (conversationId: string, request: TerminalWriteRequest): Promise<TerminalWriteResult> {
+    const active = this.getActiveSessionForConversation(conversationId)
+    if (!active) throw new Error(NO_CONVERSATION_TERMINAL_ERROR)
+    return await this.writeSession(active.id, request)
+  }
+
+  /** Legacy global entry point: reads the UI-active session (cwd + cleaned output tail). */
   readActiveTerminal (request: TerminalSnapshotRequest = {}): TerminalSnapshot {
     const active = this.getActiveSession()
     if (!active) throw new Error('No active terminal session')
     return this.snapshot(active.id, request)
   }
 
-  /** AI entry point: writes to the active session and optionally waits for output. */
+  /** Legacy global entry point: writes to the UI-active session and optionally waits for output. */
   async writeActiveTerminal (request: TerminalWriteRequest): Promise<TerminalWriteResult> {
     const active = this.getActiveSession()
     if (!active) throw new Error('No active terminal session')
+    return await this.writeSession(active.id, request)
+  }
 
-    const session = this.sessions.get(active.id)!
+  private async writeSession (id: string, request: TerminalWriteRequest): Promise<TerminalWriteResult> {
+    const session = this.sessions.get(id)
+    if (!session) throw new Error('Terminal session not found')
     // Empty text types nothing: the call is a wait-only poll for output of an
     // already-running command (matches the Rust tool contract).
     const text = request.text ? (request.execute ? `${request.text}\r` : request.text) : ''
     const before = session.scrollback.length
-    if (text) this.write(active.id, text)
+    if (text) this.write(id, text)
 
     const waitMs = Math.min(120_000, Math.max(0, Math.floor(request.waitMs ?? 0)))
     if (waitMs === 0) {
-      return { ok: true, sessionId: active.id, wrote: text.length }
+      return { ok: true, sessionId: id, wrote: text.length }
     }
 
     await new Promise<void>(resolve => { setTimeout(resolve, waitMs) })
@@ -221,7 +347,7 @@ export class TerminalManager {
     const { text: output, truncated } = buildTerminalSnapshot(raw, { maxChars: request.maxChars })
     return {
       ok: true,
-      sessionId: active.id,
+      sessionId: id,
       wrote: text.length,
       output: { ...session.info, text: output, truncated }
     }
@@ -230,6 +356,31 @@ export class TerminalManager {
   disposeAll (): void {
     for (const id of [...this.sessions.keys()]) {
       this.disposeSession(id, true)
+    }
+  }
+
+  private syncActiveFlags (): void {
+    for (const session of this.sessions.values()) {
+      const owner = session.info.conversationId
+      session.info.active = owner
+        ? this.conversationActiveSessions.get(owner) === session.info.id
+        : this.activeSessionId === session.info.id
+    }
+  }
+
+  private promoteNextConversationSession (owner: string): void {
+    let latest: InternalSession | null = null
+    for (const candidate of this.sessions.values()) {
+      if (candidate.info.conversationId === owner && !candidate.info.exited) {
+        if (!latest || candidate.info.createdAt >= latest.info.createdAt) {
+          latest = candidate
+        }
+      }
+    }
+    if (latest) {
+      this.conversationActiveSessions.set(owner, latest.info.id)
+    } else {
+      this.conversationActiveSessions.delete(owner)
     }
   }
 
@@ -245,6 +396,11 @@ export class TerminalManager {
     session.info.exited = true
     this.sessions.delete(id)
     if (this.activeSessionId === id) this.activeSessionId = null
+    const owner = session.info.conversationId
+    if (owner && this.conversationActiveSessions.get(owner) === id) {
+      this.promoteNextConversationSession(owner)
+    }
+    this.syncActiveFlags()
     if (broadcast) {
       broadcastToAppWindows(`terminal:exit:${id}`, { sessionId: id, exitCode: null })
     }

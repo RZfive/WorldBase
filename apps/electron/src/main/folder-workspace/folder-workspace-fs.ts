@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type {
   FolderWorkspaceFileEntry,
@@ -221,8 +222,21 @@ export function classifyWorkspaceFile (filePath: string, size = 0): { kind: Fold
   return { kind: 'unknown', isMarkdown: false }
 }
 
+export function expandFolderWorkspacePath (rootPath: string): string {
+  const trimmed = rootPath.trim()
+  if (trimmed === '~') return os.homedir()
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
+
 export async function assertFolderWorkspaceRoot (rootPath: string): Promise<string> {
-  const resolvedRoot = path.resolve(rootPath)
+  const expanded = expandFolderWorkspacePath(rootPath)
+  if (!expanded) {
+    throw new Error('Folder workspace path is empty')
+  }
+  const resolvedRoot = path.resolve(expanded)
   const stat = await fs.stat(resolvedRoot)
   if (!stat.isDirectory()) {
     throw new Error(`Path is not a folder: ${resolvedRoot}`)

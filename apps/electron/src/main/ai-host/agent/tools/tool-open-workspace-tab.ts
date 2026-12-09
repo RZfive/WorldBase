@@ -1,11 +1,18 @@
 import type { BrowserWindow } from 'electron'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
 import { validateAiBrowserTarget } from '../../../../shared/web-target-validation.js'
+import { assertFolderWorkspaceRoot } from '../../../folder-workspace/folder-workspace-fs.js'
 
 interface ToolServices {
   getMainWindow?: () => BrowserWindow | null
   /** Chat conversation this run belongs to (see ToolServices in tools/index.ts). */
   conversationId?: string
+  /** Current run's bound folder workspace root, if any. */
+  workspaceRoot?: string | null
+  /** Propagates a mid-run folder workspace binding to the running Rust run. */
+  setRunWorkspaceRoot?: (rootPath: string) => Promise<boolean>
+  /** Ensures a conversation-scoped PTY exists when opening a terminal tab. */
+  ensureTerminalSession?: (conversationId: string, cwd?: string) => { id: string; cwd: string }
 }
 
 interface OpenWorkspaceTabArgs {
@@ -91,6 +98,16 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
         throw new Error(`open_workspace_tab: browser URL rejected: ${browserTarget.reason} For a loopback/local project preview, use kind="project" with project_id or open_project_app; do not fall back to an external browser MCP.`)
       }
 
+      let resolvedFolderRoot: string | null = null
+      if (kind === 'folder' && typeof rootPath === 'string' && rootPath.trim()) {
+        try {
+          resolvedFolderRoot = await assertFolderWorkspaceRoot(rootPath)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          throw new Error(`open_workspace_tab: invalid folder root_path "${rootPath.trim()}": ${reason}`)
+        }
+      }
+
       const mainWindow = services.getMainWindow?.()
       if (!mainWindow || mainWindow.isDestroyed()) {
         throw new Error('The main shell window is not available, so the workspace panel cannot be opened right now.')
@@ -103,7 +120,11 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
       mainWindow.focus()
 
       const payload: Record<string, unknown> = {}
-      if (typeof rootPath === 'string' && rootPath.trim()) payload.rootPath = rootPath.trim()
+      if (resolvedFolderRoot) {
+        payload.rootPath = resolvedFolderRoot
+      } else if (typeof rootPath === 'string' && rootPath.trim()) {
+        payload.rootPath = rootPath.trim()
+      }
       if (typeof filePath === 'string' && filePath.trim()) payload.filePath = filePath.trim()
       if (typeof title === 'string' && title.trim()) payload.title = title.trim()
       if (typeof markdown === 'string' && markdown.trim()) payload.markdown = markdown
@@ -112,6 +133,17 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
       if (typeof activeFilePath === 'string' && activeFilePath.trim()) payload.activeFilePath = activeFilePath.trim()
       if (typeof projectId === 'string' && projectId.trim()) payload.projectId = projectId.trim()
 
+      let terminalSession: { id: string; cwd: string } | null = null
+      if (kind === 'terminal' && services.conversationId && services.ensureTerminalSession) {
+        terminalSession = services.ensureTerminalSession(
+          services.conversationId,
+          services.workspaceRoot || undefined
+        )
+        payload.sessionId = terminalSession.id
+        payload.conversationId = services.conversationId
+        if (terminalSession.cwd) payload.cwd = terminalSession.cwd
+      }
+
       onProgress?.('Opening workspace panel...', `${kind}`)
       mainWindow.webContents.send('workspace:openTab', {
         kind,
@@ -119,11 +151,18 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
         ...(services.conversationId ? { conversationId: services.conversationId } : {})
       })
 
+      let workspaceRootActive = false
+      if (resolvedFolderRoot && services.setRunWorkspaceRoot) {
+        workspaceRootActive = await services.setRunWorkspaceRoot(resolvedFolderRoot)
+      }
+
       const requested = { ...payload }
       delete requested.markdown
       return {
         success: true,
         kind,
+        ...(workspaceRootActive ? { workspaceRootActive: true } : {}),
+        ...(terminalSession ? { sessionId: terminalSession.id, cwd: terminalSession.cwd } : {}),
         ...(Object.keys(requested).length > 0 ? { requested } : {})
       }
     }

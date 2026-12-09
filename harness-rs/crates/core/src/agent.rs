@@ -6201,6 +6201,64 @@ fn tool_visible_for_run(name: &str, context: &ChatRunContext) -> bool {
             .is_some_and(|root| !root.trim().is_empty())
 }
 
+/// Apply a mid-run `workspace_root` update written onto `hub.runs` by
+/// `chat.setWorkspaceRoot` so `run_shell_command`, permissions, and
+/// `*_workspace_*` tools see the newly bound folder without restarting the run.
+#[allow(clippy::too_many_arguments)]
+fn sync_run_workspace_root(
+    hub: &Arc<Hub>,
+    stream_id: &str,
+    caps: &Capabilities,
+    host_override_names: &std::collections::HashSet<String>,
+    tool_policy: &RunToolPolicy,
+    catalog: &RunToolCatalog,
+    context: &mut ChatRunContext,
+    services: &mut worldbase_tools::ToolServices,
+    folder_workspace_tools_unlocked: &mut bool,
+) -> bool {
+    let live_root = hub
+        .runs
+        .lock()
+        .unwrap()
+        .get(stream_id)
+        .and_then(|run| run.context.workspace_root.clone())
+        .filter(|root| !root.trim().is_empty());
+    let Some(next_root) = live_root else {
+        return false;
+    };
+    if context.workspace_root.as_deref() == Some(next_root.as_str())
+        && services
+            .folder_workspace
+            .as_deref()
+            .and_then(|path| path.to_str())
+            == Some(next_root.as_str())
+        && *folder_workspace_tools_unlocked
+    {
+        return false;
+    }
+    context.workspace_root = Some(next_root.clone());
+    services.folder_workspace = Some(std::path::PathBuf::from(&next_root));
+    if !*folder_workspace_tools_unlocked {
+        let mut unlocked_entries = Vec::new();
+        for tool in hub.tools_for(caps) {
+            if !is_folder_workspace_tool(tool.name()) {
+                continue;
+            }
+            if host_override_names.contains(tool.name()) {
+                continue;
+            }
+            if !tool_allowed_in_catalog(tool.name(), tool_policy) {
+                continue;
+            }
+            let visibility = tool.visibility();
+            unlocked_entries.push(catalog_entry(tool, visibility));
+        }
+        catalog.add_base_entries(unlocked_entries);
+        *folder_workspace_tools_unlocked = true;
+    }
+    true
+}
+
 fn executable_custom_tools(
     custom_tools: &[ToolDescriptor],
     builtin_tools: &[Arc<dyn worldbase_tools::Tool>],
@@ -8060,12 +8118,16 @@ async fn run_chat_inner(
     // A host override must replace, rather than merely supplement, a native
     // descriptor. This keeps the schema shown to the model and the execution
     // target aligned for Electron-owned project/workspace/image/group tools.
-    let host_override_names: std::collections::HashSet<&str> = catalog_custom_tools
+    let host_override_names: std::collections::HashSet<String> = catalog_custom_tools
         .iter()
         .filter(|tool| tool.domain == "electron_host_override")
-        .map(|tool| tool.name.as_str())
+        .map(|tool| tool.name.clone())
         .collect();
     catalog_tools.retain(|tool| !host_override_names.contains(tool.name()));
+    let mut folder_workspace_tools_unlocked = context
+        .workspace_root
+        .as_deref()
+        .is_some_and(|root| !root.trim().is_empty());
 
     let application_entries = application_catalog_entries(&hub, &caps);
     let mut visible_tool_catalog = catalog_tools
@@ -8301,6 +8363,20 @@ async fn run_chat_inner(
             result = Ok(message.into());
             break;
         }
+        // Sync any mid-run folder workspace binding (from chat.setWorkspaceRoot,
+        // e.g. after open_workspace_tab(kind="folder")) before refreshing the
+        // run catalog for the next model turn.
+        sync_run_workspace_root(
+            &hub,
+            &stream_id,
+            &caps,
+            &host_override_names,
+            &tool_policy,
+            &catalog,
+            &mut context,
+            &mut services,
+            &mut folder_workspace_tools_unlocked,
+        );
         // Refresh the run catalog before every model turn. Registry changes
         // (application enabled/disabled, grants, MCP reload) invalidate active
         // entries; `search_tools` activations bump the run catalog version
@@ -8311,7 +8387,7 @@ async fn run_chat_inner(
             tools_meta = tools_meta_from_snapshot(&turn_snapshot, &custom_tools, &tool_policy);
             last_catalog_version = turn_snapshot.version;
         }
-        let turn_tools = executable_snapshot_tools(&turn_snapshot, &tool_policy);
+        let mut turn_tools = executable_snapshot_tools(&turn_snapshot, &tool_policy);
         let dynamic_system_suffix = dynamic_system_suffix_with_skills(
             dynamic_system_suffix_head.as_deref(),
             &turn_snapshot.active_skill_instructions,
@@ -9346,6 +9422,24 @@ async fn run_chat_inner(
         for mut group in scheduled_groups {
             if abort.is_cancelled() {
                 break;
+            }
+            if sync_run_workspace_root(
+                &hub,
+                &stream_id,
+                &caps,
+                &host_override_names,
+                &tool_policy,
+                &catalog,
+                &mut context,
+                &mut services,
+                &mut folder_workspace_tools_unlocked,
+            ) {
+                let refreshed = catalog.snapshot();
+                if refreshed.version != last_catalog_version {
+                    tools_meta = tools_meta_from_snapshot(&refreshed, &custom_tools, &tool_policy);
+                    last_catalog_version = refreshed.version;
+                    turn_tools = executable_snapshot_tools(&refreshed, &tool_policy);
+                }
             }
             group.sort_by_key(|call| call.index);
             if let Some(state) = coding_state.as_mut() {

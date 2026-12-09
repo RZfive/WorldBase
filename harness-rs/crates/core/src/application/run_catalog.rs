@@ -42,6 +42,7 @@ pub struct SkillCatalogEntry {
 
 struct RunCatalogState {
     version: u64,
+    extra_base: Vec<CatalogEntry>,
     active: BTreeMap<String, CatalogEntry>,
     active_skills: BTreeMap<String, SkillCatalogEntry>,
 }
@@ -160,6 +161,7 @@ impl RunToolCatalog {
             caps,
             state: RwLock::new(RunCatalogState {
                 version: 1,
+                extra_base: Vec::new(),
                 active: BTreeMap::new(),
                 active_skills: BTreeMap::new(),
             }),
@@ -181,7 +183,7 @@ impl RunToolCatalog {
         let state = self.state.read().unwrap();
         let mut entries = Vec::new();
         let mut names = HashSet::new();
-        for entry in &self.base {
+        for entry in self.base.iter().chain(state.extra_base.iter()) {
             if entry.visibility == ToolVisibility::AlwaysOn
                 && names.insert(entry.descriptor.name.clone())
             {
@@ -204,6 +206,37 @@ impl RunToolCatalog {
                 .map(|skill| skill.instructions.clone())
                 .collect(),
         }
+    }
+
+    /// Add always-on / discoverable base entries unlocked mid-run (for example,
+    /// folder-workspace tools once a folder workspace is bound during a run).
+    pub fn add_base_entries(&self, entries: Vec<CatalogEntry>) -> bool {
+        if entries.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        {
+            let mut state = self.state.write().unwrap();
+            let mut existing: HashSet<String> = self
+                .base
+                .iter()
+                .chain(state.extra_base.iter())
+                .map(|entry| entry.descriptor.name.clone())
+                .collect();
+            for entry in entries {
+                if existing.insert(entry.descriptor.name.clone()) {
+                    state.extra_base.push(entry);
+                    changed = true;
+                }
+            }
+            if changed {
+                state.version = state.version.saturating_add(1);
+            }
+        }
+        if changed {
+            self.cache.lock().unwrap().clear();
+        }
+        changed
     }
 
     pub fn activate(&self, names: &[String]) -> anyhow::Result<Vec<String>> {
@@ -269,6 +302,11 @@ impl RunToolCatalog {
 
     fn resolve_entry(&self, name: &str) -> Option<CatalogEntry> {
         if let Some(entry) = self.base.iter().find(|entry| {
+            entry.descriptor.name == name && entry.visibility == ToolVisibility::Discoverable
+        }) {
+            return Some(entry.clone());
+        }
+        if let Some(entry) = self.state.read().unwrap().extra_base.iter().find(|entry| {
             entry.descriptor.name == name && entry.visibility == ToolVisibility::Discoverable
         }) {
             return Some(entry.clone());

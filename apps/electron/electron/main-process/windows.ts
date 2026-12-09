@@ -548,12 +548,12 @@ export function buildActiveTerminalPromptSection (activeTerminalContext?: Active
 
   const lines = [
     '## Active terminal',
-    '- The user currently has a live terminal session open in the workspace panel.',
+    '- This conversation currently has a live terminal session open in its workspace panel (isolated from other conversations).',
     `- Terminal working directory: ${activeTerminalContext.cwd || '(home directory)'}`,
-    '- This is a SHARED terminal: whatever you write appears in the user\'s terminal in real time, and everything the user types is visible to you.',
-    '- Use read_active_terminal to inspect the terminal screen (cleaned text tail) before acting, and write_active_terminal with execute=true to run a command, then read the returned output.',
+    '- Within this conversation, this terminal is shared with the user: whatever you write appears in this conversation\'s terminal tab in real time, and everything the user types there is visible to you.',
+    '- Use read_active_terminal to inspect this conversation\'s terminal screen (cleaned text tail) before acting, and write_active_terminal with execute=true to run a command, then read the returned output.',
     '- While a long-running command produces output, never type filler keys (".", spaces, empty lines) to pass time: call write_active_terminal with empty text and a wait_ms (up to 120000) to wait and get the new output in one step. To just press Enter on an interactive prompt, pass execute=false with a single newline as text.',
-    '- Prefer dedicated tools (run_shell_command, file tools) for non-interactive work; use the shared terminal only when the user asks you to operate it or for interactive programs (dev servers, REPLs, paged installers).',
+    '- Prefer dedicated tools (run_shell_command, file tools) for non-interactive work; if no folder workspace is bound yet, call open_workspace_tab(kind="folder", root_path=...) first instead of using the terminal. Use this conversation\'s terminal only when the user asks you to operate it or for interactive programs (dev servers, REPLs, paged installers).',
     '- Commands executed here are approved by the user in real time; do not repeat a command whose output already shows it ran, and avoid destructive commands.'
   ]
 

@@ -26,6 +26,10 @@ export interface ToolServices extends PageAutomationServices {
   conversationId?: string
   /** Round-trip to the renderer workspace store for AI tab list/activate/close. */
   requestWorkspaceTabControl?: (request: WorkspaceTabControlRequest) => Promise<WorkspaceTabControlResult>
+  /** Propagates a mid-run folder workspace binding to the active Rust run. */
+  setRunWorkspaceRoot?: (rootPath: string) => Promise<boolean>
+  /** Ensures a conversation-scoped PTY exists when opening a terminal tab. */
+  ensureTerminalSession?: (conversationId: string, cwd?: string) => { id: string; cwd: string }
   notifySkillsChanged?: (event: { action: string; count?: number; id?: string }) => void
   notifyAgentWorkspaceChanged?: (event: { entity: 'agent' | 'group' | 'binding'; action: string; id?: string }) => void
   scheduledTaskService?: ScheduledTaskService

@@ -132,15 +132,35 @@ function buildWorkspaceRootPromptSection (workspaceRoot: string | null): string 
   ].join('\n')
 }
 
-async function resolveFolderWorkspaceRootForRequest (workspaceRoot?: string | null): Promise<string | null> {
+interface FolderWorkspaceRootResolution {
+  root: string | null
+  invalidRequestedRoot?: string
+  invalidReason?: string
+}
+
+async function resolveFolderWorkspaceRootForRequest (workspaceRoot?: string | null): Promise<FolderWorkspaceRootResolution> {
   const requestedRoot = typeof workspaceRoot === 'string' ? workspaceRoot.trim() : ''
-  if (!requestedRoot) return null
+  if (!requestedRoot) return { root: null }
   try {
-    return await assertFolderWorkspaceRoot(requestedRoot)
+    return { root: await assertFolderWorkspaceRoot(requestedRoot) }
   } catch (error) {
-    console.warn('[ai:chatStream] Ignoring invalid folder workspace root:', (error as Error).message)
-    return null
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn('[ai:chatStream] Invalid folder workspace root:', requestedRoot, reason)
+    return {
+      root: null,
+      invalidRequestedRoot: requestedRoot,
+      invalidReason: reason
+    }
   }
+}
+
+function buildInvalidWorkspaceRootPromptSection (resolution: FolderWorkspaceRootResolution): string | null {
+  if (!resolution.invalidRequestedRoot) return null
+  return [
+    '## Conversation workspace unavailable',
+    `- The previously bound folder workspace "${resolution.invalidRequestedRoot}" could not be verified (${resolution.invalidReason || 'not accessible'}), so no folder workspace is active for this run.`,
+    '- Do not fall back to write_active_terminal for non-interactive commands. Call open_workspace_tab(kind="folder", root_path="/valid/absolute/path") to bind an accessible folder workspace, or ask the user to select a valid folder.'
+  ].join('\n')
 }
 
 async function resolveLocalWorkspaceForRoom (
@@ -1723,10 +1743,12 @@ export function setupIPC (): void {
     notifyAgentWorkspaceChanged({ entity: 'group', action, id: group.id })
   }
   ipcMain.handle('ai:chat', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string, activeTerminalContext?: ActiveTerminalContext) => {
-    const resolvedFolderWorkspaceRoot = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
+    const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
+    const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
     // The non-streaming legacy path has no coding-root argument; keep the
     // generic folder prompt so it cannot silently claim coding mode.
     const folderWorkspacePromptSection = buildFolderWorkspacePromptSection(resolvedFolderWorkspaceRoot)
+      ?? buildInvalidWorkspaceRootPromptSection(folderWorkspaceResolution)
     const runtimeContext = await resolveAgentRuntimeContext({
       messages,
       agentId,
@@ -1819,10 +1841,15 @@ export function setupIPC (): void {
     }
     activeChatSessions.set(sessionId, activeSession)
     const executionPreferences = settingsStore!.getAIExecutionPreferences()
-    const resolvedFolderWorkspaceRoot = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
-    const resolvedCodingWorkspaceRoot = await resolveFolderWorkspaceRootForRequest(codingWorkspaceRoot)
+    const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
+    const codingWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(codingWorkspaceRoot)
+    const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
+    const resolvedCodingWorkspaceRoot = codingWorkspaceResolution.root
     const effectiveWorkspaceRoot = resolvedCodingWorkspaceRoot ?? resolvedFolderWorkspaceRoot
     const workspacePromptSection = buildWorkspaceRootPromptSection(effectiveWorkspaceRoot)
+      ?? buildInvalidWorkspaceRootPromptSection(
+        codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
+      )
     const runtimeContext = await resolveAgentRuntimeContext({
       messages,
       agentId,
@@ -2279,7 +2306,10 @@ export function setupIPC (): void {
 
   ipcMain.handle('conversations:delete', async (_event: IpcMainInvokeEvent, id: string) => {
     const conversation = await chatHistory.get(id)
-    if (!conversation?.groupId) return await chatHistory.delete(id)
+    if (!conversation?.groupId) {
+      terminal()?.killConversationSessions(id)
+      return await chatHistory.delete(id)
+    }
 
     const client = await selectedRustProjectClient()
     if (!await client.getAgentGroup(conversation.groupId)) return await chatHistory.delete(id)
@@ -4788,9 +4818,13 @@ export function setupIPC (): void {
   // Terminal sessions (workspace terminal tabs)
   ipcMain.handle('terminal:create', async (
     _event: IpcMainInvokeEvent,
-    options: { cwd?: string; cols?: number; rows?: number; colorScheme?: 'dark' | 'light' }
+    options: { cwd?: string; cols?: number; rows?: number; colorScheme?: 'dark' | 'light'; conversationId?: string }
   ) => {
     return terminal()!.createSession(options)
+  })
+
+  ipcMain.handle('terminal:attach', async (_event: IpcMainInvokeEvent, sessionId: string) => {
+    return terminal()!.attachSession(sessionId)
   })
 
   ipcMain.handle('terminal:write', async (_event: IpcMainInvokeEvent, sessionId: string, data: string) => {
@@ -4821,8 +4855,12 @@ export function setupIPC (): void {
     return terminal()!.snapshot(sessionId, request || {})
   })
 
-  ipcMain.handle('terminal:setActive', async (_event: IpcMainInvokeEvent, sessionId: string | null) => {
-    terminal()!.setActive(sessionId)
+  ipcMain.handle('terminal:setActive', async (
+    _event: IpcMainInvokeEvent,
+    sessionId: string | null,
+    conversationId?: string | null
+  ) => {
+    terminal()!.setActive(sessionId, conversationId)
     return { ok: true }
   })
 }
