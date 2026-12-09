@@ -165,6 +165,44 @@ test('two failed boots roll back and queue a rollback event', async () => {
   })
 })
 
+test('two failed boots restore the previous hot payload', async () => {
+  await withEnv('win32', async (env) => {
+    const previousVersion = '1.5.1'
+    const previousDir = path.join(env.root, previousVersion)
+    await fsp.mkdir(path.join(previousDir, 'app.asar', 'dist-electron', 'electron'), { recursive: true })
+    await fsp.writeFile(path.join(previousDir, 'app.asar', 'dist-electron', 'electron', 'main.cjs'), 'module.exports = {}')
+    await fsp.writeFile(path.join(previousDir, 'manifest.json'), JSON.stringify({
+      kind: 'hot_payload',
+      version: previousVersion,
+      electronVersion: '40.8.0'
+    }))
+    await fsp.writeFile(path.join(env.root, 'current.json'), JSON.stringify({
+      version: '1.5.2',
+      dir: '1.5.2',
+      previous: { version: previousVersion, dir: previousVersion }
+    }))
+    await fsp.writeFile(path.join(env.root, 'boot-state.json'), JSON.stringify({ version: '1.5.2', attempts: 2 }))
+
+    const entry = buildActivator(env)(packagedApp)
+    if (typeof entry !== 'string' || !entry.startsWith(previousDir)) {
+      throw new Error(`expected previous hot payload entry, got ${entry}`)
+    }
+    const current = JSON.parse(await fsp.readFile(path.join(env.root, 'current.json'), 'utf8'))
+    if (current.version !== previousVersion || current.dir !== previousVersion) {
+      throw new Error(`expected current pointer restored to ${previousVersion}, got ${JSON.stringify(current)}`)
+    }
+    if (fs.existsSync(env.versionDir)) throw new Error('failed hot payload should be removed')
+    const bootState = JSON.parse(await fsp.readFile(path.join(env.root, 'boot-state.json'), 'utf8'))
+    if (bootState.version !== previousVersion || bootState.attempts !== 1) {
+      throw new Error(`unexpected previous boot state: ${JSON.stringify(bootState)}`)
+    }
+    const pending = JSON.parse(await fsp.readFile(path.join(env.root, 'pending-events.json'), 'utf8'))
+    if (pending[0]?.phase !== 'rolled_back' || pending[0]?.toVersion !== '1.5.2') {
+      throw new Error(`unexpected rollback event: ${JSON.stringify(pending)}`)
+    }
+  })
+})
+
 test('installer upgrade over the hot version clears the payload', async () => {
   await withEnv('win32', async (env) => {
     await fsp.writeFile(path.join(env.root, 'current.json'), JSON.stringify({ version: '1.5.2', dir: '1.5.2' }))

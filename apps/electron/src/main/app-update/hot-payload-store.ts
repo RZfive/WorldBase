@@ -43,6 +43,7 @@ export interface HotPendingEvent {
 export interface HotCurrentPointer {
   version: string
   dir: string
+  previous?: { version: string; dir: string }
 }
 
 /** 客户端内置的 ed25519 公钥（SPKI DER, base64）。轮换时新旧并存一个版本周期。 */
@@ -88,9 +89,18 @@ function writeJsonSync (filePath: string, value: unknown): void {
 export function readCurrentPointer (): HotCurrentPointer | null {
   const current = readJsonSync<HotCurrentPointer>(path.join(getHotRoot(), 'current.json'))
   if (!current || typeof current.version !== 'string' || !current.version) return null
+  const previous = current.previous && typeof current.previous.version === 'string' && current.previous.version
+    ? {
+        version: current.previous.version,
+        dir: typeof current.previous.dir === 'string' && current.previous.dir
+          ? current.previous.dir
+          : current.previous.version
+      }
+    : undefined
   return {
     version: current.version,
-    dir: typeof current.dir === 'string' && current.dir ? current.dir : current.version
+    dir: typeof current.dir === 'string' && current.dir ? current.dir : current.version,
+    ...(previous ? { previous } : {})
   }
 }
 
@@ -121,7 +131,15 @@ export function resetBootState (version: string): void {
 }
 
 export function writeCurrentPointer (version: string): void {
-  writeJsonSync(path.join(getHotRoot(), 'current.json'), { version, dir: version })
+  const current = readCurrentPointer()
+  const previous = current && current.version !== version
+    ? { version: current.version, dir: current.dir }
+    : current?.previous
+  writeJsonSync(path.join(getHotRoot(), 'current.json'), {
+    version,
+    dir: version,
+    ...(previous ? { previous } : {})
+  })
 }
 
 /**

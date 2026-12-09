@@ -236,7 +236,7 @@ POST /api/app-update/events
 
 1. 读 `hot/current.json`，不存在或解析失败则走安装版本。
 2. 读该目录的 `manifest.json`，检查：`electronVersion === process.versions.electron`、`compare(manifest.version, 安装版本) > 0`、`app.asar` 存在。任一不满足则清理该目录、删 `current.json`，走安装版本。
-3. 读 `boot-state.json`，若 `attempts >= 2` 且没有 `lastOkAt`，视为坏包：删目录、写回滚事件到本地队列、走安装版本。
+3. 读 `boot-state.json`，若 `attempts >= 2` 且没有 `lastOkAt`，视为坏包：删失败包、写回滚事件到本地队列；若 `current.json` 记录了上一热包且该包仍兼容，则恢复上一热包并立即加载，否则走安装版本。
 4. `attempts += 1` 写回。
 5. 设置 `process.env.WORLDBASE_HOT_RESOURCES = <hot dir>`，然后 `require('<hot dir>/app.asar/dist-electron/electron/main.cjs')`。热包里的加载器再按现有逻辑走 bytenode。
 
@@ -291,7 +291,7 @@ bootstrap 因连续失败回滚时，上报无法在 bootstrap 里发（还没�
 - 完整性：zip 整体 sha256（来自 API）+ 逐文件 sha256（来自 manifest）+ manifest ed25519 签名（公钥内置）。三层缺一不应用。
 - 版本约束：只允许升级，`manifest.version` 必须大于当前生效版本；`electronVersion` 必须严格相等。
 - 路径：解压时拒绝含 `..` 或绝对路径的条目，清单外文件视为失败。
-- 回滚：两次启动失败自动回退；服务端 kill switch 阻止新设备继续拿到坏包。
+- 回滚：两次启动失败自动回退到上一个兼容热包；没有可用热包时回到安装版本。服务端 kill switch 阻止新设备继续拿到坏包。
 - 私钥轮换：公钥列表在 bootstrap 里支持多把，新旧并存一个版本周期后再移除旧的。
 
 ## 7. 缓存策略

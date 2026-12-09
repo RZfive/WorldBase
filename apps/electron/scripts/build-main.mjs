@@ -1,5 +1,5 @@
 import { build } from 'esbuild'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import bytenode from 'bytenode'
@@ -41,6 +41,7 @@ await build({
         'import.meta.url': 'import_meta_url'
       }
     : undefined,
+  supported: isBytecodeBuild ? { 'dynamic-import': false } : undefined,
   external: [
     'electron',
     'sharp',
@@ -71,6 +72,10 @@ await build({
 })
 
 if (isBytecodeBuild) {
+  const bytecodeSource = await readFile(mainBytecodeSourcePath, 'utf8')
+  if (/\bimport\s*\(/.test(bytecodeSource)) {
+    throw new Error('Bytecode main bundle still contains dynamic imports')
+  }
   await bytenode.compileFile({
     filename: mainBytecodeSourcePath,
     output: mainBytecodePath,
@@ -94,7 +99,8 @@ const moduleEntry = join(__dirname, 'main.js');
 
 // ---- Hot payload bootstrap (docs/desktop-hot-update-design.md 5.2) ----
 // This is the only code that decides which asar to load. It must stay tiny,
-// dependency-free and never crash: any failure falls back to the installed app.
+// dependency-free and never crash: any failure falls back to a valid hot payload
+// or the installed app.
 // Hash verification happened at apply time; here we only check existence and
 // version compatibility so cold start stays fast.
 
@@ -152,8 +158,18 @@ function tryActivateHotPayload (app) {
   const version = typeof current.version === 'string' ? current.version : '';
   const dirName = typeof current.dir === 'string' && current.dir ? current.dir : version;
   if (!version || !dirName) return null;
+  const previous = current.previous && typeof current.previous.version === 'string'
+    ? {
+        version: current.previous.version,
+        dir: typeof current.previous.dir === 'string' && current.previous.dir
+          ? current.previous.dir
+          : current.previous.version
+      }
+    : null;
 
-  const hotDir = join(hotRoot, dirName);
+  const hotDir = dirName !== '.' && dirName !== '..' && dirName === dirName.split(/[\\/]/).pop()
+    ? join(hotRoot, dirName)
+    : null;
   const clearCurrent = () => {
     try {
       rmSync(currentPath, { force: true });
@@ -161,29 +177,84 @@ function tryActivateHotPayload (app) {
     }
   };
 
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(join(hotDir, 'manifest.json'), 'utf8'));
-  } catch {
-    clearCurrent();
-    return null;
-  }
-  const manifestVersion = typeof manifest.version === 'string' ? manifest.version : '';
-  if (
-    manifest.kind !== 'hot_payload' ||
-    !manifestVersion ||
-    manifest.electronVersion !== process.versions.electron ||
-    compareSemverCore(manifestVersion, app.getVersion()) <= 0 ||
-    !existsSync(join(hotDir, 'app.asar'))
-  ) {
-    // 安装器升级覆盖了热包版本、Electron 升级、或包损坏：清掉走安装版本。
+  function resolvePayload (pointer) {
+    if (
+      !pointer ||
+      typeof pointer.version !== 'string' ||
+      !pointer.version ||
+      typeof pointer.dir !== 'string' ||
+      !pointer.dir ||
+      pointer.dir === '.' ||
+      pointer.dir === '..' ||
+      pointer.dir !== pointer.dir.split(/[\\/]/).pop()
+    ) return null;
+    const dir = join(hotRoot, pointer.dir);
     try {
-      rmSync(hotDir, { recursive: true, force: true });
+      const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+      if (
+        manifest.kind !== 'hot_payload' ||
+        manifest.version !== pointer.version ||
+        manifest.electronVersion !== process.versions.electron ||
+        compareSemverCore(manifest.version, app.getVersion()) <= 0 ||
+        !existsSync(join(dir, 'app.asar'))
+      ) return null;
+      const entry = join(dir, 'app.asar', 'dist-electron', 'electron', 'main.cjs');
+      if (!existsSync(entry)) return null;
+      return { dir, entry, version: manifest.version };
+    } catch {
+      return null;
+    }
+  }
+
+  function recordRollback (failedVersion, error) {
+    try {
+      const pendingPath = join(hotRoot, 'pending-events.json');
+      let pending = [];
+      try {
+        const parsed = JSON.parse(readFileSync(pendingPath, 'utf8'));
+        if (Array.isArray(parsed)) pending = parsed;
+      } catch {
+      }
+      pending.push({
+        kind: 'hot_payload',
+        fromVersion: app.getVersion(),
+        toVersion: failedVersion,
+        phase: 'rolled_back',
+        error
+      });
+      mkdirSync(hotRoot, { recursive: true });
+      writeFileSync(pendingPath, JSON.stringify(pending));
     } catch {
     }
-    clearCurrent();
-    return null;
   }
+
+  function rollBackToPrevious (failedVersion, failedDir, error) {
+    const previousPayload = resolvePayload(previous);
+    try {
+      if (failedDir && failedDir !== previousPayload?.dir) rmSync(failedDir, { recursive: true, force: true });
+    } catch {
+    }
+    recordRollback(failedVersion, error);
+    if (!previousPayload) {
+      clearCurrent();
+      return null;
+    }
+    try {
+      writeFileSync(currentPath, JSON.stringify({ version: previousPayload.version, dir: previous.dir }));
+      writeFileSync(join(hotRoot, 'boot-state.json'), JSON.stringify({ version: previousPayload.version, attempts: 1 }));
+    } catch {
+      clearCurrent();
+      return null;
+    }
+    process.env.WORLDBASE_HOT_RESOURCES = previousPayload.dir;
+    return previousPayload.entry;
+  }
+
+  const payload = hotDir ? resolvePayload({ version, dir: dirName }) : null;
+  if (!payload) {
+    return rollBackToPrevious(version, hotDir, 'hot payload is missing or incompatible');
+  }
+  const manifestVersion = payload.version;
 
   const bootStatePath = join(hotRoot, 'boot-state.json');
   let bootState = null;
@@ -196,34 +267,11 @@ function tryActivateHotPayload (app) {
   }
 
   if (bootState.attempts >= 2 && !bootState.lastOkAt) {
-    // 连续两次启动都没确认健康：坏包，回退安装版本并记回滚事件，
-    // 事件由下一次成功启动的 UpdateService 从 pending-events.json 补发。
-    try {
-      rmSync(hotDir, { recursive: true, force: true });
-    } catch {
-    }
-    clearCurrent();
-    const event = {
-      kind: 'hot_payload',
-      fromVersion: app.getVersion(),
-      toVersion: manifestVersion,
-      phase: 'rolled_back',
-      error: 'hot payload failed to boot ' + bootState.attempts + ' times'
-    };
-    try {
-      const pendingPath = join(hotRoot, 'pending-events.json');
-      let pending = [];
-      try {
-        const parsed = JSON.parse(readFileSync(pendingPath, 'utf8'));
-        if (Array.isArray(parsed)) pending = parsed;
-      } catch {
-      }
-      pending.push(event);
-      mkdirSync(hotRoot, { recursive: true });
-      writeFileSync(pendingPath, JSON.stringify(pending));
-    } catch {
-    }
-    return null;
+    return rollBackToPrevious(
+      manifestVersion,
+      hotDir,
+      'hot payload failed to boot ' + bootState.attempts + ' times'
+    );
   }
 
   bootState.attempts += 1;
@@ -233,13 +281,8 @@ function tryActivateHotPayload (app) {
   } catch {
   }
 
-  const hotEntry = join(hotDir, 'app.asar', 'dist-electron', 'electron', 'main.cjs');
-  if (!existsSync(hotEntry)) {
-    clearCurrent();
-    return null;
-  }
   process.env.WORLDBASE_HOT_RESOURCES = hotDir;
-  return hotEntry;
+  return payload.entry;
 }
 
 (async () => {
