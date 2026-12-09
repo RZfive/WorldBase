@@ -27,7 +27,7 @@
     "preview": "vite preview",
     "typecheck": "pnpm exec vue-tsc --noEmit -p tsconfig.json && pnpm exec tsc --noEmit -p tsconfig.electron.json",
     "build:main": "node scripts/build-main.mjs",
-    "build:main:bytecode": "pnpm rebuild electron && pnpm exec electron --version && node scripts/build-main.mjs --bytecode",
+    "build:main:bytecode": "pnpm rebuild electron && node -p \"require('electron/package.json').version\" && node scripts/build-main.mjs --bytecode",
     "build:hot-payload": "node scripts/build-hot-payload.mjs",
     "build:preload": "node scripts/build-preload.mjs",
     "build:preload:bytecode": "node scripts/build-preload.mjs --bytecode",
