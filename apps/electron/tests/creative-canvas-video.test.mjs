@@ -156,6 +156,174 @@ test('poll pacing is exponential and bounded', () => {
   assert.deepEqual(delays, [2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000])
 })
 
+test('New API uses the video-generation route, restores its task and downloads a signed result without the API key', async context => {
+  const userData = await tempUserData(context)
+  const baseUrl = 'https://gateway.example.test/proxy/v1'
+  const config = providers(baseUrl + '/')
+  config.providers[0].videoAdapter = 'new-api'
+  config.providers[0].apiProtocol = 'anthropic'
+  const endpoint = `${baseUrl}/video/generations`
+  const cdnUrl = 'https://cdn.example.com/generated.mp4?signature=fixture'
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url, init })
+    if (url === endpoint) return json({ task_id: 'task-new-api', status: 'queued' }, 202)
+    if (url === `${endpoint}/task-new-api`) {
+      return json({ code: 'success', data: { task_id: 'task-new-api', status: 'SUCCESS', result_url: cdnUrl } })
+    }
+    assert.equal(url, cdnUrl)
+    return new Response(MP4, { headers: { 'Content-Type': 'video/mp4' } })
+  }
+  const video = service(userData, fetcher, { getProviders: () => config })
+  await video.submit(request({ model: ENDPOINT_MODEL, duration: 7, ratio: '9:16', resolution: '720p', seed: 0 }))
+  await video.processJobNow('job-1')
+
+  const resumed = service(userData, fetcher, { getProviders: () => config })
+  assert.equal((await resumed.list())[0].remoteId, 'task-new-api')
+  await resumed.processJobNow('job-1')
+  const [job] = await resumed.list()
+  assert.equal(job.status, 'success')
+  assert.equal(job.src, 'creative-video://asset/job-1')
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'assets', 'job-1.mp4')), MP4)
+  assert.deepEqual(calls.map(({ url, init }) => [init.method, url]), [
+    ['POST', endpoint], ['GET', `${endpoint}/task-new-api`], ['GET', cdnUrl]
+  ])
+  assert.deepEqual(postBodies(calls), [{
+    model: ENDPOINT_MODEL, prompt: request().prompt, image: PNG_URL, duration: 7,
+    width: 720, height: 1280, seed: 0, response_format: 'url'
+  }])
+  assert.deepEqual(calls.map(({ init }) => new Headers(init.headers).get('authorization')), [`Bearer ${API_KEY}`, `Bearer ${API_KEY}`, null])
+})
+
+test('OpenAI-compatible video uses multipart and downloads authenticated content across a CDN redirect', async context => {
+  const userData = await tempUserData(context)
+  const config = providers('https://api.example.test')
+  config.providers[0].videoAdapter = 'openai-compatible'
+  const endpoint = 'https://api.example.test/v1/videos'
+  const cdnUrl = 'https://cdn.example.com/openai-video.mp4'
+  const calls = []
+  const video = service(userData, async (url, init) => {
+    calls.push({ url, init })
+    if (url === endpoint) return json({ id: 'video_123', status: 'queued' })
+    if (url === `${endpoint}/video_123`) return json({ id: 'video_123', status: 'completed' })
+    if (url === `${endpoint}/video_123/content`) return new Response(null, { status: 302, headers: { Location: cdnUrl } })
+    assert.equal(url, cdnUrl)
+    assert.match(new Headers(init.headers).get('accept'), /application\/octet-stream/)
+    return new Response(MP4, { headers: { 'Content-Type': 'application/octet-stream' } })
+  }, { getProviders: () => config })
+
+  await assert.rejects(video.submit(request()), /4, 8 or 12 seconds/)
+  await assert.rejects(video.submit(request({ duration: 8, lastFrameDataUrl: JPEG_URL })), /single first-frame image/)
+  assert.equal(calls.length, 0)
+  await video.submit(request({ model: ENDPOINT_MODEL, duration: 8, ratio: '16:9' }))
+  for (let attempt = 0; attempt < 2; attempt += 1) await video.processJobNow('job-1')
+  const [job] = await video.list()
+  assert.equal(job.status, 'success')
+  assert.equal(job.mime, 'video/mp4')
+  assert.deepEqual(calls.map(call => call.url), [endpoint, `${endpoint}/video_123`, `${endpoint}/video_123/content`, cdnUrl])
+  const { body, headers } = calls[0].init
+  assert.ok(body instanceof FormData)
+  assert.equal(body.get('model'), ENDPOINT_MODEL)
+  assert.equal(body.get('prompt'), request().prompt)
+  assert.equal(body.get('seconds'), '8')
+  assert.equal(body.get('size'), '1280x720')
+  assert.equal(body.get('input_reference').type, 'image/png')
+  assert.deepEqual(Buffer.from(await body.get('input_reference').arrayBuffer()), PNG)
+  assert.equal(new Headers(headers).get('content-type'), null)
+  assert.deepEqual(calls.map(({ init }) => new Headers(init.headers).get('authorization')), Array(3).fill(`Bearer ${API_KEY}`).concat(null))
+})
+
+test('a temporary video download 404 re-polls for a fresh URL and saves the completed video locally', async context => {
+  const userData = await tempUserData(context)
+  let polls = 0
+  const downloads = []
+  const video = service(userData, async (url, init = {}) => {
+    if (String(url).endsWith('/contents/generations/tasks') && init.method === 'POST') return json({ id: 'task-123' })
+    if (String(url).endsWith('/contents/generations/tasks/task-123')) {
+      polls += 1
+      return json({ status: 'succeeded', content: { video_url: `https://cdn.example.com/video-${polls}.mp4` } })
+    }
+    downloads.push(String(url))
+    if (polls === 1) return new Response('not ready', { status: 404 })
+    return new Response(MP4, { headers: { 'Content-Type': 'video/mp4' } })
+  })
+
+  await video.submit(request({ sourceDataUrl: undefined }))
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  const deferred = (await video.list())[0]
+  assert.equal(deferred.status, 'running')
+  assert.equal(deferred.error, undefined)
+  assert.equal(JSON.parse(await fs.readFile(storagePath(userData, 'jobs', 'job-1.json'), 'utf8')).phase, 'polling')
+  assert.deepEqual(downloads, ['https://cdn.example.com/video-1.mp4'])
+
+  await video.processJobNow('job-1')
+  const completed = (await video.list())[0]
+  assert.equal(completed.status, 'success')
+  assert.equal(completed.src, 'creative-video://asset/job-1')
+  assert.deepEqual(downloads, ['https://cdn.example.com/video-1.mp4', 'https://cdn.example.com/video-2.mp4'])
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'assets', 'job-1.mp4')), MP4)
+})
+
+test('OpenAI-compatible video downloads a provider-supplied direct video URL', async context => {
+  const userData = await tempUserData(context)
+  const config = providers('https://api.example.test')
+  config.providers[0].videoAdapter = 'openai-compatible'
+  const endpoint = 'https://api.example.test/v1/videos'
+  const videoUrl = 'https://cdn.example.com/openai-result.mp4'
+  const calls = []
+  const video = service(userData, async (url, init) => {
+    calls.push(String(url))
+    if (url === endpoint) return json({ id: 'video_456', status: 'queued' })
+    if (url === `${endpoint}/video_456`) return json({ id: 'video_456', status: 'completed', video_url: videoUrl })
+    assert.equal(url, videoUrl)
+    return new Response(MP4, { headers: { 'Content-Type': 'video/mp4' } })
+  }, { getProviders: () => config })
+
+  await video.submit(request({ id: 'openai-direct', model: ENDPOINT_MODEL, duration: 8, sourceDataUrl: undefined }))
+  await video.processJobNow('openai-direct')
+  await video.processJobNow('openai-direct')
+  const [job] = await video.list()
+  assert.equal(job.status, 'success')
+  assert.deepEqual(calls, [endpoint, `${endpoint}/video_456`, videoUrl])
+  assert.deepEqual(await fs.readFile(storagePath(userData, 'assets', 'openai-direct.mp4')), MP4)
+})
+
+test('New API reads gateway-hosted video artifacts and will not poll a different provider URL after a settings change', async context => {
+  const userData = await tempUserData(context)
+  const baseUrl = 'http://127.0.0.1:3000/v1'
+  const config = providers(baseUrl)
+  const provider = config.providers[0]
+  provider.videoAdapter = 'new-api'
+  const calls = []
+  const video = service(userData, async (url, init) => {
+    calls.push(url)
+    assert.equal(new Headers(init.headers).get('authorization'), `Bearer ${API_KEY}`)
+    if (init.method === 'POST') {
+      assert.equal(url, `${baseUrl}/video/generations`)
+      return json({ code: 'success', data: { task_id: 'task-plugin' } })
+    }
+    if (url.endsWith('/generations/task-plugin')) return json({ task_id: 'task-plugin', status: 'completed' })
+    if (url.endsWith('/task-plugin/artifacts')) return json({ artifacts: [{ type: 'video', content_url: '/v1/tasks/task-plugin/artifacts/result/content' }] })
+    assert.equal(url, `${baseUrl}/tasks/task-plugin/artifacts/result/content`)
+    return new Response(MP4, { headers: { 'Content-Type': 'video/mp4' } })
+  }, { getProviders: () => config })
+  await video.submit(request({ sourceDataUrl: undefined }))
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  assert.equal((await video.list())[0].status, 'success')
+  assert.equal(calls.length, 4)
+
+  await video.submit(request({ id: 'different-url', sourceDataUrl: undefined }))
+  await video.processJobNow('different-url')
+  provider.baseUrl = 'https://new-provider.example/v1'
+  await video.processJobNow('different-url')
+  const failed = (await video.list()).find(job => job.id === 'different-url')
+  assert.equal(failed.status, 'error')
+  assert.match(failed.error, /provider URL or protocol changed/)
+  assert.equal(calls.length, 5)
+})
+
 test('submit persists and returns immediately without waiting for Ark', async () => {
   const userData = await tempUserData()
   try {

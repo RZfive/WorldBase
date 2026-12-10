@@ -765,6 +765,8 @@ interface AIProviderConfig {
     /** Levels the user allows for this model (multi-pick in settings). */
     allowedReasoningEfforts?: string[]
   }>
+  videoAdapter?: import('./shared/generation-models.js').VideoGenerationAdapter
+  audioAdapter?: import('./shared/generation-models.js').AudioGenerationAdapter
   activeModel: string
   enableThinking?: boolean
   templateId?: string

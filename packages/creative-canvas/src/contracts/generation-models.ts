@@ -8,6 +8,9 @@ export interface GenerationCapabilities {
   audioGeneration?: boolean
 }
 
+export type VideoGenerationAdapter = 'ark' | 'new-api' | 'openai-compatible'
+export type AudioGenerationAdapter = 'openai-speech' | 'new-api'
+
 export interface GenerationProvider {
   id: string
   name: string
@@ -15,6 +18,8 @@ export interface GenerationProvider {
   baseUrl?: string
   apiProtocol?: string
   modelCapabilities?: Record<string, GenerationCapabilities>
+  videoAdapter?: VideoGenerationAdapter
+  audioAdapter?: AudioGenerationAdapter
 }
 
 export const GENERATION_CAPABILITIES = ['imageGeneration', 'imageEditing', 'videoGeneration', 'audioGeneration'] as const
@@ -59,15 +64,53 @@ export function isArkVideoBaseUrl (baseUrl: string): boolean {
   } catch { return false }
 }
 
+export function resolveVideoGenerationAdapter (value: unknown, baseUrl?: string): VideoGenerationAdapter | undefined {
+  if (value === 'ark' || value === 'new-api' || value === 'openai-compatible') return value
+  return baseUrl && isArkVideoBaseUrl(baseUrl) ? 'ark' : undefined
+}
+
+export function normalizeAudioGenerationAdapter (value: unknown): AudioGenerationAdapter | undefined {
+  if (value === 'new-api') return value
+  if (value === 'openai-speech' || value === 'openai-compatible') return 'openai-speech'
+}
+
+export function resolveAudioGenerationAdapter (value: unknown, chatProtocol?: string): AudioGenerationAdapter | undefined {
+  return normalizeAudioGenerationAdapter(value) ?? (chatProtocol === 'anthropic' ? undefined : 'openai-speech')
+}
+
+export function generationApiBaseUrl (baseUrl: string): URL | undefined {
+  try {
+    const url = new URL(baseUrl.trim())
+    const localhost = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && localhost)) ||
+        url.username || url.password || url.search || url.hash) return undefined
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/v1'
+    return url
+  } catch { return undefined }
+}
+
 export function supportsGeneration (provider: GenerationProvider, model: string, capability: GenerationCapability): boolean {
   if (!hasGenerationCapability(model, capability, provider.modelCapabilities?.[model])) return false
-  if (capability === 'videoGeneration' && provider.baseUrl) return isArkVideoBaseUrl(provider.baseUrl)
-  return capability !== 'audioGeneration' || provider.apiProtocol !== 'anthropic'
+  if (capability === 'videoGeneration' && provider.baseUrl) {
+    const adapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
+    return adapter === 'ark' ? isArkVideoBaseUrl(provider.baseUrl) : Boolean(adapter && generationApiBaseUrl(provider.baseUrl))
+  }
+  if (capability === 'audioGeneration') {
+    return Boolean(resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol) &&
+      (!provider.baseUrl || generationApiBaseUrl(provider.baseUrl)))
+  }
+  return true
 }
 
 export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability) {
-  return providers.flatMap(provider => provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => ({
-    providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`,
-    ...(capability === 'videoGeneration' ? { videoReferenceInput: supportsVideoReferenceInput(model, provider.modelCapabilities?.[model]) } : {})
-  })))
+  return providers.flatMap(provider => {
+    const videoAdapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
+    return provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => ({
+      providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`,
+      ...(capability === 'videoGeneration' ? {
+        videoAdapter,
+        videoReferenceInput: (!videoAdapter || videoAdapter === 'ark') && supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
+      } : {})
+    }))
+  })
 }

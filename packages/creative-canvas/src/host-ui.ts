@@ -3,20 +3,14 @@ import type { Component, InjectionKey } from 'vue'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from './contracts/creative-canvas-agent'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
-import type { GenerationCapabilities } from './contracts/generation-models'
+import type { GenerationProvider } from './contracts/generation-models'
 import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageLibraryQuery, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from './contracts/image-studio-types'
 
 export type { StudioLanguageModelOption, StudioModelOption } from './ui/image-studio-utils'
 export type { CanvasConversationTurn } from './document'
 
-export interface CanvasProviderOption {
-  id: string
-  name: string
-  models: string[]
+export interface CanvasProviderOption extends GenerationProvider {
   activeModel: string
-  baseUrl?: string
-  apiProtocol?: string
-  modelCapabilities?: Record<string, GenerationCapabilities>
 }
 
 export interface CanvasProvidersConfig {

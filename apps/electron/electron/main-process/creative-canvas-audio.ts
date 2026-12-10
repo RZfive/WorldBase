@@ -5,8 +5,8 @@ import {
   CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT,
   STUDIO_SPEECH_VOICES
 } from '../../src/shared/creative-canvas-audio.js'
-import { hasGenerationCapability } from '../../src/shared/generation-models.js'
-import type { GenerationCapabilities } from '../../src/shared/generation-models.js'
+import { generationApiBaseUrl, hasGenerationCapability, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
+import type { AudioGenerationAdapter, GenerationCapabilities } from '../../src/shared/generation-models.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioGeneration, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 
 const ASSET_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -20,17 +20,16 @@ interface SpeechProvider {
   apiKey: string
   models: string[]
   apiProtocol?: string
+  audioAdapter?: AudioGenerationAdapter
   modelCapabilities?: Record<string, GenerationCapabilities>
 }
 
 export function studioSpeechEndpoint (baseUrl: string) {
-  const url = new URL(baseUrl)
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) || url.username || url.password || url.search || url.hash) {
+  const url = generationApiBaseUrl(baseUrl)
+  if (!url) {
     throw new Error('Use an HTTPS provider URL or a local HTTP provider for speech.')
   }
-  const prefix = url.pathname.replace(/\/+$/, '')
-  url.pathname = `${prefix || '/v1'}/audio/speech`
+  url.pathname += '/audio/speech'
   return url
 }
 
@@ -42,13 +41,17 @@ export function validateSpeechRequest (raw: unknown, providers: SpeechProvider[]
     throw new Error(`Narration must be between 1 and ${STUDIO_SPEECH_TEXT_LIMIT} characters.`)
   }
   if (!request.voice || !STUDIO_SPEECH_VOICES.includes(request.voice)) throw new Error('Select a supported voice.')
-  const provider = providers.find(item => item.id === request.providerId && item.models.includes(request.model!) && item.apiProtocol !== 'anthropic')
-  if (!provider?.apiKey.trim()) throw new Error('Configure an OpenAI-compatible speech provider and API key.')
+  const model = request.model
+  const provider = providers.find(item => item.id === request.providerId && item.models.includes(model))
+  const apiKey = provider?.apiKey?.trim()
+  if (!provider || !apiKey || /\s/.test(apiKey)) throw new Error('Configure a speech provider and API key.')
+  const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+  if (!adapter) throw new Error('Select a speech protocol in provider settings.')
   if (!hasGenerationCapability(request.model, 'audioGeneration', provider.modelCapabilities?.[request.model])) throw new Error('Enable audio generation for this model in provider settings.')
   return {
     id: request.id, providerId: provider.id, text: request.text.trim(), model: request.model, voice: request.voice,
     title: typeof request.title === 'string' ? request.title.trim().slice(0, 160) : '',
-    url: studioSpeechEndpoint(provider.baseUrl), apiKey: provider.apiKey.trim()
+    adapter, url: studioSpeechEndpoint(provider.baseUrl), apiKey
   }
 }
 
@@ -65,7 +68,8 @@ export async function synthesizeSpeech (request: ReturnType<typeof validateSpeec
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
-    throw new Error(`Speech generation failed (HTTP ${response.status}).`)
+    const service = request.adapter === 'new-api' ? 'New API speech' : 'Speech'
+    throw new Error(`${service} generation failed (HTTP ${response.status}).`)
   }
   if (!response.body) throw new Error('The speech provider returned an empty response.')
   const reader = response.body.getReader()

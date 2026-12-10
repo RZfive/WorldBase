@@ -57,8 +57,8 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
       return {
         activeProviderId,
         enabledProviderIds,
-        providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities }) => ({
-          id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities,
+        providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
+          id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter,
         })),
       }
     }

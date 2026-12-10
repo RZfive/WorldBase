@@ -199,20 +199,20 @@ try {
       `Timed out: ${expression}\n${await evaluate("document.body.innerText.slice(0,1800)")}`,
     );
   };
-  const clickElement = async (expression, scroll = true) => {
+  const clickElement = async (expression, scroll = true, button = "left") => {
     const point = await evaluate(
       `(() => { const element = (${expression}); ${scroll ? "element.scrollIntoView({ block: 'center' });" : ''} const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`,
     );
     await call("Input.dispatchMouseEvent", {
       type: "mousePressed",
       ...point,
-      button: "left",
+      button,
       clickCount: 1,
     });
     await call("Input.dispatchMouseEvent", {
       type: "mouseReleased",
       ...point,
-      button: "left",
+      button,
       clickCount: 1,
     });
   };
@@ -861,8 +861,17 @@ try {
     };
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6iQAAAAASUVORK5CYII=';
     const legacyAudio = { id: 'legacy-audio', title: '旧版配音', src: 'creative-audio://asset/legacy-audio' };
-    const media = window.__quickMedia = { requests: {}, counts: { image: 0, video: 0, audio: 0 }, images: [image], videos: [], audio: [legacyAudio] };
+    const folderName = '画布测试文件夹';
+    let folders = [{ name: folderName, count: 1, coverThumbUrls: [thumb] }];
+    const media = window.__quickMedia = { requests: {}, counts: { image: 0, video: 0, audio: 0 }, images: [{ ...image, folder: folderName }], videos: [], audio: [legacyAudio] };
     window.electronAPI.queryImageLibrary = async () => ({ nextOffset: null, items: media.images });
+    window.electronAPI.listImageLibraryFolders = async () => folders;
+    window.electronAPI.deleteImageLibraryFolder = async name => {
+      if (name !== folderName) return { updated: 0 };
+      folders = [];
+      media.images = [image];
+      return { updated: 1 };
+    };
     window.electronAPI.getImageLibraryData = async id => id === image.id ? { dataUrl: png } : null;
     window.electronAPI.generateStudioImage = async request => {
       media.counts.image++;
@@ -930,6 +939,20 @@ try {
   await clickElement("document.querySelector('.studio-tabs [data-view=materials]')");
   await waitFor("document.querySelector('.studio-tabs [data-view=materials]').getAttribute('aria-pressed') === 'true'");
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-tabs [data-view]')].map(tab => tab.dataset.view)"), ['projects', 'materials', 'quick']);
+  const studioFolder = "document.querySelector('.canvas-assets .lib-folder-card')";
+  const deleteStudioFolder = "[...document.querySelectorAll('.lib-menu button')].find(button => button.textContent.trim() === '删除文件夹')";
+  await waitFor(studioFolder);
+  await clickElement(studioFolder, true, "right");
+  await waitFor(deleteStudioFolder);
+  await evaluate(`(() => {
+    const confirm = window.confirm;
+    window.confirm = message => {
+      window.confirm = confirm;
+      return message.includes('画布测试文件夹');
+    };
+  })()`);
+  await clickElement(deleteStudioFolder);
+  await waitFor(`!${studioFolder}`);
   await waitFor("Boolean(document.querySelector('.canvas-assets .lib-card img') && document.querySelector('.canvas-assets .lib-breadcrumb [aria-pressed=true]'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-assets .lib-import, .canvas-assets .lib-add-canvas'))"), false);
   await clickElement("document.querySelector('.canvas-assets .lib-card')");

@@ -43,6 +43,21 @@ test('speech persists a playable asset and supports byte ranges without double s
   assert.equal((await reloaded.serve(new Request('creative-audio://asset/invalid'))).status, 404)
 })
 
+test('New API speech uses the configured gateway key independently of the chat protocol', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const gateway = { ...provider, baseUrl: 'http://localhost:3000/proxy/v1', apiProtocol: 'anthropic', audioAdapter: 'new-api' }
+  const service = createStudioAudioService(folder, () => [gateway], async (url, options) => {
+    assert.equal(String(url), 'http://localhost:3000/proxy/v1/audio/speech')
+    assert.equal(new Headers(options.headers).get('authorization'), `Bearer ${provider.apiKey}`)
+    assert.deepEqual(JSON.parse(options.body), { model: request.model, input: request.text, voice: request.voice, response_format: 'mp3' })
+    return new Response(bytes)
+  })
+  const asset = await service.generate(request)
+  assert.equal(asset.id, id)
+  assert.throws(() => validateSpeechRequest(request, [{ ...gateway, audioAdapter: undefined }]), /Select a speech protocol/)
+})
+
 test('older title-only speech remains available without inferred generation settings', async t => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
   t.after(() => fs.rm(folder, { recursive: true, force: true }))

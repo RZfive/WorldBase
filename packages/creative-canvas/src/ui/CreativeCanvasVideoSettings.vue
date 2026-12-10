@@ -2,7 +2,7 @@
 import { computed, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  VIDEO_INPUT_MODES,
+  OPENAI_VIDEO_DURATIONS, VIDEO_INPUT_MODES,
   VIDEO_MIN_DURATION,
   VIDEO_RATIOS,
   VIDEO_RESOLUTIONS,
@@ -107,10 +107,13 @@ const frameFields = computed(() => [
 const images = computed(() => props.nodes.filter(node => node.kind === 'image'))
 const imageById = computed(() => new Map(images.value.map(node => [node.id, node])))
 const selectedModel = computed(() => props.models.find(option => option.value === draft.model))
+const videoAdapter = computed(() => selectedModel.value?.videoAdapter)
+const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
+const usesArkVideo = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
 const imageReferenceLimit = computed(() => maxVideoReferenceImages(selectedModel.value?.model ?? ''))
 const videoReferenceLimit = computed(() => maxVideoReferenceVideos(selectedModel.value?.model ?? ''))
-const durationLimit = computed(() => maxVideoDuration(selectedModel.value?.model ?? ''))
-const supportsOmniTaskType = computed(() => supportsOmniReferenceTaskType(selectedModel.value?.model ?? ''))
+const durationLimit = computed(() => maxVideoDuration(selectedModel.value?.model ?? '', videoAdapter.value))
+const supportsOmniTaskType = computed(() => usesArkVideo.value && supportsOmniReferenceTaskType(selectedModel.value?.model ?? ''))
 const referenceTaskType = computed({
   get: () => draft.settings.referenceTaskType ?? 'auto',
   set: (value: NonNullable<CanvasVideoSettings['referenceTaskType']>) => {
@@ -119,7 +122,8 @@ const referenceTaskType = computed({
     if (value === 'edit' || value === 'extend') draft.settings.ratio = 'adaptive'
   }
 })
-const durationChoices = computed(() => Array.from({ length: durationLimit.value - VIDEO_MIN_DURATION + 1 }, (_, index) => index + VIDEO_MIN_DURATION))
+const durationChoices = computed(() => usesOpenAiVideo.value ? OPENAI_VIDEO_DURATIONS :
+  Array.from({ length: durationLimit.value - VIDEO_MIN_DURATION + 1 }, (_, index) => index + VIDEO_MIN_DURATION))
 const referenceToAdd = ref('')
 const unusedImages = computed(() => images.value.filter(node => !draft.referenceIds.includes(node.id)))
 const canPickReference = computed(() => draft.referenceIds.length < imageReferenceLimit.value && unusedImages.value.length > 0)
@@ -129,29 +133,39 @@ const compatibleVideoReferences = computed(() => (props.referenceVideos ?? []).f
 const availableVideoReferences = computed(() => compatibleVideoReferences.value.filter(item => !draft.videoReferenceIds.includes(item.id)))
 const canAddVideoReference = computed(() => Boolean(selectedModel.value?.videoReferenceInput && availableVideoReferences.value.some(item => item.id === videoReferenceToAdd.value) && draft.videoReferenceIds.length < videoReferenceLimit.value))
 const modelIsEndpoint = computed(() => /^ep-/i.test(selectedModel.value?.model ?? ''))
-const showNativeAudio = computed(() => modelIsEndpoint.value || /seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(selectedModel.value?.model ?? ''))
+const showNativeAudio = computed(() => usesArkVideo.value && (modelIsEndpoint.value || /seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(selectedModel.value?.model ?? '')))
+
+watch(usesOpenAiVideo, (enabled) => {
+  if (!enabled) return
+  if (!OPENAI_VIDEO_DURATIONS.some(duration => duration === draft.settings.duration)) draft.settings.duration = OPENAI_VIDEO_DURATIONS[0]
+  if (draft.settings.ratio !== '16:9' && draft.settings.ratio !== '9:16') draft.settings.ratio = undefined
+  if (draft.settings.resolution !== '720p') draft.settings.resolution = undefined
+}, { immediate: true })
 
 const validDuration = computed(() => {
   const duration = draft.settings.duration
   if (duration === -1) return supportsOmniTaskType.value
-  return duration !== '' && Number.isInteger(duration) && duration >= VIDEO_MIN_DURATION && duration <= durationLimit.value
+  return duration !== '' && durationChoices.value.some(choice => choice === duration)
 })
 const validSeed = computed(() => {
   const seed = draft.settings.seed
-  return seed === '' || (Number.isInteger(seed) && seed >= -1 && seed <= MAX_SEED)
+  return usesOpenAiVideo.value || seed === '' || (Number.isInteger(seed) && seed >= -1 && seed <= MAX_SEED)
 })
 const ratioOptions = computed(() => supportsOmniTaskType.value && ['edit', 'extend'].includes(referenceTaskType.value)
   ? VIDEO_RATIOS.filter(ratio => ratio === 'adaptive')
-  : VIDEO_RATIOS)
+  : VIDEO_RATIOS.filter(ratio => !usesOpenAiVideo.value || ratio === '16:9' || ratio === '9:16'))
 const settings = computed(() => normalizeVideoSettings({
   ...draft.settings,
   referenceTaskType: draft.settings.mode === 'video-references' && supportsOmniTaskType.value ? referenceTaskType.value : undefined,
-  seed: draft.settings.seed === '' ? undefined : draft.settings.seed,
+  seed: usesOpenAiVideo.value || draft.settings.seed === '' ? undefined : draft.settings.seed,
   generateAudio: showNativeAudio.value ? draft.settings.generateAudio : undefined
 }))
 
 const settingsIssue = computed(() => {
-  if (!validDuration.value) return say(`所选模型时长须为自动或 ${VIDEO_MIN_DURATION} 至 ${durationLimit.value} 秒之间的整数。`, `Enter automatic duration or a whole duration from ${VIDEO_MIN_DURATION} to ${durationLimit.value} seconds for this model.`)
+  if (!validDuration.value) {
+    return usesOpenAiVideo.value ? say('请选择 4、8 或 12 秒。', 'Choose 4, 8 or 12 seconds.')
+      : say(`请选择 ${VIDEO_MIN_DURATION} 至 ${durationLimit.value} 秒的时长。`, `Choose a duration from ${VIDEO_MIN_DURATION} to ${durationLimit.value} seconds.`)
+  }
   if (!validSeed.value) return say(`种子须为空或为 −1 至 ${MAX_SEED} 之间的整数。`, `Leave the seed blank or enter a whole number from −1 to ${MAX_SEED}.`)
   if ((draft.settings.mode === 'references' || draft.settings.mode === 'video-references') && draft.referenceIds.length > imageReferenceLimit.value) {
     return say(`所选模型最多支持 ${imageReferenceLimit.value} 张参考图。`, `The selected model accepts up to ${imageReferenceLimit.value} reference images.`)
@@ -164,7 +178,7 @@ const settingsIssue = computed(() => {
   return ''
 })
 const submitIssue = computed(() => {
-  if (!props.models.length) return say('请在「供应商 → 生成模型」中配置视频模型。', 'Configure a video model under Provider → Generation models.')
+  if (!props.models.length) return say('请在「供应商 → 视频」中配置视频模型。', 'Configure a video model under Provider → Video.')
   if (!selectedModel.value) return say('请选择视频模型。', 'Choose a video model.')
   if (draft.settings.mode === 'video-references' && !selectedModel.value.videoReferenceInput) return say('所选模型未启用视频参考输入。', 'Video-reference input is not enabled for the selected model.')
   const compatibility = settings.value && videoModelIssue(selectedModel.value.model, {
@@ -172,6 +186,7 @@ const submitIssue = computed(() => {
     referenceImageCount: draft.referenceIds.length,
     referenceVideoCount: draft.videoReferenceIds.length,
     supportsVideoReferenceInput: selectedModel.value.videoReferenceInput,
+    videoAdapter: videoAdapter.value,
   })
   if (compatibility) return say(`所选模型不支持这组参数。${compatibility}`, compatibility)
   const prompt = draft.prompt.trim()
@@ -248,7 +263,8 @@ function emitForm (event: 'save' | 'submit') {
         <legend>{{ say('输入模式', 'Input mode') }}</legend>
         <div class="mode-options">
           <label v-for="mode in VIDEO_INPUT_MODES" :key="mode">
-            <UiRadio as-child><input v-model="draft.settings.mode" type="radio" :name="`${titleId}-mode`" :value="mode"></UiRadio>
+            <UiRadio as-child><input v-model="draft.settings.mode" type="radio" :name="`${titleId}-mode`" :value="mode"
+              :disabled="!usesArkVideo && (mode === 'references' || mode === 'video-references')"></UiRadio>
             {{ modeCopy[mode].label }}
           </label>
         </div>
@@ -259,12 +275,12 @@ function emitForm (event: 'save' | 'submit') {
         <div v-for="frame in frameFields" :key="frame.field" class="frame-field">
           <label class="field">
             <span>{{ frame.label }}</span>
-            <UiNativeSelect as-child><select v-model="draft[frame.field]">
+            <UiNativeSelect as-child><select v-model="draft[frame.field]" :disabled="frame.field === 'lastFrameId' && !usesArkVideo && !draft.lastFrameId">
               <option value="">{{ frame.empty }}</option>
               <option v-if="draft[frame.field] && !imageById.has(draft[frame.field])" :value="draft[frame.field]" disabled>
                 {{ say('图片不可用', 'Image unavailable') }}
               </option>
-              <option v-for="image in images" :key="image.id" :value="image.id">{{ image.title }}</option>
+              <option v-for="image in images" :key="image.id" :value="image.id" :disabled="frame.field === 'lastFrameId' && !usesArkVideo">{{ image.title }}</option>
             </select></UiNativeSelect>
           </label>
           <img v-if="imageById.get(draft[frame.field])?.src" class="frame-preview" :src="imageById.get(draft[frame.field])?.src" alt="" decoding="async">
@@ -375,7 +391,7 @@ function emitForm (event: 'save' | 'submit') {
           <span>{{ say('分辨率', 'Resolution') }}</span>
           <UiNativeSelect as-child><select v-model="draft.settings.resolution">
             <option :value="undefined">{{ say('模型默认', 'Model default') }}</option>
-            <option v-for="resolution in VIDEO_RESOLUTIONS" :key="resolution" :value="resolution">{{ resolution }}</option>
+            <option v-for="resolution in VIDEO_RESOLUTIONS" :key="resolution" :value="resolution" :disabled="usesOpenAiVideo && resolution !== '720p'">{{ resolution }}</option>
           </select></UiNativeSelect>
         </label>
         <label class="field">
@@ -394,7 +410,7 @@ function emitForm (event: 'save' | 'submit') {
             <option value="extend">{{ say('续写原视频', 'Extend source video') }}</option>
           </select></UiNativeSelect>
         </label>
-        <label class="field">
+        <label v-if="!usesOpenAiVideo" class="field">
           <span>{{ say('随机种子', 'Seed') }}</span>
           <UiInput as-child><input v-model.number="draft.settings.seed" type="number" step="1" min="-1" :max="MAX_SEED" :aria-invalid="!validSeed" :placeholder="say('模型默认', 'Model default')"></UiInput>
         </label>

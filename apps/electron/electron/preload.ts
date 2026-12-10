@@ -208,6 +208,8 @@ interface AIProvider {
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
     allowedReasoningEfforts?: string[]
   }>
+  videoAdapter?: import('../src/shared/generation-models.js').VideoGenerationAdapter
+  audioAdapter?: import('../src/shared/generation-models.js').AudioGenerationAdapter
   activeModel: string
   enableThinking?: boolean
   temperature?: number

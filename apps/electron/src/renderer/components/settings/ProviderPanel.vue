@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import UiIcon from '../ui/icon/UiIcon.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import UiSwitch from '../ui/switch/Switch.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ModelPricing } from '../../../main/ai-harness/cost-tracker'
@@ -18,10 +18,14 @@ import {
   type ProviderTemplateLinks
 } from '../../../shared/provider-templates'
 import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS } from '../../../shared/reasoning-effort'
-import { GENERATION_CAPABILITIES, hasGenerationCapability, isGenerationModel, isLanguageModel, languageModels, supportsVideoReferenceInput } from '../../../shared/generation-models'
-import type { GenerationCapabilities, GenerationCapability } from '../../../shared/generation-models'
+import { hasGenerationCapability, isGenerationModel, isLanguageModel, languageModels, resolveAudioGenerationAdapter, resolveVideoGenerationAdapter, supportsVideoReferenceInput } from '../../../shared/generation-models'
+import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter } from '../../../shared/generation-models'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
 import EffortLevelSelect from './EffortLevelSelect.vue'
+import Tabs from '../ui/tabs/Tabs.vue'
+import TabsContent from '../ui/tabs/TabsContent.vue'
+import TabsList from '../ui/tabs/TabsList.vue'
+import TabsTrigger from '../ui/tabs/TabsTrigger.vue'
 
 const props = defineProps<{
   /** Template id to open straight into "use this template"; consumed once. */
@@ -66,6 +70,8 @@ interface AIProvider {
      *  set. A partial pick narrows the clamp domain. */
     allowedReasoningEfforts?: string[]
   }>
+  videoAdapter?: VideoGenerationAdapter
+  audioAdapter?: AudioGenerationAdapter
   activeModel: string
   /** Embedding model catalog for semantic memory; separate from chat models. */
   embeddingModels?: ProviderEmbeddingModelRow[]
@@ -111,6 +117,7 @@ const providers = ref<AIProvider[]>([])
 const defaultProviderId = ref('')
 const enabledProviderIds = ref<string[]>([])
 const budgetLimit = ref('')
+const editBudgetLimit = ref('')
 const saving = ref(false)
 const statusMsg = ref('')
 const showKey = ref<Record<string, boolean>>({})
@@ -119,19 +126,43 @@ const newEmbeddingDimensionsInput = ref('')
 const embeddingTestState = ref<Record<string, { running: boolean; ok?: boolean; dimensions?: number; latencyMs?: number; error?: string }>>({})
 const searchQuery = ref('')
 const selectedProviderId = ref('')
+const selectedProvider = computed(() => providers.value.find(provider => provider.id === selectedProviderId.value) ?? null)
 const editing = ref(false)
 const editDraft = ref<AIProvider | null>(null)
-const generationModelName = ref('')
-const generationModelKind = ref<GenerationCapability>('imageGeneration')
+const currentProvider = computed(() => editDraft.value ?? selectedProvider.value)
+const GENERATION_SERVICE_BY_SECTION = { image: 'imageGeneration', video: 'videoGeneration', audio: 'audioGeneration' } as const
+type GenerationSection = keyof typeof GENERATION_SERVICE_BY_SECTION
+type GenerationServiceCapability = (typeof GENERATION_SERVICE_BY_SECTION)[GenerationSection]
+type EditorSection = 'language' | 'embedding' | GenerationSection
+const editorSection = ref<EditorSection>('language')
+const generationModelNames = reactive<Record<GenerationServiceCapability, string>>({ imageGeneration: '', videoGeneration: '', audioGeneration: '' })
+const IMAGE_CAPABILITIES = ['imageGeneration', 'imageEditing'] as const
 const mediaLabel = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
+const modelSections = computed(() => [
+  { id: 'language', label: mediaLabel('对话', 'Chat'), count: chatModelRows.value.length },
+  { id: 'image', label: mediaLabel('图片生成', 'Images'), count: imageModelRows.value.length },
+  { id: 'embedding', label: 'Embedding', count: embeddingModelRows.value.length },
+  { id: 'video', label: mediaLabel('视频', 'Video'), count: videoModelRows.value.length },
+  { id: 'audio', label: mediaLabel('音频', 'Audio'), count: audioModelRows.value.length }
+] as const)
 const visionUnderstandingLabel = computed(() => mediaLabel('视觉理解', 'Vision understanding'))
 const videoReferenceInputLabel = computed(() => mediaLabel('视频参考输入', 'Video reference input'))
-const draftModelSettingsRows = computed(() => editDraft.value ? modelSettingsRows(editDraft.value) : [])
-const generationModelRows = computed(() => editDraft.value?.models.flatMap((model, index) => {
-  const capabilities = editDraft.value?.modelCapabilities?.[model]
-  return isGenerationModel(model, capabilities) ? [{ model, index, videoReferenceInput: videoReferenceInputState(model, capabilities) }] : []
-}) ?? [])
+const chatModelRows = computed(() => currentProvider.value ? modelSettingsRows(currentProvider.value) : [])
+const imageModelRows = computed(() => currentProvider.value ? generationModelRowsFor(currentProvider.value, 'imageGeneration') : [])
+const videoModelRows = computed(() => currentProvider.value ? generationModelRowsFor(currentProvider.value, 'videoGeneration') : [])
+const audioModelRows = computed(() => currentProvider.value ? generationModelRowsFor(currentProvider.value, 'audioGeneration') : [])
+const embeddingModelRows = computed(() => currentProvider.value?.embeddingModels ?? [])
 const languageOptions = computed(() => editDraft.value ? languageModels(editDraft.value) : [])
+const draftVideoAdapter = computed(() => resolveVideoGenerationAdapter(editDraft.value?.videoAdapter, editDraft.value?.baseUrl))
+const draftAudioAdapter = computed(() => resolveAudioGenerationAdapter(editDraft.value?.audioAdapter, editDraft.value?.apiProtocol || editDraft.value?.detectedApiProtocol))
+const draftModelSections = computed(() => [
+  { id: 'language', service: 'language', rows: chatModelRows.value },
+  { id: 'image', service: 'imageGeneration', rows: imageModelRows.value }
+] as const)
+const draftMediaSections = computed(() => [
+  { id: 'video', capability: 'videoGeneration', rows: videoModelRows.value },
+  { id: 'audio', capability: 'audioGeneration', rows: audioModelRows.value }
+] as const)
 
 function videoReferenceInputState (model: string, capabilities?: GenerationCapabilities): boolean | undefined {
   if (hasGenerationCapability(model, 'videoGeneration', capabilities)) return supportsVideoReferenceInput(model, capabilities)
@@ -140,8 +171,25 @@ function videoReferenceInputState (model: string, capabilities?: GenerationCapab
 function modelSettingsRows (provider: AIProvider) {
   return provider.models.flatMap((model, index) => {
     const capabilities = provider.modelCapabilities?.[model]
-    return isLanguageModel(model, capabilities) || !isGenerationModel(model, capabilities) ? [{ model, index }] : []
+    return isLanguageModel(model, capabilities) || !isGenerationModel(model, capabilities)
+      ? [{ model, index }]
+      : []
   })
+}
+
+function generationModelRowsFor (provider: AIProvider, capability: GenerationServiceCapability) {
+  return provider.models.flatMap((model, index) => {
+    const capabilities = provider.modelCapabilities?.[model]
+    return isModelInGenerationService(model, capability, capabilities)
+      ? [{ model, index, videoReferenceInput: capability === 'videoGeneration' ? videoReferenceInputState(model, capabilities) : undefined }]
+      : []
+  })
+}
+
+function isModelInGenerationService (model: string, capability: GenerationServiceCapability, capabilities?: GenerationCapabilities): boolean {
+  return capability === 'imageGeneration'
+    ? IMAGE_CAPABILITIES.some(imageCapability => hasGenerationCapability(model, imageCapability, capabilities))
+    : hasGenerationCapability(model, capability, capabilities)
 }
 
 function capabilityLabel (capability: GenerationCapability) {
@@ -149,6 +197,7 @@ function capabilityLabel (capability: GenerationCapability) {
   if (capability === 'audioGeneration') return mediaLabel('音频生成', 'Audio generation')
   return t(`settings.provider.${capability}`)
 }
+
 const remoteModels = ref<string[]>([])
 // Per-model declarations from the last catalog fetch (reasoning effort
 // levels, context window); merged into the draft when models are added so
@@ -264,6 +313,8 @@ function useTemplate (template: ProviderTemplate) {
   }
   selectedTemplateId.value = ''
   selectedProviderId.value = id
+  editorSection.value = 'language'
+  editBudgetLimit.value = budgetLimit.value
   editing.value = true
   resetRemoteModels()
   window.setTimeout(() => keyInputRef.value?.focus(), 0)
@@ -350,29 +401,108 @@ const filteredProviders = computed(() => {
   })
 })
 
-const selectedProvider = computed(() => {
-  return providers.value.find(provider => provider.id === selectedProviderId.value) ?? null
+watch(selectedProviderId, () => {
+  if (!editing.value) editorSection.value = modelSections.value.find(section => section.count > 0)?.id ?? 'language'
 })
-const selectedModelSettingsRows = computed(() => selectedProvider.value ? modelSettingsRows(selectedProvider.value) : [])
 
-const editingProviderLabel = computed(() => {
-  if (!editDraft.value) return t('settings.provider.addProvider')
-  return providers.value.some(provider => provider.id === editDraft.value!.id)
-    ? t('settings.provider.editProvider')
-    : t('settings.provider.addProvider')
+const videoAdapterLabels = computed<Record<VideoGenerationAdapter, string>>(() => ({
+  ark: mediaLabel('火山方舟 / BytePlus Ark', 'Volcengine / BytePlus Ark'),
+  'new-api': 'New API',
+  'openai-compatible': mediaLabel('OpenAI 兼容视频', 'OpenAI-compatible video')
+}))
+const audioAdapterLabels = computed<Record<AudioGenerationAdapter, string>>(() => ({
+  'openai-speech': mediaLabel('OpenAI 兼容语音', 'OpenAI-compatible speech'),
+  'new-api': mediaLabel('New API 语音', 'New API speech')
+}))
+
+const overviewProtocol = computed(() => {
+  const provider = selectedProvider.value
+  if (!provider) return null
+  if (editorSection.value === 'video') {
+    const adapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
+    return { label: mediaLabel('视频接口协议', 'Video API protocol'), value: adapter ? videoAdapterLabels.value[adapter] : '—' }
+  }
+  if (editorSection.value === 'audio') {
+    const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol || provider.detectedApiProtocol)
+    return { label: mediaLabel('音频接口协议', 'Audio API protocol'), value: adapter ? audioAdapterLabels.value[adapter] : '—' }
+  }
+  return null
+})
+
+const overviewModels = computed(() => {
+  const provider = selectedProvider.value
+  if (!provider || editing.value) return []
+  const section = editorSection.value
+  if (section === 'embedding') {
+    return embeddingModelRows.value.map(row => ({
+      name: row.id,
+      isDefault: false,
+      tags: [],
+      fields: [
+        { label: t('settings.provider.embeddingDimensions'), value: row.dimensions?.toLocaleString(locale.value) ?? mediaLabel('自动', 'Auto') },
+        { label: t('settings.provider.embeddingDistance'), value: row.distance ?? 'cosine' }
+      ]
+    }))
+  }
+
+  const rows = { language: chatModelRows.value, image: imageModelRows.value, video: videoModelRows.value, audio: audioModelRows.value }[section]
+  return rows.map(({ model }) => {
+    const capabilities = provider.modelCapabilities?.[model]
+    const tags: string[] = []
+    if (section === 'image') {
+      for (const capability of IMAGE_CAPABILITIES) {
+        if (hasGenerationCapability(model, capability, capabilities)) tags.push(capabilityLabel(capability))
+      }
+    }
+    if (capabilities?.visionUnderstanding) tags.push(visionUnderstandingLabel.value)
+    if (section !== 'language' && isLanguageModel(model, capabilities)) tags.push(mediaLabel('同时用于对话', 'Also use for chat'))
+    if (section === 'video' && resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl) === 'ark' && videoReferenceInputState(model, capabilities)) {
+      tags.push(videoReferenceInputLabel.value)
+    }
+
+    const fields: { label: string; value: string }[] = []
+    if (section === 'language' || section === 'image') {
+      const pricing = getPricing(provider, model)
+      const supported = declaredReasoningLevelsLabel(provider, model)
+      fields.push(
+        { label: mediaLabel('上下文窗口', 'Context window'), value: formatContextWindow(getCtx(provider, model)) },
+        { label: t('settings.provider.inputPrice'), value: formatPricing(pricing.inputPerMillion) },
+        { label: t('settings.provider.outputPrice'), value: formatPricing(pricing.outputPerMillion) },
+        { label: t('settings.provider.cacheRead'), value: formatPricing(pricing.cacheReadPerMillion) },
+        { label: t('settings.provider.reasoningLevelLabel'), value: formatAllowedEfforts(provider, model) }
+      )
+      if (supported) fields.push({ label: t('settings.provider.reasoningLevelsSupported'), value: supported })
+    }
+    return { name: model, isDefault: section === 'language' && model === provider.activeModel, tags, fields }
+  })
 })
 
 const remoteModelOptions = computed(() => {
-  const configured = new Set(editDraft.value?.models ?? [])
-  return remoteModels.value
-    .filter(model => !configured.has(model))
-    .map(model => ({ value: model, label: model }))
+  if (!editDraft.value) return []
+  const configured = {
+    language: chatModelRows.value.map(row => row.model),
+    image: imageModelRows.value.map(row => row.model),
+    embedding: embeddingModelRows.value.map(row => row.id),
+    video: videoModelRows.value.map(row => row.model),
+    audio: audioModelRows.value.map(row => row.model)
+  }[editorSection.value]
+  const ids = new Set(configured)
+  const catalog = remoteModels.value.length ? remoteModels.value : [...new Set([
+    ...(editDraft.value?.models ?? []), ...embeddingModelRows.value.map(row => row.id)
+  ])]
+  return catalog.filter(model => !ids.has(model)).map(model => ({ value: model, label: model }))
+})
+
+watch(remoteModelOptions, options => {
+  const available = new Set(options.map(option => option.value))
+  selectedRemoteModels.value = selectedRemoteModels.value.filter(model => available.has(model))
 })
 
 /** Trigger text for the remote-model picker; says so when every fetched model is already configured. */
 const remoteModelsPlaceholder = computed(() => {
   if (remoteModelsLoading.value) return t('settings.provider.remoteModelsLoading')
   if (remoteModels.value.length > 0 && remoteModelOptions.value.length === 0) return t('settings.provider.remoteModelsAllAdded')
+  if (!remoteModels.value.length && remoteModelOptions.value.length) return t('settings.provider.configuredModelsPlaceholder')
   return t('settings.provider.remoteModelsPlaceholder')
 })
 
@@ -486,20 +616,8 @@ function applyBatchAllowedEfforts (): void {
 function removeSelectedModels (): void {
   const draft = editDraft.value
   if (!draft || selectedModelNames.value.length === 0) return
-  const doomed = new Set(selectedModelNames.value)
-  const removed = draft.models.filter(model => doomed.has(model))
-  if (removed.length === 0) return
-  draft.models = draft.models.filter(model => !doomed.has(model))
-  if (draft.modelContextWindows) {
-    for (const model of removed) delete draft.modelContextWindows[model]
-  }
-  if (draft.modelPricing) {
-    for (const model of removed) delete draft.modelPricing[model]
-  }
-  if (draft.modelCapabilities) {
-    for (const model of removed) delete draft.modelCapabilities[model]
-  }
-  if (doomed.has(draft.activeModel)) draft.activeModel = draft.models[0] || ''
+  const removed = selectedModelNames.value.filter(model => draft.models.includes(model))
+  for (const model of removed) removeModelFromService(draft.models.indexOf(model), 'language')
   clearModelSelection()
   statusMsg.value = t('settings.provider.batchModelsRemoved', { count: removed.length })
 }
@@ -553,6 +671,11 @@ function confirmRenameModel (index: number): void {
   renamingModelIndex.value = -1
   renamingModelName.value = ''
 }
+
+watch(editorSection, () => {
+  if (renamingModelIndex.value >= 0) confirmRenameModel(renamingModelIndex.value)
+  selectedRemoteModels.value = []
+})
 
 /** v-model target for the per-model effort multi-select; undefined = all. */
 function updateModelAllowedEfforts (model: string, value: string[] | undefined): void {
@@ -675,7 +798,10 @@ async function fetchRemoteModels () {
     remoteModels.value = []
     remoteModelMetadata.value = {}
     selectedRemoteModels.value = []
-    remoteModelsError.value = (err as Error).message
+    const message = (err as Error).message
+    remoteModelsError.value = isArkAgentPlanProvider.value && /Required authenticated query context is missing|requires Volcengine Access Key ID/i.test(message)
+      ? t('settings.provider.catalogAuthRequired')
+      : message
   } finally {
     if (requestId === remoteModelsRequestId) remoteModelsLoading.value = false
   }
@@ -852,6 +978,8 @@ function startAdd () {
   }
   selectedTemplateId.value = ''
   selectedProviderId.value = id
+  editorSection.value = 'language'
+  editBudgetLimit.value = budgetLimit.value
   editing.value = true
   cancelRenameModel()
   cancelModelDraft()
@@ -885,8 +1013,8 @@ function startEdit () {
     modelPricing,
     embeddingModels: (provider.embeddingModels || []).map(row => ({ ...row }))
   }
+  editBudgetLimit.value = budgetLimit.value
   editing.value = true
-  newEmbeddingModelInput.value = ''
   resetRemoteModels()
 }
 
@@ -904,32 +1032,36 @@ function cancelEdit () {
 }
 
 function addModelByName (model: string): boolean {
-  if (!editDraft.value || !model) return false
-  if (editDraft.value.models.includes(model)) {
-    return false
+  const draft = editDraft.value
+  if (!draft || !model || chatModelRows.value.some(row => row.model === model)) return false
+  if (draft.models.includes(model)) {
+    setModelCapability(model, 'languageModel', true)
+  } else {
+    appendModel(draft, model)
+    setModelCapability(model, 'languageModel', true)
+    const metadata = remoteModelMetadata.value[model]
+    const defaultEffort = metadata?.defaultReasoningEffort
+    if (defaultEffort && metadata?.supportedReasoningEfforts.includes(defaultEffort)) {
+      draft.modelCapabilities![model].reasoningEffort = defaultEffort as NonNullable<AIProvider['modelCapabilities']>[string]['reasoningEffort']
+    }
   }
+  return true
+}
 
-  editDraft.value.models.push(model)
-  if (!editDraft.value.modelContextWindows) editDraft.value.modelContextWindows = {}
-  if (!editDraft.value.modelPricing) editDraft.value.modelPricing = {}
-  if (!editDraft.value.modelCapabilities) editDraft.value.modelCapabilities = {}
+function appendModel (draft: AIProvider, model: string) {
+  draft.models.push(model)
+  const contextWindows = draft.modelContextWindows ??= {}
+  const pricing = draft.modelPricing ??= {}
+  const capabilities = draft.modelCapabilities ??= {}
   const metadata = remoteModelMetadata.value[model]
-  editDraft.value.modelContextWindows[model] = metadata?.contextWindow ?? DEFAULT_CONTEXT_WINDOW
-  editDraft.value.modelPricing[model] = getDefaultPricing(model)
-  editDraft.value.modelCapabilities[model] = {
+  contextWindows[model] = metadata?.contextWindow ?? DEFAULT_CONTEXT_WINDOW
+  pricing[model] = getDefaultPricing(model)
+  capabilities[model] = {
     imageGeneration: false,
     imageEditing: false,
     ...(metadata?.supportedReasoningEfforts?.length ? { reasoningEfforts: [...metadata.supportedReasoningEfforts] } : {}),
     ...(metadata?.defaultReasoningEffort ? { defaultReasoningEffort: metadata.defaultReasoningEffort } : {})
   }
-  // When the gateway declares a default level, select it right away (cc-switch
-  // behaviour): the model starts with its own recommended strength.
-  const declaredDefault = metadata?.defaultReasoningEffort
-  if (declaredDefault && metadata?.supportedReasoningEfforts?.includes(declaredDefault)) {
-    editDraft.value.modelCapabilities[model].reasoningEffort = declaredDefault as NonNullable<AIProvider['modelCapabilities']>[string]['reasoningEffort']
-  }
-  if (!editDraft.value.activeModel) editDraft.value.activeModel = model
-  return true
 }
 
 // In-table draft row: one blank, fully editable model row appended to the
@@ -984,60 +1116,85 @@ function confirmModelDraft (): void {
   const draft = editDraft.value
   const name = modelDraft.name.trim()
   if (!draft || !name) return
-  if (draft.models.includes(name)) {
+  if (chatModelRows.value.some(row => row.model === name)) {
     statusMsg.value = t('settings.provider.modelExists')
     return
   }
-  const metadata = remoteModelMetadata.value[name]
-  draft.models.push(name)
-  if (!draft.modelContextWindows) draft.modelContextWindows = {}
-  if (!draft.modelPricing) draft.modelPricing = {}
-  if (!draft.modelCapabilities) draft.modelCapabilities = {}
+  if (!draft.models.includes(name)) appendModel(draft, name)
+  const contextWindows = draft.modelContextWindows ??= {}
+  const pricing = draft.modelPricing ??= {}
+  const modelCapabilities = draft.modelCapabilities ??= {}
   const contextK = parseDraftNumber(modelDraft.contextK)
-  draft.modelContextWindows[name] = contextK !== undefined && contextK > 0
-    ? Math.round(contextK * CONTEXT_WINDOW_UNIT)
-    : metadata?.contextWindow ?? DEFAULT_CONTEXT_WINDOW
-  const fallbackPricing = getDefaultPricing(name)
-  draft.modelPricing[name] = {
+  if (contextK !== undefined && contextK > 0) contextWindows[name] = Math.round(contextK * CONTEXT_WINDOW_UNIT)
+  const fallbackPricing = getPricing(draft, name)
+  pricing[name] = {
     inputPerMillion: parseDraftNumber(modelDraft.inputPerMillion) ?? fallbackPricing.inputPerMillion,
     outputPerMillion: parseDraftNumber(modelDraft.outputPerMillion) ?? fallbackPricing.outputPerMillion,
     cacheReadPerMillion: parseDraftNumber(modelDraft.cacheReadPerMillion) ?? fallbackPricing.cacheReadPerMillion
   }
-  const declaredDefault = metadata?.defaultReasoningEffort
   const prePicked = modelDraftAllowedEfforts.value
-  draft.modelCapabilities[name] = {
-    imageGeneration: false,
-    imageEditing: false,
-    ...(metadata?.supportedReasoningEfforts?.length ? { reasoningEfforts: [...metadata.supportedReasoningEfforts] } : {}),
-    ...(declaredDefault ? { defaultReasoningEffort: declaredDefault } : {})
-  }
+  modelCapabilities[name] = { ...getModelCapabilities(draft, name), languageModel: true }
   // Levels picked while the draft card was open carry into the committed
   // model, intersected with what the gateway declares for it.
   if (prePicked?.length) {
     const universe = modelEffortUniverse(draft, name)
     const next = prePicked.filter(level => universe.includes(level))
     if (next.length > 0 && next.length < universe.length) {
-      draft.modelCapabilities[name].allowedReasoningEfforts = next
+      modelCapabilities[name].allowedReasoningEfforts = next
     }
   }
-  if (!draft.activeModel) draft.activeModel = name
+  normalizeDraftLanguageModel()
   statusMsg.value = ''
   blankModelDraft()
   void nextTick(() => modelDraftNameInputRef.value?.focus())
 }
 
+function addEmbeddingModelById (id: string, dimensions?: number): boolean {
+  const draft = editDraft.value
+  const model = id.trim()
+  if (!draft || !model) return false
+  if (!draft.embeddingModels) draft.embeddingModels = []
+  if (draft.embeddingModels.some(row => row.id === model)) return false
+  draft.embeddingModels.push({ id: model, ...(dimensions ? { dimensions } : {}) })
+  return true
+}
+
+function addGenerationModelByName (name: string, capability: GenerationServiceCapability): boolean {
+  const draft = editDraft.value
+  const model = name.trim()
+  if (!draft || !model) return false
+  const configured = draft.models.includes(model)
+  if (configured && isModelInGenerationService(model, capability, draft.modelCapabilities?.[model])) return false
+  const languageModel = configured && isLanguageModel(model, draft.modelCapabilities?.[model])
+  if (!configured) appendModel(draft, model)
+  const capabilities = draft.modelCapabilities ??= {}
+  capabilities[model] = { ...getModelCapabilities(draft, model), languageModel, [capability]: true }
+  normalizeDraftLanguageModel()
+  return true
+}
+
 function addSelectedRemoteModels () {
+  const section = editorSection.value
   let added = 0
   for (const model of selectedRemoteModels.value) {
-    if (addModelByName(model)) added += 1
+    if (section === 'embedding') {
+      if (addEmbeddingModelById(model)) added += 1
+    } else if (section === 'language') {
+      if (addModelByName(model)) added += 1
+    } else if (addGenerationModelByName(model, GENERATION_SERVICE_BY_SECTION[section])) {
+      added += 1
+    }
   }
   selectedRemoteModels.value = []
-  statusMsg.value = added > 0 ? t('settings.provider.remoteModelsAdded', { count: added }) : ''
+  const message = remoteModels.value.length ? 'remoteModelsAdded' : 'configuredModelsAdded'
+  statusMsg.value = added > 0 ? t(`settings.provider.${message}`, { count: added }) : ''
 }
 
 function resetRemoteModels () {
-  generationModelName.value = ''
-  generationModelKind.value = 'imageGeneration'
+  for (const capability of Object.values(GENERATION_SERVICE_BY_SECTION)) generationModelNames[capability] = ''
+  newEmbeddingModelInput.value = ''
+  newEmbeddingDimensionsInput.value = ''
+  embeddingTestState.value = {}
   if (remoteModelsTimer !== undefined) {
     window.clearTimeout(remoteModelsTimer)
     remoteModelsTimer = undefined
@@ -1052,17 +1209,30 @@ function resetRemoteModels () {
   clearModelSelection()
 }
 
-function removeModel (index: number) {
-  if (!editDraft.value) return
-
-  const removed = editDraft.value.models.splice(index, 1)[0]
-  if (editDraft.value.modelContextWindows) delete editDraft.value.modelContextWindows[removed]
-  if (editDraft.value.modelPricing) delete editDraft.value.modelPricing[removed]
-  if (editDraft.value.modelCapabilities) delete editDraft.value.modelCapabilities[removed]
-  if (editDraft.value.activeModel === removed) {
-    editDraft.value.activeModel = editDraft.value.models[0] || ''
+function removeModelFromService (index: number, service: 'language' | GenerationServiceCapability) {
+  const draft = editDraft.value
+  const model = draft?.models[index]
+  if (!draft || !model) return
+  const capabilities = { ...getModelCapabilities(draft, model), languageModel: isLanguageModel(model, draft.modelCapabilities?.[model]) }
+  if (service === 'language') {
+    capabilities.languageModel = false
+  } else if (service === 'imageGeneration') {
+    capabilities.imageGeneration = false
+    capabilities.imageEditing = false
+  } else {
+    capabilities[service] = false
+    if (service === 'videoGeneration') delete capabilities.videoReferenceInput
   }
-  selectedModelNames.value = selectedModelNames.value.filter(model => model !== removed)
+  if (capabilities.languageModel || isGenerationModel(model, capabilities)) {
+    const modelCapabilities = draft.modelCapabilities ??= {}
+    modelCapabilities[model] = capabilities
+  } else {
+    draft.models.splice(index, 1)
+    if (draft.modelContextWindows) delete draft.modelContextWindows[model]
+    if (draft.modelPricing) delete draft.modelPricing[model]
+    if (draft.modelCapabilities) delete draft.modelCapabilities[model]
+  }
+  normalizeDraftLanguageModel()
 }
 
 function getCtx (provider: AIProvider, model: string): number {
@@ -1128,10 +1298,12 @@ function getModelCapabilities (provider: AIProvider, model: string): {
 function setModelCapability (model: string, field: keyof GenerationCapabilities, value: boolean) {
   const draft = editDraft.value
   if (!draft) return
+  const wasLanguageModel = isLanguageModel(model, draft.modelCapabilities?.[model])
   if (!draft.modelCapabilities) draft.modelCapabilities = {}
   const next = { ...getModelCapabilities(draft, model), [field]: value }
   const affectsChat = field !== 'visionUnderstanding' && field !== 'videoReferenceInput'
-  if (affectsChat && !isGenerationModel(model, next)) next.languageModel = true
+  if ((field === 'imageGeneration' || field === 'imageEditing') && wasLanguageModel) next.languageModel = true
+  else if (affectsChat && !isGenerationModel(model, next)) next.languageModel = true
   draft.modelCapabilities[model] = next
   if (affectsChat) normalizeDraftLanguageModel()
 }
@@ -1144,15 +1316,15 @@ function normalizeDraftLanguageModel () {
   selectedModelNames.value = selectedModelNames.value.filter(model => models.includes(model))
 }
 
-function addGenerationModel () {
-  const draft = editDraft.value
-  const model = generationModelName.value.trim()
-  if (!draft || !model) return
-  if (!draft.models.includes(model)) draft.models.push(model)
-  if (!draft.modelCapabilities) draft.modelCapabilities = {}
-  draft.modelCapabilities[model] = { ...getModelCapabilities(draft, model), [generationModelKind.value]: true }
-  normalizeDraftLanguageModel()
-  generationModelName.value = ''
+function addGenerationModel (capability: GenerationServiceCapability) {
+  const model = generationModelNames[capability].trim()
+  if (!model) return
+  if (addGenerationModelByName(model, capability)) {
+    generationModelNames[capability] = ''
+    statusMsg.value = ''
+  } else {
+    statusMsg.value = t('settings.provider.modelExists')
+  }
 }
 
 function parsePricingNumber (value: string): number {
@@ -1271,10 +1443,6 @@ async function saveAll (successMessage = t('settings.provider.saved')) {
   }
 }
 
-async function saveBudgetOnly () {
-  await saveAll(t('settings.provider.budgetSaved'))
-}
-
 function addEmbeddingModel () {
   if (!editDraft.value) return
   const id = newEmbeddingModelInput.value.trim()
@@ -1282,18 +1450,14 @@ function addEmbeddingModel () {
     statusMsg.value = t('settings.provider.embeddingIdRequired')
     return
   }
-  if (!editDraft.value.embeddingModels) editDraft.value.embeddingModels = []
-  if (editDraft.value.embeddingModels.some(row => row.id === id)) {
+  const dimensions = Number.parseInt(newEmbeddingDimensionsInput.value, 10)
+  if (!addEmbeddingModelById(id, Number.isFinite(dimensions) && dimensions > 0 ? dimensions : undefined)) {
     statusMsg.value = t('settings.provider.embeddingIdDuplicate')
     return
   }
-  const dimensions = Number.parseInt(newEmbeddingDimensionsInput.value, 10)
-  editDraft.value.embeddingModels.push({
-    id,
-    ...(Number.isFinite(dimensions) && dimensions > 0 ? { dimensions } : {})
-  })
   newEmbeddingModelInput.value = ''
   newEmbeddingDimensionsInput.value = ''
+  statusMsg.value = ''
 }
 
 function removeEmbeddingModel (index: number) {
@@ -1346,7 +1510,7 @@ async function saveEdit () {
     cancelModelDraft()
   }
 
-  if (generationModelName.value.trim()) addGenerationModel()
+  for (const capability of Object.values(GENERATION_SERVICE_BY_SECTION)) addGenerationModel(capability)
   const nextProvider = editDraft.value
   if (!nextProvider.name.trim()) {
     statusMsg.value = t('settings.provider.requiredName')
@@ -1356,7 +1520,7 @@ async function saveEdit () {
     statusMsg.value = t('settings.provider.requiredUrl')
     return
   }
-  if (nextProvider.models.length === 0) {
+  if (nextProvider.models.length === 0 && !nextProvider.embeddingModels?.length) {
     statusMsg.value = t('settings.provider.requiredModel')
     return
   }
@@ -1393,6 +1557,7 @@ async function saveEdit () {
   }
   if (!defaultProviderId.value) defaultProviderId.value = normalizedProvider.id
 
+  budgetLimit.value = editBudgetLimit.value
   selectedProviderId.value = normalizedProvider.id
   editDraft.value = null
   editing.value = false
@@ -1542,33 +1707,21 @@ function formatContextWindow (value: number): string {
 
     <div class="pp-detail">
       <div class="pp-detail-scroll">
-        <section class="pp-global-card">
-          <div class="pp-global-header">
-            <div>
-              <h3 class="pp-detail-title">{{ $t('settings.provider.title') }}</h3>
-              <p class="pp-global-hint">{{ $t('settings.provider.description') }}</p>
+        <header class="pp-global-header">
+          <h3 class="pp-detail-title">{{ $t('settings.provider.title') }}</h3>
+          <div class="pp-global-actions">
+            <span v-if="editing && editDraft?.templateId" class="pp-template-badge">{{ editDraftTemplate()?.name || editDraft.templateId }}</span>
+            <span v-if="saving || statusMsg" class="pp-status" role="status">{{ saving ? $t('common.saving') : statusMsg }}</span>
+            <div v-if="editing && editDraft" class="pp-actions">
+              <UiButton variant="default" size="sm" class="pp-btn-primary" type="button" :disabled="saving" @click="saveEdit">{{ $t('settings.provider.save') }}</UiButton>
+              <UiButton variant="ghost" size="sm" class="pp-btn-ghost" type="button" :disabled="saving" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
             </div>
-            <span v-if="saving" class="pp-saving">{{ $t('common.saving') }}</span>
-          </div>
-
-          <div class="pp-budget-row">
-            <span class="pp-row-label">{{ $t('settings.provider.budgetLimit') }}</span>
-            <div class="pp-budget-input-wrap">
-              <span class="pp-budget-prefix">$</span>
-              <UiInput as-child><input
-                v-model="budgetLimit"
-                type="number"
-                step="0.01"
-                min="0"
-                :placeholder="$t('settings.provider.unlimited')"
-                class="pp-budget-input"
-                @change="saveBudgetOnly"
-              ></UiInput>
+            <div v-else-if="selectedProvider && !selectedTemplate" class="pp-actions">
+              <UiButton variant="default" size="sm" class="pp-btn-primary" type="button" :disabled="saving" @click="startEdit">{{ $t('settings.provider.edit') }}</UiButton>
+              <UiButton variant="destructive" size="sm" class="pp-btn-danger" type="button" :disabled="saving" @click="deleteProvider(selectedProvider.id)">{{ $t('common.delete') }}</UiButton>
             </div>
           </div>
-
-          <p class="pp-global-note">{{ $t('settings.provider.pricingNote') }}</p>
-        </section>
+        </header>
 
         <!-- Read-only template detail -->
         <template v-if="selectedTemplate && !editing">
@@ -1633,7 +1786,6 @@ function formatContextWindow (value: number): string {
             <span class="pp-row-value">{{ selectedTemplate.verifiedAt }}</span>
           </div>
 
-          <span v-if="statusMsg" class="pp-status">{{ statusMsg }}</span>
         </template>
 
         <!-- Nothing selected: three-step guide around the recommended template -->
@@ -1651,178 +1803,201 @@ function formatContextWindow (value: number): string {
           <p v-if="templateTagline(recommendedTemplate)" class="pp-hint">{{ templateTagline(recommendedTemplate) }}</p>
         </div>
 
-        <template v-else-if="editing && editDraft">
-          <h3 class="pp-section-title-main">
-            {{ editingProviderLabel }}
-            <span v-if="editDraft.templateId" class="pp-template-badge">{{ editDraftTemplate()?.name || editDraft.templateId }}</span>
-          </h3>
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.name') }}</label>
-            <UiInput as-child><input v-model="editDraft.name" type="text" :placeholder="$t('settings.provider.namePlaceholder')" /></UiInput>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.apiUrl') }}</label>
-            <UiInput as-child><input v-model="editDraft.baseUrl" type="text" :placeholder="$t('settings.provider.apiUrlPlaceholder')" /></UiInput>
-            <span v-if="driftedFromTemplate" class="pp-hint pp-drift">
-              {{ $t('settings.provider.driftedFromTemplate') }}
-              <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="restoreTemplateDefaults">{{ $t('settings.provider.restoreTemplate') }}</UiButton>
-            </span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.apiProtocol') }}</label>
-            <UiNativeSelect as-child><select v-model="editApiProtocol" class="pp-select">
-              <option value="">{{ $t('settings.provider.apiProtocolAuto') }}</option>
-              <option value="openai-chat">{{ $t('settings.provider.apiProtocolOpenAIChat') }}</option>
-              <option value="openai-responses">{{ $t('settings.provider.apiProtocolOpenAIResponses') }}</option>
-              <option value="anthropic">{{ $t('settings.provider.apiProtocolAnthropic') }}</option>
-            </select></UiNativeSelect>
-            <span class="pp-hint">{{ $t('settings.provider.apiProtocolHint') }}</span>
-            <div v-if="editApiProtocol === ''" class="pp-protocol-detect">
-              <UiButton variant="ghost" size="sm"
-                class="pp-btn-ghost pp-btn-small"
-                type="button"
-                :disabled="detectionBusy"
-                @click="runDetection('manual')"
-              >
-                {{ detectionBusy
-                  ? $t('settings.provider.detecting')
-                  : (editDraft?.detectedApiProtocol
-                      ? $t('settings.provider.redetect')
-                      : $t('settings.provider.detectNow')) }}
-              </UiButton>
-              <span
-                v-if="detectionStatusMessage"
-                class="pp-detect-status"
-                :class="{ 'pp-detect-status-failed': detectionFailed }"
-              >{{ detectionStatusMessage }}</span>
-              <span v-else-if="!detectionBusy" class="pp-hint">{{ $t('settings.provider.detectHint') }}</span>
-            </div>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.apiKey') }}</label>
-            <div v-if="clipboardKeyCandidate" class="pp-clip-banner" role="status">
-              <span>{{ $t('settings.provider.clipboardKeyDetected') }}</span>
-              <span class="pp-clip-actions">
-                <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="fillClipboardKey">{{ $t('settings.provider.clipboardKeyFill') }}</UiButton>
-                <UiButton variant="ghost" size="sm" type="button" class="pp-btn-ghost pp-btn-small" @click="ignoreClipboardKey">{{ $t('settings.provider.clipboardKeyIgnore') }}</UiButton>
-              </span>
-            </div>
-            <UiInput as-child><input ref="keyInputRef" v-model="editDraft.apiKey" type="password" :placeholder="editKeyPlaceholder" /></UiInput>
-            <div v-if="editLinks" class="pp-key-links">
-              <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="openKeyPage">{{ $t('settings.provider.getKeyFromWebsite') }}</UiButton>
-              <UiButton variant="ghost" size="sm" v-if="editLinks.signup" type="button" class="pp-link" @click="openProviderLink(editLinks.signup)">{{ $t('settings.provider.links.signup') }}</UiButton>
-              <UiButton variant="ghost" size="sm" v-if="editLinks.billing" type="button" class="pp-link" @click="openProviderLink(editLinks.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
-              <UiButton variant="ghost" size="sm" v-if="editLinks.pricing" type="button" class="pp-link" @click="openProviderLink(editLinks.pricing)">{{ $t('settings.provider.links.pricing') }}</UiButton>
-            </div>
-            <span class="pp-hint">{{ $t('settings.provider.apiKeyHint') }}</span>
-          </div>
-
-          <div v-if="isArkAgentPlanProvider" class="pp-field">
-            <label>{{ $t('settings.provider.catalogAccessKeyId') }}</label>
-            <UiInput as-child><input v-model="editDraft.catalogAccessKeyId" type="text" autocomplete="off" /></UiInput>
-            <label>{{ $t('settings.provider.catalogSecretAccessKey') }}</label>
-            <UiInput as-child><input v-model="editDraft.catalogSecretAccessKey" type="password" autocomplete="new-password" /></UiInput>
-            <label>{{ $t('settings.provider.catalogEdition') }}</label>
-            <UiNativeSelect as-child><select v-model="editDraft.catalogEdition" class="pp-select">
-              <option value="personal">{{ $t('settings.provider.catalogEditionPersonal') }}</option>
-              <option value="enterprise">{{ $t('settings.provider.catalogEditionEnterprise') }}</option>
-            </select></UiNativeSelect>
-            <span class="pp-hint">{{ $t('settings.provider.catalogCredentialsHint') }}</span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <MultiSelectDropdown
-              v-model="selectedRemoteModels"
-              :options="remoteModelOptions"
-              :label="$t('settings.provider.remoteModels')"
-              :placeholder="remoteModelsPlaceholder"
-              :search-placeholder="$t('settings.provider.remoteModelsSearch')"
-              :empty-text="remoteModels.length > 0 ? $t('settings.provider.remoteModelsAllAdded') : $t('settings.provider.remoteModelsEmpty')"
-              :disabled="remoteModelsLoading || remoteModelOptions.length === 0"
-            />
-            <div class="pp-remote-model-actions">
-              <span v-if="remoteModelsLoading" class="pp-hint">{{ $t('settings.provider.remoteModelsLoading') }}</span>
-              <span v-else-if="remoteModelsError" class="pp-remote-model-error">{{ $t('settings.provider.remoteModelsFailed', { message: remoteModelsError }) }}</span>
-              <span v-else-if="remoteModels.length > 0" class="pp-hint">{{ $t('settings.provider.remoteModelsLoaded', { count: remoteModels.length, available: remoteModelOptions.length }) }}</span>
-              <span v-else class="pp-hint">{{ $t('settings.provider.remoteModelsHint') }}</span>
-              <div class="pp-remote-model-buttons">
-                <UiButton variant="ghost" size="sm"
-                  class="pp-btn-ghost pp-btn-small"
-                  type="button"
-                  :disabled="remoteModelsLoading || !canFetchRemoteModels"
-                  @click="fetchRemoteModels"
-                >
-                  {{ $t('settings.provider.remoteModelsRefresh') }}
-                </UiButton>
-                <UiButton variant="default" size="sm"
-                  class="pp-btn-primary pp-btn-small"
-                  type="button"
-                  :disabled="selectedRemoteModels.length === 0"
-                  @click="addSelectedRemoteModels"
-                >
-                  {{ $t('settings.provider.remoteModelsAdd', { count: selectedRemoteModels.length }) }}
-                </UiButton>
+        <template v-else>
+          <section v-if="editing && editDraft" class="pp-connection-card" :aria-label="mediaLabel('供应商连接配置', 'Provider connection settings')">
+            <div class="pp-connection-grid">
+              <div class="pp-field">
+                <label>{{ $t('settings.provider.name') }}</label>
+                <UiInput as-child><input v-model="editDraft.name" type="text" :placeholder="$t('settings.provider.namePlaceholder')" /></UiInput>
               </div>
-            </div>
-          </div>
 
-          <div class="pp-separator" />
-
-          <section class="pp-field pp-generation-models" :aria-label="mediaLabel('生成模型', 'Generation models')">
-            <div class="pp-section-label">{{ mediaLabel('生成模型', 'Generation models') }} <small>{{ generationModelRows.length }}</small></div>
-            <p class="pp-hint">{{ mediaLabel('配置图片生成、图片编辑、视频和语音。生成时可在创作工作台选择任意兼容模型。此处复用上方供应商地址和 API 密钥。', 'Configure image generation, image editing, video and speech. Pick any compatible model in the workbench. These models use the provider URL and API key above.') }}</p>
-            <div class="pp-generation-add">
-              <UiInput as-child><input v-model="generationModelName" type="text" maxlength="200" :placeholder="mediaLabel('模型 ID 或已添加的模型', 'Model ID or existing model')" :aria-label="mediaLabel('生成模型 ID', 'Generation model ID')" @keydown.enter.prevent="addGenerationModel"></UiInput>
-              <UiNativeSelect as-child><select v-model="generationModelKind" class="pp-select" :aria-label="mediaLabel('生成类型', 'Generation type')">
-                <option v-for="capability in GENERATION_CAPABILITIES" :key="capability" :value="capability">{{ capabilityLabel(capability) }}</option>
-              </select></UiNativeSelect>
-              <UiButton variant="secondary" size="sm" type="button" :disabled="!generationModelName.trim()" @click="addGenerationModel">{{ mediaLabel('添加生成模型', 'Add generation model') }}</UiButton>
-            </div>
-            <p v-if="!generationModelRows.length" class="pp-hint">{{ mediaLabel('还没有生成模型。可输入供应商给出的实际模型 ID 或视频接入点 ID。', 'No generation models yet. Enter a model ID or video endpoint ID supplied by the provider.') }}</p>
-            <div v-for="{ model, index, videoReferenceInput } in generationModelRows" :key="model" class="pp-model-row pp-generation-row">
-              <div class="pp-model-row-top">
-                <UiInput v-if="renamingModelIndex === index" as-child><input ref="renameInputRef" v-model="renamingModelName" class="pp-model-rename-input" :aria-label="$t('settings.provider.renameModelAction')" @keydown.enter.prevent="confirmRenameModel(index)" @keydown.esc.prevent="cancelRenameModel" @blur="confirmRenameModel(index)"></UiInput>
-                <span v-else class="pp-model-name" :title="model">{{ model }}</span>
-                <div class="pp-model-row-actions">
-                  <UiButton variant="ghost" size="row" class="pp-row-action" type="button" :aria-label="$t('settings.provider.renameModelAction')" @click="startRenameModel(index)"><UiIcon name="pencil" /></UiButton>
-                  <UiButton variant="destructive" size="row" class="pp-row-action" type="button" :aria-label="$t('common.delete')" @click="removeModel(index)">×</UiButton>
+              <div class="pp-field">
+                <label for="pp-chat-protocol">{{ mediaLabel('对话 API 协议', 'Chat API protocol') }}</label>
+                <UiNativeSelect as-child><select id="pp-chat-protocol" v-model="editApiProtocol" class="pp-select">
+                  <option value="">{{ $t('settings.provider.apiProtocolAuto') }}</option>
+                  <option value="openai-chat">OpenAI Chat Completions</option>
+                  <option value="openai-responses">OpenAI Responses</option>
+                  <option value="anthropic">{{ $t('settings.provider.apiProtocolAnthropic') }}</option>
+                </select></UiNativeSelect>
+                <div v-if="editApiProtocol === ''" class="pp-protocol-detect">
+                  <UiButton variant="ghost" size="sm"
+                    class="pp-btn-ghost pp-btn-small"
+                    type="button"
+                    :disabled="detectionBusy"
+                    @click="runDetection('manual')"
+                  >
+                    {{ detectionBusy
+                      ? $t('settings.provider.detecting')
+                      : (editDraft?.detectedApiProtocol
+                          ? $t('settings.provider.redetect')
+                          : $t('settings.provider.detectNow')) }}
+                  </UiButton>
+                  <span
+                    v-if="detectionStatusMessage"
+                    class="pp-detect-status"
+                    :class="{ 'pp-detect-status-failed': detectionFailed }"
+                  >{{ detectionStatusMessage }}</span>
                 </div>
               </div>
-              <div class="pp-model-row-chips">
-                <UiButton v-for="capability in GENERATION_CAPABILITIES" :key="capability" variant="ghost" size="row" type="button" class="pp-capability-chip"
-                  :class="{ on: hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model]) }"
-                  :aria-pressed="hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model])"
-                  @click="setModelCapability(model, capability, !hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model]))">{{ capabilityLabel(capability) }}</UiButton>
-                <UiButton v-if="videoReferenceInput !== undefined" variant="ghost" size="row" type="button" class="pp-capability-chip"
-                  :class="{ on: videoReferenceInput }" :aria-pressed="videoReferenceInput"
-                  @click="setModelCapability(model, 'videoReferenceInput', !videoReferenceInput)">{{ videoReferenceInputLabel }}</UiButton>
-                <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip" :class="{ on: isLanguageModel(model, editDraft.modelCapabilities?.[model]) }"
-                  :aria-pressed="isLanguageModel(model, editDraft.modelCapabilities?.[model])"
-                  @click="setModelCapability(model, 'languageModel', !isLanguageModel(model, editDraft.modelCapabilities?.[model]))">{{ mediaLabel('同时用于对话', 'Also use for chat') }}</UiButton>
-                <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip" :class="{ on: editDraft.modelCapabilities?.[model]?.visionUnderstanding === true }"
-                  :aria-pressed="editDraft.modelCapabilities?.[model]?.visionUnderstanding === true"
-                  @click="setModelCapability(model, 'visionUnderstanding', editDraft.modelCapabilities?.[model]?.visionUnderstanding !== true)">{{ visionUnderstandingLabel }}</UiButton>
+
+              <div class="pp-field pp-connection-full">
+                <label>{{ $t('settings.provider.apiUrl') }}</label>
+                <UiInput as-child><input v-model="editDraft.baseUrl" type="text" :placeholder="$t('settings.provider.apiUrlPlaceholder')" /></UiInput>
+                <span v-if="driftedFromTemplate" class="pp-hint pp-drift">
+                  {{ $t('settings.provider.driftedFromTemplate') }}
+                  <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="restoreTemplateDefaults">{{ $t('settings.provider.restoreTemplate') }}</UiButton>
+                </span>
+              </div>
+
+              <div class="pp-field pp-connection-full">
+                <label>{{ $t('settings.provider.apiKey') }}</label>
+                <div v-if="clipboardKeyCandidate" class="pp-clip-banner" role="status">
+                  <span>{{ $t('settings.provider.clipboardKeyDetected') }}</span>
+                  <span class="pp-clip-actions">
+                    <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="fillClipboardKey">{{ $t('settings.provider.clipboardKeyFill') }}</UiButton>
+                    <UiButton variant="ghost" size="sm" type="button" class="pp-btn-ghost pp-btn-small" @click="ignoreClipboardKey">{{ $t('settings.provider.clipboardKeyIgnore') }}</UiButton>
+                  </span>
+                </div>
+                <UiInput as-child><input ref="keyInputRef" v-model="editDraft.apiKey" type="password" :placeholder="editKeyPlaceholder" /></UiInput>
+                <div v-if="editLinks" class="pp-key-links">
+                  <UiButton variant="default" size="sm" type="button" class="pp-btn-primary pp-btn-small" @click="openKeyPage">{{ $t('settings.provider.getKeyFromWebsite') }}</UiButton>
+                  <UiButton variant="ghost" size="sm" v-if="editLinks.signup" type="button" class="pp-link" @click="openProviderLink(editLinks.signup)">{{ $t('settings.provider.links.signup') }}</UiButton>
+                  <UiButton variant="ghost" size="sm" v-if="editLinks.billing" type="button" class="pp-link" @click="openProviderLink(editLinks.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
+                  <UiButton variant="ghost" size="sm" v-if="editLinks.pricing" type="button" class="pp-link" @click="openProviderLink(editLinks.pricing)">{{ $t('settings.provider.links.pricing') }}</UiButton>
+                </div>
+                <label class="pp-budget-inline">
+                  <span>{{ $t('settings.provider.budgetLimit') }}</span>
+                  <div class="pp-budget-input-wrap">
+                    <span class="pp-budget-prefix" aria-hidden="true">$</span>
+                    <UiInput as-child><input
+                      v-model="editBudgetLimit"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      :placeholder="$t('settings.provider.unlimited')"
+                      class="pp-budget-input"
+                    ></UiInput>
+                  </div>
+                </label>
+              </div>
+
+              <div v-if="isArkAgentPlanProvider" class="pp-field pp-connection-full pp-catalog-credentials">
+                <label>{{ $t('settings.provider.catalogAccessKeyId') }}</label>
+                <UiInput as-child><input v-model="editDraft.catalogAccessKeyId" type="text" autocomplete="off" /></UiInput>
+                <label>{{ $t('settings.provider.catalogSecretAccessKey') }}</label>
+                <UiInput as-child><input v-model="editDraft.catalogSecretAccessKey" type="password" autocomplete="new-password" /></UiInput>
+                <label>{{ $t('settings.provider.catalogEdition') }}</label>
+                <UiNativeSelect as-child><select v-model="editDraft.catalogEdition" class="pp-select">
+                  <option value="personal">{{ $t('settings.provider.catalogEditionPersonal') }}</option>
+                  <option value="enterprise">{{ $t('settings.provider.catalogEditionEnterprise') }}</option>
+                </select></UiNativeSelect>
+                <span class="pp-hint">{{ $t('settings.provider.catalogCredentialsHint') }}</span>
               </div>
             </div>
-            <p class="pp-hint">{{ mediaLabel('图片使用供应商的 Images 接口；视频当前支持火山方舟 / BytePlus Ark；音频使用 OpenAI 兼容的语音接口。仅为供应商确认支持参考视频的模型启用「视频参考输入」。', 'Images use the provider’s Images API. Video currently uses Volcengine / BytePlus Ark, and audio uses an OpenAI-compatible speech API. Enable video reference input only for models whose provider confirms support.') }}</p>
           </section>
 
-          <div class="pp-separator" />
+          <section v-else-if="selectedProvider" class="pp-connection-card" :aria-label="mediaLabel('供应商连接配置', 'Provider connection settings')">
+            <div class="pp-detail-head pp-overview-head">
+              <h3 class="pp-section-title-main">
+                {{ selectedProvider.name || $t('settings.provider.unnamed') }}
+                <span v-if="selectedProvider.templateId" class="pp-template-badge" :title="$t('settings.provider.templates.badgeHint')">{{ $t('settings.provider.templates.badge') }}</span>
+              </h3>
+              <div class="pp-detail-head-actions">
+                <template v-if="languageModels(selectedProvider).length">
+                  <span v-if="isDefault(selectedProvider.id)" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
+                  <UiButton v-else variant="ghost" size="sm" type="button" :disabled="saving" @click="setDefault(selectedProvider.id)">{{ $t('settings.provider.setDefault') }}</UiButton>
+                </template>
+                <UiSwitch
+                  :model-value="isEnabled(selectedProvider.id)"
+                  :aria-label="$t('settings.provider.toggleEnabled')"
+                  :title="$t('settings.provider.toggleEnabled')"
+                  :disabled="saving"
+                  @update:model-value="toggleEnabled(selectedProvider.id)"
+                />
+              </div>
+            </div>
 
+            <dl class="pp-connection-grid">
+              <div class="pp-view-field">
+                <dt>{{ $t('settings.provider.apiUrl') }}</dt>
+                <dd class="pp-view-value">{{ selectedProvider.baseUrl || '—' }}</dd>
+              </div>
+              <div class="pp-view-field">
+                <dt>{{ mediaLabel('对话 API 协议', 'Chat API protocol') }}</dt>
+                <dd class="pp-view-value">{{ providerProtocolLabel(selectedProvider) }}</dd>
+              </div>
+              <div class="pp-view-field pp-connection-full">
+                <dt>{{ $t('settings.provider.apiKey') }}</dt>
+                <dd class="pp-view-value pp-api-key-value">
+                  <span>{{ (showKey[selectedProvider.id] ? selectedProvider.apiKey : maskKey(selectedProvider.apiKey)) || '—' }}</span>
+                  <UiButton v-if="selectedProvider.apiKey" variant="ghost" size="sm" type="button" @click="toggleKey(selectedProvider.id)">
+                    {{ showKey[selectedProvider.id] ? mediaLabel('隐藏密钥', 'Hide key') : mediaLabel('显示密钥', 'Show key') }}
+                  </UiButton>
+                </dd>
+              </div>
+            </dl>
+
+            <div class="pp-overview-footer">
+              <dl class="pp-overview-pair">
+                <dt>{{ $t('settings.provider.budgetLimit') }}</dt>
+                <dd>{{ budgetLimit ? `$${budgetLimit}` : $t('settings.provider.unlimited') }}</dd>
+              </dl>
+              <div v-if="selectedProvider.links" class="pp-link-row">
+                <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.homepage)">{{ $t('settings.provider.links.homepage') }}</UiButton>
+                <UiButton variant="ghost" size="sm" type="button" v-if="selectedProvider.links.console" class="pp-link" @click="openProviderLink(selectedProvider.links.console)">{{ $t('settings.provider.links.console') }}</UiButton>
+                <UiButton variant="ghost" size="sm" type="button" v-if="selectedProvider.links.apiKeys" class="pp-link" @click="openProviderLink(selectedProvider.links.apiKeys)">{{ $t('settings.provider.links.apiKeys') }}</UiButton>
+                <UiButton variant="ghost" size="sm" type="button" v-if="selectedProvider.links.billing" class="pp-link" @click="openProviderLink(selectedProvider.links.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
+              </div>
+            </div>
+          </section>
+
+          <Tabs v-model="editorSection" class="pp-editor">
+            <div class="pp-model-management-card">
+              <TabsList class="pp-editor-tabs" :aria-label="mediaLabel('模型服务类型', 'Model service type')">
+                <TabsTrigger v-for="section in modelSections" :key="section.id" :value="section.id" class="pp-editor-tab">
+                  <span>{{ section.label }}</span>
+                  <small>{{ section.count }}</small>
+                </TabsTrigger>
+              </TabsList>
+
+              <template v-if="editing && editDraft">
+              <section class="pp-remote-models-shared" :aria-label="mediaLabel('模型目录与添加', 'Model catalog and add models')">
+                <div class="pp-field">
+                  <MultiSelectDropdown
+                    v-model="selectedRemoteModels"
+                    :options="remoteModelOptions"
+                    :label="$t('settings.provider.remoteModels')"
+                    :placeholder="remoteModelsPlaceholder"
+                    :search-placeholder="$t('settings.provider.remoteModelsSearch')"
+                    :empty-text="remoteModels.length > 0 ? $t('settings.provider.remoteModelsAllAdded') : $t('settings.provider.remoteModelsEmpty')"
+                    :disabled="remoteModelsLoading || remoteModelOptions.length === 0"
+                  />
+                  <div class="pp-remote-model-actions">
+                    <span v-if="remoteModelsLoading" class="pp-hint">{{ $t('settings.provider.remoteModelsLoading') }}</span>
+                    <span v-else-if="remoteModelsError" class="pp-remote-model-error">{{ $t('settings.provider.remoteModelsFailed', { message: remoteModelsError }) }}</span>
+                    <span v-else-if="remoteModels.length > 0" class="pp-hint">{{ $t('settings.provider.remoteModelsLoaded', { count: remoteModels.length, available: remoteModelOptions.length }) }}</span>
+                    <div class="pp-remote-model-buttons">
+                      <UiButton variant="ghost" size="sm" class="pp-btn-ghost pp-btn-small" type="button" :disabled="remoteModelsLoading || !canFetchRemoteModels" @click="fetchRemoteModels">{{ $t('settings.provider.remoteModelsRefresh') }}</UiButton>
+                      <UiButton variant="default" size="sm" class="pp-btn-primary pp-btn-small" type="button" :disabled="selectedRemoteModels.length === 0" @click="addSelectedRemoteModels">{{ $t('settings.provider.remoteModelsAdd', { count: selectedRemoteModels.length }) }}</UiButton>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+          <TabsContent v-for="section in draftModelSections" :key="section.id" :value="section.id" force-mount class="pp-editor-panel">
           <div class="pp-field">
-            <div class="pp-models-head-row">
+            <div v-if="section.id === 'image'" class="pp-generation-add">
+              <UiInput as-child><input
+                v-model="generationModelNames.imageGeneration"
+                type="text"
+                maxlength="200"
+                :placeholder="mediaLabel('图片模型 ID', 'Image model ID')"
+                :aria-label="mediaLabel('图片模型 ID', 'Image model ID')"
+                @keydown.enter.prevent="addGenerationModel('imageGeneration')"
+              ></UiInput>
+              <UiButton variant="secondary" size="sm" type="button" :disabled="!generationModelNames.imageGeneration.trim()" @click="addGenerationModel('imageGeneration')">{{ $t('settings.provider.addModelAction') }}</UiButton>
+            </div>
+            <div v-else class="pp-models-head-row">
               <label class="pp-models-select-all">
                 <UiCheckbox as-child><input
                   type="checkbox"
@@ -1834,7 +2009,6 @@ function formatContextWindow (value: number): string {
                   @change="toggleAllModels"
                 ></UiCheckbox>
                 <span>{{ mediaLabel('模型设置与计费', 'Model settings and pricing') }}</span>
-                <small v-if="draftModelSettingsRows.length > 0">{{ draftModelSettingsRows.length }}</small>
               </label>
               <div class="pp-models-head-controls">
                 <span v-if="languageOptions.length > 0" class="pp-models-default-pick">
@@ -1851,7 +2025,7 @@ function formatContextWindow (value: number): string {
                 >{{ $t('settings.provider.addModelAction') }}</UiButton>
               </div>
             </div>
-            <div v-if="selectedModelNames.length > 0" class="pp-model-batch-bar">
+            <div v-if="section.id === 'language' && selectedModelNames.length > 0" class="pp-model-batch-bar">
               <span class="pp-model-batch-count">{{ $t('settings.provider.selectedModelsCount', { count: selectedModelNames.length }) }}</span>
               <div class="pp-model-batch-actions">
                 <div class="pp-model-batch-effort">
@@ -1872,18 +2046,17 @@ function formatContextWindow (value: number): string {
               </div>
             </div>
             <div class="pp-model-table">
-              <div v-for="{ model, index } in draftModelSettingsRows" :key="model" class="pp-model-row" :class="{ checked: selectedModelNames.includes(model) }">
+              <div v-for="{ model, index } in section.rows" :key="model" class="pp-model-row" :class="{ checked: section.id === 'language' && selectedModelNames.includes(model) }">
                 <div class="pp-model-row-top">
-                  <UiCheckbox v-if="isLanguageModel(model, editDraft.modelCapabilities?.[model])" as-child><input
+                  <UiCheckbox v-if="section.id === 'language' && isLanguageModel(model, editDraft.modelCapabilities?.[model])" as-child><input
                     type="checkbox"
                     class="pp-model-check"
                     :value="model"
                     :aria-label="$t('settings.provider.selectModelForBatch')"
                     v-model="selectedModelNames"
                   ></UiCheckbox>
-                  <UiInput as-child v-if="renamingModelIndex === index"><input
-
-                    ref="renameInputRef"
+                  <UiInput v-if="editorSection === section.id && renamingModelIndex === index" as-child><input
+                    :ref="element => (renameInputRef = element as HTMLInputElement | null)"
                     v-model="renamingModelName"
                     class="pp-model-rename-input"
                     :aria-label="$t('settings.provider.renameModelAction')"
@@ -1891,8 +2064,23 @@ function formatContextWindow (value: number): string {
                     @keydown.esc.prevent="cancelRenameModel"
                     @blur="confirmRenameModel(index)"
                   ></UiInput>
-                  <span v-else class="pp-model-name" :title="model">{{ model }}</span>
-                  <span v-if="model === editDraft.activeModel && isLanguageModel(model, editDraft.modelCapabilities?.[model])" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
+                  <div v-else class="pp-model-identity">
+                    <span class="pp-model-name" :title="model">{{ model }}</span>
+                    <div class="pp-model-row-chips">
+                      <template v-if="section.id === 'image'">
+                        <UiButton v-for="capability in IMAGE_CAPABILITIES" :key="capability" variant="ghost" size="row" type="button" class="pp-capability-chip"
+                          :aria-pressed="hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model])"
+                          @click="setModelCapability(model, capability, !hasGenerationCapability(model, capability, editDraft.modelCapabilities?.[model]))">{{ capabilityLabel(capability) }}</UiButton>
+                        <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip"
+                          :aria-pressed="isLanguageModel(model, editDraft.modelCapabilities?.[model])"
+                          @click="setModelCapability(model, 'languageModel', !isLanguageModel(model, editDraft.modelCapabilities?.[model]))">{{ mediaLabel('同时用于对话', 'Also use for chat') }}</UiButton>
+                      </template>
+                      <UiButton v-else variant="ghost" size="row" type="button" class="pp-capability-chip"
+                        :aria-pressed="editDraft.modelCapabilities?.[model]?.visionUnderstanding === true"
+                        @click="setModelCapability(model, 'visionUnderstanding', editDraft.modelCapabilities?.[model]?.visionUnderstanding !== true)">{{ visionUnderstandingLabel }}</UiButton>
+                    </div>
+                  </div>
+                  <span v-if="section.id === 'language' && model === editDraft.activeModel && isLanguageModel(model, editDraft.modelCapabilities?.[model])" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
                   <div class="pp-model-row-actions">
                     <UiButton variant="ghost" size="row"
                       class="pp-row-action"
@@ -1907,14 +2095,9 @@ function formatContextWindow (value: number): string {
                       type="button"
                       :title="$t('common.delete')"
                       :aria-label="$t('common.delete')"
-                      @click="removeModel(index)"
+                      @click="removeModelFromService(index, section.service)"
                     >×</UiButton>
                   </div>
-                </div>
-                <div v-if="!isGenerationModel(model, editDraft.modelCapabilities?.[model])" class="pp-model-row-chips">
-                  <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip" :class="{ on: editDraft.modelCapabilities?.[model]?.visionUnderstanding === true }"
-                    :aria-pressed="editDraft.modelCapabilities?.[model]?.visionUnderstanding === true"
-                    @click="setModelCapability(model, 'visionUnderstanding', editDraft.modelCapabilities?.[model]?.visionUnderstanding !== true)">{{ visionUnderstandingLabel }}</UiButton>
                 </div>
                 <div class="pp-model-row-fields">
                   <label class="pp-model-field pp-model-field-context">
@@ -1978,7 +2161,7 @@ function formatContextWindow (value: number): string {
                    model is committed. Enter appends and keeps the card open
                    for rapid consecutive adds; the form's save button commits
                    a pending row too. -->
-              <div v-if="modelDraftActive" class="pp-model-row pp-model-draft-row">
+              <div v-if="section.id === 'language' && modelDraftActive" class="pp-model-row pp-model-draft-row">
                 <div class="pp-model-row-top">
                   <UiInput as-child><input
                     ref="modelDraftNameInputRef"
@@ -2065,94 +2248,13 @@ function formatContextWindow (value: number): string {
             </div>
           </div>
 
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.embeddingSectionTitle') }}</label>
-            <p class="pp-hint">{{ $t('settings.provider.embeddingSectionHint') }}</p>
-
-            <div v-if="editDraft.embeddingModels && editDraft.embeddingModels.length > 0" class="pp-model-list">
-              <div v-for="(row, index) in editDraft.embeddingModels" :key="row.id" class="pp-model-card pp-embedding-card">
-                <div class="pp-model-card-head">
-                  <span class="pp-model-name">{{ row.id }}</span>
-                  <UiButton variant="ghost" size="icon-sm" class="pp-model-rm" @click="removeEmbeddingModel(index)">×</UiButton>
-                </div>
-                <div class="pp-model-fields">
-                  <label class="pp-inline-field">
-                    <span>{{ $t('settings.provider.embeddingDimensions') }}</span>
-                    <UiInput as-child><input
-                      :value="row.dimensions"
-                      type="number"
-                      min="1"
-                      step="1"
-                      class="pp-inline-input"
-                      :placeholder="$t('settings.provider.embeddingDimensionsPlaceholder')"
-                      @input="handleEmbeddingDimensionsInput(row.id, $event)"
-                    ></UiInput>
-                  </label>
-                  <div class="pp-inline-field pp-embedding-test">
-                    <span>{{ $t('settings.provider.embeddingDistance') }}</span>
-                    <span class="pp-embedding-distance">{{ row.distance || 'cosine' }}</span>
-                  </div>
-                </div>
-                <div class="pp-embedding-test-row">
-                  <UiButton variant="ghost" size="sm"
-                    class="pp-btn-ghost pp-btn-small"
-                    type="button"
-                    :disabled="embeddingTestState[row.id]?.running"
-                    @click="testEmbeddingModel(row.id)"
-                  >
-                    {{ embeddingTestState[row.id]?.running ? $t('settings.provider.embeddingTesting') : $t('settings.provider.embeddingTestButton') }}
-                  </UiButton>
-                  <span
-                    v-if="embeddingTestState[row.id] && !embeddingTestState[row.id].running"
-                    :class="['pp-embedding-test-result', embeddingTestState[row.id].ok ? 'ok' : 'error']"
-                  >
-                    {{ embeddingTestState[row.id].ok
-                      ? $t('settings.provider.embeddingTestOk', { dimensions: embeddingTestState[row.id].dimensions, latency: embeddingTestState[row.id].latencyMs })
-                      : $t('settings.provider.embeddingTestFailed', { message: embeddingTestState[row.id].error || '' }) }}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <p v-else class="pp-hint pp-embedding-empty">{{ $t('settings.provider.embeddingEmpty') }}</p>
-
-            <div class="pp-model-add">
-              <UiInput as-child><input v-model="newEmbeddingModelInput" type="text" :placeholder="$t('settings.provider.embeddingAddPlaceholder')" @keydown.enter.prevent="addEmbeddingModel" /></UiInput>
-              <UiInput as-child><input
-                v-model="newEmbeddingDimensionsInput"
-                type="number"
-                min="1"
-                step="1"
-                class="pp-embedding-dims-input"
-                :placeholder="$t('settings.provider.embeddingDimensions')"
-                @keydown.enter.prevent="addEmbeddingModel"
-              /></UiInput>
-              <UiButton variant="secondary" size="sm" @click="addEmbeddingModel">{{ $t('settings.provider.embeddingAddButton') }}</UiButton>
-            </div>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-thinking-card">
-            <div class="pp-thinking-row">
-              <div
-                class="pp-thinking-cell pp-thinking-toggle-cell"
-                @click.prevent="editDraft.enableThinking = !editDraft.enableThinking"
-              >
-                <span class="pp-thinking-label">{{ $t('settings.provider.enableThinking') }}</span>
-                <span :class="['pp-toggle', { on: editDraft.enableThinking }]"><span class="pp-toggle-thumb" /></span>
-              </div>
-            </div>
-            <span class="pp-hint">{{ $t('settings.provider.thinkingHint') }}</span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-field">
-            <label>{{ $t('settings.provider.temperature') }}</label>
-            <div class="pp-temp-row">
+          <div v-if="section.id === 'language'" class="pp-chat-controls">
+            <label class="pp-thinking-control" :title="$t('settings.provider.thinkingHint')">
+              <span>{{ $t('settings.provider.enableThinking') }}</span>
+              <UiSwitch v-model="editDraft.enableThinking" :aria-description="$t('settings.provider.thinkingHint')" />
+            </label>
+            <div class="pp-temp-control">
+              <span :title="$t('settings.provider.temperatureHint')">{{ $t('settings.provider.temperature') }}</span>
               <UiInput as-child><input
                 class="pp-temp-slider"
                 type="range"
@@ -2160,6 +2262,9 @@ function formatContextWindow (value: number): string {
                 max="2"
                 step="0.1"
                 :value="editDraft.temperature ?? 0.3"
+                :style="{ '--pp-temp-progress': `${((editDraft.temperature ?? 0.3) / 2) * 100}%` }"
+                :aria-label="$t('settings.provider.temperature')"
+                :aria-description="$t('settings.provider.temperatureHint')"
                 @input="handleTemperatureSlider"
               ></UiInput>
               <UiInput as-child><input
@@ -2170,150 +2275,149 @@ function formatContextWindow (value: number): string {
                 step="0.1"
                 placeholder="0.3"
                 :value="editDraft.temperature ?? ''"
+                :aria-label="$t('settings.provider.temperature')"
+                :aria-description="$t('settings.provider.temperatureHint')"
                 @input="handleTemperatureNumber"
               ></UiInput>
-              <UiButton variant="secondary" size="sm" v-if="editDraft.temperature !== undefined" class="pp-temp-reset" type="button" @click="clearTemperature">{{ $t('settings.provider.reset') }}</UiButton>
-            </div>
-            <span class="pp-hint"><UiIconText :text="$t('settings.provider.temperatureHint')" /></span>
-          </div>
-
-          <div class="pp-actions">
-            <UiButton variant="default" size="sm" class="pp-btn-primary" @click="saveEdit">{{ $t('settings.provider.save') }}</UiButton>
-            <UiButton variant="ghost" size="sm" class="pp-btn-ghost" @click="cancelEdit">{{ $t('common.cancel') }}</UiButton>
-          </div>
-
-          <span v-if="statusMsg" class="pp-status">{{ statusMsg }}</span>
-        </template>
-
-        <template v-else-if="selectedProvider">
-          <div class="pp-detail-head">
-            <h3 class="pp-section-title-main">
-              {{ selectedProvider.name }}
-              <span v-if="selectedProvider.templateId" class="pp-template-badge" :title="$t('settings.provider.templates.badgeHint')">{{ $t('settings.provider.templates.badge') }}</span>
-            </h3>
-            <div class="pp-detail-head-actions">
-              <UiButton variant="ghost" size="sm"
-                v-if="!isDefault(selectedProvider.id) && languageModels(selectedProvider).length > 0"
-                class="pp-btn-ghost pp-btn-small"
-                @click="setDefault(selectedProvider.id)"
-              >
-                {{ $t('settings.provider.setDefault') }}
-              </UiButton>
-              <span v-else-if="isDefault(selectedProvider.id) && languageModels(selectedProvider).length" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
-              <span
-                :class="['pp-toggle', { on: isEnabled(selectedProvider.id) }]"
-                @click="toggleEnabled(selectedProvider.id)"
-                :title="$t('settings.provider.toggleEnabled')"
-              ><span class="pp-toggle-thumb" /></span>
+              <UiButton variant="ghost" size="icon-sm" type="button" :disabled="editDraft.temperature === undefined" :title="$t('settings.provider.reset')" :aria-label="$t('settings.provider.reset')" @click="clearTemperature"><UiIcon name="refresh" /></UiButton>
             </div>
           </div>
 
-          <div class="pp-separator" />
+          </TabsContent>
 
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.apiKey') }}</span>
-            <span class="pp-row-value mono" @click="toggleKey(selectedProvider.id)">
-              {{ showKey[selectedProvider.id] ? selectedProvider.apiKey : maskKey(selectedProvider.apiKey) }}
-            </span>
-          </div>
+          <TabsContent value="embedding" force-mount class="pp-editor-panel">
+            <section class="pp-field" :aria-label="mediaLabel('Embedding 模型', 'Embedding models')">
+              <label>{{ $t('settings.provider.embeddingSectionTitle') }}</label>
+              <div v-if="embeddingModelRows.length > 0" class="pp-model-list">
+                <div v-for="(row, index) in embeddingModelRows" :key="row.id" class="pp-model-card pp-embedding-card">
+                  <div class="pp-model-card-head">
+                    <span class="pp-model-name">{{ row.id }}</span>
+                    <UiButton variant="ghost" size="icon-sm" class="pp-model-rm" :aria-label="$t('common.delete')" @click="removeEmbeddingModel(index)">×</UiButton>
+                  </div>
+                  <div class="pp-model-fields">
+                    <label class="pp-inline-field">
+                      <span>{{ $t('settings.provider.embeddingDimensions') }}</span>
+                      <UiInput as-child><input :value="row.dimensions" type="number" min="1" step="1" class="pp-inline-input" :placeholder="$t('settings.provider.embeddingDimensionsPlaceholder')" @input="handleEmbeddingDimensionsInput(row.id, $event)"></UiInput>
+                    </label>
+                    <div class="pp-inline-field pp-embedding-test"><span>{{ $t('settings.provider.embeddingDistance') }}</span><span class="pp-embedding-distance">{{ row.distance || 'cosine' }}</span></div>
+                  </div>
+                  <div class="pp-embedding-test-row">
+                    <UiButton variant="ghost" size="sm" class="pp-btn-ghost pp-btn-small" type="button" :disabled="embeddingTestState[row.id]?.running" @click="testEmbeddingModel(row.id)">{{ embeddingTestState[row.id]?.running ? $t('settings.provider.embeddingTesting') : $t('settings.provider.embeddingTestButton') }}</UiButton>
+                    <span v-if="embeddingTestState[row.id] && !embeddingTestState[row.id].running" :class="['pp-embedding-test-result', embeddingTestState[row.id].ok ? 'ok' : 'error']">{{ embeddingTestState[row.id].ok ? $t('settings.provider.embeddingTestOk', { dimensions: embeddingTestState[row.id].dimensions, latency: embeddingTestState[row.id].latencyMs }) : $t('settings.provider.embeddingTestFailed', { message: embeddingTestState[row.id].error || '' }) }}</span>
+                  </div>
+                </div>
+              </div>
+              <p v-else class="pp-hint pp-embedding-empty">{{ $t('settings.provider.embeddingEmpty') }}</p>
+              <div class="pp-model-add">
+                <UiInput as-child><input v-model="newEmbeddingModelInput" type="text" :placeholder="$t('settings.provider.embeddingAddPlaceholder')" @keydown.enter.prevent="addEmbeddingModel" /></UiInput>
+                <UiInput as-child><input v-model="newEmbeddingDimensionsInput" type="number" min="1" step="1" class="pp-embedding-dims-input" :placeholder="$t('settings.provider.embeddingDimensions')" @keydown.enter.prevent="addEmbeddingModel" /></UiInput>
+                <UiButton variant="secondary" size="sm" @click="addEmbeddingModel">{{ $t('settings.provider.embeddingAddButton') }}</UiButton>
+              </div>
+            </section>
+          </TabsContent>
 
-          <div class="pp-separator" />
-
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.apiUrl') }}</span>
-            <span class="pp-row-value pp-link-row">
-              {{ selectedProvider.baseUrl }}
-              <template v-if="selectedProvider.links">
-                <UiButton variant="ghost" size="sm" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.homepage)">{{ $t('settings.provider.links.homepage') }}</UiButton>
-                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.console" type="button" class="pp-link" @click="openProviderLink(selectedProvider.links.console)">{{ $t('settings.provider.links.console') }}</UiButton>
+          <TabsContent v-for="section in draftMediaSections" :key="section.id" :value="section.id" force-mount class="pp-editor-panel">
+            <section class="pp-field" :aria-label="capabilityLabel(section.capability)">
+              <label v-if="section.id === 'video'" class="pp-generation-protocol">
+                <span>{{ mediaLabel('视频接口协议', 'Video API protocol') }}</span>
+                <UiNativeSelect as-child><select v-model="editDraft.videoAdapter" class="pp-select">
+                  <option :value="undefined">{{ draftVideoAdapter === 'ark' ? mediaLabel('自动 · 火山方舟 / BytePlus Ark', 'Auto · Volcengine / BytePlus Ark') : mediaLabel('请选择协议', 'Select a protocol') }}</option>
+                  <option v-for="(label, adapter) in videoAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                </select></UiNativeSelect>
+              </label>
+              <label v-else class="pp-generation-protocol">
+                <span>{{ mediaLabel('音频接口协议', 'Audio API protocol') }}</span>
+                <UiNativeSelect as-child><select v-model="editDraft.audioAdapter" class="pp-select">
+                  <option :value="undefined">{{ draftAudioAdapter ? mediaLabel('默认 · OpenAI 兼容语音', 'Default · OpenAI-compatible speech') : mediaLabel('请选择协议', 'Select a protocol') }}</option>
+                  <option v-for="(label, adapter) in audioAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                </select></UiNativeSelect>
+              </label>
+              <div class="pp-generation-add">
+                <UiInput as-child><input
+                  v-model="generationModelNames[section.capability]"
+                  type="text"
+                  maxlength="200"
+                  :placeholder="section.id === 'video' ? mediaLabel('模型 ID 或接入点 ID', 'Model ID or endpoint ID') : mediaLabel('模型 ID', 'Model ID')"
+                  :aria-label="section.id === 'video' ? mediaLabel('视频模型 ID', 'Video model ID') : mediaLabel('音频模型 ID', 'Audio model ID')"
+                  @keydown.enter.prevent="addGenerationModel(section.capability)"
+                ></UiInput>
+                <UiButton variant="secondary" size="sm" type="button" :disabled="!generationModelNames[section.capability].trim()" @click="addGenerationModel(section.capability)">{{ $t('settings.provider.addModelAction') }}</UiButton>
+              </div>
+              <div v-for="{ model, index, videoReferenceInput } in section.rows" :key="model" class="pp-model-row">
+                <div class="pp-model-row-top">
+                  <UiInput v-if="editorSection === section.id && renamingModelIndex === index" as-child><input
+                    :ref="element => (renameInputRef = element as HTMLInputElement | null)"
+                    v-model="renamingModelName"
+                    class="pp-model-rename-input"
+                    :aria-label="$t('settings.provider.renameModelAction')"
+                    @keydown.enter.prevent="confirmRenameModel(index)"
+                    @keydown.esc.prevent="cancelRenameModel"
+                    @blur="confirmRenameModel(index)"
+                  ></UiInput>
+                  <div v-else class="pp-model-identity">
+                    <span class="pp-model-name" :title="model">{{ model }}</span>
+                    <div class="pp-model-row-chips">
+                      <UiButton v-if="draftVideoAdapter === 'ark' && videoReferenceInput !== undefined" variant="ghost" size="row" type="button" class="pp-capability-chip"
+                        :aria-pressed="videoReferenceInput"
+                        @click="setModelCapability(model, 'videoReferenceInput', !videoReferenceInput)">{{ videoReferenceInputLabel }}</UiButton>
+                      <UiButton variant="ghost" size="row" type="button" class="pp-capability-chip"
+                        :aria-pressed="isLanguageModel(model, editDraft.modelCapabilities?.[model])"
+                        @click="setModelCapability(model, 'languageModel', !isLanguageModel(model, editDraft.modelCapabilities?.[model]))">{{ mediaLabel('同时用于对话', 'Also use for chat') }}</UiButton>
+                    </div>
+                  </div>
+                  <div class="pp-model-row-actions">
+                    <UiButton variant="ghost" size="row" class="pp-row-action" type="button" :aria-label="$t('settings.provider.renameModelAction')" :disabled="renamingModelIndex >= 0" @click="startRenameModel(index)"><UiIcon name="pencil" /></UiButton>
+                    <UiButton variant="destructive" size="row" class="pp-row-action" type="button" :aria-label="$t('common.delete')" @click="removeModelFromService(index, section.capability)">×</UiButton>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </TabsContent>
               </template>
-            </span>
-          </div>
 
-          <template v-if="selectedProvider.links && (selectedProvider.links.apiKeys || selectedProvider.links.billing)">
-            <div class="pp-separator" />
-            <div class="pp-row">
-              <span class="pp-row-label">{{ $t('settings.provider.quickActions') }}</span>
-              <span class="pp-row-value pp-link-row">
-                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.apiKeys" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.apiKeys)">{{ $t('settings.provider.links.apiKeys') }}</UiButton>
-                <UiButton variant="ghost" size="sm" v-if="selectedProvider.links.billing" type="button" class="pp-btn-ghost pp-btn-small" @click="openProviderLink(selectedProvider.links.billing)">{{ $t('settings.provider.links.billing') }}</UiButton>
-              </span>
+              <template v-else-if="selectedProvider">
+                <TabsContent v-for="section in modelSections" :key="section.id" :value="section.id" class="pp-editor-panel">
+                  <template v-if="section.id === editorSection">
+                    <dl v-if="overviewProtocol" class="pp-overview-pair pp-overview-protocol">
+                      <dt>{{ overviewProtocol.label }}</dt>
+                      <dd>{{ overviewProtocol.value }}</dd>
+                    </dl>
+                    <div v-if="overviewModels.length" class="pp-model-table">
+                      <article v-for="model in overviewModels" :key="model.name" class="pp-model-row">
+                        <div class="pp-model-row-top">
+                          <div class="pp-model-identity">
+                            <span class="pp-model-name" :title="model.name">{{ model.name }}</span>
+                            <span v-for="tag in model.tags" :key="tag" class="pp-overview-tag">{{ tag }}</span>
+                          </div>
+                          <span v-if="model.isDefault" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
+                        </div>
+                        <dl v-if="model.fields.length" class="pp-model-row-fields">
+                          <div v-for="field in model.fields" :key="field.label" class="pp-model-field">
+                            <dt>{{ field.label }}</dt>
+                            <dd class="pp-overview-value">{{ field.value }}</dd>
+                          </div>
+                        </dl>
+                      </article>
+                    </div>
+                    <p v-else class="pp-empty">{{ mediaLabel('此分类暂无模型', 'No models in this category.') }}</p>
+
+                    <dl v-if="section.id === 'language' && section.count" class="pp-chat-controls">
+                      <div class="pp-overview-pair">
+                        <dt>{{ $t('settings.provider.thinkingMode') }}</dt>
+                        <dd>{{ selectedProvider.enableThinking ? $t('settings.provider.enabled') : $t('settings.provider.notEnabled') }}</dd>
+                      </div>
+                      <div class="pp-overview-pair">
+                        <dt>{{ $t('settings.provider.temperature') }}</dt>
+                        <dd>{{ formatTemperature(selectedProvider.temperature) }}</dd>
+                      </div>
+                    </dl>
+                  </template>
+                </TabsContent>
+              </template>
             </div>
-          </template>
-
-          <div class="pp-separator" />
-
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.apiProtocol') }}</span>
-            <span class="pp-row-value">{{ providerProtocolLabel(selectedProvider) }}</span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-section-label">{{ mediaLabel('生成模型', 'Generation models') }}</div>
-          <div v-for="model in selectedProvider.models.filter(id => isGenerationModel(id, selectedProvider?.modelCapabilities?.[id]))" :key="model" class="pp-model-view-row">
-            <div class="pp-model-view-main">
-              <span class="pp-model-view-name">{{ model }}</span>
-              <div class="pp-model-view-meta">
-                <template v-for="capability in GENERATION_CAPABILITIES" :key="capability">
-                  <span v-if="hasGenerationCapability(model, capability, selectedProvider.modelCapabilities?.[model])">{{ capabilityLabel(capability) }}</span>
-                </template>
-                <span v-if="videoReferenceInputState(model, selectedProvider.modelCapabilities?.[model])">{{ videoReferenceInputLabel }}</span>
-                <span v-if="selectedProvider.modelCapabilities?.[model]?.visionUnderstanding === true">{{ visionUnderstandingLabel }}</span>
-              </div>
-            </div>
-          </div>
-          <p v-if="!selectedProvider.models.some(id => isGenerationModel(id, selectedProvider?.modelCapabilities?.[id]))" class="pp-hint">{{ mediaLabel('尚未配置生成模型。', 'No generation models configured.') }}</p>
-          <div class="pp-separator" />
-          <div class="pp-section-label">{{ mediaLabel('模型设置与计费', 'Model settings and pricing') }} <small>{{ selectedModelSettingsRows.length }}</small></div>
-          <div v-for="{ model } in selectedModelSettingsRows" :key="model" class="pp-model-view-row">
-            <div class="pp-model-view-main">
-              <span class="pp-model-view-name">{{ model }}</span>
-              <div class="pp-model-view-meta">
-                <span>{{ formatContextWindow(getCtx(selectedProvider, model)) }}</span>
-                <span>{{ $t('settings.provider.inputMeta', { price: formatPricing(getPricing(selectedProvider, model).inputPerMillion) }) }}</span>
-                <span>{{ $t('settings.provider.outputMeta', { price: formatPricing(getPricing(selectedProvider, model).outputPerMillion) }) }}</span>
-                <span>{{ $t('settings.provider.cacheMeta', { price: formatPricing(getPricing(selectedProvider, model).cacheReadPerMillion) }) }}</span>
-                <span v-if="getModelCapabilities(selectedProvider, model).imageGeneration">{{ $t('settings.provider.imageGeneration') }}</span>
-                <span v-if="getModelCapabilities(selectedProvider, model).imageEditing">{{ $t('settings.provider.imageEditing') }}</span>
-                <span v-if="selectedProvider.modelCapabilities?.[model]?.visionUnderstanding === true">{{ visionUnderstandingLabel }}</span>
-                <span v-if="declaredReasoningLevelsLabel(selectedProvider, model)">
-                  {{ $t('settings.provider.reasoningLevelsSupported') }} {{ declaredReasoningLevelsLabel(selectedProvider, model) }}
-                </span>
-                <span>
-                  {{ $t('settings.provider.reasoningLevelLabel') }} {{ formatAllowedEfforts(selectedProvider, model) }}
-                </span>
-              </div>
-            </div>
-            <span v-if="model === selectedProvider.activeModel" class="pp-default-badge">{{ $t('settings.provider.default') }}</span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.thinkingMode') }}</span>
-            <span class="pp-row-value">{{ selectedProvider.enableThinking ? $t('settings.provider.enabled') : $t('settings.provider.notEnabled') }}</span>
-          </div>
-
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.reasoningLevelLabel') }}</span>
-            <span class="pp-row-value">{{ selectedProvider.activeModel ? formatAllowedEfforts(selectedProvider, selectedProvider.activeModel) : t('settings.provider.effortAllLevels') }}</span>
-          </div>
-
-          <div class="pp-separator" />
-
-          <div class="pp-row">
-            <span class="pp-row-label">{{ $t('settings.provider.temperature') }}</span>
-            <span class="pp-row-value">{{ formatTemperature(selectedProvider.temperature) }}</span>
-          </div>
-
-          <div class="pp-actions">
-            <UiButton variant="default" size="sm" class="pp-btn-primary" @click="startEdit">{{ $t('settings.provider.edit') }}</UiButton>
-            <UiButton variant="destructive" size="sm" class="pp-btn-danger" @click="deleteProvider(selectedProvider.id)">{{ $t('common.delete') }}</UiButton>
-          </div>
-
-          <span v-if="statusMsg" class="pp-status">{{ statusMsg }}</span>
+          </Tabs>
         </template>
+
       </div>
     </div>
   </div>
@@ -2323,6 +2427,8 @@ function formatContextWindow (value: number): string {
 @reference '../../../tailwind.css';
 
 .pp-root {
+  --pp-card-surface: color-mix(in srgb, var(--app-main-surface) 55%, var(--ui-content-surface));
+  --pp-model-surface: color-mix(in srgb, var(--ui-check-border) 7%, var(--pp-card-surface));
   display: flex;
   height: 100%;
   @apply text-foreground;
@@ -2364,6 +2470,7 @@ function formatContextWindow (value: number): string {
 
 .pp-remote-model-buttons {
   margin-left: auto;
+  justify-content: flex-end;
 }
 
 .pp-remote-model-error {
@@ -2397,13 +2504,23 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-capability-chip {
+  border: 1px solid color-mix(in srgb, var(--ui-check-border) 30%, transparent);
+  background: transparent;
+  color: var(--app-text-soft);
   padding: 6px 12px;
   @apply cursor-pointer;
-  transition: border-color 0.15s, background 0.15s, color 0.15s, opacity 0.15s;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s, opacity 0.15s;
 }
 
-.pp-capability-chip.on {
-  @apply text-foreground;
+.pp-capability-chip[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--app-accent-strong) 52%, transparent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent-strong);
+  font-weight: 600;
+}
+
+.pp-capability-chip:not(:disabled):hover {
+  border-color: var(--app-accent);
 }
 
 .pp-capability-chip:disabled {
@@ -2411,31 +2528,76 @@ function formatContextWindow (value: number): string {
   @apply cursor-not-allowed;
 }
 
-.pp-temp-row {
+.pp-chat-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 8px 12px;
+  border: 1px solid var(--app-border);
+  @apply rounded-[var(--ui-radius-control)];
+  background: var(--pp-model-surface);
+}
+
+.pp-thinking-control,
+.pp-temp-control {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  @apply text-ui-caption text-(--app-text-strong);
+}
+
+.pp-thinking-control {
+  @apply whitespace-nowrap cursor-pointer;
+}
+
+.pp-temp-control {
+  flex: 1 1 245px;
+  min-width: 0;
 }
 
 .pp-temp-slider {
-  flex: 1;
-  accent-color: var(--app-accent);
+  flex: 1 1 85px;
+  min-width: 36px;
+  max-width: 160px;
+  height: 24px;
+  margin: 0;
+  appearance: none;
+  background: transparent;
   @apply cursor-pointer;
 }
 
-.pp-temp-number {
-  width: 76px;
-  flex-shrink: 0;
+.pp-temp-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--app-accent) 0 var(--pp-temp-progress), color-mix(in srgb, var(--ui-check-border) 40%, transparent) var(--pp-temp-progress) 100%);
 }
 
-.pp-temp-reset {
-  flex-shrink: 0;
-  @apply cursor-pointer;
-  text-decoration: underline;
+.pp-temp-slider::-webkit-slider-thumb {
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  appearance: none;
+  border: 2px solid var(--pp-card-surface);
+  border-radius: 50%;
+  background: var(--app-accent);
+  box-shadow: 0 0 0 1px var(--app-accent);
 }
 
-.pp-temp-reset:hover {
-  @apply text-ui-accent;
+.pp-temp-slider:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+  border-radius: var(--ui-radius-xs);
+}
+
+.pp-temp-number[data-slot='input'] {
+  width: 54px;
+  height: 30px;
+  padding: 0 4px;
+  flex-shrink: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  @apply text-ui-caption rounded-[var(--ui-radius-xs)];
 }
 
 .pp-providers {
@@ -2630,34 +2792,68 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-detail {
+  --pp-detail-gutter: 28px;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .pp-detail-scroll {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 28px;
-}
-
-.pp-global-card {
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel)];
-  padding: 16px;
-  margin-bottom: 18px;
+  padding: 0 var(--pp-detail-gutter) 20px;
+  scroll-padding-top: 64px;
 }
 
 .pp-global-header,
 .pp-detail-head,
 .pp-model-card-head,
-.pp-budget-row,
-.pp-row,
-.pp-toggle-row {
+.pp-budget-inline,
+.pp-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.pp-global-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  min-height: 48px;
+  margin: 0 calc(-1 * var(--pp-detail-gutter)) 14px;
+  padding: 6px var(--pp-detail-gutter);
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 60%, transparent);
+  background: color-mix(in srgb, var(--app-main-surface) 80%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+.pp-detail-title {
+  flex: 1 0 auto;
+}
+
+.pp-global-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pp-global-actions .pp-template-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-global-actions .pp-status {
+  max-width: min(36vw, 420px);
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .pp-detail-title,
@@ -2670,8 +2866,6 @@ function formatContextWindow (value: number): string {
   margin-bottom: 4px;
 }
 
-.pp-global-hint,
-.pp-global-note,
 .pp-hint,
 .pp-row-label,
 .pp-model-view-meta,
@@ -2680,20 +2874,20 @@ function formatContextWindow (value: number): string {
   @apply text-muted-foreground;
 }
 
-.pp-global-hint,
-.pp-global-note,
 .pp-hint,
 .pp-model-view-meta {
   @apply text-ui-caption;
   line-height: 1.6;
 }
 
-.pp-global-note {
-  margin: 10px 0 0;
+.pp-budget-inline {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 4px;
 }
 
 .pp-budget-input-wrap {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
 }
@@ -2703,10 +2897,9 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-budget-input {
-  max-width: 140px;
+  max-width: 104px;
 }
 
-.pp-saving,
 .pp-status {
   @apply text-ui-caption text-ui-accent;
 }
@@ -2723,37 +2916,6 @@ function formatContextWindow (value: number): string {
   height: 1px;
   @apply [background:var(--app-border)];
   margin: 16px 0;
-}
-
-.pp-thinking-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border: 1px solid var(--app-border);
-  @apply rounded-md [background:var(--app-panel-subtle)];
-  padding: 12px;
-}
-
-.pp-thinking-row {
-  display: flex;
-  align-items: stretch;
-  gap: 14px;
-}
-
-.pp-thinking-cell {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 8px;
-}
-
-.pp-thinking-toggle-cell {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  @apply cursor-pointer;
 }
 
 .pp-thinking-label {
@@ -2801,12 +2963,13 @@ function formatContextWindow (value: number): string {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-subtle)];
+  @apply rounded-[var(--ui-radius-control)];
+  background: var(--pp-model-surface);
 }
 
 .pp-model-row.checked {
   border-color: color-mix(in srgb, var(--app-accent) 55%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent-soft) 55%, var(--app-panel-subtle));
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--pp-model-surface));
 }
 
 .pp-model-row-top {
@@ -2828,9 +2991,17 @@ function formatContextWindow (value: number): string {
   min-width: 0;
 }
 
-.pp-model-row .pp-model-name {
-  @apply text-ui-caption;
+.pp-model-identity {
+  display: flex;
   flex: 1 1 140px;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 4px 8px;
+}
+
+.pp-model-row .pp-model-name {
+  @apply text-ui-caption font-medium;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2845,12 +3016,14 @@ function formatContextWindow (value: number): string {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--app-border);
 }
 
 .pp-model-field {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
   flex: 1 1 84px;
   @apply text-ui-caption text-(--app-text-faint);
@@ -2880,7 +3053,8 @@ function formatContextWindow (value: number): string {
 
 .pp-model-row .pp-capability-chip {
   padding: 2px 7px;
-  @apply whitespace-nowrap;
+  min-height: 24px;
+  @apply text-ui-caption whitespace-nowrap;
   flex: none;
 }
 
@@ -2991,7 +3165,7 @@ function formatContextWindow (value: number): string {
 
 .pp-model-card {
   border: 1px solid var(--app-border);
-  @apply rounded-md [background:var(--app-panel-subtle)];
+  @apply rounded-md [background:var(--pp-model-surface)];
   padding: 12px;
 }
 
@@ -3042,11 +3216,6 @@ function formatContextWindow (value: number): string {
   word-break: break-all;
 }
 
-.pp-row-value.mono {
-  font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
-  @apply cursor-pointer;
-}
-
 .pp-section-label {
   @apply text-ui-caption;
   margin-bottom: 8px;
@@ -3055,6 +3224,223 @@ function formatContextWindow (value: number): string {
 .pp-section-label small {
   margin-left: 6px;
   @apply text-(--app-text-faint);
+}
+
+.pp-connection-card,
+.pp-model-management-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--app-border);
+  @apply rounded-[var(--ui-radius-card)];
+  background: var(--pp-card-surface);
+}
+
+.pp-connection-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.pp-connection-grid > .pp-field {
+  min-width: 0;
+}
+
+.pp-overview-head {
+  flex-wrap: wrap;
+}
+
+.pp-overview-head .pp-section-title-main {
+  flex: 1 1 160px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-overview-head .pp-detail-head-actions {
+  margin-left: auto;
+}
+
+.pp-view-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  @apply text-ui-caption text-muted-foreground;
+}
+
+.pp-view-value {
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid var(--app-border);
+  background: var(--pp-model-surface);
+  overflow-wrap: anywhere;
+  @apply rounded-[var(--ui-radius-control)] text-foreground;
+}
+
+.pp-api-key-value {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-block: 3px;
+}
+
+.pp-api-key-value > span {
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.pp-api-key-value button {
+  flex-shrink: 0;
+}
+
+.pp-overview-footer,
+.pp-overview-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  @apply text-ui-caption text-muted-foreground;
+}
+
+.pp-overview-footer {
+  justify-content: space-between;
+}
+
+.pp-overview-pair dd,
+.pp-overview-value {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  @apply font-medium text-foreground;
+}
+
+.pp-overview-tag {
+  padding: 2px 7px;
+  background: var(--app-accent-soft);
+  @apply rounded-[var(--ui-radius-sm)] text-ui-caption text-ui-accent;
+}
+
+.pp-overview-protocol {
+  padding: 8px 12px;
+  border: 1px solid var(--app-border);
+  background: var(--pp-model-surface);
+  @apply rounded-[var(--ui-radius-control)];
+}
+
+.pp-connection-full {
+  grid-column: 1 / -1;
+}
+
+.pp-connection-grid input,
+.pp-connection-grid .pp-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.pp-catalog-credentials {
+  padding-top: 12px;
+  border-top: 1px solid var(--app-border);
+}
+
+.pp-editor {
+  margin-top: 16px;
+}
+
+.pp-editor-tabs {
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  width: 100%;
+  height: auto;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 2px 10px;
+  overflow-x: auto;
+  border: 0;
+  border-bottom: 1px solid var(--app-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.pp-editor-tab {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 34px;
+  height: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--app-border);
+  background: transparent;
+  @apply text-ui-caption text-muted-foreground rounded-[var(--ui-radius-sm)] whitespace-nowrap;
+}
+
+.pp-editor-tab:hover {
+  background: var(--pp-model-surface);
+}
+
+.pp-editor-tab[data-state='active'] {
+  border-color: color-mix(in srgb, var(--app-accent-strong) 46%, transparent);
+  color: var(--app-accent-strong);
+  background: var(--app-accent-soft);
+  font-weight: 600;
+}
+
+.pp-editor-tab small {
+  flex: none;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-editor-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pp-editor-panel[data-state='inactive'] {
+  display: none;
+}
+
+.pp-editor-panel > .pp-model-table {
+  margin: 0;
+}
+
+.pp-remote-models-shared {
+  margin: 0;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.pp-remote-model-buttons {
+  flex-wrap: wrap;
+}
+
+.pp-generation-protocol {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  @apply text-ui-caption;
+}
+
+.pp-generation-protocol .pp-select {
+  width: auto;
+  max-width: 100%;
+}
+
+.pp-generation-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-generation-add input {
+  flex: 1 1 180px;
 }
 
 .pp-model-view-row {
@@ -3083,36 +3469,6 @@ function formatContextWindow (value: number): string {
   gap: 8px 12px;
 }
 
-.pp-toggle {
-  display: inline-block;
-  width: 38px;
-  height: 22px;
-  @apply [background:var(--app-border-strong)] rounded-[var(--ui-radius-control)];
-  position: relative;
-  @apply cursor-pointer;
-  flex-shrink: 0;
-}
-
-.pp-toggle.on {
-  @apply [background:var(--app-accent)];
-}
-
-.pp-toggle-thumb {
-  display: block;
-  width: 18px;
-  height: 18px;
-  background: #fff;
-  @apply rounded-[50%]; corner-shape: round;
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  transition: transform 0.2s;
-}
-
-.pp-toggle.on .pp-toggle-thumb {
-  transform: translateX(16px);
-}
-
 @media (max-width: 980px) {
   .pp-root {
     flex-direction: column;
@@ -3127,6 +3483,17 @@ function formatContextWindow (value: number): string {
   .pp-providers {
     max-height: 180px;
   }
+
+  .pp-detail {
+    --pp-detail-gutter: 16px;
+  }
+}
+
+@media (max-width: 720px) {
+  .pp-connection-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
 }
 
 /* Embedding model catalog */
@@ -3164,5 +3531,3 @@ function formatContextWindow (value: number): string {
   @apply text-(--app-text-soft);
 }
 </style>
-.pp-generation-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pp-generation-add input { flex: 1 1 180px; }

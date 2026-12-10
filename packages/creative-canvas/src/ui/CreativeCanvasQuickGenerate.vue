@@ -5,7 +5,7 @@ import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/cre
 import type { StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import {
-  VIDEO_MIN_DURATION, VIDEO_RATIOS, VIDEO_RESOLUTIONS,
+  OPENAI_VIDEO_DURATIONS, VIDEO_MIN_DURATION, VIDEO_RATIOS, VIDEO_RESOLUTIONS,
   maxVideoDuration, maxVideoReferenceImages, normalizeVideoSettings, videoModelIssue,
 } from '../contracts/creative-canvas-video'
 import type { CanvasVideoSettings } from '../contracts/creative-canvas-video'
@@ -326,20 +326,32 @@ const modelOptions = computed(() => ({
   image: props.imageModels, edit: props.imageEditModels, video: props.videoModels, audio: props.audioModels,
 })[modelKey.value])
 const selectedModel = computed(() => modelOptions.value.find(option => option.value === modelValues[modelKey.value])
-  ?? (kind.value === 'video' ? modelOptions.value.find(option => !videoModelIssue(option.model, { mode: video.mode, hasLastFrame: Boolean(lastFrameId.value) && usesFrames.value })) : undefined)
+  ?? (kind.value === 'video' ? modelOptions.value.find(option => !videoModelIssue(option.model, { mode: video.mode, hasLastFrame: Boolean(lastFrameId.value) && usesFrames.value, videoAdapter: option.videoAdapter })) : undefined)
   ?? modelOptions.value[0])
 const modelValue = computed({ get: () => selectedModel.value?.value ?? '', set: value => { modelValues[modelKey.value] = value } })
 const videoModel = computed(() => kind.value === 'video' ? selectedModel.value?.model ?? '' : '')
+const videoAdapter = computed(() => kind.value === 'video' ? selectedModel.value?.videoAdapter : undefined)
+const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
+const supportsMultipleVideoInputs = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
 const referenceLimit = computed(() => kind.value === 'image' ? MAX_STUDIO_INPUT_IMAGES : maxVideoReferenceImages(videoModel.value))
-const durationLimit = computed(() => maxVideoDuration(videoModel.value))
-const supportsSeed = computed(() => !videoModelIssue(videoModel.value, { seed: 0 }))
-const showNativeAudio = computed(() => /^(?:ep-)|seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(videoModel.value))
+const durationLimit = computed(() => maxVideoDuration(videoModel.value, videoAdapter.value))
+const supportsSeed = computed(() => !videoModelIssue(videoModel.value, { seed: 0, videoAdapter: videoAdapter.value }))
+const showNativeAudio = computed(() => supportsMultipleVideoInputs.value && /^(?:ep-)|seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(videoModel.value))
 const videoSettings = computed(() => normalizeVideoSettings({
   ...video,
   seed: supportsSeed.value && video.seed !== '' ? video.seed : undefined,
   generateAudio: showNativeAudio.value ? video.generateAudio : undefined,
 }))
-const videoCompatibility = computed(() => videoSettings.value && videoModelIssue(videoModel.value, { ...videoSettings.value, hasLastFrame: usesFrames.value && Boolean(lastFrameId.value) }))
+const videoCompatibility = computed(() => videoSettings.value && videoModelIssue(videoModel.value, {
+  ...videoSettings.value, hasLastFrame: usesFrames.value && Boolean(lastFrameId.value), videoAdapter: videoAdapter.value
+}))
+
+watch(usesOpenAiVideo, (enabled) => {
+  if (!enabled) return
+  if (!OPENAI_VIDEO_DURATIONS.some(duration => duration === video.duration)) video.duration = OPENAI_VIDEO_DURATIONS[0]
+  if (video.ratio !== '16:9' && video.ratio !== '9:16') video.ratio = undefined
+  if (video.resolution !== '720p') video.resolution = undefined
+})
 const promptLimit = computed(() => kind.value === 'audio' ? STUDIO_SPEECH_TEXT_LIMIT : kind.value === 'video' ? VIDEO_PROMPT_LIMIT : 4000)
 const prompt = computed({ get: () => prompts[kind.value], set: value => { prompts[kind.value] = value } })
 const promptLabel = computed(() => kind.value === 'audio' ? say('朗读文本', 'Narration text') : say('提示词', 'Prompt'))
@@ -424,7 +436,8 @@ function submit () {
                 <UiRadio as-child><input type="radio" checked disabled></UiRadio> {{ say('视频参考', 'Video reference') }}
               </label>
               <label v-for="mode in QUICK_VIDEO_INPUT_MODES" :key="mode">
-                <UiRadio as-child><input v-model="video.mode" type="radio" :name="`${titleId}-video-mode`" :value="mode"></UiRadio> {{ videoModes[mode] }}
+                <UiRadio as-child><input v-model="video.mode" type="radio" :name="`${titleId}-video-mode`" :value="mode"
+                  :disabled="!supportsMultipleVideoInputs && mode === 'references'"></UiRadio> {{ videoModes[mode] }}
               </label>
             </div>
           </fieldset>
@@ -433,7 +446,7 @@ function submit () {
             <div class="quick-asset-header">
               <div>
                 <strong>{{ usesFrames ? say('关键帧素材', 'Keyframe assets') : say('参考图', 'Reference images') }}</strong>
-                <p class="quick-hint">{{ usesFrames ? say('选择首帧，也可选用尾帧。', 'Choose the first frame and optionally add a last frame.')
+                <p class="quick-hint">{{ usesFrames ? (supportsMultipleVideoInputs ? say('选择首帧，也可选用尾帧。', 'Choose the first frame and optionally add a last frame.') : say('选择首帧图。', 'Choose a first frame.'))
                   : kind === 'image' ? say('添加图片会切换到参考图编辑。', 'Adding images switches to image editing.')
                   : say('列表顺序即视频的参考图顺序。', 'The list determines the video reference order.') }}</p>
               </div>
@@ -445,9 +458,9 @@ function submit () {
             <div v-if="usesFrames" class="quick-field-pair">
               <label v-for="frame in frameFields" :key="frame.key" class="quick-field">
                 <span>{{ frame.label }}</span>
-                <UiNativeSelect as-child><select :value="frame.selected" @change="setFrame(frame.key, $event)">
+                <UiNativeSelect as-child><select :value="frame.selected" :disabled="frame.key === 'last' && !supportsMultipleVideoInputs && !frame.selected" @change="setFrame(frame.key, $event)">
                   <option value="">{{ frame.placeholder }}</option>
-                  <option v-for="reference in orderedReferences" :key="reference.id" :value="reference.id">{{ reference.title }}</option>
+                  <option v-for="reference in orderedReferences" :key="reference.id" :value="reference.id" :disabled="frame.key === 'last' && !supportsMultipleVideoInputs">{{ reference.title }}</option>
                 </select></UiNativeSelect>
               </label>
             </div>
@@ -532,21 +545,24 @@ function submit () {
                 <span>{{ say('宽高比', 'Aspect ratio') }}</span>
                 <UiNativeSelect as-child><select v-model="video.ratio">
                   <option :value="undefined">{{ say('模型默认', 'Model default') }}</option>
-                  <option v-for="item in VIDEO_RATIOS" :key="item" :value="item" :disabled="!!videoModelIssue(videoModel, { mode: video.mode, ratio: item })">{{ item === 'adaptive' ? say('自适应', 'Adaptive') : item }}</option>
+                  <option v-for="item in VIDEO_RATIOS" :key="item" :value="item" :disabled="!!videoModelIssue(videoModel, { mode: video.mode, ratio: item, videoAdapter })">{{ item === 'adaptive' ? say('自适应', 'Adaptive') : item }}</option>
                 </select></UiNativeSelect>
               </label>
               <label class="quick-field">
                 <span>{{ say('分辨率', 'Resolution') }}</span>
                 <UiNativeSelect as-child><select v-model="video.resolution">
                   <option :value="undefined">{{ say('模型默认', 'Model default') }}</option>
-                  <option v-for="item in VIDEO_RESOLUTIONS" :key="item" :value="item" :disabled="!!videoModelIssue(videoModel, { resolution: item })">{{ item }}</option>
+                  <option v-for="item in VIDEO_RESOLUTIONS" :key="item" :value="item" :disabled="!!videoModelIssue(videoModel, { resolution: item, videoAdapter })">{{ item }}</option>
                 </select></UiNativeSelect>
               </label>
             </div>
             <div class="quick-field-pair">
               <div class="quick-field">
                 <span>{{ say('时长（秒）', 'Duration (seconds)') }}</span>
-                <UiNumberStepper v-model="video.duration" :min="VIDEO_MIN_DURATION" :max="durationLimit" :disabled="busy"
+                <UiNativeSelect v-if="usesOpenAiVideo" as-child><select v-model="video.duration" :aria-label="say('视频时长', 'Video duration')">
+                  <option v-for="duration in OPENAI_VIDEO_DURATIONS" :key="duration" :value="duration">{{ duration }}s</option>
+                </select></UiNativeSelect>
+                <UiNumberStepper v-else v-model="video.duration" :min="VIDEO_MIN_DURATION" :max="durationLimit" :disabled="busy"
                   :label="say('视频时长', 'Video duration')" :decrease-label="say('缩短时长', 'Shorten duration')" :increase-label="say('增加时长', 'Extend duration')" />
               </div>
               <label v-if="supportsSeed" class="quick-field">

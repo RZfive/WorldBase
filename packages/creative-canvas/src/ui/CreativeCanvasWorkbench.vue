@@ -1151,7 +1151,7 @@ function supportsNodeVideoReference (node: CanvasNode) {
   if (node.kind !== 'video') return false
   const model = node.providerId && node.model
     ? videoOptions.value.find(option => option.providerId === node.providerId && option.model === node.model)
-    : videoOptions.value.find(option => !videoModelIssue(option.model, { mode: 'text' }))
+    : videoOptions.value.find(option => !videoModelIssue(option.model, { mode: 'text', videoAdapter: option.videoAdapter }))
   return model ? Boolean(model.videoReferenceInput ?? supportsVideoReferenceInput(model.model)) : false
 }
 
@@ -1529,6 +1529,11 @@ async function submitVideo (form: VideoForm, stillApproved?: () => boolean) {
       (settings.mode === 'video-references' && !videoReferenceIds.length)) {
     throw new Error(say('请选择该模式对应的图片。', 'Choose image inputs for this mode.'))
   }
+  const issue = videoModelIssue(option.model, {
+    ...settings, hasLastFrame: Boolean(lastFrameId), referenceImageCount: referenceIds.length,
+    referenceVideoCount: videoReferenceIds.length, supportsVideoReferenceInput: option.videoReferenceInput, videoAdapter: option.videoAdapter
+  })
+  if (issue) throw new Error(issue)
   const prompt = [form.prompt.trim(), settings.motion ? `Camera: ${settings.motion}` : ''].filter(Boolean).join('\n')
   if (!form.prompt.trim() || Array.from(prompt).length > 2000) throw new Error(say('请输入不超过 2000 字的镜头提示词（含运镜）。', 'Enter a shot prompt of up to 2,000 characters, including camera motion.'))
   submittingVideos.add(form.nodeId)
@@ -1761,7 +1766,7 @@ async function submitQuickMedia (draft: QuickMediaDraft) {
     if (!model || !submit) throw new Error(say('视频生成服务暂不可用。', 'Video generation is unavailable.'))
     const settings = normalizeVideoSettings(draft.settings)
     if (!settings) throw new Error(say('视频参数无效。', 'Video parameters are invalid.'))
-    const issue = videoModelIssue(model.model, { ...settings, hasLastFrame: Boolean(draft.lastFrameId) })
+    const issue = videoModelIssue(model.model, { ...settings, hasLastFrame: Boolean(draft.lastFrameId), videoAdapter: model.videoAdapter })
     if (issue) throw new Error(issue)
     const [sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls] = await Promise.all([
       settings.mode === 'frames' && draft.firstFrameId ? quickReferenceData(draft.firstFrameId, true) : undefined,

@@ -75,6 +75,7 @@ const editingTags = ref(false)
 const tagInput = ref('')
 
 const selectedCount = computed(() => selectedIds.value.size)
+const canSelectImages = computed(() => props.picker || !props.referencePicker)
 
 /** Map of folder name → entries inside it. */
 const entriesByFolder = computed(() => {
@@ -167,7 +168,7 @@ function toggleSelection (id: string) {
 
 function onImageClick (entry: ImageLibraryItem, event: MouseEvent) {
   if (suppressClick) return // a marquee just ended; ignore its trailing click
-  if (props.picker && (event.metaKey || event.ctrlKey)) {
+  if (canSelectImages.value && (event.metaKey || event.ctrlKey)) {
     toggleSelection(entry.id)
   } else {
     activateImage(entry)
@@ -359,7 +360,7 @@ function isGridBackground (target: EventTarget | null): boolean {
 }
 
 function onGridMouseDown (event: MouseEvent) {
-  if (!props.picker || event.button !== 0 || !isGridBackground(event.target)) return
+  if (!canSelectImages.value || event.button !== 0 || !isGridBackground(event.target)) return
   const el = viewportRef.value
   if (!el) return
   event.preventDefault() // suppress native text/selection drag
@@ -617,7 +618,6 @@ function openImageMenu (entry: ImageLibraryItem, event: MouseEvent) {
 }
 
 function openFolderMenu (name: string, event: MouseEvent) {
-  if (!props.picker) return
   contextMenu.value = { kind: 'folder', x: event.clientX, y: event.clientY, folderName: name }
 }
 
@@ -741,9 +741,9 @@ function onWindowKeydown (event: KeyboardEvent) {
   // ⌘/Ctrl-A selects every image in the current view (only when the panel is visible
   // and the user isn't typing in a field).
   if ((event.metaKey || event.ctrlKey) && (event.key === 'a' || event.key === 'A')) {
-    if (!props.picker || !isPanelVisible() || visibleEntries.value.length === 0) return
+    if (!canSelectImages.value || !isPanelVisible() || visibleEntries.value.length === 0) return
     const target = event.target as HTMLElement | null
-    if (!target?.closest('.lib-picker')) return
+    if (!target?.closest('.lib')) return
     const tag = target?.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
     event.preventDefault()
@@ -795,7 +795,7 @@ onUnmounted(() => {
       <div class="lib-actions">
         <UiButton v-if="picker && media" variant="default" size="xs" type="button" class="lib-import" @click="emit('importMedia')">＋ {{ label('导入', 'Import') }}</UiButton>
         <UiInput as-child><input v-model="searchQuery" class="lib-search" type="text" :placeholder="$t('studioUi.librarySearchPlaceholder')" /></UiInput>
-        <UiButton v-if="picker" variant="ghost" size="icon-xs"
+        <UiButton v-if="canSelectImages && visibleEntries.length > 0" variant="ghost" size="icon-xs"
           class="lib-btn"
           type="button"
           :disabled="visibleEntries.length === 0"
@@ -837,9 +837,9 @@ onUnmounted(() => {
     </nav>
 
     <!-- Selection quick actions: the context-menu operations surfaced as toolbar buttons -->
-    <nav v-if="picker && selectedCount > 0" class="lib-selection-bar">
+    <nav v-if="canSelectImages && selectedCount > 0" class="lib-selection-bar">
       <span class="lib-sel-label">{{ $t('studioUi.selectedCountLabel', { count: selectedCount }) }}</span>
-      <UiButton variant="default" size="sm" class="lib-btn" type="button" @click="addSelectionToCanvas">
+      <UiButton v-if="picker" variant="default" size="sm" class="lib-btn" type="button" @click="addSelectionToCanvas">
         ＋ {{ addAssetLabel }}
       </UiButton>
       <UiButton variant="secondary" size="sm"
@@ -978,7 +978,7 @@ onUnmounted(() => {
               @click.stop="emit('addToCanvas', pc.cell.entry!)">
               ＋
             </UiButton>
-            <UiButton v-if="picker" variant="secondary" size="sm"
+            <UiButton v-if="canSelectImages" variant="secondary" size="sm"
               class="lib-check"
               :class="{ on: selectedIds.has(pc.cell.entry!.id) }"
               type="button"
@@ -1023,7 +1023,7 @@ onUnmounted(() => {
 
     <!-- Context menu -->
     <Teleport to="body">
-      <UiFloatingSurface v-if="picker && contextMenu"><div
+      <UiFloatingSurface v-if="contextMenu && (picker || contextMenu.kind === 'folder')"><div
 
         class="lib-menu"
         :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"

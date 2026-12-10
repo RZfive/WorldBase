@@ -6,7 +6,8 @@ import type { ProviderTemplateLinks } from '../../shared/provider-templates.js'
 import type { MemoryCompactionSettings, MemoryEmbeddingSettings, ProviderEmbeddingModel } from '../../shared/agent-workspace-types.js'
 import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, DEFAULT_CHAT_FONT_SIZE } from '../../shared/chat-font-preferences.js'
 import { normalizeModelCapabilities, type ModelCapabilityEntry } from './model-capabilities.js'
-import { languageModels } from '../../shared/generation-models.js'
+import { languageModels, normalizeAudioGenerationAdapter, resolveVideoGenerationAdapter } from '../../shared/generation-models.js'
+import type { AudioGenerationAdapter, VideoGenerationAdapter } from '../../shared/generation-models.js'
 
 export interface AISettings {
   apiKey: string
@@ -49,6 +50,10 @@ export interface AIProvider {
   modelContextWindows?: Record<string, number>
   /** Capability flags per model name. */
   modelCapabilities?: Record<string, ModelCapabilityEntry>
+  /** Transport used for video generation requests. */
+  videoAdapter?: VideoGenerationAdapter
+  /** Transport used for speech generation requests. */
+  audioAdapter?: AudioGenerationAdapter
   /** Currently selected model for this provider */
   activeModel: string
   /** Embedding model catalog for this provider; separate from chat `models`. */
@@ -305,6 +310,8 @@ function normalizeProvider (input: AIProvider): AIProvider {
     models,
     modelContextWindows,
     modelCapabilities,
+    videoAdapter: resolveVideoGenerationAdapter(input.videoAdapter),
+    audioAdapter: normalizeAudioGenerationAdapter(input.audioAdapter),
     activeModel,
     embeddingModels: normalizeEmbeddingModels(input.embeddingModels),
     embeddingProtocol: input.embeddingProtocol,

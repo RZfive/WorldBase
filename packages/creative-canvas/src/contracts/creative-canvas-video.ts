@@ -1,4 +1,4 @@
-/** Shared IPC and playback contract for Creative Canvas Seedance video jobs. */
+import type { VideoGenerationAdapter } from './generation-models.js'
 
 export const CREATIVE_CANVAS_VIDEO_SCHEME = 'creative-video'
 export const QUICK_MEDIA_PROJECT_ID = 'quick'
@@ -18,6 +18,7 @@ export const MAX_VIDEO_REFERENCE_IMAGES = 30
 export const MAX_VIDEO_REFERENCE_VIDEOS = 10
 export const VIDEO_MIN_DURATION = 4
 export const VIDEO_MAX_DURATION = 30
+export const OPENAI_VIDEO_DURATIONS = [4, 8, 12] as const
 
 export interface CanvasVideoSettings {
   mode: typeof VIDEO_INPUT_MODES[number]
@@ -48,7 +49,9 @@ export function maxVideoReferenceVideos (model: string): number {
   return 3
 }
 
-export function maxVideoDuration (model: string): number {
+export function maxVideoDuration (model: string, adapter?: VideoGenerationAdapter): number {
+  if (adapter === 'new-api') return VIDEO_MAX_DURATION
+  if (adapter === 'openai-compatible') return OPENAI_VIDEO_DURATIONS[2]
   const variant = seedanceVariant(model)
   if (/^2-5(?:-|$)/.test(variant)) return VIDEO_MAX_DURATION
   if (/^2-0(?:-|$)/.test(variant)) return 15
@@ -63,10 +66,25 @@ export function videoModelIssue (model: string, options: Partial<CanvasVideoSett
   hasLastFrame?: boolean
   referenceImageCount?: number
   referenceVideoCount?: number
-  referenceTaskType?: CanvasVideoSettings['referenceTaskType']
   supportsVideoReferenceInput?: boolean
+  videoAdapter?: VideoGenerationAdapter
 }): string | undefined {
-  const { mode, duration, referenceTaskType, ratio, resolution, seed, generateAudio, hasLastFrame, referenceImageCount, referenceVideoCount, supportsVideoReferenceInput: supportsVideos } = options
+  const { mode, duration, referenceTaskType, ratio, resolution, seed, generateAudio, hasLastFrame, referenceImageCount, referenceVideoCount, supportsVideoReferenceInput: supportsVideos, videoAdapter } = options
+  if (videoAdapter === 'new-api' || videoAdapter === 'openai-compatible') {
+    if (mode === 'references' || mode === 'video-references' || hasLastFrame || referenceTaskType) {
+      return 'This video API supports text or a single first-frame image. Choose Ark for additional frames or references.'
+    }
+    if (generateAudio !== undefined) return 'This video API uses the model’s default audio settings.'
+    if (videoAdapter === 'new-api') {
+      if (duration === -1) return 'Choose a fixed duration for the New API video model.'
+      return
+    }
+    if (duration !== undefined && !OPENAI_VIDEO_DURATIONS.some(value => value === duration)) return 'OpenAI-compatible video requires a duration of 4, 8 or 12 seconds.'
+    if (ratio && ratio !== '16:9' && ratio !== '9:16') return 'OpenAI-compatible video supports 16:9 and 9:16.'
+    if (resolution && resolution !== '720p') return 'Choose 720p or the model default for OpenAI-compatible video.'
+    if (seed !== undefined) return 'OpenAI-compatible video uses the model’s default seed.'
+    return
+  }
   const variant = seedanceVariant(model)
   const omniModel = supportsOmniReferenceTaskType(model)
   const seedanceOne = /^1-0(?:-|$)/.test(variant)

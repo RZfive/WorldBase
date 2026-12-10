@@ -3,7 +3,7 @@ import type { CanvasEdge, CanvasKind, CanvasNode, CanvasProject } from './docume
 import type { AgentAction, AgentDraftAction } from './agent.js'
 import type { StudioModelOption } from './ui/image-studio-utils.js'
 import { MAX_STUDIO_INPUT_IMAGES } from './contracts/image-studio-types.js'
-import { maxVideoReferenceImages, maxVideoReferenceVideos, videoModelIssue } from './contracts/creative-canvas-video.js'
+import { OPENAI_VIDEO_DURATIONS, maxVideoReferenceImages, maxVideoReferenceVideos, videoModelIssue } from './contracts/creative-canvas-video.js'
 import type { CanvasVideoSettings } from './contracts/creative-canvas-video.js'
 import { readDirectorScene } from './director-scene.js'
 import type { DirectorFrame } from './director-scene.js'
@@ -123,27 +123,31 @@ export function canvasDraftStep (
   const video = node.kind === 'video' ? { ...canvasVideoSettings(project, node), ...canvasVideoInputs(project, node) } : undefined
   const options = modelsFor(node.kind, inputs.length > 0)
   const optionFor = (model: string, providerId?: string) => options.find(option => option.model === model && (!providerId || option.providerId === providerId))
-  const modelIssue = (model: string) => {
-    const option = optionFor(model, node.providerId)
-    return video && videoModelIssue(model, {
-      ...video,
-      hasLastFrame: Boolean(video.lastFrameId),
-      referenceImageCount: video.referenceIds.length,
-      referenceVideoCount: video.videoReferenceIds.length,
-      supportsVideoReferenceInput: option?.videoReferenceInput
+  const videoFor = (option?: StudioModelOption) => video && !node.video && option?.videoAdapter === 'openai-compatible'
+    ? { ...video, duration: OPENAI_VIDEO_DURATIONS[0] }
+    : video
+  const modelIssue = (option: StudioModelOption) => {
+    const settings = videoFor(option)
+    return settings && videoModelIssue(option.model, {
+      ...settings,
+      hasLastFrame: Boolean(settings.lastFrameId),
+      referenceImageCount: settings.referenceIds.length,
+      referenceVideoCount: settings.videoReferenceIds.length,
+      supportsVideoReferenceInput: option.videoReferenceInput,
+      videoAdapter: option.videoAdapter
     })
   }
   const pinned = node.model ? optionFor(node.model, node.providerId) : undefined
-  const model = pinned ?? options.find(option => !modelIssue(option.model))
+  const model = pinned ?? options.find(option => !modelIssue(option))
   const step: CanvasRuntimeStep = { nodeId: node.id, kind: node.kind, inputs, model: model?.value ?? '', prompt: node.prompt }
-  if (!model || modelIssue(model.model)) {
+  if (!model || modelIssue(model)) {
     step.issue = 'model'
-    step.issueDetail = model ? modelIssue(model.model) : undefined
+    step.issueDetail = model ? modelIssue(model) : undefined
   }
   if (node.kind === 'image' && inputs.length > MAX_STUDIO_INPUT_IMAGES) step.issue = 'inputs'
   if (video) {
     const modelForLimits = model?.model ?? node.model ?? ''
-    step.video = video
+    step.video = videoFor(model)
     if ((video.mode === 'frames' && (!video.sourceId || video.referenceIds.length > 0 || video.videoReferenceIds.length > 0)) ||
       (video.mode === 'references' && (video.sourceId || video.lastFrameId || !video.referenceIds.length || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || video.videoReferenceIds.length > 0)) ||
       (video.mode === 'video-references' && (video.sourceId || video.lastFrameId || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || !video.videoReferenceIds.length || video.videoReferenceIds.length > maxVideoReferenceVideos(modelForLimits))) ||

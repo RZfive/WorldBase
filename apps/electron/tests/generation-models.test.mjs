@@ -29,6 +29,35 @@ test('equal model IDs remain independently selectable across providers', () => {
   assert.deepEqual(generationModels(providers, 'audioGeneration').map(item => item.value), ['first::tts-1', 'second::tts-1'])
 })
 
+test('generation protocols persist and legacy providers retain their previous runtime defaults', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-generation-protocols-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const base = { name: 'Vendor', apiKey: '', models: ['ep-video', 'tts-1', 'chat'], activeModel: 'chat' }
+  new SettingsStore(directory).saveProviders({
+    providers: [
+      { ...base, id: 'ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' },
+      { ...base, id: 'gateway', baseUrl: 'https://gateway.example/v1', apiProtocol: 'anthropic', videoAdapter: 'new-api', audioAdapter: 'new-api',
+        modelCapabilities: { 'ep-video': { videoReferenceInput: true } } },
+      { ...base, id: 'legacy', baseUrl: 'https://legacy.example/v1', audioAdapter: 'openai-compatible' },
+      { ...base, id: 'openai-video', baseUrl: 'https://video.example/v1', videoAdapter: 'openai-compatible' }
+    ], activeProviderId: 'ark', enabledProviderIds: ['ark', 'gateway', 'legacy', 'openai-video']
+  })
+  const reloaded = new SettingsStore(directory)
+  const exported = JSON.parse(JSON.stringify(reloaded.exportPortableConfig()))
+  for (const { providers } of [reloaded.getProviders(), exported.providers, reloaded.importPortableConfig(exported).providers]) {
+    const gateway = providers.find(provider => provider.id === 'gateway')
+    assert.equal(gateway.apiProtocol, 'anthropic')
+    assert.equal(gateway.videoAdapter, 'new-api')
+    assert.equal(gateway.audioAdapter, 'new-api')
+    assert.equal(providers.find(provider => provider.id === 'legacy').audioAdapter, 'openai-speech')
+    assert.deepEqual(generationModels(providers, 'videoGeneration').map(({ providerId, videoAdapter, videoReferenceInput }) =>
+      [providerId, videoAdapter, videoReferenceInput]), [
+      ['ark', 'ark', false], ['gateway', 'new-api', false], ['openai-video', 'openai-compatible', false]
+    ])
+    assert.ok(generationModels(providers, 'audioGeneration').some(({ providerId }) => providerId === 'gateway'))
+  }
+})
+
 test('video reference input is opt-in per provider and model, not inferred from a model name', () => {
   const seedance = 'doubao-seedance-2-0-260128'
   const endpoint = 'ep-000123'
