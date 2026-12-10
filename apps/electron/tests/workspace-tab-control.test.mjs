@@ -8,12 +8,16 @@ import {
   findWorkspaceTabs,
   hydrateWorkspaceSnapshot,
   openWorkspaceTabInSnapshot,
+  resetWorkspaceState,
+  workspaceBrowserSurfaces,
   workspaceStore
 } from '../src/renderer/components/workspace/workspace-store.ts'
 import {
   listUserAddableWorkspaceTabDefinitions,
   registerWorkspaceTab
 } from '../src/renderer/components/workspace/tab-registry.ts'
+import { createCanvasWorkspaces } from '../src/renderer/plugins/canvas-workspace-state.ts'
+import { canvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 
 // Minimal stand-ins for the built-in multi-instance kinds: the production
 // matchers (tab-registry-entries) pull in .vue components, so the tests
@@ -176,6 +180,40 @@ test('findWorkspaceTabs returns the whole strip when no kind is given', () => {
     findWorkspaceTabs().map(tab => tab.id),
     ['browser-a', 'terminal-1']
   )
+})
+
+test('canvas workspaces scope targets, popup ownership and tab lifecycle apart from chat', () => {
+  const workspaces = createCanvasWorkspaces()
+  const research = canvasWorkspaceId('research')
+  const story = canvasWorkspaceId('story')
+  workspaces.register(research)
+  workspaces.register(story)
+  const ref = workspaces.open(research, 'browser', { url: 'https://example.com/reference' })
+  const preview = workspaces.open(story, 'browser', { url: 'https://example.com/reference' })
+  assert.notEqual(ref.id, preview.id)
+  workspaces.browserSurfaces.set(ref.id, { kind: 'browser', handle: { getWebContentsId: () => 11 } })
+  workspaceBrowserSurfaces.set(browserTabA.id, { kind: 'browser', handle: { getWebContentsId: () => 22 } })
+  assert.equal(workspaces.popupOwner(11), research)
+  assert.equal(workspaces.popupOwner(22), null)
+  assert.equal(workspaces.pageTab(story, ref.id), undefined)
+  assert.equal(workspaces.pageTab(story, browserTabA.id), undefined)
+  assert.equal(workspaceBrowserSurfaces.has(ref.id), false)
+  assert.deepEqual(workspaces.control(story, { action: 'list' }).result.tabs.map(tab => tab.id), [preview.id])
+  assert.throws(() => workspaces.control(story, { action: 'activate', tabId: ref.id }), /No matching workspace tab/)
+
+  const document = workspaces.open(research, 'document', { filePath: '/tmp/reference.md' })
+  assert.equal(workspaces.pageTab(research), undefined, 'the active document cannot route to a browser')
+  assert.equal(workspaces.pageTab(research, ref.id)?.id, ref.id, 'an explicitly targeted tab must still resolve')
+  workspaces.control(research, { action: 'close', tabId: document.id })
+  assert.equal(workspaces.pageTab(research)?.id, ref.id)
+  resetWorkspaceState()
+  assert.equal(workspaces.popupOwner(11), research, 'resetting chat cannot remove a canvas surface')
+  assert.equal(workspaces.control(research, { action: 'close', tabId: ref.id }).closed.id, ref.id)
+  assert.equal(workspaces.popupOwner(11), null)
+  assert.equal(workspaces.get(research).visible, false)
+  workspaces.remove(research)
+  assert.equal(workspaces.open(research, 'browser', { url: 'https://example.com/late' }), undefined)
+  assert.equal(workspaces.pageTab(story)?.id, preview.id)
 })
 
 // ---------------------------------------------------------------------------

@@ -332,6 +332,14 @@ test('audio URL, voice and group survive document reload', () => {
   assert.deepEqual(readProjects()[0].nodes, document.nodes)
 })
 
+test('an intentionally empty audio voice survives document reload', () => {
+  const audio = createNode('audio', 'Narration', { x: 0, y: 0 }, { voice: '' })
+  const document = projectWith('empty-voice', [audio])
+  assert.equal(writeProjects([document]), true)
+  assert.deepEqual(readProjects()[0].nodes, document.nodes)
+  assert.equal(readProjects()[0].nodes[0].voice, '')
+})
+
 test('createNode uses kind-specific defaults and safely merges fields', () => {
   const note = createNode('note', 'Note', { x: 1, y: 2 })
   const image = createNode('image', 'Image', { x: 3, y: 4 })

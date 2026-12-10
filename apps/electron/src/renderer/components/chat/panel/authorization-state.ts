@@ -1,4 +1,5 @@
 import { computed, type Ref } from 'vue'
+import { isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { emitAuthResolution, type AuthResolutionPayload } from '../../../utils/auth-events'
 import type {
   AskUserAnswerPayload,
@@ -195,7 +196,7 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     if (!currentRequests.some(item => item.requestId === normalizedRequest.requestId)) {
       pendingAskUserRequestsByConversation.set(conversationId, [...currentRequests, normalizedRequest])
     }
-    if (currentConversationId.value !== conversationId) unreadConversationIds.add(conversationId)
+    if (currentConversationId.value !== conversationId && !isCanvasWorkspaceId(conversationId)) unreadConversationIds.add(conversationId)
   }
 
   /** The host settled the tool call without this panel's answers (abort,

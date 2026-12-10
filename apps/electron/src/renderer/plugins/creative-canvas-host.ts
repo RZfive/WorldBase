@@ -20,6 +20,7 @@ import UiRadio from '../components/ui/radio/Radio.vue'
 import UiScrollArea from '../components/ui/scroll-area/ScrollArea.vue'
 import UiTextarea from '../components/ui/textarea/Textarea.vue'
 import CanvasTranscriptTurn from './CreativeCanvasTranscriptTurn.vue'
+import CanvasAgentAttention from './CreativeCanvasAgentAttention.vue'
 
 export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | undefined): CanvasHost {
   const services: Partial<CanvasServices> = {
@@ -65,7 +66,7 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
   }
   return {
     ui: {
-      CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
+      CanvasAgentAttention, CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
       UiCollapsibleTrigger, UiDialogFrame, UiDialogSurface,
       UiFloatingSurface, UiIcon, UiIconText, UiInput, UiNativeSelect, UiNumberStepper,
       UiPopover, UiPopoverContent, UiPopoverTrigger, UiRadio, UiScrollArea, UiTextarea,

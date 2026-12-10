@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -21,6 +22,8 @@ import { ElectronToolRegistry } from '../src/main/ai-harness/electron-tool-regis
 import { MCPService } from '../src/main/mcp/mcp-service.ts'
 import { UsageStore, cacheHitRate, totalInputTokens } from '../src/main/settings/usage-store.ts'
 import { RustHarnessClient } from '../electron/main-process/rust-harness-client.ts'
+import { streamCanvasAgent } from '../electron/main-process/creative-canvas-agent.ts'
+import { canvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from '../electron/main-process/ai/rust-ask-user-contract.ts'
 import {
   HOST_CAPABILITY_IDS,
@@ -827,6 +830,111 @@ test('Rust queues session tools published before their chat response is mapped',
   })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(replies, [{ id: 'early-request', result: { title: 'Beat' } }])
+})
+
+test('canvas run extends the standard Rust catalog, inherits skills and streams research activity and todos', async () => {
+  const workspaceId = canvasWorkspaceId('research')
+  const storageId = 'temporary-canvas-run'
+  const items = [{ id: 1, title: 'Review references', status: 'completed' }]
+  const nativeTools = ['list_skills', 'run_skill', 'manage_todo_list', 'mcp_call', 'web_search', 'web_fetch']
+  const client = createNativeToolClient(nativeTools.map(name => ({
+    name, description: name, inputSchema: {}, electronNative: true
+  })))
+  client.chatStream = async (_session, conversation, _text, options, frame) => {
+    assert.equal(conversation, storageId)
+    assert.equal(options.hostConversationId, workspaceId)
+    assert.equal(options.authMode, 'strict')
+    assert.deepEqual(options.allowedToolNames, [], 'Rust must be able to discover configured MCP tools dynamically')
+    assert.equal(options.allowedMcpServerIds, undefined)
+    assert.deepEqual(options.activeSkillContents, ['Use the installed style guide.'])
+    assert.deepEqual(options.deniedToolNames, ['generate_image', 'edit_image', 'generate_video', 'generate_audio'])
+    for (const name of ['open_workspace_tab', 'read_current_page', 'canvas_read_graph']) {
+      assert.ok(options.customTools.some(tool => tool.definition.name === name), `${name} is available`)
+    }
+    frame({ kind: 'tool_call', name: 'canvas_read_graph', call_id: 'canvas-call', args: {} })
+    frame({ kind: 'tool_result', name: 'canvas_read_graph', call_id: 'canvas-call', isError: true, content: '{"reported":true,"error":"Already shown"}' })
+    frame({ kind: 'tool_call', name: 'mcp__docs__lookup', call_id: 'mcp-call', args: {} })
+    frame({ kind: 'tool_result', name: 'mcp__docs__lookup', call_id: 'mcp-call', content: '{}' })
+    frame({ kind: 'tool_result', name: 'manage_todo_list', call_id: 'todo-call', content: JSON.stringify({ items }) })
+    frame({ kind: 'assistant_message', content: 'Research complete.' })
+    frame({ kind: 'done', stopReason: 'stop' })
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices({ runPageAutomation: async () => ({}) }) })
+  engine.setActiveSkills(['Use the installed style guide.'])
+  for (const name of nativeTools) assert.ok(engine.getAvailableTools().some(tool => tool.name === name))
+  const events = []
+  const answer = await streamCanvasAgent(engine, {
+    projectId: 'research', conversationId: storageId, content: 'Investigate references.', providerConfig: {},
+    workspaceRoot: null, systemPromptSections: ['Web access policy'],
+  }, {
+    tools: [{ definition: { name: 'canvas_read_graph', description: 'Read canvas', parameters: {} }, handler: async () => ({}) }],
+    signal: new AbortController().signal,
+    publish: event => events.push(event),
+  })
+  assert.equal(answer, 'Research complete.')
+  assert.deepEqual(events.map(({ type, name, state }) => [type, name, state]), [
+    ['activity', 'mcp__docs__lookup', 'running'],
+    ['activity', 'mcp__docs__lookup', 'done'],
+    ['todos', undefined, undefined],
+    ['activity', 'manage_todo_list', 'done'],
+  ])
+  assert.deepEqual(events.find(event => event.type === 'todos').items, items)
+})
+
+test('early canvas clarification and MCP permissions use the originating workspace and can be cancelled', async () => {
+  const windowScope = new AsyncLocalStorage()
+  const workspaceId = canvasWorkspaceId('research')
+  const controller = new AbortController()
+  const callbacks = []
+  const replies = []
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {},
+    onHostRequest: request => {
+      callbacks.push({ request, origin: windowScope.getStore() })
+      return { answers: [] }
+    },
+    onPermissionRequest: async request => {
+      callbacks.push({ request, origin: windowScope.getStore() })
+      if (request.requestId === 'cancel-mcp') {
+        await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }))
+      }
+      return true
+    },
+  })
+  client.start = async () => {}
+  client.syncSettings = async () => {}
+  client.ensureConversation = async () => {}
+  client.respondHost = async (requestId, result) => { replies.push({ requestId, result }) }
+  client.callRunning = async (_method, params) => { replies.push(params) }
+  const streamId = 'canvas-stream'
+  const permission = requestId => client.handleEvent({
+    kind: 'permission_request', streamId, requestId, toolName: 'mcp__docs__lookup', argsSummary: 'Find notes'
+  })
+  client.request = async () => windowScope.run('different-window', () => {
+    client.handleEvent({ kind: 'host_request', streamId, requestId: 'question', requestKind: 'ask_user', payload: {} })
+    permission('allow-mcp')
+    return { streamId }
+  })
+  await windowScope.run('canvas-window', () => client.chatStream('canvas-session', 'temporary-run', 'Research', {
+    authMode: 'strict', hostConversationId: workspaceId, abortSignal: controller.signal
+  }))
+  windowScope.run('different-window', () => permission('cancel-mcp'))
+  controller.abort()
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(callbacks.length, 3)
+  for (const { request, origin } of callbacks) {
+    assert.equal(origin, 'canvas-window')
+    assert.equal(request.conversationId, workspaceId)
+    assert.equal(request.signal, controller.signal)
+  }
+  assert.deepEqual(replies.sort((left, right) => left.requestId.localeCompare(right.requestId)), [
+    { requestId: 'allow-mcp', allow: true },
+    { requestId: 'cancel-mcp', allow: false },
+    { requestId: 'question', result: { answers: [] } },
+  ])
+  client.handleEvent({ kind: 'done', streamId })
+  assert.equal(client.sessionHostContexts.size, 0)
 })
 
 test('Rust usage is persisted once for native room and regular chat frames', async context => {

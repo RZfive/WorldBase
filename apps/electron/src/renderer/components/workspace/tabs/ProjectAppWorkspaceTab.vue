@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BrowserWebView, { type BrowserContextAddPayload } from '../../app/BrowserWebView.vue'
-import { workspaceBrowserSurfaces } from '../workspace-store'
+import { workspaceBrowserSurfaces, workspaceBrowserSurfacesKey } from '../workspace-store'
 import { addWebQuote } from '../../chat/panel/web-quote-state'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
@@ -22,6 +22,7 @@ interface ProjectRuntimeStatus {
 const props = defineProps<{
   /** The owning workspace tab; state carries { projectId, name? }. */
   tab: WorkspaceTabInstance
+  trackChatContext?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,6 +33,7 @@ const state = props.tab.state as { projectId?: string; name?: string } | undefin
 const projectId = (state?.projectId || '').trim()
 
 const browserRef = ref<InstanceType<typeof BrowserWebView> | null>(null)
+const browserSurfaces = inject(workspaceBrowserSurfacesKey, workspaceBrowserSurfaces)
 const phase = ref<'starting' | 'running' | 'error' | 'missing'>('starting')
 const resolvedPort = ref<number | null>(null)
 const errorMessage = ref('')
@@ -57,7 +59,7 @@ async function resolveRuntime (allowStart: boolean): Promise<void> {
   if (!projectId) {
     phase.value = 'missing'
     stopPolling()
-    workspaceBrowserSurfaces.delete(props.tab.id)
+    browserSurfaces.delete(props.tab.id)
     return
   }
 
@@ -102,7 +104,7 @@ async function resolveRuntime (allowStart: boolean): Promise<void> {
           stopPolling()
           phase.value = 'error'
           errorMessage.value = latest?.status || 'timeout'
-          workspaceBrowserSurfaces.delete(props.tab.id)
+          browserSurfaces.delete(props.tab.id)
         }
       })()
     }, 1_000)
@@ -111,7 +113,7 @@ async function resolveRuntime (allowStart: boolean): Promise<void> {
     stopPolling()
     phase.value = 'error'
     errorMessage.value = error instanceof Error ? error.message : String(error)
-    workspaceBrowserSurfaces.delete(props.tab.id)
+    browserSurfaces.delete(props.tab.id)
   }
 }
 
@@ -138,7 +140,7 @@ function startRuntimeWatch (): void {
       } else if (latest?.status && latest.status !== 'running' && latest.status !== 'starting') {
         phase.value = 'error'
         errorMessage.value = latest.status
-        workspaceBrowserSurfaces.delete(props.tab.id)
+        browserSurfaces.delete(props.tab.id)
       }
     })()
   }, 5_000)
@@ -146,7 +148,7 @@ function startRuntimeWatch (): void {
 
 function registerSurface (): void {
   if (disposed || phase.value === 'error' || phase.value === 'missing') return
-  workspaceBrowserSurfaces.set(props.tab.id, {
+  browserSurfaces.set(props.tab.id, {
     kind: 'project',
     url: appUrl.value || '',
     title: projectName.value,
@@ -158,7 +160,8 @@ function handleStateChange (payload: BrowserAppStatePayload): void {
   if (disposed || phase.value !== 'running') return
   if (!props.tab.state) props.tab.state = {}
   props.tab.state.port = resolvedPort.value
-  workspaceBrowserSurfaces.set(props.tab.id, {
+  if (props.trackChatContext === false) props.tab.state.url = payload.url || appUrl.value
+  browserSurfaces.set(props.tab.id, {
     kind: 'project',
     url: payload.url || appUrl.value,
     title: projectName.value,
@@ -194,7 +197,7 @@ onBeforeUnmount(() => {
     clearInterval(watchTimer)
     watchTimer = null
   }
-  workspaceBrowserSurfaces.delete(props.tab.id)
+  browserSurfaces.delete(props.tab.id)
 })
 
 /** Parks captured app page content and appends a `[[web:]]` tag to the composer. */
@@ -244,6 +247,7 @@ defineExpose({
         :app-id="appId"
         :url="appUrl"
         :title="projectName"
+        :chat-context-actions="trackChatContext !== false"
         @state-change="handleStateChange"
         @context-add="handleContextAdd"
         @ai-operate-request="aiOperate"

@@ -81,7 +81,7 @@ const KIND_COPY = {
 const COPY = {
   zh: {
     agent: '创作 Agent',
-    placeholder: '输入创作指令…',
+    placeholder: '输入创作或调研指令…',
     selected: '当前选区',
     linked: '关联',
     linkedNode: '关联节点',
@@ -109,7 +109,7 @@ const COPY = {
     review: '审核',
     auto: '自动',
     preparing: '正在准备请求…',
-    planning: '正在规划画布…',
+    planning: 'Agent 正在处理…',
     reviewInProject: '请在项目创作 Agent 中确认是否生成。',
     confirm: '确认生成',
     keepDrafts: '仅保留草稿',
@@ -126,7 +126,7 @@ const COPY = {
   },
   en: {
     agent: 'Creative Agent',
-    placeholder: 'Enter a creative instruction…',
+    placeholder: 'Ask for creative work or research…',
     selected: 'Current selection',
     linked: 'Linked',
     linkedNode: 'Linked node',
@@ -154,7 +154,7 @@ const COPY = {
     review: 'Review',
     auto: 'Auto',
     preparing: 'Preparing request…',
-    planning: 'Planning canvas changes…',
+    planning: 'Agent is working…',
     reviewInProject: 'Review generation in the project composer.',
     confirm: 'Confirm generation',
     keepDrafts: 'Keep drafts',
@@ -172,7 +172,7 @@ const COPY = {
 } as const
 
 const { locale } = useI18n()
-const { ui: { CanvasTranscriptTurn, UiButton, UiIcon, UiInput, UiNativeSelect, UiTextarea, ProviderModelDropdown } } = useCanvasHost()
+const { ui: { CanvasAgentAttention, CanvasTranscriptTurn, UiButton, UiIcon, UiInput, UiNativeSelect, UiTextarea, ProviderModelDropdown } } = useCanvasHost()
 const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
 const copy = computed(() => COPY[isZh.value ? 'zh' : 'en'])
 const kinds = computed(() => KIND_COPY[isZh.value ? 'zh' : 'en'])
@@ -854,6 +854,9 @@ onBeforeUnmount(() => {
           </article>
         </div>
       </section>
+
+    <CanvasAgentAttention v-if="CanvasAgentAttention && dialogMode === 'main' && project" :project-id="project.id"
+      :todos="workflow?.todos ?? []" :running="workflow?.state === 'planning'" />
 
     <section
       v-if="mentionOpen"

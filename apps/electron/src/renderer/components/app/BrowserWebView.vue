@@ -99,9 +99,11 @@ const props = withDefaults(defineProps<{
   closable?: boolean;
   allowPopups?: boolean;
   backgroundHost?: boolean;
+  chatContextActions?: boolean;
 }>(), {
   allowPopups: true,
   backgroundHost: false,
+  chatContextActions: true,
 });
 
 const emit = defineEmits<{
@@ -4031,7 +4033,7 @@ onUnmounted(() => {
           <UiIconText :text="pageContextMenu.copied ? t('chatUi.copied') : t('common.copy')" />
         </UiButton>
         <UiButton variant="ghost" size="sm"
-          v-if="pageContextMenu.hasSelection"
+          v-if="chatContextActions && pageContextMenu.hasSelection"
           class="browser-address-context-action"
           type="button"
           @click.stop="addPageContentToContext"
@@ -4039,7 +4041,7 @@ onUnmounted(() => {
           {{ t('chatUi.addToContext') }}
         </UiButton>
         <UiButton variant="ghost" size="sm"
-          v-else-if="pageContextMenu.hasElement"
+          v-else-if="chatContextActions && pageContextMenu.hasElement"
           class="browser-address-context-action"
           type="button"
           @click.stop="addPageContentToContext"
@@ -4054,8 +4056,8 @@ onUnmounted(() => {
         >
           <UiIconText :text="pageContextMenu.copied ? t('chatUi.copied') : t('chatUi.copyLink')" />
         </UiButton>
-        <div class="browser-page-context-divider"></div>
-        <UiButton variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="requestAiOperate"> <UiIcon name="sparkles" /> {{ t('chatUi.letAiOperatePage') }}
+        <div v-if="chatContextActions" class="browser-page-context-divider"></div>
+        <UiButton v-if="chatContextActions" variant="ghost" size="sm" class="browser-address-context-action" type="button" @click.stop="requestAiOperate"> <UiIcon name="sparkles" /> {{ t('chatUi.letAiOperatePage') }}
         </UiButton>
       </div></UiFloatingSurface>
     </Teleport>
@@ -4140,6 +4142,23 @@ onUnmounted(() => {
 .browser-view-url-input {
   width: 100%;
   min-width: 0;
+}
+
+@container compact-workspace (max-width: 400px) {
+  .browser-view-bar {
+    padding-inline: 10px;
+    gap: 6px;
+  }
+
+  .browser-view-title {
+    display: none;
+  }
+}
+
+@container compact-workspace (max-width: 320px) {
+  .browser-view-icon-wrap {
+    display: none;
+  }
 }
 
 .browser-address-context-menu {

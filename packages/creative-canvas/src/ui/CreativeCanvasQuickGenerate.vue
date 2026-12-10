@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/creative-canvas-audio'
+import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEXT_LIMIT } from '../contracts/creative-canvas-audio'
 import type { StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import {
@@ -50,7 +50,7 @@ const imageQuality = ref<ImageStudioImageQuality>('high')
 const imageOutputFormat = ref<ImageStudioOutputFormat>('png')
 const negativePrompt = ref('')
 const count = ref(1)
-const voice = ref<StudioSpeechVoice>(STUDIO_SPEECH_VOICES[0])
+const audioVoiceValues = reactive<Record<string, StudioSpeechVoice>>({})
 const video = reactive<VideoDraft>({ mode: 'text', duration: 5, seed: '' })
 const firstFrameId = ref('')
 const lastFrameId = ref('')
@@ -259,8 +259,9 @@ async function selectPreview (preview: QuickMediaPreview) {
   prompts[saved.kind] = saved.prompt
   const model = `${saved.providerId}::${saved.model}`
   if (saved.kind === 'audio') {
+    const option = props.audioModels.find(item => item.value === model)
+    audioVoiceValues[model] = normalizeStudioSpeechVoice(saved.voice, option?.model, option?.audioAdapter)
     modelValues.audio = model
-    voice.value = saved.voice
     return
   }
   const request = ++imageSourceRequest
@@ -328,9 +329,24 @@ const modelOptions = computed(() => ({
 const selectedModel = computed(() => modelOptions.value.find(option => option.value === modelValues[modelKey.value])
   ?? (kind.value === 'video' ? modelOptions.value.find(option => !videoModelIssue(option.model, { mode: video.mode, hasLastFrame: Boolean(lastFrameId.value) && usesFrames.value, videoAdapter: option.videoAdapter })) : undefined)
   ?? modelOptions.value[0])
+const selectedAudioModel = computed(() => props.audioModels.find(option => option.value === modelValues.audio) ?? props.audioModels[0])
+const voice = computed<StudioSpeechVoice>({
+  get () {
+    const option = selectedAudioModel.value
+    return option ? audioVoiceValues[option.value] ?? defaultStudioSpeechVoice(option.model, option.audioAdapter) : ''
+  },
+  set (value) {
+    const option = selectedAudioModel.value
+    if (option) audioVoiceValues[option.value] = value
+  }
+})
 const modelValue = computed({ get: () => selectedModel.value?.value ?? '', set: value => { modelValues[modelKey.value] = value } })
 const videoModel = computed(() => kind.value === 'video' ? selectedModel.value?.model ?? '' : '')
 const videoAdapter = computed(() => kind.value === 'video' ? selectedModel.value?.videoAdapter : undefined)
+const audioAdapter = computed(() => kind.value === 'audio' ? selectedModel.value?.audioAdapter : undefined)
+const audioVoicePlaceholder = computed(() => audioAdapter.value === 'ark-agent-plan'
+  ? say('输入当前模型已开通的 speaker ID', 'Enter a speaker ID enabled for this model')
+  : say('输入当前模型支持的音色名称或 ID', 'Enter a voice name or ID supported by this model'))
 const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
 const supportsMultipleVideoInputs = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
 const referenceLimit = computed(() => kind.value === 'image' ? MAX_STUDIO_INPUT_IMAGES : maxVideoReferenceImages(videoModel.value))
@@ -585,11 +601,10 @@ function submit () {
           </template>
 
           <label v-else class="quick-field">
-            <span>{{ say('音色', 'Voice') }}</span>
-            <UiNativeSelect as-child><select v-model="voice">
-              <option v-for="option in STUDIO_SPEECH_VOICES" :key="option" :value="option">{{ option }}</option>
-            </select></UiNativeSelect>
+            <span>{{ say('音色名称 / ID', 'Voice name / ID') }}</span>
+            <UiInput as-child><input v-model="voice" maxlength="128" :placeholder="audioVoicePlaceholder"></UiInput>
           </label>
+          <p v-if="kind === 'audio'" class="quick-hint">{{ say('音色按供应商和模型分别记忆；自定义模型请填写该模型支持的名称或 ID。', 'Voices are stored per provider/model. For custom models, enter a name or ID supported by that model.') }}</p>
         </aside>
       </fieldset>
 

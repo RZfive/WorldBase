@@ -93,6 +93,7 @@ export interface StudioModelOption {
   label: string
   videoAdapter?: import('../contracts/generation-models').VideoGenerationAdapter
   videoReferenceInput?: boolean
+  audioAdapter?: import('../contracts/generation-models').AudioGenerationAdapter
 }
 
 export interface StudioLanguageModelOption extends StudioModelOption {

@@ -61,6 +61,7 @@ const REQUEST_KEYS = new Set([
   'providerId',
   'model',
   'title',
+  'folder',
   'prompt',
   'sourceDataUrl',
   'lastFrameDataUrl',
@@ -1146,6 +1147,7 @@ function validateVideoJobRequest (value: Record<string, unknown>): VideoJobReque
     providerId: validateBoundedString(value.providerId, 'provider id', MAX_PROVIDER_ID_LENGTH),
     model: validateModel(value.model),
     ...(value.title === undefined ? {} : { title: validateBoundedString(value.title, 'video title', 160) }),
+    ...(value.folder === undefined ? {} : { folder: validateBoundedString(value.folder, 'project folder', 160) }),
     prompt: validatePrompt(value.prompt),
     ...(referenceVideoJobIds === undefined ? {} : { referenceVideoJobIds: [...referenceVideoJobIds] as string[] }),
     duration: validateDuration(value.duration),
@@ -1379,7 +1381,7 @@ function acceptedRequestSignature (request: VideoJobRequest, sources: readonly V
   return JSON.stringify([
     request.id, request.projectId, request.nodeId, request.providerId, request.model, request.prompt,
     request.duration, request.referenceTaskType, request.ratio, request.resolution, request.seed, request.generateAudio,
-    sources.map(({ role, mimeType, sha256 }) => [role, mimeType, sha256]), request.referenceVideoJobIds, request.title
+    sources.map(({ role, mimeType, sha256 }) => [role, mimeType, sha256]), request.referenceVideoJobIds, request.title, request.folder
   ])
 }
 
@@ -1511,6 +1513,7 @@ function toPublicJob (job: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob
     status: job.status
   }
   if (job.title) result.title = job.title
+  if (job.folder) result.folder = job.folder
   if (job.remoteId) result.remoteId = job.remoteId
   if (job.status === 'success') result.src = job.src ?? buildCreativeCanvasVideoAssetUrl(job.id)
   if (job.outputMime) result.mime = job.outputMime

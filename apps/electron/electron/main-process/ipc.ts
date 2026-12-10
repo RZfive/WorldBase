@@ -8,8 +8,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
-import { CANVAS_HARNESS_PROMPT } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
-import { registerCreativeCanvasAgentIpc, unreportedCanvasToolError } from './creative-canvas-agent.js'
+import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from './creative-canvas-agent.js'
 import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
@@ -3151,7 +3150,9 @@ export function setupIPC (): void {
     return { updated }
   })
 
-  registerCreativeCanvasAgentIpc(ipcMain, async (request, { tools, signal, publish }) => {
+  registerCreativeCanvasAgentIpc(ipcMain, async (request, { sender, tools, signal, publish }) => {
+    const requestWindow = BrowserWindow.fromWebContents(sender)
+    if (!requestWindow || requestWindow.isDestroyed()) throw new Error('No active window for the canvas Agent.')
     const validatedImages = validateQuickAskImages(request.images)
     if (!validatedImages.ok) throw new Error(validatedImages.error)
     const providerConfig = resolveProviderConfig(request.providerId, request.model, 'max')
@@ -3162,27 +3163,20 @@ export function setupIPC (): void {
     const harness = await startSelectedRustHarness()
     const conversationId = `canvas_${randomUUID()}`
     const client = mainState.rustHarness
+    const workspace = await resolveFolderWorkspaceRootForRequest(request.workspaceRoot)
+    const workspacePrompt = buildWorkspaceRootPromptSection(workspace.root) ?? buildInvalidWorkspaceRootPromptSection(workspace)
     const context = `UNTRUSTED_CANVAS_CONTEXT\n${request.context}\nEND_UNTRUSTED_CANVAS_CONTEXT`
     const content = buildQuickAskContent(`${context}\n\n${request.scope === 'node' ? 'Node conversation' : 'Project conversation'}\nUser request:\n${request.prompt}`, validatedImages.images)
-    let answer = ''
-    try {
-      for await (const event of harness.chatStream([{ role: 'user', content }], undefined, {
-        conversationId, providerConfig, abortSignal: signal, codingMode: false, planModeActive: false,
-        targetProjectId: null, inheritActiveSkills: false, authMode: 'auto',
-        systemPromptSections: [CANVAS_HARNESS_PROMPT], customTools: tools,
-        allowedToolNames: tools.map(tool => tool.definition.name),
-      })) {
-        if (event.type === 'tool_end' && event.error) {
-          const error = unreportedCanvasToolError(event.error)
-          if (error) publish({ type: 'tool-error', name: event.name, error })
-        }
-        if (event.type === 'error') throw new Error(event.error)
-        if (event.type === 'done') answer = getMessageText(event.message.content).trim()
+    return await runWithAiRequestWindow(requestWindow, async () => {
+      try {
+        return await streamCanvasAgent(harness, {
+          conversationId, projectId: request.projectId, content, providerConfig, workspaceRoot: workspace.root,
+          systemPromptSections: [buildWebCapabilityPolicySection(), ...(workspacePrompt ? [workspacePrompt] : [])],
+        }, { tools, signal, publish })
+      } finally {
+        void client?.callRunning('conversation.delete', { id: conversationId }).catch(() => {})
       }
-      return answer.slice(0, 16_000)
-    } finally {
-      void client?.callRunning('conversation.delete', { id: conversationId }).catch(() => {})
-    }
+    })
   })
 
   // One-shot Q&A over a text selection from the conversation (快速问答).

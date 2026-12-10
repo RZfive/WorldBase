@@ -33,6 +33,11 @@ import {
 } from './image-studio-utils'
 
 const { t } = useI18n()
+const props = defineProps<{ workspaceRoot?: string }>()
+const emit = defineEmits<{
+  (event: 'active-project', id: string | null): void
+  (event: 'remove-project', id: string): void
+}>()
 const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api } = useCanvasHost()
 
 const MAX_COUNT = 4
@@ -105,6 +110,7 @@ const activeTaskId = ref<string | null>(null)
 const libraryEntries = shallowRef<ImageLibraryItem[]>([])
 const libraryLoading = ref(false)
 const folders = ref<ImageLibraryFolderCard[]>([])
+let libraryMutationVersion = 0
 
 const fileInput = ref<HTMLInputElement | null>(null)
 
@@ -127,8 +133,8 @@ const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTas
 const QUALITY_OPTIONS: ImageStudioImageQuality[] = ['high', 'auto', 'medium', 'low']
 const OUTPUT_FORMAT_OPTIONS: ImageStudioOutputFormat[] = ['png', 'webp', 'jpeg']
 
-function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem | null {
-  if (!entry.thumbUrl || !entry.fullUrl) return null
+function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem {
+  const imageUrl = (variant: 'thumb' | 'full') => `studio-img://i/${encodeURIComponent(entry.id)}/${variant}`
   return {
     id: entry.id,
     createdAt: entry.createdAt,
@@ -145,8 +151,8 @@ function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem | null 
     tags: entry.tags,
     width: entry.width,
     height: entry.height,
-    thumbUrl: entry.thumbUrl,
-    fullUrl: entry.fullUrl
+    thumbUrl: entry.thumbUrl || imageUrl('thumb'),
+    fullUrl: entry.fullUrl || imageUrl('full')
   }
 }
 
@@ -156,6 +162,7 @@ function prependLibraryEntries (entries: ImageLibraryEntry[]) {
     .filter((item): item is ImageLibraryItem => Boolean(item))
   if (nextItems.length === 0) return
 
+  libraryMutationVersion += 1
   const incoming = new Set(nextItems.map(item => item.id))
   libraryEntries.value = [
     ...nextItems,
@@ -209,6 +216,7 @@ async function loadProviders () {
 
 async function loadLibrary () {
   if (!api.queryImageLibrary) return
+  const mutationVersion = libraryMutationVersion
   libraryLoading.value = true
   try {
     // Fetch all library metadata (lightweight: no base64). Images themselves
@@ -221,7 +229,13 @@ async function loadLibrary () {
       if (page.nextOffset === null) break
       offset = page.nextOffset
     }
-    libraryEntries.value = collected
+    if (mutationVersion === libraryMutationVersion) {
+      libraryEntries.value = collected
+    } else {
+      const queried = new Set(collected.map(item => item.id))
+      const generatedWhileLoading = libraryEntries.value.filter(item => !queried.has(item.id))
+      libraryEntries.value = [...generatedWhileLoading, ...collected]
+    }
   } catch {
     // ignore
   } finally {
@@ -269,7 +283,8 @@ async function executeTask (task: ImageStudioTask) {
       task.status = 'success'
       task.entries = response.entries
       prependLibraryEntries(response.entries)
-      await loadFolders()
+      await Promise.all([loadLibrary(), loadFolders()])
+      prependLibraryEntries(response.entries)
     } else {
       task.status = 'error'
       task.error = response.error
@@ -292,14 +307,16 @@ function enqueueTask (req: ImageStudioGenerateRequest, opts?: { createdByAgent?:
     return
   }
   errorMsg.value = ''
+  const projectFolder = opts?.canvas ? canvasWorkbench.value?.getProjectFolder(opts.canvas.projectId) : undefined
+  const request = { ...req, folder: req.folder || projectFolder || undefined }
   const task: ImageStudioTask = {
     id: crypto.randomUUID(),
     status: 'queued',
     createdAt: Date.now(),
-    request: req,
-    label: req.prompt,
+    request,
+    label: request.prompt,
     createdByAgent: opts?.createdByAgent || undefined,
-    inputPreview: req.mode === 'edit' ? req.inputImages?.[0] : undefined,
+    inputPreview: request.mode === 'edit' ? request.inputImages?.[0] : undefined,
     entries: []
   }
   // Newest task on top of the queue panel.
@@ -749,9 +766,12 @@ onUnmounted(() => {
 
 <template>
   <div class="studio">
-    <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings" :queue-open="showTaskDropdown"
+    <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings" :queue-open="showTaskDropdown" :workspace-root="props.workspaceRoot"
+      @active-project="emit('active-project', $event)" @remove-project="emit('remove-project', $event)"
       @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
       @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })" @queue-quick-image="enqueueTask($event)">
+      <template #workspace-tools><slot name="workspace-tools" /></template>
+      <template #workspace><slot name="workspace" /></template>
       <template #queue="{ mediaTasks, retryVideo }">
         <!-- Task queue dropdown -->
         <div class="task-dropdown" @click.stop>

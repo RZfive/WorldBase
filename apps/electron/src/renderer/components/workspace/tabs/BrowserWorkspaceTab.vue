@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BrowserWebView, { type BrowserContextAddPayload } from '../../app/BrowserWebView.vue'
-import { workspaceBrowserSurfaces } from '../workspace-store'
+import { workspaceBrowserSurfaces, workspaceBrowserSurfacesKey } from '../workspace-store'
 import { addWebQuote } from '../../chat/panel/web-quote-state'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
@@ -15,6 +15,7 @@ interface BrowserAppStatePayload {
 const props = defineProps<{
   /** The owning workspace tab; state carries { url, title }. */
   tab: WorkspaceTabInstance
+  trackChatContext?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -26,6 +27,7 @@ const initialUrl = (state?.url || 'about:blank').trim() || 'about:blank'
 const initialTitle = (state?.title || '').trim()
 
 const browserRef = ref<InstanceType<typeof BrowserWebView> | null>(null)
+const browserSurfaces = inject(workspaceBrowserSurfacesKey, workspaceBrowserSurfaces)
 let disposed = false
 
 const appId = computed(() => `wsb-${props.tab.id}`)
@@ -34,7 +36,7 @@ const title = computed(() => initialTitle)
 
 function registerSurface (): void {
   if (disposed) return
-  workspaceBrowserSurfaces.set(props.tab.id, {
+  browserSurfaces.set(props.tab.id, {
     kind: 'browser',
     url: initialUrl,
     title: initialTitle || initialUrl,
@@ -48,7 +50,7 @@ function handleStateChange (payload: BrowserAppStatePayload): void {
   if (!props.tab.state) props.tab.state = {}
   props.tab.state.url = payload.url
   props.tab.title = payload.title || payload.url || props.tab.id
-  workspaceBrowserSurfaces.set(props.tab.id, {
+  browserSurfaces.set(props.tab.id, {
     kind: 'browser',
     url: payload.url,
     title: props.tab.title,
@@ -68,7 +70,7 @@ watch(browserRef, (handle) => {
 
 onBeforeUnmount(() => {
   disposed = true
-  workspaceBrowserSurfaces.delete(props.tab.id)
+  browserSurfaces.delete(props.tab.id)
 })
 
 async function reload (): Promise<void> {
@@ -116,6 +118,7 @@ defineExpose({
       :app-id="appId"
       :url="url"
       :title="title"
+      :chat-context-actions="trackChatContext !== false"
       @state-change="handleStateChange"
       @context-add="handleContextAdd"
       @ai-operate-request="aiOperate"

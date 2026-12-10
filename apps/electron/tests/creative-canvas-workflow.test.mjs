@@ -168,6 +168,35 @@ function workbenchFixture (t, services) {
 
 const toolEvent = (name, args) => ({ type: 'tool', call: { id: crypto.randomUUID(), name, args } })
 
+test('a node conversation can research and update todos without changing the graph or submitting media', async t => {
+  let state
+  const submitted = []
+  state = workbenchFixture(t, {
+    runCreativeCanvasAgent: async (agentRequest, dispatch) => {
+      assert.equal(agentRequest.scope, 'node')
+      await dispatch({ type: 'activity', name: 'read_current_page', id: 'browser', state: 'running', detail: 'Read the reference page' })
+      await dispatch({ type: 'todos', items: [{ id: 1, title: 'Read the reference', status: 'completed' }] })
+      assert.equal(state.activeWorkflow.todos[0].status, 'completed')
+      await dispatch({ type: 'activity', name: 'read_current_page', id: 'browser', state: 'done' })
+      return { ok: true, answer: 'Found a useful reference.' }
+    },
+    generateCreativeCanvasAudio: async req => submitted.push(req),
+    submitCreativeCanvasVideo: async req => submitted.push(req),
+  })
+  state.newProject('Research')
+  state.openProject(state.projects[0].id)
+  const node = state.addNode('note', { title: 'Reference' })
+  await state.runAgent({ ...request(state.activeProject.id), scope: 'node', selectedId: node.id })
+  assert.equal(state.activeWorkflow.state, 'done')
+  assert.deepEqual(state.activeProject.nodes.map(node => node.title), ['Reference'])
+  assert.deepEqual(submitted, [])
+  const turn = readProjects()[0].conversation.at(-1)
+  assert.equal(turn.reply, 'Found a useful reference.')
+  assert.deepEqual(turn.operations.map(({ label, state, detail }) => ({ label, state, detail })), [
+    { label: 'read_current_page', state: 'done', detail: 'Read the reference page' },
+  ])
+})
+
 test('workbench applies individual tools before reply, but review submits no media without approval', async t => {
   const queued = []
   let state

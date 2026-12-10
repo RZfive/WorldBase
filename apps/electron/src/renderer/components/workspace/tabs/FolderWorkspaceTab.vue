@@ -36,10 +36,12 @@ const props = withDefaults(defineProps<{
   rootPath?: string | null
   rootName?: string | null
   activeFilePath?: string | null
+  trackChatContext?: boolean
 }>(), {
   rootPath: null,
   rootName: null,
-  activeFilePath: null
+  activeFilePath: null,
+  trackChatContext: true
 })
 
 const emit = defineEmits<{
@@ -165,7 +167,7 @@ const normalizedCodeSelection = computed(() => {
 // 选中区间写入全局 store：AI 请求会携带"当前正在查看的文件 + 勾选行范围"，
 // 让"帮我看看选中的部分"这类请求无需显式引用文件路径。
 watch(normalizedCodeSelection, (selection) => {
-  workspaceStore.folderActiveSelection.value = selection ? { start: selection.start, end: selection.end } : null
+  if (props.trackChatContext) workspaceStore.folderActiveSelection.value = selection ? { start: selection.start, end: selection.end } : null
 })
 
 // 当前文件的元信息（行数/截断）也进 store，供 AI 上下文使用；换文件时重置
@@ -176,9 +178,11 @@ watch(selectedFile, (file, previousFile) => {
   } else {
     svgPreviewMode.value = 'source'
   }
-  workspaceStore.folderActiveFileMeta.value = file && file.kind !== 'image'
-    ? { lineCount: file.lineCount, truncated: file.truncated }
-    : null
+  if (props.trackChatContext) {
+    workspaceStore.folderActiveFileMeta.value = file && file.kind !== 'image'
+      ? { lineCount: file.lineCount, truncated: file.truncated }
+      : null
+  }
   resetCodeView()
 })
 
@@ -1362,6 +1366,25 @@ defineExpose({
   opacity: 0;
   visibility: hidden;
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s;
+}
+
+@container compact-workspace (max-width: 520px) {
+  .workspace-body {
+    flex-direction: column;
+  }
+
+  .workspace-tree {
+    width: 100%;
+    flex: 0 1 40%;
+    min-height: 0;
+    border-right: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
+    transition: none;
+  }
+
+  .tree-collapsed .workspace-tree {
+    display: none;
+  }
 }
 
 .tree-root {

@@ -1,4 +1,4 @@
-import { reactive, ref } from 'vue'
+import { reactive, ref, type InjectionKey } from 'vue'
 import {
   createWorkspaceTabId,
   getWorkspaceTabDefinition,
@@ -74,6 +74,7 @@ export const workspaceStore = {
 
 /** Live automation surfaces of mounted browser tabs, keyed by tab id. */
 export const workspaceBrowserSurfaces = reactive(new Map<string, WorkspaceBrowserSurface>())
+export const workspaceBrowserSurfacesKey: InjectionKey<Map<string, WorkspaceBrowserSurface>> = Symbol('workspaceBrowserSurfaces')
 
 /** Live terminal surfaces of mounted terminal tabs, keyed by tab id. */
 export interface WorkspaceTerminalSurface {

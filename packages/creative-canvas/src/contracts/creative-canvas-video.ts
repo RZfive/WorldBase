@@ -140,6 +140,7 @@ export interface CreativeCanvasVideoRequest {
   providerId: string
   model: string
   title?: string
+  folder?: string
   prompt: string
   sourceDataUrl?: string
   lastFrameDataUrl?: string
@@ -159,6 +160,7 @@ export interface CreativeCanvasVideoJob {
   projectId: string
   nodeId: string
   title?: string
+  folder?: string
   providerId?: string
   model?: string
   generation?: { prompt: string; settings: CanvasVideoSettings }

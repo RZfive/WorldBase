@@ -198,6 +198,11 @@ function toggleCollapsed(): void {
   grid-template-columns: auto minmax(0, 1fr) auto auto auto;
   gap: 8px;
   align-items: center;
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--ui-composer) 94%, transparent);
+  -webkit-backdrop-filter: blur(10px) saturate(1.06);
+  backdrop-filter: blur(10px) saturate(1.06);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-check-border) 12%, transparent);
   @apply cursor-pointer;
 }
 

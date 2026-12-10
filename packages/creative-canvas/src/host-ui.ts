@@ -59,7 +59,7 @@ export interface CanvasHost {
     'UiFloatingSurface' | 'UiIcon' | 'UiIconText' | 'UiInput' | 'UiNativeSelect' | 'UiNumberStepper' |
     'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiRadio' | 'UiScrollArea' | 'UiTextarea',
     Component
-  >
+  > & { CanvasAgentAttention?: Component }
   services: Partial<CanvasServices>
 }
 

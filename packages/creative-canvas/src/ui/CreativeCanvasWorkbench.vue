@@ -14,7 +14,7 @@ import { supportsVideoReferenceInput } from '../contracts/generation-models'
 import type { CanvasVideoSettings, CreativeCanvasVideoJob } from '../contracts/creative-canvas-video'
 import type { CanvasAgentPermission, CanvasAgentRequest, CanvasAgentToolName } from '../contracts/creative-canvas-agent'
 import { DEFAULT_CANVAS_AGENT_PERMISSION } from '../contracts/creative-canvas-agent'
-import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/creative-canvas-audio'
+import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEXT_LIMIT } from '../contracts/creative-canvas-audio'
 import { generationModels } from '../contracts/generation-models'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaGeneration, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
@@ -42,7 +42,7 @@ type LibraryView = 'projects' | 'materials' | 'quick'
 type HistoryDirection = 'undo' | 'redo'
 type ImageTarget = { projectId: string; nodeId: string }
 type VisibleResource = CanvasResource & { src: string }
-type AudioForm = ImageTarget & { text: string; model: string; voice: StudioSpeechVoice }
+type AudioForm = ImageTarget & { text: string; model: string; voice: StudioSpeechVoice; voices: Record<string, StudioSpeechVoice> }
 type VideoForm = ImageTarget & { sourceId: string; lastFrameId: string; referenceIds: string[]; videoReferenceIds: string[]; prompt: string; model: string; settings: CanvasVideoSettings }
 
 const props = defineProps<{
@@ -51,8 +51,11 @@ const props = defineProps<{
   tasksLoaded: boolean
   imageSettingsOpen: boolean
   queueOpen?: boolean
+  workspaceRoot?: string
 }>()
 const emit = defineEmits<{
+  (event: 'active-project', id: string | null): void
+  (event: 'remove-project', id: string): void
   (event: 'image-settings', target: ImageTarget, node: CanvasNode, inputs: string[]): void
   (event: 'retry-image', id: string): void
   (event: 'queue-image', target: ImageTarget, request: ImageStudioGenerateRequest): void
@@ -61,6 +64,8 @@ const emit = defineEmits<{
 }>()
 defineSlots<{
   queue(props: { mediaTasks: StudioMediaTask[]; retryVideo: (id: string) => Promise<void> }): unknown
+  'workspace-tools'(): unknown
+  workspace(): unknown
   materials(props: {
     assets: StudioMediaAsset[]
     picker: boolean
@@ -93,6 +98,7 @@ const projectSummaries = computed(() => projects.value.map(({ id, title, updated
   links: edges.slice(0, 30).map(({ from, to }) => ({ from, to }))
 })))
 const activeId = ref<string | null>(null)
+watch(activeId, id => emit('active-project', id), { flush: 'sync' })
 const activeProject = computed(() => projects.value.find(project => project.id === activeId.value) ?? null)
 const hasOpenProject = computed(() => activeProject.value !== null)
 const libraryView = ref<LibraryView>('projects')
@@ -196,7 +202,7 @@ const canvasNodes = computed(() => (activeProject.value?.nodes ?? []).map(node =
 }))
 const assetEntries = computed<StudioMediaAsset[]>(() => [
   ...resources.value.map(resource => ({ id: resource.id, title: resource.title, src: resource.src, kind: resourceKind(resource.mime), origin: 'imported' as const })),
-  ...videoJobs.value.flatMap(job => job.status === 'success' && job.src ? [{ id: job.id, title: videoMaterialTitle(job), src: job.src, kind: 'video' as const, origin: 'generated' as const }] : []),
+  ...videoJobs.value.flatMap(job => job.status === 'success' && job.src ? [{ id: job.id, title: videoMaterialTitle(job), src: job.src, kind: 'video' as const, origin: 'generated' as const, folder: job.folder || getProjectFolder(job.projectId) }] : []),
   ...audioMaterials.value.map(asset => ({ ...asset, title: asset.title || say('生成音频', 'Generated audio'), kind: 'audio' as const, origin: 'generated' as const }))
 ])
 const quickReferenceAssets = computed(() => assetEntries.value.filter(asset => asset.kind === 'image'))
@@ -450,6 +456,7 @@ function removeProject (id: string) {
   projects.value = projects.value.filter(project => project.id !== id)
   historyByProject.delete(id)
   workflows.value.delete(id)
+  emit('remove-project', id)
   save()
 }
 
@@ -798,8 +805,24 @@ async function runAgent (request: CanvasAgentRequest) {
   const isLive = () => !controller.signal.aborted && !workbenchDisposed && workflows.value.get(project.id) === workflow && projects.value.includes(project)
   try {
     if (!services.runCreativeCanvasAgent) throw new Error(say('画布 Agent 接口不可用。', 'The canvas Agent is unavailable.'))
-    const result = await services.runCreativeCanvasAgent(request, async event => {
+    const operations = new Map<string, CanvasWorkflowOperation>()
+    const result = await services.runCreativeCanvasAgent({ ...request, workspaceRoot: props.workspaceRoot }, async event => {
       if (!isLive() || workflow.state !== 'planning') return { error: 'This canvas Agent run is no longer active.' }
+      if (event.type === 'todos') {
+        workflow.todos = event.items
+        return
+      }
+      if (event.type === 'activity') {
+        const operation = operations.get(event.id) ?? logOperation(turn, `agent:${event.id}`, event.name)
+        if (event.state === 'running') {
+          operation.detail = event.detail
+          operations.set(event.id, operation)
+        } else {
+          operations.delete(event.id)
+          completeOperation(operation, event.state, event.detail ?? operation.detail)
+        }
+        return
+      }
       if (event.type === 'tool-error') {
         const operation = logOperation(turn, crypto.randomUUID(), operationLabel(event.name))
         completeOperation(operation, 'error', event.error)
@@ -853,6 +876,9 @@ async function runAgent (request: CanvasAgentRequest) {
   } catch (error) {
     if (!isLive()) return
     turn.error = error instanceof Error ? error.message : String(error)
+    for (const operation of turn.operations ?? []) {
+      if (operation.state === 'running') Object.assign(operation, { state: 'error', detail: turn.error, endedAt: Date.now() })
+    }
     save()
     workflow.state = 'blocked'
   } finally {
@@ -918,7 +944,8 @@ async function runWorkflowStep (projectId: string, step: CanvasRuntimeStep, sign
     const { sourceId, lastFrameId, referenceIds, videoReferenceIds, ...settings } = step.video
     await submitVideo({ ...target, sourceId, lastFrameId, referenceIds, videoReferenceIds, settings, prompt: step.prompt, model: step.model }, stillApproved)
   } else if (step.kind === 'audio') {
-    void submitAudio({ ...target, text: step.prompt, model: step.model, voice: STUDIO_SPEECH_VOICES[0] })
+    const option = audioOptions.value.find(model => model.value === step.model)
+    void submitAudio({ ...target, text: step.prompt, model: step.model, voice: defaultStudioSpeechVoice(option?.model, option?.audioAdapter), voices: {} })
   }
   const jobId = findTarget(target)?.node.jobId
   if (!jobId) throw new Error(findTarget(target)?.node.error || say('未能启动生成任务。', 'The generation job could not start.'))
@@ -1209,6 +1236,10 @@ function videoMaterialTitle (job: CreativeCanvasVideoJob) {
   return findTarget(job)?.node.title || job.title || `${say('生成视频', 'Generated video')} · ${job.id.slice(0, 8)}`
 }
 
+function getProjectFolder (projectId: string) {
+  return projects.value.find(project => project.id === projectId)?.title.trim().slice(0, 160) || undefined
+}
+
 function addVideoMaterial (job: CreativeCanvasVideoJob) {
   if (job.src && job.status === 'success') addNode('video', {
     title: videoMaterialTitle(job), src: job.src, mime: 'video/mp4', jobId: job.id, status: 'success', providerId: job.providerId, model: job.model
@@ -1407,10 +1438,24 @@ function openAudio (id: string) {
   const node = project?.nodes.find(item => item.id === id && item.kind === 'audio')
   if (!project || !node) return
   closeInspector()
-  const model = audioOptions.value.find(option => option.providerId === node.providerId && option.model === node.model) ?? audioOptions.value[0]
-  const voice = STUDIO_SPEECH_VOICES.find(item => item === node.voice) ?? STUDIO_SPEECH_VOICES[0]
+  const matchedModel = audioOptions.value.find(option => option.providerId === node.providerId && option.model === node.model)
+  const model = matchedModel ?? audioOptions.value[0]
+  const voice = normalizeStudioSpeechVoice(matchedModel ? node.voice : undefined, model?.model, model?.audioAdapter)
   const source = project.nodes.find(item => item.id === node.sourceId && item.kind === 'note')
-  audioForm.value = { projectId: project.id, nodeId: id, text: node.prompt ?? node.text ?? source?.text ?? '', model: model?.value ?? '', voice }
+  audioForm.value = {
+    projectId: project.id, nodeId: id, text: node.prompt ?? node.text ?? source?.text ?? '', model: model?.value ?? '', voice,
+    voices: model?.value ? { [model.value]: voice } : {}
+  }
+}
+
+function changeAudioModel (event: Event) {
+  const form = audioForm.value
+  const modelValue = (event.target as HTMLSelectElement).value
+  if (!form || !modelValue || form.model === modelValue) return
+  if (form.model) form.voices[form.model] = form.voice
+  const option = audioOptions.value.find(model => model.value === modelValue)
+  form.model = modelValue
+  form.voice = form.voices[modelValue] ?? defaultStudioSpeechVoice(option?.model, option?.audioAdapter)
 }
 
 function applyAudioAsset (node: CanvasNode, asset: CreativeCanvasAudioAsset) {
@@ -1433,7 +1478,8 @@ async function submitAudio (form = audioForm.value) {
   alert.value = ''
   try {
     const asset = await api.generateCreativeCanvasAudio({
-      id, title: binding.node.title, text: form.text.trim(), voice: form.voice, providerId: option.providerId, model: option.model
+      id, title: binding.node.title, folder: binding.project.title.trim().slice(0, 160) || undefined,
+      text: form.text.trim(), voice: form.voice, providerId: option.providerId, model: option.model
     })
     audioMaterials.value = [asset, ...audioMaterials.value.filter(item => item.id !== asset.id)]
     const latest = findTarget(form)
@@ -1567,7 +1613,8 @@ async function submitVideo (form: VideoForm, stillApproved?: () => boolean) {
     }, false)
     const job = await submit({
       id, projectId: form.projectId, nodeId: form.nodeId,
-      providerId: option.providerId, model: option.model, prompt, sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls,
+      providerId: option.providerId, model: option.model, title: binding.node.title.trim() || undefined,
+      folder: binding.project.title.trim().slice(0, 160) || undefined, prompt, sourceDataUrl, lastFrameDataUrl, referenceImageDataUrls,
       referenceVideoJobIds: referenceVideoJobIds.length ? referenceVideoJobIds : undefined,
       duration: settings.duration, referenceTaskType: settings.referenceTaskType, ratio: settings.ratio, resolution: settings.resolution, seed: settings.seed, generateAudio: settings.generateAudio,
     }).catch(async error => {
@@ -1865,7 +1912,7 @@ onUnmounted(() => {
   for (const resource of resources.value) URL.revokeObjectURL(resource.src)
 })
 
-defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImage })
+defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImage, getProjectFolder })
 </script>
 
 <template>
@@ -1886,11 +1933,15 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
         ] as const" :key="item.key" variant="ghost" size="row" :aria-pressed="libraryView === item.key" :class="{ 'view-active': libraryView === item.key }" :data-view="item.key"
           @click="libraryView = item.key">{{ item.title }}</UiButton>
       </UiButtonGroup>
-      <div class="canvas-header-tools"><slot name="queue" :media-tasks="mediaTasks" :retry-video="retryVideoTask" /></div>
+      <div class="canvas-header-tools">
+        <slot v-if="activeProject" name="workspace-tools" />
+        <slot name="queue" :media-tasks="mediaTasks" :retry-video="retryVideoTask" />
+      </div>
     </header>
     <div v-if="alert" class="canvas-alert" role="alert">
       <span>{{ alert }}</span><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Dismiss')" @click="alert = ''">×</button></UiButton>
     </div>
+    <div class="canvas-body">
     <div class="canvas-layout">
     <section v-if="activeProject" ref="stage" class="canvas-stage" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
       <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
@@ -2033,14 +2084,13 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
     <form v-else-if="audioForm" class="canvas-dialog canvas-audio-settings" @submit.prevent="submitAudio()">
       <header><strong>{{ say('音频参数', 'Audio properties') }}</strong><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Close')" @click="audioForm = null">×</button></UiButton></header>
       <label>{{ say('朗读文本', 'Script') }}<UiTextarea as-child><textarea v-model="audioForm.text" rows="6" :maxlength="STUDIO_SPEECH_TEXT_LIMIT" required /></UiTextarea></label>
-      <label>{{ say('语音模型', 'Speech model') }}<UiNativeSelect as-child><select v-model="audioForm.model" required>
+      <label>{{ say('语音模型', 'Speech model') }}<UiNativeSelect as-child><select :value="audioForm.model" required @change="changeAudioModel">
         <option disabled value="">{{ say('在供应商 → 生成模型配置音频模型', 'Configure speech under Provider → Generation models') }}</option>
         <option v-for="option in audioOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
       </select></UiNativeSelect></label>
       <p v-if="!audioOptions.length">{{ say('在「供应商 → 生成模型」为兼容语音模型启用音频生成。', 'Enable audio generation for a compatible speech model under Provider → Generation models.') }}</p>
-      <label>{{ say('音色', 'Voice') }}<UiNativeSelect as-child><select v-model="audioForm.voice">
-        <option v-for="voice in STUDIO_SPEECH_VOICES" :key="voice" :value="voice">{{ voice }}</option>
-      </select></UiNativeSelect></label>
+      <label>{{ say('音色名称 / ID（可选）', 'Voice name / ID (optional)') }}<UiInput as-child><input v-model="audioForm.voice" maxlength="128" :placeholder="say('留空使用模型默认音色', 'Leave blank to use the model default')"></UiInput></label>
+      <p>{{ say('不同模型的音色不通用；请按当前模型填写对应音色。', 'Voice IDs are model-specific. Enter a voice supported by the selected model.') }}</p>
       <p v-if="selected?.kind === 'audio' && selected.error" role="alert">{{ selected.error }}</p>
       <UiButton type="submit" variant="default" size="sm" :disabled="!audioOptions.length || !audioForm.text.trim() || selected?.status === 'running'">{{ say('生成配音', 'Generate narration') }}</UiButton>
     </form>
@@ -2057,6 +2107,8 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
       </div>
     </div>
     </div>
+    <slot v-if="activeProject" name="workspace" />
+    </div>
     <CreativeCanvasDirector v-if="director" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
       @close="director = null" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
   </div>
@@ -2069,7 +2121,8 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
 .canvas-project-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvas-header-tools { grid-column: 3; justify-self: end; }
 .view-active { color: var(--ui-accent-ink); background: var(--ui-field); }
-.canvas-layout { position: relative; isolation: isolate; display: flex; flex: 1; min-height: 0; min-width: 0; }
+.canvas-body, .canvas-layout { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.canvas-layout { position: relative; isolation: isolate; }
 .canvas-stage { position: relative; isolation: isolate; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
 .canvas-assets { flex: 1; display: flex; min-width: 0; min-height: 0; padding: 14px 20px; }
 .canvas-quick-view { flex: 1; display: flex; min-width: 0; min-height: 0; }

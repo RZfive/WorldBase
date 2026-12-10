@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import UiButton from '../ui/button/Button.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
+import { DEFAULT_WORKSPACE_WIDTH, workspaceBrowserSurfaces, workspaceBrowserSurfacesKey, type WorkspaceBrowserSurface } from './workspace-store'
 import {
   getWorkspaceTabDefinition,
   listUserAddableWorkspaceTabDefinitions,
@@ -15,9 +16,12 @@ const props = withDefaults(defineProps<{
   activeTabId?: string | null
   workspaceWidth?: number
   conversationId?: string | null
+  isolated?: boolean
+  compact?: boolean
+  browserSurfaces?: Map<string, WorkspaceBrowserSurface>
+  addableKinds?: string[]
 }>(), {
   activeTabId: null,
-  workspaceWidth: 980,
   conversationId: null
 })
 
@@ -32,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+provide(workspaceBrowserSurfacesKey, props.browserSurfaces ?? workspaceBrowserSurfaces)
 
 const panelRoot = ref<HTMLElement | null>(null)
 const showAddMenu = ref(false)
@@ -63,8 +68,13 @@ function hideTabActionsNow (): void {
 
 const CONVERSATION_SIDEBAR_WIDTH = 252
 const MIN_CHAT_MAIN_WIDTH = 640
+const MIN_COMPACT_MAIN_WIDTH = 360
+const MIN_COMPACT_WORKSPACE_WIDTH = 260
+const DEFAULT_COMPACT_WORKSPACE_WIDTH = 360
 const FALLBACK_MIN_WIDTH = 720
 const FALLBACK_MAX_WIDTH = 1320
+
+const workspaceWidth = computed(() => props.workspaceWidth ?? (props.compact ? DEFAULT_COMPACT_WORKSPACE_WIDTH : DEFAULT_WORKSPACE_WIDTH))
 
 let resizeStartX = 0
 let resizeStartWidth = 0
@@ -86,12 +96,27 @@ const activeTabComponent = computed(() => activeDefinition.value?.component || n
 const activeTabProps = computed<Record<string, unknown>>(() => {
   const tab = activeTab.value
   if (!tab) return {}
-  return activeDefinition.value?.resolveProps?.(tab) || {}
+  const onUpdateWorkspace = (state: unknown) => emit('updateTabState', tab, state)
+  if (props.isolated && tab.kind === 'folder') {
+    return {
+      onUpdateWorkspace,
+      rootPath: tab.state?.rootPath,
+      rootName: tab.state?.rootName,
+      activeFilePath: tab.state?.activeFilePath,
+      trackChatContext: false
+    }
+  }
+  return {
+    ...activeDefinition.value?.resolveProps?.(tab),
+    ...(props.isolated && ['browser', 'project', 'terminal'].includes(tab.kind) ? { trackChatContext: false } : {}),
+    onUpdateWorkspace
+  }
 })
 
 const addableDefinitions = computed(() => {
   return listUserAddableWorkspaceTabDefinitions()
     .filter(definition => {
+      if (props.addableKinds && !props.addableKinds.includes(definition.kind)) return false
       if (!definition.singleton) return true
       return !props.tabs.some(tab => tab.kind === definition.kind)
     })
@@ -100,7 +125,8 @@ const addableDefinitions = computed(() => {
 const activeTabActions = computed(() => {
   const tab = activeTab.value
   if (!tab) return []
-  return activeDefinition.value?.getActions?.(tab) ?? []
+  const actions = activeDefinition.value?.getActions?.(tab) ?? []
+  return props.isolated ? actions.filter(action => action.id !== 'aiOperate' && !action.id.startsWith('insert')) : actions
 })
 
 function getTabDefinition (tab: WorkspaceTabInstance) {
@@ -116,13 +142,13 @@ function getChatLayoutWidth (): number {
 }
 
 function getMaxWorkspaceWidth (): number {
-  const maxByParent = getChatLayoutWidth() - MIN_CHAT_MAIN_WIDTH
+  const maxByParent = getChatLayoutWidth() - (props.compact ? MIN_COMPACT_MAIN_WIDTH : MIN_CHAT_MAIN_WIDTH)
   const kindMax = activeDefinition.value?.maxWidth ?? FALLBACK_MAX_WIDTH
-  return Math.max(320, Math.min(kindMax, Math.round(maxByParent)))
+  return Math.max(props.compact ? MIN_COMPACT_WORKSPACE_WIDTH : 320, Math.min(kindMax, Math.round(maxByParent)))
 }
 
 function clampWidth (value: number): number {
-  const kindMin = activeDefinition.value?.minWidth ?? FALLBACK_MIN_WIDTH
+  const kindMin = props.compact ? MIN_COMPACT_WORKSPACE_WIDTH : (activeDefinition.value?.minWidth ?? FALLBACK_MIN_WIDTH)
   const maxWorkspaceWidth = getMaxWorkspaceWidth()
   const minWorkspaceWidth = Math.min(kindMin, maxWorkspaceWidth)
   return Math.min(maxWorkspaceWidth, Math.max(minWorkspaceWidth, Math.round(value)))
@@ -130,7 +156,7 @@ function clampWidth (value: number): number {
 
 function startResize (event: MouseEvent): void {
   resizeStartX = event.clientX
-  resizeStartWidth = clampWidth(props.workspaceWidth)
+  resizeStartWidth = clampWidth(workspaceWidth.value)
   resizing = true
   document.addEventListener('mousemove', onResizeMove)
   document.addEventListener('mouseup', stopResize)
@@ -138,9 +164,8 @@ function startResize (event: MouseEvent): void {
   document.body.style.userSelect = 'none'
 }
 
-/** Double-clicking the handle snaps the panel back to the kind's default width. */
 function resetToDefaultWidth (): void {
-  const defaultWidth = activeDefinition.value?.defaultWidth
+  const defaultWidth = props.compact ? DEFAULT_COMPACT_WORKSPACE_WIDTH : activeDefinition.value?.defaultWidth
   if (typeof defaultWidth === 'number') {
     emit('updateWidth', clampWidth(defaultWidth))
   }
@@ -167,8 +192,8 @@ function bindLayoutObserver (): void {
   layoutObserver?.disconnect()
   layoutObserver = new ResizeObserver(() => {
     if (resizing || !props.visible) return
-    const next = clampWidth(props.workspaceWidth)
-    if (next !== props.workspaceWidth) emit('updateWidth', next)
+    const next = clampWidth(workspaceWidth.value)
+    if (next !== workspaceWidth.value) emit('updateWidth', next)
   })
   layoutObserver.observe(parent)
 }
@@ -182,8 +207,8 @@ watch(
     tabContextMenu.value = null
     if (!props.visible) return
     await nextTick()
-    const next = clampWidth(props.workspaceWidth)
-    if (next !== props.workspaceWidth) emit('updateWidth', next)
+    const next = clampWidth(workspaceWidth.value)
+    if (next !== workspaceWidth.value) emit('updateWidth', next)
     void scrollActiveTabIntoView()
   }
 )
@@ -230,11 +255,6 @@ onBeforeUnmount(() => {
 function handleAddTab (kind: string): void {
   showAddMenu.value = false
   emit('addTab', kind)
-}
-
-function handleTabStateUpdate (state: unknown): void {
-  const tab = activeTab.value
-  if (tab) emit('updateTabState', tab, state)
 }
 
 /** Dispatches a page action to the active tab body's exposed method. */
@@ -376,6 +396,7 @@ watch(
     v-if="visible"
     ref="panelRoot"
     class="workspace-panel"
+    :class="{ 'workspace-panel-compact': compact }"
     :style="{ width: `${workspaceWidth}px`, flexBasis: `${workspaceWidth}px`, maxWidth: `${workspaceWidth}px`, '--workspace-content-width': `${workspaceWidth}px` }"
   >
     <div
@@ -477,7 +498,7 @@ watch(
       </header>
 
       <div class="workspace-panel-content">
-        <KeepAlive>
+        <KeepAlive :max="isolated ? 1 : undefined">
           <component
             :is="activeTabComponent"
             v-if="activeTab && activeTabComponent"
@@ -488,7 +509,6 @@ watch(
             :conversation-id="conversationId"
             v-bind="activeTabProps"
             @insert-selection-tag="(tag: string) => emit('insertSelectionTag', tag)"
-            @update-workspace="handleTabStateUpdate"
           />
         </KeepAlive>
 
@@ -616,6 +636,10 @@ watch(
   min-width: 0;
 }
 
+.workspace-panel-compact .workspace-panel-shell {
+  container: compact-workspace / inline-size;
+}
+
 .workspace-tab-strip {
   flex: 0 0 auto;
   /* Mirrors ChatHeader's 49px so both top bars and their hairlines align
@@ -663,6 +687,10 @@ watch(
   border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
   @apply text-muted-foreground cursor-pointer;
   user-select: none;
+}
+
+.workspace-panel-compact .workspace-tab {
+  max-width: min(180px, 100%);
 }
 
 .workspace-tab:hover {

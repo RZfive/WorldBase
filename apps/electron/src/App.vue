@@ -14,6 +14,8 @@ import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
 import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
 import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
+import { canvasWorkspaceId, isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import { createCanvasWorkspaces } from './renderer/plugins/canvas-workspace-state'
 import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.vue'
 import SourceViewer from './renderer/components/viewer/SourceViewer.vue'
 import TitleBar from './renderer/components/app/TitleBar.vue'
@@ -24,7 +26,9 @@ import ProjectWindowShell from './renderer/components/app/ProjectWindowShell.vue
 import type { BackgroundWorkspaceTabClosedPayload, BackgroundWorkspaceTabOpenedPayload, ChatSurfaceStatusSummary, WorkspacePageSurfaceSummary, WorkspaceTerminalSurfaceSummary } from './renderer/components/chat/panel/types'
 import { sharedChatPanelState } from './renderer/components/chat/panel/shared-state'
 import { addWebQuote } from './renderer/components/chat/panel/web-quote-state'
-import { workspaceBrowserSurfaces } from './renderer/components/workspace/workspace-store'
+import WorkspacePanel from './renderer/components/workspace/WorkspacePanel.vue'
+import { stageWorkspaceDocumentDraft, workspaceBrowserSurfaces } from './renderer/components/workspace/workspace-store'
+import type { WorkspaceTabInstance } from './renderer/components/workspace/tab-registry'
 import type { ActiveTerminalContext } from './shared/terminal-types'
 import type { WorkspaceTabControlRequest, WorkspaceTabControlRequestEnvelope, WorkspaceTabControlResponseEnvelope, WorkspaceTabSummary } from './shared/workspace-control-types'
 import type {
@@ -163,6 +167,12 @@ function cleanOptionalString (value: unknown): string | undefined {
 }
 
 const currentView = ref<MainView>('chat')
+const canvasWorkspaces = createCanvasWorkspaces()
+const activeCanvasWorkspaceId = ref<string | null>(null)
+const activeCanvasWorkspace = computed(() => activeCanvasWorkspaceId.value ? canvasWorkspaces.get(activeCanvasWorkspaceId.value) : undefined)
+const activeCanvasTabs = computed(() => activeCanvasWorkspaceId.value ? canvasWorkspaces.tabs(activeCanvasWorkspaceId.value) : [])
+const canvasWorkspaceRoot = computed(() => cleanOptionalString(activeCanvasTabs.value.find(tab => tab.kind === 'folder')?.state?.rootPath))
+const canvasAddableKinds = ['browser', 'folder', 'document', 'terminal']
 const appChatPresentation = ref<AppChatPresentation>('full')
 const chatProjectContext = ref<Record<string, unknown> | null>(null)
 const embeddedApps = ref(new Map<string, EmbeddedAppState>())
@@ -535,8 +545,90 @@ function findWorkspaceTabIdByWebContentsId (webContentsId: number): string | nul
   return null
 }
 
-function resolveWorkspaceAutomationHandle (tabId: string): BrowserAutomationViewHandle | null {
-  const surface = workspaceBrowserSurfaces.get(tabId)
+function selectCanvasProject (projectId: string | null) {
+  const workspaceId = projectId ? canvasWorkspaceId(projectId) : null
+  if (workspaceId) canvasWorkspaces.register(workspaceId)
+  activeCanvasWorkspaceId.value = workspaceId
+}
+
+function releaseCanvasWorkspaceTab (workspaceId: string, tab: WorkspaceTabInstance) {
+  canvasWorkspaces.browserSurfaces.delete(tab.id)
+  pruneBackgroundPageTargets(workspaceId, { action: 'close', tabId: tab.id })
+  const sessionId = cleanOptionalString(tab.state?.sessionId)
+  if (tab.kind === 'terminal' && sessionId) void window.electronAPI?.killTerminalSession(sessionId)
+}
+
+function removeCanvasProject (projectId: string) {
+  const workspaceId = canvasWorkspaceId(projectId)
+  for (const tab of canvasWorkspaces.tabs(workspaceId)) releaseCanvasWorkspaceTab(workspaceId, tab)
+  canvasWorkspaces.remove(workspaceId)
+  removeBackgroundHostsForConversation(workspaceId)
+  sharedChatPanelState.pendingAuthRequestsByConversation.delete(workspaceId)
+  sharedChatPanelState.pendingAskUserRequestsByConversation.delete(workspaceId)
+}
+
+function openCanvasWorkspaceTab (workspaceId: string, kind: string, payload?: Record<string, unknown>) {
+  if (!canvasWorkspaces.get(workspaceId)) {
+    const sessionId = cleanOptionalString(payload?.sessionId)
+    if (kind === 'terminal' && sessionId && payload?.conversationId === workspaceId) {
+      void window.electronAPI?.killTerminalSession(sessionId)
+    }
+    return
+  }
+  if (kind === 'browser') payload = { ...payload, url: cleanOptionalString(payload?.url) ?? 'about:blank' }
+  if (kind === 'terminal') payload = { ...payload, conversationId: workspaceId }
+  canvasWorkspaces.open(workspaceId, kind, payload)
+}
+
+async function addCanvasWorkspaceTab (workspaceId: string, kind: string) {
+  if (kind === 'document') {
+    const selected = await window.electronAPI?.pickDocumentFiles()
+    if (!selected?.canceled) {
+      for (const filePath of selected?.filePaths ?? []) openCanvasWorkspaceTab(workspaceId, kind, { filePath })
+    }
+    return
+  }
+  openCanvasWorkspaceTab(workspaceId, kind, kind === 'terminal' ? { cwd: canvasWorkspaceRoot.value } : undefined)
+}
+
+function toggleCanvasWorkspace () {
+  const workspace = activeCanvasWorkspace.value
+  if (workspace) workspace.visible = !workspace.visible
+}
+
+function resizeCanvasWorkspace (width: number) {
+  const workspace = activeCanvasWorkspace.value
+  if (workspace) workspace.snapshot.width = width
+}
+
+function updateCanvasWorkspaceTab (workspaceId: string, tab: WorkspaceTabInstance, state: unknown) {
+  if (!canvasWorkspaces.tabs(workspaceId).includes(tab)) return
+  tab.state = state && typeof state === 'object' ? { ...state } : undefined
+  if (tab.kind === 'folder') {
+    tab.title = cleanOptionalString(tab.state?.activeFilePath)?.split(/[\\/]/).pop() || cleanOptionalString(tab.state?.rootName)
+  }
+}
+
+function controlCanvasWorkspaceTabs (workspaceId: string, request: WorkspaceTabControlRequest) {
+  if (!canvasWorkspaces.get(workspaceId)) throw new Error('This canvas project no longer has an open workspace.')
+  const { result, closed } = canvasWorkspaces.control(workspaceId, request)
+  if (closed) releaseCanvasWorkspaceTab(workspaceId, closed)
+  if (request.action !== 'list') {
+    const active = canvasWorkspaces.tabs(workspaceId).find(tab => tab.id === canvasWorkspaces.get(workspaceId)?.snapshot.activeTabId)
+    const sessionId = active?.kind === 'terminal' ? cleanOptionalString(active.state?.sessionId) : undefined
+    if (sessionId) void window.electronAPI?.setActiveTerminalSession(sessionId, workspaceId)
+  }
+  return result
+}
+
+function isCanvasPageVisible (workspaceId: string, tabId: string): boolean {
+  const workspace = canvasWorkspaces.get(workspaceId)
+  return currentView.value === 'studio' && workspaceId === activeCanvasWorkspaceId.value &&
+    Boolean(workspace?.visible && workspace.snapshot.activeTabId === tabId)
+}
+
+function resolveWorkspaceAutomationHandle (tabId: string, surfaces = workspaceBrowserSurfaces): BrowserAutomationViewHandle | null {
+  const surface = surfaces.get(tabId)
   return (surface?.handle as unknown as BrowserAutomationViewHandle | null) || null
 }
 
@@ -667,7 +759,8 @@ async function waitForPageReady (
 
 async function resolvePageAutomationHandle (
   tabId?: string,
-  maxWaitMs = PAGE_AUTOMATION_HANDLE_WAIT_MS
+  maxWaitMs = PAGE_AUTOMATION_HANDLE_WAIT_MS,
+  surfaces = workspaceBrowserSurfaces
 ): Promise<BrowserAutomationViewHandle | null> {
   // A tab open/activate request is asynchronous: the webview mounts after the
   // panel animation and state restoration. Wait instead of failing the first
@@ -683,7 +776,7 @@ async function resolvePageAutomationHandle (
   const waitMs = Math.max(0, Math.min(preferredWaitMs, maxWaitMs))
   const deadline = Date.now() + waitMs
   while (true) {
-    const handle = tabId ? resolveWorkspaceAutomationHandle(tabId) : getActiveBrowserAutomationHandle()
+    const handle = tabId ? resolveWorkspaceAutomationHandle(tabId, surfaces) : getActiveBrowserAutomationHandle()
     if (handle) return handle
     if (Date.now() >= deadline) return null
     await new Promise((resolve) => setTimeout(resolve, 100))
@@ -831,11 +924,12 @@ function getOrCreateBackgroundHostSpec (input: {
   tabId?: string
 }): BackgroundHostSpec | null {
   const title = cleanOptionalString(input.title)
+  const canvasTab = isCanvasWorkspaceId(input.conversationId) && input.tabId
   let identity = ''
   let normalizedUrl = ''
   let projectId: string | undefined
   if (input.kind === 'browser') {
-    const url = normalizeBackgroundBrowserUrl(input.url)
+    const url = canvasTab && input.url === 'about:blank' ? input.url : normalizeBackgroundBrowserUrl(input.url)
     if (!url) return null
     normalizedUrl = url
     identity = url
@@ -846,12 +940,12 @@ function getOrCreateBackgroundHostSpec (input: {
     identity = projectId || normalizedUrl
   }
 
-  const key = `${input.conversationId}\u0000${input.kind}\u0000${identity}`
+  const key = `${input.conversationId}\u0000${input.kind}\u0000${canvasTab || identity}`
   const existing = backgroundHostSpecs.value.get(key)
   if (existing) {
     if (title) existing.title = title
     if (input.tabId) existing.tabId = input.tabId
-    if (normalizedUrl && !existing.url) existing.url = normalizedUrl
+    if (normalizedUrl && (canvasTab || !existing.url)) existing.url = normalizedUrl
     return existing
   }
 
@@ -990,6 +1084,13 @@ function handleBackgroundHostStateChange (hostId: string, payload: { url: string
     host.title = title
     const spec = backgroundHostSpecs.value.get(host.key)
     if (spec) spec.title = title
+  }
+  if (isCanvasWorkspaceId(host.conversationId) && host.tabId && !isCanvasPageVisible(host.conversationId, host.tabId)) {
+    const tab = canvasWorkspaces.pageTab(host.conversationId, host.tabId)
+    if (tab) {
+      tab.title = host.title
+      tab.state = { ...tab.state, url: host.url }
+    }
   }
 }
 
@@ -1170,6 +1271,14 @@ watch(chatCurrentConversationId, (conversationId) => {
   if (conversationId) removeBackgroundHostsForConversation(conversationId)
 })
 
+watch(() => {
+  const workspaceId = activeCanvasWorkspaceId.value
+  const tabId = activeCanvasWorkspace.value?.snapshot.activeTabId
+  return workspaceId && tabId && isCanvasPageVisible(workspaceId, tabId) ? [workspaceId, tabId] as const : null
+}, (target) => {
+  if (target) pruneBackgroundPageTargets(target[0], { action: 'close', tabId: target[1] })
+})
+
 watch(
   [chatCurrentConversationId, workspacePageSurface, activePageSurface, currentView],
   recordLastPageSurface,
@@ -1235,13 +1344,16 @@ async function handleBackgroundPageAutomationRequest (
     }
 
     const backgroundTarget = target
-    const queueKey = `bg:${conversationId}:${backgroundTarget.host.id}`
+    const queueKey = isCanvasWorkspaceId(conversationId) ? requestedTabId : `bg:${conversationId}:${backgroundTarget.host.id}`
     const userTimeoutMs = extractUserTimeoutMs(payload.request)
     const result = await enqueuePageAutomation(
       queueKey,
       enqueuedAt,
       userTimeoutMs,
       async (budget) => {
+      if (backgroundHostSpecs.value.get(backgroundTarget.spec.key)?.id !== backgroundTarget.spec.id) {
+        throw new Error('The background page was closed or moved to the foreground. List the current workspace tabs and retry.')
+      }
       let host = backgroundHosts.value.get(backgroundTarget.host.id)
       if (!host) host = materializeBackgroundHost(backgroundTarget.spec)
       if (host.error) throw new Error(host.error)
@@ -1266,6 +1378,11 @@ async function handleBackgroundPageAutomationRequest (
       }
 
       await waitForPageReady(handle, readExpectedUrl, readyTimeoutMs)
+
+      if (isCanvasWorkspaceId(conversationId) && (!canvasWorkspaces.pageTab(conversationId, requestedTabId) ||
+        isCanvasPageVisible(conversationId, requestedTabId) || backgroundHosts.value.get(currentHost.id)?.handle !== handle)) {
+        throw new Error('The canvas page is no longer the current automation surface. List the current workspace tabs and retry.')
+      }
 
       const finalUrl = handle.getURL?.() || readExpectedUrl() || null
       if (currentHost.kind === 'project') {
@@ -1308,11 +1425,12 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
   const requestedConversationId = typeof payload.conversationId === 'string'
     ? payload.conversationId.trim()
     : ''
-  if (requestedConversationId && requestedConversationId !== chatCurrentConversationId.value) {
+  const canvasRequest = isCanvasWorkspaceId(requestedConversationId)
+  if (!canvasRequest && requestedConversationId && requestedConversationId !== chatCurrentConversationId.value) {
     await handleBackgroundPageAutomationRequest(payload, requestedConversationId, respond)
     return
   }
-  if (!requestedConversationId || requestedConversationId !== chatCurrentConversationId.value) {
+  if (!canvasRequest && (!requestedConversationId || requestedConversationId !== chatCurrentConversationId.value)) {
     respond({
       requestId: payload.requestId,
       ok: false,
@@ -1324,20 +1442,38 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
   let response: PageAutomationResponseEnvelope
   try {
     const requestedTabId = typeof payload.tabId === 'string' ? payload.tabId.trim() : ''
+    const surfaces = canvasRequest ? canvasWorkspaces.browserSurfaces : workspaceBrowserSurfaces
+    const canvasTab = canvasRequest ? canvasWorkspaces.pageTab(requestedConversationId, requestedTabId || undefined) : undefined
+    if (canvasRequest && !canvasTab) {
+      throw new Error('No matching browser or app tab in this canvas project. Use manage_workspace_tabs(action="list") or open_workspace_tab to open a page here.')
+    }
+    if (canvasTab && !isCanvasPageVisible(requestedConversationId, canvasTab.id)) {
+      const spec = getOrCreateBackgroundHostSpec({
+        conversationId: requestedConversationId,
+        kind: canvasTab.kind,
+        tabId: canvasTab.id,
+        title: canvasTab.title,
+        url: canvasTab.kind === 'browser' ? canvasTab.state?.url : undefined,
+        projectId: canvasTab.state?.projectId
+      })
+      if (!spec) throw new Error('No permitted page is open in this canvas tab.')
+      await handleBackgroundPageAutomationRequest({ ...payload, tabId: canvasTab.id }, requestedConversationId, respond)
+      return
+    }
     // Capture the active workspace tab id at request time so an implicit
     // request and an explicit request for the same tab share one queue. While
     // the app view shows an embedded page, that page wins over any workspace
     // tab that still reports itself as active behind it.
-    const embeddedPageActive = currentView.value === 'app'
+    const embeddedPageActive = !canvasRequest && currentView.value === 'app'
       && (Boolean(activePageSurface.value) || launchpadPageChatActive.value)
     const activeWorkspaceTabId = !embeddedPageActive && workspacePageSurface.value?.appId?.startsWith('wsb-')
       ? workspacePageSurface.value.appId.slice(4)
       : ''
-    const targetTabId = requestedTabId || activeWorkspaceTabId
+    const targetTabId = canvasTab?.id || requestedTabId || activeWorkspaceTabId
     const foregroundHandle = targetTabId
-      ? resolveWorkspaceAutomationHandle(targetTabId)
+      ? resolveWorkspaceAutomationHandle(targetTabId, surfaces)
       : getActiveBrowserAutomationHandle()
-    if (!foregroundHandle && (Boolean(targetTabId) || !embeddedPageActive)) {
+    if (!canvasRequest && !foregroundHandle && (Boolean(targetTabId) || !embeddedPageActive)) {
       const backgroundTarget = resolveBackgroundAutomationTarget(requestedConversationId, targetTabId)
       const lastSurfaceSpec = backgroundTarget
         ? null
@@ -1355,13 +1491,14 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
       enqueuedAt,
       userTimeoutMs,
       async (budget) => {
-      const handle = await resolvePageAutomationHandle(targetTabId || undefined, budget.remainingMs())
+      const handle = await resolvePageAutomationHandle(targetTabId || undefined, budget.remainingMs(), surfaces)
       if (!handle) {
-        throw new Error(`${t('appShell.pageAutomationNoActivePage')} Open page surfaces: ${describeAutomationTargets()}. Use open_workspace_tab or manage_workspace_tabs to activate one first.`)
+        const targets = canvasRequest ? (canvasTab?.title || targetTabId) : describeAutomationTargets()
+        throw new Error(`${t('appShell.pageAutomationNoActivePage')} Requested page surfaces: ${targets}. Use open_workspace_tab or manage_workspace_tabs to activate one first.`)
       }
 
       if (targetTabId) {
-        const surface = workspaceBrowserSurfaces.get(targetTabId)
+        const surface = surfaces.get(targetTabId)
         if (!surface?.handle || (surface.handle as unknown as BrowserAutomationViewHandle) !== handle) {
           throw new Error(`The requested tab_id "${targetTabId}" is no longer the mounted automation surface. Call manage_workspace_tabs(action="list") and retry with a current tab_id.`)
         }
@@ -1371,14 +1508,14 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
         ? null
         : activeEmbeddedPageSurface.value
       const targetSurface = targetTabId
-        ? workspaceBrowserSurfaces.get(targetTabId)
+        ? surfaces.get(targetTabId)
         : embeddedSurface || workspacePageSurface.value
       const isProject = targetSurface?.kind === 'project'
       const recentlyRequested = Date.now() - lastWorkspaceTabRequestAt < 10000
       const preferredReadyTimeoutMs = isProject || recentlyRequested ? PAGE_AUTOMATION_READY_WAIT_MS : 6000
       const readyTimeoutMs = Math.min(preferredReadyTimeoutMs, budget.remainingMs())
       const readSurfaceUrl = () => {
-        if (targetTabId) return workspaceBrowserSurfaces.get(targetTabId)?.url || null
+        if (targetTabId) return surfaces.get(targetTabId)?.url || null
         const embeddedTarget = currentView.value === 'app' ? activeEmbeddedPageSurface.value : null
         if (embeddedTarget) return embeddedTarget.url || null
         return workspacePageSurface.value?.url || activePageAutomationContext.value?.url || null
@@ -1394,6 +1531,10 @@ async function handlePageAutomationRequest (payload: PageAutomationRequestEnvelo
       }
 
       await waitForPageReady(handle, readExpectedUrl, readyTimeoutMs)
+
+      if (canvasRequest && (!isCanvasPageVisible(requestedConversationId, targetTabId) || resolveWorkspaceAutomationHandle(targetTabId, surfaces) !== handle)) {
+        throw new Error('The canvas page is no longer the current automation surface. List the current workspace tabs and retry.')
+      }
 
       // Re-check the final URL after readiness. General browser tabs must stay
       // on public targets; project tabs may use loopback, but only while they
@@ -2418,6 +2559,10 @@ onMounted(async () => {
     projectOpenInShellCleanup = window.electronAPI.onProjectOpenInShell((event) => {
       const openEvent = event as { projectId: string; mode?: 'embed' | 'window'; conversationId?: string }
       const conversationId = typeof openEvent.conversationId === 'string' ? openEvent.conversationId.trim() : ''
+      if (isCanvasWorkspaceId(conversationId)) {
+        openCanvasWorkspaceTab(conversationId, 'project', { projectId: openEvent.projectId })
+        return
+      }
       if (conversationId && conversationId !== chatCurrentConversationId.value) {
         lastWorkspaceTabRequestAt = Date.now()
         handleBackgroundWorkspaceOpenRequest(conversationId, 'project', { projectId: openEvent.projectId })
@@ -2429,6 +2574,11 @@ onMounted(async () => {
 
   if (window.electronAPI?.onBrowserOpenUrlInDock) {
     browserOpenInDockCleanup = window.electronAPI.onBrowserOpenUrlInDock(({ url, webContentsId }) => {
+      const canvasOwner = webContentsId ? canvasWorkspaces.popupOwner(webContentsId) : null
+      if (canvasOwner) {
+        openCanvasWorkspaceTab(canvasOwner, 'browser', { url })
+        return
+      }
       // Popups from a workspace browser tab stay in the workspace panel as a
       // new browser tab; only docked launchpad apps bounce to the app view.
       if (webContentsId && findWorkspaceTabIdByWebContentsId(webContentsId)) {
@@ -2444,6 +2594,10 @@ onMounted(async () => {
 
   if (window.electronAPI?.onWorkspaceOpenTab) {
     workspaceOpenTabCleanup = window.electronAPI.onWorkspaceOpenTab(({ kind, payload, conversationId }) => {
+      if (isCanvasWorkspaceId(conversationId)) {
+        openCanvasWorkspaceTab(conversationId, kind, payload)
+        return
+      }
       if (conversationId && conversationId !== chatCurrentConversationId.value) {
         handleBackgroundWorkspaceOpenRequest(conversationId, kind, payload)
       }
@@ -2464,10 +2618,20 @@ onMounted(async () => {
 
   if (window.electronAPI?.onWorkspaceTabControl) {
     workspaceTabControlCleanup = window.electronAPI.onWorkspaceTabControl((envelope) => {
+      const { requestId, request } = envelope
+      const conversationId = request.conversationId
+      if (isCanvasWorkspaceId(conversationId)) {
+        try {
+          const result = controlCanvasWorkspaceTabs(conversationId, request)
+          window.electronAPI?.resolveWorkspaceTabControl({ requestId, ok: true, result })
+        } catch (error) {
+          window.electronAPI?.resolveWorkspaceTabControl({ requestId, ok: false, error: error instanceof Error ? error.message : String(error) })
+        }
+        return
+      }
       // Switching/closing is user-visible like opening; a plain list must not
       // yank the user out of the current view. Background-conversation
       // requests neither switch views nor steal focus.
-      const conversationId = envelope.request.conversationId
       if (envelope.request.action !== 'list') lastWorkspaceTabRequestAt = Date.now()
       if (envelope.request.action !== 'list' && (!conversationId || conversationId === chatCurrentConversationId.value)) {
         if (currentView.value !== 'chat') openChat()
@@ -2480,6 +2644,12 @@ onMounted(async () => {
 
   if (window.electronAPI?.onWorkspaceDocumentDraft) {
     workspaceDocumentDraftCleanup = window.electronAPI.onWorkspaceDocumentDraft((payload) => {
+      if (isCanvasWorkspaceId(payload.conversationId)) {
+        if (canvasWorkspaces.get(payload.conversationId) && stageWorkspaceDocumentDraft(payload)) {
+          openCanvasWorkspaceTab(payload.conversationId, 'document', { filePath: payload.filePath })
+        }
+        return
+      }
       if (currentView.value !== 'chat') openChat()
       workspaceDraftRequestSeq += 1
       workspaceDraftRequest.value = { payload, seq: workspaceDraftRequestSeq }
@@ -2667,7 +2837,27 @@ onUnmounted(() => {
           <!-- Cached so the studio's in-memory task queue and form survive leaving
                the view (e.g. switching to a conversation); discarded only on app close. -->
           <KeepAlive>
-            <PluginWorkbench v-if="currentView === 'studio'" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id" />
+            <PluginWorkbench v-if="currentView === 'studio'" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
+              :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
+              <template #workspace-tools>
+                <UiButton v-if="activeCanvasWorkspace" variant="secondary" size="sm" type="button"
+                  :aria-expanded="activeCanvasWorkspace.visible" @click="toggleCanvasWorkspace">
+                  <UiIcon name="globe" /> {{ t('chatUi.workspace') }}
+                </UiButton>
+              </template>
+              <template #workspace>
+                <WorkspacePanel v-if="currentView === 'studio' && activeCanvasWorkspaceId && activeCanvasWorkspace"
+                  :key="activeCanvasWorkspaceId" :conversation-id="activeCanvasWorkspaceId" isolated compact
+                  :browser-surfaces="canvasWorkspaces.browserSurfaces" :addable-kinds="canvasAddableKinds"
+                  :tabs="activeCanvasTabs" :active-tab-id="activeCanvasWorkspace.snapshot.activeTabId"
+                  :workspace-width="activeCanvasWorkspace.snapshot.width" :visible="activeCanvasWorkspace.visible"
+                  @close="activeCanvasWorkspace.visible = false" @update-width="resizeCanvasWorkspace"
+                  @activate-tab="tabId => controlCanvasWorkspaceTabs(activeCanvasWorkspaceId!, { action: 'activate', tabId })"
+                  @close-tab="tabId => controlCanvasWorkspaceTabs(activeCanvasWorkspaceId!, { action: 'close', tabId })"
+                  @add-tab="kind => addCanvasWorkspaceTab(activeCanvasWorkspaceId!, kind)"
+                  @update-tab-state="(tab, state) => updateCanvasWorkspaceTab(activeCanvasWorkspaceId!, tab, state)" />
+              </template>
+            </PluginWorkbench>
           </KeepAlive>
 
           <KeepAlive>

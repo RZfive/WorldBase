@@ -2,10 +2,9 @@ import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import {
-  CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT,
-  STUDIO_SPEECH_VOICES
+  CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT
 } from '../../src/shared/creative-canvas-audio.js'
-import { generationApiBaseUrl, hasGenerationCapability, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
+import { generationApiBaseUrl, hasGenerationCapability, isArkAgentPlanBaseUrl, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
 import type { AudioGenerationAdapter, GenerationCapabilities } from '../../src/shared/generation-models.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioGeneration, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 
@@ -24,7 +23,8 @@ interface SpeechProvider {
   modelCapabilities?: Record<string, GenerationCapabilities>
 }
 
-export function studioSpeechEndpoint (baseUrl: string) {
+export function studioSpeechEndpoint (baseUrl: string, adapter?: AudioGenerationAdapter) {
+  if (adapter === 'ark-agent-plan') return new URL('https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional')
   const url = generationApiBaseUrl(baseUrl)
   if (!url) {
     throw new Error('Use an HTTPS provider URL or a local HTTP provider for speech.')
@@ -40,37 +40,71 @@ export function validateSpeechRequest (raw: unknown, providers: SpeechProvider[]
   if (typeof request.text !== 'string' || !request.text.trim() || request.text.length > STUDIO_SPEECH_TEXT_LIMIT) {
     throw new Error(`Narration must be between 1 and ${STUDIO_SPEECH_TEXT_LIMIT} characters.`)
   }
-  if (!request.voice || !STUDIO_SPEECH_VOICES.includes(request.voice)) throw new Error('Select a supported voice.')
   const model = request.model
   const provider = providers.find(item => item.id === request.providerId && item.models.includes(model))
   const apiKey = provider?.apiKey?.trim()
   if (!provider || !apiKey || /\s/.test(apiKey)) throw new Error('Configure a speech provider and API key.')
   const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
   if (!adapter) throw new Error('Select a speech protocol in provider settings.')
+  if (adapter === 'ark-agent-plan' && !isArkAgentPlanBaseUrl(provider.baseUrl)) {
+    throw new Error('Ark Agent Plan TTS requires a Volcengine Ark /api/plan/vN provider URL.')
+  }
+  const voice = typeof request.voice === 'string' ? request.voice.trim() : ''
+  if (voice.length > 128 || /[\u0000-\u001f\u007f]/.test(voice)) {
+    throw new Error('Voice name or ID must be 128 characters or fewer and contain no control characters.')
+  }
   if (!hasGenerationCapability(request.model, 'audioGeneration', provider.modelCapabilities?.[request.model])) throw new Error('Enable audio generation for this model in provider settings.')
+  const folder = typeof request.folder === 'string' ? request.folder.trim() : ''
+  if (request.folder !== undefined && (typeof request.folder !== 'string' || folder.length > 160 || /[\u0000-\u001f\u007f]/.test(folder))) {
+    throw new Error('Invalid project folder.')
+  }
   return {
-    id: request.id, providerId: provider.id, text: request.text.trim(), model: request.model, voice: request.voice,
+    id: request.id, providerId: provider.id, text: request.text.trim(), model: request.model, voice,
     title: typeof request.title === 'string' ? request.title.trim().slice(0, 160) : '',
-    adapter, url: studioSpeechEndpoint(provider.baseUrl), apiKey
+    folder: folder || undefined,
+    adapter, url: studioSpeechEndpoint(provider.baseUrl, adapter), apiKey
   }
 }
 
 export async function synthesizeSpeech (request: ReturnType<typeof validateSpeechRequest>, fetcher: typeof fetch = fetch) {
   let response: Response
+  const arkAgentPlan = request.adapter === 'ark-agent-plan'
   try {
     response = await fetcher(request.url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90_000),
-      headers: { Authorization: `Bearer ${request.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: request.model, voice: request.voice, input: request.text, response_format: 'mp3' })
+      headers: arkAgentPlan
+        ? {
+            'Content-Type': 'application/json',
+            'X-Api-Key': request.apiKey,
+            'X-Api-Resource-Id': 'seed-tts-2.0',
+            'X-Control-Require-Usage-Tokens-Return': '*'
+          }
+        : { Authorization: `Bearer ${request.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(arkAgentPlan
+        ? {
+            req_params: {
+              text: request.text,
+              ...(request.voice ? { speaker: request.voice } : {}),
+              audio_params: { format: 'mp3', sample_rate: 24_000, enable_timestamp: false }
+            }
+          }
+        : {
+            model: request.model,
+            ...(request.voice ? { voice: request.voice } : {}),
+            input: request.text,
+            response_format: 'mp3'
+          })
     })
   } catch {
     throw new Error('Could not reach the speech provider or the request timed out.')
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined)
-    const service = request.adapter === 'new-api' ? 'New API speech' : 'Speech'
-    throw new Error(`${service} generation failed (HTTP ${response.status}).`)
+    const service = arkAgentPlan ? 'Ark Agent Plan TTS' : request.adapter === 'new-api' ? 'New API speech' : 'Speech'
+    const logId = response.headers.get('x-tt-logid')
+    throw new Error(`${service} generation failed (HTTP ${response.status}${logId ? `, logid ${logId}` : ''}).`)
   }
+  if (arkAgentPlan) return await readArkAgentPlanAudio(response, request.apiKey)
   if (!response.body) throw new Error('The speech provider returned an empty response.')
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -94,8 +128,97 @@ export async function synthesizeSpeech (request: ReturnType<typeof validateSpeec
   return audio
 }
 
-function audioAsset (id: string, title: string, generation?: CreativeCanvasAudioGeneration): CreativeCanvasAudioAsset {
-  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}`, ...(generation ? { generation } : {}) }
+async function readArkAgentPlanAudio (response: Response, apiKey: string): Promise<Buffer> {
+  if (!response.body) throw new Error('Ark Agent Plan TTS returned an empty response.')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const chunks: Buffer[] = []
+  let pending = ''
+  let totalBytes = 0
+  let sawTerminal = false
+  const consume = (text: string) => {
+    pending += text
+    const { objects, rest } = takeJsonObjects(pending)
+    pending = rest
+    for (const object of objects) {
+      const result = JSON.parse(object) as { code?: number | string; message?: string; msg?: string; data?: string }
+      const code = Number(result.code)
+      if (code !== 0 && code !== 20_000_000) {
+        const rawDetail = typeof result.message === 'string' ? result.message : typeof result.msg === 'string' ? result.msg : ''
+        const detail = rawDetail.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240).replaceAll(apiKey, '[redacted]')
+        const hint = code === 55_000_000 && !detail ? ': confirm TTS is enabled and the speaker ID exists, is active, and is authorized for seed-tts-2.0' : ''
+        const logId = response.headers.get('x-tt-logid')
+        throw new Error(`Ark Agent Plan TTS failed (code ${Number.isFinite(code) ? code : 'unknown'}${detail ? `: ${detail}` : hint}${logId ? `, logid ${logId}` : ''}).`)
+      }
+      if (typeof result.data === 'string' && result.data) {
+        if (!/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new Error('Ark Agent Plan TTS returned invalid audio data.')
+        const bytes = Buffer.from(result.data, 'base64')
+        totalBytes += bytes.byteLength
+        if (totalBytes > MAX_AUDIO_BYTES) throw new Error('The generated audio exceeds 24 MiB.')
+        chunks.push(bytes)
+      }
+      if (code === 20_000_000) sawTerminal = true
+    }
+  }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      consume(decoder.decode(value, { stream: !done }))
+      if (done) break
+    }
+  } catch (error) {
+    if (error instanceof Error && /Ark Agent Plan TTS|generated audio/.test(error.message)) throw error
+    throw new Error('Ark Agent Plan TTS response could not be read.')
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+  if (pending.trim()) throw new Error('Ark Agent Plan TTS returned an incomplete audio response.')
+  if (!sawTerminal || totalBytes < 4) throw new Error('Ark Agent Plan TTS completed without audio data.')
+  const audio = Buffer.concat(chunks, totalBytes)
+  if (!(audio.subarray(0, 3).toString() === 'ID3' || (audio[0] === 255 && (audio[1] & 0xe0) === 0xe0))) {
+    throw new Error('Ark Agent Plan TTS did not return an MP3 file.')
+  }
+  return audio
+}
+
+function takeJsonObjects (text: string): { objects: string[]; rest: string } {
+  const objects: string[] = []
+  let start = -1
+  let depth = 0
+  let inString = false
+  let escaped = false
+  let consumed = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]
+    if (start < 0) {
+      if (character === '{') {
+        start = index
+        depth = 1
+        inString = false
+        escaped = false
+      }
+      continue
+    }
+    if (inString) {
+      if (escaped) escaped = false
+      else if (character === '\\') escaped = true
+      else if (character === '"') inString = false
+      continue
+    }
+    if (character === '"') inString = true
+    else if (character === '{') depth += 1
+    else if (character === '}' && --depth === 0) {
+      objects.push(text.slice(start, index + 1))
+      consumed = index + 1
+      start = -1
+    }
+  }
+  return { objects, rest: start < 0 ? text.slice(consumed) : text.slice(start) }
+}
+
+function audioAsset (id: string, title: string, generation?: CreativeCanvasAudioGeneration, folder?: string): CreativeCanvasAudioAsset {
+  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}`, ...(generation ? { generation } : {}), ...(folder ? { folder } : {}) }
 }
 
 export function createStudioAudioService (folder: string, providers: () => SpeechProvider[], fetcher: typeof fetch = fetch) {
@@ -107,10 +230,11 @@ export function createStudioAudioService (folder: string, providers: () => Speec
   async function readAsset (id: string) {
     const metadata = await fs.readFile(info(id), 'utf8').then(value => JSON.parse(value) as Partial<CreativeCanvasAudioRequest> | null).catch(() => null)
     if (metadata) {
-      const { title, providerId, model, text, voice } = metadata
+      const { title, providerId, model, text, voice, folder } = metadata
       if (typeof title === 'string' && typeof providerId === 'string' && providerId && typeof model === 'string' && model &&
-          typeof text === 'string' && text.trim() && text.length <= STUDIO_SPEECH_TEXT_LIMIT && voice && STUDIO_SPEECH_VOICES.includes(voice)) {
-        return audioAsset(id, title.slice(0, 160), { providerId, model, text, voice })
+          typeof text === 'string' && text.trim() && text.length <= STUDIO_SPEECH_TEXT_LIMIT &&
+          typeof voice === 'string' && voice.length <= 128 && !/[\u0000-\u001f\u007f]/.test(voice)) {
+        return audioAsset(id, title.slice(0, 160), { providerId, model, text, voice }, typeof folder === 'string' ? folder : undefined)
       }
     }
     const title = await fs.readFile(path.join(folder, `${id}.title`), 'utf8').then(value => value.slice(0, 160), () => '')
@@ -141,13 +265,13 @@ export function createStudioAudioService (folder: string, providers: () => Speec
           return asset
         }
         const audio = await synthesizeSpeech(request, fetcher)
-        const { title, providerId, model, text, voice } = request
+        const { title, providerId, model, text, voice, folder: projectFolder } = request
         const generation = { providerId, model, text, voice }
         await fs.writeFile(temporary, audio, { mode: 0o600 })
-        await fs.writeFile(info(id), JSON.stringify({ title, ...generation }), { mode: 0o600 })
+        await fs.writeFile(info(id), JSON.stringify({ title, folder: projectFolder, ...generation }), { mode: 0o600 })
         await fs.rename(temporary, mp3(id))
         job.status = 'success'
-        return audioAsset(id, title, generation)
+        return audioAsset(id, title, generation, projectFolder)
       } catch (error) {
         job.status = 'error'
         job.error = error instanceof Error ? error.message : 'Speech generation failed.'

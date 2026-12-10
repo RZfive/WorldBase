@@ -1621,7 +1621,7 @@ interface ElectronAPI {
   getDocumentDraft: (filePath: string) => Promise<DocumentDraftPayloadDTO | null>
   refreshDocumentFromDisk: (filePath: string) => Promise<{ artifact: DocumentArtifactDTO }>
   buildDocumentFileContextPrompt: (artifactIds: string[]) => Promise<string>
-  onWorkspaceDocumentDraft: (callback: (payload: DocumentDraftPayloadDTO) => void) => () => void
+  onWorkspaceDocumentDraft: (callback: (payload: DocumentDraftPayloadDTO & { conversationId?: string }) => void) => () => void
   watchDocumentFile: (filePath: string) => Promise<{ watched: boolean }>
   unwatchDocumentFile: (filePath: string) => Promise<{ watched: boolean }>
   onDocumentFileChanged: (callback: (payload: DocumentFileChangedDTO) => void) => () => void

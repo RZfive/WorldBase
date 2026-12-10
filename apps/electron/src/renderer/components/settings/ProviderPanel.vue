@@ -412,7 +412,8 @@ const videoAdapterLabels = computed<Record<VideoGenerationAdapter, string>>(() =
 }))
 const audioAdapterLabels = computed<Record<AudioGenerationAdapter, string>>(() => ({
   'openai-speech': mediaLabel('OpenAI 兼容语音', 'OpenAI-compatible speech'),
-  'new-api': mediaLabel('New API 语音', 'New API speech')
+  'new-api': mediaLabel('New API 语音', 'New API speech'),
+  'ark-agent-plan': mediaLabel('火山方舟 Agent Plan TTS', 'Volcengine Ark Agent Plan TTS')
 }))
 
 const overviewProtocol = computed(() => {
@@ -2328,7 +2329,7 @@ function formatContextWindow (value: number): string {
               <label v-else class="pp-generation-protocol">
                 <span>{{ mediaLabel('音频接口协议', 'Audio API protocol') }}</span>
                 <UiNativeSelect as-child><select v-model="editDraft.audioAdapter" class="pp-select">
-                  <option :value="undefined">{{ draftAudioAdapter ? mediaLabel('默认 · OpenAI 兼容语音', 'Default · OpenAI-compatible speech') : mediaLabel('请选择协议', 'Select a protocol') }}</option>
+                  <option :value="undefined">{{ draftAudioAdapter ? audioAdapterLabels[draftAudioAdapter] : mediaLabel('请选择协议', 'Select a protocol') }}</option>
                   <option v-for="(label, adapter) in audioAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
                 </select></UiNativeSelect>
               </label>

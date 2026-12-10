@@ -20,6 +20,7 @@ export interface StudioMediaAsset {
   src: string
   kind: 'image' | 'video' | 'audio'
   origin: 'imported' | 'generated'
+  folder?: string
 }
 
 /** Request payload sent from the renderer to generate or edit images. */

@@ -169,6 +169,13 @@ function shortString(value: unknown, maxLength: number): string | undefined {
   return trimmed ? trimmed.slice(0, maxLength) : undefined
 }
 
+function audioVoiceString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length > 128 || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return trimmed
+}
+
 function requiredId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -310,8 +317,8 @@ function normalizedNode(value: unknown): CanvasNode | null {
   if (node.kind === 'director' && typeof directorState === 'string' && directorState.length <= MAX_DIRECTOR_STATE_LENGTH) node.directorState = directorState
   const groupId = requiredId(value.groupId)
   if (groupId) node.groupId = groupId
-  const voice = shortString(value.voice, 64)
-  if (node.kind === 'audio' && voice) node.voice = voice
+  const voice = audioVoiceString(value.voice)
+  if (node.kind === 'audio' && voice !== undefined) node.voice = voice
   applyMediaSettings(node, value)
 
   return node
@@ -557,8 +564,8 @@ export function createNode(
   if (jobId !== undefined) node.jobId = jobId
   const directorState = safeFields.directorState
   if (node.kind === 'director' && typeof directorState === 'string' && directorState.length <= MAX_DIRECTOR_STATE_LENGTH) node.directorState = directorState
-  const voice = shortString(safeFields.voice, 64)
-  if (node.kind === 'audio' && voice) node.voice = voice
+  const voice = audioVoiceString(safeFields.voice)
+  if (node.kind === 'audio' && voice !== undefined) node.voice = voice
   applyMediaSettings(node, safeFields)
 
   return node

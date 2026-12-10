@@ -9,7 +9,7 @@ export interface GenerationCapabilities {
 }
 
 export type VideoGenerationAdapter = 'ark' | 'new-api' | 'openai-compatible'
-export type AudioGenerationAdapter = 'openai-speech' | 'new-api'
+export type AudioGenerationAdapter = 'openai-speech' | 'new-api' | 'ark-agent-plan'
 
 export interface GenerationProvider {
   id: string
@@ -26,9 +26,22 @@ export const GENERATION_CAPABILITIES = ['imageGeneration', 'imageEditing', 'vide
 
 export type GenerationCapability = (typeof GENERATION_CAPABILITIES)[number]
 
+export interface GenerationModelOption {
+  providerId: string
+  providerName: string
+  model: string
+  value: string
+  label: string
+  videoAdapter?: VideoGenerationAdapter
+  videoReferenceInput?: boolean
+  audioAdapter?: AudioGenerationAdapter
+}
+
 export function inferMediaModel (model: string): Pick<GenerationCapabilities, 'videoGeneration' | 'audioGeneration'> {
   if (/seedance/i.test(model) || /^ep-[a-z0-9_-]{4,128}$/i.test(model)) return { videoGeneration: true }
-  if (/(?:^|\/)(?:gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-1106)?)$/i.test(model)) return { audioGeneration: true }
+  if (/(?:^|\/)(?:gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-1106)?)$/i.test(model) || /seed[-_.]?tts/i.test(model)) {
+    return { audioGeneration: true }
+  }
   return {}
 }
 
@@ -71,7 +84,24 @@ export function resolveVideoGenerationAdapter (value: unknown, baseUrl?: string)
 
 export function normalizeAudioGenerationAdapter (value: unknown): AudioGenerationAdapter | undefined {
   if (value === 'new-api') return value
+  if (value === 'ark-agent-plan') return value
   if (value === 'openai-speech' || value === 'openai-compatible') return 'openai-speech'
+}
+
+export function isArkAgentPlanBaseUrl (baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl.trim())
+    return url.protocol === 'https:'
+      && !url.username
+      && !url.password
+      && /^ark\.[a-z0-9-]+\.volces\.com$/i.test(url.hostname)
+      && /^\/api\/plan\/v\d+\/?$/i.test(url.pathname)
+      && !url.port
+      && !url.search
+      && !url.hash
+  } catch {
+    return false
+  }
 }
 
 export function resolveAudioGenerationAdapter (value: unknown, chatProtocol?: string): AudioGenerationAdapter | undefined {
@@ -96,21 +126,30 @@ export function supportsGeneration (provider: GenerationProvider, model: string,
     return adapter === 'ark' ? isArkVideoBaseUrl(provider.baseUrl) : Boolean(adapter && generationApiBaseUrl(provider.baseUrl))
   }
   if (capability === 'audioGeneration') {
-    return Boolean(resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol) &&
-      (!provider.baseUrl || generationApiBaseUrl(provider.baseUrl)))
+    const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+    if (adapter === 'ark-agent-plan') return Boolean(provider.baseUrl && isArkAgentPlanBaseUrl(provider.baseUrl))
+    return Boolean(adapter && (!provider.baseUrl || generationApiBaseUrl(provider.baseUrl)))
   }
   return true
 }
 
-export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability) {
+export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability): GenerationModelOption[] {
   return providers.flatMap(provider => {
     const videoAdapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
-    return provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => ({
-      providerId: provider.id, providerName: provider.name, model, value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`,
-      ...(capability === 'videoGeneration' ? {
-        videoAdapter,
-        videoReferenceInput: (!videoAdapter || videoAdapter === 'ark') && supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
-      } : {})
-    }))
+    return provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => {
+      const option: GenerationModelOption = {
+        providerId: provider.id, providerName: provider.name, model,
+        value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`
+      }
+      if (capability === 'videoGeneration') {
+        option.videoAdapter = videoAdapter
+        option.videoReferenceInput = (!videoAdapter || videoAdapter === 'ark') &&
+          supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
+      }
+      if (capability === 'audioGeneration') {
+        option.audioAdapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+      }
+      return option
+    })
   })
 }

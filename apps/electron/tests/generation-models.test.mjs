@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { GENERATION_CAPABILITIES, generationModels, languageModels, hasGenerationCapability, isGenerationModel, isLanguageModel, supportsVideoReferenceInput } from '../src/shared/generation-models.ts'
+import { GENERATION_CAPABILITIES, generationModels, isArkAgentPlanBaseUrl, languageModels, hasGenerationCapability, isGenerationModel, isLanguageModel, supportsVideoReferenceInput } from '../src/shared/generation-models.ts'
 import { normalizeModelCapabilities } from '../src/main/settings/model-capabilities.ts'
 import { SettingsStore } from '../src/main/settings/settings-store.ts'
 
@@ -20,6 +20,7 @@ test('generation capabilities and optional chat support survive provider setting
   assert.deepEqual(generationModels([provider], 'videoGeneration').map(item => item.model), ['motion'])
   assert.deepEqual(generationModels([{ ...provider, baseUrl: 'https://example.net/v1' }], 'videoGeneration'), [])
   assert.equal(hasGenerationCapability('tts-1', 'audioGeneration'), true)
+  assert.equal(hasGenerationCapability('seed-tts-2.0', 'audioGeneration'), true)
   assert.equal(hasGenerationCapability('ep-001234', 'videoGeneration'), true)
   assert.equal(hasGenerationCapability('paint', 'imageGeneration', modelCapabilities.paint), false)
 })
@@ -27,6 +28,26 @@ test('generation capabilities and optional chat support survive provider setting
 test('equal model IDs remain independently selectable across providers', () => {
   const providers = ['first', 'second'].map(id => ({ id, name: id, models: ['tts-1'] }))
   assert.deepEqual(generationModels(providers, 'audioGeneration').map(item => item.value), ['first::tts-1', 'second::tts-1'])
+})
+
+test('Ark Agent Plan TTS is selectable only with a Plan endpoint and retains its protocol', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-agent-plan-tts-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const base = {
+    id: 'ark-plan', name: 'Ark Agent Plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+    apiKey: 'plan-key', models: ['seed-tts-2.0'], activeModel: '', audioAdapter: 'ark-agent-plan',
+    modelCapabilities: { 'seed-tts-2.0': { audioGeneration: true } }
+  }
+  assert.equal(isArkAgentPlanBaseUrl(base.baseUrl), true)
+  assert.equal(isArkAgentPlanBaseUrl('https://ark.cn-beijing.volces.com/api/v3'), false)
+  assert.deepEqual(generationModels([base], 'audioGeneration').map(({ value, audioAdapter }) => [value, audioAdapter]), [
+    ['ark-plan::seed-tts-2.0', 'ark-agent-plan']
+  ])
+  assert.deepEqual(generationModels([{ ...base, baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' }], 'audioGeneration'), [])
+
+  const store = new SettingsStore(directory)
+  store.saveProviders({ providers: [base], activeProviderId: base.id, enabledProviderIds: [base.id] })
+  assert.equal(store.getProviders().providers[0].audioAdapter, 'ark-agent-plan')
 })
 
 test('generation protocols persist and legacy providers retain their previous runtime defaults', async t => {

@@ -156,6 +156,19 @@ test('poll pacing is exponential and bounded', () => {
   assert.deepEqual(delays, [2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000])
 })
 
+test('video jobs retain their project folder after restart', async context => {
+  const userData = await tempUserData(context)
+  const video = service(userData, successfulFetch([]))
+  const submitted = await video.submit(request({ folder: 'Project Aurora' }))
+
+  assert.equal(submitted.folder, 'Project Aurora')
+  const persisted = JSON.parse(await fs.readFile(storagePath(userData, 'jobs', 'job-1.json'), 'utf8'))
+  assert.equal(persisted.folder, 'Project Aurora')
+
+  const restored = await service(userData, successfulFetch([])).list()
+  assert.equal(restored[0].folder, 'Project Aurora')
+})
+
 test('New API uses the video-generation route, restores its task and downloads a signed result without the API key', async context => {
   const userData = await tempUserData(context)
   const baseUrl = 'https://gateway.example.test/proxy/v1'

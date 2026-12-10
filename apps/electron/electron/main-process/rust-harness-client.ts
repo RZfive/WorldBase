@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -17,6 +18,10 @@ import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shar
 import type { ToolDefinition } from '../../src/main/ai-harness/contracts.js'
 
 const moduleRequire = createRequire(import.meta.url)
+const SESSION_HOST_REQUESTS = new Set([
+  'ask_user', 'page_automation', 'open_project_app', 'open_workspace_tab',
+  'manage_workspace_tabs', 'document.draftStaged'
+])
 
 export type JsonRpcResult = Record<string, unknown> | unknown[] | string | number | boolean | null
 
@@ -100,6 +105,16 @@ export interface RustHostRequest {
    * the renderer can route the effect to the right conversation's workspace.
    */
   conversationId?: string
+  signal?: AbortSignal
+}
+
+export interface RustPermissionRequest {
+  requestId: string
+  toolName: string
+  argsSummary: string
+  sessionId: string
+  conversationId?: string
+  signal?: AbortSignal
 }
 
 /** Conversation history representation accepted by `conversation.sync`. */
@@ -177,6 +192,8 @@ export interface RustChatOptions {
   providerId?: string
   model?: string
   agentId?: string
+  hostConversationId?: string
+  abortSignal?: AbortSignal
   authMode?: 'strict' | 'auto'
   history?: RustSyncMessage[]
   contentParts?: unknown
@@ -268,7 +285,7 @@ export interface RustHarnessClientOptions {
   onEvent: (sessionId: string, frame: RustEventFrame) => void
   onUsage?: (usage: UsageRecordInput) => void
   onHostRequest?: (request: RustHostRequest) => Promise<JsonRpcResult> | JsonRpcResult
-  onPermissionRequest?: (request: { requestId: string; toolName: string; argsSummary: string; sessionId: string }) => Promise<boolean> | boolean
+  onPermissionRequest?: (request: RustPermissionRequest) => Promise<boolean> | boolean
   /**
    * An event the harness raises for the host itself. Not waited for; a throw
    * is logged and the next frame is read all the same. Without it the events
@@ -351,6 +368,11 @@ export class RustHarnessClient {
   private readonly sessionAuthModes = new Map<string, 'strict' | 'auto'>()
   /** Electron stream session -> chat conversation id, for UI host request routing. */
   private readonly sessionToConversation = new Map<string, string>()
+  private readonly sessionHostContexts = new Map<string, {
+    conversationId: string
+    signal?: AbortSignal
+    runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
+  }>()
   private readonly backlog = new Map<string, RustEventFrame[]>()
   private readonly terminalWaiters = new Map<string, Set<() => void>>()
   private readonly sessionCustomTools = new Map<string, Map<string, RustCustomToolRegistration>>()
@@ -974,6 +996,13 @@ export class RustHarnessClient {
     const handler = (frame: RustEventFrame) => onEvent ? onEvent(frame) : this.options.onEvent(sessionId, frame)
     this.handlers.set(sessionId, handler)
     this.sessionToConversation.set(sessionId, conversationId)
+    if (options?.hostConversationId) {
+      this.sessionHostContexts.set(sessionId, {
+        conversationId: options.hostConversationId,
+        signal: options.abortSignal,
+        runInContext: AsyncLocalStorage.snapshot()
+      })
+    }
     this.sessionCustomTools.set(sessionId, new Map(
       (options?.customTools || [])
         .filter(tool => Boolean(tool.definition?.name?.trim()))
@@ -992,7 +1021,7 @@ export class RustHarnessClient {
       // MCP context is being prepared. Do not send a prompt that has already
       // been cancelled; once `request` writes chat.send, the normal post-send
       // abort path below owns cancellation.
-      if (this.stopRequested.delete(sessionId)) {
+      if (this.stopRequested.delete(sessionId) || options?.abortSignal?.aborted) {
         throw new Error(USER_ABORT_MESSAGE)
       }
       // Settings may change while MCP/history preparation is awaiting. The
@@ -1348,6 +1377,8 @@ export class RustHarnessClient {
     }
     this.handlers.clear()
     this.sessionAuthModes.clear()
+    this.sessionToConversation.clear()
+    this.sessionHostContexts.clear()
     this.streamToSession.clear()
     this.sessionToStream.clear()
     this.startingSessions.clear()
@@ -1720,7 +1751,8 @@ export class RustHarnessClient {
       // operation without first creating a chat session. They still arrive as
       // regular `host_request` events, so dispatch them before the session
       // backlog gate; otherwise the request would never be answered.
-      if (frame.kind === 'host_request' && frame.requestKind !== 'tool.execute') {
+      if (frame.kind === 'host_request' && frame.requestKind !== 'tool.execute' &&
+        !(this.startingSessions.size && typeof frame.requestKind === 'string' && SESSION_HOST_REQUESTS.has(frame.requestKind))) {
         void this.handleHostRequest(frame, frame.streamId)
         return
       }
@@ -1801,17 +1833,20 @@ export class RustHarnessClient {
     const requestId = String(frame.requestId || '')
     if (!requestId) return
     try {
-      const allow = this.sessionAuthModes.get(sessionId) === 'auto'
+      const context = this.sessionHostContexts.get(sessionId)
+      const ask = () => this.options.onPermissionRequest?.({
+        requestId,
+        toolName: String(frame.toolName || ''),
+        argsSummary: String(frame.argsSummary || ''),
+        sessionId,
+        ...(context ? { conversationId: context.conversationId, signal: context.signal } : {})
+      })
+      const allow = context?.signal?.aborted ? false : this.sessionAuthModes.get(sessionId) === 'auto'
         ? true
-        : await this.options.onPermissionRequest?.({
-            requestId,
-            toolName: String(frame.toolName || ''),
-            argsSummary: String(frame.argsSummary || ''),
-            sessionId
-          })
+        : await (context ? context.runInContext(ask) : ask())
       // A permission dialog may resolve after the run has been cancelled or
       // the process has exited. Replies belong only to the current process.
-      await this.callRunning('chat.respond', { requestId, allow: Boolean(allow) })
+      await this.callRunning('chat.respond', { requestId, allow: Boolean(allow) && !context?.signal?.aborted })
     } catch (error) {
       // The associated stream will receive the transport failure through
       // handleExit. Avoid an unhandled rejection from this event callback.
@@ -1838,11 +1873,17 @@ export class RustHarnessClient {
           ? memberStreamId
           : frame.streamId || sessionId
       }
-      const hostConversationId = this.sessionToConversation.get(sessionId)
+      const context = this.sessionHostContexts.get(sessionId)
+      const hostConversationId = context?.conversationId ?? this.sessionToConversation.get(sessionId)
       if (hostConversationId) request.conversationId = hostConversationId
-      const result = request.requestKind === 'tool.execute'
-        ? await this.executeSessionCustomTool(sessionId, request)
-        : await this.executeHostRequest(request)
+      if (context?.signal) request.signal = context.signal
+      const execute = () => {
+        if (context?.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
+        return request.requestKind === 'tool.execute'
+          ? this.executeSessionCustomTool(sessionId, request)
+          : this.executeHostRequest(request)
+      }
+      const result = await (context ? context.runInContext(execute) : execute())
       await this.respondHost(requestId, result)
     } catch (error) {
       try {
@@ -1983,6 +2024,7 @@ export class RustHarnessClient {
     this.handlers.delete(sessionId)
     this.sessionCustomTools.delete(sessionId)
     this.sessionToConversation.delete(sessionId)
+    this.sessionHostContexts.delete(sessionId)
     this.releaseNativeGroupTools(sessionId)
     this.nativeGroups.delete(sessionId)
     this.sessionAuthModes.delete(sessionId)

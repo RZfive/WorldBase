@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryItem, StudioMediaAsset } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
+import { buildMediaLibraryIndex, type MediaLibraryFilter, type MediaLibraryFolderCard } from '../media-library'
 import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
@@ -46,11 +47,11 @@ const {
   services
 } = useCanvasHost()
 
-/** Current folder being browsed; null = root (folders + unfiled images). */
+/** Current folder being browsed; null = root (folders + unfiled assets). */
 const currentFolder = ref<string | null>(null)
 const searchQuery = ref('')
 const removingMediaId = ref<string | null>(null)
-const mediaKind = ref<'all' | StudioMediaAsset['kind']>('all')
+const mediaKind = ref<MediaLibraryFilter>('all')
 const label = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 
 /** Image selection (ids). Cleared when navigating. */
@@ -67,6 +68,10 @@ type MenuKind = 'image' | 'folder' | 'blank'
 const contextMenu = ref<{ kind: MenuKind; x: number; y: number; folderName?: string } | null>(null)
 
 const lightbox = ref<ImageLibraryItem | null>(null)
+const mediaPreview = ref<StudioMediaAsset | null>(null)
+const mediaPreviewPlayer = ref<HTMLMediaElement | null>(null)
+const mediaPreviewDetails = ref('')
+const mediaPreviewError = ref(false)
 /** Whether the lightbox image is shown in the fullscreen maximize overlay. */
 const maximize = ref(false)
 /** Source/input images (edit mode) for the open lightbox, fetched on demand. */
@@ -77,33 +82,8 @@ const tagInput = ref('')
 const selectedCount = computed(() => selectedIds.value.size)
 const canSelectImages = computed(() => props.picker || !props.referencePicker)
 
-/** Map of folder name → entries inside it. */
-const entriesByFolder = computed(() => {
-  const map = new Map<string, ImageLibraryItem[]>()
-  for (const name of props.folderNames ?? []) map.set(name, [])
-  for (const entry of props.entries) {
-    if (!entry.folder) continue
-    const list = map.get(entry.folder) ?? []
-    list.push(entry)
-    map.set(entry.folder, list)
-  }
-  return map
-})
-
-/** Folder cards (root view): name, count, up-to-4 cover thumbnails. */
-const folderCards = computed(() => {
-  return Array.from(entriesByFolder.value.entries())
-    .map(([name, list]) => ({
-      name,
-      count: list.length,
-      covers: list.slice(0, 4).map(e => e.thumbUrl)
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name))
-})
-
-const allFolderNames = computed(() => folderCards.value.map(f => f.name))
-
-const unfiledEntries = computed(() => props.entries.filter(e => !e.folder))
+const libraryIndex = computed(() => buildMediaLibraryIndex(props.entries, props.media ?? [], props.folderNames ?? [], mediaKind.value))
+const allFolderNames = computed(() => libraryIndex.value.allFolderNames)
 
 function matchesQuery (entry: ImageLibraryItem, q: string): boolean {
   if (entry.prompt.toLowerCase().includes(q)) return true
@@ -113,30 +93,28 @@ function matchesQuery (entry: ImageLibraryItem, q: string): boolean {
   return false
 }
 
-const isSearching = computed(() => searchQuery.value.trim().length > 0)
+const query = computed(() => searchQuery.value.trim().toLowerCase())
+const isSearching = computed(() => Boolean(query.value))
 
 /** Images shown in the current view. */
 const visibleEntries = computed(() => {
-  if (mediaKind.value !== 'all' && mediaKind.value !== 'image') return []
-  const q = searchQuery.value.trim().toLowerCase()
-  if (q) return props.entries.filter(e => matchesQuery(e, q)) // flat search across everything
-  if (currentFolder.value === null) return unfiledEntries.value
-  return entriesByFolder.value.get(currentFolder.value) ?? []
+  const { matchingEntries, entriesByFolder } = libraryIndex.value
+  if (isSearching.value) return matchingEntries.filter(entry => matchesQuery(entry, query.value))
+  return entriesByFolder.get(currentFolder.value) ?? []
 })
 
 const visibleMedia = computed(() => {
-  if (currentFolder.value !== null && !isSearching.value) return []
-  const query = searchQuery.value.trim().toLowerCase()
-  return (props.media ?? []).filter(asset =>
-    (mediaKind.value === 'all' || asset.kind === mediaKind.value) && asset.title.toLowerCase().includes(query))
+  const { matchingMedia, mediaByFolder } = libraryIndex.value
+  if (isSearching.value) {
+    return matchingMedia.filter(asset => asset.title.toLowerCase().includes(query.value) || asset.folder?.toLowerCase().includes(query.value))
+  }
+  return mediaByFolder.get(currentFolder.value) ?? []
 })
 
 /** Folder grid is only shown at the root and when not searching. */
-const showFolders = computed(() => currentFolder.value === null && !isSearching.value && (mediaKind.value === 'all' || mediaKind.value === 'image'))
+const showFolders = computed(() => currentFolder.value === null && !isSearching.value)
 
-const currentFolderCount = computed(() =>
-  currentFolder.value === null ? 0 : (entriesByFolder.value.get(currentFolder.value)?.length ?? 0)
-)
+const visibleAssetCount = computed(() => visibleEntries.value.length + visibleMedia.value.length)
 
 /* ---- Navigation ---- */
 
@@ -150,6 +128,15 @@ function openFolder (name: string) {
 function goRoot () {
   currentFolder.value = null
   selectedIds.value = new Set()
+  resetScroll()
+}
+
+function setMediaKind (kind: MediaLibraryFilter) {
+  if (mediaKind.value === kind) return
+  mediaKind.value = kind
+  if (currentFolder.value !== null && !isSearching.value && visibleAssetCount.value === 0) currentFolder.value = null
+  clearSelection()
+  closeContextMenu()
   resetScroll()
 }
 
@@ -180,8 +167,29 @@ function activateImage (entry: ImageLibraryItem) {
   else openLightbox(entry)
 }
 
-function previewReferenceMedia (asset: StudioMediaAsset) {
-  if (props.referencePicker) emit('previewMedia', asset)
+function activateMedia (asset: StudioMediaAsset) {
+  if (props.referencePicker) {
+    emit('previewMedia', asset)
+    return
+  }
+  closeContextMenu()
+  mediaPreviewDetails.value = ''
+  mediaPreviewError.value = false
+  mediaPreview.value = asset
+}
+
+function setMediaPreviewDetails (event: Event) {
+  const player = event.currentTarget as HTMLMediaElement
+  const resolution = player instanceof HTMLVideoElement && player.videoWidth && player.videoHeight
+    ? `${player.videoWidth} × ${player.videoHeight}`
+    : ''
+  const duration = Number.isFinite(player.duration) ? `${player.duration.toFixed(1)} ${label('秒', 's')}` : ''
+  mediaPreviewDetails.value = [resolution, duration].filter(Boolean).join(' · ')
+}
+
+function closeMediaPreview () {
+  mediaPreviewPlayer.value?.pause()
+  mediaPreview.value = null
 }
 
 /** The always-visible corner checkbox toggles selection without opening the preview. */
@@ -246,7 +254,7 @@ function clamp (value: number, lo: number, hi: number): number {
 interface GridCell {
   kind: 'new-folder' | 'folder' | 'image' | 'media'
   key: string
-  folder?: { name: string; count: number; covers: string[] }
+  folder?: MediaLibraryFolderCard
   entry?: ImageLibraryItem
   media?: StudioMediaAsset
 }
@@ -258,7 +266,7 @@ const gridCells = computed<GridCell[]>(() => {
     if (editingFolder.value && editingFolder.value.original === null) {
       cells.push({ kind: 'new-folder', key: '__new_folder__' })
     }
-    for (const folder of folderCards.value) {
+    for (const folder of libraryIndex.value.folderCards) {
       cells.push({ kind: 'folder', key: `folder-${folder.name}`, folder })
     }
   }
@@ -522,6 +530,7 @@ function startCreateFolder () {
   // New folders live at the root; leave any folder/search view so the editing card shows.
   currentFolder.value = null
   searchQuery.value = ''
+  setMediaKind('all')
   editingFolderName.value = uniqueFolderName()
   editingFolder.value = { original: null }
   resetScroll() // the editor card sits at the top of the grid
@@ -725,6 +734,7 @@ function isPanelVisible (): boolean {
 }
 
 function onWindowKeydown (event: KeyboardEvent) {
+  if (mediaPreview.value) return
   if (event.key === 'Escape') {
     if (contextMenu.value) { closeContextMenu(); return }
     if (maximize.value) { closeMaximize(); return }
@@ -755,11 +765,14 @@ function onWindowKeydown (event: KeyboardEvent) {
 watch(() => searchQuery.value, () => { resetScroll() })
 
 // If the browsed folder disappears (renamed/deleted upstream), fall back to root.
-watch(() => props.folderNames, (names) => {
-  if (currentFolder.value !== null && names && !names.includes(currentFolder.value)) {
-    currentFolder.value = null
+watch(allFolderNames, (names) => {
+  if (currentFolder.value !== null && !names.includes(currentFolder.value)) {
+    goRoot()
   }
 })
+
+onDeactivated(closeMediaPreview)
+onBeforeUnmount(closeMediaPreview)
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
@@ -788,7 +801,7 @@ onUnmounted(() => {
       <div class="lib-title">
         <UiButton variant="secondary" size="sm" v-if="currentFolder !== null" class="lib-back" type="button" :title="$t('common.back')" @click="goRoot">←</UiButton>
         <span><UiIcon name="image" /> {{ media ? label('素材库', 'Assets') : $t('studioUi.imageLibrary') }}</span>
-        <span class="lib-count">{{ visibleEntries.length + visibleMedia.length }}</span>
+        <span class="lib-count">{{ visibleAssetCount }}</span>
         <UiButton v-if="picker" variant="ghost" size="icon-xs" type="button" class="lib-picker-close"
           :title="$t('common.close')" :aria-label="label('关闭素材边栏', 'Close assets sidebar')" @click="emit('close')"><UiIcon name="x" /></UiButton>
       </div>
@@ -822,7 +835,7 @@ onUnmounted(() => {
       ><UiIcon name="folder-open" /> {{ media ? label('全部素材', 'All assets') : $t('studioUi.allImages') }}</UiButton>
       <template v-if="media && !referencePicker">
         <UiButton v-for="filter in (['all', 'image', 'video', 'audio'] as const)" :key="filter" variant="ghost" :size="picker ? 'xs' : 'sm'" type="button"
-          :aria-pressed="mediaKind === filter" @click="goRoot(); mediaKind = filter">
+          :aria-pressed="mediaKind === filter" @click="setMediaKind(filter)">
           {{ filter === 'all' ? label('全部', 'All') : filter === 'image' ? label('图片', 'Images') : filter === 'video' ? label('视频', 'Videos') : label('音频', 'Audio') }}
         </UiButton>
       </template>
@@ -832,7 +845,7 @@ onUnmounted(() => {
       </template>
       <template v-else-if="currentFolder !== null">
         <span class="lib-crumb-sep">/</span>
-        <span class="lib-crumb-current"><UiIcon name="folder" /> {{ currentFolder }} <span class="lib-crumb-count">{{ currentFolderCount }}</span></span>
+        <span class="lib-crumb-current"><UiIcon name="folder" /> {{ currentFolder }} <span class="lib-crumb-count">{{ visibleAssetCount }}</span></span>
       </template>
     </nav>
 
@@ -930,13 +943,14 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-else-if="pc.cell.kind === 'media' && pc.cell.media" class="lib-cell lib-card lib-extra-asset" :style="cellStyle(pc)"
-            :role="referencePicker ? 'button' : undefined" :tabindex="referencePicker ? 0 : undefined" :aria-label="referencePicker ? pc.cell.media.title : undefined"
-            @click.stop="previewReferenceMedia(pc.cell.media)" @keydown.enter.self.prevent="previewReferenceMedia(pc.cell.media)"
-            @keydown.space.self.prevent="previewReferenceMedia(pc.cell.media)">
-            <video v-if="pc.cell.media.kind === 'video'" class="lib-thumb" :src="pc.cell.media.src" preload="metadata" controls playsinline />
-            <div v-else-if="pc.cell.media.kind === 'audio'" class="lib-audio-tile"><audio :src="pc.cell.media.src" controls preload="none" :aria-label="pc.cell.media.title" /></div>
-            <img v-else class="lib-thumb" :src="pc.cell.media.src" :alt="pc.cell.media.title" loading="lazy" />
+          <div v-else-if="pc.cell.kind === 'media' && pc.cell.media" class="lib-cell lib-card lib-extra-asset" :style="cellStyle(pc)">
+            <UiButton variant="custom" class="lib-extra-preview" type="button" :aria-label="`${$t('studioUi.view')}：${pc.cell.media.title}`"
+              :title="pc.cell.media.title" @click.stop="activateMedia(pc.cell.media!)">
+              <video v-if="pc.cell.media.kind === 'video'" class="lib-thumb" :src="pc.cell.media.src" preload="metadata" muted playsinline aria-hidden="true" />
+              <span v-else-if="pc.cell.media.kind === 'audio'" class="lib-audio-icon" aria-hidden="true"><UiIcon name="headphones" /></span>
+              <img v-else class="lib-thumb" :src="pc.cell.media.src" alt="" loading="lazy" />
+              <span v-if="pc.cell.media.kind !== 'image'" class="lib-media-play" aria-hidden="true"><UiIcon name="play" /></span>
+            </UiButton>
             <div class="lib-extra-footer">
               <span :title="pc.cell.media.title">{{ pc.cell.media.title }}</span>
               <div v-if="picker" class="lib-extra-actions">
@@ -1003,7 +1017,7 @@ onUnmounted(() => {
 
       <!-- Empty state -->
       <div v-if="gridCells.length === 0" class="lib-empty">
-        <template v-if="media && mediaKind !== 'all' && mediaKind !== 'image'">
+        <template v-if="media && (mediaKind !== 'all' || isSearching)">
           <p>{{ label('没有符合条件的素材', 'No matching assets') }}</p>
         </template>
         <template v-else-if="props.entries.length === 0 && !media?.length">
@@ -1167,6 +1181,39 @@ onUnmounted(() => {
           </div>
         </div></UiDialogSurface>
       </div></UiDialogFrame>
+    </Teleport>
+
+    <Teleport to="body">
+      <UiDialogFrame :open="Boolean(mediaPreview)" @close="closeMediaPreview">
+        <template #title>{{ mediaPreview?.title }}</template>
+        <div v-if="mediaPreview" class="lib-lightbox-overlay" @click.self="closeMediaPreview">
+          <UiDialogSurface>
+            <div class="lib-lightbox lib-media-lightbox" :class="{ 'lib-audio-lightbox': mediaPreview.kind === 'audio' }">
+              <header class="lib-lightbox-header">
+                <div class="lib-lightbox-heading">
+                  <span class="lib-lightbox-title" :title="mediaPreview.title">{{ mediaPreview.title }}</span>
+                  <span class="lib-lightbox-subtitle">
+                    {{ mediaPreview.kind === 'video' ? label('视频详情', 'Video details') : mediaPreview.kind === 'audio' ? label('音频预览', 'Audio preview') : $t('studioUi.imageDetails') }}
+                    <template v-if="mediaPreview.folder"> · {{ mediaPreview.folder }}</template>
+                    <template v-if="mediaPreviewDetails"> · {{ mediaPreviewDetails }}</template>
+                  </span>
+                </div>
+                <UiButton variant="ghost" size="icon-sm" type="button" class="lib-lightbox-close" :title="$t('common.close')" :aria-label="$t('common.close')" @click="closeMediaPreview"><UiIcon name="x" /></UiButton>
+              </header>
+              <div class="lib-media-stage">
+                <p v-if="mediaPreviewError" class="lib-media-error" role="status">{{ label('无法预览此素材', 'This asset could not be previewed') }}</p>
+                <video v-else-if="mediaPreview.kind === 'video'" ref="mediaPreviewPlayer" :src="mediaPreview.src" :aria-label="mediaPreview.title" controls playsinline preload="metadata"
+                  @loadedmetadata="setMediaPreviewDetails" @error="mediaPreviewError = true" />
+                <div v-else-if="mediaPreview.kind === 'audio'" class="lib-audio-player">
+                  <span class="lib-audio-icon" aria-hidden="true"><UiIcon name="headphones" /></span>
+                  <audio ref="mediaPreviewPlayer" :src="mediaPreview.src" :aria-label="mediaPreview.title" controls preload="metadata" @loadedmetadata="setMediaPreviewDetails" @error="mediaPreviewError = true" />
+                </div>
+                <img v-else :src="mediaPreview.src" :alt="mediaPreview.title" @error="mediaPreviewError = true" />
+              </div>
+            </div>
+          </UiDialogSurface>
+        </div>
+      </UiDialogFrame>
     </Teleport>
 
     <!-- Fullscreen maximize preview -->
@@ -1709,13 +1756,23 @@ onUnmounted(() => {
 
 .lib-lightbox-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
-.lib-extra-asset { display: grid; grid-template-rows: minmax(0, 1fr) auto; cursor: default; }
+.lib-extra-asset { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); cursor: default; }
+.lib-extra-preview { position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; background: var(--ui-content-surface); }
+.lib-extra-preview:focus-visible { outline-offset: -2px; }
+.lib-media-play { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: rgba(15, 23, 42, 0.78); color: #fff; }
 .lib-extra-footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 28px; padding: 2px 4px; background: var(--ui-surface); color: var(--ui-ink); @apply text-ui-caption; }
 .lib-extra-footer > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .lib-extra-actions { display: flex; gap: 2px; }
 .lib-extra-actions > button { width: 22px; height: 22px; }
-.lib-audio-tile { min-width: 0; display: grid; align-items: center; padding: 4px; background: var(--ui-content-surface); }
-.lib-audio-tile audio { width: 100%; }
+.lib-audio-icon { font-size: 32px; color: var(--ui-muted); }
+
+.lib-media-lightbox .lib-lightbox-title, .lib-media-lightbox .lib-lightbox-subtitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.lib-media-lightbox.lib-audio-lightbox { width: min(560px, 100%); height: auto; }
+.lib-media-stage { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 16px; background: var(--ui-content-surface); }
+.lib-media-stage > :is(video, img) { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.lib-media-error { margin: 0; color: var(--ui-muted); text-align: center; }
+.lib-audio-player { display: grid; width: 100%; justify-items: center; gap: 16px; padding-block: 12px; }
+.lib-audio-player audio { width: 100%; }
 
 @media (max-width: 980px) {
   .lib-lightbox-body { grid-template-columns: minmax(0, 1fr); overflow: auto; }

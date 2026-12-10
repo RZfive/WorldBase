@@ -231,6 +231,26 @@ test('provider overview and editor share model sections and retain the active ta
   assert.equal(state.editorSection, 'image')
 })
 
+test('Ark Agent Plan is available as a separate speech API protocol', async t => {
+  const fixture = rendererFixture(t)
+  fixture.window.electronAPI = {
+    getProviders: async () => ({ providers: [], activeProviderId: '', enabledProviderIds: [] }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null })
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startAdd()
+  Object.assign(state.editDraft, {
+    name: 'Ark Agent Plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+    apiKey: 'plan-key', apiProtocol: 'anthropic', audioAdapter: 'ark-agent-plan'
+  })
+  state.editorSection = 'audio'
+  await flush()
+
+  assert.equal(state.draftAudioAdapter, 'ark-agent-plan')
+  assert.equal(state.audioAdapterLabels['ark-agent-plan'], '火山方舟 Agent Plan TTS')
+})
+
 test('switching the active model tab clears selection and adds catalog models to that tab', async t => {
   const fixture = rendererFixture(t)
   fixture.window.electronAPI = {

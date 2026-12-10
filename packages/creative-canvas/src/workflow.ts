@@ -49,6 +49,7 @@ export interface CanvasWorkflowRun {
   id?: string
   scope?: 'project' | 'node'
   selectedId?: string
+  todos?: import('./contracts/creative-canvas-agent.ts').CanvasAgentTodo[]
 }
 
 export interface CanvasRuntimeStep extends Omit<CanvasGenerationStep, 'kind'> {

@@ -57,7 +57,7 @@ import { generateImGatewayReply } from './ai/im-replies.js'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './ai/rust-ask-user-contract.js'
 import { broadcastToAppWindows, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
 import { migrateUserDataForRename } from './user-data-migration.js'
-import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest } from './rust-harness-client.js'
+import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
 import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
 import { createRustHarnessRestarter } from './rust-harness-restart.js'
 import { generateCreativeMediaFromHarness } from './creative-media-host.js'
@@ -887,7 +887,7 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
 
   if (request.requestKind === 'ask_user') {
     const win = getActiveAiRequestWindow()
-    if (!win || win.isDestroyed()) throw new Error('No active Electron window for ask_user')
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw new Error('No active Electron window for ask_user')
     const questions = normalizeRustAskUserQuestions(request.payload, request.requestId)
     if (questions.length === 0) throw new Error('Rust ask_user request has no valid questions')
     return await new Promise<JsonRpcResult>((resolve) => {
@@ -896,26 +896,39 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
         if (settled) return
         settled = true
         ipcMain.removeListener('askUser:response', onResponse)
+        win.removeListener('closed', onAbort)
+        request.signal?.removeEventListener('abort', onAbort)
         clearTimeout(timeout)
         // The native Rust ask_user has its own timeout upstream; when this
         // side gives up (or the run was aborted) the panel must not linger
         // collecting answers nobody will read.
-        if (value === null && !win.isDestroyed()) {
-          win.webContents.send('askUser:cancelled', { requestId: request.requestId })
-        }
+        try {
+          if (value === null && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+            win.webContents.send('askUser:cancelled', { requestId: request.requestId })
+          }
+        } catch {}
         resolve(value)
       }
-      const onResponse = (_event: unknown, payload: { requestId?: string; answers?: unknown }) => {
-        if (payload?.requestId !== request.requestId) return
+      const onResponse = (event: Electron.IpcMainEvent, payload: { requestId?: string; answers?: unknown }) => {
+        if (event.sender !== win.webContents || payload?.requestId !== request.requestId) return
         finish(normalizeRustAskUserResponse(payload.answers ?? null, questions))
       }
+      const onAbort = () => finish(null)
       const timeout = setTimeout(() => finish(null), 300_000)
       ipcMain.on('askUser:response', onResponse)
-      win.webContents.send('askUser:request', {
-        requestId: request.requestId,
-        sessionId: request.streamId,
-        questions
-      })
+      win.once('closed', onAbort)
+      request.signal?.addEventListener('abort', onAbort, { once: true })
+      if (request.signal?.aborted) return onAbort()
+      try {
+        win.webContents.send('askUser:request', {
+          requestId: request.requestId,
+          conversationId: request.conversationId,
+          sessionId: request.streamId,
+          questions
+        })
+      } catch {
+        finish(null)
+      }
     })
   }
 
@@ -1069,7 +1082,7 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
       throw new Error('document.draftStaged requires artifactId, filePath and draftPath')
     }
     if (win.isMinimized()) win.restore()
-    win.webContents.send('workspace:documentDraft', request.payload)
+    win.webContents.send('workspace:documentDraft', { ...request.payload, conversationId: request.conversationId })
     return { success: true }
   }
 
@@ -1371,9 +1384,9 @@ function scheduledTaskServiceRetireNodeLoop (): void {
 }
 
 
-async function handleRustPermissionRequest (request: { requestId: string; toolName: string; argsSummary: string; sessionId: string }): Promise<boolean> {
+async function handleRustPermissionRequest (request: RustPermissionRequest): Promise<boolean> {
   const win = getActiveAiRequestWindow()
-  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed() || request.signal?.aborted) return false
   return await new Promise((resolve) => {
     let settled = false
     const finish = (approved: boolean) => {
@@ -1381,6 +1394,7 @@ async function handleRustPermissionRequest (request: { requestId: string; toolNa
       settled = true
       ipcMain.removeListener('auth:response', onResponse)
       win.removeListener('closed', onWindowClosed)
+      request.signal?.removeEventListener('abort', onWindowClosed)
       clearInterval(authModePoll)
       try {
         if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -1391,8 +1405,8 @@ async function handleRustPermissionRequest (request: { requestId: string; toolNa
       }
       resolve(approved)
     }
-    const onResponse = (_event: unknown, payload: { requestId?: string; approved?: boolean }) => {
-      if (payload?.requestId !== request.requestId) return
+    const onResponse = (event: Electron.IpcMainEvent, payload: { requestId?: string; approved?: boolean }) => {
+      if (event.sender !== win.webContents || payload?.requestId !== request.requestId) return
       finish(payload.approved === true)
     }
     // Closing the window is a cancellation, not a timeout: nobody can answer
@@ -1406,9 +1420,11 @@ async function handleRustPermissionRequest (request: { requestId: string; toolNa
     }, 200)
     ipcMain.on('auth:response', onResponse)
     win.once('closed', onWindowClosed)
+    request.signal?.addEventListener('abort', onWindowClosed, { once: true })
     try {
       win.webContents.send('auth:request', {
         requestId: request.requestId,
+        conversationId: request.conversationId,
         sessionId: request.sessionId,
         title: 'Rust harness permission',
         detail: `${request.toolName}: ${request.argsSummary}`

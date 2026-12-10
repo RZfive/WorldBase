@@ -7,5 +7,9 @@ view?.provideHost?.()
 </script>
 
 <template>
-  <component :is="view.component" v-if="view" />
+  <component :is="view.component" v-if="view">
+    <template v-for="(_, name) in $slots" #[name]="slotProps">
+      <slot :name="name" v-bind="slotProps || {}" />
+    </template>
+  </component>
 </template>

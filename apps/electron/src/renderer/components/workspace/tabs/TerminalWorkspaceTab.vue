@@ -13,6 +13,7 @@ const props = defineProps<{
   tab: WorkspaceTabInstance
   /** Displayed conversation id at mount time; frozen onto this tab instance once known. */
   conversationId?: string | null
+  trackChatContext?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -20,7 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const state = props.tab.state as { cwd?: string; sessionId?: string; conversationId?: string } | undefined
-const initialCwd = (state?.cwd || '').trim() || workspaceStore.folderRootPath.value || ''
+const initialCwd = (state?.cwd || '').trim() || (props.trackChatContext !== false ? workspaceStore.folderRootPath.value : null) || ''
 const persistedSessionId = (state?.sessionId || '').trim()
 // Freeze ownership to the conversation that created/opened this tab so Vue
 // KeepAlive switching to another conversation can never rebind this PTY.
@@ -139,7 +140,7 @@ async function createSession (): Promise<void> {
   if (unmounted) {
     // Only kill a freshly spawned session if its tab was already closed before
     // the IPC returned; a merely hidden panel keeps the PTY alive.
-    if (spawnedFresh && !workspaceStore.tabs.value.some(tab => tab.id === props.tab.id)) {
+    if (spawnedFresh && (props.trackChatContext === false || !workspaceStore.tabs.value.some(tab => tab.id === props.tab.id))) {
       void window.electronAPI.killTerminalSession?.(sessionId)
     }
     return
