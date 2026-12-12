@@ -764,6 +764,21 @@ function onWindowKeydown (event: KeyboardEvent) {
 // Reset scroll when the search query changes the result set.
 watch(() => searchQuery.value, () => { resetScroll() })
 
+// Batch actions belong to the current results. The cut clipboard intentionally
+// survives navigation so images can be pasted into another folder.
+watch(visibleEntries, entries => {
+  if (!selectedIds.value.size && !draggingIds.value.length && !marqueePending) return
+  const visible = new Set(entries.map(entry => entry.id))
+  const stillVisible = (id: string) => visible.has(id)
+  const remaining = [...selectedIds.value].filter(stillVisible)
+  if (remaining.length !== selectedIds.value.size) {
+    selectedIds.value = new Set(remaining)
+    if (contextMenu.value?.kind === 'image') closeContextMenu()
+  }
+  if (marqueePending) marqueeBase = new Set([...marqueeBase].filter(stillVisible))
+  if (draggingIds.value.length) draggingIds.value = draggingIds.value.filter(stillVisible)
+})
+
 // If the browsed folder disappears (renamed/deleted upstream), fall back to root.
 watch(allFolderNames, (names) => {
   if (currentFolder.value !== null && !names.includes(currentFolder.value)) {
