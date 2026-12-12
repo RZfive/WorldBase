@@ -145,6 +145,10 @@ impl Store {
         after_tokens: u64,
         latency_ms: u64,
     ) -> Result<i64> {
+        // SQLite INTEGER is signed. Identify the offending metric before binding it.
+        let before_tokens = i64::try_from(before_tokens).context("before_tokens out of range")?;
+        let after_tokens = i64::try_from(after_tokens).context("after_tokens out of range")?;
+        let latency_ms = i64::try_from(latency_ms).context("latency_ms out of range")?;
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO compaction_metrics (
@@ -439,10 +443,21 @@ mod tests {
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].id, second_id);
 
-        let overflow = store
-            .record_compaction_metric(&conversation.id, "invalid", u64::MAX, 0, 0)
-            .unwrap_err();
-        assert!(overflow.to_string().contains("out of range"));
+        let max = i64::MAX as u64;
+        for (field, before, after, latency) in [
+            ("before_tokens", u64::MAX, 0, 0),
+            ("after_tokens", 0, max + 1, 0),
+            ("latency_ms", 0, 0, max + 1),
+        ] {
+            let err = store
+                .record_compaction_metric(&conversation.id, "invalid", before, after, latency)
+                .unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains(field) && message.contains("out of range"),
+                "{message}"
+            );
+        }
         assert_eq!(
             store
                 .list_compaction_metrics(&conversation.id, 10)
@@ -450,6 +465,13 @@ mod tests {
                 .len(),
             2
         );
+        store
+            .record_compaction_metric(&conversation.id, "boundary", max, max, max)
+            .unwrap();
+        let last = store.list_compaction_metrics(&conversation.id, 1).unwrap();
+        assert_eq!(last[0].before_tokens, max);
+        assert_eq!(last[0].after_tokens, max);
+        assert_eq!(last[0].latency_ms, max);
         assert_eq!(
             store
                 .compaction_recovery_rate("missing-conversation")
