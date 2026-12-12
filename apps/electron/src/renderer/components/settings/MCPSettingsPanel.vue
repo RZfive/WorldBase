@@ -142,8 +142,8 @@ function statusClass(value?: MCPServerSnapshot["status"]): string {
   }
 }
 
-function sortServers() {
-  servers.value = [...servers.value].sort((left, right) =>
+function sortedServers(items: MCPServerConfig[]) {
+  return [...items].sort((left, right) =>
     left.name.localeCompare(right.name, locale.value),
   );
 }
@@ -254,8 +254,7 @@ async function loadData() {
       window.electronAPI.getMcpState(),
     ]);
 
-    servers.value = savedServers;
-    sortServers();
+    servers.value = sortedServers(savedServers);
     state.value = mcpState;
     if (
       servers.value.length > 0 &&
@@ -301,26 +300,40 @@ function cancelEdit() {
   draft.value = null;
 }
 
-async function persistServers(successMessage: string): Promise<boolean> {
-  if (!window.electronAPI?.saveMcpServers || !window.electronAPI?.getMcpState)
+async function persistServers(
+  nextServers: MCPServerConfig[],
+  successMessage: string,
+): Promise<boolean> {
+  if (
+    saving.value ||
+    !window.electronAPI?.saveMcpServers ||
+    !window.electronAPI?.getMcpState
+  )
     return false;
 
   saving.value = true;
+  let saved = false;
   try {
-    await window.electronAPI.saveMcpServers(
-      JSON.parse(JSON.stringify(servers.value)),
+    const result = await window.electronAPI.saveMcpServers(
+      JSON.parse(JSON.stringify(nextServers)),
     );
+    if (!result.success) throw new Error(t("common.unknown"));
+
+    // Every save writes the whole list. Keep failed changes out of later saves.
+    servers.value = nextServers;
+    saved = true;
     state.value = await window.electronAPI.getMcpState();
     setStatus(successMessage);
-    return true;
   } catch (error) {
     setStatus(
-      t("settings.mcp.saveFailed", { message: (error as Error).message }),
+      t(saved ? "settings.mcp.refreshFailed" : "settings.mcp.saveFailed", {
+        message: (error as Error).message,
+      }),
     );
-    return false;
   } finally {
     saving.value = false;
   }
+  return saved;
 }
 
 /**
@@ -333,19 +346,15 @@ async function toggleSelectedEnabled() {
   if (!server || busy.value) return;
 
   const nextEnabled = !server.enabled;
-  servers.value = servers.value.map((item) =>
+  const nextServers = servers.value.map((item) =>
     item.id === server.id ? { ...item, enabled: nextEnabled } : item,
   );
-  const persisted = await persistServers(
+  await persistServers(
+    nextServers,
     t(nextEnabled ? "settings.mcp.enabledOne" : "settings.mcp.disabledOne", {
       name: server.name,
     }),
   );
-  if (!persisted) {
-    servers.value = servers.value.map((item) =>
-      item.id === server.id ? { ...item, enabled: server.enabled } : item,
-    );
-  }
 }
 
 async function saveDraft() {
@@ -365,20 +374,15 @@ async function saveDraft() {
     return;
   }
 
-  const index = servers.value.findIndex(
-    (server) => server.id === nextServer.id,
+  const nextServers = sortedServers(
+    servers.value
+      .filter((server) => server.id !== nextServer.id)
+      .concat(nextServer),
   );
-  if (index >= 0) {
-    servers.value[index] = nextServer;
-  } else {
-    servers.value.push(nextServer);
-  }
-
-  sortServers();
+  if (!(await persistServers(nextServers, t("settings.mcp.saved")))) return;
   selectedServerId.value = nextServer.id;
   editing.value = false;
   draft.value = null;
-  await persistServers(t("settings.mcp.saved"));
 }
 
 async function deleteSelected() {
@@ -387,13 +391,13 @@ async function deleteSelected() {
   if (!window.confirm(t("settings.mcp.deleteConfirm", { name: server.name })))
     return;
 
-  servers.value = servers.value.filter((item) => item.id !== server.id);
+  const nextServers = servers.value.filter((item) => item.id !== server.id);
+  if (!(await persistServers(nextServers, t("settings.mcp.deleted")))) return;
   if (selectedServerId.value === server.id) {
     selectedServerId.value = servers.value[0]?.id || "";
   }
   editing.value = false;
   draft.value = null;
-  await persistServers(t("settings.mcp.deleted"));
 }
 
 async function refreshSelected() {
@@ -496,7 +500,7 @@ function formatTimestamp(value?: string | null): string {
             class="ghost-btn"
             type="button"
             @click="refreshSelected"
-            :disabled="refreshing"
+            :disabled="busy"
           >
             {{
               refreshing
@@ -510,6 +514,7 @@ function formatTimestamp(value?: string | null): string {
             class="primary-btn"
             type="button"
             @click="startAdd"
+            :disabled="saving"
             >{{ $t("settings.mcp.add") }}</UiButton
           >
         </div>
@@ -607,6 +612,7 @@ function formatTimestamp(value?: string | null): string {
             class="ghost-btn"
             type="button"
             @click="startEdit"
+            :disabled="saving"
             >{{ $t("settings.mcp.edit") }}</UiButton
           >
           <UiButton
@@ -649,7 +655,7 @@ function formatTimestamp(value?: string | null): string {
       <p v-if="statusMessage" class="mcp-feedback">{{ statusMessage }}</p>
 
       <div v-if="editing && draft" class="mcp-editor-card">
-        <div class="mcp-form-grid">
+        <div class="mcp-form-grid" :inert="saving">
           <label class="mcp-field">
             <span>{{ $t("settings.mcp.name") }}</span>
             <UiInput as-child
@@ -764,6 +770,7 @@ function formatTimestamp(value?: string | null): string {
             class="ghost-btn"
             type="button"
             @click="cancelEdit"
+            :disabled="saving"
             >{{ $t("common.cancel") }}</UiButton
           >
           <UiButton

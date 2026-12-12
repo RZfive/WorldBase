@@ -113,6 +113,68 @@ test('a failed save rolls the toggle back to the persisted enabled flag', async 
   assert.match(panel.state.statusMessage, /disk full/)
 })
 
+test('a failed add keeps the draft for retry without adding a server to the list', async t => {
+  const panel = mountPanel(t, { servers: [], statusFor: () => 'disconnected' })
+  await flush()
+  panel.state.startAdd()
+  Object.assign(panel.state.draft, { name: 'Docs', command: 'docs-server' })
+  const save = panel.window.electronAPI.saveMcpServers
+  panel.window.electronAPI.saveMcpServers = async () => { throw new Error('disk full') }
+
+  await panel.state.saveDraft()
+  assert.match(panel.state.statusMessage, /disk full/)
+  assert.equal(panel.state.serverCards.length, 0)
+  assert.equal(panel.state.editing, true)
+  assert.equal(panel.state.draft.command, 'docs-server')
+
+  panel.window.electronAPI.saveMcpServers = save
+  await panel.state.saveDraft()
+  assert.equal(panel.savedServers().length, 1)
+  assert.equal(panel.state.selectedConfig.name, 'Docs')
+  assert.equal(panel.state.editing, false)
+  assert.equal(panel.state.draft, null)
+})
+
+test('cancelling a failed edit leaves the original server intact on the next save', async t => {
+  const panel = mountPanel(t, { servers: [serverConfig()], statusFor: () => 'disconnected' })
+  await flush()
+  panel.state.startEdit()
+  panel.state.draft.name = 'Unsaved'
+  const save = panel.window.electronAPI.saveMcpServers
+  panel.window.electronAPI.saveMcpServers = async () => ({ success: false })
+
+  await panel.state.saveDraft()
+  assert.match(panel.state.statusMessage, /保存 MCP 配置失败/)
+  assert.equal(panel.state.draft?.name, 'Unsaved')
+  panel.state.cancelEdit()
+  panel.window.electronAPI.saveMcpServers = save
+  await panel.state.toggleSelectedEnabled()
+  assert.equal(panel.savedServers()[0].name, 'Filesystem')
+})
+
+test('a failed delete keeps the selected server in the list', async t => {
+  const panel = mountPanel(t, { servers: [serverConfig()], statusFor: () => 'connected' })
+  await flush()
+  panel.window.confirm = () => true
+  panel.window.electronAPI.saveMcpServers = async () => { throw new Error('disk full') }
+
+  await panel.state.deleteSelected()
+  assert.equal(panel.state.selectedConfig?.id, 'srv-1')
+  assert.equal(panel.state.serverCards.length, 1)
+  assert.match(panel.state.statusMessage, /disk full/)
+})
+
+test('a status refresh failure does not undo a successful save', async t => {
+  const panel = mountPanel(t, { servers: [serverConfig()], statusFor: () => 'connected' })
+  await flush()
+  panel.window.electronAPI.getMcpState = async () => { throw new Error('offline') }
+
+  await panel.state.toggleSelectedEnabled()
+  assert.equal(panel.savedServers()[0].enabled, false)
+  assert.equal(panel.state.selectedConfig.enabled, false)
+  assert.match(panel.state.statusMessage, /刷新 MCP 状态失败.*offline/)
+})
+
 test('connect reconnects a disconnected but enabled server through the per-server refresh', async t => {
   const config = serverConfig()
   const panel = mountPanel(t, {
