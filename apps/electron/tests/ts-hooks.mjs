@@ -13,7 +13,12 @@ export async function resolve (specifier, context, nextResolve) {
 
   if (specifier.startsWith('.')) {
     try {
-      return await nextResolve(specifier, context)
+      const resolved = await nextResolve(specifier, context)
+      // Vite accepts plain JSON imports, but Node's ESM loader needs a type.
+      if (resolved.format === 'json' && !context.importAttributes?.type) {
+        return { ...resolved, importAttributes: { ...context.importAttributes, type: 'json' } }
+      }
+      return resolved
     } catch (error) {
       const candidates = specifier.endsWith('.js')
         ? [specifier.slice(0, -'.js'.length) + '.ts']

@@ -3,7 +3,7 @@ import test from 'node:test'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { computed, ref } from 'vue'
 import './register-ts-hooks.mjs'
@@ -320,7 +320,8 @@ test('conversation details load independently after list selection and stale loa
 async function workerFixture (t) {
   const dir = temporary(t)
   const output = path.join(dir, 'chat-history-worker.cjs')
-  await build({ entryPoints: [new URL('../src/main/settings/chat-history-worker.ts', import.meta.url).pathname], bundle: true, platform: 'node', format: 'cjs', outfile: output, logLevel: 'silent' })
+  const entry = fileURLToPath(new URL('../src/main/settings/chat-history-worker.ts', import.meta.url))
+  await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs', outfile: output, logLevel: 'silent' })
   const store = new ChatHistoryStore(dir, pathToFileURL(output))
   // Tests explicitly drain/close before temporary data is removed.
   return { store, dir }
