@@ -238,7 +238,7 @@ async function openLightbox (messageIndex: number, blockIndex: number, partIndex
   attachmentPreviewUrl.value = null
   galleryActive.value = true
   await nextTick()
-  if (props.messages === history) {
+  if (galleryActive.value && props.messages === history) {
     gallerySnapshot.value = [...galleryImages.value]
     lightboxRef.value?.open(messageIndex, blockIndex, partIndex)
   }
@@ -248,6 +248,7 @@ async function openAttachmentLightbox (imageUrl: string): Promise<void> {
   attachmentPreviewUrl.value = imageUrl
   galleryActive.value = true
   await nextTick()
+  if (!galleryActive.value || attachmentPreviewUrl.value !== imageUrl) return
   gallerySnapshot.value = [...galleryImages.value]
   lightboxRef.value?.open(-1, -1, -1)
 }
@@ -738,13 +739,19 @@ watch(
   }
 )
 
+// A refreshed group snapshot can reorder messages. Legacy rows have no ID,
+// so compare the rows themselves rather than reusing their array positions.
 watch(
-  () => props.messages.map(getMessageKey),
+  () => props.messages.map(message => message.id || message),
   (ids, previous) => {
     if (!previous.length) return
     const known = new Set(previous)
     const firstKnown = ids.findIndex(id => known.has(id))
-    if (firstKnown < 0) { newMessageCount.value = 0; return }
+    if (firstKnown < 0) {
+      newMessageCount.value = 0
+      closeLightbox()
+      return
+    }
     if (!autoStickEnabled.value) {
       newMessageCount.value += ids.filter((id, index) => index > firstKnown && !known.has(id)).length
     }
