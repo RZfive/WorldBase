@@ -112,12 +112,48 @@ test('message list renders the complete selected conversation without virtual ro
 test('switching the selected history clears gallery state and keeps the new full message array', async t => {
   const fixture = rendererFixture(t)
   const mounted = fixture.mount(MessageList, props(history('first', 20)))
-  mounted.state.galleryActive = true
+  await mounted.state.openAttachmentLightbox('first.png')
+  assert.equal(mounted.state.gallerySnapshot.at(-1).url, 'first.png')
   mounted.props.messages = history('second', 90)
   await flush()
   assert.equal(mounted.state.galleryActive, false)
+  assert.equal(mounted.state.gallerySnapshot, null)
+  assert.equal(mounted.state.attachmentPreviewUrl, null)
   assert.equal(mounted.props.messages.length, 90)
   assert.equal(mounted.state.virtualRows, undefined)
+})
+
+test('a refreshed group history keeps the open preview when messages overlap', async t => {
+  const fixture = rendererFixture(t)
+  const mounted = fixture.mount(MessageList, { ...props(history('room', 3)), groupMode: true })
+  await mounted.state.openAttachmentLightbox('attachment.png')
+  const snapshot = mounted.state.gallerySnapshot
+  mounted.props.messages = history('room', 4).reverse()
+  await flush()
+  assert.equal(mounted.state.galleryActive, true)
+  assert.equal(mounted.state.gallerySnapshot, snapshot)
+  assert.equal(mounted.state.attachmentPreviewUrl, 'attachment.png')
+})
+
+test('clearing history while a preview opens does not restore a stale snapshot', async t => {
+  const fixture = rendererFixture(t)
+  const mounted = fixture.mount(MessageList, props(history('room', 2)))
+  const opening = mounted.state.openAttachmentLightbox('attachment.png')
+  mounted.props.messages = []
+  await opening
+  await flush()
+  assert.equal(mounted.state.galleryActive, false)
+  assert.equal(mounted.state.gallerySnapshot, null)
+  assert.equal(mounted.state.attachmentPreviewUrl, null)
+})
+
+test('legacy histories at the same array positions do not share a preview', async t => {
+  const fixture = rendererFixture(t)
+  const mounted = fixture.mount(MessageList, props([{ role: 'user', content: 'First' }]))
+  await mounted.state.openAttachmentLightbox('first.png')
+  mounted.props.messages = [{ role: 'user', content: 'Second' }]
+  await flush()
+  assert.equal(mounted.state.galleryActive, false)
 })
 
 test('sticky scrolling follows appended messages without height estimation or anchor compensation', async t => {
