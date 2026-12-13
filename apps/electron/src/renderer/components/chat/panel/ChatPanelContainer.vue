@@ -46,7 +46,7 @@ import {
 import type { WorkSuggestion } from '../../../../shared/daily-suggestion-types.js'
 import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-types.js'
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
-import { resolveModelStrength } from '../../../../shared/reasoning-effort'
+import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
@@ -546,6 +546,13 @@ const activeModelReasoningEfforts = computed<string[]>(() => {
   return resolveModelStrength(provider?.modelCapabilities?.[selectedModel.value], {
     current: reasoningStrength.value
   }).levels
+})
+const activeModelPersistentReasoning = computed(() => {
+  if (isGroupConversation.value) return false
+  const provider = providersConfig.value.providers.find(item => item.id === activeProviderId.value)
+  return provider?.enableThinking === true &&
+    provider.modelCapabilities?.[selectedModel.value]?.persistentReasoning === true &&
+    supportsPersistentReasoning(selectedModel.value, provider.apiProtocol || provider.detectedApiProtocol)
 })
 
 function handleAddSelectionToContext (text: string): void {
@@ -2297,6 +2304,7 @@ watch(
         :show-provider-selector="shouldUseConversationProviderOverride"
         :reasoning-strength="reasoningStrength"
         :reasoning-effort-options="activeModelReasoningEfforts"
+        :persistent-reasoning="activeModelPersistentReasoning"
         :temperature="conversationTemperature"
         :provider-default-temperature="providerDefaultTemperature"
         :is-group-conversation="isGroupConversation"

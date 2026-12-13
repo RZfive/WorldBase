@@ -109,6 +109,7 @@ async fn real_model_coding_e2e() {
             cache_read_price: 0.0,
             image_generation: false,
             image_editing: false,
+            persistent_reasoning: false,
         }],
         active_model: model.clone(),
         temperature: None,

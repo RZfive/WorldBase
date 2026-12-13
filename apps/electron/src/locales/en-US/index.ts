@@ -1738,6 +1738,8 @@ const enUS: MessageSchema = {
       outputMeta: 'Output {price}',
       cacheMeta: 'Cache {price}',
       thinkingMode: 'Thinking mode',
+      persistentReasoning: 'Persistent reasoning',
+      persistentReasoningHint: 'With provider thinking enabled, persistent reasoning replaces fixed reasoning effort. Up to 24 hours per turn (beta); may increase costs.',
       enabled: 'Enabled',
       notEnabled: 'Not enabled',
       contextWindowK: '{count}k tokens',

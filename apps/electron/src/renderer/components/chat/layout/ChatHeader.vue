@@ -51,6 +51,7 @@ const props = defineProps<{
   reasoningStrength?: ReasoningStrength
   /** Levels the active model declares; rendered as the strength control's choices. */
   reasoningEffortOptions?: string[]
+  persistentReasoning?: boolean
   temperature?: number | null
   providerDefaultTemperature?: number
   isGroupConversation?: boolean
@@ -515,6 +516,7 @@ onBeforeUnmount(() => {
           :show-tuning="true"
           :reasoning-strength="reasoningStrength"
           :reasoning-effort-options="reasoningEffortOptions"
+          :persistent-reasoning="persistentReasoning"
           :temperature="temperature"
           :provider-default-temperature="providerDefaultTemperature"
           :is-group-conversation="isGroupConversation"

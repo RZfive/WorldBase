@@ -12,13 +12,26 @@ use super::{
     ChatOptions, ChunkStream, ContentBlock, LlmMessage, LlmRole, LlmTool, Provider, StreamChunk,
     TokenUsage,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 #[cfg(test)]
 use futures::stream::StreamExt;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Mutex;
+
+mod background;
+#[cfg(test)]
+mod live_tests;
+
+use background::BackgroundResponse;
+
+pub const PERSISTENT_REASONING_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+
+pub fn supports_persistent_reasoning(model: &str) -> bool {
+    model.trim().eq_ignore_ascii_case("gpt-6.3-astra")
+}
 
 pub struct OpenAIResponsesProvider {
     client: Client,
@@ -31,7 +44,7 @@ pub struct OpenAIResponsesProvider {
 /// Responses `input` items：普通轮次用 easy message（user 消息支持
 /// input_text/input_image 多模态 parts），工具轮次用类型化条目。迭代顺序
 /// 天然保证 `function_call_output` 紧随其 `function_call`。
-fn to_wire_input(messages: &[LlmMessage]) -> Vec<Value> {
+fn to_wire_input(messages: &[LlmMessage], standalone: bool) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages {
         match message.role {
@@ -93,7 +106,7 @@ fn to_wire_input(messages: &[LlmMessage]) -> Vec<Value> {
             }
         }
     }
-    if !input.iter().any(|item| item["role"] == "user") {
+    if standalone && !input.iter().any(|item| item["role"] == "user") {
         input.push(json!({
             "role": "user",
             "content": "Continue the current task from the existing context. Do not repeat completed steps.",
@@ -178,17 +191,42 @@ impl OpenAIResponsesProvider {
         tools: &[LlmTool],
         options: &ChatOptions,
     ) -> Value {
+        let persistent = options.enable_thinking
+            && options.persistent_reasoning
+            && supports_persistent_reasoning(&self.model);
+        let continuation = if persistent {
+            messages
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(index, message)| {
+                    message.content.iter().find_map(|block| match block {
+                        ContentBlock::OpenAiResponseId { id } => Some((index, id)),
+                        _ => None,
+                    })
+                })
+        } else {
+            None
+        };
+        let input_messages = continuation.map_or(messages, |(index, _)| &messages[index + 1..]);
         let mut body = json!({
             "model": self.model,
-            "input": to_wire_input(messages),
+            "input": to_wire_input(input_messages, continuation.is_none()),
             "stream": true,
         });
+        if let Some((_, id)) = continuation {
+            body["previous_response_id"] = json!(id);
+        }
         if let Some(system) = system.filter(|text| !text.is_empty()) {
-            let split = options
-                .dynamic_system_suffix
-                .as_deref()
-                .filter(|tail| !tail.trim().is_empty())
-                .and_then(|tail| system.strip_suffix(tail).map(|head| (head, tail)));
+            let split = if persistent {
+                None
+            } else {
+                options
+                    .dynamic_system_suffix
+                    .as_deref()
+                    .filter(|tail| !tail.trim().is_empty())
+                    .and_then(|tail| system.strip_suffix(tail).map(|head| (head, tail)))
+            };
             let (head, tail) = match split {
                 Some((head, tail)) => (head.trim_end(), Some(tail)),
                 None => (system, None),
@@ -201,7 +239,9 @@ impl OpenAIResponsesProvider {
                 }));
             }
         }
-        if !crate::openai::model_rejects_custom_temperature(&self.base_url, &self.model) {
+        if !persistent
+            && !crate::openai::model_rejects_custom_temperature(&self.base_url, &self.model)
+        {
             let temperature = options
                 .temperature
                 .filter(|value| value.is_finite())
@@ -209,23 +249,33 @@ impl OpenAIResponsesProvider {
                 .clamp(0.0, 2.0);
             body["temperature"] = json!(temperature);
         }
-        if let Some(effort) =
+        if persistent {
+            body["background"] = json!(true);
+            body["store"] = json!(true);
+            body["reasoning"] = json!({ "experimental": { "persistent": { "deadline": "24h" } } });
+            body["context_management"] =
+                json!([{ "type": "compaction", "compact_threshold": 200_000 }]);
+        } else if let Some(effort) =
             crate::openai::resolve_reasoning_effort(&self.base_url, &self.model, options)
         {
             body["reasoning"] = json!({ "effort": effort });
         }
-        if !tools.is_empty() {
-            body["tools"] = json!(tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "name": tool.name,
-                        "description": tool.description,
-                        "parameters": tool.input_schema,
-                    })
+        let mut wire_tools: Vec<_> = tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.input_schema,
                 })
-                .collect::<Vec<_>>());
+            })
+            .collect();
+        if persistent {
+            wire_tools.push(json!({ "type": "clock" }));
+        }
+        if !wire_tools.is_empty() {
+            body["tools"] = json!(wire_tools);
             body["tool_choice"] = json!("auto");
         }
         body
@@ -290,6 +340,32 @@ impl OpenAIResponsesProvider {
             }
             bail!("openai responses api error ({status}): {text}");
         }
+    }
+
+    async fn create_persistent_response(
+        &self,
+        url: reqwest::Url,
+        body: Value,
+        session_id: Option<&str>,
+    ) -> Result<(Response, BackgroundResponse)> {
+        let headers = crate::http::session_headers(&url, session_id)?;
+        let response = self
+            .client
+            .post(url.clone())
+            .bearer_auth(&self.api_key)
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .context("failed to create an OpenAI persistent response")?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await.unwrap_or_default();
+            bail!("OpenAI persistent reasoning request failed ({status}): {text}");
+        }
+        let background =
+            BackgroundResponse::new(self.client.clone(), self.api_key.clone(), headers, url);
+        Ok((response, background))
     }
 }
 
@@ -391,9 +467,18 @@ impl Provider for OpenAIResponsesProvider {
     ) -> Result<ChunkStream> {
         let body = self.request_body(system, &messages, &tools, &options);
         let url = crate::urls::responses_url(&self.base_url)?;
-        let resp = self
-            .send_request(url, body, options.session_id.as_deref())
-            .await?;
+        let (resp, background) = if body["background"] == true {
+            let (response, background) = self
+                .create_persistent_response(url, body, options.session_id.as_deref())
+                .await?;
+            (response, Some(background))
+        } else {
+            (
+                self.send_request(url, body, options.session_id.as_deref())
+                    .await?,
+                None,
+            )
+        };
 
         // 累积状态：output_text 增量 + 按 item_id 的 function_call 参数分片。
         struct StreamState {
@@ -407,10 +492,11 @@ impl Provider for OpenAIResponsesProvider {
             stop_reason: String,
             finished: bool,
             queue: VecDeque<Result<StreamChunk>>,
+            background: Option<BackgroundResponse>,
         }
 
         impl StreamState {
-            fn finish(&mut self) {
+            fn finish(&mut self, response_id: Option<String>) {
                 let content = std::mem::take(&mut self.text);
                 let mut tool_blocks = Vec::new();
                 for (index, acc) in std::mem::take(&mut self.tool_calls)
@@ -450,6 +536,9 @@ impl Provider for OpenAIResponsesProvider {
                     blocks.push(ContentBlock::Text { text: content });
                 }
                 blocks.extend(tool_blocks);
+                if let Some(id) = response_id {
+                    blocks.push(ContentBlock::OpenAiResponseId { id });
+                }
                 self.queue.push_back(Ok(StreamChunk::Completed {
                     stop_reason: if self.stop_reason.is_empty() {
                         "stop".into()
@@ -547,6 +636,11 @@ impl Provider for OpenAIResponsesProvider {
                     }
                 };
                 let event = payload["type"].as_str().unwrap_or(event);
+                if let Some(background) = &mut self.background {
+                    if !background.observe(event, &payload) {
+                        return;
+                    }
+                }
                 match event {
                     "response.output_text.delta" => {
                         if let Some(delta) = payload["delta"].as_str().filter(|d| !d.is_empty()) {
@@ -633,6 +727,19 @@ impl Provider for OpenAIResponsesProvider {
                     }
                     "response.completed" | "response.incomplete" => {
                         let response = &payload["response"];
+                        let response_id = if let Some(background) = &mut self.background {
+                            let id = background.complete();
+                            if id.is_none() {
+                                self.fail(
+                                    "OpenAI persistent response completed without a response ID"
+                                        .into(),
+                                );
+                                return;
+                            }
+                            id
+                        } else {
+                            None
+                        };
                         if let Some(usage) = response["usage"].as_object() {
                             self.input_tokens = usage
                                 .get("input_tokens")
@@ -649,12 +756,24 @@ impl Provider for OpenAIResponsesProvider {
                                 .unwrap_or(self.cache_read_tokens);
                         }
                         if event == "response.incomplete" {
-                            self.stop_reason = "length".into();
+                            self.stop_reason = if response["incomplete_details"]["reason"]
+                                == "reasoning_deadline_exceeded"
+                            {
+                                "reasoning_deadline_exceeded".into()
+                            } else {
+                                "length".into()
+                            };
                         }
                         self.apply_completed_output(response);
-                        self.finish();
+                        if self.background.is_some() && event == "response.incomplete" {
+                            self.tool_calls.clear();
+                        }
+                        self.finish(response_id);
                     }
-                    "response.failed" => {
+                    "response.failed" | "response.cancelled" | "response.canceled" => {
+                        if let Some(background) = &mut self.background {
+                            background.complete();
+                        }
                         let message = payload["response"]["error"]["message"]
                             .as_str()
                             .unwrap_or("response failed");
@@ -683,6 +802,7 @@ impl Provider for OpenAIResponsesProvider {
             stop_reason: String::new(),
             finished: false,
             queue: VecDeque::new(),
+            background,
         };
 
         let stream = futures::stream::unfold(state, |mut st| async move {
@@ -696,7 +816,20 @@ impl Provider for OpenAIResponsesProvider {
                 if let Some(ev) = st.queue.pop_front() {
                     return Some((ev, st));
                 }
-                match crate::http::next_stream_chunk("openai responses", &mut st.bytes).await {
+                let next = crate::http::next_stream_chunk("openai responses", &mut st.bytes).await;
+                if !matches!(next, Ok(Some(_))) {
+                    if let Some(background) = &mut st.background {
+                        match background.resume().await {
+                            Ok(response) => {
+                                st.bytes = Box::pin(response.bytes_stream());
+                                st.parser = SseParser::new();
+                            }
+                            Err(error) => st.fail(error.to_string()),
+                        }
+                        continue;
+                    }
+                }
+                match next {
                     Err(error) => {
                         st.finished = true;
                         return Some((Err(error), st));
@@ -704,7 +837,7 @@ impl Provider for OpenAIResponsesProvider {
                     Ok(None) => {
                         // 兼容端点可能不发 terminal 事件直接关流。
                         if !st.finished && (!st.text.is_empty() || !st.tool_calls.is_empty()) {
-                            st.finish();
+                            st.finish(None);
                             continue;
                         }
                         return None;
@@ -923,6 +1056,234 @@ mod tests {
         assert!((body["temperature"].as_f64().unwrap() - 0.3).abs() < 1e-6);
         assert!(body.get("reasoning").is_none());
         assert!(body.get("instructions").is_none());
+    }
+
+    fn persistent_options() -> ChatOptions {
+        ChatOptions {
+            enable_thinking: true,
+            persistent_reasoning: true,
+            reasoning_effort: Some("high".into()),
+            temperature: Some(0.7),
+            ..ChatOptions::default()
+        }
+    }
+
+    #[test]
+    fn persistent_reasoning_is_opt_in_and_replaces_fixed_effort() {
+        let astra = OpenAIResponsesProvider::new("key".into(), "gpt-6.3-astra".into(), None);
+        let older = OpenAIResponsesProvider::new("key".into(), "gpt-6.2-astra".into(), None);
+        let input = [LlmMessage::text(LlmRole::User, "plan a league")];
+        let mut options = persistent_options();
+        let persistent = astra.request_body(None, &input, &[], &options);
+        assert_eq!(persistent["background"], true);
+        assert_eq!(persistent["stream"], true);
+        assert_eq!(persistent["store"], true);
+        assert_eq!(
+            persistent["reasoning"],
+            json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+        assert_eq!(persistent["tools"], json!([{"type":"clock"}]));
+        assert!(persistent.get("temperature").is_none());
+        assert!(persistent.get("previous_response_id").is_none());
+
+        let unsupported = older.request_body(None, &input, &[], &options);
+        options.persistent_reasoning = false;
+        let off = astra.request_body(None, &input, &[], &options);
+        for ordinary in [unsupported, off] {
+            assert_eq!(ordinary["reasoning"], json!({"effort":"high"}));
+            assert!(ordinary.get("background").is_none());
+            assert!(ordinary.get("tools").is_none());
+        }
+
+        options.persistent_reasoning = true;
+        options.enable_thinking = false;
+        let thinking_off = astra.request_body(None, &input, &[], &options);
+        assert!(thinking_off.get("reasoning").is_none());
+        assert!(thinking_off.get("background").is_none());
+    }
+
+    #[tokio::test]
+    async fn persistent_stream_resumes_and_tool_results_keep_the_previous_response() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, body) = read_http_request(&mut socket).await;
+            assert!(head.starts_with("POST /v1/responses HTTP/1.1"));
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(payload["tools"][0]["name"], "lookup");
+            assert_eq!(payload["tools"][1]["type"], "clock");
+            write_sse(&mut socket, &[
+                ("response.created", r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_first"}}"#),
+                ("response.output_text.delta", r#"{"type":"response.output_text.delta","sequence_number":1,"delta":"Checking."}"#),
+                ("keepalive", r#"{"type":"keepalive","sequence_number":99}"#),
+            ]).await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, _) = read_http_request(&mut socket).await;
+            assert!(head
+                .starts_with("GET /v1/responses/resp_first?stream=true&starting_after=1 HTTP/1.1"));
+            write_sse(&mut socket, &[
+                ("response.output_text.delta", r#"{"type":"response.output_text.delta","sequence_number":1,"delta":"Checking."}"#),
+                ("response.completed", r#"{"type":"response.completed","sequence_number":2,"response":{"id":"resp_first","output":[{"type":"reasoning_deadline","deadline":"2026-12-13T09:00:00Z"},{"type":"clock_call","call_id":"clock_1"},{"type":"function_call","id":"fc_1","call_id":"call_lookup","name":"lookup","arguments":"{}"}]}}"#),
+            ]).await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, body) = read_http_request(&mut socket).await;
+            assert!(head.starts_with("POST /v1/responses HTTP/1.1"));
+            let payload: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(payload["previous_response_id"], "resp_first");
+            assert_eq!(payload["instructions"], "system\nactive skill");
+            assert_eq!(
+                payload["input"],
+                json!([{"type":"function_call_output","call_id":"call_lookup","output":"found"}])
+            );
+            assert_eq!(
+                payload["reasoning"]["experimental"]["persistent"]["deadline"],
+                "24h"
+            );
+            assert_eq!(payload["tools"][1]["type"], "clock");
+            write_sse(&mut socket, &[
+                ("response.incomplete", r#"{"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_second","incomplete_details":{"reason":"reasoning_deadline_exceeded"},"output":[{"type":"function_call","call_id":"call_late","name":"lookup","arguments":"{}"}]}}"#),
+            ]).await;
+        });
+        let provider = OpenAIResponsesProvider::new(
+            "test-key".into(),
+            "gpt-6.3-astra".into(),
+            Some(format!("http://{address}/v1")),
+        );
+        let mut history = vec![LlmMessage::text(LlmRole::User, "look up a fact")];
+        let tools = vec![LlmTool {
+            name: "lookup".into(),
+            description: "Find a fact".into(),
+            input_schema: json!({"type":"object"}),
+        }];
+        let mut options = persistent_options();
+        options.dynamic_system_suffix = Some("active skill".into());
+        let mut stream = provider
+            .chat_stream(None, history.clone(), tools.clone(), 8192, options.clone())
+            .await
+            .unwrap();
+        assert!(
+            matches!(stream.next().await.unwrap().unwrap(), StreamChunk::TextDelta(text) if text == "Checking.")
+        );
+        let StreamChunk::Completed { assistant, .. } = stream.next().await.unwrap().unwrap() else {
+            panic!("expected resumed completion");
+        };
+        assert_eq!(
+            assistant.tool_uses(),
+            vec![("call_lookup".into(), "lookup".into(), json!({}))]
+        );
+        assert!(stream.next().await.is_none());
+        history.push(assistant);
+        history.push(LlmMessage {
+            role: LlmRole::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_lookup".into(),
+                content: "found".into(),
+                is_error: false,
+            }],
+        });
+
+        let mut stream = provider
+            .chat_stream(Some("system\nactive skill"), history, tools, 8192, options)
+            .await
+            .unwrap();
+        let StreamChunk::Completed {
+            stop_reason,
+            assistant,
+            ..
+        } = stream.next().await.unwrap().unwrap()
+        else {
+            panic!("expected incomplete response at the deadline");
+        };
+        assert_eq!(stop_reason, "reasoning_deadline_exceeded");
+        assert!(assistant.tool_uses().is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_a_persistent_stream_cancels_the_remote_job() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut socket).await;
+            write_sse(&mut socket, &[
+                ("response.created", r#"{"type":"response.created","sequence_number":0,"response":{"id":"resp_cancel_me"}}"#),
+                ("response.output_text.delta", r#"{"type":"response.output_text.delta","sequence_number":1,"delta":"Working."}"#),
+            ]).await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, _) = read_http_request(&mut socket).await;
+            assert!(head.starts_with("POST /v1/responses/resp_cancel_me/cancel HTTP/1.1"));
+            assert!(head
+                .to_lowercase()
+                .contains("authorization: bearer test-key"));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let provider = OpenAIResponsesProvider::new(
+            "test-key".into(),
+            "gpt-6.3-astra".into(),
+            Some(format!("http://{address}/v1")),
+        );
+        let mut stream = provider
+            .chat_stream(
+                None,
+                vec![LlmMessage::text(LlmRole::User, "work")],
+                vec![],
+                8192,
+                persistent_options(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamChunk::TextDelta(_)
+        ));
+        drop(stream);
+        tokio::time::timeout(std::time::Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_rejected_persistent_request_is_not_silently_retried_in_fixed_mode() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut socket).await;
+            let error = r#"{"error":{"message":"Unsupported reasoning.experimental"}}"#;
+            socket.write_all(format!("HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{error}", error.len()).as_bytes()).await.unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let provider = OpenAIResponsesProvider::new(
+            "test-key".into(),
+            "gpt-6.3-astra".into(),
+            Some(format!("http://{address}/v1")),
+        );
+        let error = provider
+            .chat_stream(
+                None,
+                vec![LlmMessage::text(LlmRole::User, "work")],
+                vec![],
+                8192,
+                persistent_options(),
+            )
+            .await
+            .err()
+            .expect("unsupported persistent reasoning must fail");
+        assert!(error
+            .to_string()
+            .contains("Unsupported reasoning.experimental"));
+        server.await.unwrap();
     }
 
     #[tokio::test]

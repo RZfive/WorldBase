@@ -17,7 +17,7 @@ import {
   type ProviderTemplate,
   type ProviderTemplateLinks
 } from '../../../shared/provider-templates'
-import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS } from '../../../shared/reasoning-effort'
+import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS, isPersistentReasoningModel, supportsPersistentReasoning } from '../../../shared/reasoning-effort'
 import { hasGenerationCapability, isGenerationModel, isLanguageModel, languageModels, resolveAudioGenerationAdapter, resolveVideoGenerationAdapter, supportsVideoReferenceInput } from '../../../shared/generation-models'
 import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter } from '../../../shared/generation-models'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
@@ -69,6 +69,7 @@ interface AIProvider {
      *  levels allowed; the request-time clamp then uses the gateway-declared
      *  set. A partial pick narrows the clamp domain. */
     allowedReasoningEfforts?: string[]
+    persistentReasoning?: boolean
   }>
   videoAdapter?: VideoGenerationAdapter
   audioAdapter?: AudioGenerationAdapter
@@ -456,6 +457,10 @@ const overviewModels = computed(() => {
       }
     }
     if (capabilities?.visionUnderstanding) tags.push(visionUnderstandingLabel.value)
+    const persistent = section === 'language' && isModelPersistentReasoningEnabled(provider, model)
+    if (persistent) {
+      tags.push(t('settings.provider.persistentReasoning'))
+    }
     if (section !== 'language' && isLanguageModel(model, capabilities)) tags.push(mediaLabel('同时用于对话', 'Also use for chat'))
     if (section === 'video' && resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl) === 'ark' && videoReferenceInputState(model, capabilities)) {
       tags.push(videoReferenceInputLabel.value)
@@ -469,10 +474,12 @@ const overviewModels = computed(() => {
         { label: mediaLabel('上下文窗口', 'Context window'), value: formatContextWindow(getCtx(provider, model)) },
         { label: t('settings.provider.inputPrice'), value: formatPricing(pricing.inputPerMillion) },
         { label: t('settings.provider.outputPrice'), value: formatPricing(pricing.outputPerMillion) },
-        { label: t('settings.provider.cacheRead'), value: formatPricing(pricing.cacheReadPerMillion) },
-        { label: t('settings.provider.reasoningLevelLabel'), value: formatAllowedEfforts(provider, model) }
+        { label: t('settings.provider.cacheRead'), value: formatPricing(pricing.cacheReadPerMillion) }
       )
-      if (supported) fields.push({ label: t('settings.provider.reasoningLevelsSupported'), value: supported })
+      if (!persistent) {
+        fields.push({ label: t('settings.provider.reasoningLevelLabel'), value: formatAllowedEfforts(provider, model) })
+        if (supported) fields.push({ label: t('settings.provider.reasoningLevelsSupported'), value: supported })
+      }
     }
     return { name: model, isDefault: section === 'language' && model === provider.activeModel, tags, fields }
   })
@@ -686,6 +693,23 @@ function updateModelAllowedEfforts (model: string, value: string[] | undefined):
   const caps = draft.modelCapabilities[model] ||
     (draft.modelCapabilities[model] = { imageGeneration: false, imageEditing: false })
   caps.allowedReasoningEfforts = value?.length ? [...value] : undefined
+}
+
+function canUsePersistentReasoning (provider: AIProvider, model: string): boolean {
+  return isLanguageModel(model, provider.modelCapabilities?.[model]) &&
+    supportsPersistentReasoning(model, provider.apiProtocol || provider.detectedApiProtocol)
+}
+
+function isModelPersistentReasoningEnabled (provider: AIProvider, model: string): boolean {
+  return provider.enableThinking === true && provider.modelCapabilities?.[model]?.persistentReasoning === true &&
+    canUsePersistentReasoning(provider, model)
+}
+
+function updateModelPersistentReasoning (model: string, enabled: boolean): void {
+  const draft = editDraft.value
+  if (!draft?.models.includes(model) || !canUsePersistentReasoning(draft, model)) return
+  const capabilities = draft.modelCapabilities ??= {}
+  capabilities[model] = { ...getModelCapabilities(draft, model), persistentReasoning: enabled }
 }
 
 /** Select proxy with '' meaning "auto-detect via protocol probing". */
@@ -1270,6 +1294,7 @@ function getModelCapabilities (provider: AIProvider, model: string): {
   defaultReasoningEffort?: string
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
   allowedReasoningEfforts?: string[]
+  persistentReasoning?: boolean
 } {
   return {
     imageGeneration: provider.modelCapabilities?.[model]?.imageGeneration === true,
@@ -1290,6 +1315,7 @@ function getModelCapabilities (provider: AIProvider, model: string): {
     ...(provider.modelCapabilities?.[model]?.reasoningEffort
       ? { reasoningEffort: provider.modelCapabilities[model]!.reasoningEffort }
       : {}),
+    ...(provider.modelCapabilities?.[model]?.persistentReasoning === true && isPersistentReasoningModel(model) ? { persistentReasoning: true } : {}),
     ...(provider.modelCapabilities?.[model]?.allowedReasoningEfforts?.length
       ? { allowedReasoningEfforts: [...provider.modelCapabilities[model]!.allowedReasoningEfforts!] }
       : {})
@@ -2145,7 +2171,7 @@ function formatContextWindow (value: number): string {
                       @input="handlePricingInput(model, 'cacheReadPerMillion', $event)"
                     ></UiInput>
                   </label>
-                  <div class="pp-model-field pp-model-field-effort">
+                  <div v-if="section.id !== 'language' || !isModelPersistentReasoningEnabled(editDraft, model)" class="pp-model-field pp-model-field-effort">
                     <span>{{ $t('settings.provider.reasoningLevelLabel') }}</span>
                     <EffortLevelSelect
                       :model-value="getModelCapabilities(editDraft, model).allowedReasoningEfforts"
@@ -2155,6 +2181,15 @@ function formatContextWindow (value: number): string {
                       @update:model-value="updateModelAllowedEfforts(model, $event)"
                     />
                   </div>
+                  <label v-if="section.id === 'language' && canUsePersistentReasoning(editDraft, model)" class="pp-model-field" :title="$t('settings.provider.persistentReasoningHint')">
+                    <span>{{ $t('settings.provider.persistentReasoning') }}</span>
+                    <UiSwitch
+                      :model-value="editDraft.modelCapabilities?.[model]?.persistentReasoning === true"
+                      :aria-label="$t('settings.provider.persistentReasoning')"
+                      :aria-description="$t('settings.provider.persistentReasoningHint')"
+                      @update:model-value="updateModelPersistentReasoning(model, $event)"
+                    />
+                  </label>
                 </div>
               </div>
 

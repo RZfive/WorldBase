@@ -25,6 +25,22 @@ void main() {
     expect(enabled['reasoningEffort'], 'max');
   });
 
+  test('persistent reasoning survives a model settings round-trip', () {
+    final model = ModelInfo.fromJson({
+      'id': 'gpt-6.3-astra',
+      'persistentReasoning': true,
+    });
+    expect(model.supportsPersistentReasoning('openai-responses'), isTrue);
+    expect(model.supportsPersistentReasoning('openai-chat'), isFalse);
+    expect(model.toJson()['persistentReasoning'], isTrue);
+    final older = ModelInfo(id: 'gpt-6.2-astra');
+    expect(older.supportsPersistentReasoning('openai-responses'), isFalse);
+    expect(
+      ModelInfo(id: model.id).toJson(),
+      isNot(contains('persistentReasoning')),
+    );
+  });
+
   test('disabled web search denies Node and Rust web tools', () {
     final params = buildChatSendParams(
       conversationId: 'conversation',

@@ -8882,6 +8882,7 @@ mod image_provider_tests {
                 cache_read_price: 0.0,
                 image_generation: false,
                 image_editing: false,
+                persistent_reasoning: false,
             }],
             active_model: "text-model".into(),
             temperature: None,

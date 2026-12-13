@@ -1736,6 +1736,8 @@ const zhCN = {
       outputMeta: '输出 {price}',
       cacheMeta: '缓存 {price}',
       thinkingMode: '思考模式',
+      persistentReasoning: '持续推理',
+      persistentReasoningHint: '开启供应商思考模式后，持续推理会替代固定推理强度。每轮最多 24 小时（Beta），可能增加费用。',
       enabled: '已启用',
       notEnabled: '未启用',
       contextWindowK: '{count}k tokens',

@@ -275,6 +275,14 @@ fn split_finish_task_tool_calls(
     (finish_input, message)
 }
 
+fn deferred_finish_results(call_ids: &[String]) -> impl Iterator<Item = ContentBlock> + '_ {
+    call_ids.iter().map(|id| ContentBlock::ToolResult {
+        tool_use_id: id.clone(),
+        content: "Completion is deferred. Continue the task and verify remaining work before calling finish_task again.".into(),
+        is_error: false,
+    })
+}
+
 /// Accept the documented field plus common model drifts (`summary`,
 /// `taskSummary`, …). Long summaries are exactly where providers/models are
 /// most likely to differ, and dropping them used to end the run silently.
@@ -2451,6 +2459,15 @@ mod tests {
         conversation_id: &str,
         context: ChatRunContext,
     ) -> Vec<EventKind> {
+        run_protocol_chat_with_provider(hub, conversation_id, context, None).await
+    }
+
+    async fn run_protocol_chat_with_provider(
+        hub: Arc<Hub>,
+        conversation_id: &str,
+        context: ChatRunContext,
+        provider_id: Option<String>,
+    ) -> Vec<EventKind> {
         let mut receiver = hub.event_tx.subscribe();
         let run = start_chat(
             hub.clone(),
@@ -2460,7 +2477,7 @@ mod tests {
             Capabilities::desktop(),
             false,
             None,
-            None,
+            provider_id,
             None,
             context,
         )
@@ -6055,6 +6072,140 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn persistent_reasoning_continues_saved_astra_at_the_agent_boundary() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (hub, _, workspace, conversation_id) = protocol_test_hub(vec![]);
+        hub.store
+            .set_setting(
+                "providers",
+                &json!({
+                    "activeProviderId": "astra",
+                    "providers": [{
+                        "id": "astra",
+                        "name": "Astra test endpoint",
+                        "baseUrl": format!("http://{address}/v1"),
+                        "apiKey": uuid::Uuid::new_v4().to_string(),
+                        "apiProtocol": "openai-responses",
+                        "enableThinking": true,
+                        "activeModel": "gpt-6.3-astra",
+                        "models": [{"id": "gpt-6.3-astra", "persistentReasoning": true}]
+                    }]
+                }),
+            )
+            .unwrap();
+        let server = tokio::spawn(async move {
+            for turn in 1..=3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(&mut socket);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).await.unwrap(), 0);
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut raw_body = vec![0; length];
+                reader.read_exact(&mut raw_body).await.unwrap();
+                let request: serde_json::Value = serde_json::from_slice(&raw_body).unwrap();
+                let (id, output) = match turn {
+                    1 => {
+                        assert_eq!(
+                            request["reasoning"]["experimental"]["persistent"]["deadline"],
+                            "24h"
+                        );
+                        assert!(request["reasoning"].get("effort").is_none());
+                        assert!(request.get("previous_response_id").is_none());
+                        (
+                            "resp_initial",
+                            json!([
+                                {"type":"function_call", "id":"fc_finish", "call_id":"finish_early", "name":"finish_task", "arguments":"{}"},
+                                {"type":"function_call", "id":"fc_read", "call_id":"read_notes", "name":"read_file", "arguments":r#"{"path":"notes.txt"}"#}
+                            ]),
+                        )
+                    }
+                    2 => {
+                        assert_eq!(request["previous_response_id"], "resp_initial");
+                        let input = request["input"].as_array().unwrap();
+                        assert_eq!(input.len(), 2);
+                        assert!(input
+                            .iter()
+                            .all(|item| item["type"] == "function_call_output"));
+                        assert!(input.iter().any(|item| item["call_id"] == "read_notes"));
+                        assert!(input.iter().any(|item| item["call_id"] == "finish_early"));
+                        (
+                            "resp_final",
+                            json!([
+                                {"type":"function_call", "id":"fc_final", "call_id":"finish_final", "name":"finish_task", "arguments":r#"{"task_summary":"Read the note."}"#}
+                            ]),
+                        )
+                    }
+                    _ => {
+                        assert!(request.get("background").is_none());
+                        assert!(request.get("reasoning").is_none());
+                        assert!(request.get("previous_response_id").is_none());
+                        (
+                            "resp_ordinary",
+                            json!([
+                                {"type":"message", "content":[{"type":"output_text", "text":"Ordinary response."}]}
+                            ]),
+                        )
+                    }
+                };
+                let data = json!({
+                    "type": "response.completed", "sequence_number": 0,
+                    "response": {"id": id, "output": output}
+                });
+                let payload = format!("data: {data}\n\n");
+                socket.write_all(format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let events = run_protocol_chat_with_provider(
+            hub.clone(),
+            &conversation_id,
+            ChatRunContext {
+                reasoning_effort: Some("high".into()),
+                ..ChatRunContext::default()
+            },
+            Some("astra".into()),
+        )
+        .await;
+        let calls: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                EventKind::ToolCall { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, ["read_file"]);
+        assert!(events.iter().any(
+            |event| matches!(event, EventKind::Delta { text } if text.contains("Read the note."))
+        ));
+        run_protocol_chat_with_provider(
+            hub.clone(),
+            &conversation_id,
+            ChatRunContext {
+                enable_thinking: Some(false),
+                ..ChatRunContext::default()
+            },
+            Some("astra".into()),
+        )
+        .await;
+        server.await.unwrap();
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn tool_results_use_inline_truncated_and_persisted_storage_tiers() {
         let storage_dir = std::env::temp_dir().join(format!(
             "worldbase-core-tool-results-{}",
@@ -8035,6 +8186,22 @@ async fn run_chat_inner(
             return Err(error);
         }
     };
+    let enable_thinking = context.enable_thinking.unwrap_or_else(|| {
+        provider_entry
+            .as_ref()
+            .is_some_and(|entry| entry.enable_thinking)
+    });
+    let persistent_reasoning = enable_thinking
+        && provider.name() == "openai-responses"
+        && worldbase_providers::supports_persistent_reasoning(provider.model())
+        && group_collaboration.is_none()
+        && subagent_nesting_depth == 0
+        && provider_entry.as_ref().is_some_and(|entry| {
+            entry
+                .models
+                .iter()
+                .any(|model| model.id == entry.active_model && model.persistent_reasoning)
+        });
     publish(
         &hub,
         &channel,
@@ -8276,7 +8443,7 @@ async fn run_chat_inner(
     let ledger_history_version = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
         initial_version.history_version,
     ));
-    let track_b_extractor = provider_entry.as_ref().map(|_| {
+    let track_b_extractor = (provider_entry.is_some() && !persistent_reasoning).then(|| {
         std::sync::Arc::new(crate::context::track_b::TrackBExtractor::new(
             provider.clone(),
             Some(conversation_id.clone()),
@@ -8312,6 +8479,11 @@ async fn run_chat_inner(
     let mut coding_last_diagnosis: Option<DiagnosisReport> = None;
     let mut coding_failure_signatures: Vec<String> = Vec::new();
     let run_started_at = std::time::Instant::now();
+    let max_run_duration = if persistent_reasoning {
+        worldbase_providers::PERSISTENT_REASONING_DEADLINE
+    } else {
+        MAX_RUN_DURATION
+    };
     let mut segment_iterations = 0usize;
     let mut segment_index = 1usize;
     let mut logical_step = 0u64;
@@ -8340,14 +8512,15 @@ async fn run_chat_inner(
             result = Ok("aborted".into());
             break;
         }
-        if run_started_at.elapsed() >= MAX_RUN_DURATION {
-            let message = "The current task has been running for about 8 hours without finishing, so it has been stopped to avoid holding resources indefinitely. Please continue later or split it into smaller steps.";
+        if run_started_at.elapsed() >= max_run_duration {
+            let hours = max_run_duration.as_secs() / 3600;
+            let message = format!("The current task has been running for about {hours} hours without finishing, so it has been stopped to avoid holding resources indefinitely. Please continue later or split it into smaller steps.");
             publish(
                 &hub,
                 &channel,
                 &stream_id,
                 EventKind::Notice {
-                    text: message.into(),
+                    text: message.clone(),
                 },
             )
             .await;
@@ -8360,7 +8533,7 @@ async fn run_chat_inner(
                 },
             )
             .await;
-            result = Ok(message.into());
+            result = Ok(message);
             break;
         }
         // Sync any mid-run folder workspace binding (from chat.setWorkspaceRoot,
@@ -8435,7 +8608,7 @@ async fn run_chat_inner(
 
         let mut compacted_this_iteration = false;
         let mut compact_notice: Option<String> = None;
-        let force_segment_compaction = segment_iterations >= MAX_STEPS;
+        let force_segment_compaction = !persistent_reasoning && segment_iterations >= MAX_STEPS;
         if force_segment_compaction {
             // Keep the loop alive across long-running tasks without the old
             // unconditional every-16-turn force path. The segment boundary is
@@ -8585,8 +8758,8 @@ async fn run_chat_inner(
             ),
             &[],
         );
-        let compaction_cooldown_ready =
-            last_compaction_turn.map_or(true, |turn| completed_turns >= turn.saturating_add(2));
+        let compaction_cooldown_ready = !persistent_reasoning
+            && last_compaction_turn.map_or(true, |turn| completed_turns >= turn.saturating_add(2));
 
         if !compacted_this_iteration
             && !runtime_nudge_pending
@@ -8840,7 +9013,12 @@ async fn run_chat_inner(
         let mut assistant: Option<LlmMessage> = None;
         let mut stop_reason = String::new();
         let mut stream_error: Option<String> = None;
-        for attempt in 1..=MAX_STREAM_RETRIES {
+        let stream_attempts = if persistent_reasoning {
+            1
+        } else {
+            MAX_STREAM_RETRIES
+        };
+        for attempt in 1..=stream_attempts {
             if attempt > 1 {
                 if abort.is_cancelled() {
                     break;
@@ -8881,13 +9059,9 @@ async fn run_chat_inner(
                         temperature: context
                             .temperature
                             .or_else(|| provider_entry.as_ref().and_then(|entry| entry.temperature)),
-                        enable_thinking: context.enable_thinking.unwrap_or_else(|| {
-                            provider_entry
-                                .as_ref()
-                                .map(|entry| entry.enable_thinking)
-                                .unwrap_or(false)
-                        }),
+                        enable_thinking,
                         reasoning_effort: context.reasoning_effort.clone(),
+                        persistent_reasoning,
                         dynamic_system_suffix: dynamic_system_suffix.clone(),
                         cache_prefix_messages,
                     },
@@ -9018,7 +9192,7 @@ async fn run_chat_inner(
             stream_error = None;
         }
         if let Some(err) = stream_error {
-            if worldbase_providers::is_context_overflow_error(&err) {
+            if !persistent_reasoning && worldbase_providers::is_context_overflow_error(&err) {
                 match overflow_guard.on_overflow(logical_step) {
                     crate::context::OverflowDecision::EmergencyCompaction => {
                         publish(
@@ -9197,6 +9371,20 @@ async fn run_chat_inner(
             return Err(anyhow::anyhow!("provider ended without completion"));
         };
 
+        let deferred_finish_ids = if persistent_reasoning {
+            assistant_msg
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::ToolUse { id, name, .. } if name == FINISH_TASK_TOOL_NAME => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let (finish_call, assistant_msg) = split_finish_task_tool_calls(assistant_msg);
         let tool_uses = assistant_msg.tool_uses();
 
@@ -9261,6 +9449,12 @@ async fn run_chat_inner(
                     )
                     .await;
                     llm_messages.push(assistant_msg);
+                    if !deferred_finish_ids.is_empty() {
+                        llm_messages.push(LlmMessage {
+                            role: LlmRole::User,
+                            content: deferred_finish_results(&deferred_finish_ids).collect(),
+                        });
+                    }
                     llm_messages.push(LlmMessage::text(
                         LlmRole::User,
                         coding_verification_nudge(state, coding_last_diagnosis.as_ref()),
@@ -9361,6 +9555,29 @@ async fn run_chat_inner(
                 },
             )
             .await;
+        }
+
+        if persistent_reasoning
+            && matches!(
+                stop_reason.as_str(),
+                "reasoning_deadline_exceeded" | "length"
+            )
+        {
+            let text = if stop_reason == "reasoning_deadline_exceeded" {
+                "持续推理已到达截止时间。"
+            } else {
+                "持续推理响应未完整结束。"
+            };
+            publish(
+                &hub,
+                &channel,
+                &stream_id,
+                EventKind::Notice { text: text.into() },
+            )
+            .await;
+            publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
+            result = Ok(assistant_content);
+            break;
         }
 
         // 无工具调用 → 简单对话直接结束；工具型任务最多追问两次显式完成信号。
@@ -9638,9 +9855,11 @@ async fn run_chat_inner(
         }
 
         // 工具结果作为 user 消息进历史（Anthropic 语义），并落库
+        let mut next_provider_tool_results = tool_results_for_llm.clone();
+        next_provider_tool_results.extend(deferred_finish_results(&deferred_finish_ids));
         llm_messages.push(LlmMessage {
             role: LlmRole::User,
-            content: tool_results_for_llm.clone(),
+            content: next_provider_tool_results,
         });
         if coding_mode_activated_now {
             llm_messages.push(LlmMessage::text(

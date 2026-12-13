@@ -659,6 +659,7 @@ class ModelInfo {
     this.outputPrice = 0,
     this.imageGeneration = false,
     this.imageEditing = false,
+    this.persistentReasoning = false,
   });
   String id;
   int contextWindowK;
@@ -666,6 +667,11 @@ class ModelInfo {
   double outputPrice;
   bool imageGeneration;
   bool imageEditing;
+  bool persistentReasoning;
+
+  bool supportsPersistentReasoning(String protocol) =>
+      protocol == 'openai-responses' &&
+      id.trim().toLowerCase() == 'gpt-6.3-astra';
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -674,6 +680,7 @@ class ModelInfo {
     'outputPrice': outputPrice,
     'imageGeneration': imageGeneration,
     'imageEditing': imageEditing,
+    if (persistentReasoning) 'persistentReasoning': true,
   };
 
   static ModelInfo fromJson(Map<String, dynamic> j) => ModelInfo(
@@ -683,6 +690,7 @@ class ModelInfo {
     outputPrice: (j['outputPrice'] as num?)?.toDouble() ?? 0,
     imageGeneration: j['imageGeneration'] as bool? ?? false,
     imageEditing: j['imageEditing'] as bool? ?? false,
+    persistentReasoning: j['persistentReasoning'] == true,
   );
 }
 

@@ -9,6 +9,14 @@
  */
 export const REASONING_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
+export function isPersistentReasoningModel (model: string): boolean {
+  return model.trim().toLowerCase() === 'gpt-6.3-astra'
+}
+
+export function supportsPersistentReasoning (model: string, protocol?: string): boolean {
+  return protocol === 'openai-responses' && isPersistentReasoningModel(model)
+}
+
 /**
  * Clamp a requested reasoning effort to what the model actually accepts.
  * Missing/empty declarations and unknown requested values pass through so

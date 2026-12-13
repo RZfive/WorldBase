@@ -26,6 +26,7 @@ const props = withDefaults(defineProps<{
   reasoningStrength?: ReasoningStrength
   /** Levels the active model declares; empty falls back to the eight standard ones. */
   reasoningEffortOptions?: string[]
+  persistentReasoning?: boolean
   temperature?: number | null
   providerDefaultTemperature?: number
   isGroupConversation?: boolean
@@ -426,7 +427,11 @@ onBeforeUnmount(() => {
 
       <!-- Tuning controls stay inside the panel, including models with eight levels. -->
       <div v-if="props.showTuning" class="provider-model-tuning">
-        <div class="provider-model-tuning-cell" :title="props.isGroupConversation ? groupReasoningTitle : ''">
+        <div v-if="props.persistentReasoning" class="provider-model-tuning-cell" :title="$t('settings.provider.persistentReasoningHint')">
+          <span class="provider-model-tuning-name">{{ $t('settings.provider.persistentReasoning') }}</span>
+          <span class="provider-model-tuning-value">{{ $t('settings.provider.enabled') }}</span>
+        </div>
+        <div v-else class="provider-model-tuning-cell" :title="props.isGroupConversation ? groupReasoningTitle : ''">
           <span class="provider-model-tuning-name">{{ $t('chatUi.reasoningStrength') }}</span>
           <UiSelect :model-value="currentReasoningLabel" :disabled="props.isGroupConversation" @update:model-value="value => selectReasoningLevel(String(value))">
             <UiSelectTrigger class="provider-model-strength-select" :aria-label="$t('chatUi.reasoningStrength')"><UiSelectValue /></UiSelectTrigger>
@@ -435,7 +440,7 @@ onBeforeUnmount(() => {
             </UiSelectContent>
           </UiSelect>
         </div>
-        <div class="provider-model-tuning-cell provider-model-tuning-temp">
+        <div v-if="!props.persistentReasoning" class="provider-model-tuning-cell provider-model-tuning-temp">
           <span class="provider-model-tuning-name">
             {{ $t('chatUi.modelTemperature') }}
             <span class="provider-model-tuning-value">{{ effectiveTuningTemperature.toFixed(1) }}</span>

@@ -444,7 +444,8 @@ impl OpenAIProvider {
                             ContentBlock::ImageUrl { .. } => {}
                             ContentBlock::Thinking { .. }
                             | ContentBlock::RedactedThinking { .. }
-                            | ContentBlock::OpenAiReasoning { .. } => {}
+                            | ContentBlock::OpenAiReasoning { .. }
+                            | ContentBlock::OpenAiResponseId { .. } => {}
                             ContentBlock::ToolResult { .. } => tool_results.push(b),
                             ContentBlock::ToolUse { .. } => {}
                         }

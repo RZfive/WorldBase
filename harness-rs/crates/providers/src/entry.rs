@@ -774,6 +774,7 @@ mod tests {
                 cache_read_price: 0.3,
                 image_generation: false,
                 image_editing: false,
+                persistent_reasoning: false,
             }],
             active_model: "claude-sonnet-4".into(),
             temperature: None,

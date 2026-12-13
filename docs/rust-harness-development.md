@@ -62,6 +62,16 @@ impl Tool for ExampleTool {
 4. 在 `core` 使用 mock/capturing provider 补完整 Agent Loop 回归，不只测试请求 JSON。
 5. Electron 只增加 provider 配置和模型展示字段，并通过现有设置同步给 Rust；不要实现新的 Node provider 执行路径。
 
+### GPT‑6.3 Astra 持续推理
+
+在供应商的对话模型中选用 `gpt-6.3-astra`，将协议设为 **OpenAI Responses**，开启思考与该模型的**持续推理**。移动端的思考模式以对话开关为准。持续推理默认关闭；不适用于 Chat Completions 或原生多 Agent 运行。兼容网关也必须支持该模型和 Responses Beta。
+
+Rust 调用 `POST /v1/responses`，传 `reasoning.experimental.persistent.deadline: "24h"`，把 `{"type":"clock"}` 加入 `tools`，省略 `reasoning.effort`；启用 `background`、`stream` 和 `store`。工具续接传 `previous_response_id` 与本轮的新输入，不重置截止时间；短暂断流时用 `starting_after` 恢复，停止时取消已取得 ID 的后台响应。应用重启不会自动找回正在运行的任务。
+
+这是 [OpenAI Responses API 的 Beta 功能](https://developers.openai.com/api/docs/guides/persistent-reasoning)，每轮最多 24 小时，可能增加费用。后台模式会在服务端保留响应数据。
+
+真实端点验证：在本地设置有 Astra 权限的 `OPENAI_API_KEY` 后，运行 `cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-providers --lib live_astra_persistent_smoke -- --ignored --nocapture`。此测试会产生 API 调用，检查持续推理是否启动、工具续接是否保留原截止时间，以及服务端是否确认取消。
+
 ## 4. 新增 RPC 或事件
 
 RPC 的规范来源是 Rust：

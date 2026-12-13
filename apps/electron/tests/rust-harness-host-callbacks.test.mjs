@@ -1772,6 +1772,39 @@ test('Electron provider sync preserves saved temperature and thinking defaults',
   assert.equal(savedById.get('provider-auto-unpinned'), 'openai-chat')
 })
 
+test('Electron only syncs persistent reasoning for opted-in Responses models', async () => {
+  const astra = 'gpt-6.3-astra'
+  const older = 'gpt-6.2-astra'
+  const base = {
+    name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'secret',
+    models: [astra, older], activeModel: older,
+    modelCapabilities: { [astra]: { persistentReasoning: true }, [older]: { persistentReasoning: true } }
+  }
+  const client = new RustHarnessClient({
+    workspace: process.cwd(),
+    dataDir: path.join(os.tmpdir(), 'worldbase-rust-provider-sync-test'),
+    getProviders: () => ({
+      providers: [
+        { ...base, id: 'responses', apiProtocol: '', detectedApiProtocol: 'openai-responses' },
+        { ...base, id: 'chat', apiProtocol: 'openai-chat', detectedApiProtocol: 'openai-responses' },
+        { ...base, id: 'off', apiProtocol: 'openai-responses', modelCapabilities: {} }
+      ],
+      activeProviderId: 'responses'
+    }),
+    onEvent: () => {}
+  })
+  const saved = new Map()
+  client.request = async (method, params) => {
+    if (method === 'provider.list') return { providers: { providers: [] } }
+    if (method === 'provider.save') saved.set(params.provider.id, params.provider.models.map(model => model.persistentReasoning))
+    return {}
+  }
+  await client.syncProviderSettings()
+  assert.deepEqual(saved.get('responses'), [true, undefined])
+  assert.deepEqual(saved.get('chat'), [undefined, undefined])
+  assert.deepEqual(saved.get('off'), [undefined, undefined])
+})
+
 test('Rust facade promotes historical system and developer messages into run-scoped system sections', async () => {
   const runs = []
   const client = {

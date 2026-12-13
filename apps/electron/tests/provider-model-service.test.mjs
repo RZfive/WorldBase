@@ -149,3 +149,13 @@ test('normalizeModelCapabilities drops malformed effort fields and backfills ima
   assert.deepEqual(normalized.broken, { imageGeneration: false, imageEditing: false })
   assert.deepEqual(normalized.declared, { imageGeneration: false, imageEditing: false, reasoningEfforts: ['medium'] })
 })
+
+test('only the supported model persists a boolean opt-in for persistent reasoning', () => {
+  const astra = 'gpt-6.3-astra'
+  const older = 'gpt-6.2-astra'
+  const models = [astra, older]
+  const normalized = normalizeModelCapabilities({ [astra]: { persistentReasoning: true }, [older]: { persistentReasoning: true } }, models)
+  assert.equal(normalized[astra].persistentReasoning, true)
+  assert.equal(normalized[older].persistentReasoning, undefined)
+  assert.equal(normalizeModelCapabilities({ [astra]: { persistentReasoning: 'true' } }, models)[astra].persistentReasoning, undefined)
+})

@@ -207,6 +207,7 @@ interface AIProvider {
     defaultReasoningEffort?: string
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
     allowedReasoningEfforts?: string[]
+    persistentReasoning?: boolean
   }>
   videoAdapter?: import('../src/shared/generation-models.js').VideoGenerationAdapter
   audioAdapter?: import('../src/shared/generation-models.js').AudioGenerationAdapter

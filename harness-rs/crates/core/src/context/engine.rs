@@ -499,6 +499,7 @@ fn render_source_message(output: &mut String, message: &LlmMessage) {
             | ContentBlock::OpenAiReasoning { .. } => {
                 output.push_str("[provider-private reasoning omitted]")
             }
+            ContentBlock::OpenAiResponseId { .. } => {}
             ContentBlock::ToolUse {
                 id, name, input, ..
             } => {

@@ -280,6 +280,7 @@ export interface ProviderOption {
   baseUrl: string
   apiKey: string
   apiProtocol?: string
+  detectedApiProtocol?: string
   models: string[]
   modelContextWindows?: Record<string, number>
   modelCapabilities?: Record<string, GenerationCapabilities & {
@@ -290,6 +291,7 @@ export interface ProviderOption {
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
     /** Levels the user allows for this model (multi-pick in settings). */
     allowedReasoningEfforts?: string[]
+    persistentReasoning?: boolean
   }>
   activeModel: string
   enableThinking?: boolean

@@ -9,6 +9,7 @@ import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-stor
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
 import { languageModels } from '../../src/shared/generation-models.js'
+import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
 import type { AIProvidersConfig, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
@@ -1590,6 +1591,7 @@ export class RustHarnessClient {
     // Keep its shape deliberately explicit so new Electron-only fields do not
     // make provider.save fail deserialization.
     for (const provider of config.providers || []) {
+      const apiProtocol = provider.apiProtocol || provider.detectedApiProtocol || 'openai-chat'
       const models = (provider.models || []).map(model => {
         const pricing = resolveModelPricing(model, this.modelPricing)
         return {
@@ -1599,7 +1601,10 @@ export class RustHarnessClient {
           outputPrice: pricing?.outputPerMillion ?? 0,
           cacheReadPrice: pricing?.cacheReadPerMillion ?? 0,
           imageGeneration: provider.modelCapabilities?.[model]?.imageGeneration === true,
-          imageEditing: provider.modelCapabilities?.[model]?.imageEditing === true
+          imageEditing: provider.modelCapabilities?.[model]?.imageEditing === true,
+          ...(provider.modelCapabilities?.[model]?.persistentReasoning === true && supportsPersistentReasoning(model, apiProtocol)
+            ? { persistentReasoning: true }
+            : {})
         }
       })
       await this.request('provider.save', {
@@ -1610,7 +1615,7 @@ export class RustHarnessClient {
           apiKey: provider.apiKey,
           // Always send the concrete wire protocol: auto entries carry their
           // last probe result so the harness never guesses at runtime.
-          apiProtocol: provider.apiProtocol || provider.detectedApiProtocol || 'openai-chat',
+          apiProtocol,
           models,
           activeModel: provider.activeModel,
           temperature: normalizeTemperature(provider.temperature),

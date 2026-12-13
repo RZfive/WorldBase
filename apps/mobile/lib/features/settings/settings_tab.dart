@@ -406,7 +406,9 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final urlCtrl = TextEditingController(text: existing?.baseUrl ?? '');
     final keyCtrl = TextEditingController(text: existing?.apiKey ?? '');
-    var protocol = existing?.apiProtocol ?? '';
+    var protocol = existing?.apiProtocol == 'openai'
+        ? 'openai-chat'
+        : (existing?.apiProtocol ?? '');
     var enableThinking = existing?.enableThinking ?? false;
 
     // 模型编辑的持久控制器（与 models 下标一一对应）
@@ -490,9 +492,16 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
                         padding: EdgeInsets.symmetric(vertical: 5),
                         child: Text('auto', style: TextStyle(fontSize: 12)),
                       ),
-                      'openai': Padding(
+                      'openai-chat': Padding(
                         padding: EdgeInsets.symmetric(vertical: 5),
                         child: Text('OpenAI', style: TextStyle(fontSize: 12)),
+                      ),
+                      'openai-responses': Padding(
+                        padding: EdgeInsets.symmetric(vertical: 5),
+                        child: Text(
+                          'Responses',
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
                       'anthropic': Padding(
                         padding: EdgeInsets.symmetric(vertical: 5),
@@ -587,6 +596,7 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
                           outCtrls: outCtrls,
                           i: i,
                           activeModel: activeModel,
+                          protocol: protocol,
                           expandedIdx: expandedIdx,
                           onExpand: (idx) => setSheet(() => expandedIdx = idx),
                           onSetDefault: () => setSheet(
@@ -640,6 +650,11 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
                                         0,
                                     imageGeneration: models[i].imageGeneration,
                                     imageEditing: models[i].imageEditing,
+                                    persistentReasoning:
+                                        models[i].persistentReasoning &&
+                                        models[i].supportsPersistentReasoning(
+                                          protocol,
+                                        ),
                                   ),
                                 );
                               }
@@ -736,6 +751,7 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
     required List<TextEditingController> outCtrls,
     required int i,
     required String activeModel,
+    required String protocol,
     required int? expandedIdx,
     required ValueChanged<int?> onExpand,
     required VoidCallback onSetDefault,
@@ -878,6 +894,17 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
                   m.imageEditing,
                   (v) => setSheet(() => models[i].imageEditing = v),
                 ),
+                if (m.supportsPersistentReasoning(protocol)) ...[
+                  _capSwitch(
+                    '持续推理（Beta）',
+                    m.persistentReasoning,
+                    (value) => setSheet(() => m.persistentReasoning = value),
+                  ),
+                  Text(
+                    '对话开启思考后可用；替代固定推理强度，每轮最多 24 小时。',
+                    style: TextStyle(fontSize: 12, color: p.ink2),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 Row(
                   children: [

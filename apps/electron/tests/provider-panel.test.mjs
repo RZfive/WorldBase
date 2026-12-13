@@ -366,6 +366,52 @@ test('saves providers whose only declared models are embeddings', async t => {
   assert.equal(config.providers[0].activeModel, '')
 })
 
+test('persistent reasoning is an opt-in model setting only for Astra on Responses', async t => {
+  const fixture = rendererFixture(t)
+  const astra = 'gpt-6.3-astra'
+  const older = 'gpt-6.2-astra'
+  let config = {
+    providers: [{
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: '',
+      apiProtocol: '', detectedApiProtocol: 'openai-responses',
+      models: [astra, older], activeModel: astra, enableThinking: true,
+      modelCapabilities: { [astra]: { allowedReasoningEfforts: ['medium', 'high'] } }
+    }],
+    activeProviderId: 'openai',
+    enabledProviderIds: ['openai']
+  }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {}
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startEdit()
+  assert.equal(state.canUsePersistentReasoning(state.editDraft, astra), true)
+  assert.equal(state.canUsePersistentReasoning(state.editDraft, older), false)
+  assert.equal(state.getModelCapabilities(state.editDraft, astra).persistentReasoning, undefined)
+  state.editDraft.apiProtocol = 'openai-chat'
+  state.updateModelPersistentReasoning(astra, true)
+  assert.equal(state.getModelCapabilities(state.editDraft, astra).persistentReasoning, undefined)
+
+  state.editDraft.apiProtocol = 'openai-responses'
+  state.updateModelPersistentReasoning(astra, true)
+  state.updateModelPersistentReasoning(older, true)
+  await state.saveEdit()
+  assert.equal(config.providers[0].modelCapabilities[astra].persistentReasoning, true)
+  assert.deepEqual(config.providers[0].modelCapabilities[astra].allowedReasoningEfforts, ['medium', 'high'])
+  assert.equal(config.providers[0].modelCapabilities[older].persistentReasoning, undefined)
+
+  await state.loadSettings()
+  state.startEdit()
+  assert.equal(state.getModelCapabilities(state.editDraft, astra).persistentReasoning, true)
+  state.updateModelPersistentReasoning(astra, false)
+  await state.saveEdit()
+  assert.equal(config.providers[0].modelCapabilities[astra].persistentReasoning, undefined)
+})
+
 test('only video models offer the video reference input chip and both toggle states survive reopening', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const fixture = rendererFixture(t)

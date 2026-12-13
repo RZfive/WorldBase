@@ -44,7 +44,9 @@ pub use entry::{
 };
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAIProvider;
-pub use openai_responses::OpenAIResponsesProvider;
+pub use openai_responses::{
+    supports_persistent_reasoning, OpenAIResponsesProvider, PERSISTENT_REASONING_DEADLINE,
+};
 pub use remote_models::{fetch_remote_catalog, fetch_remote_models, parse_remote_models};
 
 /// 消息内容块（对齐 Anthropic content blocks / OpenAI tool 消息）。
@@ -73,6 +75,9 @@ pub enum ContentBlock {
     },
     OpenAiReasoning {
         text: String,
+    },
+    OpenAiResponseId {
+        id: String,
     },
     ToolUse {
         id: String,
@@ -166,6 +171,7 @@ pub struct ChatOptions {
     /// before adding any provider-specific reasoning parameter.
     pub enable_thinking: bool,
     pub reasoning_effort: Option<String>,
+    pub persistent_reasoning: bool,
     /// System-prompt tail that may legitimately differ between runs (e.g.
     /// per-run memory recall). The `system` argument still carries the full
     /// text including this tail; providers that support prompt caching keep

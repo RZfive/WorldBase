@@ -539,6 +539,8 @@ pub struct ModelInfo {
     /// 该模型支持图片编辑（参考图输入）。
     #[serde(default)]
     pub image_editing: bool,
+    #[serde(default)]
+    pub persistent_reasoning: bool,
 }
 
 /// 供应商集合（settings."providers"）。

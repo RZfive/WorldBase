@@ -1,4 +1,4 @@
-import { REASONING_EFFORT_ORDER } from '../../shared/reasoning-effort.js'
+import { isPersistentReasoningModel, REASONING_EFFORT_ORDER } from '../../shared/reasoning-effort.js'
 import type { GenerationCapabilities } from '../../shared/generation-models.js'
 
 /**
@@ -14,6 +14,7 @@ export interface ModelCapabilityEntry extends GenerationCapabilities {
   /** Levels the user allows for this model (multi-pick in settings).
    *  Absent/empty = all levels allowed. */
   allowedReasoningEfforts?: string[]
+  persistentReasoning?: boolean
 }
 
 /** Keep non-empty string arrays; anything else (or an empty list) is dropped. */
@@ -58,6 +59,7 @@ export function normalizeModelCapabilities (
     }
     const allowedReasoningEfforts = normalizeStringArray(raw.allowedReasoningEfforts)
     if (allowedReasoningEfforts) entry.allowedReasoningEfforts = allowedReasoningEfforts
+    if (raw.persistentReasoning === true && isPersistentReasoningModel(model)) entry.persistentReasoning = true
     normalized[model] = entry
   }
 

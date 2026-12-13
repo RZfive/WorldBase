@@ -764,6 +764,7 @@ interface AIProviderConfig {
     reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
     /** Levels the user allows for this model (multi-pick in settings). */
     allowedReasoningEfforts?: string[]
+    persistentReasoning?: boolean
   }>
   videoAdapter?: import('./shared/generation-models.js').VideoGenerationAdapter
   audioAdapter?: import('./shared/generation-models.js').AudioGenerationAdapter

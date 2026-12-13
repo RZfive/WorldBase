@@ -272,7 +272,8 @@ impl TrackBExtractor {
                             ContentBlock::Text { .. }
                             | ContentBlock::Thinking { .. }
                             | ContentBlock::RedactedThinking { .. }
-                            | ContentBlock::OpenAiReasoning { .. } => {}
+                            | ContentBlock::OpenAiReasoning { .. }
+                            | ContentBlock::OpenAiResponseId { .. } => {}
                             _ => bail!("provider returned non-text content for Track B"),
                         }
                     }
