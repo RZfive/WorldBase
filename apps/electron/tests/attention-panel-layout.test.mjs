@@ -390,3 +390,52 @@ test('group settings stay mounted on their own state and open as a drawer under 
   // Square along its top edge: it meets the title row as a flush panel, not a card.
   assert.doesNotMatch(cssRule(localSettings, '.local-group-settings-drawer'), /border-top-left-radius/)
 })
+
+test('live chat sends a correction once, keeps Stop independent and protects newer drafts', async t => {
+  const fixture = rendererFixture(t)
+  const calls = []
+  const reply = Promise.withResolvers()
+  fixture.window.electronAPI = {
+    steerChatStream (...args) {
+      calls.push(args)
+      return reply.promise
+    }
+  }
+  const props = {
+    modelValue: '改成中文', conversationId: 'a', activeStreamSessionId: 'stream-a',
+    isLoading: true, pendingImages: [], pendingFiles: [], isUploadingFiles: false,
+    uploadFeedback: '', workspaceVisible: false, authMode: 'strict', planModeActive: false,
+    onStop: () => calls.push('stop'), onSend: () => calls.push('send'),
+    'onUpdate:modelValue': value => calls.push(['draft', value])
+  }
+  const composer = fixture.mount(ChatInput, props)
+  const enter = { key: 'Enter', preventDefault () {} }
+  assert.equal(composer.state.showSteerButton, true)
+  composer.state.handleKeydown({ ...enter, shiftKey: true })
+  composer.state.handleKeydown({ ...enter, isComposing: true })
+  composer.state.handleKeydown(enter)
+  composer.state.submitComposer()
+  composer.state.handlePrimaryAction()
+  assert.deepEqual(calls, [['stream-a', '改成中文'], 'stop'])
+  composer.props.modelValue = '下一条'
+  reply.resolve({ queued: true })
+  await flush()
+  assert.equal(composer.state.injectFeedback, 'sent')
+  assert.equal(calls.length, 2)
+  composer.state.submitComposer()
+  await flush()
+  assert.deepEqual(calls.slice(2), [['stream-a', '下一条'], ['draft', '']])
+
+  fixture.window.electronAPI.steerChatStream = async () => ({ queued: false })
+  composer.state.submitComposer()
+  await flush()
+  assert.equal(composer.state.injectFeedback, 'failed')
+  assert.equal(calls.length, 4)
+  fixture.window.electronAPI.steerChatStream = async () => ({ queued: true })
+  composer.state.submitComposer()
+  composer.props.conversationId = 'b'
+  composer.props.activeStreamSessionId = 'stream-b'
+  await flush()
+  assert.equal(calls.length, 4)
+  assert.equal(composer.state.injectFeedback, 'idle')
+})

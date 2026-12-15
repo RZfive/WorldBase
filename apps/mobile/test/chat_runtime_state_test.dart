@@ -18,6 +18,52 @@ EventFrame _frame(
 }
 
 void main() {
+  test('steering splits the response and keeps the same background run', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final controller = container.read(chatProvider.notifier);
+    controller.restoreConversationForTesting('a', [
+      UiMessage(id: 'pending', role: 'assistant', streaming: true),
+    ], select: true);
+    controller.restoreConversationForTesting('b', [
+      UiMessage(id: 'b', role: 'user', text: '另一会话'),
+    ]);
+    controller.startConversationRunForTesting('a', 'run');
+    expect(controller.activeStreamId, 'run');
+    controller.handleFrameForTesting(
+      _frame('run', 1, 'assistant_message', {'content': 'Original'}),
+    );
+    controller.selectConversationForTesting('b');
+    expect(controller.activeStreamId, isNull);
+    controller.handleFrameForTesting(
+      _frame('run', 2, 'steered', {'content': '改成中文'}),
+    );
+    controller.handleFrameForTesting(
+      _frame('run', 3, 'steered', {'content': '只写一段'}),
+    );
+    expect(container.read(chatProvider).single.text, '另一会话');
+    controller.selectConversationForTesting('a');
+    expect(controller.activeStreamId, 'run');
+    controller.handleFrameForTesting(_frame('run', 4, 'reset', {}));
+    controller.handleFrameForTesting(
+      _frame('run', 5, 'delta', {'text': '新答案'}),
+    );
+    controller.handleFrameForTesting(_frame('run', 6, 'done', {}));
+    controller.handleFrameForTesting(
+      _frame('run', 7, 'steered', {'content': '忽略'}),
+    );
+    final messages = container.read(chatProvider);
+    expect(messages.map((m) => m.text), ['Original', '改成中文', '只写一段', '新答案']);
+    expect(messages.map((m) => m.role), [
+      'assistant',
+      'user',
+      'user',
+      'assistant',
+    ]);
+    expect(messages.any((m) => m.streaming), isFalse);
+    expect(controller.activeStreamId, isNull);
+  });
+
   test('background conversation keeps streaming while another is visible', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);

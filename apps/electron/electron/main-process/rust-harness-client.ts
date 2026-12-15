@@ -1100,6 +1100,13 @@ export class RustHarnessClient {
     }
   }
 
+  async steerSession (sessionId: string, text: string): Promise<boolean> {
+    const streamId = this.sessionToStream.get(sessionId)
+    if (!streamId || this.nativeGroups.has(sessionId) || this.stopRequested.has(sessionId) || !text.trim()) return false
+    const result = await this.callRunning<{ queued: boolean }>('chat.steer', { streamId, text: text.trim() })
+    return result.queued === true
+  }
+
   async stopSession (sessionId: string): Promise<boolean> {
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId) {

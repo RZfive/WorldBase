@@ -126,5 +126,8 @@ Android 与 iOS 交叉编译统一通过 `scripts/build_rust_android.sh` 和
 4. `chat.send` 后事件以 `method:"event"` 通知下行，`seq` 单调递增；断线重连后
    `chat.resume {streamId, afterSeq}` 续传。
 5. `permission_request` 事件弹出确认 UI，宿主以 `chat.respond {requestId, allow}` 应答；`host_request` 使用 `host.respond`。
+6. 单人对话运行中可发送 `chat.steer {streamId, text}` 补充或纠正要求。每条仅支持纯文本，最多 64 KiB，最多排队 32 条。
+   返回 `{queued: true}` 表示已入队，收到同一流的 `steered {content}` 事件后再按顺序显示用户消息。若未入队，保留草稿。
+   模型生成中会保留已输出的文字并按新要求继续。已开始的工具会先执行完，尚未执行的旧调用会跳过。
 
 迁移映射详见 [docs/project-structure.md](docs/project-structure.md)；架构决策详见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)。

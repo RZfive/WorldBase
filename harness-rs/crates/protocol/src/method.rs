@@ -16,6 +16,7 @@ pub const CONVERSATION_DELETE: &str = "conversation.delete";
 pub const CONVERSATION_RENAME: &str = "conversation.rename";
 
 pub const CHAT_SEND: &str = "chat.send";
+pub const CHAT_STEER: &str = "chat.steer";
 pub const CHAT_RESUME: &str = "chat.resume";
 pub const CHAT_ABORT: &str = "chat.abort";
 /// 宿主应答权限询问。
@@ -350,6 +351,7 @@ pub const ALL_METHODS: &[&str] = &[
     CONVERSATION_DELETE,
     CONVERSATION_RENAME,
     CHAT_SEND,
+    CHAT_STEER,
     CHAT_RESUME,
     CHAT_ABORT,
     CHAT_RESPOND,

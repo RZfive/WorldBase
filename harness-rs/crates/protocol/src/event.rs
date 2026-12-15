@@ -30,6 +30,8 @@ pub enum EventKind {
     Start { model: String },
     /// 用户消息已落库。
     UserMessage { content: String },
+    /// A mid-run user message was committed, after any preceding tool results.
+    Steered { content: String },
     /// 文本增量。
     Delta { text: String },
     /// Provider reasoning/thinking content. Kept separate from assistant text
@@ -136,6 +138,7 @@ impl EventKind {
         match self {
             EventKind::Start { .. } => "start",
             EventKind::UserMessage { .. } => "user_message",
+            EventKind::Steered { .. } => "steered",
             EventKind::Delta { .. } => "delta",
             EventKind::ThinkingDelta { .. } => "thinking_delta",
             EventKind::Reset => "reset",

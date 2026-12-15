@@ -22,7 +22,56 @@ class _TestConversationsNotifier extends ConversationsNotifier {
   Future<List<ConversationMeta>> build() async => const [];
 }
 
+class _SteeringChat extends ChatController {
+  final sent = <String>[];
+
+  @override
+  Future<bool> steer(String text) async {
+    sent.add(text);
+    return sent.length > 1;
+  }
+}
+
 void main() {
+  testWidgets('a running chat can send a correction and retain a failed draft', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final chat = _SteeringChat();
+    final container = ProviderContainer(
+      retry: (_, _) => null,
+      overrides: [chatProvider.overrideWith(() => chat)],
+    );
+    addTearDown(container.dispose);
+    container.read(chatProvider.notifier);
+    chat.restoreConversationForTesting('a', [
+      UiMessage(id: 'pending', role: 'assistant', streaming: true),
+    ], select: true);
+    chat.startConversationRunForTesting('a', 'stream-a');
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(theme: buildIosTheme(), home: const ChatTab()),
+      ),
+    );
+    await tester.pump();
+    expect(find.byIcon(CupertinoIcons.stop_fill), findsOneWidget);
+    expect(find.text('补充信息或纠正方向…'), findsOneWidget);
+    await tester.enterText(find.byType(CupertinoTextField), '改成中文');
+    await tester.tap(find.byType(DawnSendButton));
+    await tester.pump();
+    expect(find.text('改成中文'), findsOneWidget);
+    expect(find.text('补充说明未发送，内容已保留。'), findsOneWidget);
+    await tester.tap(find.byType(DawnSendButton));
+    await tester.pump();
+    expect(chat.sent, ['改成中文', '改成中文']);
+    expect(find.text('改成中文'), findsNothing);
+    expect(chat.activeStreamId, 'stream-a');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('chat home stays clean and drawer fits a narrow screen', (
     tester,
   ) async {

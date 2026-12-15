@@ -1847,6 +1847,7 @@ export function setupIPC (): void {
     // Register before any asynchronous context resolution so a stop request
     // arriving immediately after invocation can always find this stream.
     const activeSession = {
+      senderId: sender.id,
       abortController,
       authMode: authModeRef
     }
@@ -1882,6 +1883,7 @@ export function setupIPC (): void {
     const rustHarness = await startSelectedRustHarness()
     const conversationTitle = getConversationTitleFromMessages(messages)
     const executedToolNames: string[] = []
+    const userMessages = [getLastUserMessageText(messages)]
     const aiLogger = executionPreferences.enableAiLogging && aiLogStore && conversationId
       ? aiLogStore.createSessionLogger({
           conversationId,
@@ -2147,6 +2149,7 @@ export function setupIPC (): void {
         // Rust is the only execution backend.
         const stream = rustHarness.chatStream(messages, onProgress, requestOptions)
         for await (const streamEvent of stream) {
+          if (streamEvent.type === 'steered') userMessages.push(streamEvent.content)
           if (streamEvent.type === 'tool_start' && streamEvent.name) {
             executedToolNames.push(streamEvent.name)
           }
@@ -2162,7 +2165,7 @@ export function setupIPC (): void {
                 await mainState.rustHarness.ingestMemory({
                   agent: runtimeContext.agent,
                   scopes: runtimeContext.memoryScopes,
-                  userMessages: [getLastUserMessageText(messages)],
+                  userMessages,
                   finalAssistantText: getMessageText(streamEvent.message.content),
                   toolNames: executedToolNames,
                   targetProjectId: runtimeContext.effectiveTargetProjectId,
@@ -2225,6 +2228,13 @@ export function setupIPC (): void {
       return { ok: true, updated: false }
     }
     return { ok: true, updated: true }
+  })
+
+  ipcMain.handle('ai:steer', async (event: IpcMainInvokeEvent, sessionId: string, text: string) => {
+    const session = activeChatSessions.get(sessionId)
+    if (!session || session.senderId !== event.sender.id || session.abortController.signal.aborted ||
+        typeof text !== 'string' || !text.trim()) return { queued: false }
+    return { queued: await mainState.rustHarness?.steerSession(sessionId, text) === true }
   })
 
   // R5 · Inject a user clarification into a running group deliberation.

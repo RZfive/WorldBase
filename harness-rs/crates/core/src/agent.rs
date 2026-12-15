@@ -6,7 +6,7 @@ use crate::context::{
     CompactionCheckpoint, CompactionVersion, RecentWindow, RunStateLedger, TokenBudget,
     TokenEstimator,
 };
-use crate::hub::{Hub, RunHandle};
+use crate::hub::{ChatSteering, Hub, RunHandle};
 use crate::subagents::{CoreSubagentRuntime, MAX_SUBAGENT_NESTING_DEPTH};
 use crate::tool_scheduler::{into_call_order, schedule_tool_calls, ScheduledCall};
 use anyhow::Result;
@@ -6782,6 +6782,12 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
         anyhow::ensure!(path.is_dir(), "folder workspace is not a directory");
         context.workspace_root = Some(path.to_string_lossy().into_owned());
     }
+    // Caller-owned streams (group members and subagents) have separate routing.
+    let steering = if stream_id.is_none() && group_collaboration.is_none() {
+        Arc::new(ChatSteering::open())
+    } else {
+        Default::default()
+    };
     let stream_id = stream_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let channel = hub.register_stream(&stream_id);
     let abort = CancellationToken::new();
@@ -6800,6 +6806,7 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
         RunHandle {
             conversation_id: conversation_id.clone(),
             abort: abort.clone(),
+            steering,
             capabilities,
             interactive,
             agent_id,
@@ -6997,6 +7004,7 @@ async fn prepare_scheduled_run(
         RunHandle {
             conversation_id: conv.id.clone(),
             abort: CancellationToken::new(),
+            steering: Default::default(),
             capabilities: Capabilities::desktop(),
             interactive: false,
             agent_id: None,
@@ -7964,6 +7972,7 @@ async fn execute_tool_for_run(
     auto_approve: bool,
     stream_id: &str,
     abort: &CancellationToken,
+    steering: &ChatSteering,
     tool_input_errors: &std::collections::HashMap<String, String>,
     call_id: String,
     name: String,
@@ -7973,7 +7982,11 @@ async fn execute_tool_for_run(
     let started = std::time::Instant::now();
     let tool = tools.iter().find(|tool| tool.name() == name);
     let custom_tool = custom_tools.iter().find(|tool| tool.name == name);
-    let exec_result = if let Some(error) = tool_input_errors.get(&call_id) {
+    let exec_result = if steering.has_pending() {
+        Err(anyhow::anyhow!(
+            "Skipped because the user updated the request"
+        ))
+    } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
     } else if !services.is_tool_allowed_in_plan_mode(&name) {
         Err(anyhow::anyhow!(
@@ -8013,6 +8026,11 @@ async fn execute_tool_for_run(
         .await;
         if abort.is_cancelled() {
             Err(anyhow::anyhow!("tool execution aborted: {name}"))
+        } else if steering.has_pending() {
+            // A correction may have arrived while permission was pending.
+            Err(anyhow::anyhow!(
+                "Skipped because the user updated the request"
+            ))
         } else if allowed {
             match tool {
                 Some(tool) => {
@@ -8095,6 +8113,7 @@ async fn run_chat_inner(
     let (
         caps,
         interactive,
+        steering,
         req_agent_id,
         req_provider_id,
         req_model,
@@ -8110,6 +8129,7 @@ async fn run_chat_inner(
             (
                 run.capabilities.clone(),
                 run.interactive,
+                run.steering.clone(),
                 run.agent_id.clone(),
                 run.provider_id.clone(),
                 run.model.clone(),
@@ -8122,6 +8142,7 @@ async fn run_chat_inner(
             (
                 Capabilities::desktop(),
                 false,
+                Default::default(),
                 None,
                 None,
                 None,
@@ -8489,6 +8510,7 @@ async fn run_chat_inner(
     let mut logical_step = 0u64;
     let mut completed_turns = 0usize;
     let mut last_compaction_turn: Option<usize> = None;
+    let mut interrupted_text = String::new();
     'agent_loop: loop {
         if abort.is_cancelled() {
             publish(
@@ -8535,6 +8557,58 @@ async fn run_chat_inner(
             .await;
             result = Ok(message);
             break;
+        }
+        // Only insert user messages at a complete tool-call/result boundary.
+        // Retain visible text the user may be referring to, never unfinished
+        // tool arguments or private reasoning from an interrupted request.
+        let corrections = steering.drain();
+        if !corrections.is_empty() {
+            finish_task_state.nudge_count = 0;
+            last_iteration_fingerprint = None;
+            duplicate_iterations = 0;
+            logical_step = logical_step.saturating_add(1);
+            let partial = std::mem::take(&mut interrupted_text);
+            let preceding = (!partial.trim().is_empty()).then_some((Role::Assistant, partial));
+            for (role, content) in preceding
+                .into_iter()
+                .chain(corrections.into_iter().map(|text| (Role::User, text)))
+            {
+                let user = role == Role::User;
+                let record = ChatMessage {
+                    id: 0,
+                    role,
+                    content: content.clone(),
+                    parts: vec![],
+                    tool_calls: vec![],
+                    tool_results: vec![],
+                    created_at: None,
+                };
+                if let Err(error) = hub.store.append_message(&conversation_id, &record) {
+                    let message = format!("persist chat correction: {error}");
+                    publish(
+                        &hub,
+                        &channel,
+                        &stream_id,
+                        EventKind::Error {
+                            message: message.clone(),
+                        },
+                    )
+                    .await;
+                    result = Err(anyhow::anyhow!(message));
+                    break 'agent_loop;
+                }
+                llm_messages.push(LlmMessage::text(
+                    if user {
+                        LlmRole::User
+                    } else {
+                        LlmRole::Assistant
+                    },
+                    content.clone(),
+                ));
+                if user {
+                    publish(&hub, &channel, &stream_id, EventKind::Steered { content }).await;
+                }
+            }
         }
         // Sync any mid-run folder workspace binding (from chat.setWorkspaceRoot,
         // e.g. after open_workspace_tab(kind="folder")) before refreshing the
@@ -9018,8 +9092,12 @@ async fn run_chat_inner(
         } else {
             MAX_STREAM_RETRIES
         };
-        for attempt in 1..=stream_attempts {
+        let correction = steering.wait();
+        tokio::pin!(correction);
+        let mut partial = String::new();
+        'attempts: for attempt in 1..=stream_attempts {
             if attempt > 1 {
+                partial.clear();
                 if abort.is_cancelled() {
                     break;
                 }
@@ -9039,6 +9117,7 @@ async fn run_chat_inner(
                 tokio::select! {
                     biased;
                     _ = abort.cancelled() => break,
+                    _ = &mut correction => break,
                     _ = tokio::time::sleep(backoff) => {},
                 }
                 if abort.is_cancelled() {
@@ -9049,6 +9128,7 @@ async fn run_chat_inner(
             let stream_result = tokio::select! {
                 biased;
                 _ = abort.cancelled() => None,
+                _ = &mut correction => None,
                 result = provider.chat_stream(
                     Some(&system),
                     request_messages.clone(),
@@ -9091,6 +9171,7 @@ async fn run_chat_inner(
                 let chunk = tokio::select! {
                     biased;
                     _ = abort.cancelled() => break,
+                    _ = &mut correction => break 'attempts,
                     chunk = stream.next() => chunk,
                 };
                 let Some(chunk) = chunk else {
@@ -9099,6 +9180,7 @@ async fn run_chat_inner(
                 };
                 match chunk {
                     Ok(StreamChunk::TextDelta(text)) => {
+                        partial.push_str(&text);
                         publish(&hub, &channel, &stream_id, EventKind::Delta { text }).await;
                     }
                     Ok(StreamChunk::ThinkingDelta(text)) => {
@@ -9190,6 +9272,9 @@ async fn run_chat_inner(
 
         if abort.is_cancelled() {
             stream_error = None;
+        } else if steering.has_pending() {
+            interrupted_text = partial;
+            continue;
         }
         if let Some(err) = stream_error {
             if !persistent_reasoning && worldbase_providers::is_context_overflow_error(&err) {
@@ -9462,6 +9547,10 @@ async fn run_chat_inner(
                     continue;
                 }
             }
+            if !steering.try_finish() {
+                interrupted_text = partial;
+                continue;
+            }
             let mut finish_content =
                 build_finish_task_message(finish_input, &assistant_msg.text_view());
             if finish_content.trim().is_empty() {
@@ -9575,6 +9664,10 @@ async fn run_chat_inner(
                 EventKind::Notice { text: text.into() },
             )
             .await;
+            if !steering.try_finish() {
+                llm_messages.push(assistant_msg);
+                continue;
+            }
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
             result = Ok(assistant_content);
             break;
@@ -9617,6 +9710,10 @@ async fn run_chat_inner(
             if finish_task_state.should_nudge() {
                 llm_messages.push(assistant_msg);
                 finish_task_state.record_missing_finish();
+                continue;
+            }
+            if !steering.try_finish() {
+                llm_messages.push(assistant_msg);
                 continue;
             }
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
@@ -9694,6 +9791,7 @@ async fn run_chat_inner(
                 let custom_tools = &custom_tools;
                 let stream_id = &stream_id;
                 let abort = &abort;
+                let steering = &steering;
                 let tool_input_errors = &tool_input_errors;
                 let tool_result_storage_dir = &tool_result_storage_dir;
                 async move {
@@ -9706,6 +9804,7 @@ async fn run_chat_inner(
                         auto_approve,
                         stream_id,
                         abort,
+                        steering,
                         tool_input_errors,
                         call.call_id,
                         call.name,
@@ -9928,7 +10027,7 @@ async fn run_chat_inner(
             last_iteration_fingerprint = Some(fingerprint);
             duplicate_iterations = 1;
         }
-        if duplicate_iterations >= MAX_DUPLICATE_ITERATIONS {
+        if duplicate_iterations >= MAX_DUPLICATE_ITERATIONS && steering.try_finish() {
             let message = format!(
                 "agent repeated the same tool calls and results for {duplicate_iterations} consecutive iterations"
             );

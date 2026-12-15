@@ -1083,6 +1083,8 @@ const enUS: MessageSchema = {
     groupInjectionTargetAll: 'All members',
     groupInjectPlaceholder: "Press Enter to send a clarification or {'@'}mention someone…",
     groupInjectSent: 'Clarification sent',
+    steerPlaceholder: 'Press Enter to add details or change direction…',
+    steerSend: 'Send clarification',
     roomInviteLocalAgent: 'Invite local Agent',
     roomInviteLocalAgentHint: "Add multiple Workers from the same CLI. Each role has its own session and can be assigned work with a mention.",
     roomWorkerRole: 'Role name',

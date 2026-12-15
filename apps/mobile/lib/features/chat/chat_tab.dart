@@ -39,7 +39,8 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   final List<ChatAttachment> _pendingAttachments = [];
   bool _advancedExpanded = false;
   bool _isImportingAttachments = false;
-  String? _attachmentError;
+  bool _submitting = false;
+  String? _composerError;
 
   static const _reasoningLevels = ['low', 'medium', 'high', 'max'];
   static const _reasoningLabels = {
@@ -93,18 +94,41 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     Navigator.of(context).push(cupertinoRoute(const DailySuggestionsPage()));
   }
 
-  Future<void> _send([String? preset]) async {
-    final text = (preset ?? _inputCtrl.text).trim();
+  Future<void> _send() async {
+    if (_submitting || _isImportingAttachments) return;
+    final draft = _inputCtrl.text;
+    final text = draft.trim();
     if (text.isEmpty && _pendingAttachments.isEmpty) return;
+    final chat = ref.read(chatProvider.notifier);
+    final conversationId = ref.read(currentConversationProvider)?.id;
+    final steering = chat.busy;
+    if (steering &&
+        (chat.activeStreamId == null || _pendingAttachments.isNotEmpty)) {
+      return;
+    }
     final attachments = [..._pendingAttachments];
-    final sent = await ref
-        .read(chatProvider.notifier)
-        .send(text, attachments: attachments);
-    if (!sent || !mounted) return;
-    _inputCtrl.clear();
+    _submitting = true;
+    final bool sent;
+    try {
+      sent = steering
+          ? await chat.steer(text)
+          : await chat.send(text, attachments: attachments);
+    } finally {
+      _submitting = false;
+    }
+    if (!mounted ||
+        (conversationId != null &&
+            conversationId != ref.read(currentConversationProvider)?.id)) {
+      return;
+    }
+    if (!sent) {
+      if (steering) setState(() => _composerError = '补充说明未发送，内容已保留。');
+      return;
+    }
+    if (_inputCtrl.text == draft) _inputCtrl.clear();
     setState(() {
       _pendingAttachments.clear();
-      _attachmentError = null;
+      _composerError = null;
     });
   }
 
@@ -133,7 +157,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     if (mounted) {
       setState(() {
         _pendingAttachments.clear();
-        _attachmentError = null;
+        _composerError = null;
       });
     }
   }
@@ -142,7 +166,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
     if (_isImportingAttachments || ref.read(chatProvider.notifier).busy) return;
     setState(() {
       _isImportingAttachments = true;
-      _attachmentError = null;
+      _composerError = null;
     });
     final imported = <ChatAttachment>[];
     final errors = <String>[];
@@ -165,7 +189,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
       if (mounted) {
         setState(() {
           _pendingAttachments.addAll(imported);
-          _attachmentError = errors.isEmpty ? null : errors.join('\n');
+          _composerError = errors.isEmpty ? null : errors.join('\n');
           _isImportingAttachments = false;
         });
       }
@@ -250,7 +274,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   void _removeAttachment(String id) {
     setState(() {
       _pendingAttachments.removeWhere((item) => item.id == id);
-      if (_pendingAttachments.isEmpty) _attachmentError = null;
+      if (_pendingAttachments.isEmpty) _composerError = null;
     });
   }
 
@@ -274,7 +298,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                       bottomInset:
                           128 +
                           (_pendingAttachments.isEmpty ? 0 : 76) +
-                          ((_attachmentError != null || _isImportingAttachments)
+                          ((_composerError != null || _isImportingAttachments)
                               ? 34
                               : 0),
                       onPick: _pickSuggestion,
@@ -308,7 +332,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   Widget _buildMessageList(List<UiMessage> messages) {
     final topPad = MediaQuery.paddingOf(context).top + 54;
     final attachmentDockHeight = _pendingAttachments.isEmpty ? 0.0 : 76.0;
-    final feedbackHeight = (_attachmentError != null || _isImportingAttachments)
+    final feedbackHeight = (_composerError != null || _isImportingAttachments)
         ? 34.0
         : 0.0;
     return ListView.builder(
@@ -371,7 +395,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
               ),
               const SizedBox(height: 6),
             ],
-            if (_isImportingAttachments || _attachmentError != null) ...[
+            if (_isImportingAttachments || _composerError != null) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
                 child: Row(
@@ -391,7 +415,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        _isImportingAttachments ? '正在读取附件…' : _attachmentError!,
+                        _isImportingAttachments ? '正在读取附件…' : _composerError!,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -556,7 +580,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                   child: CupertinoTextField(
                     controller: _inputCtrl,
                     focusNode: _inputFocus,
-                    placeholder: '问点什么…',
+                    placeholder: busy ? '补充信息或纠正方向…' : '问点什么…',
                     placeholderStyle: TextStyle(fontSize: 15, color: p.ink3),
                     style: TextStyle(fontSize: 15, color: p.ink),
                     padding: const EdgeInsets.symmetric(
@@ -570,7 +594,7 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                if (busy)
+                if (busy) ...[
                   GestureDetector(
                     onTap: () => ref.read(chatProvider.notifier).abort(),
                     child: Container(
@@ -587,9 +611,16 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                         color: iosRed,
                       ),
                     ),
-                  )
-                else
-                  DawnSendButton(onTap: _send),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                if (!busy ||
+                    ref.read(chatProvider.notifier).activeStreamId != null)
+                  Semantics(
+                    button: true,
+                    label: busy ? '发送补充说明' : '发送',
+                    child: DawnSendButton(onTap: _send),
+                  ),
               ],
             ),
           ],

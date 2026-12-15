@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileText, Quote, X } from '@lucide/vue'
+import { FileText, Quote, Send, X } from '@lucide/vue'
 import { useComposerCaret } from './useComposerCaret'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -81,6 +81,8 @@ const props = defineProps<{
   activeSkillIds?: Set<string>
   showSkillPicker?: boolean
   selectedGroupId?: string
+  conversationId?: string | null
+  activeStreamSessionId?: string
   activeGroupSessionId?: string
   groupMentionHints?: GroupMentionHint[]
   isGroupConversation?: boolean
@@ -142,7 +144,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value
+const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || hasMultilineDraft.value
   || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
@@ -231,8 +233,15 @@ const pendingSelection = ref<{ start: number; end: number } | null>(null)
 const injectFeedback = ref<'idle' | 'sent' | 'failed'>('idle')
 const isInjecting = ref(false)
 let injectFeedbackTimer: ReturnType<typeof setTimeout> | null = null
-const canInject = computed(() => Boolean(props.isGroupConversation && props.selectedGroupId && props.activeGroupSessionId && props.isLoading))
+const canSteer = computed(() => Boolean(props.isLoading && props.activeStreamSessionId &&
+  !props.isGroupConversation && !props.onlineGroupMode && window.electronAPI?.steerChatStream))
+const canInject = computed(() => canSteer.value || Boolean(props.isGroupConversation && props.selectedGroupId && props.activeGroupSessionId && props.isLoading))
+watch(() => props.conversationId, () => {
+  clearInjectFeedbackTimer()
+  injectFeedback.value = 'idle'
+})
 const messagePlaceholder = computed(() => {
+  if (canSteer.value) return t('chatUi.steerPlaceholder')
   if (canInject.value) return t('chatUi.groupInjectPlaceholder')
   if (props.onlineGroupMode) return t('onlineGroups.messagePlaceholder')
   if (props.isGroupConversation) return t('chatUi.roomMessagePlaceholder')
@@ -358,9 +367,10 @@ const hasDraftContent = computed(() => {
   return props.modelValue.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
 })
 watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
-const canSubmit = computed(() => canCompose.value && (canInject.value
-  ? !isInjecting.value && Boolean(plainDraftText.value.trim())
+const canSubmit = computed(() => canCompose.value && !isInjecting.value && (canInject.value
+  ? Boolean(plainDraftText.value.trim())
   : hasDraftContent.value))
+const showSteerButton = computed(() => canSteer.value && Boolean(plainDraftText.value.trim()))
 const primaryActionLabel = computed(() => t(props.isLoading
   ? 'chatUi.stopGenerating'
   : props.isSending ? 'onlineGroups.sending'
@@ -381,20 +391,28 @@ function scheduleInjectFeedbackReset (delay: number): void {
   }, delay)
 }
 
-async function submitGroupInjection (): Promise<void> {
+async function submitInjection (): Promise<void> {
   if (isInjecting.value) return
+  const conversationId = props.conversationId
   const groupId = props.selectedGroupId
-  const sessionId = props.activeGroupSessionId
+  const steer = canSteer.value
+  const sessionId = steer ? props.activeStreamSessionId : props.activeGroupSessionId
   const draft = props.modelValue
   const content = plainDraftText.value.trim()
-  if (!sessionId || !groupId || !content) return
-  if (!window.electronAPI?.injectGroupClarification) return
+  if (!sessionId || !content || !window.electronAPI) return
+  const stillCurrent = () => {
+    const current = steer ? props.activeStreamSessionId : props.activeGroupSessionId
+    return props.conversationId === conversationId && groupId === props.selectedGroupId && (!current || current === sessionId)
+  }
   isInjecting.value = true
+  clearInjectFeedbackTimer()
   injectFeedback.value = 'idle'
   try {
-    const result = await window.electronAPI.injectGroupClarification(sessionId, groupId, content)
-    if (groupId !== props.selectedGroupId) return
-    if (result?.injected) {
+    const sent = steer
+      ? (await window.electronAPI.steerChatStream(sessionId, content))?.queued
+      : groupId && (await window.electronAPI.injectGroupClarification(sessionId, groupId, content))?.injected
+    if (!stillCurrent()) return
+    if (sent) {
       injectFeedback.value = 'sent'
       if (props.modelValue === draft) emit('update:modelValue', buildTaggedDraftValue(''))
       scheduleInjectFeedbackReset(2500)
@@ -403,7 +421,7 @@ async function submitGroupInjection (): Promise<void> {
       scheduleInjectFeedbackReset(3500)
     }
   } catch {
-    if (groupId === props.selectedGroupId) {
+    if (stillCurrent()) {
       injectFeedback.value = 'failed'
       scheduleInjectFeedbackReset(3500)
     }
@@ -414,7 +432,7 @@ async function submitGroupInjection (): Promise<void> {
 
 function submitComposer () {
   if (!canSubmit.value) return
-  if (canInject.value) void submitGroupInjection()
+  if (canInject.value) void submitInjection()
   else emit('send')
 }
 
@@ -1005,7 +1023,7 @@ onUnmounted(() => {
 
 <template>
   <div ref="composerRootRef" class="chat-input"
-    :class="{ 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft }"
+    :class="{ 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
     :data-composer-state="composerState"
     :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px`, '--composer-reply-height': props.replyPreview ? '52px' : '0px' }"
     @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
@@ -1255,6 +1273,14 @@ onUnmounted(() => {
               </svg>
             </UiButton>
           </template>
+          <UiButton v-if="showSteerButton" variant="default" size="icon"
+            class="action-btn send-btn steer-btn" type="button"
+            :disabled="!canSubmit || caretComposing"
+            :title="$t('chatUi.steerSend')" :aria-label="$t('chatUi.steerSend')"
+            @mousedown.prevent @click="submitComposer"
+          >
+            <Send aria-hidden="true" />
+          </UiButton>
           <UiButton variant="default" size="icon"
             class="action-btn send-btn"
             :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
@@ -2112,6 +2138,11 @@ onUnmounted(() => {
 .chat-input:not(.is-expanded) .composer-attachment { transform: translateY(0); }
 .chat-input:not(.is-expanded) .textarea-shell { padding-inline: 50px; }
 .chat-input:not(.is-expanded) .composer-caret-clip { right:50px; }
+.chat-input .action-btn.send-btn.steer-btn { right:46px; }
+.chat-input.has-steer .action-btn.send-btn.stopping { background:var(--ui-field); color:var(--ui-ink); }
+.chat-input.has-steer .input-actions { padding-right:86px; }
+.chat-input.has-steer:not(.is-expanded) .textarea-shell { padding-right:88px; }
+.chat-input.has-steer:not(.is-expanded) .composer-caret-clip { right:88px; }
 .chat-input .textarea-shell { transition: padding-inline 680ms cubic-bezier(.16, 1, .3, 1); }
 
 .chat-input .composer-measure {

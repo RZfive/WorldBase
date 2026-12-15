@@ -399,19 +399,22 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
     resetTransientStreamState()
 
-    messages.value.push({
+    const speaker = resolveAssistantSpeaker(text)
+    const modelLabel = currentModelLabel.value
+    const newAssistant = (): ChatMessage => ({
       role: 'assistant',
       id: generateId(),
       content: '',
       thinking: '',
-      ...resolveAssistantSpeaker(text),
-      modelLabel: currentModelLabel.value,
+      ...speaker,
+      modelLabel,
       toolRuns: [],
       blocks: []
     })
 
     const targetMessages = messages.value
-    const assistantMessage = targetMessages[targetMessages.length - 1]
+    targetMessages.push(newAssistant())
+    let assistantMessage = targetMessages[targetMessages.length - 1]
     const sessionId = generateId()
     const ownsStream = () => activeStreamSessionIds.get(convId) === sessionId
     let roomReplyCount = 0
@@ -522,6 +525,29 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       syncAssistantToolRuns()
     }
 
+    // Only the stream's ordered confirmation inserts a bubble. The RPC
+    // response can arrive before or after it, including during navigation.
+    const appendCorrection = (content: string) => {
+      flushPendingStreamText()
+      closeOpenThinkingBlocks(assistantMessage)
+      finalizePendingAuthBlocks(assistantMessage)
+      finishRunningTools()
+      if (!hasRenderableContent(assistantMessage) && !ensureBlocks(assistantMessage).length &&
+          targetMessages.at(-1) === assistantMessage) {
+        targetMessages.pop()
+      }
+      targetMessages.push({
+        role: 'user', id: generateId(), content, blocks: [createContentBlock(content)]
+      }, newAssistant())
+      assistantMessage = targetMessages[targetMessages.length - 1]
+      contentAccum = ''
+      toolRuns.length = 0
+      const background = backgroundStreamMessages.get(convId)
+      if (background) background.assistantIdx = targetMessages.length - 1
+      clearPendingStreamSave()
+      void doSaveConversation(convId, targetMessages.slice(0, -1), { refreshSidebar: false })
+    }
+
     const appendRoomReply = (reply: RoomMemberMessage) => {
       if (!reply.content.trim()) return
       flushPendingStreamText()
@@ -615,6 +641,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           try {
             if (event.type === 'thinking' && event.content) {
               enqueueThinkingText(event.content)
+            } else if (event.type === 'steered' && event.content) {
+              appendCorrection(event.content)
             } else if (event.type === 'reset') {
               pendingThinkingText = ''
               if (assistantMessage.roomReplyStatus) {

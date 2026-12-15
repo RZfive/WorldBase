@@ -419,6 +419,14 @@ pub struct ChatSendResult {
     pub run_capability_token: Option<String>,
 }
 
+/// Add a user instruction to exactly one live chat.send stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSteerParams {
+    pub stream_id: String,
+    pub text: String,
+}
+
 /// chat.resume 参数：断线重连后从 afterSeq 之后续传事件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

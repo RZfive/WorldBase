@@ -20,6 +20,7 @@ export interface ProgressCallback {
 }
 
 export type StreamEvent =
+  | { type: 'steered'; content: string }
   | { type: 'token'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool_start'; name: string; callId?: string; summary?: string; filePath?: string }

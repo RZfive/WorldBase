@@ -87,9 +87,12 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   const isLoading = computed(() => {
     return currentConversationId.value ? streamingConvIds.has(currentConversationId.value) : false
   })
-  const activeGroupSessionId = computed(() => {
+  const activeStreamSessionId = computed(() => {
     if (!isLoading.value || !currentConversationId.value) return undefined
-    const sessionId = activeStreamSessionIds.get(currentConversationId.value)
+    return activeStreamSessionIds.get(currentConversationId.value)
+  })
+  const activeGroupSessionId = computed(() => {
+    const sessionId = activeStreamSessionId.value
     return sessionId && activeGroupSessionIds.has(sessionId) ? sessionId : undefined
   })
 
@@ -642,6 +645,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   }
 
   return {
+    activeStreamSessionId,
     activeGroupSessionId,
     activeProviderId,
     activeSkillIds,

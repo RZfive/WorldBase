@@ -51,6 +51,10 @@ onlineState.discovery.peers = Array.from({length:5}, (_, index) => ({...discover
 Object.assign(window, {
   __businessWrites: writes,
   electronAPI: {
+    steerChatStream: async (sessionId: string, text: string) => {
+      writes.push({ sessionId, text });
+      return { queued: true };
+    },
     getThemePreference: async () => "light",
     saveThemePreference: async () => {},
     getLocalePreference: async () => "zh-CN",

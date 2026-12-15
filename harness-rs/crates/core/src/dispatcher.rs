@@ -130,6 +130,7 @@ pub async fn dispatch(
         CONVERSATION_RENAME => conv_rename(hub, params),
 
         CHAT_SEND => chat_send(hub, ctx, params).await,
+        CHAT_STEER => chat_steer(hub, params),
         CHAT_RESUME => chat_resume(hub, params).await,
         CHAT_ABORT => chat_abort(hub, params),
         CHAT_RESPOND => chat_respond(hub, params),
@@ -992,6 +993,20 @@ async fn chat_resume(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
     };
     let frames = channel.replay(p.after_seq).await;
     Ok(json!({ "events": frames }))
+}
+
+fn chat_steer(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let p: ChatSteerParams =
+        serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
+    let text = p.text.trim();
+    if p.stream_id.trim().is_empty() || text.is_empty() || text.len() > 64 * 1024 {
+        return Err(params_err("streamId and 1–65536 bytes of text are required"));
+    }
+    let runs = hub.runs.lock().unwrap();
+    let queued = runs.get(&p.stream_id).is_some_and(|run| {
+        !run.abort.is_cancelled() && run.steering.enqueue(text.to_owned())
+    });
+    Ok(json!({ "queued": queued }))
 }
 
 fn chat_abort(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -3820,6 +3835,7 @@ fn group_message(
             RunHandle {
                 conversation_id: format!("group-{id}"),
                 abort: group_abort.clone(),
+                steering: Default::default(),
                 capabilities: capabilities.clone(),
                 interactive,
                 agent_id: None,
@@ -6988,6 +7004,7 @@ mod tests {
             RunHandle {
                 conversation_id: "group-child".into(),
                 abort: abort.clone(),
+                steering: Default::default(),
                 capabilities: Capabilities::desktop(),
                 interactive: true,
                 agent_id: None,

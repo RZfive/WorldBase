@@ -229,6 +229,11 @@ export class RustHarnessEngine implements AIHarness {
       wake = null
     }
     const onFrame = (frame: RustEventFrame): void => {
+      if (frame.kind === 'steered') {
+        // Retries and the final answer now belong to the next assistant bubble.
+        assistantText = checkpointAssistantText = ''
+        assistantContent = checkpointAssistantContent = ''
+      }
       if (frame.kind === 'delta' && typeof frame.text === 'string') {
         assistantText += frame.text
         assistantContent = assistantText
@@ -1141,6 +1146,8 @@ function normalizeAssistantParts (value: unknown): ChatContentPart[] {
 
 function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageContent): StreamEvent | null {
   switch (frame.kind) {
+    case 'steered':
+      return typeof frame.content === 'string' ? { type: 'steered', content: frame.content } : null
     case 'delta':
       return typeof frame.text === 'string' ? { type: 'token', content: frame.text } : null
     case 'thinking_delta':

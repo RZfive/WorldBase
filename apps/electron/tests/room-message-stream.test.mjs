@@ -296,3 +296,30 @@ test('stop and a late IPC return cannot close a newer stream in the same room', 
   assert.equal(fixture.saves.at(-1).at(-1).content, 'New reply.')
   assert.equal(fixture.pendingTimers.size, 0)
 })
+
+test('corrections split the assistant bubble in stream order without ending or restarting the session', async t => {
+  const fixture = createStreamFixture(t)
+  const stream = await fixture.send()
+  const session = fixture.activeStreamSessionIds.get('conversation')
+  stream.emit({ type: 'tool_start', name: 'read_file', callId: 'file' })
+  stream.emit({ type: 'tool_end', name: 'read_file', callId: 'file' })
+  stream.emit({ type: 'token', content: 'First draft' })
+  stream.emit({ type: 'steered', content: '请改成中文' })
+  stream.emit({ type: 'steered', content: '只写一段' })
+  assert.equal(fixture.activeStreamSessionIds.get('conversation'), session)
+  assert.deepEqual(fixture.messages.value.slice(1).map(m => [m.role, m.content]), [
+    ['assistant', 'First draft'], ['user', '请改成中文'], ['user', '只写一段'], ['assistant', '']
+  ])
+  stream.emit({ type: 'token', content: '修改后' })
+  stream.emit({ type: 'done', message: { role: 'assistant', content: '修改后的答案' } })
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1)
+  assert.equal(saved[1].toolRuns[0].status, 'completed')
+  assert.equal(saved.at(-1).toolRuns.length, 0)
+  assert.equal(saved.at(-1).content, '修改后的答案')
+  assert.equal(new Set(saved.map(m => m.id)).size, 5)
+  assert.equal(fixture.activeStreamSessionIds.size, 0)
+  stream.emit({ type: 'steered', content: 'late' })
+  assert.equal(fixture.messages.value.length, 5)
+})

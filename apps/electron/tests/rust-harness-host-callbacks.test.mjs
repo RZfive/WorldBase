@@ -2821,3 +2821,39 @@ test('host capability accepts the Rust manifest input field names', async () => 
   assert.equal(notified.status, 'ok')
   assert.deepEqual(calls.notifications, [{ title: 'WorldBase', body: 'Task finished' }])
 })
+
+test('steering targets only the live Rust stream and resets the assistant checkpoint', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent () {} })
+  const calls = []
+  client.callRunning = async (method, params) => {
+    calls.push({ method, params })
+    return { queued: true }
+  }
+  assert.equal(await client.steerSession(SESSION_ID, 'no stream'), false)
+  client.sessionToStream.set(SESSION_ID, 'rust-stream')
+  assert.equal(await client.steerSession(SESSION_ID, ' '), false)
+  assert.equal(await client.steerSession(SESSION_ID, ' 中文 '), true)
+  assert.deepEqual(calls, [{ method: 'chat.steer', params: { streamId: 'rust-stream', text: '中文' } }])
+  client.completeSession(SESSION_ID)
+  assert.equal(await client.steerSession(SESSION_ID, 'late'), false)
+
+  const engine = new RustHarnessEngine({
+    services: createServices(),
+    client: {
+      ...createNativeToolClient(),
+      async chatStream (_session, _conversation, _text, _options, onFrame) {
+        onFrame({ kind: 'assistant_message', content: 'Old checkpoint' })
+        onFrame({ kind: 'delta', text: 'Old draft' })
+        onFrame({ kind: 'steered', content: '中文' })
+        onFrame({ kind: 'reset' })
+        onFrame({ kind: 'delta', text: '新答案' })
+        onFrame({ kind: 'done' })
+        return { streamId: 'rust-stream' }
+      }
+    }
+  })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Answer' }])) events.push(event)
+  assert.deepEqual(events.find(e => e.type === 'steered'), { type: 'steered', content: '中文' })
+  assert.equal(events.at(-1).message.content, '新答案')
+})

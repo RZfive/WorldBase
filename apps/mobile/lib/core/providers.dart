@@ -426,13 +426,13 @@ class _AssistantCheckpoint {
 class _MemoryIngestPlan {
   const _MemoryIngestPlan({
     required this.conversationId,
-    required this.userMessage,
+    required this.userMessages,
     required this.scopes,
     this.agent,
   });
 
   final String conversationId;
-  final String userMessage;
+  final List<String> userMessages;
   final List<Map<String, String>> scopes;
   final Map<String, dynamic>? agent;
 }
@@ -483,6 +483,17 @@ class ChatController extends Notifier<List<UiMessage>> {
       ref.read(currentConversationProvider)?.id ?? _draftConversationId;
 
   bool get busy => isConversationRunning(_currentConversationId);
+  String? get activeStreamId => _conversationStreamIds[_currentConversationId];
+
+  Future<bool> steer(String text) async {
+    final streamId = activeStreamId;
+    if (streamId == null || text.trim().isEmpty) return false;
+    try {
+      return await HarnessClient.instance.steerChat(streamId, text);
+    } catch (_) {
+      return false;
+    }
+  }
 
   Set<String> get runningConversationIds =>
       {..._conversationStreamIds.keys, ..._startingConversationIds}
@@ -887,7 +898,7 @@ class ChatController extends Notifier<List<UiMessage>> {
       if (normalized.isNotEmpty && memoryScopes.isNotEmpty) {
         _memoryIngestPlans[streamId] = _MemoryIngestPlan(
           conversationId: conversationId,
-          userMessage: normalized,
+          userMessages: [normalized],
           scopes: memoryScopes,
           agent: agent?.toJson(),
         );
@@ -955,6 +966,32 @@ class ChatController extends Notifier<List<UiMessage>> {
       '[chat] evt ${frame.kind} ${frame.kind == 'delta' ? frame.data['text'] : ''}',
     );
     switch (frame.kind) {
+      case 'steered':
+        final content = frame.data['content'] as String? ?? '';
+        if (content.isEmpty) return;
+        _memoryIngestPlans[frame.streamId]?.userMessages.add(content);
+        _assistantCheckpoints.remove(conversationId);
+        final messages = [..._messagesFor(conversationId)];
+        final index = messages.indexWhere((message) => message.id == 'pending');
+        if (index >= 0) {
+          final partial = messages.removeAt(index);
+          if (partial.text.isNotEmpty || partial.attachments.isNotEmpty) {
+            messages.insert(
+              index,
+              UiMessage(
+                id: _newId(),
+                role: 'assistant',
+                text: partial.text,
+                attachments: partial.attachments,
+              ),
+            );
+          }
+        }
+        _publishMessages(conversationId, [
+          ...messages,
+          UiMessage(id: _newId(), role: 'user', text: content),
+          UiMessage(id: 'pending', role: 'assistant', streaming: true),
+        ]);
       case 'delta':
         _appendToLastAssistant(
           conversationId,
@@ -1046,7 +1083,7 @@ class ChatController extends Notifier<List<UiMessage>> {
       if (assistantText.isEmpty && toolNames.isEmpty) return;
       await HarnessClient.instance.ingestConversationMemory(
         scopes: plan.scopes,
-        userMessage: plan.userMessage,
+        userMessages: plan.userMessages,
         finalAssistantText: assistantText,
         sourceConversationId: plan.conversationId,
         toolNames: toolNames,

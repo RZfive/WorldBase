@@ -1083,6 +1083,8 @@ const zhCN = {
     groupInjectionTargetAll: '全体成员',
     groupInjectPlaceholder: "执行中，回车发送补充说明，可用 {'@'} 点名…",
     groupInjectSent: '补充说明已发送',
+    steerPlaceholder: '执行中，按回车补充信息或纠正方向…',
+    steerSend: '发送补充说明',
     roomInviteLocalAgent: '邀请本机 Agent',
     roomInviteLocalAgentHint: "同一 CLI 可以添加多个 Worker，每个角色使用独立会话，加入后可用 {'@'} 派工。",
     roomWorkerRole: '角色名称',

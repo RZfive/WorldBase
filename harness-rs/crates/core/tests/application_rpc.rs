@@ -135,6 +135,7 @@ fn register_run(hub: &Arc<Hub>, token: &str, interactive: bool, auto_approve: bo
         RunHandle {
             conversation_id: "conversation-test".into(),
             abort: CancellationToken::new(),
+            steering: Default::default(),
             capabilities: Capabilities::desktop(),
             interactive,
             agent_id: None,

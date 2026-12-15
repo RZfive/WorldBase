@@ -111,6 +111,7 @@ const CONVERSATION_SIDEBAR_COLLAPSED_WIDTH = 0
 const WORKSPACE_OPEN_ANIMATION_DURATION_MS = 240
 
 const {
+  activeStreamSessionId,
   activeGroupSessionId,
   activeOnlineGroup,
   activeOnlineGroupId,
@@ -2490,6 +2491,8 @@ watch(
             :active-skill-ids="activeSkillIds"
             :show-skill-picker="showSkillPicker"
             :selected-group-id="selectedGroupId"
+            :active-stream-session-id="activeStreamSessionId"
+            :conversation-id="currentConversationId"
             :active-group-session-id="activeGroupSessionId"
             :group-mention-hints="groupMentionHints"
             :room-local-workers="roomLocalWorkers"

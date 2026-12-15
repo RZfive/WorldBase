@@ -85,7 +85,7 @@ export const sharedChatPanelState = {
   unreadConversationIds: reactive(new Set<string>()),
   backgroundStreamMessages: new Map<string, BackgroundStreamState>(),
   activeCleanups: new Map<string, () => void>(),
-  activeStreamSessionIds: new Map<string, string>(),
+  activeStreamSessionIds: reactive(new Map<string, string>()),
   activeGroupSessionIds: reactive(new Set<string>()),
   codingStatusByConversation: reactive(new Map<string, CodingStatus>()),
   codingDiffByConversation: reactive(new Map<string, CodingDiffState>()),

@@ -755,6 +755,29 @@ try {
   assert.deepEqual(searchGeometry,{height:36,within:true,background:'rgba(0, 0, 0, 0)',border:'0px'});
   const capturePolish=async name=>{if(process.argv.includes('--screenshots')){await pause(220);const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(`/tmp/worldbase-polish-${name}.png`,Buffer.from(shot.data,'base64'))}};
   await capturePolish('composer-and-groups');
+  await evaluate("window.__businessTest.setDraft('');window.__businessTest.loading(true)");
+  await waitFor("document.querySelector('.composer-stop') && document.querySelector('.chat-input textarea').placeholder.includes('补充')");
+  await evaluate("document.querySelector('.chat-input textarea').focus()");
+  await call('Input.insertText', {text:'改用中文'});
+  await waitFor("document.querySelector('.steer-btn:not(:disabled)')");
+  await pause(740);
+  assert.equal(await evaluate(`(() => {
+    const send = document.querySelector('.steer-btn').getBoundingClientRect();
+    const stop = document.querySelector('.composer-stop').getBoundingClientRect();
+    return send.right < stop.left && stop.top === send.top && send.width === 32;
+  })()`), true);
+  await capturePolish('composer-steering');
+  await clickElement("document.querySelector('.steer-btn')", false);
+  await waitFor("!document.querySelector('.steer-btn') && !document.querySelector('.chat-input textarea').value");
+  assert.deepEqual(await evaluate("window.__businessWrites.pop()"), {sessionId:'live-chat',text:'改用中文'});
+  await call('Input.insertText', {text:'只写一段'});
+  await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await call('Input.dispatchKeyEvent', {type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await waitFor("!document.querySelector('.chat-input textarea').value && document.querySelector('.composer-stop')");
+  assert.deepEqual(await evaluate("window.__businessWrites.pop()"), {sessionId:'live-chat',text:'只写一段'});
+  assert.deepEqual(await evaluate('window.__businessTest.events()'), {pin:1,delete:1,send:1,stop:0});
+  await evaluate("window.__businessTest.loading(false)");
+  console.log('Live chat: click and Enter both steer the same stream without stopping it');
 
   await evaluate(`(() => {
     localStorage.setItem('conversation-sidebar-layout', JSON.stringify({
@@ -2571,6 +2594,8 @@ try {
     await evaluate("Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'Windows' } })");
   }
   await evaluate('window.__mountChatShell()');
+  await waitFor("document.querySelector('.app-root .dock-top > .dock-item')");
+  await clickElement("document.querySelector('.app-root .dock-top > .dock-item')");
   await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
   if (windowsControlsScreenshot) {
     await waitFor("document.querySelectorAll('.app-root .windows-controls button').length === 3");

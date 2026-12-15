@@ -22,10 +22,75 @@ static TOOL_RESULT_CLEANUP_ONCE: std::sync::Once = std::sync::Once::new();
 /// an arbitrary managed project.
 const SCAFFOLD_APPLICATION_TAG: &str = "worldbase.scaffold";
 
+/// Only root chat streams accept user corrections. Enqueue and normal
+/// completion share a lock so a last-moment correction cannot be acknowledged
+/// just as the agent decides to finish.
+#[derive(Default)]
+pub struct ChatSteering {
+    pending: std::sync::Mutex<Option<Vec<String>>>,
+    ready: tokio::sync::Notify,
+}
+
+impl ChatSteering {
+    pub(crate) fn open() -> Self {
+        Self {
+            pending: std::sync::Mutex::new(Some(Vec::new())),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn enqueue(&self, text: String) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(queue) = pending.as_mut() else {
+            return false;
+        };
+        if queue.len() >= 32 {
+            return false;
+        }
+        queue.push(text);
+        self.ready.notify_one();
+        true
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|q| !q.is_empty())
+    }
+
+    pub(crate) async fn wait(&self) {
+        // notify_one retains a permit across the check/await boundary.
+        while !self.has_pending() {
+            self.ready.notified().await;
+        }
+    }
+
+    pub(crate) fn drain(&self) -> Vec<String> {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn try_finish(&self) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.as_ref().is_some_and(|q| !q.is_empty()) {
+            return false;
+        }
+        *pending = None;
+        true
+    }
+}
+
 /// 一次 chat 运行的句柄（用于 abort 与事件续传）。
 pub struct RunHandle {
     pub conversation_id: String,
     pub abort: CancellationToken,
+    pub steering: Arc<ChatSteering>,
     pub capabilities: Capabilities,
     /// 宿主是否可应答权限询问（交互式宿主 = true）。
     pub interactive: bool,

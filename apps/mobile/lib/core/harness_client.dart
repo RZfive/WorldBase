@@ -2545,6 +2545,14 @@ class HarnessClient {
     throw FormatException('$method response missing streamId');
   }
 
+  Future<bool> steerChat(String streamId, String text) async {
+    final result = await call('chat.steer', {
+      'streamId': streamId,
+      'text': text.trim(),
+    });
+    return result is Map && result['queued'] == true;
+  }
+
   Future<void> abortChat({String? streamId, String? conversationId}) => call(
     'chat.abort',
     {'streamId': ?streamId, 'conversationId': ?conversationId},
@@ -3142,7 +3150,7 @@ class HarnessClient {
   /// 与 chat.send 的召回 scopes 保持同域）。
   Future<void> ingestConversationMemory({
     required List<Map<String, String>> scopes,
-    required String userMessage,
+    required List<String> userMessages,
     String? finalAssistantText,
     String? sourceConversationId,
     List<String> toolNames = const [],
@@ -3152,7 +3160,7 @@ class HarnessClient {
     final conversation = (sourceConversationId ?? '').trim();
     return call('memory.ingest', {
       'scopes': scopes,
-      'userMessages': [userMessage],
+      'userMessages': userMessages,
       if (assistant.isNotEmpty) 'finalAssistantText': assistant,
       if (conversation.isNotEmpty) 'sourceConversationId': conversation,
       if (toolNames.isNotEmpty) 'toolNames': toolNames,
