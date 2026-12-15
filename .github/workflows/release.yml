@@ -3,7 +3,8 @@ name: Release
 # 发布流程：推送 v* tag 触发。
 # 1. 复用四端构建（Android versionCode 沿用 run number）
 # 2. 汇总产物创建 Draft Release——人工核对并补写 notes 后点 Publish 才对用户可见
-#    Release 只挂四端安装包（exe/dmg/AppImage/apk）；热更包仅留在 workflow artifacts，供官网发布
+#    Release 只挂四端安装包（exe/dmg/AppImage/apk）
+# 3. 配置 Access 服务令牌后，将三端安装包与热更新包同步到 admin 待发布区
 
 on:
   push:
@@ -17,8 +18,8 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/reusable-build.yml
-    # reusable workflow 默认不继承 secrets；缺失会导致热更包缺 manifest.sig
-    secrets: inherit
+    secrets:
+      HOT_PAYLOAD_PRIVATE_KEY: ${{ secrets.HOT_PAYLOAD_PRIVATE_KEY }}
 
   release:
     needs: build
@@ -48,10 +49,59 @@ jobs:
             fi
           done
           echo "Attaching ${#files[@]} files to draft release $TAG"
-          # 之前失败的 run 可能残留同名 draft，先清掉保证 tag 可重推重跑
-          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes
+          # 重跑时保留已有草稿的人工说明，绝不删除已发布的版本。
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [ "$draft" != true ]; then
+              echo "::error::Release $TAG is already published"
+              exit 1
+            fi
+            gh release upload "$TAG" "${files[@]}" --clobber
+            exit 0
+          fi
           gh release create "$TAG" \
             --draft \
             --generate-notes \
             --title "WorldBase $TAG" \
             "${files[@]}"
+
+  stage-admin:
+    name: Stage desktop packages for admin review
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check admin integration
+        id: config
+        env:
+          CLIENT_ID: ${{ secrets.WORLDBASE_ADMIN_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.WORLDBASE_ADMIN_CLIENT_SECRET }}
+        run: |
+          if [[ -z "$CLIENT_ID" && -z "$CLIENT_SECRET" ]]; then
+            echo "::notice::Admin sync is disabled. Packages remain available in Actions."
+          elif [[ -z "$CLIENT_ID" || -z "$CLIENT_SECRET" ]]; then
+            echo "::error::Configure both WORLDBASE_ADMIN_CLIENT_ID and WORLDBASE_ADMIN_CLIENT_SECRET"
+            exit 1
+          else
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v6
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          pattern: '*-build'
+          path: dist-artifacts
+      - name: Validate and stage six desktop assets
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          WORLDBASE_ADMIN_CLIENT_ID: ${{ secrets.WORLDBASE_ADMIN_CLIENT_ID }}
+          WORLDBASE_ADMIN_CLIENT_SECRET: ${{ secrets.WORLDBASE_ADMIN_CLIENT_SECRET }}
+        run: node scripts/stage-admin-release.mjs

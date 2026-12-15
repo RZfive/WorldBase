@@ -208,9 +208,23 @@ POST /api/app-update/events
 - 每行热更新包增加两个控件：启用开关、灰度百分比。这是 kill switch，运维不需要发新版就能止损。
 - Dashboard 新增一块：各版本热更新 `applied` / `boot_ok` / `rolled_back` 数，回滚率超过阈值高亮。
 
-### 4.6 P2：CI 直发
+### 4.6 Actions 上传，admin 确认发布
 
-签名本来就在 CI 里做，长期应由 CI 直接调 `POST /api/admin/releases` 发布，管理台只负责开关和灰度。认证用 Cloudflare Access service token（`CF-Access-Client-Id` / `CF-Access-Client-Secret` 请求头），`auth.ts` 需要识别 service token 的 JWT。
+推送 `vX.Y.Z` 标签后，四端构建成功会生成 GitHub Draft Release，并独立执行 `stage-admin`。后者只处理 Windows x64、macOS arm64 和 Linux x64 的安装包与签名热更新包。Android APK 继续随 GitHub Release 分发。
+
+**首次启用**
+
+1. 先部署包含待发布构建功能的 `worldbase-admin`。沿用已有 D1、R2 和 Access 应用，无需迁移数据库。检查现有自动化账号，新版后台将 Access 服务令牌的写权限限定在构建上传和创建草稿。
+2. 在保护 admin 的 Cloudflare Access 应用中，用 [Service Auth 策略](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)允许一个专用服务令牌访问 `/api/admin/releases/ci/*`。使用 Worker 已校验的应用 AUD，保留人工登录策略。不要给 Actions 配置登录 Cookie、R2 管理密钥或 D1 写权限。
+3. 在客户端仓库的 Actions Secrets 中，将 Client ID 和 Client Secret 分别保存为 `WORLDBASE_ADMIN_CLIENT_ID` 和 `WORLDBASE_ADMIN_CLIENT_SECRET`。原有 `HOT_PAYLOAD_PRIVATE_KEY` 仍用于三端签名。两个新值都未设置时跳过同步，只设置一个时同步任务会报错。
+
+**每次发布**
+
+1. 按原流程同步版本号，推送对应的版本标签。脚本先核对平台、版本、构建提交、热包 SHA-256 和 Ed25519 签名，再分片上传。公钥与客户端共用。
+2. 从 Actions 摘要打开 [admin 版本发布](https://api.worldbase.world/releases)，选择对应提交的「审核发布」。核对六个文件，填写中英文说明，点击「确认发布」。此时才写入正式版本和更新数据。GitHub Release 仍需单独确认公开。
+3. 上传中断时，单独重跑 `stage-admin` 可复用本次运行中已完成的文件。已生成的草稿不会被不同内容覆盖。已发布的版本不能再次从草稿发布。也可沿用「新建版本」手动上传。
+
+本地验证可运行 `node --test scripts/stage-admin-release.test.mjs`。测试使用临时生成的签名密钥，无需线上凭据。
 
 ## 5. 客户端设计（the-world）
 

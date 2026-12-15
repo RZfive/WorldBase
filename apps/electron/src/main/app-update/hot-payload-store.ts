@@ -2,6 +2,7 @@ import { app } from 'electron'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import HOT_PAYLOAD_PUBLIC_KEYS from './hot-payload-keys.json'
 
 /**
  * 热更新包的本地状态管理（docs/desktop-hot-update-design.md 5.1/5.3/5.4）。
@@ -45,11 +46,6 @@ export interface HotCurrentPointer {
   dir: string
   previous?: { version: string; dir: string }
 }
-
-/** 客户端内置的 ed25519 公钥（SPKI DER, base64）。轮换时新旧并存一个版本周期。 */
-const HOT_PAYLOAD_PUBLIC_KEYS: string[] = [
-  'MCowBQYDK2VwAyEAWllDlczN2T6XKvqncvr1DlK/UtZ/BU36R2Qo1PP6GX8='
-]
 
 /**
  * 跨平台热包根目录，与 build-main.mjs bootstrap 里的 resolveHotRoot() 必须保持一致。
@@ -196,4 +192,5 @@ export async function pruneHotVersions (keepCount = 2): Promise<void> {
   }
 }
 
+/** 客户端和 CI 共用的 Ed25519 公钥（SPKI DER, base64）。轮换时新旧并存一个版本周期。 */
 export { HOT_PAYLOAD_PUBLIC_KEYS }

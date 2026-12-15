@@ -4,7 +4,10 @@ name: Reusable Build
 # PR 合并和普通 push 不再打包；Android build-number 沿用 GITHUB_RUN_NUMBER。
 
 on:
-  workflow_call: {}
+  workflow_call:
+    secrets:
+      HOT_PAYLOAD_PRIVATE_KEY:
+        required: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
