@@ -8,9 +8,7 @@ import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-pac
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
 import { keepBotWindowInTray } from './bot-background.js'
-import type { ActivePageAutomationContext, PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
-import type { ActiveCodeViewContext } from '../../src/shared/folder-workspace-types.js'
-import type { ActiveTerminalContext } from '../../src/shared/terminal-types.js'
+import type { PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { WorkspaceTabControlRequest, WorkspaceTabControlResult } from '../../src/shared/workspace-control-types.js'
 import { forwardProjectRuntimeLog } from './project-runtime-log-routing.js'
 import {
@@ -473,35 +471,11 @@ export async function requestWorkspaceTabControlFromRenderer (request: Workspace
   })
 }
 
-export function buildActivePagePromptSection (activePageContext?: ActivePageAutomationContext | null): string | null {
-  if (!activePageContext) return null
-
-  const kindLabel = activePageContext.kind === 'project' ? 'project app page' : 'browser page'
-  const tabId = activePageContext.appId.startsWith('wsb-') ? activePageContext.appId.slice(4) : null
-  const lines = [
-    `## Active in-app ${kindLabel}`,
-    `- The user currently has a live ${kindLabel} open inside the app shell.`,
-    `- Active page title: ${activePageContext.title || '(untitled page)'}`,
-    `- Active page URL: ${activePageContext.url || '(unknown URL)'}`,
-    `- Active page origin: ${activePageContext.origin || '(unknown origin)'}`,
-    ...(tabId ? [`- Active workspace tab id: ${tabId} (pass it as tab_id when several page tabs are open).`] : []),
-    '- Inspect it with read_current_page: mode "interactive" for DOM/refs/selectors, "article" for readable text, "search_results" for search pages, "screenshot" for visual verification, "diagnostics" for console/errors/network/viewport.',
-    '- Operate it with interact_current_page: click/input/select/hover/focus/press_key/scroll, extract, evaluate (async supported), wait_for, find, batch, navigate, reload, back/forward, resize viewport, emulate (media/color scheme/reduced motion/user agent/mobile viewport).',
-    '- For dark/light color scheme, reduced motion, print media, or mobile-layout checks, use interact_current_page action="emulate" (color_scheme/reduced_motion/media/mobile/user_agent), then read_current_page screenshot/diagnostics to verify; call emulate with reset=true afterward. Built-in screenshots and emulation do not need chrome/playwright MCP.',
-    '- For filling multiple form fields at once, use fill_current_page_form with selectors or refs from read_current_page.',
-    '- For long pages, either paginate with interact_current_page action="extract" plus offset/max_chars, or call save_current_page_as_document to persist the page as a chunked document and read it with read_document.',
-    '- These built-in page tools are the primary way to inspect or drive the page. Do NOT use chrome/playwright browser MCP for navigation, screenshots, console/network reads, viewport resizing, emulation, DOM inspection, or script evaluation here. External browser MCP is only for capabilities the built-in surface genuinely lacks (CDP network interception, performance tracing, CI browser matrices).',
-    '- Do not use fetch_webpage for this active in-app page. fetch_webpage is only for public external references, not the live embedded browser surface.'
-  ]
-
-  return lines.join('\n')
-}
-
 /**
  * Routing policy for web retrieval: static fetches first, the built-in
  * workspace browser when they are blocked, external browser MCP only as a
- * last resort. Kept as a single static section so every run gets the same
- * ladder (see docs/web-capability-router-design.md §3).
+ * last resort. Used by background bots. Interactive chat uses the active
+ * tool catalog in Rust to select its web instructions.
  */
 export function buildWebCapabilityPolicySection (): string {
   return [
@@ -521,44 +495,6 @@ export function buildWebCapabilityPolicySection (): string {
     '- Use open_workspace_tab(kind="browser") to open a new page; use manage_workspace_tabs(action="list") to discover page tab ids, then pass tab_id to read_current_page/interact_current_page when multiple pages are open.',
     '- Never call web_search/web_fetch for a page that is already open in the embedded browser; read_current_page is the source of truth for it.'
   ].join('\n')
-}
-
-export function buildActiveCodeViewPromptSection (activeCodeContext?: ActiveCodeViewContext | null): string | null {
-  if (!activeCodeContext || !activeCodeContext.filePath) return null
-
-  const lines = [
-    '## Currently viewed code file',
-    `- The user is viewing \`${activeCodeContext.filePath}\` in the folder workspace "${activeCodeContext.rootName}" (${activeCodeContext.rootPath}), ${activeCodeContext.lineCount} lines${activeCodeContext.truncated ? ' (viewer shows a truncated head)' : ''}.`,
-    '- Treat this file as the user\'s current focus: when the request is ambiguous about which file it refers to, prefer this one.',
-    '- Read it with read_workspace_file (relative path) to verify current content before discussing or editing it.'
-  ]
-  if (activeCodeContext.selection) {
-    const { start, end } = activeCodeContext.selection
-    const rangeLabel = start === end ? `line ${start}` : `lines ${start}-${end}`
-    lines.push(
-      `- The user currently checked/selected ${rangeLabel} in the viewer.`,
-      '- When the user says "selected code" / "勾选的部分" / "当前选中" / "选中的几行" without naming a file, they mean this exact range of this file. Read at least that range before answering.'
-    )
-  }
-
-  return lines.join('\n')
-}
-
-export function buildActiveTerminalPromptSection (activeTerminalContext?: ActiveTerminalContext | null): string | null {
-  if (!activeTerminalContext) return null
-
-  const lines = [
-    '## Active terminal',
-    '- This conversation currently has a live terminal session open in its workspace panel (isolated from other conversations).',
-    `- Terminal working directory: ${activeTerminalContext.cwd || '(home directory)'}`,
-    '- Within this conversation, this terminal is shared with the user: whatever you write appears in this conversation\'s terminal tab in real time, and everything the user types there is visible to you.',
-    '- Use read_active_terminal to inspect this conversation\'s terminal screen (cleaned text tail) before acting, and write_active_terminal with execute=true to run a command, then read the returned output.',
-    '- While a long-running command produces output, never type filler keys (".", spaces, empty lines) to pass time: call write_active_terminal with empty text and a wait_ms (up to 120000) to wait and get the new output in one step. To just press Enter on an interactive prompt, pass execute=false with a single newline as text.',
-    '- Prefer dedicated tools (run_shell_command, file tools) for non-interactive work; if no folder workspace is bound yet, call open_workspace_tab(kind="folder", root_path=...) first instead of using the terminal. Use this conversation\'s terminal only when the user asks you to operate it or for interactive programs (dev servers, REPLs, paged installers).',
-    '- Commands executed here are approved by the user in real time; do not repeat a command whose output already shows it ran, and avoid destructive commands.'
-  ]
-
-  return lines.join('\n')
 }
 
 export function sanitizeProjectPackageBaseName (value: string): string {

@@ -147,7 +147,10 @@ test('pinned conversations join their project group instead of floating to the t
 })
 
 test('registered folder projects capture conversations by workspace root path', () => {
-  const projects = [{ id: 'cproj_x', name: '营销资料库', rootPath: '/Users/dev/docs' }]
+  const projects = [
+    { id: 'cproj_x', name: '营销资料库', rootPath: '/Users/dev/docs' },
+    { id: 'cproj_empty', name: '空工作区', rootPath: '/Users/dev/empty' }
+  ]
   const grouping = groupingFixture([
     item('assigned', { updatedAt: '2026-10-15T08:00:00', projectId: 'cproj_x' }),
     item('attached', { updatedAt: '2026-10-15T07:00:00', workspaceRootPath: '/Users/dev/docs', workspaceRootName: 'docs' }),
@@ -155,9 +158,10 @@ test('registered folder projects capture conversations by workspace root path', 
   ], projects)
   grouping.setGroupingMode('project')
   const groups = grouping.groupedEntries.value.filter(entry => entry.kind === 'group')
-  assert.deepEqual(groups.map(group => group.groupId), ['proj:cproj_x', 'ws:/Users/dev/elsewhere'])
+  assert.deepEqual(groups.map(group => group.groupId), ['proj:cproj_x', 'ws:/Users/dev/elsewhere', 'proj:cproj_empty'])
   const proj = groups.find(group => group.groupId === 'proj:cproj_x')
   assert.deepEqual(proj.items.map(item => item.id), ['assigned', 'attached'])
+  assert.deepEqual(groups.at(-1).items, [])
 })
 
 test('mode persists and folder mode passes entries through', t => {

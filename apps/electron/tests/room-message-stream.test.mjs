@@ -10,8 +10,9 @@ import {
 } from '../src/shared/group-mentions.ts'
 import { findMentionChipRanges } from '../src/renderer/components/chat/markdown.ts'
 
-function createStreamFixture (context) {
+function createStreamFixture (context, groupId = 'room') {
   const messages = ref([])
+  const persistentReasoning = ref(false)
   const saves = []
   const streams = []
   const pendingTimers = new Map()
@@ -33,10 +34,10 @@ function createStreamFixture (context) {
         events.set(sessionId, callback)
         return () => events.delete(sessionId)
       },
-      chatStream (_messages, sessionId) {
+      chatStream (_messages, sessionId, ...options) {
         const result = Promise.withResolvers()
         const emit = events.get(sessionId)
-        streams.push({ emit, resolve: roomReplies => result.resolve({ ok: true, roomReplies }), reject: result.reject })
+        streams.push({ emit, options, resolve: roomReplies => result.resolve({ ok: true, roomReplies }), reject: result.reject })
         streamStarted.resolve(streams.at(-1))
         streamStarted = Promise.withResolvers()
         return result.promise
@@ -60,16 +61,17 @@ function createStreamFixture (context) {
     targetProjectId: ref(null),
     currentAuthMode: ref('strict'),
     reasoningStrength: ref('medium'),
+    persistentReasoning,
     conversationTemperature: ref(null),
     pendingImages: ref([]),
     pendingFiles: ref([]),
     filePreview: ref({ active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }),
     selectedAgentId: ref(''),
-    selectedGroupId: ref('room'),
+    selectedGroupId: ref(groupId),
     selectedChannelBindingId: ref(''),
     activeProviderId: ref(''),
     selectedModel: ref(''),
-    shouldUseConversationProviderOverride: ref(false),
+    shouldUseConversationProviderOverride: ref(!groupId),
     currentModelLabel: ref('Test model'),
     isDeletingConversation: () => false,
     isLoading: computed(() => streamingConversationIds.has('conversation')),
@@ -91,12 +93,14 @@ function createStreamFixture (context) {
   return {
     messages,
     saves,
+    persistentReasoning,
     sender,
     pendingTimers,
     activeStreamSessionIds,
     async send () {
       const started = streamStarted.promise
-      const finished = sender.sendMessage({ id: `user-${streams.length}`, content: '@Member 请回复', text: '@Member 请回复' })
+      const text = groupId ? '@Member 请回复' : '请回复'
+      const finished = sender.sendMessage({ id: `user-${streams.length}`, content: text, text })
       return { ...await started, finished }
     }
   }
@@ -111,6 +115,52 @@ function memberStatus (status) {
 }
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
+
+test('a direct chat sends its mode independently from fixed effort, and groups inherit member settings', async context => {
+  const direct = createStreamFixture(context, '')
+  for (const persistent of [true, false]) {
+    direct.persistentReasoning.value = persistent
+    const stream = await direct.send()
+    assert.equal(stream.options[5], 'medium')
+    assert.equal(stream.options.at(-1), persistent)
+    stream.resolve()
+    await stream.finished
+  }
+})
+
+test('the chat picker cannot override group reasoning', async context => {
+  const group = createStreamFixture(context)
+  group.persistentReasoning.value = true
+  const stream = await group.send()
+  assert.equal(stream.options.at(-1), undefined)
+  stream.resolve()
+  await stream.finished
+})
+
+test('direct chat labels a reasoning fallback once per run without adding tools or modifying the reply', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const fallback = { type: 'progress', stage: 'reasoning_fallback' }
+  stream.emit(fallback)
+  stream.emit(fallback)
+  const label = 'Test model · chatUi.reasoningFallback'
+  assert.equal(fixture.messages.value.at(-1).modelLabel, label)
+  assert.deepEqual(fixture.messages.value.at(-1).toolRuns, [])
+  stream.emit({ type: 'steered', content: '简短回复' })
+  stream.emit({ type: 'done', message: { role: 'assistant', content: 'OK' } })
+  stream.resolve()
+  await stream.finished
+  const reply = fixture.saves.at(-1).at(-1)
+  assert.equal(reply.modelLabel, label)
+  assert.equal(reply.content, 'OK')
+  assert.deepEqual(reply.blocks.map(block => block.kind), ['content'])
+
+  const next = await fixture.send()
+  assert.equal(fixture.messages.value.at(-1).modelLabel, 'Test model')
+  next.emit({ type: 'done', message: { role: 'assistant', content: 'Done' } })
+  next.resolve()
+  await next.finished
+})
 
 test('a handoff is a direct @mention message, not a separate task-handoff payload', () => {
   assert.equal(formatRoomHandoffMessage('QA', 'Verify this.'), '@QA Verify this.')

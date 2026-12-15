@@ -37,6 +37,7 @@ function chatFixture (t, api = {}) {
     providers: ref([{ id: 'a', models: ['a1', 'a2'], activeModel: 'a1' }, { id: 'b', models: ['b1', 'b2'], activeModel: 'b1' }]),
     providersConfig: ref({ providers: [], activeProviderId: 'a', enabledProviderIds: ['a', 'b'] }),
     activeProviderId: ref('a'), selectedModel: ref('a1'), reasoningStrength: ref('high'),
+    conversationPersistentReasoning: ref(null),
     conversationTemperature: ref(null), selectedAgentId: ref(''), selectedGroupId: ref(''), selectedChannelBindingId: ref(''),
     selectedLongTermGoalId: ref(null), syncingProviderOptions: ref(false), planModeActive: ref(false),
     activeStreamSessionIds: new Map(), backgroundStreamMessages: new Map(), streamingConversationIds: new Set(),
@@ -54,6 +55,22 @@ function chatFixture (t, api = {}) {
   const navigation = createChatConversationNavigation({ ...options, ...storage, ...providers })
   return { ...options, storage, providersState: providers, navigation }
 }
+
+test('fixed reasoning on an opted-in model survives navigation and metadata saves, and resets in a new chat', async t => {
+  const patches = []
+  const fixture = chatFixture(t, {
+    getConversation: async id => ({ ...record(id), persistentReasoning: false, reasoningStrength: 'low' }),
+    updateConversationMetadata: async (_, patch) => { patches.push(validateConversationMetadata(patch)); return {} }
+  })
+  await fixture.navigation.loadConversation('beta')
+  assert.equal(fixture.conversationPersistentReasoning.value, false)
+  assert.equal(fixture.reasoningStrength.value, 'low')
+  await fixture.storage.saveConversationMetadata('beta')
+  assert.equal(patches[0].persistentReasoning, false)
+  assert.throws(() => validateConversationMetadata({ persistentReasoning: 'true' }))
+  fixture.navigation.newConversation()
+  assert.equal(fixture.conversationPersistentReasoning.value, null)
+})
 
 test('provider/model switches send metadata only: no history serialization or catalog/list refresh', async t => {
   const patches = []

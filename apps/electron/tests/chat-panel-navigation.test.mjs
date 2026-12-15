@@ -318,11 +318,68 @@ test('background document drafts update the streaming conversation without takin
   assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/draft.md')
 })
 
+test('adding a folder from the sidebar opens an empty conversation in that project', async t => {
+  const launchpadProjects = Promise.withResolvers()
+  const folderPick = Promise.withResolvers()
+  const project = { id: 'cproj_sidebar', name: 'My folder project', rootPath: '/registered/folder' }
+  const registrations = []
+  const writes = []
+  const { state } = await mountChat(t, {
+    listConversations: async () => [],
+    listProjects: () => launchpadProjects.promise,
+    listCustomProjects: async () => [],
+    pickFolderWorkspace: () => folderPick.promise,
+    addCustomProject: async (...args) => { registrations.push(args); return project },
+    saveConversation: async record => {
+      writes.push(record)
+      return { summary: { ...record, workspaceRootPath: record.folderWorkspace.rootPath } }
+    }
+  })
+  const adding = state.handleAddProjectFolder()
+  assert.equal(state.addingProjectFolder, true)
+  await state.handleAddProjectFolder()
+  folderPick.resolve({ canceled: false, rootPath: '/picked/folder', rootName: 'folder' })
+  await adding
+  assert.deepEqual(registrations, [['/picked/folder', 'folder']])
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].id, state.currentConversationId)
+  assert.equal(writes[0].projectId, project.id)
+  assert.deepEqual(writes[0].messages, [])
+  assert.equal(writes[0].folderWorkspace.rootPath, project.rootPath)
+  assert.equal(workspaceStore.folderRootPath.value, project.rootPath)
+  assert.equal(state.inputText, '')
+  assert.equal(state.targetProjectId, null)
+  assert.equal(state.conversationDetailState, 'ready')
+  assert.equal(state.addingProjectFolder, false)
+  assert.equal(state.conversationSidebarItems[0].isActive, true)
+  assert.equal(state.conversationSidebarItems[0].projectId, project.id)
+  assert.deepEqual(state.projectIndex, [project])
+
+  launchpadProjects.resolve([{ id: 'managed', name: 'Launchpad project' }])
+  await flush()
+  assert.deepEqual(state.projectIndex.map(item => item.id), ['managed', project.id])
+})
+
+test('canceling the project folder picker leaves the open conversation in place', async t => {
+  const { state } = await mountChat(t, {
+    pickFolderWorkspace: async () => ({ canceled: true }),
+    addCustomProject: async () => assert.fail('a canceled folder must not be registered'),
+    saveConversation: async () => assert.fail('a canceled folder must not create a conversation')
+  })
+  await state.loadConversation('chat')
+  state.inputText = 'Keep this draft'
+  await state.handleAddProjectFolder()
+  assert.equal(state.currentConversationId, 'chat')
+  assert.equal(state.inputText, 'Keep this draft')
+  assert.equal(state.addingProjectFolder, false)
+})
+
 test('a delayed project save binds the folder only to the new project conversation', async t => {
   const saved = Promise.withResolvers()
   const writes = []
   const { state } = await mountChat(t, { saveConversation: data => { writes.push(data); return saved.promise } })
   const creating = state.startProjectConversation('project', 'My project', { rootPath: '/project' })
+  assert.equal(state.inputText, '')
   await state.loadConversation('room')
   saved.resolve({ summary: writes[0] })
   await creating

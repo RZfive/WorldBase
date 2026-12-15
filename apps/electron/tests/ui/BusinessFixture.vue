@@ -95,7 +95,7 @@ import ProjectAppearanceDialog from '../../src/renderer/components/launchpad/Pro
 import UiIconPicker from '../../src/renderer/components/ui/icon/UiIconPicker.vue';
 import OnlineGroupSettingsDialog from '../../src/renderer/components/chat/layout/OnlineGroupSettingsDialog.vue';
 import type { OnlineGroup, OnlineGroupIdentity } from '../../src/shared/online-group-types';
-import ProviderModelDropdown from '../../src/renderer/components/chat/layout/ProviderModelDropdown.vue';
+import type { ReasoningChoice, ReasoningStrength } from '../../src/renderer/components/chat/panel/types';
 import MultiSelectDropdown from '../../src/renderer/components/settings/MultiSelectDropdown.vue';
 import TitleBar from '../../src/renderer/components/app/TitleBar.vue';
 import DockBar from '../../src/renderer/components/app/DockBar.vue';
@@ -136,7 +136,20 @@ const workspaceOpen = ref(false);
 const drawerOpen = ref(false);
 const studioWorkspaceOpen = ref(false);
 const studioWorkspaceWidth = ref(360);
-const tuningLevel = ref<'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'|'ultra'>('max');
+const tuningProviders = [
+  { id: 'lite', name: '火山agent', models: ['glm-5.3', 'kimi-k3', 'GLM-5.3-Flash', 'deepseek-v4.1-flash-1214'] },
+  { id: 'relay', name: '二狗子', models: ['gpt-6.3-astra', 'gpt-6.2-sol'] },
+  { id: 'large', name: 'OpenCode', models: Array.from({length: 120}, (_, i) => 'model-' + i) }
+];
+const tuningSelection = ref({ providerId: 'lite', model: tuningProviders[0].models[3] });
+const tuningLevel = ref<ReasoningStrength>('max');
+const tuningPersistent = ref(false);
+function changeTuningLevel(level: ReasoningChoice) {
+  tuningPersistent.value = level === 'persistent';
+  if (level !== 'persistent') tuningLevel.value = level;
+}
+const tuningTemperature = ref<number | null>(null);
+const openedProject = ref('');
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
 const attachmentNames = ref<string[]>([]);
@@ -271,6 +284,9 @@ onMounted(() => {
       messageGroupMode:(value:boolean)=>{messageGroupMode.value=value},
       readIds:()=>visibleReadIds.value,
       setDraft: (value: string) => { draft.value = value },
+      draft: () => draft.value,
+      openedProject: () => openedProject.value,
+      temperature: () => tuningTemperature.value,
       suggestions: () => { suggestions.value = true },
       picked: () => picked.value,
       category: (value: string) => {
@@ -326,7 +342,17 @@ onMounted(() => {
   <div v-else-if="polishPage === 'tool-options'" style="width:220px;margin:24px">
     <MultiSelectDropdown v-model="selectedTools" label="允许使用的工具" :options="toolOptions" />
   </div>
-  <div v-else-if="polishPage === 'model-tuning'" style="padding:24px;display:flex;justify-content:flex-end"><ProviderModelDropdown :providers="[{id:'lite',name:'litellm',models:['qifu/deepseek-v4-flash-0731','qifu/deepseek-v4-pro-0813']}]" active-provider-id="lite" selected-model="qifu/deepseek-v4-flash-0731" show-tuning v-model:reasoning-strength="tuningLevel" /></div>
+  <div v-else-if="polishPage === 'model-tuning'" class="tuning-fixture">
+    <ChatHeader context-label="主 Agent" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id=""
+      show-provider-selector :providers="tuningProviders" :active-provider-id="tuningSelection.providerId"
+      :selected-model="tuningSelection.model" @select-provider-model="tuningSelection = $event; changeTuningLevel('max')"
+      :reasoning-effort-options="tuningSelection.model === 'gpt-6.3-astra' ? ['low', 'medium', 'high', 'xhigh', 'max', 'persistent'] : undefined"
+      :reasoning-strength="tuningLevel" :persistent-reasoning="tuningPersistent"
+      @update:reasoning-strength="changeTuningLevel" v-model:temperature="tuningTemperature" />
+    <ChatInput v-model="draft" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false"
+      upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false"
+      @open-project="openedProject = $event" />
+  </div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
     <div class="motion-chat"><div class="motion-header">工具栏</div><div class="motion-text" :style="{width: `calc(100vw - ${drawerOpen ? 360 : 0}px - 40px)`}">{{ '聊天内容 '.repeat(80) }}</div><div class="motion-composer">输入框</div></div>
     <WorkspacePanel :visible="drawerOpen" :tabs="[]" :workspace-width="360" @close="drawerOpen=false" />
@@ -394,6 +420,7 @@ onMounted(() => {
 .polish-components {box-sizing:border-box;overflow:hidden;position:relative;display:flex;flex-direction:column;justify-content:center;gap:32px;height:100%;max-width:850px;margin:auto;padding:32px;background:var(--ui-canvas);}
 .polish-sidebar {width:260px;}
 .polish-components .chat-input {position:absolute;left:0;bottom:0;width:100%;}
+.tuning-fixture { display:flex; flex-direction:column; justify-content:space-between; height:100vh; background:var(--ui-canvas); }
 </style>
 
 <style>.polish-full-sidebar {display:flex;width:260px;height:100%;background:var(--ui-canvas);}</style>

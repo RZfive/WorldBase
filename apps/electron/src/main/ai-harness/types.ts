@@ -56,6 +56,12 @@ export interface AIConfigInput {
   temperature?: number
 }
 
+export interface ActiveSurfaceContext {
+  page?: string
+  terminal?: string
+  code?: string
+}
+
 export interface AIRequestOptions {
   /**
    * The selected agent is a run-scoped identity. Keeping it on the request
@@ -68,6 +74,7 @@ export interface AIRequestOptions {
   /** Enable the Rust coding verification gate for this run. */
   codingMode?: boolean
   planModeActive?: boolean
+  persistentReasoning?: boolean
   providerConfig?: AIConfigInput
   abortSignal?: AbortSignal
   conversationId?: string
@@ -85,6 +92,7 @@ export interface AIRequestOptions {
   inheritActiveSkills?: boolean
   allowedMcpServerIds?: string[]
   systemPromptSections?: string[]
+  activeSurface?: ActiveSurfaceContext
   allowedToolNames?: string[]
   deniedToolNames?: string[]
   /** Resolved scopes for Rust-owned memory retrieval. */

@@ -1,11 +1,12 @@
 import { computed, nextTick, type ComputedRef, type Ref } from 'vue'
-import { resolveModelStrength } from '../../../../shared/reasoning-effort'
+import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 import { getEnabledProviders } from './provider-utils'
 import type {
   AIExecutionAuthMode,
   ConversationSummary,
   ProviderOption,
   ProvidersConfig,
+  ReasoningChoice,
   ReasoningStrength
 } from './types'
 
@@ -17,6 +18,7 @@ interface ChatProviderStateOptions {
   activeProviderId: Ref<string>
   selectedModel: Ref<string>
   reasoningStrength: Ref<ReasoningStrength>
+  conversationPersistentReasoning: Ref<boolean | null>
   conversationTemperature: Ref<number | null>
   currentAuthMode: Ref<AIExecutionAuthMode>
   selectedAgentId: Ref<string>
@@ -40,6 +42,7 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     activeProviderId,
     selectedModel,
     reasoningStrength,
+    conversationPersistentReasoning,
     conversationTemperature,
     currentAuthMode,
     selectedAgentId,
@@ -56,10 +59,22 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
 
   let catalogVersion = 0
 
-  /**
-   * Last strength each provider+model pair was used with. Module-level so the
-   * memory outlives chat panel remounts, like the shared session refs.
-   */
+  // Persistent is a run mode, never a wire effort. Keep the last fixed effort
+  // for gateways that need to fall back during the current turn.
+  const activeModelReasoning = computed(() => {
+    const provider = providersConfig.value.providers.find(item => item.id === activeProviderId.value)
+    const model = selectedModel.value
+    const caps = provider?.modelCapabilities?.[model]
+    const available = !selectedGroupId.value && provider?.enableThinking === true &&
+      caps?.persistentReasoning === true && supportsPersistentReasoning(model, provider.apiProtocol || provider.detectedApiProtocol)
+    const persistent = available && conversationPersistentReasoning.value !== false
+    const { levels: choices } = resolveModelStrength(caps, { current: reasoningStrength.value })
+    if (available) choices.push('persistent')
+    return { choices, persistent }
+  })
+  const persistentReasoning = computed(() => activeModelReasoning.value.persistent)
+
+  /** Last fixed level selected for each provider/model while the panel is mounted. */
   const modelStrengthMemory = new Map<string, ReasoningStrength>()
 
   const modelStrengthKey = (providerId: string, modelId: string): string => `${providerId}::${modelId}`
@@ -123,6 +138,14 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     selectedModel.value = preferredModelId && active?.models.includes(preferredModelId)
       ? preferredModelId
       : active?.activeModel || active?.models[0] || ''
+    restoreSupportedStrength()
+  }
+
+  function restoreSupportedStrength (): void {
+    // A saved or reset value can be outside the new model's allowed range.
+    if (!activeModelReasoning.value.choices.includes(reasoningStrength.value)) {
+      adaptReasoningStrengthToModel(activeProviderId.value, selectedModel.value)
+    }
   }
 
   async function loadProviders (preferredProviderId?: string | null, preferredModelId?: string | null): Promise<void> {
@@ -146,7 +169,10 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
 
   function syncProviderSelectionForAgent (agentId: string): void {
     const defaultAgentId = getDefaultAgentId()
-    if (!agentId || agentId === defaultAgentId) return
+    if (!agentId || agentId === defaultAgentId) {
+      restoreSupportedStrength()
+      return
+    }
 
     const agent = agentsById.value.get(agentId)
     const provider = agent?.providerId ? providersById.value.get(agent.providerId) || null : null
@@ -184,12 +210,14 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     if (!syncingProviderOptions.value) await saveActiveConversationMeta()
   }
 
-  async function handleReasoningStrengthChange (value: ReasoningStrength): Promise<void> {
-    reasoningStrength.value = value
-    // Explicit user picks are what the model remembers; restoration paths
-    // (conversation switch, declared defaults) deliberately don't write here,
-    // so inherited values never masquerade as the model's own choice.
-    modelStrengthMemory.set(modelStrengthKey(activeProviderId.value, selectedModel.value), value)
+  async function handleReasoningStrengthChange (value: ReasoningChoice): Promise<void> {
+    const { choices } = activeModelReasoning.value
+    if (selectedGroupId.value || !choices.includes(value)) return
+    if (choices.includes('persistent')) conversationPersistentReasoning.value = value === 'persistent'
+    if (value !== 'persistent') {
+      reasoningStrength.value = value
+      modelStrengthMemory.set(modelStrengthKey(activeProviderId.value, selectedModel.value), value)
+    }
     if (!syncingProviderOptions.value) await saveActiveConversationMeta()
   }
 
@@ -247,6 +275,8 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
   }
 
   return {
+    activeModelReasoning,
+    persistentReasoning,
     applyProvidersConfig,
     handleAgentSelectionChange,
     handleAuthModeChange,

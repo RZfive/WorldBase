@@ -245,6 +245,7 @@ test('adding and sending a large local file never reopens its bytes, even when c
     ...state, messages, isLoading: ref(false), isDeletingConversation: () => false,
     currentConversationId: ref('test-reference'), targetProjectId: ref(null),
     currentAuthMode: ref('strict'), reasoningStrength: ref('medium'), conversationTemperature: ref(null),
+    persistentReasoning: ref(false),
     filePreview: ref({ active: false }), selectedAgentId: ref(''), selectedGroupId: ref(''),
     selectedChannelBindingId: ref(''), activeProviderId: ref(''), selectedModel: ref(''),
     shouldUseConversationProviderOverride: ref(false), currentModelLabel: ref('mock'), computerUseEnabled: ref(false),

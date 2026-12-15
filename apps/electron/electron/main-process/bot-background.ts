@@ -19,8 +19,8 @@ export function keepBotWindowInTray (win: BrowserWindow): void {
     win.removeListener('closed', clear)
   }
   try {
-    const iconPath = path.join(__dirname, '../../dist/icon.png')
-    const icon = nativeImage.createFromPath(fs.existsSync(iconPath) ? iconPath : path.join(app.getAppPath(), 'public/icon.png'))
+    const iconPath = path.join(__dirname, '../../dist/icon-small.png')
+    const icon = nativeImage.createFromPath(fs.existsSync(iconPath) ? iconPath : path.join(app.getAppPath(), 'public/icon-small.png'))
     if (icon.isEmpty()) throw new Error('Missing tray icon')
     const size = process.platform === 'darwin' ? 18 : 24
     tray = new Tray(icon.resize({ width: size, height: size }))

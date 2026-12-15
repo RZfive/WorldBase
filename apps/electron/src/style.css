@@ -27,7 +27,7 @@
   --app-accent-glow: rgba(125, 137, 255, 0.24);
   --app-accent-wash: rgba(125, 137, 255, 0.2);
   /* Signature gradient (115° indigo → violet → dawn orange) — identity moments
-     only: active list indicator, send key, stream caret. */
+     only: active list indicator, send key. */
   --app-sig: linear-gradient(115deg, #5b6be0 8%, #9a6bd0 50%, #e8826b 92%);
   /* Translucent shell lets the transparent Electron window show through with
      a frosted-glass blur applied by the app frame. */

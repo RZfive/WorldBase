@@ -70,6 +70,10 @@ Rust 调用 `POST /v1/responses`，传 `reasoning.experimental.persistent.deadli
 
 这是 [OpenAI Responses API 的 Beta 功能](https://developers.openai.com/api/docs/guides/persistent-reasoning)，每轮最多 24 小时，可能增加费用。后台模式会在服务端保留响应数据。
 
+兼容网关的普通 Responses 请求成功，并不能证明它支持持续推理。首次请求遇到网关未指明字段的特定参数错误（HTTP 400 或 422），客户端会去掉 `context_management` 和 `tool_choice` 重试一次，保留截止时间、时钟、后台存储和全部业务工具。如果仍报同类错误，或网关明确不支持持续推理，客户端会发出 `reasoning_fallback` 事件，仅本轮改用同一供应商和模型的普通推理。下次发送仍遵循原设置。
+
+这项回退不适用于 OpenAI 官方端点、已取得响应 ID 的工具续接、连接超时或 5xx。若网关无法确认后台任务状态，先核对供应商记录，避免重复创建任务。只需普通对话时，可在供应商设置中关闭 Astra 的「持续推理」，保留思考模式。
+
 真实端点验证：在本地设置有 Astra 权限的 `OPENAI_API_KEY` 后，运行 `cargo test --manifest-path harness-rs/Cargo.toml -p worldbase-providers --lib live_astra_persistent_smoke -- --ignored --nocapture`。此测试会产生 API 调用，检查持续推理是否启动、工具续接是否保留原截止时间，以及服务端是否确认取消。
 
 ## 4. 新增 RPC 或事件

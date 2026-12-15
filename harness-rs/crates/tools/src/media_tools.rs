@@ -248,7 +248,7 @@ impl Tool for MediaGenerationTool {
                 properties["generateAudio"] = json!({"type":"boolean","description":"模型支持时生成同步声音；不确定请省略。"});
                 properties["firstFrameId"] = json!({"type":"string","pattern":STUDIO_ID_PATTERN,"description":"首帧的素材库图片 ID，不接受路径、网址和 base64。"});
                 properties["lastFrameId"] = json!({"type":"string","pattern":STUDIO_ID_PATTERN,"description":"尾帧的素材库图片 ID，仅在给定首帧时可用。"});
-                properties["referenceImageIds"] = json!({"type":"array","minItems":1,"maxItems":MAX_REFERENCE_IMAGES,"uniqueItems":true,"items":{"type":"string","pattern":STUDIO_ID_PATTERN},"description":"有序素材库图片 ID，不能和首尾帧混用。"});
+                properties["referenceImageIds"] = json!({"type":"array","minItems":1,"maxItems":MAX_REFERENCE_IMAGES,"uniqueItems":true,"items":{"type":"string","pattern":STUDIO_ID_PATTERN},"description":"按顺序填写素材库图片 ID，不能重复，也不能和首尾帧混用。"});
             }
             Self::Audio => properties["voice"] = json!({ "type": "string", "enum": SPEECH_VOICES }),
         }

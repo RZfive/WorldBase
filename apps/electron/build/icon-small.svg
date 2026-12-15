@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>WorldBase · 眨眼托星</title>
+  <defs>
+    <linearGradient id="body" x1="509" y1="417" x2="698" y2="979" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2AAFFF"/><stop offset=".45" stop-color="#0968FF"/><stop offset="1" stop-color="#0030CB"/>
+    </linearGradient>
+    <linearGradient id="back" x1="523" y1="328" x2="216" y2="626" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#002ED8"/><stop offset="1" stop-color="#0D99FF"/>
+    </linearGradient>
+    <linearGradient id="crest" x1="310" y1="269" x2="519" y2="477" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#69FFE8"/><stop offset=".5" stop-color="#35F1D8"/><stop offset="1" stop-color="#00C7B3"/>
+    </linearGradient>
+    <linearGradient id="feet" x1=".42" y1="0" x2=".58" y2="1">
+      <stop stop-color="#54FBE4"/><stop offset=".44" stop-color="#28EAD2"/><stop offset="1" stop-color="#00BDAB"/>
+    </linearGradient>
+    <radialGradient id="world" cx="885" cy="145" r="192" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6DFEE7"/><stop offset=".69" stop-color="#00D6BC"/><stop offset="1" stop-color="#009C96"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFE679"/><stop offset=".43" stop-color="#FFDA43"/><stop offset="1" stop-color="#FFB414"/>
+    </linearGradient>
+    <path id="shape" d="M206 642C224 570 306 555 354 641C394 715 432 740 503 694C557 660 584 659 648 698C722 742 812 638 830 480C840 395 882 363 945 363C1050 363 1061 461 1014 575C968 684 925 720 884 852C848 963 743 1019 647 943C597 903 584 862 548 928C505 1006 479 1047 410 1033C351 1021 303 966 271 890C238 812 185 726 206 642Z"/>
+    <clipPath id="bounds"><use xlink:href="#shape"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#F4F7FF"/>
+  <g transform="translate(-28 20) scale(.85)">
+    <path fill="url(#back)" d="M181 531C221 341 412 282 573 413C394 414 341 610 389 700L242 656C186 630 172 588 181 531Z"/>
+    <path fill="url(#crest)" d="M179 555C182 246 553 153 648 287C702 363 627 442 551 413C426 366 245 425 179 555Z"/>
+    <use xlink:href="#shape" fill="url(#body)"/>
+    <g clip-path="url(#bounds)">
+      <path fill="url(#feet)" d="M304 972C275 858 465 862 507 988C517 1039 450 1079 365 1057Z"/>
+      <path fill="url(#feet)" d="M698 987C608 969 781 718 873 789C901 811 902 862 862 918C814 985 752 1000 698 987Z"/>
+    </g>
+    <g fill="#081C54">
+      <ellipse cx="498" cy="528" rx="64" ry="86" transform="rotate(-4 504 535)"/>
+
+      <path transform="translate(6 -47)" d="M642 529C656 439 751 418 793 475C811 501 796 534 772 525C737 512 720 523 697 555C677 589 635 567 642 529Z"/>
+      <path d="M588 578C612 640 685 623 697 565" stroke="#081C54" stroke-width="44" stroke-linecap="round" fill="none"/>
+    </g>
+    <g transform="translate(1 -13) rotate(-18 944 211)">
+      <path fill="#FFC322" d="M767 218C767 149 1121 149 1121 218L1088 213C1088 179 800 179 800 213Z"/>
+      <circle cx="944" cy="211" r="113" fill="url(#world)"/>
+      <path d="M751 213Q755 185 823 175C751 230 1130 230 1065 175Q1133 182 1137 213C1143 301 745 301 751 213Z" fill="#FFBE21"/>
+    </g>
+
+  </g>
+</svg>

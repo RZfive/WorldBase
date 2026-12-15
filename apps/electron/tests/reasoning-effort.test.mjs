@@ -9,6 +9,15 @@ test('undeclared and unrestricted models keep the canonical set and pass the val
   assert.equal(view.active, 'max')
 })
 
+test('a gateway effort or default cannot expose persistent mode without the model opt-in', () => {
+  const view = resolveModelStrength({
+    reasoningEfforts: ['low', 'persistent', 'high'],
+    defaultReasoningEffort: 'persistent',
+    allowedReasoningEfforts: ['persistent', 'high']
+  }, { remembered: 'persistent', current: 'max' })
+  assert.deepEqual(view, { levels: ['high'], active: 'high' })
+})
+
 test('levels are declared ∩ allowed, canonically ordered', () => {
   const view = resolveModelStrength({
     reasoningEfforts: ['max', 'thinking-pro', 'low', 'high'],

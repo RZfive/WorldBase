@@ -267,7 +267,9 @@ pub(crate) fn model_rejects_custom_temperature(base_url: &str, model: &str) -> b
         return false;
     }
     let model = model.to_ascii_lowercase();
-    model.starts_with("gpt-5") || is_o_series(&model)
+    model.starts_with("gpt-5")
+        || is_o_series(&model)
+        || crate::supports_persistent_reasoning(&model)
 }
 
 pub(crate) fn resolve_reasoning_effort(
@@ -279,6 +281,15 @@ pub(crate) fn resolve_reasoning_effort(
         return None;
     }
     let effort = options.reasoning_effort.as_deref().unwrap_or("medium");
+    if crate::supports_persistent_reasoning(model) {
+        // The UI can retain an effort selected on a different model.
+        return match effort {
+            "low" | "medium" | "high" | "xhigh" | "max" => Some(effort.into()),
+            "minimal" => Some("low".into()),
+            "ultra" => Some("max".into()),
+            _ => None,
+        };
+    }
     let normalized =
         if is_openai_provider(base_url, model) && model.to_ascii_lowercase().starts_with("gpt-5") {
             match effort {

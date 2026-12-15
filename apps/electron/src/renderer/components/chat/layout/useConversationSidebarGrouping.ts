@@ -239,7 +239,7 @@ export function useConversationSidebarGrouping (options: {
           (!item.projectId && project.rootPath && item.workspaceRootPath === project.rootPath))
         .sort(orderWithinGroup)
         .map(decorate)
-      if (items.length === 0) continue
+      if (items.length === 0 && !project.rootPath) continue
       items.forEach(item => assigned.add(item.id))
       const groupId = `proj:${project.id}`
       projectGroups.push({

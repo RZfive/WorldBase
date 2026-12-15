@@ -89,6 +89,7 @@ interface ChatMessageSenderOptions {
   targetProjectId: Ref<string | null>
   currentAuthMode: Ref<AIExecutionAuthMode>
   reasoningStrength: Ref<ReasoningStrength>
+  persistentReasoning: Readonly<Ref<boolean>>
   conversationTemperature: Ref<number | null>
   pendingImages: Ref<PendingImage[]>
   pendingFiles: Ref<PendingAttachment[]>
@@ -182,6 +183,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     targetProjectId,
     currentAuthMode,
     reasoningStrength,
+    persistentReasoning,
     conversationTemperature,
     pendingImages,
     pendingFiles,
@@ -400,7 +402,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     resetTransientStreamState()
 
     const speaker = resolveAssistantSpeaker(text)
-    const modelLabel = currentModelLabel.value
+    const initialModelLabel = currentModelLabel.value
+    let modelLabel = initialModelLabel
     const newAssistant = (): ChatMessage => ({
       role: 'assistant',
       id: generateId(),
@@ -754,6 +757,11 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             } else if (event.type === 'todo_update' && Array.isArray(event.items)) {
               flushPendingStreamText()
               syncTodoBlock(assistantMessage, event.items)
+            } else if (event.type === 'progress' && event.stage === 'reasoning_fallback') {
+              // Both the progress callback and the stream can deliver this event.
+              // Keep the label on later bubbles in this run, including after steering.
+              modelLabel = [initialModelLabel, t('chatUi.reasoningFallback')].filter(Boolean).join(' · ')
+              assistantMessage.modelLabel = modelLabel
             } else if (event.type === 'progress' && event.stage) {
               flushPendingStreamText()
               const activeToolRun = ensureActiveToolRun()
@@ -812,7 +820,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           computerUseEnabled.value,
           getActiveTerminalContext() ?? undefined,
           getActiveCodeContext() ?? undefined,
-          sendOptions?.codingWorkspaceRoot ?? undefined
+          sendOptions?.codingWorkspaceRoot ?? undefined,
+          shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined
         )
 
         if (!ownsStream()) return

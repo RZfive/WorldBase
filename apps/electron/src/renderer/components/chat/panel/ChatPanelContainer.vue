@@ -46,7 +46,6 @@ import {
 import type { WorkSuggestion } from '../../../../shared/daily-suggestion-types.js'
 import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-types.js'
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
-import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
 import { TEXT_DOCUMENT_EXTENSIONS } from '../../../../shared/text-document.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
@@ -182,6 +181,7 @@ const {
   computerUsePermissionGranted,
   providers,
   providersConfig,
+  activeModelReasoning,
   providerDefaultTemperature,
   conversationTemperature,
   reasoningStrength,
@@ -550,24 +550,6 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
-// The strength control renders the shared resolver's view of the active
-// model: gateway-declared levels narrowed by the user's allowed multi-pick,
-// standard eight when undeclared. Switching models swaps the choices with
-// the model.
-const activeModelReasoningEfforts = computed<string[]>(() => {
-  const provider = providersConfig.value.providers.find(item => item.id === activeProviderId.value)
-  return resolveModelStrength(provider?.modelCapabilities?.[selectedModel.value], {
-    current: reasoningStrength.value
-  }).levels
-})
-const activeModelPersistentReasoning = computed(() => {
-  if (isGroupConversation.value) return false
-  const provider = providersConfig.value.providers.find(item => item.id === activeProviderId.value)
-  return provider?.enableThinking === true &&
-    provider.modelCapabilities?.[selectedModel.value]?.persistentReasoning === true &&
-    supportsPersistentReasoning(selectedModel.value, provider.apiProtocol || provider.detectedApiProtocol)
-})
-
 function handleAddSelectionToContext (text: string): void {
   addSelectionQuoteToInput(text)
 }
@@ -757,7 +739,7 @@ onMounted(() => {
   // Project index feeds the sidebar's project grouping and the "open project"
   // actions; it must exist before the first mode switch, not only when the
   // empty-state suggestions happen to render.
-  void refreshProjectIndex()
+  void loadProjectIndex()
   window.addEventListener('keydown', onSidebarShortcut)
   // Plan mode can also end from the model side (native exit_plan_mode); keep
   // the toggle truthful so the next turn does not silently re-enter planning.
@@ -953,56 +935,69 @@ function openCapsuleFlyoutRow (key: CapsuleFlyoutSection['key'], id: string): vo
 // mirrors the mode for the collapsed-capsule flyout and project联动 events.
 const sidebarGroupingMode = ref<ConversationGroupingMode>(loadConversationGroupingMode())
 const projectIndex = ref<SidebarProjectInfo[]>([])
+const addingProjectFolder = ref(false)
 
 function handleAssignConversationProject (conversationId: string, projectId: string | null): void {
   void assignConversationProject(conversationId, projectId)
 }
 
-async function refreshProjectIndex (): Promise<void> {
+async function loadProjectIndex (): Promise<void> {
   const api = window.electronAPI
-  if (!api?.listProjects) return
-  try {
-    const [projects, custom] = await Promise.all([
-      api.listProjects(),
-      api.listCustomProjects?.() ?? Promise.resolve([])
-    ])
-    const index: SidebarProjectInfo[] = []
-    for (const project of projects) {
+  if (!api) return
+  const [projects, custom] = await Promise.allSettled([
+    api.listProjects?.() ?? [],
+    api.listCustomProjects?.() ?? []
+  ])
+  const index = new Map<string, SidebarProjectInfo>()
+  if (projects.status === 'fulfilled') {
+    for (const project of projects.value) {
       const id = typeof project.id === 'string' ? project.id : ''
-      if (!id) continue
+      if (!id || project.kind === 'web') continue
       const name = typeof project.name === 'string' && project.name.trim() ? project.name : id
-      // Web shortcuts are not code projects; exclude them from grouping (R3).
-      if (project.kind !== 'web') index.push({ id, name })
+      index.set(id, { id, name })
     }
-    for (const entry of custom) {
-      if (!entry?.id || !entry.rootPath) continue
-      index.push({ id: entry.id, name: entry.name || entry.rootPath, rootPath: entry.rootPath })
-    }
-    projectIndex.value = index
-  } catch {
-    /* keep previous index */
   }
+  if (custom.status === 'fulfilled') {
+    for (const entry of custom.value) {
+      if (!entry?.id || !entry.rootPath) continue
+      index.set(entry.id, { id: entry.id, name: entry.name || entry.rootPath, rootPath: entry.rootPath })
+    }
+  }
+  // Folder registration can finish while the initial project list is still loading.
+  projectIndex.value.forEach(project => index.set(project.id, project))
+  projectIndex.value = [...index.values()]
 }
 
 async function handleNewConversationInProject (projectId: string, rootPath: string | null): Promise<void> {
   const name = projectIndex.value.find(project => project.id === projectId)?.name
+  conversationSidebarRef.value?.revealGroup(`proj:${projectId}`)
   await startProjectConversation(projectId, name, { rootPath })
 }
 
 async function handleNewConversationInWorkspace (rootPath: string, name: string): Promise<void> {
+  conversationSidebarRef.value?.revealGroup(`ws:${rootPath}`)
   await startProjectConversation(null, name, { rootPath })
 }
 
 async function handleAddProjectFolder (): Promise<void> {
   const api = window.electronAPI
-  if (!api?.pickFolderWorkspace || !api.addCustomProject) return
+  if (addingProjectFolder.value || !api?.pickFolderWorkspace || !api.addCustomProject) return
+  addingProjectFolder.value = true
   try {
     const picked = await api.pickFolderWorkspace()
     if (picked.canceled || !picked.rootPath) return
-    await api.addCustomProject(picked.rootPath, picked.rootName)
-    await refreshProjectIndex()
+    const project = await api.addCustomProject(picked.rootPath, picked.rootName)
+    if (!project) {
+      uploadFeedback.value = t('chatUi.addProjectFolderFailed')
+      return
+    }
+    const { id, name, rootPath } = project
+    projectIndex.value = [...projectIndex.value.filter(project => project.id !== id), { id, name, rootPath }]
+    await handleNewConversationInProject(id, rootPath)
   } catch {
-    /* picker unavailable */
+    uploadFeedback.value = t('chatUi.addProjectFolderFailed')
+  } finally {
+    addingProjectFolder.value = false
   }
 }
 
@@ -2223,6 +2218,7 @@ watch(
           :conversation-list-loaded="conversationsLoaded"
           :project-items="projectIndex"
           :grouping-mode="sidebarGroupingMode"
+          :adding-project-folder="addingProjectFolder"
           :show-online-groups="true"
           @new-conversation="newConversation"
           @new-long-term-goal="startLongTermGoalCreation"
@@ -2342,8 +2338,8 @@ watch(
         :selected-model="selectedModel"
         :show-provider-selector="shouldUseConversationProviderOverride"
         :reasoning-strength="reasoningStrength"
-        :reasoning-effort-options="activeModelReasoningEfforts"
-        :persistent-reasoning="activeModelPersistentReasoning"
+        :persistent-reasoning="activeModelReasoning.persistent"
+        :reasoning-effort-options="activeModelReasoning.choices"
         :temperature="conversationTemperature"
         :provider-default-temperature="providerDefaultTemperature"
         :is-group-conversation="isGroupConversation"
@@ -2571,6 +2567,7 @@ watch(
             :online-group-mode="isOnlineGroupConversation"
             :room-task-directory="roomTaskDirectory"
             :target-project-id="targetProjectId"
+            @open-project="handleOpenProject"
             @send="handleChatSend"
             @stop="stopCurrentStream"
             @add-attachments="addAttachments"

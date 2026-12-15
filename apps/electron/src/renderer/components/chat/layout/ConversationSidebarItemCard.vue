@@ -4,6 +4,7 @@ import { Trash2Icon as LucideTrash2Icon } from '@lucide/vue'
 import { superellipseIcon } from '../../../lib/superellipse-icon'
 const Trash2Icon = superellipseIcon(LucideTrash2Icon)
 import UiButton from '../../ui/button/Button.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import SidebarIcon from './SidebarIcon.vue'
@@ -103,6 +104,7 @@ watch(
       }
     ]"
     :draggable="draggable && !renaming"
+    :aria-current="item.isActive || undefined"
     @click="emit('click')"
     @contextmenu="emit('contextmenu', $event)"
     @dragstart="emit('dragstart', $event)"
@@ -111,9 +113,18 @@ watch(
     @drop="emit('drop', $event)"
     @dragend="emit('dragend')"
   >
-    <div class="conv-main">
+    <div
+      class="conv-main"
+      :role="variant === 'agent' ? 'button' : undefined"
+      :tabindex="variant === 'agent' ? 0 : undefined"
+      :title="variant === 'agent' ? [item.title, item.subtitle].filter(Boolean).join('\n') : undefined"
+      @keydown.enter.space.self.prevent="emit('click')"
+    >
+      <span v-if="variant === 'agent'" class="conv-agent-icon" aria-hidden="true">
+        <UiIcon :name="item.icon || 'bot'" />
+      </span>
       <div class="conv-copy">
-        <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation }]">
+        <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation || variant === 'agent' }]">
           <div class="conv-title-stack">
             <UiInput as-child v-if="renaming && isCompactConversation"><input
 
@@ -175,7 +186,7 @@ watch(
             <template v-if="!isCompactConversation">{{ $t('chatUi.conversationCompleted') }}</template>
           </span>
         </div>
-        <span v-if="!isCompactConversation" class="conv-subtitle">
+        <span v-if="!isCompactConversation && variant !== 'agent'" class="conv-subtitle">
           <span v-if="groupType" class="conv-group-kind" :class="groupType">
             <span aria-hidden="true" />
             {{ $t(groupType === 'online' ? 'onlineGroups.onlineBadge' : 'onlineGroups.localBadge') }}
@@ -207,8 +218,6 @@ watch(
 <style scoped>
 @reference '../../../../tailwind.css';
 
-/* Flat, uniform list rows (design v1.7): one container language — no bordered
-   cards, active state = accent wash + 2.5px signature-gradient indicator. */
 .conv-item {
   position: relative;
   box-sizing: border-box;
@@ -221,7 +230,7 @@ watch(
   gap: 6px;
   min-height: 30px;
   padding: 4px 8px;
-  @apply rounded-sm cursor-pointer text-(--app-text-soft);
+  @apply rounded-[var(--ui-radius-sm)] cursor-pointer text-(--app-text-soft);
   border: none;
   background: transparent;
   transition: background 0.16s ease, color 0.16s ease;
@@ -236,8 +245,8 @@ watch(
 }
 
 .conv-item::before {
-  inset: 6px auto 6px -8px;
-  width: 2.5px;
+  inset: 6px auto 6px 1px;
+  width: 2px;
   @apply rounded-[var(--ui-radius-xs)];
   background: transparent;
   transition: background 0.18s ease;
@@ -249,9 +258,7 @@ watch(
 }
 
 .conv-item.active {
-  /* Softened wash: keep the accent identity without a saturated block of
-     indigo in the light theme (design v1.7 sidebar pass). */
-  background: color-mix(in srgb, var(--app-accent-wash, color-mix(in srgb, var(--app-accent) 16%, transparent)) 60%, transparent);
+  background: var(--app-accent-wash);
   @apply text-(--app-text-strong);
 }
 
@@ -305,8 +312,8 @@ watch(
 }
 
 .conversation-item-compact {
-  min-height: 36px;
-  padding: 8px 10px 8px 8px;
+  min-height: 32px;
+  padding: 5px 9px 5px 10px;
 }
 
 .conversation-item-compact.conversation-item-nested {
@@ -379,7 +386,7 @@ watch(
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption font-medium text-(--app-text-soft);
+  @apply text-ellipsis whitespace-nowrap text-ui-body font-medium text-(--app-text-soft);
 }
 
 .conv-item.active .conv-title,
@@ -430,10 +437,30 @@ watch(
 }
 
 
-/* Agent rows repeat the provider·model line on every card; keep it as faint
-   plain text so the model name doesn't compete with the title. */
-.agent-item .conv-subtitle {
-  @apply text-(--app-text-faint);
+.agent-item {
+  min-height: 38px;
+  padding: 3px 6px 3px 8px;
+}
+
+.agent-item .conv-main:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+  @apply rounded-[var(--ui-radius-sm)];
+}
+
+.conv-agent-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  @apply size-6 rounded-[var(--ui-radius-sm)] bg-ui-field text-ui-muted text-[15px];
+}
+
+.agent-item.active .conv-agent-icon {
+  @apply bg-ui-surface text-ui-accent;
+}
+
+.agent-item .conv-status {
+  white-space: nowrap;
 }
 
 .conv-item.pinned .conv-title {
@@ -531,7 +558,8 @@ watch(
     align-items: stretch;
   }
 
-  .conv-item.conversation-item-compact {
+  .conv-item.conversation-item-compact,
+  .conv-item.agent-item {
     flex-direction: row;
     align-items: center;
   }

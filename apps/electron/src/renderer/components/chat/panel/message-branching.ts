@@ -129,6 +129,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
       providerId: source.providerId,
       selectedModel: source.selectedModel,
       reasoningStrength: source.reasoningStrength,
+      persistentReasoning: source.persistentReasoning,
       temperature: source.temperature,
       targetProjectId: source.targetProjectId,
       agentId: source.agentId,

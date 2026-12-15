@@ -761,7 +761,6 @@ onBeforeUnmount(() => {
                 class="message-text"
                 :text="segment.text"
                 :mention-names="chatMentionNames"
-                :streaming="props.isStreamingBlock"
               />
 
               <MermaidDiagram
@@ -894,70 +893,6 @@ onBeforeUnmount(() => {
 
 .message-text + .message-text {
   margin-top: 10px;
-}
-
-/* design v1.7 motion: streaming caret —a 2.5px signature-gradient lightbar
-   at the text tail with a soft glow, so words feel "written" out. */
-.message-text :deep(.stream-caret) {
-  position: relative;
-  display: inline-block;
-  width: 2.5px;
-  height: 1em;
-  margin-left: 3px;
-  vertical-align: -0.15em;
-  @apply rounded-[var(--ui-radius-xs)] [background:var(--app-sig)];
-  box-shadow: none;
-  animation: stream-caret-breathe 1.1s ease-in-out infinite;
-}
-
-/* Tiny rising sparks —the "particles composing the text" shimmer. */
-.message-text :deep(.stream-caret)::before,
-.message-text :deep(.stream-caret)::after {
-  content: '';
-  position: absolute;
-  top: -2px;
-  left: 50%;
-  width: 3px;
-  height: 3px;
-  @apply rounded-[50%] [background:var(--app-accent)]; corner-shape: round;
-  /* No `filter: blur()` here: a filter on a transform-animated element adds a
-     GPU filter pass per frame for a 3px dot nobody can see sharpened. */
-  pointer-events: none;
-}
-
-.message-text :deep(.stream-caret)::before {
-  animation: stream-spark-a 1.1s ease-out infinite;
-}
-
-.message-text :deep(.stream-caret)::after {
-  width: 2px;
-  height: 2px;
-  @apply [background:var(--app-accent-strong)];
-  animation: stream-spark-b 1.4s ease-out infinite;
-  animation-delay: 0.3s;
-}
-
-@keyframes stream-caret-breathe {
-  0%, 100% { opacity: 0.6; transform: scaleY(0.72); }
-  50% { opacity: 1; transform: scaleY(1); }
-}
-
-@keyframes stream-spark-a {
-  0% { opacity: 0.9; transform: translate(-50%, 0) scale(1); }
-  100% { opacity: 0; transform: translate(-30%, -9px) scale(0.4); }
-}
-
-@keyframes stream-spark-b {
-  0% { opacity: 0.7; transform: translate(-70%, 0) scale(1); }
-  100% { opacity: 0; transform: translate(-20%, -12px) scale(0.3); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .message-text :deep(.stream-caret),
-  .message-text :deep(.stream-caret)::before,
-  .message-text :deep(.stream-caret)::after {
-    animation: none;
-  }
 }
 
 .message-text-group {

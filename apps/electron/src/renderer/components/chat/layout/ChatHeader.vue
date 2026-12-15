@@ -13,6 +13,7 @@ import {
   type CodingStatus,
 } from '../../../../shared/coding-status-types.js'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
+import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
 import ProviderDropdown from './ProviderDropdown.vue'
 import SidebarIcon from './SidebarIcon.vue'
 import GroupParticipantCounts from './GroupParticipantCounts.vue'
@@ -34,8 +35,6 @@ interface AgentOption {
   name: string
   icon?: string
 }
-
-type ReasoningStrength = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 const props = defineProps<{
   workspaceVisible?: boolean
@@ -81,7 +80,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:selected-channel-binding-id', channelBindingId: string): void
   (e: 'selectProviderModel', selection: { providerId: string; model: string }): void
-  (e: 'update:reasoning-strength', value: ReasoningStrength): void
+  (e: 'update:reasoning-strength', value: ReasoningChoice): void
   (e: 'update:temperature', value: number | null): void
   (e: 'update:selected-agent-id', id: string): void
   (e: 'openCodingDiff'): void
@@ -576,6 +575,7 @@ onBeforeUnmount(() => {
 @reference '../../../../tailwind.css';
 
 .chat-header {
+  container: chat-header / inline-size;
   position: relative;
   flex: 0 0 44px;
   width: 100%;
@@ -709,60 +709,30 @@ onBeforeUnmount(() => {
 }
 
 .header-model-picker {
-  flex: 1 1 auto;
   display: flex;
   align-items: center;
-  max-width: min(420px, 44vw);
+  max-width: min(360px, 54cqi);
   min-width: 0;
 }
 
-.header-model-picker :deep(.provider-model-trigger) {
-  height: 24px;
-  max-width: 100%;
-  padding: 0 10px 0 20px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[999px]; corner-shape: round;
-  background: color-mix(in srgb, var(--app-panel-strong) 72%, transparent);
-  @apply text-muted-foreground text-ui-caption;
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  letter-spacing: normal;
-  box-shadow: none;
-}
-
-/* Signature dot in front of the model pill (design v1.7 chat head). */
-.header-model-picker :deep(.provider-model-trigger)::before {
-  content: '';
-  position: absolute;
-  left: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 6px;
-  height: 6px;
-  @apply rounded-[50%] [background:var(--app-sig)]; corner-shape: round;
-}
-
-.header-model-picker :deep(.provider-model-trigger:hover:not(:disabled)),
-.header-model-picker :deep(.provider-model-trigger.open),
-.header-model-picker :deep(.provider-model-trigger:focus) {
-  border-color: color-mix(in srgb, var(--app-accent) 40%, var(--app-border));
-  @apply [background:var(--app-panel-strong)] text-(--app-text-strong);
-  box-shadow: none;
-}
-
-.header-model-picker :deep(.provider-model-trigger) {
-  position: relative;
-}
-
-.header-model-picker :deep(.provider-model-value) {
-  max-width: 100%;
-}
-
 .header-controls {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+@container chat-header (max-width: 530px) {
+  .header-model-picker { max-width: min(245px, 62cqi); }
+  .header-model-picker :deep(.provider-model-source) { display: none; }
+}
+@container chat-header (max-width: 360px) {
+  .header-model-picker :deep(.provider-model-effort svg) { display: none; }
+  .header-controls { gap: 3px; }
+}
+@container chat-header (max-width: 280px) {
+  .header-model-picker :deep(.provider-model-effort) { display: none; }
 }
 
 /* Shared chrome for the two group-only controls at the row's right end. */

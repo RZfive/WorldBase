@@ -45,6 +45,7 @@ export const sharedChatPanelState = {
   activeProviderId: ref(''),
   selectedModel: ref(''),
   reasoningStrength: ref<ReasoningStrength>(DEFAULT_REASONING_STRENGTH),
+  conversationPersistentReasoning: ref<boolean | null>(null),
   conversationTemperature: ref<number | null>(null),
   currentAuthMode: ref<AIExecutionAuthMode>('strict'),
   pendingImages: ref<PendingImage[]>([]),

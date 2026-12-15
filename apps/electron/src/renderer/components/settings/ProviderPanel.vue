@@ -476,10 +476,8 @@ const overviewModels = computed(() => {
         { label: t('settings.provider.outputPrice'), value: formatPricing(pricing.outputPerMillion) },
         { label: t('settings.provider.cacheRead'), value: formatPricing(pricing.cacheReadPerMillion) }
       )
-      if (!persistent) {
-        fields.push({ label: t('settings.provider.reasoningLevelLabel'), value: formatAllowedEfforts(provider, model) })
-        if (supported) fields.push({ label: t('settings.provider.reasoningLevelsSupported'), value: supported })
-      }
+      fields.push({ label: t('settings.provider.reasoningLevelLabel'), value: formatAllowedEfforts(provider, model) })
+      if (supported) fields.push({ label: t('settings.provider.reasoningLevelsSupported'), value: supported })
     }
     return { name: model, isDefault: section === 'language' && model === provider.activeModel, tags, fields }
   })
@@ -2171,7 +2169,7 @@ function formatContextWindow (value: number): string {
                       @input="handlePricingInput(model, 'cacheReadPerMillion', $event)"
                     ></UiInput>
                   </label>
-                  <div v-if="section.id !== 'language' || !isModelPersistentReasoningEnabled(editDraft, model)" class="pp-model-field pp-model-field-effort">
+                  <div class="pp-model-field pp-model-field-effort">
                     <span>{{ $t('settings.provider.reasoningLevelLabel') }}</span>
                     <EffortLevelSelect
                       :model-value="getModelCapabilities(editDraft, model).allowedReasoningEfforts"

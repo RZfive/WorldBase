@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
+import UiSelect from '../../ui/select/Select.vue'
+import UiSelectContent from '../../ui/select/SelectContent.vue'
+import UiSelectItem from '../../ui/select/SelectItem.vue'
+import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
+import UiSelectValue from '../../ui/select/SelectValue.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebarFolder from './ConversationSidebarFolder.vue'
@@ -27,6 +31,7 @@ const props = defineProps<{
   conversationListLoaded: boolean
   projectItems?: SidebarProjectInfo[]
   groupingMode?: ConversationGroupingMode
+  addingProjectFolder?: boolean
   showOnlineGroups?: boolean
   onlineGroupCount?: number
 }>()
@@ -271,7 +276,8 @@ const {
   groupingMode,
   setGroupingMode: applyGroupingMode,
   groupedEntries,
-  toggleGroupCollapsed
+  toggleGroupCollapsed,
+  isGroupCollapsed
 } = useConversationSidebarGrouping({
   conversationItems: computed(() => props.conversationItems),
   searchQuery,
@@ -287,16 +293,18 @@ watch(() => props.groupingMode, (mode) => {
   if (mode && mode !== groupingMode.value) applyGroupingMode(mode)
 }, { immediate: true })
 
-function requestGroupingMode (mode: ConversationGroupingMode): void {
+const groupingModes = computed(() => [
+  { key: 'time' as const, title: t('chatUi.groupingModeTime') },
+  { key: 'project' as const, title: t('chatUi.groupingModeProject') },
+  { key: 'folders' as const, title: t('chatUi.groupingModeFolders') }
+])
+
+function requestGroupingMode (value: unknown): void {
+  const mode = groupingModes.value.find(option => option.key === value)?.key
+  if (!mode) return
   applyGroupingMode(mode)
   emit('update:groupingMode', mode)
 }
-
-const groupingModes = computed(() => [
-  { key: 'time' as const, icon: 'clock', title: t('chatUi.groupingModeTime') },
-  { key: 'project' as const, icon: 'cube', title: t('chatUi.groupingModeProject') },
-  { key: 'folders' as const, icon: 'folder', title: t('chatUi.groupingModeFolders') }
-])
 
 function projectInitial (name: string): string {
   const trimmed = (name || '').trim()
@@ -379,11 +387,18 @@ function getFolderNames (): Array<{ id: string; name: string }> {
   return conversationFolders.value.map(folder => ({ id: folder.id, name: folder.name }))
 }
 
+function revealGroup (groupId: string): void {
+  searchQuery.value = ''
+  collapsedSections.conversations = false
+  if (isGroupCollapsed(groupId)) toggleGroupCollapsed(groupId)
+}
+
 defineExpose({
   addConversationToFolder,
   ensureFolder: (name: string) => ensureFolder(name)?.id ?? null,
   getUnfiledConversations,
-  getFolderNames
+  getFolderNames,
+  revealGroup
 })
 
 const hasVisibleItems = computed(() => {
@@ -391,7 +406,6 @@ const hasVisibleItems = computed(() => {
     || filteredGroupItems.value.length > 0
     || filteredLongTermGoalItems.value.length > 0
     || groupedEntries.value.length > 0
-    || (!isSearching.value && props.showOnlineGroups !== false)
 })
 
 function toggleSection (key: ConversationSidebarSectionKey) {
@@ -432,9 +446,9 @@ function cancelRenameConversation () {
 
 <template>
   <div class="conv-sidebar">
-    <div class="conv-toolbar ui-window-drag">
+    <header class="conv-toolbar ui-window-drag">
       <div class="conv-toolbar-row">
-        <UiButton variant="secondary" size="sm"
+        <UiButton variant="ghost" size="icon-sm"
           class="conv-tool-btn"
           type="button"
           :title="$t('chatUi.collapseConversationList')"
@@ -443,21 +457,30 @@ function cancelRenameConversation () {
         >
           <SidebarIcon name="panel" :size="15" />
         </UiButton>
-        <UiInput variant="search" as-child class="conv-search-shell">
-          <input
-            ref="searchInputEl"
-            v-model="searchQuery"
-            class="conv-search-input"
-            type="search"
-            :placeholder="$t('chatUi.sidebarWorkSearch')"
-            :title="$t('chatUi.searchConversationsPlaceholder')"
-            :aria-label="$t('chatUi.searchConversationsPlaceholder')"
-            :aria-description="$t('chatUi.sidebarWorkSearchHint')"
-            aria-keyshortcuts="Meta+K Control+K"
-            @keydown="handleSearchKeydown"
-            @blur="resetResult"
-          >
-          <template #trailing>
+        <h2 class="conv-toolbar-title">{{ $t('chatUi.conversations') }}</h2>
+        <UiButton variant="default" size="sm"
+          class="conv-new-btn"
+          type="button"
+          @click="emit('newConversation')"
+        >
+          <SidebarIcon name="plus" :size="14" />
+          {{ $t('chatUi.newConversation') }}
+        </UiButton>
+      </div>
+      <UiInput variant="search" as-child class="conv-search-shell">
+        <input
+          ref="searchInputEl"
+          v-model="searchQuery"
+          type="search"
+          :placeholder="$t('chatUi.sidebarWorkSearch')"
+          :title="$t('chatUi.searchConversationsPlaceholder')"
+          :aria-label="$t('chatUi.searchConversationsPlaceholder')"
+          :aria-description="$t('chatUi.sidebarWorkSearchHint')"
+          aria-keyshortcuts="Meta+K Control+K"
+          @keydown="handleSearchKeydown"
+          @blur="resetResult"
+        >
+        <template #trailing>
           <UiButton variant="ghost" size="icon-sm"
             v-if="searchQuery"
             class="conv-search-clear"
@@ -469,19 +492,9 @@ function cancelRenameConversation () {
             <SidebarIcon name="close" :size="10" />
           </UiButton>
           <kbd v-else class="conv-search-kbd">{{ searchShortcut }}</kbd>
-          </template>
-        </UiInput>
-        <UiButton variant="secondary" size="sm"
-          class="conv-new-btn"
-          type="button"
-          :title="$t('chatUi.newConversation')"
-          :aria-label="$t('chatUi.newConversation')"
-          @click="emit('newConversation')"
-        >
-          <SidebarIcon name="plus" :size="14" />
-        </UiButton>
-      </div>
-    </div>
+        </template>
+      </UiInput>
+    </header>
     <span class="sr-only" role="status">{{ searchAnnouncement }}</span>
     <div ref="listEl" class="conv-list" :class="{ searching: isSearching }">
       <section v-if="filteredAgentItems.length > 0" class="conv-section">
@@ -494,9 +507,10 @@ function cancelRenameConversation () {
           @click="toggleSection('agents')"
         >
           <span class="conv-section-toggle-copy">
+            <SidebarIcon name="robot" class="conv-section-icon" :size="15" />
             <span class="conv-section-title">Agent</span>
           </span>
-          <span class="conv-section-meta">{{ filteredAgentItems.length }}/{{ props.agentItems.length }}</span>
+          <span class="conv-section-meta">{{ filteredAgentItems.length }}<template v-if="isSearching">/{{ props.agentItems.length }}</template></span>
           <span class="conv-section-caret-shell" aria-hidden="true">
             <svg class="conv-section-caret" viewBox="0 0 16 16" fill="none">
               <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
@@ -534,11 +548,12 @@ function cancelRenameConversation () {
             @click="toggleSection('groups')"
           >
             <span class="conv-section-toggle-copy">
+              <SidebarIcon name="people" class="conv-section-icon" :size="15" />
               <span class="conv-section-title">{{ $t('chatUi.groups') }}</span>
             </span>
-            <span class="conv-section-meta">{{ filteredGroupItems.length }}/{{ props.groupItems.length }}</span>
+            <span v-if="filteredGroupItems.length" class="conv-section-meta">{{ filteredGroupItems.length }}<template v-if="isSearching">/{{ props.groupItems.length }}</template></span>
           </UiButton>
-          <UiButton variant="secondary" size="sm"
+          <UiButton variant="ghost" size="xs"
             v-if="props.showOnlineGroups !== false"
             class="conv-online-btn"
             type="button"
@@ -555,6 +570,7 @@ function cancelRenameConversation () {
             :class="{ collapsed: !isSectionExpanded('groups', filteredGroupItems.length) }"
             type="button"
             aria-hidden="true"
+            tabindex="-1"
             @click="toggleSection('groups')"
           >
             <span class="conv-section-caret-shell">
@@ -595,20 +611,20 @@ function cancelRenameConversation () {
             @click="toggleSection('longTermGoals')"
           >
             <span class="conv-section-toggle-copy">
+              <SidebarIcon name="target" class="conv-section-icon" :size="15" />
               <span class="conv-section-title">{{ $t('chatUi.longTermGoalsShort') }}</span>
             </span>
-            <span class="conv-section-meta">{{ filteredLongTermGoalItems.length }}/{{ props.longTermGoalItems.length }}</span>
+            <span v-if="filteredLongTermGoalItems.length" class="conv-section-meta">{{ filteredLongTermGoalItems.length }}<template v-if="isSearching">/{{ props.longTermGoalItems.length }}</template></span>
           </UiButton>
-          <UiButton variant="ghost" size="icon-sm" class="conv-folder-add-btn" type="button" :title="$t('chatUi.newLongTermGoal')" @click.stop="emit('newLongTermGoal')">
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 2.5v11M2.5 8h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-            </svg>
+          <UiButton v-if="props.longTermGoalItems.length" variant="ghost" size="icon-sm" class="conv-folder-add-btn" type="button" :aria-label="$t('chatUi.newLongTermGoal')" :title="$t('chatUi.newLongTermGoal')" @click.stop="emit('newLongTermGoal')">
+            <SidebarIcon name="plus" :size="14" />
           </UiButton>
           <UiButton variant="ghost" size="icon-sm"
             class="conv-section-caret-btn"
             :class="{ collapsed: !isSectionExpanded('longTermGoals', filteredLongTermGoalItems.length) }"
             type="button"
             aria-hidden="true"
+            tabindex="-1"
             @click="toggleSection('longTermGoals')"
           >
             <span class="conv-section-caret-shell">
@@ -646,7 +662,7 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="(!isSearching && props.conversationItems.length > 0) || groupedEntries.length > 0" class="conv-section">
+      <section v-if="!isSearching || groupedEntries.length > 0" class="conv-section conv-history">
         <div class="conv-section-toggle-shell conv-grouping-header">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
@@ -657,70 +673,53 @@ function cancelRenameConversation () {
             @click="toggleSection('conversations')"
           >
             <span class="conv-section-toggle-copy">
-              <span class="conv-section-title">{{ $t('appShell.chat') }}</span>
+              <SidebarIcon name="chevron" class="conv-section-caret conv-history-caret" :size="14" />
+              <span class="conv-section-title">{{ $t('chatUi.conversationHistory') }}</span>
             </span>
           </UiButton>
-          <UiButton variant="ghost" size="icon-xs"
-            v-if="groupingMode === 'folders'"
-            class="conv-folder-add-btn"
-            type="button"
-            :data-tip="$t('chatUi.newEmptyFolder')"
-            :aria-label="$t('chatUi.newEmptyFolder')"
-            @click.stop="createEmptyFolder"
-          >
-            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M2.25 4.75A1.5 1.5 0 0 1 3.75 3.25H6.2a1 1 0 0 1 .77.36l.57.7a1 1 0 0 0 .77.36h3.94a1.5 1.5 0 0 1 1.5 1.5v4.08a1.5 1.5 0 0 1-1.5 1.5H3.75a1.5 1.5 0 0 1-1.5-1.5z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
-              <path d="M8 6.15v3.7M6.15 8h3.7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
-            </svg>
-          </UiButton>
-          <UiButton variant="ghost" size="icon-xs"
-            v-if="groupingMode === 'folders'"
-            class="conv-folder-add-btn"
-            type="button"
-            :data-tip="$t('chatUi.organizeConversations')"
-            :aria-label="$t('chatUi.organizeConversations')"
-            @click.stop="emit('organizeConversations')"
-          >
-            <SidebarIcon name="wand" :size="14" />
-          </UiButton>
-          <UiButton variant="ghost" size="icon-xs"
-            v-if="groupingMode === 'project'"
-            class="conv-folder-add-btn"
-            type="button"
-            :data-tip="$t('chatUi.addProjectFolder')"
-            :aria-label="$t('chatUi.addProjectFolder')"
-            @click.stop="emit('addProjectFolder')"
-          >
-            <SidebarIcon name="folderPlus" :size="14" />
-          </UiButton>
-          <UiButtonGroup variant="segmented" size="sm" class="conv-mode-switch" :aria-label="$t('chatUi.groupingModeTime')">
-            <UiButton variant="ghost" size="icon-sm"
-              v-for="mode in groupingModes"
-              :key="mode.key"
-              class="conv-mode-btn"
-              :class="{ active: groupingMode === mode.key }"
+          <div class="conv-grouping-controls">
+            <UiSelect :model-value="groupingMode" @update:model-value="requestGroupingMode">
+              <UiSelectTrigger class="conv-mode-select" :aria-label="$t('chatUi.conversationGrouping')">
+                <UiSelectValue>{{ groupingModes.find(mode => mode.key === groupingMode)?.title }}</UiSelectValue>
+              </UiSelectTrigger>
+              <UiSelectContent align="end">
+                <UiSelectItem v-for="mode in groupingModes" :key="mode.key" :value="mode.key">
+                  {{ mode.title }}
+                </UiSelectItem>
+              </UiSelectContent>
+            </UiSelect>
+            <template v-if="groupingMode === 'folders'">
+              <UiButton variant="ghost" size="icon-xs"
+                class="conv-folder-add-btn"
+                type="button"
+                :data-tip="$t('chatUi.newEmptyFolder')"
+                :aria-label="$t('chatUi.newEmptyFolder')"
+                @click.stop="createEmptyFolder"
+              >
+                <SidebarIcon name="folderPlus" :size="14" />
+              </UiButton>
+              <UiButton variant="ghost" size="icon-xs"
+                class="conv-folder-add-btn"
+                type="button"
+                :data-tip="$t('chatUi.organizeConversations')"
+                :aria-label="$t('chatUi.organizeConversations')"
+                @click.stop="emit('organizeConversations')"
+              >
+                <SidebarIcon name="wand" :size="14" />
+              </UiButton>
+            </template>
+            <UiButton variant="ghost" size="icon-xs"
+              v-else-if="groupingMode === 'project'"
+              class="conv-folder-add-btn"
               type="button"
-              :data-tip="mode.title"
-              :aria-label="mode.title"
-              :aria-pressed="groupingMode === mode.key"
-              @click.stop="requestGroupingMode(mode.key)"
+              :data-tip="$t('chatUi.addProjectFolder')"
+              :aria-label="$t('chatUi.addProjectFolder')"
+              :disabled="props.addingProjectFolder"
+              @click.stop="emit('addProjectFolder')"
             >
-              <SidebarIcon :name="mode.icon" :size="13" />
+              <SidebarIcon name="folderPlus" :size="14" />
             </UiButton>
-          </UiButtonGroup>
-          <UiButton variant="ghost" size="icon-sm"
-            class="conv-section-caret-btn"
-            :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
-            type="button"
-            aria-hidden="true"
-            @click="toggleSection('conversations')"
-          >
-            <span class="conv-section-caret-shell">
-              <svg class="conv-section-caret" viewBox="0 0 16 16" fill="none">
-                <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </span>
-          </UiButton>
+          </div>
         </div>
         <div
           class="conv-section-body"
@@ -733,6 +732,9 @@ function cancelRenameConversation () {
             @dragleave.self="onDragLeave"
             @drop.self="onConversationSectionDrop"
           >
+            <div v-if="props.conversationListLoaded && !groupedEntries.length" class="conv-history-empty">
+              {{ $t('chatUi.noConversationRecords') }}
+            </div>
             <template v-for="entry in groupedEntries" :key="entry.kind === 'group' ? `group-${entry.groupId}` : entry.kind === 'folder' ? `folder-${entry.folder.id}` : entry.item.id">
               <ConversationSidebarItemCard
                 v-if="entry.kind === 'conversation'"
@@ -801,10 +803,10 @@ function cancelRenameConversation () {
                 @drop-conversation="onFolderConversationDrop($event.event, $event.conversationId, entry.folder.id)"
               />
 
-              <div v-else class="conv-group" :class="{ collapsed: entry.collapsed }">
+              <div v-else class="conv-group" :class="{ collapsed: entry.collapsed, 'has-active-conversation': entry.items.some(item => item.isActive) }">
                 <div
                   class="conv-group-head"
-                  :class="{ 'conv-group-head-project': entry.groupKind === 'project' }"
+                  :class="{ 'conv-group-head-project': entry.groupKind === 'project' || entry.groupKind === 'workspace' }"
                   role="button"
                   tabindex="0"
                   :aria-expanded="!entry.collapsed"
@@ -813,16 +815,16 @@ function cancelRenameConversation () {
                   @keydown.space.self.prevent="toggleGroupCollapsed(entry.groupId)"
                 >
                   <span class="conv-group-caret" aria-hidden="true"><SidebarIcon name="chevron" :size="12" /></span>
-                  <span
-                    v-if="entry.project || entry.groupKind === 'workspace'"
-                    class="conv-group-avatar"
-                    :class="{ 'conv-group-avatar-ws': !entry.project }"
-                    aria-hidden="true"
-                  >{{ projectInitial(entry.label) }}</span>
+                  <SidebarIcon
+                    v-if="entry.project || entry.workspaceRoot"
+                    :name="entry.workspaceRoot || entry.project?.rootPath ? 'folder' : 'cube'"
+                    class="conv-group-icon"
+                    :size="15"
+                  />
                   <span class="conv-group-name" :title="entry.label">{{ entry.label }}</span>
                   <template v-if="entry.groupKind === 'project' && entry.project">
                     <UiButton variant="ghost" size="icon-xs"
-                      class="conv-group-btn"
+                      class="conv-group-btn conv-group-add-btn"
                       type="button"
                       :data-tip="$t('chatUi.newConversationInProject')"
                       :aria-label="$t('chatUi.newConversationInProject')"
@@ -843,7 +845,7 @@ function cancelRenameConversation () {
                   </template>
                   <UiButton variant="ghost" size="icon-xs"
                     v-else-if="entry.groupKind === 'workspace' && entry.workspaceRoot"
-                    class="conv-group-btn"
+                    class="conv-group-btn conv-group-add-btn"
                     type="button"
                     :data-tip="$t('chatUi.newConversationInWorkspace')"
                     :aria-label="$t('chatUi.newConversationInWorkspace')"
@@ -876,7 +878,7 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <div v-if="!hasVisibleItems" class="conv-empty">{{ isSearching ? $t('chatUi.noMatchingConversations') : $t('chatUi.noConversationRecords') }}</div>
+      <div v-if="isSearching && !hasVisibleItems" class="conv-empty">{{ $t('chatUi.noMatchingConversations') }}</div>
     </div>
 
     <teleport to="body">
@@ -941,6 +943,8 @@ function cancelRenameConversation () {
 @reference '../../../../tailwind.css';
 
 .conv-sidebar {
+  --conv-folder-surface: color-mix(in srgb, var(--ui-field) 72%, transparent);
+  --conv-folder-hover: var(--ui-field-hover);
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -954,83 +958,52 @@ function cancelRenameConversation () {
 }
 
 .conv-toolbar {
-  padding: 10px 8px 8px;
+  padding: 12px 12px 10px;
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 84%, transparent);
+  gap: 10px;
+  border-bottom: 1px solid var(--app-border);
 }
 
-/* Single-row toolbar (design v1.7): collapse / search ⌘K / new conversation. */
 .conv-toolbar-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 
 .conv-tool-btn {
-  flex: 0 0 auto;
-  width: 30px;
-  display: inline-flex;
-  @apply cursor-pointer;
-  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+  @apply size-7;
+  margin-left: -3px;
 }
 
-.conv-tool-btn:hover {
-  @apply text-foreground;
+.conv-toolbar-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  @apply text-ellipsis whitespace-nowrap text-ui-section font-semibold text-ui-ink;
 }
 
 .conv-new-btn {
-  flex: 0 0 auto;
-  width: 30px;
-  display: inline-flex;
-  @apply cursor-pointer;
-  transition: background 0.18s ease, transform 0.18s ease;
+  @apply h-7 px-2.5 text-ui-caption font-semibold;
 }
 
-.conv-new-btn:active {
-  transform: scale(0.96);
-}
-
-.conv-search-shell {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  min-height: 30px;
-  min-width: 0;
-  cursor: text;
-  @apply rounded-sm;
-  border: 1px solid var(--app-border);
-  @apply [background:var(--app-input-bg)];
+.conv-search-shell[data-slot='search-field'] {
+  height: 34px;
+  padding-inline: 9px;
 }
 
 .conv-search-shell:focus-within {
-  border-color: color-mix(in srgb, var(--app-accent) 55%, var(--app-border));
-  box-shadow: none;
-}
-
-.conv-search-icon {
-  @apply text-(--app-text-faint);
-  flex-shrink: 0;
-  display: inline-flex;
-}
-
-.conv-search-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.conv-search-input::-webkit-search-cancel-button {
-  display: none;
+  outline: 1px solid color-mix(in srgb, var(--app-accent) 54%, transparent);
+  outline-offset: -1px;
 }
 
 .conv-list.searching .conv-section-toggle {
   cursor: default;
 }
 
-.conv-list.searching :is(.conv-section-caret-shell, .conv-section-caret-btn),
+.conv-list.searching :is(.conv-section-caret-shell, .conv-section-caret-btn, .conv-history-caret),
 .conv-search-shell:focus-within .conv-search-kbd {
   display: none;
 }
@@ -1070,22 +1043,23 @@ function cancelRenameConversation () {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 0;
+  padding: 8px 0 12px;
   scrollbar-gutter: stable;
   overflow-anchor: none;
 }
 
-/* Horizontal inset lives on the section (not the list) so the active row's
-   signature-gradient indicator at -8px stays inside .conv-section-body's
-   padding box and survives its overflow:hidden collapse clip. */
 .conv-section {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 4px;
+  margin: 0 10px;
+  padding: 4px 0 8px;
   min-width: 0;
-  max-width: 100%;
-  padding: 0 8px;
+}
+
+.conv-section + .conv-section {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--app-border) 74%, transparent);
 }
 
 .conv-section-toggle {
@@ -1094,7 +1068,7 @@ function cancelRenameConversation () {
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 4px;
+  padding: 4px 5px;
   @apply cursor-pointer;
   transition: background 0.18s ease, color 0.18s ease;
 }
@@ -1106,18 +1080,25 @@ function cancelRenameConversation () {
   gap: 4px;
   padding: 0;
   @apply rounded-sm;
-  border: 1px solid transparent;
-  background: transparent;
-  transition: background 0.18s ease;
-}
-
-.conv-section-toggle-shell:hover {
-  background: transparent;
 }
 
 .conv-grouping-header {
   position: relative;
   z-index: 1;
+  flex-wrap: wrap;
+}
+
+.conv-grouping-header .conv-section-toggle {
+  flex: 1 0 auto;
+  width: auto;
+  max-width: 100%;
+}
+
+.conv-grouping-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
 }
 
 .conv-section-toggle-embedded {
@@ -1162,22 +1143,24 @@ function cancelRenameConversation () {
   flex: 1;
   display: flex;
   align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
+.conv-section-icon {
+  flex-shrink: 0;
+  @apply text-ui-muted;
+}
+
 .conv-section-title {
-  @apply text-(--app-text-faint) text-ui-caption font-bold;
-  letter-spacing: normal;
-  @apply uppercase;
+  overflow: hidden;
+  @apply text-ellipsis whitespace-nowrap text-ui-body font-semibold text-ui-ink;
 }
 
 .conv-section-meta {
-  margin-left: auto;
   flex-shrink: 0;
-  @apply text-(--app-text-faint) text-ui-caption font-semibold;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
+  font-variant-numeric: tabular-nums;
+  @apply text-ui-muted text-ui-caption;
 }
 
 .conv-section-caret-shell {
@@ -1203,13 +1186,23 @@ function cancelRenameConversation () {
   transform: rotate(-90deg);
 }
 
+.conv-history-caret {
+  flex-shrink: 0;
+  @apply text-ui-muted;
+}
+
+.conv-mode-select[data-slot='select-trigger'] {
+  width: auto;
+  @apply h-7 shrink-0 gap-1.5 rounded-[var(--ui-radius-sm)] px-2 py-0 text-ui-caption font-medium;
+}
+
+.conv-mode-select :deep(svg) {
+  @apply size-3;
+}
+
 .conv-section-body {
   display: block;
   min-width: 0;
-  /* margin -8px re-extends the body over the section padding so rows line up
-     with the toolbar; max-width must stay off or it cancels the margins. */
-  margin: 0 -8px;
-  padding: 0 8px;
 }
 
 .conv-section-body.collapsed {
@@ -1230,7 +1223,7 @@ function cancelRenameConversation () {
 
 .conv-section-body-conversations {
   position: relative;
-  gap: 2px;
+  gap: 4px;
   padding-bottom: 6px;
 }
 
@@ -1262,17 +1255,6 @@ function cancelRenameConversation () {
   background: color-mix(in srgb, var(--app-panel-muted) 42%, transparent);
 }
 
-.conv-online-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  @apply whitespace-nowrap cursor-pointer;
-  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
-}
-
-.conv-online-btn:hover {
-  @apply text-foreground;
-}
-
 .conv-online-btn-count {
   min-width: 14px;
   padding: 0 4px;
@@ -1281,13 +1263,6 @@ function cancelRenameConversation () {
   @apply text-ui-caption text-center;
 }
 
-/* ── Grouping-mode switcher (time / project / folders) ──
-   Compact by design: the header row must keep the same height in every mode
-   so switching modes never reflows the section header. */
-
-/* ── Time / project groups ──
-   Group heads sit on the section's 2px row rhythm (no extra padding) so a
-   mode switch changes only which rows exist, not the spacing between them. */
 .conv-group {
   display: flex;
   flex-direction: column;
@@ -1297,19 +1272,25 @@ function cancelRenameConversation () {
 .conv-group-head {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
-  min-height: 22px;
-  padding: 1px 4px;
+  min-height: 26px;
+  padding: 2px 7px;
   @apply rounded-[var(--ui-radius-sm)];
   border: none;
   background: transparent;
-  @apply cursor-pointer text-(--app-text-faint) text-left;
+  @apply cursor-pointer text-ui-muted text-left;
   transition: background 0.16s ease;
 }
 
+.conv-group-head-project {
+  min-height: 32px;
+  background: var(--conv-folder-surface);
+  @apply text-ui-ink;
+}
+
 .conv-group-head:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 55%, transparent);
+  background: var(--conv-folder-hover);
 }
 
 .conv-group-head:focus-visible {
@@ -1329,38 +1310,28 @@ function cancelRenameConversation () {
   transform: rotate(-90deg);
 }
 
-.conv-group-avatar {
+.conv-group-icon {
   flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-  @apply rounded-[var(--ui-radius-sm)];
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  @apply text-[length:0.55rem] font-bold;
-  background: color-mix(in srgb, var(--app-accent) 20%, transparent);
-  @apply text-(--app-accent-strong);
+  @apply text-ui-muted;
 }
 
-.conv-group-avatar-ws {
-  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-panel-muted));
-  @apply text-muted-foreground;
+.has-active-conversation .conv-group-head-project {
+  background: color-mix(in srgb, var(--app-accent-wash) 65%, var(--ui-field));
+}
+
+.has-active-conversation .conv-group-icon {
+  @apply text-ui-accent;
 }
 
 .conv-group-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption font-bold;
-  letter-spacing: normal;
-  @apply uppercase;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-semibold;
 }
 
 .conv-group-head-project .conv-group-name {
-  font-weight: 650;
-  letter-spacing: normal;
-  text-transform: none;
-  @apply text-ui-caption text-(--app-text-soft);
+  @apply text-ui-body;
 }
 
 .conv-group-count {
@@ -1382,7 +1353,8 @@ function cancelRenameConversation () {
 }
 
 .conv-group-head:hover .conv-group-btn,
-.conv-group-head:focus-within .conv-group-btn {
+.conv-group-head:focus-within .conv-group-btn,
+.conv-group-add-btn {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1395,19 +1367,19 @@ function cancelRenameConversation () {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  margin-top: 3px;
   padding: 0 0 2px 8px;
-  /* Same indent rhythm as folder children so every grouping mode reads the
-     same hierarchy: head, then rows tucked under a hairline guide. */
   margin-left: 13px;
-  border-left: 1px solid color-mix(in srgb, var(--app-border) 78%, transparent);
+  border-left: 1px solid var(--app-border);
 }
 
 .conv-group.collapsed .conv-group-body {
   display: none;
 }
 
-.conv-group-empty {
-  @apply text-(--app-text-faint) text-ui-caption;
+.conv-group-empty,
+.conv-history-empty {
+  @apply text-ui-muted text-ui-caption;
   padding: 6px 10px;
 }
 
@@ -1494,8 +1466,7 @@ function cancelRenameConversation () {
   @apply cursor-pointer;
 }
 
-/* Instant hover tooltips for icon-only chrome (native title has a long
-   delay; users can't tell what each switcher glyph does). */
+/* Hover and focus labels for the icon buttons. */
 [data-tip] {
   position: relative;
 }
@@ -1525,10 +1496,6 @@ function cancelRenameConversation () {
   transform: translateY(0);
 }
 
-.conv-mode-btn[data-tip]::after {
-  background: var(--ui-floating);
-}
-
 @media (max-width: 880px) {
   .conv-sidebar {
     width: 100%;
@@ -1547,5 +1514,4 @@ function cancelRenameConversation () {
 .conv-section-toggle-shell:hover { background:transparent; }
 .conv-section-toggle[data-slot='button']:hover, .conv-section-toggle[data-slot='button']:active { background:transparent; color:var(--ui-ink); }
 
-.conv-search-shell[data-slot="search-field"] { flex:1; min-width:0; height:36px; border:0; padding:0 10px; }
 </style>

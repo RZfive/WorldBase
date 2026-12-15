@@ -18,6 +18,7 @@ use futures::stream::StreamExt;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 mod background;
@@ -33,12 +34,26 @@ pub fn supports_persistent_reasoning(model: &str) -> bool {
     model.trim().eq_ignore_ascii_case("gpt-6.3-astra")
 }
 
+/// Only returned for a rejected *initial* gateway request. The agent owns the
+/// run deadline and history, so only it can switch modes and tell the user.
+#[derive(Debug)]
+pub struct PersistentReasoningRejected(String);
+
+impl std::fmt::Display for PersistentReasoningRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PersistentReasoningRejected {}
+
 pub struct OpenAIResponsesProvider {
     client: Client,
     api_key: String,
     model: String,
     base_url: String,
     rejected_optional_parameters: Mutex<HashSet<&'static str>>,
+    omit_persistent_extras: AtomicBool,
 }
 
 /// Responses `input` items：普通轮次用 easy message（user 消息支持
@@ -115,6 +130,45 @@ fn to_wire_input(messages: &[LlmMessage], standalone: bool) -> Vec<Value> {
     input
 }
 
+// Responses can compile function schemas in strict mode even when `strict` is
+// omitted. Drop the unsupported array keyword only on the wire. Walk schema
+// positions so a parameter named `uniqueItems` or a literal example survives.
+fn strip_unique_items(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            fields.remove("uniqueItems");
+            for (key, child) in fields {
+                match key.as_str() {
+                    "properties" | "patternProperties" | "$defs" | "definitions"
+                    | "dependentSchemas" | "dependencies" => {
+                        if let Some(children) = child.as_object_mut() {
+                            children.values_mut().for_each(strip_unique_items);
+                        }
+                    }
+                    "items"
+                    | "prefixItems"
+                    | "additionalItems"
+                    | "contains"
+                    | "additionalProperties"
+                    | "propertyNames"
+                    | "unevaluatedItems"
+                    | "unevaluatedProperties"
+                    | "anyOf"
+                    | "oneOf"
+                    | "allOf"
+                    | "not"
+                    | "if"
+                    | "then"
+                    | "else" => strip_unique_items(child),
+                    _ => {}
+                }
+            }
+        }
+        Value::Array(schemas) => schemas.iter_mut().for_each(strip_unique_items),
+        _ => {}
+    }
+}
+
 // A successful minimal protocol probe does not establish support for every
 // optional Responses field. Keep required input, tools and streaming intact;
 // only remove one optional field at a time on a matching 400/422 error.
@@ -155,6 +209,67 @@ fn is_generic_invalid_parameter_error(text: &str) -> bool {
         && message.contains("a parameter specified in the request is not valid")
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PersistentRejection {
+    OptionalParameter,
+    UnsupportedMode,
+    UnspecifiedParameter,
+}
+
+fn persistent_rejection(status: StatusCode, text: &str) -> Option<PersistentRejection> {
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ) {
+        return None;
+    }
+    let response: Value = serde_json::from_str(text).ok()?;
+    let error = response.get("error").unwrap_or(&response);
+    let param = error["param"].as_str().unwrap_or_default().trim();
+    let message = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    // Some relays mask the upstream field. Do not treat every invalid_request
+    // (invalid tools, oversized input, etc.) as a missing beta feature.
+    if param.is_empty()
+        && error["code"] == "invalid_request"
+        && message
+            .contains("the request could not be processed. please check the request parameters")
+    {
+        return Some(PersistentRejection::UnspecifiedParameter);
+    }
+    if param.starts_with("context_management")
+        || param == "tool_choice"
+        || (param.is_empty()
+            && (message.contains("context_management") || message.contains("tool_choice")))
+    {
+        return Some(PersistentRejection::OptionalParameter);
+    }
+    let unsupported = [
+        "unsupported",
+        "not supported",
+        "does not support",
+        "unknown parameter",
+        "unrecognized",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase));
+    let mentions_persistent = param.starts_with("reasoning.experimental")
+        || matches!(param, "background" | "store")
+        || message.contains("reasoning.experimental")
+        || message.contains("persistent reasoning")
+        || message.contains("background mode")
+        || message.contains("'background'")
+        || message.contains("\"background\"")
+        || message.contains("'clock'")
+        || message.contains("\"clock\"");
+    if unsupported && mentions_persistent {
+        return Some(PersistentRejection::UnsupportedMode);
+    }
+    None
+}
+
 fn remove_ambiguous_optional_parameter(body: &mut Value) -> Option<&'static str> {
     for key in OPTIONAL_COMPATIBILITY_PARAMETERS {
         if body.get(key).is_some() {
@@ -181,6 +296,7 @@ impl OpenAIResponsesProvider {
             model,
             base_url: base_url.unwrap_or_else(|| crate::openai::DEFAULT_BASE_URL.into()),
             rejected_optional_parameters: Mutex::new(HashSet::new()),
+            omit_persistent_extras: AtomicBool::new(false),
         }
     }
 
@@ -263,19 +379,21 @@ impl OpenAIResponsesProvider {
         let mut wire_tools: Vec<_> = tools
             .iter()
             .map(|tool| {
-                json!({
+                let mut function = json!({
                     "type": "function",
                     "name": tool.name,
                     "description": tool.description,
                     "parameters": tool.input_schema,
-                })
+                });
+                strip_unique_items(&mut function["parameters"]);
+                function
             })
             .collect();
         if persistent {
             wire_tools.push(json!({ "type": "clock" }));
         }
         if !wire_tools.is_empty() {
-            body["tools"] = json!(wire_tools);
+            body["tools"] = Value::Array(wire_tools);
             body["tool_choice"] = json!("auto");
         }
         body
@@ -345,27 +463,75 @@ impl OpenAIResponsesProvider {
     async fn create_persistent_response(
         &self,
         url: reqwest::Url,
-        body: Value,
+        mut body: Value,
         session_id: Option<&str>,
     ) -> Result<(Response, BackgroundResponse)> {
         let headers = crate::http::session_headers(&url, session_id)?;
-        let response = self
-            .client
-            .post(url.clone())
-            .bearer_auth(&self.api_key)
-            .headers(headers.clone())
-            .json(&body)
-            .send()
-            .await
-            .context("failed to create an OpenAI persistent response")?;
-        let status = response.status();
-        if !status.is_success() {
+        let initial_gateway_request =
+            url.host_str() != Some("api.openai.com") && body.get("previous_response_id").is_none();
+        let mut omit_extras = self.omit_persistent_extras.load(Ordering::Relaxed);
+        let mut first_rejection = None;
+        loop {
+            if omit_extras {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("context_management");
+                    fields.remove("tool_choice");
+                }
+            }
+            // A lost response may already have created a billable background
+            // job. Only retry after an explicit HTTP parameter rejection.
+            let response = self
+                .client
+                .post(url.clone())
+                .bearer_auth(&self.api_key)
+                .headers(headers.clone())
+                .json(&body)
+                .send()
+                .await
+                .context("持续推理连接失败，未自动重发。请先确认供应商是否已启动后台任务。")?;
+            let status = response.status();
+            if status.is_success() {
+                if omit_extras {
+                    self.omit_persistent_extras.store(true, Ordering::Relaxed);
+                }
+                let background = BackgroundResponse::new(
+                    self.client.clone(),
+                    self.api_key.clone(),
+                    headers,
+                    url,
+                );
+                return Ok((response, background));
+            }
             let text = response.text().await.unwrap_or_default();
-            bail!("OpenAI persistent reasoning request failed ({status}): {text}");
+            let mut failure =
+                format!("OpenAI persistent reasoning request failed ({status}): {text}");
+            if let Some(first) = first_rejection.take() {
+                failure = format!("{first}\n精简参数后仍失败：{failure}");
+            }
+            if initial_gateway_request {
+                match persistent_rejection(status, &text) {
+                    Some(
+                        PersistentRejection::OptionalParameter
+                        | PersistentRejection::UnspecifiedParameter,
+                    ) if !omit_extras => {
+                        first_rejection = Some(failure);
+                        omit_extras = true;
+                        continue;
+                    }
+                    Some(
+                        PersistentRejection::UnsupportedMode
+                        | PersistentRejection::UnspecifiedParameter,
+                    ) => {
+                        return Err(PersistentReasoningRejected(failure).into());
+                    }
+                    _ => {}
+                }
+            }
+            if status.is_server_error() {
+                bail!("{failure}\n供应商未确认后台任务状态，已停止自动重试。确认任务未运行后，可在供应商设置中关闭此模型的「持续推理」再发送。");
+            }
+            bail!("{failure}");
         }
-        let background =
-            BackgroundResponse::new(self.client.clone(), self.api_key.clone(), headers, url);
-        Ok((response, background))
     }
 }
 
@@ -970,6 +1136,39 @@ mod tests {
     }
 
     #[test]
+    fn responses_omits_unique_items_only_in_schema_positions() {
+        let provider = OpenAIResponsesProvider::new("key".into(), "gpt-6.3-astra".into(), None);
+        let ids = json!({
+            "type": "array", "minItems": 1, "maxItems": 9,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+        });
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "referenceImageIds": ids,
+                "uniqueItems": { "type": "boolean" },
+                "groups": { "type": "array", "items": { "anyOf": [ids, {"type": "null"}] } }
+            },
+            "$defs": { "ids": ids },
+            "examples": [{ "uniqueItems": true }]
+        });
+        let mut schema = expected.clone();
+        schema["properties"]["referenceImageIds"]["uniqueItems"] = json!(true);
+        schema["properties"]["groups"]["items"]["anyOf"][0]["uniqueItems"] = json!(true);
+        schema["$defs"]["ids"]["uniqueItems"] = json!(false);
+        let tools = [LlmTool {
+            name: "generate_video".into(),
+            description: "Generate a video".into(),
+            input_schema: schema.clone(),
+        }];
+        for options in [ChatOptions::default(), persistent_options()] {
+            let body = provider.request_body(None, &[], &tools, &options);
+            assert_eq!(body["tools"][0]["parameters"], expected);
+        }
+        assert_eq!(tools[0].input_schema, schema);
+    }
+
+    #[test]
     fn builds_flat_function_tools_and_typed_input_items() {
         let provider = OpenAIResponsesProvider::new(
             "key".into(),
@@ -1100,6 +1299,112 @@ mod tests {
         let thinking_off = astra.request_body(None, &input, &[], &options);
         assert!(thinking_off.get("reasoning").is_none());
         assert!(thinking_off.get("background").is_none());
+    }
+
+    #[test]
+    fn fixed_astra_uses_supported_efforts_without_temperature() {
+        let provider = OpenAIResponsesProvider::new("key".into(), "gpt-6.3-astra".into(), None);
+        for (selected, expected) in [
+            ("minimal", "low"),
+            ("medium", "medium"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+            ("ultra", "max"),
+        ] {
+            let options = ChatOptions {
+                persistent_reasoning: false,
+                reasoning_effort: Some(selected.into()),
+                ..persistent_options()
+            };
+            let body = provider.request_body(None, &[], &[], &options);
+            assert_eq!(body["reasoning"], json!({"effort": expected}));
+            assert!(body.get("temperature").is_none());
+        }
+    }
+
+    #[test]
+    fn persistent_parameter_detection_does_not_mask_other_failures() {
+        let generic = r#"{"error":{"code":"invalid_request","message":"The request could not be processed. Please check the request parameters."}}"#;
+        for status in [401, 403, 404, 408, 429, 500, 503] {
+            assert_eq!(
+                persistent_rejection(StatusCode::from_u16(status).unwrap(), generic),
+                None
+            );
+        }
+        for error in [
+            r#"{"error":{"code":"invalid_request","message":"Invalid function parameters"}}"#,
+            r#"{"error":{"message":"Unsupported input type","param":"input[0].type"}}"#,
+            r#"{"error":{"message":"The persistent reasoning deadline has expired"}}"#,
+            r#"{"error":{"code":"invalid_request","param":"tools","message":"The request could not be processed. Please check the request parameters."}}"#,
+            "not JSON",
+        ] {
+            assert_eq!(persistent_rejection(StatusCode::BAD_REQUEST, error), None);
+        }
+        assert_eq!(
+            persistent_rejection(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"error":{"message":"Unsupported tool 'clock'"}}"#
+            ),
+            Some(PersistentRejection::UnsupportedMode),
+        );
+    }
+
+    #[tokio::test]
+    async fn persistent_retry_keeps_clock_and_does_not_replay_a_rejected_continuation() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (_, raw) = read_http_request(&mut socket).await;
+                let request: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(request.get("context_management").is_some(), attempt == 0);
+                assert_eq!(request.get("tool_choice").is_some(), attempt == 0);
+                assert_eq!(request["tools"], json!([{"type":"clock"}]));
+                assert_eq!(request["background"], true);
+                assert_eq!(
+                    request["reasoning"]["experimental"]["persistent"]["deadline"],
+                    "24h"
+                );
+                let error = match attempt {
+                    0 => {
+                        r#"{"error":{"param":"context_management","message":"unknown parameter"}}"#
+                    }
+                    1 => {
+                        write_sse(&mut socket, &[("response.completed", r#"{"type":"response.completed","response":{"id":"resp_test","output":[]}}"#)]).await;
+                        continue;
+                    }
+                    _ => {
+                        assert_eq!(request["previous_response_id"], "resp_test");
+                        r#"{"error":{"code":"invalid_request","message":"The request could not be processed. Please check the request parameters. (request id: continuation)"}}"#
+                    }
+                };
+                socket.write_all(format!("HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{error}", error.len()).as_bytes()).await.unwrap();
+            }
+        });
+        let provider = OpenAIResponsesProvider::new(
+            "key".into(),
+            "gpt-6.3-astra".into(),
+            Some(format!("http://{address}/v1")),
+        );
+        let mut history = vec![LlmMessage::text(LlmRole::User, "work")];
+        let mut stream = provider
+            .chat_stream(None, history.clone(), vec![], 8192, persistent_options())
+            .await
+            .unwrap();
+        let StreamChunk::Completed { assistant, .. } = stream.next().await.unwrap().unwrap() else {
+            panic!("expected a stored response");
+        };
+        history.push(assistant);
+        history.push(LlmMessage::text(LlmRole::User, "continue"));
+        let error = provider
+            .chat_stream(None, history, vec![], 8192, persistent_options())
+            .await
+            .err()
+            .unwrap();
+        assert!(!error.is::<PersistentReasoningRejected>());
+        assert!(error.to_string().contains("request id: continuation"));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1280,6 +1585,7 @@ mod tests {
             .await
             .err()
             .expect("unsupported persistent reasoning must fail");
+        assert!(error.is::<PersistentReasoningRejected>());
         assert!(error
             .to_string()
             .contains("Unsupported reasoning.experimental"));

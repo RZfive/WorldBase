@@ -54,6 +54,7 @@ export type {
 
 export type AIExecutionAuthMode = 'strict' | 'auto'
 export type ReasoningStrength = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
+export type ReasoningChoice = ReasoningStrength | 'persistent'
 
 export interface ConversationSummary {
   id: string
@@ -66,6 +67,7 @@ export interface ConversationSummary {
   providerId?: string
   selectedModel?: string
   reasoningStrength?: ReasoningStrength
+  persistentReasoning?: boolean
   temperature?: number
   targetProjectId?: string
   /** Launchpad 项目归属（按项目聚合侧栏）。 */
@@ -329,6 +331,7 @@ export interface BackgroundStreamState {
   providerId: string | null
   selectedModel: string | null
   reasoningStrength: ReasoningStrength
+  persistentReasoning?: boolean | null
   temperature?: number | null
   agentId: string | null
   groupId: string | null

@@ -4,6 +4,7 @@ export interface ConversationMetadataPatch {
   providerId?: string | null
   selectedModel?: string | null
   reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null
+  persistentReasoning?: boolean | null
   temperature?: number | null
   targetProjectId?: string | null
   /** Launchpad 项目归属（按项目聚合侧栏）。null = 移出项目。 */
@@ -27,7 +28,7 @@ export function validateConversationMetadata (input: unknown): ConversationMetad
           ? value === null || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value as string)
           : key === 'temperature'
             ? value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 2)
-            : false
+            : key === 'persistentReasoning' && (value === null || typeof value === 'boolean')
     if (!valid) throw new Error(`Invalid conversation metadata field: ${key}`)
     patch[key] = value
   }

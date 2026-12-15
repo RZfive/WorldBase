@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
-import UiInput from '../../ui/input/Input.vue'
-import { Select as UiSelect, SelectContent as UiSelectContent, SelectItem as UiSelectItem, SelectTrigger as UiSelectTrigger, SelectValue as UiSelectValue } from '../../ui/select'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ModelTuningBar, { effortLabel } from './ModelTuningBar.vue'
+import { Check, ChevronDown, Infinity as InfinityIcon, Zap } from '@lucide/vue'
+import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 interface ProviderItem {
@@ -11,8 +12,6 @@ interface ProviderItem {
   name: string
   models: string[]
 }
-
-type ReasoningStrength = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 
 const props = withDefaults(defineProps<{
   providers: ProviderItem[]
@@ -24,9 +23,9 @@ const props = withDefaults(defineProps<{
   /** Show the model tuning section (reasoning strength / temperature). */
   showTuning?: boolean
   reasoningStrength?: ReasoningStrength
-  /** Levels the active model declares; empty falls back to the eight standard ones. */
-  reasoningEffortOptions?: string[]
   persistentReasoning?: boolean
+  /** Allowed fixed levels and, only for opted-in models, the persistent mode. */
+  reasoningEffortOptions?: string[]
   temperature?: number | null
   providerDefaultTemperature?: number
   isGroupConversation?: boolean
@@ -45,12 +44,13 @@ const emit = defineEmits<{
    * `update:active-provider-id` 与 `update:selected-model` 两个事件时的竞态。
    */
   (e: 'select', payload: { providerId: string; model: string }): void
-  (e: 'update:reasoning-strength', value: ReasoningStrength): void
+  (e: 'update:reasoning-strength', value: ReasoningChoice): void
   (e: 'update:temperature', value: number | null): void
   (e: 'update:open', value: boolean): void
 }>()
 
 const { t } = useI18n()
+const panelId = useId()
 
 const triggerRef = ref<HTMLButtonElement | null>(null)
 const open = ref(false)
@@ -60,8 +60,8 @@ const panelRef = ref<HTMLElement | null>(null)
 const modelListRef = ref<HTMLElement | null>(null)
 const modelScrollTop = ref(0)
 const focusedModelIndex = ref(0)
-// Fixed row extent and a window covering the maximum 320px picker + overscan.
-const MODEL_ROW_HEIGHT = 36
+// Virtualize long catalogs while keeping a few rows of overscan.
+const MODEL_ROW_HEIGHT = 30
 const MODEL_WINDOW_SIZE = 16
 
 const resolvedSelectedProvider = computed(() => {
@@ -98,7 +98,10 @@ const visibleModels = computed(() => {
 
 function setModelScrollTop (top: number): void {
   modelScrollTop.value = Math.max(0, top)
-  if (modelListRef.value) modelListRef.value.scrollTop = modelScrollTop.value
+  if (modelListRef.value) {
+    modelListRef.value.scrollTop = modelScrollTop.value
+    modelScrollTop.value = modelListRef.value.scrollTop
+  }
 }
 
 function handleModelScroll (event: Event): void {
@@ -149,46 +152,37 @@ const combinedLabel = computed(() => {
   return props.title || t('chatUi.providerModelTitle')
 })
 
-const triggerTitle = computed(() => {
-  if (props.selectedModel && resolvedSelectedProvider.value?.name) {
-    return `${props.selectedModel}\n${resolvedSelectedProvider.value.name}`
-  }
-  return combinedLabel.value
-})
-
 const viewportRevision = ref(0)
-function updateViewport() { viewportRevision.value++ }
+function updateViewport () { viewportRevision.value++ }
 
+// The header panel grows down from its controls. Other pickers can open
+// upwards, so keep their rows stable when hovering across providers.
+const listHeight = computed(() => {
+  const modelCount = props.showTuning ? currentExpandedProvider.value?.models.length ?? 0
+    : Math.max(...props.providers.map(provider => provider.models.length))
+  return Math.min(7, Math.max(1, props.providers.length, modelCount)) * MODEL_ROW_HEIGHT + 10
+})
 const panelStyle = computed(() => {
   void viewportRevision.value
-  if (!open.value || !triggerRef.value) {
-    return { display: 'none' }
-  }
+  if (!open.value || !triggerRef.value) return { display: 'none' }
 
   const rect = triggerRef.value.getBoundingClientRect()
-  const viewportPadding = 12
-  const preferredWidth = Math.min(460, Math.max(0, window.innerWidth - viewportPadding * 2))
-  const maxLeft = Math.max(viewportPadding, window.innerWidth - preferredWidth - viewportPadding)
-  const left = Math.min(Math.max(viewportPadding, rect.left), maxLeft)
-  const spaceBelow = window.innerHeight - rect.bottom - viewportPadding
-  const spaceAbove = rect.top - viewportPadding
-  const preferredHeight = 320
-  const minHeight = 180
-  const estimatedHeight = preferredHeight
-  const placeAbove = spaceBelow < estimatedHeight && spaceAbove > spaceBelow
-  const availableHeight = Math.max(120, placeAbove ? spaceAbove : spaceBelow)
-  const resolvedHeight = availableHeight >= minHeight
-    ? Math.min(preferredHeight, availableHeight)
-    : availableHeight
-
+  const pad = 12
+  const gap = 6
+  const width = Math.min(props.showTuning ? 392 : 460, window.innerWidth - pad * 2)
+  const anchor = props.showTuning ? rect.right - width : rect.left
+  const left = Math.max(pad, Math.min(anchor, window.innerWidth - width - pad))
+  const below = window.innerHeight - rect.bottom - pad - gap
+  const above = rect.top - pad - gap
+  const placeAbove = below < listHeight.value + (props.showTuning ? 46 : 0) && above > below
   return {
     position: 'fixed' as const,
-    left: `${left}px`,
-    width: `${preferredWidth}px`,
-    height: `${resolvedHeight}px`,
+    left: left + 'px',
+    width: width + 'px',
+    maxHeight: Math.max(0, placeAbove ? above : below) + 'px',
     ...(placeAbove
-      ? { bottom: `${window.innerHeight - rect.top + 6}px` }
-      : { top: `${rect.bottom + 6}px` })
+      ? { bottom: (window.innerHeight - rect.top + gap) + 'px' }
+      : { top: (rect.bottom + gap) + 'px' })
   }
 })
 
@@ -202,7 +196,7 @@ watch([
   }
 }, { immediate: true })
 
-function toggleOpen () {
+function toggleOpen (event: MouseEvent) {
   if (props.disabled || props.providers.length === 0) {
     return
   }
@@ -212,6 +206,11 @@ function toggleOpen () {
     expandedProviderId.value = resolvedSelectedProvider.value?.id || props.providers[0]?.id || ''
     nextTick(() => {
       scrollCurrentIntoView()
+      if (event.detail === 0) {
+        const target = panelRef.value?.querySelector<HTMLElement>('.provider-model-tuning input:not(:disabled), .provider-model-provider.selected')
+        const focusTarget = target || modelListRef.value
+        focusTarget?.focus({ preventScroll: true })
+      }
     })
   }
 }
@@ -223,9 +222,7 @@ function expandProvider (providerId: string) {
 function handleProviderClick (provider: ProviderItem) {
   expandedProviderId.value = provider.id
 
-  // Selecting a provider (or one of its models) keeps the panel open — it
-  // only closes on an outside click or Escape, so the reasoning-strength
-  // animation for the newly selected model stays visible.
+  // Keep the panel open for tuning after selection.
   if (provider.models.length === 0) {
     emit('update:active-provider-id', provider.id)
     emit('update:selected-model', '')
@@ -240,66 +237,29 @@ function selectModel (providerId: string, model: string) {
 }
 
 function handlePanelKeydown (e: KeyboardEvent) {
-  if (e.key === 'Escape') {
+  if (open.value && e.key === 'Escape') {
     e.preventDefault()
     open.value = false
     triggerRef.value?.focus()
   }
 }
 
-// ---- model tuning (design v1.7: reasoning strength / temperature live with
-// the provider + model selection instead of a header menu) ----
-const TUNING_TEMPERATURE_MIN = 0
-const TUNING_TEMPERATURE_MAX = 2
-const TUNING_SLIDER_THUMB_SIZE = 12
-const STANDARD_REASONING_LEVELS: ReasoningStrength[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const persistentAvailable = computed(() => !props.isGroupConversation && props.reasoningEffortOptions?.includes('persistent') === true)
+const isPersistent = computed(() => persistentAvailable.value && props.persistentReasoning === true)
+const currentLevel = computed(() => isPersistent.value ? 'persistent' : props.reasoningStrength ?? 'max')
 
-/**
- * The strength control renders exactly the levels the active model declares;
- * models without declarations fall back to the eight standard levels. Values
- * are shown as the raw gateway strings (low/medium/high/max) — the English
- * original matches what the API accepts most directly.
- */
-const tuningReasoningLevels = computed<string[]>(() => {
-  const declared = props.reasoningEffortOptions || []
-  return declared.length > 0 ? declared : STANDARD_REASONING_LEVELS
-})
-
-function selectReasoningLevel (level: string): void {
-  if (props.isGroupConversation) return
-  emit('update:reasoning-strength', level as ReasoningStrength)
+function clampTemperature (value: number) {
+  return Number.isFinite(value) ? Math.min(2, Math.max(0, value)) : 0.3
 }
-
-function tuningSliderFill (ratio: number): string {
-  const clamped = Math.min(Math.max(ratio, 0), 1)
-  const percent = clamped * 100
-  const offset = (0.5 - clamped) * TUNING_SLIDER_THUMB_SIZE
-  const operator = offset >= 0 ? '+' : '-'
-  return `calc(${percent.toFixed(3)}% ${operator} ${Math.abs(offset).toFixed(2)}px)`
-}
-
-const fallbackTuningTemperature = computed(() => {
-  const value = props.providerDefaultTemperature
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0.3
+const defaultTemperature = computed(() => clampTemperature(props.providerDefaultTemperature ?? 0.3))
+const temperatureValue = computed(() => clampTemperature(props.temperature ?? defaultTemperature.value))
+const triggerTitle = computed(() => {
+  if (!props.showTuning) return combinedLabel.value
+  const details = [combinedLabel.value, t('chatUi.reasoningStrength') + ' · ' + effortLabel(currentLevel.value)]
+  if (!isPersistent.value) details.push(t('chatUi.modelTemperature') + ' · ' + temperatureValue.value)
+  return details.join('\n')
 })
-const effectiveTuningTemperature = computed(() => {
-  return typeof props.temperature === 'number' && Number.isFinite(props.temperature) ? props.temperature : fallbackTuningTemperature.value
-})
-const currentReasoningLabel = computed(() => props.reasoningStrength || 'max')
-const groupReasoningTitle = computed(() => {
-  return t('chatUi.groupReasoningTitle', { value: currentReasoningLabel.value })
-})
-const temperatureSliderFill = computed(() => {
-  const span = Math.max(TUNING_TEMPERATURE_MAX - TUNING_TEMPERATURE_MIN, 1)
-  const value = Math.min(Math.max(effectiveTuningTemperature.value, TUNING_TEMPERATURE_MIN), TUNING_TEMPERATURE_MAX)
-  return tuningSliderFill((value - TUNING_TEMPERATURE_MIN) / span)
-})
-
-function onTuningTemperatureInput (e: Event) {
-  const value = Number.parseFloat((e.target as HTMLInputElement).value)
-  if (!Number.isFinite(value)) return
-  emit('update:temperature', Math.min(Math.max(value, TUNING_TEMPERATURE_MIN), TUNING_TEMPERATURE_MAX))
-}
+watch([open, currentLevel, () => props.activeProviderId, () => props.selectedModel], updateViewport, { flush: 'post' })
 
 function scrollCurrentIntoView () {
   const selectedProvider = panelRef.value?.querySelector<HTMLElement>('.provider-model-provider.selected')
@@ -315,7 +275,7 @@ function onDocumentPointerDown (e: MouseEvent) {
   if (triggerRef.value?.contains(target)) {
     return
   }
-  if (target.closest('.provider-model-panel, .provider-model-strength-menu')) {
+  if (panelRef.value?.contains(target)) {
     return
   }
 
@@ -337,56 +297,76 @@ onBeforeUnmount(() => {
   <UiButton as-child variant="secondary" size="sm"><button
     ref="triggerRef"
     class="provider-model-trigger"
-    :class="{ open, disabled }"
+    :class="{ open, 'has-tuning': showTuning }"
     type="button"
     :disabled="disabled || providers.length === 0"
     :title="triggerTitle"
+    :aria-label="triggerTitle"
+    aria-haspopup="dialog"
+    :aria-expanded="open"
+    :aria-controls="open ? panelId : undefined"
     @click="toggleOpen"
+    @keydown.esc="handlePanelKeydown"
   >
-    <span class="provider-model-value" :title="triggerTitle">{{ combinedLabel }}</span>
-    <svg class="provider-model-caret" width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
+    <span class="provider-model-value">{{ showTuning && selectedModel ? selectedModel : combinedLabel }}</span>
+    <span v-if="showTuning && selectedModel && resolvedSelectedProvider" class="provider-model-source">{{ resolvedSelectedProvider.name }}</span>
+    <span v-if="showTuning && !isGroupConversation" class="provider-model-effort">
+      <InfinityIcon v-if="isPersistent" class="size-4" aria-hidden="true" />
+      <Zap v-else class="size-3.5" aria-hidden="true" />{{ effortLabel(currentLevel) }}
+    </span>
+    <ChevronDown class="provider-model-caret size-3.5" aria-hidden="true" />
   </button></UiButton>
 
   <Teleport to="body">
     <UiFloatingSurface v-if="open"><div
-
+      :id="panelId"
       ref="panelRef"
       class="provider-model-panel"
       :style="panelStyle"
+      role="dialog"
+      :aria-label="title || t('chatUi.providerModelTitle')"
       @click.stop
       @keydown="handlePanelKeydown"
     >
+      <ModelTuningBar
+        v-if="showTuning"
+        :key="JSON.stringify([activeProviderId, selectedModel])"
+        :strength="reasoningStrength ?? 'max'"
+        :levels="reasoningEffortOptions"
+        :group="isGroupConversation"
+        :persistent-available="persistentAvailable"
+        :persistent="isPersistent"
+        :temperature="temperatureValue"
+        :default-temperature="defaultTemperature"
+        :can-reset="temperature != null"
+        @update:strength="emit('update:reasoning-strength', $event)"
+        @update:temperature="emit('update:temperature', $event)"
+      />
+
       <UiButton v-if="automaticLabel" variant="ghost" size="row" type="button"
         class="provider-model-automatic" :aria-pressed="!selectedModel" @click="selectModel('', '')">
         {{ automaticLabel }}
       </UiButton>
-      <div class="provider-model-main">
+      <div class="provider-model-main" :style="{ height: listHeight + 'px' }">
         <div class="provider-model-providers-column">
-          <UiButton variant="secondary" size="sm"
+          <UiButton variant="ghost" size="sm"
             v-for="provider in providers"
             :key="provider.id"
             class="provider-model-provider"
             :class="{ selected: provider.id === resolvedSelectedProvider?.id, active: provider.id === currentExpandedProvider?.id }"
             type="button"
             :title="provider.name"
+            :aria-pressed="provider.id === currentExpandedProvider?.id"
             @click="handleProviderClick(provider)"
             @mouseenter="expandProvider(provider.id)"
             @focus="expandProvider(provider.id)"
           >
             <span class="provider-model-provider-name">{{ provider.name }}</span>
-            <svg class="provider-model-provider-caret" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
+            <span class="provider-model-count">{{ provider.models.length }}</span>
           </UiButton>
         </div>
 
         <div class="provider-model-models-column">
-          <div class="provider-model-models-heading" :title="currentExpandedProvider?.name || props.title">
-            {{ currentExpandedProvider?.name || props.title }}
-          </div>
-
           <div
             v-if="currentExpandedProvider && currentExpandedProvider.models.length > 0"
             ref="modelListRef"
@@ -414,9 +394,7 @@ onBeforeUnmount(() => {
                 @click="selectModel(currentExpandedProvider.id, model)"
               >
                 <span class="provider-model-item-label">{{ model }}</span>
-                <svg v-if="currentExpandedProvider.id === activeProviderId && model === selectedModel" class="provider-model-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+                <Check v-if="currentExpandedProvider.id === activeProviderId && model === selectedModel" class="provider-model-check size-3.5" aria-hidden="true" />
               </UiButton>
             </div>
           </div>
@@ -425,38 +403,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- Tuning controls stay inside the panel, including models with eight levels. -->
-      <div v-if="props.showTuning" class="provider-model-tuning">
-        <div v-if="props.persistentReasoning" class="provider-model-tuning-cell" :title="$t('settings.provider.persistentReasoningHint')">
-          <span class="provider-model-tuning-name">{{ $t('settings.provider.persistentReasoning') }}</span>
-          <span class="provider-model-tuning-value">{{ $t('settings.provider.enabled') }}</span>
-        </div>
-        <div v-else class="provider-model-tuning-cell" :title="props.isGroupConversation ? groupReasoningTitle : ''">
-          <span class="provider-model-tuning-name">{{ $t('chatUi.reasoningStrength') }}</span>
-          <UiSelect :model-value="currentReasoningLabel" :disabled="props.isGroupConversation" @update:model-value="value => selectReasoningLevel(String(value))">
-            <UiSelectTrigger class="provider-model-strength-select" :aria-label="$t('chatUi.reasoningStrength')"><UiSelectValue /></UiSelectTrigger>
-            <UiSelectContent class="provider-model-strength-menu z-[10020]">
-              <UiSelectItem v-for="level in tuningReasoningLevels" :key="level" :value="level">{{ level }}</UiSelectItem>
-            </UiSelectContent>
-          </UiSelect>
-        </div>
-        <div v-if="!props.persistentReasoning" class="provider-model-tuning-cell provider-model-tuning-temp">
-          <span class="provider-model-tuning-name">
-            {{ $t('chatUi.modelTemperature') }}
-            <span class="provider-model-tuning-value">{{ effectiveTuningTemperature.toFixed(1) }}</span>
-          </span>
-          <UiInput as-child><input
-            class="provider-model-slider"
-            type="range"
-            :min="TUNING_TEMPERATURE_MIN"
-            :max="TUNING_TEMPERATURE_MAX"
-            step="0.1"
-            :value="effectiveTuningTemperature"
-            :style="{ '--tuning-slider-fill': temperatureSliderFill }"
-            @input="onTuningTemperatureInput"
-          /></UiInput>
-        </div>
-      </div>
     </div></UiFloatingSurface>
   </Teleport>
 </template>
@@ -475,300 +421,128 @@ onBeforeUnmount(() => {
   background: var(--ui-field);
 }
 
-.provider-model-trigger {
+.provider-model-trigger[data-slot='button'] {
+  min-width: 0;
+  max-width: 220px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--ui-radius-control);
+  font-size: 13px;
+}
+
+/* The chat trigger stays a single target, including the live effort readout. */
+.provider-model-trigger.has-tuning {
+  max-width: 100%;
+  height: 28px;
+  gap: 7px;
+  padding: 0 9px 0 11px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--ui-field) 45%, transparent);
+  box-shadow: inset 0 0 0 1px var(--ui-stroke);
+  @apply text-ui-caption;
+}
+
+.provider-model-trigger.has-tuning:is(:hover, .open) {
+  background: var(--ui-field);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-primary) 35%, transparent);
+}
+
+.provider-model-value, .provider-model-source,
+.provider-model-provider-name, .provider-model-item-label {
+  @apply min-w-0 truncate;
+}
+
+.provider-model-source {
+  max-width: 88px;
+  color: var(--ui-muted);
+  font-weight: 400;
+}
+
+.provider-model-effort {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
-  max-width: 220px;
-  padding: 0 8px;
-  @apply rounded-[var(--ui-radius-sm)];
-  border: 1px solid var(--app-input-border);
-  @apply [background:var(--app-input-bg)] text-foreground text-ui-caption cursor-pointer;
-  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-}
-
-.provider-model-trigger:hover:not(:disabled) {
-  border-color: var(--app-accent);
-}
-
-.provider-model-trigger:focus {
-  outline: none;
-  border-color: var(--app-accent);
-  box-shadow: none;
-}
-
-.provider-model-trigger.open {
-  border-color: var(--app-accent);
-  box-shadow: none;
-}
-
-.provider-model-trigger.disabled {
-  opacity: 0.5;
-  @apply cursor-not-allowed;
-}
-
-.provider-model-value {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
+  flex: none;
+  gap: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--ui-stroke);
+  color: var(--ui-accent-ink);
+  line-height: 14px;
 }
 
 .provider-model-caret {
-  flex-shrink: 0;
-  opacity: 0.6;
-  transition: transform 0.18s ease;
+  color: var(--ui-muted);
+  transition: transform 160ms ease;
 }
-
-.provider-model-trigger.open .provider-model-caret {
-  transform: rotate(180deg);
-}
+.provider-model-trigger.open .provider-model-caret { transform: rotate(180deg); }
 
 .provider-model-panel {
+  --inset: color-mix(in srgb, var(--ui-canvas) 70%, var(--ui-floating));
   z-index: 10000;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--app-border-strong);
-  @apply rounded-md [background:var(--app-panel-strong)];
-  backdrop-filter: none;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: model-panel / inline-size;
 }
 
 .provider-model-main {
-  flex: 1;
-  min-height: 0;
+  flex: 0 1 auto;
+  min-height: 40px;
   display: grid;
-  grid-template-columns: minmax(100px, 34%) minmax(0, 1fr);
+  grid-template-columns: minmax(92px, 32%) minmax(0, 1fr);
 }
 
-/* ---- model tuning section (reasoning strength / temperature) ---- */
-.provider-model-tuning {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  padding: 10px 12px;
-  border-top: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel-muted) 55%, transparent);
-}
-
-.provider-model-tuning-cell {
-  flex: 1 1 100%;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.provider-model-tuning-temp {
-  flex: 1 1 100%;
-}
-
-.provider-model-tuning-name {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  flex: 0 0 auto;
-  @apply text-ui-caption font-semibold text-(--app-text-soft) whitespace-nowrap;
-}
-
-.provider-model-tuning-value {
-  @apply text-ui-accent font-bold;
-  font-variant-numeric: tabular-nums;
-}
-
-.provider-model-strength-select {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 32px;
-}
-
-.provider-model-slider {
-  --tuning-slider-fill: 0%;
-  flex: 1 1 0;
-  min-width: 56px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  @apply rounded-[999px]; corner-shape: round;
-  background: transparent;
-  appearance: none;
-  -webkit-appearance: none;
-  @apply cursor-pointer;
-}
-
-.provider-model-slider:disabled {
-  opacity: 0.48;
-  @apply cursor-not-allowed;
-}
-
-.provider-model-slider::-webkit-slider-runnable-track {
-  height: 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: linear-gradient(
-    to right,
-    var(--app-accent) 0%,
-    var(--app-accent) var(--tuning-slider-fill),
-    color-mix(in srgb, var(--app-text-muted) 24%, transparent) var(--tuning-slider-fill),
-    color-mix(in srgb, var(--app-text-muted) 24%, transparent) 100%
-  );
-}
-
-.provider-model-slider::-webkit-slider-thumb {
-  width: 12px;
-  height: 12px;
-  margin-top: -2px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
-  @apply [background:var(--app-panel-strong)];
-  box-shadow: none;
-  -webkit-appearance: none;
-  appearance: none;
-}
-
-.provider-model-slider::-moz-range-track {
-  height: 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: linear-gradient(
-    to right,
-    var(--app-accent) 0%,
-    var(--app-accent) var(--tuning-slider-fill),
-    color-mix(in srgb, var(--app-text-muted) 24%, transparent) var(--tuning-slider-fill),
-    color-mix(in srgb, var(--app-text-muted) 24%, transparent) 100%
-  );
-}
-
-.provider-model-slider::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 2px solid color-mix(in srgb, var(--app-accent) 70%, white);
-  @apply [background:var(--app-panel-strong)];
-  box-shadow: none;
-}
-
-.provider-model-providers-column,
-.provider-model-models-column {
+.provider-model-providers-column, .provider-model-list {
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--app-scrollbar) transparent;
-}
-
-.provider-model-providers-column::-webkit-scrollbar,
-.provider-model-models-column::-webkit-scrollbar,
-.provider-model-list::-webkit-scrollbar {
-  width: 5px;
-}
-
-.provider-model-providers-column::-webkit-scrollbar-track,
-.provider-model-models-column::-webkit-scrollbar-track,
-.provider-model-list::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.provider-model-providers-column::-webkit-scrollbar-thumb,
-.provider-model-models-column::-webkit-scrollbar-thumb,
-.provider-model-list::-webkit-scrollbar-thumb {
-  @apply [background:var(--app-scrollbar)] rounded-[var(--ui-radius-xs)];
 }
 
 .provider-model-providers-column {
-  min-height: 0;
-  padding: 6px;
-  border-right: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel-muted) 65%, transparent);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  padding: 5px;
+  border-right: 1px solid var(--ui-stroke);
+  background: color-mix(in srgb, var(--inset) 48%, transparent);
 }
-
 .provider-model-models-column {
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  padding: 6px;
+  padding: 5px;
   overflow: hidden;
 }
 
-.provider-model-provider,
-.provider-model-item {
-  display: flex;
+.provider-model-provider, .provider-model-item {
+  justify-content: space-between;
+  gap: 5px;
   width: 100%;
-  @apply cursor-pointer;
-}
-
-.provider-model-provider.selected .provider-model-provider-name {
-  @apply text-(--app-accent-strong);
-}
-
-.provider-model-provider-name,
-.provider-model-models-heading,
-.provider-model-item-label {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.provider-model-provider-name {
-  @apply text-ui-caption;
-}
-
-.provider-model-provider-caret {
-  flex-shrink: 0;
-  opacity: 0.55;
-}
-
-.provider-model-models-heading {
-  padding: 8px 10px 10px;
-  @apply text-ui-caption font-semibold text-muted-foreground;
-}
-
-.provider-model-list {
-  flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--app-scrollbar) transparent;
-}
-
-.provider-model-list-content {
-  position: relative;
-}
-
-.provider-model-item {
-  position: absolute;
-  left: 0;
-  box-sizing: border-box;
-  padding: 8px 10px;
-}
-
-.provider-model-item.selected .provider-model-item-label {
-  @apply text-(--app-accent-strong) font-semibold;
-}
-
-.provider-model-item-label {
+  height: 30px;
+  padding: 0 8px;
+  color: var(--ui-ink);
+  border-radius: 9px;
   @apply text-ui-caption;
 }
-
-.provider-model-check {
-  flex-shrink: 0;
-  @apply text-ui-accent;
+.provider-model-provider:focus-visible, .provider-model-item:focus-visible { outline-offset: -2px; }
+@container model-panel (max-width: 350px) {
+  .provider-model-provider { gap: 4px; padding-inline: 5px; }
 }
-
-.provider-model-empty {
-  padding: 8px 10px;
-  @apply text-ui-caption text-muted-foreground;
+.provider-model-provider:hover, .provider-model-item:hover { background: var(--ui-hover); }
+.provider-model-provider.active { background: var(--ui-field-hover); }
+.provider-model-provider.selected, .provider-model-item.selected {
+  color: var(--ui-accent-ink);
+  font-weight: 600;
 }
-
-.provider-model-trigger[data-slot='button'] { height:36px; padding:0 12px; border:0; border-radius: var(--ui-radius-control); background:var(--ui-field); color:var(--ui-ink); font-family:var(--font-ui); font-size:13px; line-height:20px; }
-.provider-model-trigger[data-slot='button']:hover:not(:disabled) { background:var(--ui-field-hover); }
-.provider-model-trigger[data-slot='button']:focus, .provider-model-trigger[data-slot='button'].open { border:0; box-shadow:none; }
-.provider-model-trigger[data-slot='button']:focus-visible { outline:1px solid var(--ui-check-border); outline-offset:2px; }
-.provider-model-panel .provider-model-providers { background:var(--ui-canvas); border-color:var(--ui-stroke); }
-.provider-model-panel .provider-model-provider.selected, .provider-model-panel .provider-model-item.selected { background:var(--ui-field); color:var(--ui-ink); }
-
+.provider-model-item.selected { background: var(--app-accent-wash); }
+.provider-model-count {
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.provider-model-list { flex: 1; }
+.provider-model-list-content { position: relative; }
+.provider-model-item { position: absolute; left: 0; box-sizing: border-box; }
+.provider-model-empty { padding: 5px 8px; @apply text-ui-caption text-muted-foreground; }
 </style>

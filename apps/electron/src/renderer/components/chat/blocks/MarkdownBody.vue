@@ -6,18 +6,12 @@ import { setCodeCopyState } from '../markdown-code-controls'
 import { copyTextToClipboard } from '../export-utils'
 import { vStableImages } from '../media/image-stability'
 
-const props = defineProps<{ text: string; mentionNames?: readonly string[]; streaming?: boolean }>()
+const props = defineProps<{ text: string; mentionNames?: readonly string[] }>()
 const { t } = useI18n()
-const html = computed(() => {
-  const content = renderMarkdown(props.text, {mentionNames: props.mentionNames, codeCopyLabel: t('chatUi.copy')})
-  if (!props.streaming) return content
-  const trimmed = content.trimEnd()
-  const caret = '<span class="stream-caret" aria-hidden="true"></span>'
-  if (!trimmed) return caret
-  if (/<\/(pre|code|table|div)>$/i.test(trimmed)) return trimmed
-  const tail = trimmed.replace(/(<\/(p|li|h[1-6]|blockquote)>\s*)$/, `${caret}$1`)
-  return tail === trimmed ? `${trimmed}${caret}` : tail
-})
+const html = computed(() => renderMarkdown(props.text, {
+  mentionNames: props.mentionNames,
+  codeCopyLabel: t('chatUi.copy')
+}))
 const resetTimers = new Set<ReturnType<typeof setTimeout>>()
 const scrollTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
 function handleScroll(event: Event): void {

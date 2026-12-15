@@ -33,6 +33,7 @@ interface ChatConversationStorageOptions {
   activeProviderId: Ref<string>
   selectedModel: Ref<string>
   reasoningStrength: Ref<ReasoningStrength>
+  conversationPersistentReasoning: Ref<boolean | null>
   conversationTemperature: Ref<number | null>
   selectedAgentId: Ref<string>
   selectedGroupId: Ref<string>
@@ -53,6 +54,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     activeProviderId,
     selectedModel,
     reasoningStrength,
+    conversationPersistentReasoning,
     conversationTemperature,
     selectedAgentId,
     selectedGroupId,
@@ -68,6 +70,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,
+      persistentReasoning: conversationPersistentReasoning.value,
       temperature: conversationTemperature.value,
       targetProjectId: currentConversationId.value ? getConversationTarget(currentConversationId.value) : null,
       agentId: selectedAgentId.value || null,
@@ -296,6 +299,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       ...(metadata.providerId ? { providerId: metadata.providerId } : {}),
       ...(metadata.selectedModel ? { selectedModel: metadata.selectedModel } : {}),
       ...(metadata.reasoningStrength ? { reasoningStrength: metadata.reasoningStrength } : {}),
+      ...(typeof metadata.persistentReasoning === 'boolean' ? { persistentReasoning: metadata.persistentReasoning } : {}),
       ...(typeof metadata.temperature === 'number' ? { temperature: metadata.temperature } : {}),
       ...(resolvedTargetProjectId ? { targetProjectId: resolvedTargetProjectId } : {}),
       ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
@@ -329,6 +333,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       providerId: metadata.providerId ?? undefined,
       selectedModel: metadata.selectedModel ?? undefined,
       reasoningStrength: metadata.reasoningStrength ?? undefined,
+      persistentReasoning: metadata.persistentReasoning ?? undefined,
       temperature: metadata.temperature ?? undefined,
       targetProjectId: resolvedTargetProjectId || undefined,
       projectId: resolvedProjectId || undefined,

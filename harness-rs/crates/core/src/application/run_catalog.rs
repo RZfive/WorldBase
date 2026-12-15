@@ -19,10 +19,8 @@ const DEFAULT_MAX_RESULTS: usize = 5;
 const MAX_RESULTS_LIMIT: usize = 8;
 const MAX_CACHE_ENTRIES: usize = 256;
 
-/// Routing guidance returned with every `search_tools` result. It tells the
-/// main model that local app capabilities are directly callable and that the
-/// runtime starts the owning application on demand.
-pub const LOCAL_APP_GUIDANCE: &str = "These are local app capabilities. Invoking one starts its app runtime automatically if needed. Prefer them over web/browser/UI automation.";
+/// Only relevant when at least one candidate belongs to a local app.
+pub const LOCAL_APP_GUIDANCE: &str = "Local app capabilities start their app automatically. Prefer them over web/browser/UI automation.";
 
 #[derive(Clone)]
 pub struct CatalogEntry {
@@ -484,7 +482,17 @@ impl ToolCatalogRuntime for RunToolCatalog {
         }
 
         let terms = normalized.split_whitespace().collect::<Vec<_>>();
-        let hits = self.collect_hits(&request, &terms);
+        let mut hits = self.collect_hits(&request, &terms);
+        // A precise lookup should not also load every tool that happens to
+        // mention that name in its instructions.
+        if let Some(index) = hits.iter().position(|hit| {
+            matches!(hit, SearchHit::Base { entry, .. }
+                if base_source_matches(Some("builtin"), &entry.descriptor))
+                && hit.name().eq_ignore_ascii_case(&normalized)
+        }) {
+            hits.swap(0, index);
+            hits.truncate(1);
+        }
 
         let mut candidates = Vec::new();
         let mut activated = Vec::new();
@@ -513,12 +521,20 @@ impl ToolCatalogRuntime for RunToolCatalog {
         }
         self.commit_activation(entries, skills);
         let catalog_version = self.catalog_version();
+        let guidance = if candidates
+            .iter()
+            .any(|candidate| !candidate.app_id.is_empty())
+        {
+            LOCAL_APP_GUIDANCE.to_owned()
+        } else {
+            String::new()
+        };
         let result = ApplicationSearchResult {
             candidates,
             activated,
             skills_activated,
             catalog_version,
-            guidance: LOCAL_APP_GUIDANCE.to_string(),
+            guidance,
         };
         if result.activated.len() + result.skills_activated.len() == result.candidates.len() {
             let key = cache_key(catalog_version, &normalized, &request, limit);
@@ -855,7 +871,7 @@ mod tests {
         let first = catalog.search_and_activate(request.clone()).await.unwrap();
         assert_eq!(catalog.cache.lock().unwrap().len(), 1);
         assert!(first.candidates[0].app_name.is_empty());
-        assert_eq!(first.guidance, LOCAL_APP_GUIDANCE);
+        assert!(first.guidance.is_empty());
         let second = catalog.search_and_activate(request.clone()).await.unwrap();
         assert_eq!(first.catalog_version, second.catalog_version);
         assert_eq!(catalog.cache.lock().unwrap().len(), 1);

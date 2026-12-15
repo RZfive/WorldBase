@@ -288,6 +288,16 @@ pub struct ChatSendParams {
     pub context: ChatRunContext,
 }
 
+/// Short, untrusted UI snapshots for this request. These are hints, not
+/// capability grants, and are never copied into the conversation transcript.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ActiveSurfaceContext {
+    pub page: Option<String>,
+    pub terminal: Option<String>,
+    pub code: Option<String>,
+}
+
 /// Ephemeral execution context passed by an Electron host for one agent run.
 /// It is intentionally separate from the persisted conversation and agent
 /// definition: settings, group state and a selected folder can change between
@@ -295,6 +305,8 @@ pub struct ChatSendParams {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRunContext {
+    #[serde(default)]
+    pub active_surface: ActiveSurfaceContext,
     /// Per-run prompt additions supplied by Electron's agent/group/memory
     /// context. They are deliberately run-scoped and never persisted as an
     /// agent's base persona.
@@ -325,6 +337,10 @@ pub struct ChatRunContext {
     pub enable_thinking: Option<bool>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// A chat can opt out of its model's persistent default for this run.
+    /// An explicit true still requires the saved model opt-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_reasoning: Option<bool>,
     #[serde(default)]
     pub temperature: Option<f32>,
     /// Electron can enable plan mode before a run starts. Rust owns the

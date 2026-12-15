@@ -70,7 +70,7 @@
   },
   "win": {
     "target": "nsis",
-    "icon": "public/icon.png"
+    "icon": "public/icon.ico"
   },
   "nsis": {
     "oneClick": false,
@@ -80,6 +80,7 @@
     "createStartMenuShortcut": true,
     "deleteAppDataOnUninstall": false,
     "include": "build/installer.nsh",
+    "installerIcon": "public/icon.ico",
     "installerHeaderIcon": "public/icon.ico",
     "uninstallerIcon": "public/icon.ico"
   },

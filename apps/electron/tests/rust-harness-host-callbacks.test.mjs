@@ -656,7 +656,7 @@ test('native Rust dynamic MCP results notify the Electron bridge', async () => {
   ])
 })
 
-test('plan mode keeps mutating tools visible in the Rust run policy', async () => {
+test('Rust controls the live plan scope and receives page state separately', async () => {
   const captured = []
   const client = {
     ...createNativeToolClient(),
@@ -671,16 +671,17 @@ test('plan mode keeps mutating tools visible in the Rust run policy', async () =
   const engine = new RustHarnessEngine({ client, services: createServices() })
   engine.setPlanMode(true)
 
+  const activeSurface = { page: JSON.stringify({ title: 'Plan reference' }) }
   for await (const _event of engine.chatStream([
     { role: 'user', content: '先规划再建项目' }
-  ])) {}
+  ], undefined, { activeSurface })) {}
 
   assert.equal(captured.length, 1)
-  // Blocking belongs to Rust's execution boundary. Filtering the visible
-  // catalog froze the tool list per run and made the model believe it lacked
-  // create_project, so it redirected the user to a manual UI flow.
+  // A static deny-list or prompt here would survive exit_plan_mode.
   assert.deepEqual(captured[0].options.deniedToolNames, [])
   assert.equal(captured[0].options.planModeActive, true)
+  assert.deepEqual(captured[0].options.systemPromptSections, [])
+  assert.deepEqual(captured[0].options.activeSurface, activeSurface)
 })
 
 test('native exit_plan_mode result clears the engine plan default and notifies the shell', async () => {
@@ -1598,14 +1599,17 @@ test('Rust chat preserves provider thinking defaults and omits reasoning only wh
   })
   await client.chatStream('session-on', 'conversation-on', 'hello', {
     enableThinking: true,
+    persistentReasoning: false,
     reasoningEffort: 'high'
   })
 
   assert.equal(Object.hasOwn(captured[0], 'enableThinking'), false)
+  assert.equal(Object.hasOwn(captured[0], 'persistentReasoning'), false)
   assert.equal(captured[0].reasoningEffort, 'max')
   assert.equal(captured[1].enableThinking, false)
   assert.equal(Object.hasOwn(captured[1], 'reasoningEffort'), false)
   assert.equal(captured[2].enableThinking, true)
+  assert.equal(captured[2].persistentReasoning, false)
   assert.equal(captured[2].reasoningEffort, 'high')
 })
 
@@ -1861,6 +1865,25 @@ test('Rust facade preserves assistant image parts in the completed message', asy
   const done = events.find(event => event.type === 'done')
   assert.ok(done)
   assert.deepEqual(done.message.content, parts)
+})
+
+test('Rust reasoning fallback reaches Electron as progress without altering the answer', async () => {
+  const client = {
+    ...createNativeToolClient(),
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      onFrame({ kind: 'reasoning_fallback' })
+      onFrame({ kind: 'delta', text: 'OK' })
+      onFrame({ kind: 'done' })
+      return { streamId: 'fallback-stream' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Reply OK' }])) {
+    events.push(event)
+  }
+  assert.deepEqual(events[0], { type: 'progress', stage: 'reasoning_fallback' })
+  assert.equal(events.at(-1).message.content, 'OK')
 })
 
 test('Rust facade forwards reset frames as the Node stream reset event', async () => {

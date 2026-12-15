@@ -114,27 +114,9 @@ export function resolveSkillContentsByIds (skillIds?: string[]): string[] {
 }
 
 export function buildActiveAgentSection (agent: AgentDefinition): string {
-  const lines = [
-    '## Active custom agent',
-    `- Agent: ${agent.name}`,
-    `- Description: ${agent.description || 'N/A'}`,
-    `- Reasoning strength: ${agent.reasoningStrength || 'medium'}`,
-    `- Memory scopes: ${(agent.memoryScopes || []).join(', ') || 'user, agent, project'}`
-  ]
-
-  if (agent.allowedTools && agent.allowedTools.length > 0) {
-    lines.push(`- Allowed tools: ${agent.allowedTools.join(', ')}`)
-  }
-
-  if (agent.deniedTools && agent.deniedTools.length > 0) {
-    lines.push(`- Denied tools: ${agent.deniedTools.join(', ')}`)
-  }
-
-  if (agent.systemPrompt.trim()) {
-    lines.push('', '### Agent instructions', agent.systemPrompt.trim())
-  }
-
-  return lines.join('\n')
+  // Match the persisted Rust persona so the harness can deduplicate the two
+  // sources. Tool policy, memory scopes and reasoning already travel as fields.
+  return `## Agent persona: ${agent.name}\n${agent.description?.trim() || ''}\n\n${agent.systemPrompt.trim()}`.trim()
 }
 
 export function buildActiveChannelSection (binding: ChannelBinding): string {

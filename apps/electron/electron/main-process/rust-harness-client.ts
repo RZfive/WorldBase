@@ -16,6 +16,7 @@ import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
+import type { ActiveSurfaceContext } from '../../src/main/ai-harness/types.js'
 import type { ToolDefinition } from '../../src/main/ai-harness/contracts.js'
 
 const moduleRequire = createRequire(import.meta.url)
@@ -200,6 +201,7 @@ export interface RustChatOptions {
   history?: RustSyncMessage[]
   contentParts?: unknown
   systemPromptSections?: string[]
+  activeSurface?: ActiveSurfaceContext
   activeSkillContents?: string[]
   allowedToolNames?: string[]
   deniedToolNames?: string[]
@@ -212,6 +214,7 @@ export interface RustChatOptions {
   allowedMcpServerIds?: string[]
   /** Match the Node providers: reasoning is sent only when thinking is enabled. */
   enableThinking?: boolean
+  persistentReasoning?: boolean
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
   temperature?: number
   /** Initialize Rust's per-run plan guard before the first provider call. */
@@ -1040,6 +1043,7 @@ export class RustHarnessClient {
         providerId: options?.providerId || null,
         model: options?.model || null,
         contentParts: normalizeContentParts(options?.contentParts),
+        activeSurface: options?.activeSurface,
         systemPromptSections: normalizeStringArray(options?.systemPromptSections),
         activeSkillContents: normalizeStringArray(options?.activeSkillContents),
         allowedToolNames: normalizeStringArray(options?.allowedToolNames),
@@ -1054,6 +1058,7 @@ export class RustHarnessClient {
         allowedMcpServerIds: normalizeMcpServerSelection(options?.allowedMcpServerIds),
         ...(enableThinking !== undefined ? { enableThinking } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(options?.persistentReasoning !== undefined ? { persistentReasoning: options.persistentReasoning } : {}),
         temperature: normalizeTemperature(options?.temperature),
         planModeActive: options?.planModeActive === true,
         budgetLimit: normalizeBudgetLimit(options?.budgetLimit),
@@ -2174,6 +2179,7 @@ function nativeGroupContext (options?: RustChatOptions, additionalTools: RustCus
   const enableThinking = options?.enableThinking
   const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
   return {
+    activeSurface: options?.activeSurface,
     systemPromptSections: normalizeStringArray(options?.systemPromptSections),
     activeSkillContents: normalizeStringArray(options?.activeSkillContents),
     allowedToolNames: normalizeStringArray(options?.allowedToolNames),

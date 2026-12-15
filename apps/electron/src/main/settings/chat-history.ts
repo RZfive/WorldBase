@@ -151,6 +151,7 @@ export interface Conversation {
   selectedModel?: string
   /** Reasoning strength selected for this conversation */
   reasoningStrength?: ReasoningStrength
+  persistentReasoning?: boolean
   /** Per-conversation temperature override. Unset → provider/engine default. */
   temperature?: number
   /** Existing project locked to this conversation for optimization/editing. */

@@ -78,8 +78,10 @@ export function resolveModelStrength (
   capabilities: ReasoningCapabilityFields | undefined,
   { remembered, current = '' }: { remembered?: string; current?: string }
 ): ResolvedModelStrength {
-  const declared = capabilities?.reasoningEfforts
-  const allowed = capabilities?.allowedReasoningEfforts
+  // Persistent is gated separately by the model opt-in, never by catalog
+  // effort strings (including a gateway-supplied default).
+  const declared = capabilities?.reasoningEfforts?.filter(level => level !== 'persistent')
+  const allowed = capabilities?.allowedReasoningEfforts?.filter(level => level !== 'persistent')
   let supported: string[] | undefined = declared
   if (allowed?.length && declared?.length) {
     const intersected = allowed.filter(level => declared.includes(level))
@@ -89,13 +91,13 @@ export function resolveModelStrength (
   }
 
   const accepts = (value: string | undefined): value is string => {
-    return typeof value === 'string' && value.length > 0 &&
+    return typeof value === 'string' && value.length > 0 && value !== 'persistent' &&
       (!supported || supported.length === 0 || supported.includes(value))
   }
 
   const levels = orderLevels(supported?.length ? supported : [...REASONING_EFFORT_ORDER])
   const resolved = [remembered, capabilities?.reasoningEffort, capabilities?.defaultReasoningEffort].find(accepts)
-  const active = resolved ?? (accepts(current) ? current : clampReasoningEffort(current, supported))
+  const active = resolved ?? (accepts(current) ? current : clampReasoningEffort(current === 'persistent' ? 'max' : current, supported))
   return { levels, active }
 }
 

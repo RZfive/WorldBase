@@ -171,11 +171,8 @@ export class RustHarnessEngine implements AIHarness {
     if (requestedAllowedToolNames.length > 0 && allowedToolNames.length === 0) {
       allowedToolNames.push('__electron_policy_denied_all_tools__')
     }
-    // Plan mode blocks mutating tools at the Rust execution boundary, not by
-    // hiding them from the visible catalog. Hiding froze the tool list per run
-    // (an exit_plan_mode mid-run could never restore them) and made the model
-    // believe it lacked the capability, so it redirected users to a manual UI
-    // flow that does not exist.
+    // Rust applies and restores the live planning scope. Keep the host policy
+    // independent so exiting plan mode also clears its prompt in this run.
     const deniedToolNames = mergeStrings(options?.deniedToolNames)
     const planModeActive = options?.planModeActive ?? this.planModeDefault
     const priorMessages = pendingIndex >= 0 ? messages.slice(0, pendingIndex) : messages.slice(0, -1)
@@ -185,10 +182,7 @@ export class RustHarnessEngine implements AIHarness {
       .filter(Boolean)
     const systemPromptSections = mergeStrings(
       historySystemPromptSections,
-      options?.systemPromptSections,
-      planModeActive
-        ? ['Plan mode is active. Mutating tools (create/modify files, projects, installs, builds, process control, MCP calls) stay visible but every call is rejected until exit_plan_mode has completed — this is a temporary block, not a missing capability. Present the plan, call exit_plan_mode, then execute the plan yourself with those tools. Never tell the user to create or modify projects manually in the UI.']
-        : undefined
+      options?.systemPromptSections
     )
     const history = priorMessages
       .filter(message => message.role !== 'system' && message.role !== 'developer') as RustSyncMessage[]
@@ -388,6 +382,7 @@ export class RustHarnessEngine implements AIHarness {
         history,
         contentParts: pending.content,
         systemPromptSections,
+        activeSurface: options?.activeSurface,
         activeSkillContents: mergeStrings(options?.inheritActiveSkills === false ? undefined : this.activeSkillContents, options?.activeSkillContents),
         allowedToolNames,
         deniedToolNames,
@@ -401,6 +396,7 @@ export class RustHarnessEngine implements AIHarness {
         allowedMcpServerIds: options?.allowedMcpServerIds,
         enableThinking: effectiveConfig.enableThinking,
         reasoningEffort: effectiveConfig.reasoningEffort,
+        persistentReasoning: options?.persistentReasoning,
         temperature: effectiveConfig.temperature,
         planModeActive,
         budgetLimit: this.budgetLimit,
@@ -1172,6 +1168,8 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
         stage: 'permission',
         detail: `${String(frame.toolName || '')}: ${String(frame.argsSummary || '')}`
       }
+    case 'reasoning_fallback':
+      return { type: 'progress', stage: 'reasoning_fallback' }
     case 'notice':
       return { type: 'progress', stage: 'notice', detail: typeof frame.text === 'string' ? frame.text : undefined }
     case 'progress':

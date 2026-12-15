@@ -4,6 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import './register-ts-hooks.mjs'
+import { activeSurfaceContext } from '../src/main/ai-harness/active-surface.ts'
 import { findSearchExtractPreset } from '../src/shared/search-extract-presets.ts'
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -140,9 +141,25 @@ test('search result presets match bing, duckduckgo, google and github hosts', ()
   assert.equal(findSearchExtractPreset('not a url'), null)
 })
 
-test('windows prompt policy keeps built-in page tools ahead of chrome/playwright MCP', async () => {
+test('live surface snapshots contain only bounded current data and the tool tab_id', () => {
+  assert.equal(activeSurfaceContext(), undefined)
+  const surface = activeSurfaceContext(
+    { kind: 'browser', title: 'x'.repeat(400), url: 'u'.repeat(3000), appId: 'wsb-tab1' },
+    { cwd: '/work' },
+    { filePath: 'index.ts', lineCount: 42, selection: { start: 1, end: 3 }, rootPath: '/work' }
+  )
+  assert.deepEqual(JSON.parse(surface.page), {
+    kind: 'browser', title: 'x'.repeat(200), url: 'u'.repeat(1024), tab_id: 'tab1'
+  })
+  assert.deepEqual(JSON.parse(surface.terminal), { cwd: '/work' })
+  assert.deepEqual(JSON.parse(surface.code), {
+    file: 'index.ts', lines: 42, selection: { start: 1, end: 3 }
+  })
+})
+
+test('chat and bot policies keep built-in page tools ahead of chrome/playwright MCP', async () => {
   const source = await readText(WINDOWS_PATH)
-  const activePagePolicy = extractFunctionSection(source, 'buildActivePagePromptSection')
+  const activePagePolicy = sliceBetween(await readText(AGENT_RS_PATH), 'fn web_tools_prompt', 'fn computer_use_prompt')
   const webPolicy = extractFunctionSection(source, 'buildWebCapabilityPolicySection')
 
   for (const [label, section] of [

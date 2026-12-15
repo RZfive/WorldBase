@@ -37,6 +37,9 @@ pub enum EventKind {
     /// Provider reasoning/thinking content. Kept separate from assistant text
     /// so it is never persisted as the answer or replayed as user-visible text.
     ThinkingDelta { text: String },
+    /// The gateway rejected persistent reasoning before the first response.
+    /// This run will continue with the same model at fixed reasoning effort.
+    ReasoningFallback,
     /// Reset the in-progress assistant rendering state.
     ///
     /// Node emits this event before retrying an interrupted provider stream so
@@ -141,6 +144,7 @@ impl EventKind {
             EventKind::Steered { .. } => "steered",
             EventKind::Delta { .. } => "delta",
             EventKind::ThinkingDelta { .. } => "thinking_delta",
+            EventKind::ReasoningFallback => "reasoning_fallback",
             EventKind::Reset => "reset",
             EventKind::ToolCall { .. } => "tool_call",
             EventKind::ToolResult { .. } => "tool_result",
@@ -309,6 +313,13 @@ mod tests {
     fn utc_format() {
         assert_eq!(format_utc_secs(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_utc_secs(1_750_000_000), "2025-06-15T15:06:40Z");
+    }
+
+    #[test]
+    fn reasoning_fallback_is_a_separate_stream_event() {
+        let event = EventKind::ReasoningFallback;
+        assert_eq!(event.type_name(), "reasoning_fallback");
+        assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({ "kind": "reasoning_fallback" }));
     }
 
     #[test]

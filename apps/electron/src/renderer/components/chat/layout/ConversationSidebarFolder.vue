@@ -227,8 +227,8 @@ const emit = defineEmits<{
   min-width: 0;
   display: flex;
   align-items: center;
-  min-height: 30px;
-  background: transparent;
+  min-height: 32px;
+  background: var(--conv-folder-surface);
   border: 1px solid transparent;
   @apply rounded-[var(--ui-radius-sm)];
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
@@ -249,7 +249,7 @@ const emit = defineEmits<{
 }
 
 .conv-folder-shell:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
+  background: var(--conv-folder-hover);
   border-color: transparent;
   @apply text-foreground;
 }
@@ -299,11 +299,12 @@ const emit = defineEmits<{
 .conv-folder-avatar-shell {
   align-items: center;
   justify-content: center;
+  @apply text-ui-muted;
 }
 
 .conv-icon {
-  width: 100%;
-  height: 100%;
+  width: 15px;
+  height: 15px;
   @apply rounded-[var(--ui-radius-sm)];
   display: inline-flex;
   align-items: center;
@@ -344,7 +345,7 @@ const emit = defineEmits<{
 .conv-title {
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption font-bold text-(--app-text-strong);
+  @apply text-ellipsis whitespace-nowrap text-ui-body font-semibold text-ui-ink;
 }
 
 .conv-folder-title {
@@ -429,7 +430,7 @@ const emit = defineEmits<{
   margin-top: 2px;
   margin-left: 13px;
   padding: 2px 0 2px 8px;
-  border-left: 1px solid color-mix(in srgb, var(--app-border) 78%, transparent);
+  border-left: 1px solid var(--app-border);
   border-radius: 0;
   background: transparent;
 }

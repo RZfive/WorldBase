@@ -38,6 +38,7 @@ interface ChatConversationNavigationOptions {
   targetProjectId: Ref<string | null>
   currentAuthMode: Ref<AIExecutionAuthMode>
   reasoningStrength: Ref<ReasoningStrength>
+  conversationPersistentReasoning: Ref<boolean | null>
   conversationTemperature: Ref<number | null>
   selectedLongTermGoalId: Ref<string | null>
   /** Optional: cleared whenever navigation leaves the goal workspace. */
@@ -79,6 +80,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     targetProjectId,
     currentAuthMode,
     reasoningStrength,
+    conversationPersistentReasoning,
     conversationTemperature,
     selectedLongTermGoalId,
     longTermGoalWorkspaceActive,
@@ -149,6 +151,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     targetProjectId.value = null
     currentAuthMode.value = 'strict'
     reasoningStrength.value = DEFAULT_REASONING_STRENGTH
+    conversationPersistentReasoning.value = null
     conversationTemperature.value = null
     resetWorkspaceState()
     return navigationVersion.value
@@ -199,6 +202,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,
+      persistentReasoning: conversationPersistentReasoning.value,
       temperature: conversationTemperature.value,
       agentId: selectedAgentId.value || null,
       groupId: selectedGroupId.value || null,
@@ -293,9 +297,9 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     const version = beginNavigation(conversationId)
     selectedAgentId.value = getDefaultAgentId()
     syncProviderSelectionForAgent(selectedAgentId.value)
-    inputText.value = projectId && projectName ? `[[project:${projectId}|${projectName}]] ` : ''
-    if (projectId) setConversationProject(conversationId, projectId)
     const rootPath = options?.rootPath?.trim()
+    if (!rootPath && projectId && projectName) inputText.value = `[[project:${projectId}|${projectName}]] `
+    if (projectId) setConversationProject(conversationId, projectId)
     if (rootPath) {
       applyFolderWorkspaceState({
         rootPath,
@@ -364,6 +368,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       targetProjectId.value = conversation.targetProjectId || null
       currentAuthMode.value = conversation.authMode === 'auto' ? 'auto' : 'strict'
       reasoningStrength.value = conversation.reasoningStrength || DEFAULT_REASONING_STRENGTH
+      conversationPersistentReasoning.value = conversation.persistentReasoning ?? null
       conversationTemperature.value = typeof conversation.temperature === 'number' ? conversation.temperature : null
       selectedAgentId.value = resolveConversationAgentSelection(conversation)
       selectedGroupId.value = conversation.groupId || ''

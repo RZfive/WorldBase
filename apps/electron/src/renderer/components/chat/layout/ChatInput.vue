@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileText, Quote, Send, X } from '@lucide/vue'
+import { ArrowUpRight, FileText, Folder, Quote, Send, X } from '@lucide/vue'
 import { useComposerCaret } from './useComposerCaret'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -101,6 +101,7 @@ const emit = defineEmits<{
   (e: 'removeImage', index: number): void
   (e: 'removeFile', id: string): void
   (e: 'toggleWorkspace'): void
+  (e: 'openProject', projectId: string): void
   (e: 'update:auth-mode', value: AIExecutionAuthMode): void
   (e: 'togglePlanMode'): void
   (e: 'toggleComputerUse'): void
@@ -158,12 +159,12 @@ defineExpose({insertMention})
 const composerState = computed(() => composerExpanded.value ? hasMultilineDraft.value ? 'multiline' : 'focused' : 'compact')
 
 function handleComposerFocusIn(event: FocusEvent) {
-  if (!(event.target as HTMLElement | null)?.closest('.composer-stop')) composerFocused.value = true
+  if (!(event.target as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar')) composerFocused.value = true
 }
 
 function handleComposerFocusOut(event: FocusEvent) {
   if (!composerRootRef.value?.contains(event.relatedTarget as Node | null)
-    || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop')) composerFocused.value = false
+    || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar')) composerFocused.value = false
 }
 
 function measureComposer() {
@@ -351,9 +352,14 @@ const webQuoteTags = computed<WebQuoteChip[]>(() => {
 
   return tags
 })
+// A prefilled project is context. Its separator must not hide the placeholder
+// or enable sending an otherwise empty message.
+const draftWithoutProjects = computed(() => {
+  const text = props.modelValue.replace(PROJECT_TAG_PATTERN, '')
+  return props.modelValue.startsWith('[[project:') ? text.replace(/^[ \t]+/, '') : text
+})
 const plainDraftText = computed(() => {
-  return props.modelValue
-    .replace(PROJECT_TAG_PATTERN, '')
+  return draftWithoutProjects.value
     .replace(DOCUMENT_TAG_PATTERN, '')
     .replace(CODE_TAG_PATTERN, '')
     .replace(SELECTION_QUOTE_TAG_PATTERN, '')
@@ -364,7 +370,7 @@ const plainDraftText = computed(() => {
     .replace(/^\n+/, '')
 })
 const hasDraftContent = computed(() => {
-  return props.modelValue.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
+  return draftWithoutProjects.value.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
 })
 watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
 const canSubmit = computed(() => canCompose.value && !isInjecting.value && (canInject.value
@@ -985,7 +991,7 @@ function handleTextareaBlur () {
 const FOCUS_COMPOSER_EVENT = 'world:focus-composer'
 
 function handleFocusComposerRequest (): void {
-  textareaRef.value?.focus()
+  textareaRef.value?.focus({ preventScroll: true })
 }
 
 onMounted(() => {
@@ -1029,10 +1035,29 @@ onUnmounted(() => {
     @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
     <div ref="composerMeasureRef" class="composer-measure" aria-hidden="true"></div>
     <div class="composer-stage">
+    <div v-if="projectTags.length" class="project-tag-bar">
+      <div v-for="tag in projectTags" :key="tag.projectId" class="project-tag-chip">
+        <UiButton variant="ghost" size="xs" class="project-tag-focus" type="button"
+          :title="t('chatUi.focusProjectInput', { name: tag.name })"
+          :aria-label="t('chatUi.focusProjectInput', { name: tag.name })"
+          @mousedown.prevent @click="handleFocusComposerRequest">
+          <Folder class="size-3.5" aria-hidden="true" />
+          <span class="project-tag-chip-label">{{ tag.name }}</span>
+        </UiButton>
+        <UiButton v-if="!isGroupConversation && !onlineGroupMode" variant="ghost" size="icon-xs"
+          class="project-tag-open" type="button" :title="t('chatUi.openProject')"
+          :aria-label="t('chatUi.openProject') + ' ' + tag.name"
+          @mousedown.prevent @click.stop="emit('openProject', tag.projectId)"><ArrowUpRight /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" class="project-tag-chip-remove" type="button"
+          :title="t('chatUi.removeProjectTag')" :aria-label="t('chatUi.removeProjectTag') + ' ' + tag.name"
+          @mousedown.prevent @click.stop="removeProjectTag(tag.projectId)"><X /></UiButton>
+      </div>
+    </div>
     <!-- Unified input container -->
     <div
       class="input-container"
       :class="{ focused: inputFocused, dragging: dragActive, busy: props.isLoading || props.isSending, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
+      @click.self="handleFocusComposerRequest"
       @dragenter="handleDragEnter"
       @dragover="handleDragOver"
       @dragleave="handleDragLeave"
@@ -1073,13 +1098,6 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="icon-sm" class="image-remove" type="button" @click.stop="emit('removeImage', idx)">×</UiButton>
         </div>
       </div>
-      <div v-if="projectTags.length > 0" class="project-tag-bar">
-        <div v-for="tag in projectTags" :key="tag.projectId" class="project-tag-chip">
-          <span class="project-tag-chip-prefix"><UiIcon name="package" /></span>
-          <span class="project-tag-chip-label">{{ tag.name }}</span>
-          <UiButton variant="ghost" size="row" class="project-tag-chip-remove" @click="removeProjectTag(tag.projectId)" :title="$t('chatUi.removeProjectTag')">×</UiButton>
-        </div>
-      </div>
       <div v-if="documentTags.length || codeTags.length || quoteTags.length || webQuoteTags.length" class="composer-quotes">
         <div v-for="tag in documentTags" :key="'documentTags-' + tag.regionId" class="document-tag-chip">
           <span class="document-tag-chip-prefix"><FileText v-if="tag.whole" /><Quote v-else />{{ t(tag.whole ? 'chatUi.docQuoteWhole' : 'chatUi.docQuoteSelection') }}</span>
@@ -1106,7 +1124,7 @@ onUnmounted(() => {
         <div><strong>{{ $t('onlineGroups.replyingTo', {name:replyPreview.author}) }}</strong><span>{{ replyPreview.text }}</span></div>
         <UiButton variant="ghost" size="icon-sm" :aria-label="$t('onlineGroups.cancelReply')" @click="emit('cancelReply')"><X class="size-3.5" /></UiButton>
       </div>
-      <div class="textarea-shell" :class="{ 'has-custom-caret': composerCaret }">
+      <div class="textarea-shell" :class="{ 'has-custom-caret': composerCaret }" @click.self="handleFocusComposerRequest">
         <UiTextarea as-child><textarea
           ref="textareaRef"
           :value="plainDraftText"
@@ -1156,7 +1174,7 @@ onUnmounted(() => {
           </UiButton>
         </div></UiFloatingSurface>
       </Teleport>
-      <div class="input-actions">
+      <div class="input-actions" @click.self="handleFocusComposerRequest">
         <!-- design v1.7: high-frequency actions stay icons and lead the row —
              attachment / code workspace / document center. The agent switcher
              lives in the header next to the agent name. -->
@@ -1581,11 +1599,19 @@ onUnmounted(() => {
   transition: opacity 0.15s;
 }
 
+/* Empty space beside the detached project row stays clickable in the chat. */
+.chat-input:has(.project-tag-bar) { pointer-events: none; }
+.chat-input:has(.project-tag-bar) :is(.project-tag-bar, .input-container, .upload-feedback) { pointer-events: auto; }
 .project-tag-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px 0;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: 5px;
+  padding: 2px 4px 6px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
 }
 
 .textarea-shell {
@@ -1659,33 +1685,37 @@ onUnmounted(() => {
 .project-tag-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 40%, transparent);
-  background: color-mix(in srgb, var(--app-accent) 12%, transparent);
-  @apply text-(--app-text-soft);
+  flex: none;
+  max-width: min(100%, 280px);
+  box-sizing: border-box;
+  padding-right: 2px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--ui-composer);
+  box-shadow: inset 0 0 0 1px var(--ui-stroke);
 }
 
-.project-tag-chip-prefix {
-  @apply text-ui-caption;
+.project-tag-chip button {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  corner-shape: round;
+}
+.project-tag-chip button:focus-visible { outline-offset: -2px; }
+.project-tag-chip button:hover { background: var(--ui-field-hover); }
+.project-tag-chip .project-tag-focus {
+  width: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 28px;
+  padding: 0 7px 0 10px;
+  color: var(--ui-ink);
 }
 
-.project-tag-chip-label {
-  max-width: 220px;
-  @apply whitespace-nowrap;
-  overflow: hidden;
-  @apply text-ellipsis text-ui-caption font-semibold text-ui-accent;
-}
+.project-tag-chip-label { @apply truncate text-ui-caption; }
+.project-tag-focus svg, .project-tag-chip .project-tag-open:hover { color: var(--ui-accent-ink); }
 
-.project-tag-chip-remove {
-  width: 18px;
-  height: 18px;
-  @apply cursor-pointer;
-  padding: 0;
-}
-
-.project-tag-chip-remove:hover {
+.project-tag-chip .project-tag-chip-remove:hover {
   @apply text-(--app-danger);
 }
 

@@ -49,6 +49,7 @@ export interface NativeRoomInput {
     | 'temperature'
     | 'budgetLimit'
     | 'systemPromptSections'
+    | 'activeSurface'
     | 'memoryScopes'
     | 'memoryQuery'
     | 'memoryEmbedding'

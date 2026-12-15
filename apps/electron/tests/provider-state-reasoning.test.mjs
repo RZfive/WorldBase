@@ -16,7 +16,10 @@ function providerFixture (t, { providers, providersConfig }) {
   const refs = {
     activeProviderId: ref(providersConfig.activeProviderId),
     selectedModel: ref(''),
-    reasoningStrength: ref('max')
+    reasoningStrength: ref('max'),
+    conversationPersistentReasoning: ref(null),
+    selectedGroupId: ref(''),
+    conversationTemperature: ref(null)
   }
   const state = createChatProviderState({
     conversations: ref([]),
@@ -28,10 +31,8 @@ function providerFixture (t, { providers, providersConfig }) {
       enabledProviderIds: providersConfig.providers.map(provider => provider.id)
     }),
     ...refs,
-    conversationTemperature: ref(null),
     currentAuthMode: ref('strict'),
     selectedAgentId: ref(''),
-    selectedGroupId: ref(''),
     selectedChannelBindingId: ref(''),
     syncingProviderOptions: ref(false),
     planModeActive: ref(false),
@@ -43,6 +44,60 @@ function providerFixture (t, { providers, providersConfig }) {
   })
   return { state, refs }
 }
+
+test('persistent is opt-in and can be overridden without losing the fixed fallback or changing model settings', async t => {
+  const model = 'gpt-6.3-astra'
+  const caps = { reasoningEfforts: ['low', 'high', 'max'], allowedReasoningEfforts: ['low', 'high'] }
+  const provider = {
+    id: 'relay', models: [model, 'older'], activeModel: model,
+    enableThinking: true, detectedApiProtocol: 'openai-responses',
+    modelCapabilities: { [model]: caps, older: { persistentReasoning: true } }
+  }
+  const { state, refs } = providerFixture(t, {
+    providers: [provider], providersConfig: { providers: [provider], activeProviderId: provider.id }
+  })
+  await state.handleModelSelectionChange(model)
+  const view = () => state.activeModelReasoning.value
+  assert.deepEqual(view().choices, ['low', 'high'])
+  refs.reasoningStrength.value = 'max'
+  state.syncProviderSelectionForAgent('default')
+  assert.equal(refs.reasoningStrength.value, 'high')
+  await state.handleReasoningStrengthChange('persistent')
+  assert.equal(refs.conversationPersistentReasoning.value, null)
+  const configure = patch => state.applyProvidersConfig({
+    providers: [{ ...provider, modelCapabilities: { ...provider.modelCapabilities, [model]: { ...caps, persistentReasoning: true } }, ...patch }],
+    enabledProviderIds: ['relay'], activeProviderId: 'relay'
+  }, 'relay', model)
+  await configure({ enableThinking: false })
+  assert.equal(view().choices.includes('persistent'), false)
+  await configure({ apiProtocol: 'openai-chat' })
+  assert.equal(view().choices.includes('persistent'), false)
+  await configure({})
+  assert.deepEqual(view().choices, ['low', 'high', 'persistent'])
+  assert.equal(view().persistent, true)
+  await state.handleReasoningStrengthChange('low')
+  assert.equal(state.persistentReasoning.value, false)
+  assert.equal(refs.reasoningStrength.value, 'low')
+  await state.handleTemperatureChange(0.8)
+  await state.handleReasoningStrengthChange('persistent')
+  assert.equal(refs.reasoningStrength.value, 'low')
+  assert.equal(refs.conversationTemperature.value, 0.8)
+  await state.handleModelSelectionChange('older')
+  assert.equal(view().choices.includes('persistent'), false)
+  await state.handleModelSelectionChange(model)
+  assert.equal(view().persistent, true)
+  await configure({ modelCapabilities: { [model]: caps } })
+  assert.equal(view().persistent, false)
+  assert.equal(refs.reasoningStrength.value, 'low')
+  assert.equal(view().choices.includes('persistent'), false)
+  await configure({})
+  refs.selectedGroupId.value = 'group'
+  assert.equal(view().choices.includes('persistent'), false)
+  await state.handleReasoningStrengthChange('high')
+  assert.equal(refs.reasoningStrength.value, 'low')
+  await state.handleTemperatureChange(null)
+  assert.equal(refs.conversationTemperature.value, null)
+})
 
 test('undeclared models still switch strength in real time via the per-model memory', async t => {
   const { state, refs } = providerFixture(t, {
