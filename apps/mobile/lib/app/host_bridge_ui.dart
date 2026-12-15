@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
-import '../../core/ios_ui.dart';
+import '../core/ios_ui.dart';
+import '../core/workbench.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../core/glass.dart';
+import '../core/markdown_renderer.dart';
 import '../core/harness_client.dart';
 
 /// 活跃 WebView 控制器持有者：供页面自动化反向请求使用。
@@ -528,110 +530,223 @@ class _AskUserDialogState extends State<AskUserDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.58;
-    return CupertinoAlertDialog(
-      title: const Text('Agent 想问你'),
-      content: Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (
-                  var questionIndex = 0;
-                  questionIndex < widget.questions.length;
-                  questionIndex++
-                ) ...[
-                  if (questionIndex > 0) const SizedBox(height: 16),
-                  Text(
-                    '${questionIndex + 1}. ${widget.questions[questionIndex].question}',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
+    final p = DawnPalette.of(context);
+    return WorkbenchSheet(
+      title: 'Agent 想问你',
+      showClose: false,
+      shrink: true,
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 16, 10),
+        child: Row(
+          children: [
+            CupertinoButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text('忽略', style: TextStyle(fontSize: 15, color: p.ink2)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: CupertinoButton(
+                key: const ValueKey('ask-user-submit'),
+                borderRadius: BorderRadius.circular(26),
+                color: const Color(0xff495fe2),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                disabledColor: p.ink.withValues(alpha: .08),
+                onPressed: _complete ? _submit : null,
+                child: Text(
+                  '提交',
+                  style: TextStyle(
+                    color: _complete ? CupertinoColors.white : p.ink2,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
                   ),
-                  const SizedBox(height: 6),
-                  for (
-                    var optionIndex = 0;
-                    optionIndex <
-                        widget.questions[questionIndex].options.length;
-                    optionIndex++
-                  )
-                    SizedBox(
-                      width: double.infinity,
-                      child: CupertinoButton(
-                        key: ValueKey(
-                          'ask-user-option-$questionIndex-$optionIndex',
-                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (index, q) in widget.questions.indexed) ...[
+              if (index > 0) const SizedBox(height: 20),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Text(
+                  '${index + 1}. ${q.question}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.42,
+                    fontWeight: FontWeight.w600,
+                    color: p.ink,
+                  ),
+                ),
+              ),
+              WorkbenchPanel(
+                child: Column(
+                  children: [
+                    for (final (n, option) in q.options.indexed) ...[
+                      if (n > 0) const WorkbenchDivider(inset: 45),
+                      CupertinoButton(
+                        key: ValueKey('ask-user-option-$index-$n'),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 7,
+                          horizontal: 14,
+                          vertical: 12,
                         ),
-                        onPressed: () => _select(
-                          questionIndex,
-                          widget.questions[questionIndex].options[optionIndex],
-                        ),
+                        onPressed: () => _select(index, option),
                         child: Row(
                           children: [
                             Icon(
-                              _selectedOptions[questionIndex] ==
-                                      widget
-                                          .questions[questionIndex]
-                                          .options[optionIndex]
+                              _selectedOptions[index] == option
                                   ? CupertinoIcons.check_mark_circled_solid
                                   : CupertinoIcons.circle,
-                              size: 18,
+                              size: 19,
+                              color: _selectedOptions[index] == option
+                                  ? p.indigo
+                                  : p.ink3,
                             ),
-                            const SizedBox(width: 7),
+                            const SizedBox(width: 11),
                             Expanded(
                               child: Text(
-                                widget
-                                    .questions[questionIndex]
-                                    .options[optionIndex],
-                                textAlign: TextAlign.left,
-                                style: const TextStyle(fontSize: 14),
+                                option,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: p.ink,
+                                  height: 1.42,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                    ),
-                  const SizedBox(height: 4),
-                  CupertinoTextField(
-                    key: ValueKey('ask-user-custom-$questionIndex'),
-                    controller: _customControllers[questionIndex],
-                    placeholder: '其他（自定义回答）',
-                    minLines: 1,
-                    maxLines: 2,
-                    onChanged: (value) {
-                      setState(() {
+                    ],
+                    const WorkbenchDivider(),
+                    CupertinoTextField(
+                      key: ValueKey('ask-user-custom-$index'),
+                      controller: _customControllers[index],
+                      decoration: const BoxDecoration(),
+                      padding: const EdgeInsets.all(14),
+                      placeholder: '其他（自定义回答）',
+                      minLines: 1,
+                      maxLines: 3,
+                      style: TextStyle(fontSize: 15, color: p.ink),
+                      onChanged: (value) => setState(() {
                         if (value.trim().isNotEmpty) {
-                          _selectedOptions[questionIndex] = null;
+                          _selectedOptions[index] = null;
                         }
-                      });
-                    },
-                  ),
-                ],
-              ],
-            ),
-          ),
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
         ),
       ),
-      actions: [
-        CupertinoDialogAction(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('忽略'),
+    );
+  }
+}
+
+class ExecutionPermission extends StatelessWidget {
+  const ExecutionPermission({super.key, required this.permission});
+  final PendingPermission permission;
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    return WorkbenchSheet(
+      title: '执行授权',
+      showClose: false,
+      shrink: true,
+      footer: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+        child: Row(
+          children: [
+            for (final allow in [false, true]) ...[
+              if (allow) const SizedBox(width: 12),
+              Expanded(
+                child: CupertinoButton(
+                  borderRadius: BorderRadius.circular(26),
+                  color: allow
+                      ? const Color(0xff495fe2)
+                      : p.ink.withValues(alpha: .07),
+                  onPressed: () => Navigator.pop(context, allow),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    allow ? '允许' : '拒绝',
+                    style: TextStyle(
+                      color: allow
+                          ? CupertinoColors.white
+                          : CupertinoColors.systemRed.resolveFrom(context),
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
-        CupertinoDialogAction(
-          key: const ValueKey('ask-user-submit'),
-          isDefaultAction: true,
-          onPressed: _complete ? _submit : null,
-          child: const Text('提交'),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  CupertinoIcons.shield_lefthalf_fill,
+                  color: p.indigo,
+                  size: 21,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '「${permission.toolName}」请求执行',
+                    style: TextStyle(
+                      fontSize: 16,
+                      color: p.ink,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            WorkbenchPanel(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  permission.argsSummary.isEmpty
+                      ? '未提供参数说明'
+                      : permission.argsSummary,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.55,
+                    color: p.ink,
+                    fontFamily: 'monospace',
+                    fontFamilyFallback: const [
+                      'Menlo',
+                      'PingFang SC',
+                      'Noto Sans CJK SC',
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 10, 4, 2),
+              child: Text(
+                '请核对上面的操作和目标。本次选择只对当前请求生效。',
+                style: TextStyle(color: p.ink2, fontSize: 13, height: 1.5),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
@@ -782,38 +897,14 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
     try {
       final permission = request.permission;
       if (permission != null) {
-        final p = DawnPalette.of(context);
         final allow = await _pushDialog<bool>(
           request,
-          (ctx) => CupertinoAlertDialog(
-            title: Text('「${permission.toolName}」请求执行'),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                permission.argsSummary,
-                style: TextStyle(fontSize: 13, color: p.ink2),
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('拒绝', style: TextStyle(color: iosRed)),
-              ),
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text(
-                  '允许',
-                  style: TextStyle(color: iosBlue, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ],
-          ),
+          (_) => ExecutionPermission(permission: permission),
         );
-        if (allow != null && _canRespond(request)) {
+        if (_canRespond(request)) {
           await HarnessClient.instance.respondPermission(
             permission.requestId,
-            allow,
+            allow == true,
           );
         }
         return;
@@ -867,11 +958,12 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
       // host contract explicit so callers can distinguish an unsupported
       // platform from a malformed request or a missing document.
       'document.openOriginal' => {
-          'success': false,
-          'supported': false,
-          'error': 'Opening original documents is not supported on mobile hosts',
-        },
-      'scheduler.progress' || 'scheduler.report' => _acceptSchedulerRequest(req),
+        'success': false,
+        'supported': false,
+        'error': 'Opening original documents is not supported on mobile hosts',
+      },
+      'scheduler.progress' ||
+      'scheduler.report' => _acceptSchedulerRequest(req),
       'document.draftStaged' => _acceptDocumentDraftStaged(req),
       _ => {'ok': false, 'error': 'unknown host request: ${req.kind}'},
     };
@@ -1033,48 +1125,84 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
         ? '手动运行'
         : '定时触发';
     final failed = error.isNotEmpty;
-    final body = failed
-        ? error
-        : resultText.isEmpty
-        ? '（无文本结果）'
-        : resultText.length > 800
-        ? '${resultText.substring(0, 800)}…'
-        : resultText;
     if (!mounted) return;
-    final p = DawnPalette.of(context);
-    showCupertinoDialog<void>(
+    showCupertinoModalPopup<void>(
       context: context,
       useRootNavigator: true,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(failed ? '定时任务失败' : '定时任务完成'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${taskName.isEmpty ? '定时任务' : taskName} · $trigger',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(body, style: TextStyle(fontSize: 13, color: p.ink2)),
-            ],
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('好'),
-          ),
-        ],
+      builder: (_) => ScheduleReport(
+        title: taskName.isEmpty ? '定时任务' : taskName,
+        trigger: trigger,
+        failed: failed,
+        body: failed ? error : resultText,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) => widget.child;
+}
+
+class ScheduleReport extends StatelessWidget {
+  const ScheduleReport({
+    super.key,
+    required this.title,
+    required this.trigger,
+    required this.failed,
+    required this.body,
+  });
+  final String title;
+  final String trigger;
+  final bool failed;
+  final String body;
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    return WorkbenchSheet(
+      title: failed ? '定时任务失败' : '定时任务完成',
+      shrink: true,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  failed
+                      ? CupertinoIcons.exclamationmark_circle
+                      : CupertinoIcons.check_mark_circled,
+                  color: failed ? iosRed : p.indigo,
+                  size: 19,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: TextStyle(
+                      color: p.ink,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(trigger, style: TextStyle(color: p.ink2, fontSize: 13)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            WorkbenchPanel(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: MarkdownMessage(
+                  data: body.isEmpty ? '没有文本结果' : body,
+                  isUser: false,
+                  allowNetworkImages: false,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

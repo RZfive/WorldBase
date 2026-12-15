@@ -1,317 +1,272 @@
-/// GUI 级端到端测试：启动真实 App（macOS 窗口），harness 经 FFI 进程内运行，
-/// 驱动控件验证移动端全功能界面。
-///
-/// 运行：`flutter test integration_test/app_e2e.dart -d macos`
-/// harness 经 FFI 进程内启动，无外部依赖。
+/// Exercise the real workbench, loopback authentication and embedded Rust
+/// service. An isolated store avoids reading an installed app's API keys.
 library;
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'package:worldbase_mobile/app/worldbase_app.dart';
+import 'package:worldbase_mobile/core/glass.dart';
 import 'package:worldbase_mobile/core/harness_ffi.dart';
+import 'package:worldbase_mobile/core/providers.dart';
+import 'package:worldbase_mobile/features/chat/workbench_chrome.dart';
 import 'package:worldbase_mobile/main.dart' as app;
-
-/// 查询最近会话的最后一条消息（经 harness HTTP 通道，与 provider 无关）。
-Future<Map<String, dynamic>?> _latestConversationLastMessage() async {
-  final listBody = await _rpc('conversation.list', {'limit': 1});
-  final convs = ((listBody['result'] as Map)['conversations'] as List?) ?? [];
-  if (convs.isEmpty) return null;
-  final convId = (convs.first as Map)['id'] as String;
-  final msgsBody = await _rpc('conversation.messages', {'id': convId});
-  final msgs = (msgsBody['result'] as Map)['messages'] as List?;
-  if (msgs == null || msgs.isEmpty) return null;
-  return (msgs.last as Map).cast<String, dynamic>();
-}
-
-Future<Map<String, dynamic>> _rpc(
-  String method,
-  Map<String, dynamic> params,
-) async {
-  final client = HttpClient();
-  client.connectionTimeout = const Duration(seconds: 5);
-  final req = await client
-      .postUrl(Uri.parse('http://127.0.0.1:${HarnessFfi.port}/rpc'))
-      .timeout(const Duration(seconds: 10));
-  req.headers.contentType = ContentType.json;
-  req.add(
-    utf8.encode(
-      jsonEncode({
-        'jsonrpc': '2.0',
-        'id': 1,
-        'method': method,
-        'params': params,
-      }),
-    ),
-  );
-  final resp = await req.close().timeout(const Duration(seconds: 10));
-  final body = await resp
-      .transform(utf8.decoder)
-      .join()
-      .timeout(const Duration(seconds: 10));
-  client.close();
-  return jsonDecode(body) as Map<String, dynamic>;
-}
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
 
   testWidgets(
-    '真实 App 全功能界面：连接 → 对话(流式) → 群组 → Studio → 应用 → 我的',
+    'mobile workbench with the embedded Rust harness',
     (tester) async {
+      final home = await Directory.systemTemp.createTemp('wb-gui-');
+      final client = HarnessClient.instance;
+      addTearDown(() async {
+        client.dispose();
+        HarnessFfi.stop();
+        await Future<void>.delayed(const Duration(milliseconds: 240));
+        await home.delete(recursive: true);
+      });
+      final port = HarnessFfi.start(dataDir: home.path);
+      expect(port, isNotNull);
+      expect(HarnessFfi.authToken, isNotEmpty);
       app.main();
-      await tester.pump(const Duration(seconds: 3));
-      await tester.pump(const Duration(seconds: 1));
 
-      // 1) 对话 Tab（harness 经 FFI 进程内运行，连接状态不再展示）
-      await tester.pump(const Duration(seconds: 2));
-      expect(
-        find.text('已连接'),
-        findsNothing,
-        reason: 'FFI 模式下不再展示 harness 连接状态',
+      Future<void> waitFor(bool Function() check, String reason) async {
+        for (int i = 0; i < 100; i++) {
+          await tester.pump(const Duration(milliseconds: 110));
+          if (check()) return;
+        }
+        fail('Timed out waiting for $reason');
+      }
+
+      Finder key(String name) => find.byKey(ValueKey(name));
+      Finder bar(String label) => find.descendant(
+        of: find.byType(WorkbenchBar),
+        matching: find.text(label),
       );
-      final providersBefore = await _rpc('provider.list', {});
-      final providerConfig =
-          ((providersBefore['result'] as Map)['providers'] as Map);
-      final previousProviderId = providerConfig['activeProviderId'] as String?;
-      await _rpc('provider.save', {
+      Future<void> tap(Finder target) async {
+        await waitFor(() => target.evaluate().isNotEmpty, '$target');
+        await tester.ensureVisible(target.first);
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.tap(target.first);
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      Future<void> back() async {
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump(const Duration(milliseconds: 200));
+        await binding.handlePopRoute();
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+
+      await waitFor(
+        () => client.state == HarnessState.connected,
+        'the embedded client',
+      );
+      expect(HarnessFfi.port, port);
+      final scope = ProviderScope.containerOf(
+        tester.element(find.byType(WorldBaseApp)),
+      );
+      expect(key('local-input'), findsOneWidget);
+      expect(key('desktop-input'), findsNothing);
+      expect(find.text('帮我写一封得体的请假邮件'), findsNothing);
+      expect(find.byIcon(CupertinoIcons.paperclip), findsOneWidget);
+      await tap(key('chat-options'));
+      await back();
+
+      // Empty credentials use the harness mock. No external service is needed.
+      await client.call('provider.save', {
         'provider': {
-          'id': 'e2e-mock-provider',
-          'name': 'E2E Mock',
+          'id': 'ui-fixture',
+          'name': 'Test Model',
+          'apiProtocol': 'openai',
+          'apiKey': '',
+          'baseUrl': 'http://127.0.0.1:1/v1',
+          'activeModel': 'mock-1',
           'models': [
             {'id': 'mock-1'},
           ],
-          'activeModel': 'mock-1',
         },
       });
-      await _rpc('provider.setActive', {'id': 'e2e-mock-provider'});
-      expect(find.text('深度思考'), findsNothing);
-      expect(find.text('联网搜索'), findsNothing);
-      expect(find.text('帮我写一封得体的请假邮件'), findsNothing);
-      expect(find.text('看看今天的日程,留个喘息的空档'), findsNothing);
-      expect(find.text('用大白话解释「量子纠缠」'), findsNothing);
-      expect(find.byIcon(CupertinoIcons.paperclip), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.gear_alt));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('思考强度 (最高)'), findsOneWidget);
-      expect(find.text('模型温度 (0.3)'), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.gear_alt));
-      await tester.pump(const Duration(milliseconds: 300));
+      await client.call('provider.setActive', {'id': 'ui-fixture'});
+      await scope.read(providersProvider.notifier).refresh();
+      const prompt = '我喜欢吃苹果。';
+      await tester.enterText(key('local-input'), prompt);
+      await tap(find.byType(DawnSendButton).hitTestable());
+      await waitFor(
+        () =>
+            scope
+                .read(chatProvider)
+                .any((m) => m.role == 'assistant' && m.text.isNotEmpty) &&
+            !scope.read(chatProvider.notifier).busy,
+        'a local response',
+      );
+      final conversation = (await client.listConversations()).first;
+      final messages = await client.listMessages(conversation.id);
+      expect(
+        messages.any((m) => m.role == 'user' && m.content == prompt),
+        isTrue,
+      );
+      expect(messages.last.role, 'assistant');
+      expect(messages.last.content, isNotEmpty);
+      final memories =
+          (await client.call('memory.list', {}))['entries'] as List;
+      expect(memories.single['sourceText'], prompt);
+      expect(memories.single['scopeId'], 'local-user');
+      debugPrint('[gui] local round trip and native memory');
 
-      // 2) 发送消息 → 用户气泡 + 流式回复（与供应商无关：mock 或真实模型均可）
-      final input = find.byType(CupertinoTextField).first;
-      final testText = '在吗 harness ${DateTime.now().millisecondsSinceEpoch}';
-      await tester.enterText(input, testText);
-      await tester.pump();
-      await tester.tap(find.byIcon(CupertinoIcons.arrow_up));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text(testText), findsOneWidget, reason: '用户消息应渲染为气泡');
+      // New conversations open in place, preserving separate local drafts.
+      await tap(key('new-chat'));
+      await tester.enterText(key('local-input'), '本机草稿');
+      await tap(bar('协作'));
+      await tap(key('new-chat'));
+      expect(find.byType(CupertinoAlertDialog), findsNothing);
+      await tester.enterText(key('desktop-input'), '协作草稿');
+      await tap(bar('本机'));
+      expect(find.text('本机草稿'), findsOneWidget);
+      await tap(bar('协作'));
+      expect(find.text('协作草稿'), findsOneWidget);
+      await tap(find.byIcon(CupertinoIcons.chevron_left).hitTestable());
+      await tap(find.text('电脑任务'));
+      await waitFor(
+        () => find
+            .textContaining(RegExp(r'[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}'))
+            .evaluate()
+            .isNotEmpty,
+        'a certificate safety code',
+      );
+      expect(find.text('连接中继'), findsOneWidget);
+      await back();
+      debugPrint('[gui] separate drafts and device identity');
 
-      // 轮询 harness 持久化消息：最近会话最后一条应为非空 assistant 回复
-      var replied = false;
-      for (var i = 0; i < 90; i++) {
-        await tester.pump(const Duration(milliseconds: 500));
-        try {
-          final latest = await _latestConversationLastMessage();
-          if (latest != null &&
-              latest['role'] == 'assistant' &&
-              (latest['content'] as String).isNotEmpty) {
-            replied = true;
-            break;
-          }
-        } catch (_) {}
+      final names = ['产品测试', '工程测试'];
+      for (final name in names) {
+        await client.call('agent.save', {
+          'agent': {'id': '', 'name': name, 'systemPrompt': '参与讨论'},
+        });
       }
-      expect(replied, isTrue, reason: '应收到 harness 的流式回复（真实模型或 mock）');
-      debugPrint('[gui] main chat complete');
+      final agents = await client.listAgents();
+      final ids = [
+        for (final name in names) agents.firstWhere((a) => a.name == name).id,
+      ];
+      final group = await client.saveAgentGroup(
+        AgentGroupDefinition(
+          id: '',
+          name: '集成测试群聊',
+          coordinatorAgentId: ids.first,
+          memberAgentIds: ids,
+        ),
+      );
+      await scope.read(agentsProvider.notifier).refresh();
+      await scope.read(agentGroupsProvider.notifier).refresh();
+      await tap(find.text('群聊'));
+      await tap(key('room-false-${group.id}'));
+      final room = roomChatProvider(group.id);
+      final input = key('room-input');
+      await waitFor(() => input.evaluate().isNotEmpty, 'group composer');
+      await tester.enterText(input, '请 @');
+      await tap(find.text('@工程测试'));
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        '请 @工程测试 ',
+      );
+      await tester.enterText(input, '@工程测试 核对一下');
+      await tap(find.byType(DawnSendButton).hitTestable());
+      await waitFor(
+        () =>
+            scope.read(room).any((m) => m.isGroup && m.text.isNotEmpty) &&
+            scope.read(activeRoomsProvider).isEmpty,
+        'a native group response',
+      );
+      final groupMessages = scope.read(room).where((m) => m.isGroup).toList();
+      expect(groupMessages, hasLength(1));
+      expect(groupMessages.single.member, '工程测试');
+      final session = scope.read(room.notifier).session!;
+      final saved = await client.listMessages(
+        session.conversationId,
+        roomTranscript: true,
+      );
+      expect(saved.where((m) => m.role == 'assistant'), isNotEmpty);
+      await back();
+      await tap(key('room-false-${group.id}'));
+      await waitFor(
+        () => scope.read(room).any((m) => m.isGroup),
+        'the restored group',
+      );
+      expect(find.text('黑板'), findsNothing);
+      await back();
+      await back();
+      await tap(bar('本机'));
+      expect(find.text('本机草稿'), findsOneWidget);
+      await tap(find.byIcon(CupertinoIcons.chevron_left).hitTestable());
+      expect(find.text(prompt), findsWidgets);
+      debugPrint('[gui] @member and persisted group transcript');
 
-      // 3) 群组页：进入已保存群聊、@ 成员并展示群成员回复
-      await _rpc('agent.save', {
-        'agent': {
-          'id': 'e2e-product-agent',
-          'name': '产品测试',
-          'systemPrompt': '负责产品范围',
-        },
-      });
-      await _rpc('agent.save', {
-        'agent': {
-          'id': 'e2e-engineer-agent',
-          'name': '工程测试',
-          'systemPrompt': '负责工程实现',
-        },
-      });
-      await _rpc('agentGroup.save', {
-        'group': {
-          'id': 'e2e-group-chat',
-          'name': '集成测试群聊',
-          'coordinatorAgentId': 'e2e-product-agent',
-          'memberAgentIds': ['e2e-product-agent', 'e2e-engineer-agent'],
-        },
-      });
-      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text('群组协作'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.textContaining('集成测试群聊'), findsOneWidget);
-      await tester.tap(find.textContaining('集成测试群聊'));
-      await tester.pump(const Duration(seconds: 1));
-      final groupInput = find.byWidgetPredicate(
-        (widget) =>
-            widget is CupertinoTextField && widget.placeholder == '议题或 @成员…',
-      );
-      expect(groupInput, findsOneWidget);
-      await tester.tap(groupInput);
-      await tester.enterText(groupInput, '请 @');
-      await tester.pump(const Duration(milliseconds: 300));
-      final productMention = find.widgetWithText(
-        CupertinoButton,
-        '@产品测试',
-      );
-      final engineerMention = find.widgetWithText(
-        CupertinoButton,
-        '@工程测试',
-      );
-      expect(productMention, findsOneWidget);
-      expect(engineerMention, findsOneWidget);
-      await tester.tap(engineerMention);
-      await tester.pump(const Duration(milliseconds: 300));
-      final editable = tester.widget<EditableText>(
-        find.descendant(of: groupInput, matching: find.byType(EditableText)),
-      );
-      expect(editable.controller.text, '请 @工程测试 ');
-      await tester.enterText(groupInput, '请 @工程测试 评估群聊回复展示');
-      await tester.pump();
-      await tester.tap(find.byIcon(CupertinoIcons.arrow_up));
-      var groupReplied = false;
-      for (var i = 0; i < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 500));
-        if (find.textContaining('（mock）已收到').evaluate().isNotEmpty) {
-          groupReplied = true;
-          break;
+      Future<void> sidebar(String title) async {
+        if (key('wide-history').evaluate().isEmpty) {
+          await tap(find.byIcon(CupertinoIcons.sidebar_left));
         }
-      }
-      expect(groupReplied, isTrue, reason: '群成员 AI 回复应展示在群聊页面');
-      expect(find.text('@工程测试'), findsWidgets, reason: '群成员回复应显示成员名称');
-      debugPrint('[gui] group reply rendered');
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left).first);
-      await tester.pump(const Duration(milliseconds: 600));
-
-      // 群组主会话应留在聊天抽屉中，点击后直接恢复同一群聊历史。
-      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('集成测试群聊'), findsOneWidget);
-      await tester.tap(find.text('集成测试群聊'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(groupInput, findsOneWidget);
-      expect(find.textContaining('（mock）已收到'), findsWidgets);
-      debugPrint('[gui] group transcript reopened from chat drawer');
-      await tester.pageBack();
-      await tester.pump(const Duration(milliseconds: 600));
-
-      if (previousProviderId != null && previousProviderId.isNotEmpty) {
-        await _rpc('provider.setActive', {'id': previousProviderId});
+        await tap(find.text(title));
       }
 
-      // 4) 应用广场：从主对话侧边栏进入
-      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text('应用广场'));
-      await tester.pump(const Duration(seconds: 2));
-      expect(find.byIcon(CupertinoIcons.add_circled), findsOneWidget);
-      final emptyOrApps =
-          find.text('还没有应用').evaluate().isNotEmpty ||
-          find.byType(GridView).evaluate().isNotEmpty;
-      expect(emptyOrApps, isTrue, reason: 'Agent 生成的单页应用展示区');
-      debugPrint('[gui] launchpad complete');
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left).first);
-      await tester.pump(const Duration(milliseconds: 600));
-
-      // 5) 绘图 Studio：从主对话侧边栏进入
-      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text('绘图工作室'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('生成'), findsWidgets, reason: '顶部分段切换');
-      expect(find.text('编辑'), findsOneWidget);
-      expect(find.text('图库'), findsOneWidget);
-      // 5a) 生成参数
-      expect(find.text('比例'), findsOneWidget);
-      expect(find.text('分辨率'), findsOneWidget);
-      expect(find.text('质量'), findsOneWidget);
-      expect(find.text('格式'), findsOneWidget);
-      // 5b) 编辑视图（参考图选择）
-      await tester.tap(find.text('编辑'));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('点按从图库选择参考图'), findsOneWidget);
-      // 5c) 图库视图（搜索 + 空态/网格）
-      await tester.tap(find.text('图库'));
-      await tester.pump(const Duration(milliseconds: 500));
+      await sidebar('工具库');
+      await tap(find.text('应用广场'));
+      await waitFor(
+        () => find.text('还没有应用').evaluate().isNotEmpty,
+        'new light app library',
+      );
+      await back();
+      await sidebar('工具库');
+      await tap(find.text('绘图工作室'));
+      await tap(find.text('编辑'));
+      expect(find.text('选择参考图'), findsWidgets);
+      await tap(find.text('图库'));
       expect(find.text('搜索提示词'), findsOneWidget);
-      debugPrint('[gui] studio complete');
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left).first);
-      await tester.pump(const Duration(milliseconds: 600));
+      await back();
+      debugPrint('[gui] light apps and Studio');
 
-      // 6) 我的：从会话抽屉进入设置
-      await tester.tap(find.byIcon(CupertinoIcons.sidebar_left));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text('我的'), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.gear).last);
-      await tester.pump(const Duration(seconds: 2));
-      expect(find.text('模型供应商'), findsOneWidget);
-      expect(find.text('Agent 工作区'), findsOneWidget);
-      expect(find.text('用量统计'), findsOneWidget);
-      expect(find.text('MCP 服务'), findsOneWidget);
-      expect(find.text('技能'), findsOneWidget, reason: '技能在「我的」设置层级');
-      expect(find.text('定时任务'), findsOneWidget, reason: '定时任务在「我的」设置层级');
-      expect(find.text('通用与关于'), findsOneWidget);
-      debugPrint('[gui] settings root complete');
-
-      // 6a) 供应商子页（已配置 → 供应商行；未配置 → 添加行）
-      await tester.tap(find.text('模型供应商'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('Agent 工作区'), findsNothing, reason: '应进入供应商子页');
-      final providerPageOk =
-          find.text('添加供应商').evaluate().isNotEmpty ||
-          find.textContaining('（默认）').evaluate().isNotEmpty ||
-          find.byIcon(CupertinoIcons.chevron_forward).evaluate().isNotEmpty;
-      expect(providerPageOk, isTrue, reason: '供应商管理子页内容');
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left));
-      await tester.pump(const Duration(milliseconds: 500));
-
-      // 6b) Agent 工作区子页（Agent/记忆 分层）
-      await tester.tap(find.text('Agent 工作区'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('记忆'), findsWidgets, reason: 'Agent 工作区分层');
-      await tester.tap(find.text('记忆').last);
-      await tester.pump(const Duration(seconds: 1));
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left));
-      await tester.pump(const Duration(milliseconds: 500));
-
-      // 6c) 技能子页
-      await tester.tap(find.text('技能'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('新建技能'), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left));
-      await tester.pump(const Duration(milliseconds: 500));
-
-      // 6d) 定时任务子页
-      await tester.tap(find.text('定时任务'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('新建任务'), findsOneWidget);
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left));
-      await tester.pump(const Duration(milliseconds: 500));
-
-      // 6e) 用量子页
-      await tester.tap(find.text('用量统计'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.textContaining('tokens'), findsWidgets, reason: '用量统计详情');
-      await tester.tap(find.byIcon(CupertinoIcons.chevron_left));
-      await tester.pump(const Duration(milliseconds: 500));
+      await sidebar('我的');
+      await tap(find.text('模型供应商'));
+      await tap(find.text('添加供应商'));
+      await tap(key('provider-protocol'));
+      expect(find.text('OpenAI Responses'), findsOneWidget);
+      await back();
+      await back();
+      await back();
+      await tap(find.text('Agent 工作区'));
+      await tap(find.text('记忆'));
+      await tap(find.text('AI 整理'));
+      expect(find.textContaining('个人记忆和置顶内容不会发送'), findsOneWidget);
+      await tap(find.text('开始整理'));
+      await waitFor(
+        () => find.text('整理完成').evaluate().isNotEmpty,
+        'native compaction',
+      );
+      await tap(find.text('好'));
+      expect((await client.call('memory.list', {}))['entries'], memories);
+      await back();
+      await tap(find.text('技能'));
+      expect(find.text('新建技能'), findsWidgets);
+      await back();
+      await tap(find.text('定时任务'));
+      await tap(key('schedule-create'));
+      expect(find.text('调度模式'), findsOneWidget);
+      expect(find.text('创建').hitTestable(), findsOneWidget);
+      await back();
+      await back();
+      await tap(find.text('用量统计'));
+      expect(find.textContaining('tokens'), findsWidgets);
+      await back();
+      expect(tester.takeException(), isNull);
+      debugPrint(
+        '[gui] provider protocols, memory, skills, schedules and usage',
+      );
     },
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 }

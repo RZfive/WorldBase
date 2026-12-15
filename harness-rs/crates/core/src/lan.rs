@@ -18,6 +18,9 @@
 //! Nothing listens and nothing is sent until the host calls
 //! `onlineGroups.start`.
 
+mod rooms;
+mod tasks;
+
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -435,7 +438,7 @@ impl Lan {
         });
         let interface = Arc::new(LanApi::new().with_bridges(host.clone(), host.clone()));
         Self {
-            channel: Arc::new(channel),
+            channel: Arc::new(channel.with_task_host(host.clone())),
             interface,
             discovery,
             groups: tokio::sync::RwLock::new(None),
@@ -468,7 +471,7 @@ impl Lan {
         params: Value,
     ) -> Result<Value, ErrorObject> {
         if let Some(name) = method.strip_prefix("lan.channel.") {
-            if !matches!(name, "start" | "stop" | "status" | "relayStatus" | "configureRelay" | "previewInvite" | "redeemInvite") {
+            if !matches!(name, "start" | "stop" | "status" | "taskAccess" | "relayStatus" | "configureRelay" | "previewInvite" | "redeemInvite") {
                 return Err(ErrorObject::method_not_found(method));
             }
             let answer = match self.channel.dispatch(method, params).await {
@@ -764,6 +767,16 @@ impl HostBridge for LanHost {
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| HUB_GONE.to_string())?;
+        use worldbase_lan::channel::task_link::{HOST_COMMAND, HOST_HISTORY, HOST_LIST, HOST_ROOMS};
+        if kind == HOST_ROOMS {
+            return rooms::catalog(&hub);
+        }
+        if kind == HOST_HISTORY {
+            return rooms::history(&hub, &payload);
+        }
+        if kind == HOST_COMMAND && payload["kind"] != "bot" {
+            return tasks::command(&hub, payload).await;
+        }
         // Its own stream, taken away with the answer: these are not chat
         // streams, and there is nothing in them to resume.
         let stream_id = format!("lan.request:{kind}:{}", uuid::Uuid::new_v4());
@@ -771,7 +784,11 @@ impl HostBridge for LanHost {
             .host_request(&stream_id, kind, payload, host_timeout(kind))
             .await;
         hub.remove_stream(&stream_id);
-        answer.map_err(|error| error.to_string())
+        let answer = answer.map_err(|error| error.to_string())?;
+        if kind == HOST_LIST {
+            return tasks::list(&hub, answer).await;
+        }
+        Ok(answer)
     }
 
     async fn notify(&self, event: &str, payload: Value) {
@@ -1717,6 +1734,61 @@ mod tests {
             .expect("the pending requests")
             .is_empty());
         assert!(rig.hub.streams.lock().expect("the streams").is_empty());
+    }
+
+    #[tokio::test]
+    async fn task_link_controls_the_existing_desktop_run_and_rejects_stale_actions() {
+        use crate::hub::{ChatSteering, RunHandle};
+        use worldbase_lan::channel::task_link::{HOST_COMMAND, HOST_LIST};
+        let rig = Rig::started(false).await;
+        let hub = &rig.hub;
+        let conversation = hub.store.create_conversation("Current chat", None).unwrap();
+        let mut run = RunHandle {
+            conversation_id: conversation.id,
+            abort: Default::default(),
+            steering: Arc::new(ChatSteering::open()),
+            capabilities: Capabilities::desktop(),
+            interactive: true,
+            agent_id: None,
+            provider_id: Some("private-provider".into()),
+            model: None,
+            context: Default::default(),
+            group_collaboration: None,
+            subagent_nesting_depth: 0,
+        };
+        run.context.system_prompt_sections.push("private-system".into());
+        let abort = run.abort.clone();
+        let steering = run.steering.clone();
+        lock(&hub.runs).insert("active".into(), run);
+        let schedule = hub.scheduler.create("Daily review", "0 9 * * *", "private-prompt").unwrap();
+        let mut events = hub.event_tx.subscribe();
+        let host = rig.lan.host.clone();
+        let listing = tokio::spawn(async move {
+            host.request(HOST_LIST, json!({})).await
+        });
+        let (request, kind, _) = next_host_request(&mut events).await;
+        assert_eq!(kind, HOST_LIST);
+        assert!(hub.host_respond(&request, json!([
+            {"kind":"terminal","title":"Terminal","id":"term","status":"running"},
+            {"kind":"chat","title":"not a native handle","id":"bogus","status":"running"}
+        ])));
+        let rows = listing.await.unwrap().unwrap();
+        let tasks = rows.as_array().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks.iter().any(|s| s["id"] == schedule.id && s["actions"] == json!(["run"])));
+        assert!(tasks.iter().any(|s| s["title"] == "Current chat" && s["actions"] == json!(["stop", "steer"])));
+        assert!(!rows.to_string().contains("private-"));
+        let host = &rig.lan.host;
+        let steer = json!({"kind":"chat", "id":"active", "action":"steer","text":"focus on release notes"});
+        assert_eq!(host.request(HOST_COMMAND, steer.clone()).await.unwrap(), true);
+        assert_eq!(steering.drain(), vec!["focus on release notes"]);
+        let stop = json!({"kind":"chat", "id":"active", "action":"stop"});
+        assert_eq!(host.request(HOST_COMMAND, stop).await.unwrap(), true);
+        assert!(abort.is_cancelled());
+        assert_eq!(host.request(HOST_COMMAND, steer).await.unwrap(), false);
+        assert!(steering.drain().is_empty());
+        lock(&hub.runs).remove("active");
+        rig.lan.stop().await.unwrap();
     }
 
     #[tokio::test]

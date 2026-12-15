@@ -394,7 +394,7 @@ onMounted(scan)
 .storage-line { @apply flex flex-wrap items-center justify-between gap-3; }
 .actions { @apply flex items-center gap-2; }
 h2, h3, p, dl, dd { margin: 0; }
-h2 { @apply text-ui-dialog font-semibold; }
+h2 { @apply text-ui-title font-semibold text-(--app-text-strong); }
 h3 { @apply text-ui-section font-semibold; }
 p, .choice-text > span { @apply text-ui-caption text-ui-muted; }
 .feedback p { @apply mt-3; }

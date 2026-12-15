@@ -168,7 +168,15 @@ void main() {
     expect(init['protocolVersion'], '1.0');
     final availableTools = init['availableTools'] as List;
     final toolNames = availableTools.map((t) => (t as Map)['name']).toSet();
-    expect(toolNames, hasLength(53), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
+    expect(toolNames, hasLength(56), reason: 'mobile 工具面必须是显式、稳定的可执行集合');
+    expect(
+      toolNames,
+      containsAll([
+        'recall_context',
+        'read_transcript_range',
+        'search_transcript',
+      ]),
+    );
     expect(toolNames, contains('read_file'));
     expect(toolNames, contains('search_tools'));
     expect(toolNames, contains('ask_user'), reason: 'webview/交互能力应开放 host 域工具');
@@ -483,6 +491,24 @@ void main() {
     await call('studio.delete', {'id': firstImage['id']});
     final afterDelete = await call('studio.list', {'limit': 10});
     expect((afterDelete['images'] as List).length, 1);
+    final sourceId = afterDelete['images'].single['id'];
+    final edit = await call('studio.generate', {
+      'prompt': '加深背景',
+      'mode': 'edit',
+      'inputImageId': sourceId,
+      'n': 1,
+    });
+    await waitStreamDone(edit['streamId']);
+    final edits = await call('studio.list', {'search': '加深背景'});
+    expect((edits['images'] as List).single['prompt'], '加深背景');
+    await expectLater(
+      call('studio.generate', {
+        'mode': 'edit',
+        'prompt': '图已删除',
+        'inputImageId': firstImage['id'],
+      }),
+      throwsA(anything),
+    );
 
     // 9) 技能 / 定时任务 / 记忆
     await call('skill.save', {

@@ -1157,7 +1157,7 @@ onMounted(() => {
 
 .ds-header h3 {
   margin: 0 0 4px;
-  @apply text-(--app-text-strong);
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .ds-header p,

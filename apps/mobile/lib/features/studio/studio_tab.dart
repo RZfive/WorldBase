@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Colors;
@@ -10,11 +9,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
+import '../../core/workbench.dart';
+import '../settings/provider_editor.dart';
 import '../common/model_picker.dart';
 
 /// 绘图 Studio：生成 / 编辑 / 图库 / 队列四个并列功能（顶部分段切换），参数对齐桌面端。
 class StudioTab extends ConsumerStatefulWidget {
-  const StudioTab({super.key});
+  const StudioTab({super.key, this.showQueue = false});
+  final bool showQueue;
 
   @override
   ConsumerState<StudioTab> createState() => _StudioTabState();
@@ -24,12 +26,14 @@ class _StudioTabState extends ConsumerState<StudioTab> {
   final _promptCtrl = TextEditingController();
   final _negativeCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
-  int _view = 0; // 0 生成 | 1 编辑 | 2 图库 | 3 队列
+  late int _view = widget.showQueue ? 3 : 0; // 0 生成 | 1 编辑 | 2 图库 | 3 队列
   String _aspect = '1:1';
   String _resolution = '1K';
   String _quality = 'auto';
   String _format = 'png';
   int _n = 1;
+  bool _advanced = false;
+  bool _submitting = false;
   ImageEntry? _editSource;
   List<ImageEntry> _gallery = [];
   String _search = '';
@@ -334,49 +338,34 @@ class _StudioTabState extends ConsumerState<StudioTab> {
 
   Future<void> _runGenerate({required bool editMode}) async {
     final prompt = _promptCtrl.text.trim();
-    if (prompt.isEmpty) return;
+    if (prompt.isEmpty || _submitting) return;
     if (editMode && _editSource == null) {
       _toast('请先选择参考图');
       return;
     }
+    FocusScope.of(context).unfocus();
+    setState(() => _submitting = true);
+    final request = <String, dynamic>{
+      'mode': editMode ? 'edit' : 'generate',
+      'prompt': prompt,
+      if (!editMode && _negativeCtrl.text.trim().isNotEmpty)
+        'negativePrompt': _negativeCtrl.text.trim(),
+      'aspect': _aspect,
+      'resolution': _resolution,
+      'size': _resolution,
+      'quality': _quality,
+      'format': _format,
+      'n': editMode ? 1 : _n,
+      'providerId': ?_providerId,
+      if (_model?.isNotEmpty == true) 'model': _model,
+    };
     try {
-      String? inputB64;
-      if (editMode) {
-        final client = HttpClient();
-        try {
-          final req = await client.getUrl(
-            HarnessClient.instance.resourceUri('/studio/${_editSource!.id}'),
-          );
-          final resp = await req.close();
-          if (resp.statusCode < 200 || resp.statusCode >= 300) {
-            throw StateError('读取参考图失败（HTTP ${resp.statusCode}）');
-          }
-          final bytes = await resp.fold<List<int>>([], (a, b) => a..addAll(b));
-          if (bytes.isEmpty) throw StateError('参考图为空');
-          inputB64 = base64Encode(bytes);
-        } finally {
-          client.close(force: true);
-        }
-      }
-      _enqueueTask({
-        'mode': editMode ? 'edit' : 'generate',
-        'prompt': prompt,
-        if (!editMode && _negativeCtrl.text.trim().isNotEmpty)
-          'negativePrompt': _negativeCtrl.text.trim(),
-        'aspect': _aspect,
-        'resolution': _resolution,
-        'size': _resolution,
-        'quality': _quality,
-        'format': _format,
-        'n': editMode ? 1 : _n,
-        'inputImageB64': ?inputB64,
-        'providerId': ?_providerId,
-        if (_model != null && _model!.isNotEmpty) 'model': _model,
-      });
-    } catch (e) {
-      if (mounted) {
-        _toast('失败：$e');
-      }
+      _enqueueTask({...request, if (editMode) 'inputImageId': _editSource!.id});
+      if (_view == (editMode ? 1 : 0)) setState(() => _view = 3);
+    } catch (_) {
+      if (mounted) _toast('无法创建绘图任务，请检查模型和参考图。');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
 
@@ -399,59 +388,46 @@ class _StudioTabState extends ConsumerState<StudioTab> {
   }
 
   void _pickEditSource() {
-    final p = DawnPalette.of(context);
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.6,
-        ),
-        decoration: BoxDecoration(
-          color: p.groupedBg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-        ),
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-                child: Text(
-                  '选择参考图（从图库）',
-                  style: TextStyle(fontSize: 13, color: p.ink2),
+      builder: (ctx) => WorkbenchSheet(
+        title: '选择参考图',
+        fraction: .74,
+        child: _gallery.isEmpty
+            ? const IosEmptyHint(
+                icon: CupertinoIcons.photo,
+                title: '图库里还没有图片',
+                subtitle: '先在生成页创作一张图片，再回来编辑。',
+              )
+            : GridView.builder(
+                padding: const EdgeInsets.all(14),
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 150,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
                 ),
-              ),
-              Expanded(
-                child: GridView.builder(
-                  padding: const EdgeInsets.all(12),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                  ),
-                  itemCount: _gallery.length,
-                  itemBuilder: (ctx, i) => GestureDetector(
+                itemCount: _gallery.length,
+                itemBuilder: (_, i) {
+                  final item = _gallery[i];
+                  return GestureDetector(
                     onTap: () {
-                      setState(() => _editSource = _gallery[i]);
+                      setState(() => _editSource = item);
                       Navigator.pop(ctx);
                     },
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(13),
                       child: Image.network(
                         HarnessClient.instance
-                            .resourceUri('/studio/${_gallery[i].id}')
+                            .resourceUri('/studio/${item.id}')
                             .toString(),
                         fit: BoxFit.cover,
-                        errorBuilder: (ctx, e, _) =>
-                            const ColoredBox(color: Color(0xFFE5E5EA)),
+                        errorBuilder: (_, _, _) =>
+                            const Icon(CupertinoIcons.photo),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -619,176 +595,218 @@ class _StudioTabState extends ConsumerState<StudioTab> {
     );
   }
 
-  Future<void> _showTaskDetail(StudioTask task) async {
-    final p = DawnPalette.of(context);
-    final mode = task.request['mode'] == 'edit' ? '图片编辑' : '文字生图';
-    final statusText = switch (task.status) {
-      'queued' => '等待中',
-      'running' => '生成中',
-      'success' => '已完成',
-      _ => '失败',
-    };
+  Future<void> _addImageProvider() async {
+    final item = await showProviderEditor(context);
+    if (!mounted || item == null) return;
+    await ref.read(providersProvider.notifier).refresh();
+    if (!mounted) return;
+    final model = item.models
+        .where((m) => _view == 1 ? m.imageEditing : m.imageGeneration)
+        .firstOrNull;
+    if (model != null) {
+      setState(() {
+        _providerId = item.id;
+        _providerName = item.name;
+        _model = model.id;
+      });
+    } else {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('已保存供应商'),
+          content: Text(
+            '这个服务还没有启用图片${_view == 1 ? '编辑' : '生成'}的模型。在模型设置中勾选相应能力后即可使用。',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('好'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  String _taskStatus(String status) => switch (status) {
+    'running' => '生成中',
+    'queued' => '排队中',
+    'success' => '已完成',
+    'error' => '生成失败',
+    _ => '未完成',
+  };
+
+  Future<void> _showTaskDetail(StudioTask initial) async {
     await showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(ctx).size.height * .88,
-        ),
-        decoration: BoxDecoration(
-          color: p.groupedBg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: p.indigo.withValues(alpha: .14),
-                        borderRadius: BorderRadius.circular(10),
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final task = ref.watch(
+            studioQueueProvider.select(
+              (state) =>
+                  state.tasks.where((t) => t.id == initial.id).firstOrNull,
+            ),
+          );
+          if (task == null) {
+            return const WorkbenchSheet(
+              title: '任务详情',
+              shrink: true,
+              child: Padding(padding: EdgeInsets.all(24), child: Text('记录已移除')),
+            );
+          }
+          final p = DawnPalette.of(ctx);
+          final status = _taskStatus(task.status);
+          final running = task.status == 'running';
+          final failed = task.status == 'error';
+          final queued = task.status == 'queued';
+          final metadata = [
+            if (task.request['aspect'] != null) task.request['aspect'],
+            if (task.request['resolution'] != null) task.request['resolution'],
+            if (task.request['quality'] != null) task.request['quality'],
+            if (task.request['n'] != null) '${task.request['n']} 张',
+          ].whereType<String>().join(' · ');
+          return WorkbenchSheet(
+            title: task.request['mode'] == 'edit' ? '编辑任务' : '生成任务',
+            shrink: true,
+            footer: running
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: CupertinoButton(
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _removeTask(task.id);
+                            },
+                            child: Text(
+                              queued ? '取消排队' : '移除记录',
+                              style: const TextStyle(
+                                color: iosRed,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (failed)
+                          Expanded(
+                            child: CupertinoButton(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              color: const Color(0xff495fe2),
+                              borderRadius: BorderRadius.circular(26),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _retryTask(task.id);
+                              },
+                              child: const Text(
+                                '重试任务',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      if (running)
+                        CupertinoActivityIndicator(radius: 8, color: p.indigo)
+                      else
+                        Icon(
+                          failed
+                              ? CupertinoIcons.exclamationmark_circle
+                              : queued
+                              ? CupertinoIcons.clock
+                              : CupertinoIcons.check_mark_circled,
+                          size: 19,
+                          color: failed ? iosRed : p.indigo,
+                        ),
+                      const SizedBox(width: 8),
+                      Text(
+                        status,
+                        style: TextStyle(
+                          fontSize: 15,
+                          color: p.ink,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      child: Icon(
-                        task.status == 'success'
-                            ? CupertinoIcons.checkmark_alt
-                            : CupertinoIcons.sparkles,
-                        color: p.indigo,
-                        size: 20,
+                      if (task.entries.isNotEmpty)
+                        Text(
+                          ' · ${task.entries.length} 张',
+                          style: TextStyle(fontSize: 14, color: p.ink2),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (task.entries.isNotEmpty)
+                    SizedBox(
+                      height: 202,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: task.entries.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, i) => GestureDetector(
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            _showImageDetail(task.entries[i]);
+                          },
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Image.network(
+                              HarnessClient.instance
+                                  .resourceUri('/studio/${task.entries[i].id}')
+                                  .toString(),
+                              width: 202,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) =>
+                                  const Center(child: Text('无法加载图片')),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
+                  if (task.entries.isNotEmpty) const SizedBox(height: 14),
+                  WorkbenchPanel(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            mode,
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          if (failed)
+                            _detailInfoRow('失败原因', task.error ?? '请检查模型与连接'),
+                          _detailInfoRow(
+                            '提示词',
+                            task.request['prompt'] as String? ?? task.label,
                           ),
-                          Text(
-                            statusText,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: task.status == 'error' ? iosRed : p.ink2,
-                            ),
+                          _detailInfoRow(
+                            '模型',
+                            '${task.request['model'] ?? '默认模型'}',
                           ),
+                          _detailInfoRow('参数', metadata),
+                          if (task.request['negativePrompt'] is String)
+                            _detailInfoRow(
+                              '负向提示词',
+                              task.request['negativePrompt'] as String,
+                            ),
                         ],
                       ),
                     ),
-                    CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Icon(
-                        CupertinoIcons.xmark_circle_fill,
-                        size: 24,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                if (task.entries.isNotEmpty)
-                  SizedBox(
-                    height: 220,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: task.entries.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 10),
-                      itemBuilder: (_, i) => GestureDetector(
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _showImageDetail(task.entries[i]);
-                        },
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: Image.network(
-                            HarnessClient.instance
-                                .resourceUri('/studio/${task.entries[i].id}')
-                                .toString(),
-                            width: 220,
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  Container(
-                    height: 120,
-                    width: double.infinity,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: p.cardBg,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      task.status == 'error'
-                          ? (task.error ?? '生成失败')
-                          : statusText,
-                      maxLines: 5,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: task.status == 'error' ? iosRed : p.ink2,
-                      ),
-                    ),
                   ),
-                const SizedBox(height: 16),
-                _detailInfoRow('提示词', task.label),
-                _detailInfoRow('模型', '${task.request['model'] ?? '默认模型'}'),
-                _detailInfoRow(
-                  '参数',
-                  [
-                    if (task.request['aspect'] != null) task.request['aspect'],
-                    if (task.request['resolution'] != null)
-                      task.request['resolution'],
-                    if (task.request['quality'] != null)
-                      task.request['quality'],
-                    if (task.request['format'] != null)
-                      '${task.request['format']}'.toUpperCase(),
-                  ].whereType<String>().join(' · '),
-                ),
-                if (task.request['negativePrompt'] is String &&
-                    (task.request['negativePrompt'] as String).isNotEmpty)
-                  _detailInfoRow(
-                    '负向提示词',
-                    task.request['negativePrompt'] as String,
-                  ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    if (task.status == 'error')
-                      Expanded(
-                        child: CupertinoButton.filled(
-                          onPressed: () {
-                            Navigator.pop(ctx);
-                            _retryTask(task.id);
-                          },
-                          child: const Text('重试任务'),
-                        ),
-                      ),
-                    if (task.status == 'error') const SizedBox(width: 10),
-                    Expanded(
-                      child: CupertinoButton(
-                        color: p.cardBg,
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('关闭'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -797,13 +815,16 @@ class _StudioTabState extends ConsumerState<StudioTab> {
     final p = DawnPalette.of(context);
     if (value.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 11, color: p.ink2)),
-          const SizedBox(height: 3),
-          Text(value, style: const TextStyle(fontSize: 14, height: 1.3)),
+          Text(label, style: TextStyle(fontSize: 12.5, color: p.ink2)),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: TextStyle(fontSize: 15, height: 1.45, color: p.ink),
+          ),
         ],
       ),
     );
@@ -1157,7 +1178,7 @@ class _StudioTabState extends ConsumerState<StudioTab> {
     final tagCtrl = TextEditingController(text: entry.tags.join(', '));
     final folderCtrl = TextEditingController(text: entry.folder);
     try {
-      await showCupertinoModalPopup<void>(
+      await showWorkbenchForm<void>(
         context: pageContext,
         builder: (sheetContext) => Container(
           decoration: BoxDecoration(
@@ -1297,9 +1318,10 @@ class _StudioTabState extends ConsumerState<StudioTab> {
     final activeTaskCount = queueState.tasks
         .where((task) => task.status == 'queued' || task.status == 'running')
         .length;
-    final queueLabel = activeTaskCount > 0 ? '队列 ($activeTaskCount)' : '队列';
+    final queueLabel = activeTaskCount > 0 ? '队列 $activeTaskCount' : '队列';
     return IosScreen(
       navBar: IosNavBar(
+        title: '绘图',
         actions: [
           ModelPickerChip(
             label: _model == null || _model!.isEmpty
@@ -1314,6 +1336,7 @@ class _StudioTabState extends ConsumerState<StudioTab> {
               imageMode: _view == 1 ? 'edit' : 'generate',
               selectedProviderId: _providerId,
               selectedModel: _model,
+              onAddProvider: _addImageProvider,
               onSelected: (pid, model, pname) => setState(() {
                 _providerId = pid;
                 _model = model;
@@ -1327,359 +1350,279 @@ class _StudioTabState extends ConsumerState<StudioTab> {
             IosIconButton(icon: CupertinoIcons.refresh, onPressed: _loadTasks),
         ],
         bottom: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-          child: CupertinoSlidingSegmentedControl<int>(
-            groupValue: _view,
-            children: {
-              0: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 5),
-                child: Text('生成', style: TextStyle(fontSize: 13)),
-              ),
-              1: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 5),
-                child: Text('编辑', style: TextStyle(fontSize: 13)),
-              ),
-              2: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 5),
-                child: Text('图库', style: TextStyle(fontSize: 13)),
-              ),
-              3: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Text(queueLabel, style: const TextStyle(fontSize: 13)),
-              ),
-            },
-            onValueChanged: (v) => setState(() => _view = v ?? 0),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+          child: SizedBox(
+            width: double.infinity,
+            child: CupertinoSlidingSegmentedControl<int>(
+              groupValue: _view,
+              children: {
+                for (final (index, label) in [
+                  '生成',
+                  '编辑',
+                  '图库',
+                  queueLabel,
+                ].indexed)
+                  index: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: index == _view
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ),
+              },
+              onValueChanged: (value) {
+                FocusScope.of(context).unfocus();
+                if (value != null) setState(() => _view = value);
+              },
+            ),
           ),
         ),
       ),
-      child: _view == 0
-          ? _buildGenerateView()
-          : _view == 1
-          ? _buildEditView()
+      child: _view < 2
+          ? _studioForm(_view == 1)
           : _view == 2
           ? _buildLibraryView()
           : _buildQueueView(),
     );
   }
 
-  // ---------- 生成 ----------
-
-  Widget _buildGenerateView() {
+  Widget _studioForm(bool edit) {
     final p = DawnPalette.of(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
-      children: [
-        IosSection(
-          header: '生成参数',
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CupertinoTextField(
-                    controller: _promptCtrl,
-                    maxLines: 3,
-                    minLines: 2,
-                    placeholder: '描述你想要的图像…',
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: p.groupedBg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.separator),
-                    ),
-                    style: const TextStyle(fontSize: 15, letterSpacing: -0.3),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(28, 28),
-                      onPressed: () => _showPromptOptimizer(isNegative: false),
-                      child: const Text(
-                        '✨ AI优化',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  CupertinoTextField(
-                    controller: _negativeCtrl,
-                    placeholder: '负向提示词（不希望出现的元素）',
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: p.groupedBg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.separator),
-                    ),
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(28, 28),
-                      onPressed: () => _showPromptOptimizer(isNegative: true),
-                      child: const Text(
-                        '✨ AI优化',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _paramRow(
-                    '比例',
-                    _aspects,
-                    _aspect,
-                    (v) => setState(() => _aspect = v),
-                  ),
-                  const SizedBox(height: 8),
-                  _paramRow(
-                    '分辨率',
-                    _resolutions,
-                    _resolution,
-                    (v) => setState(() => _resolution = v),
-                  ),
-                  const SizedBox(height: 8),
-                  _paramRow(
-                    '质量',
-                    _qualities,
-                    _quality,
-                    (v) => setState(() => _quality = v),
-                  ),
-                  const SizedBox(height: 8),
-                  _paramRow(
-                    '格式',
-                    _formats,
-                    _format,
-                    (v) => setState(() => _format = v),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Text('数量', style: TextStyle(fontSize: 12, color: p.ink2)),
-                      const SizedBox(width: 8),
-                      for (var i = 1; i <= 4; i++)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: GestureDetector(
-                            onTap: () => setState(() => _n = i),
-                            child: Container(
-                              width: 30,
-                              height: 30,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: _n == i ? iosBlue : p.groupedBg,
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                '$i',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  color: _n == i
-                                      ? const Color(0xFFFFFFFF)
-                                      : p.ink,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+    final busy = _tasks.any(
+      (t) => t.status == 'running' || t.status == 'queued',
+    );
+    Widget prompt({bool negative = false}) => WorkbenchPanel(
+      child: Column(
+        children: [
+          CupertinoTextField(
+            controller: negative ? _negativeCtrl : _promptCtrl,
+            minLines: negative ? 1 : 4,
+            maxLines: negative ? 3 : 8,
+            keyboardType: TextInputType.multiline,
+            padding: const EdgeInsets.fromLTRB(15, 14, 15, 8),
+            decoration: const BoxDecoration(),
+            style: TextStyle(color: p.ink, fontSize: 16, height: 1.48),
+            placeholder: negative
+                ? '不希望出现的元素…'
+                : edit
+                ? '描述如何修改这张图片…'
+                : '描述你想要的图像…',
+            placeholderStyle: TextStyle(
+              fontSize: 15.5,
+              color: p.ink2,
+              height: 1.48,
             ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SizedBox(
-            width: double.infinity,
-            child: CupertinoButton.filled(
-              onPressed: () => _runGenerate(editMode: false),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.sparkles, size: 15),
-                  const SizedBox(width: 6),
-                  Text(
-                    _tasks.any(
-                          (task) =>
-                              task.status == 'queued' ||
-                              task.status == 'running',
-                        )
-                        ? '加入队列'
-                        : '开始生成',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ],
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: WorkbenchButton(
+                label: negative ? '优化负向提示词' : '优化提示词',
+                onTap: () => _showPromptOptimizer(isNegative: negative),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(CupertinoIcons.wand_stars, color: p.indigo, size: 16),
+                    const SizedBox(width: 6),
+                    Text(
+                      '优化提示词',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: p.indigo,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
-  }
-
-  // ---------- 编辑 ----------
-
-  Widget _buildEditView() {
-    final p = DawnPalette.of(context);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
-      children: [
-        IosSection(
-          header: '编辑参数',
+    return LayoutBuilder(
+      builder: (context, box) {
+        final wide = box.maxWidth >= 640;
+        final form = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  GestureDetector(
-                    onTap: _pickEditSource,
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: p.groupedBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: p.separator),
-                      ),
-                      child: Row(
-                        children: [
-                          if (_editSource != null)
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Image.network(
-                                HarnessClient.instance
-                                    .resourceUri('/studio/${_editSource!.id}')
-                                    .toString(),
-                                width: 52,
-                                height: 52,
-                                fit: BoxFit.cover,
-                                errorBuilder: (ctx, e, _) =>
-                                    const SizedBox(width: 52, height: 52),
-                              ),
-                            )
-                          else
-                            Icon(
-                              CupertinoIcons.photo_on_rectangle,
-                              size: 32,
-                              color: p.ink2,
-                            ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              _editSource == null
-                                  ? '点按从图库选择参考图'
-                                  : _editSource!.prompt,
-                              style: const TextStyle(fontSize: 13),
-                              overflow: TextOverflow.ellipsis,
-                            ),
+            if (edit) ...[
+              WorkbenchPanel(
+                child: IosRow(
+                  icon: CupertinoIcons.photo_on_rectangle,
+                  iconColor: p.indigo,
+                  title: _editSource == null ? '选择参考图' : '更换参考图',
+                  subtitle: _editSource?.prompt,
+                  onTap: _pickEditSource,
+                  trailing: _editSource == null
+                      ? null
+                      : ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.network(
+                            HarnessClient.instance
+                                .resourceUri('/studio/${_editSource!.id}')
+                                .toString(),
+                            width: 50,
+                            height: 50,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(CupertinoIcons.photo),
                           ),
-                          Icon(
-                            CupertinoIcons.chevron_forward,
-                            size: 14,
-                            color: p.ink2,
+                        ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            prompt(),
+            if (!edit && _advanced) ...[
+              const WorkbenchCaption('负向提示词'),
+              prompt(negative: true),
+            ],
+          ],
+        );
+        final settings = WorkbenchPanel(
+          child: Column(
+            children: [
+              _paramRow(
+                '比例',
+                _aspects,
+                _aspect,
+                (v) => setState(() => _aspect = v),
+              ),
+              if (!edit) ...[
+                const WorkbenchDivider(),
+                _paramRow(
+                  '分辨率',
+                  _resolutions,
+                  _resolution,
+                  (v) => setState(() => _resolution = v),
+                ),
+                const WorkbenchDivider(),
+                _paramRow(
+                  '数量',
+                  const ['1', '2', '3', '4'],
+                  '$_n',
+                  (v) => setState(() => _n = int.parse(v)),
+                ),
+              ],
+              const WorkbenchDivider(),
+              CupertinoButton(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 13,
+                ),
+                onPressed: () => setState(() => _advanced = !_advanced),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '更多参数',
+                        style: TextStyle(color: p.ink, fontSize: 15),
+                      ),
+                    ),
+                    Text(
+                      '${_qualityLabel(_quality)} · ${_format.toUpperCase()}',
+                      style: TextStyle(fontSize: 13, color: p.ink2),
+                    ),
+                    const SizedBox(width: 8),
+                    AnimatedRotation(
+                      turns: _advanced ? .5 : 0,
+                      duration: workbenchMotion(context, 160),
+                      child: Icon(
+                        CupertinoIcons.chevron_down,
+                        size: 13,
+                        color: p.ink2,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              AnimatedSize(
+                duration: workbenchMotion(context, 180),
+                alignment: Alignment.topCenter,
+                child: !_advanced
+                    ? const SizedBox.shrink()
+                    : Column(
+                        children: [
+                          _paramRow(
+                            '质量',
+                            _qualities,
+                            _quality,
+                            (v) => setState(() => _quality = v),
+                          ),
+                          _paramRow(
+                            '格式',
+                            _formats,
+                            _format,
+                            (v) => setState(() => _format = v),
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  CupertinoTextField(
-                    controller: _promptCtrl,
-                    maxLines: 3,
-                    minLines: 2,
-                    placeholder: '描述如何修改这张图…',
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: p.groupedBg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: p.separator),
-                    ),
-                    style: const TextStyle(fontSize: 15, letterSpacing: -0.3),
-                  ),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: CupertinoButton(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(28, 28),
-                      onPressed: () => _showPromptOptimizer(isNegative: false),
-                      child: const Text(
-                        '✨ AI优化',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _paramRow(
-                    '比例',
-                    _aspects,
-                    _aspect,
-                    (v) => setState(() => _aspect = v),
-                  ),
-                  const SizedBox(height: 8),
-                  _paramRow(
-                    '质量',
-                    _qualities,
-                    _quality,
-                    (v) => setState(() => _quality = v),
-                  ),
-                  const SizedBox(height: 8),
-                  _paramRow(
-                    '格式',
-                    _formats,
-                    _format,
-                    (v) => setState(() => _format = v),
-                  ),
-                ],
               ),
-            ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: SizedBox(
-            width: double.infinity,
-            child: CupertinoButton.filled(
-              onPressed: () => _runGenerate(editMode: true),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.wand_stars, size: 15),
-                  const SizedBox(width: 6),
-                  Text(
-                    _tasks.any(
-                          (task) =>
-                              task.status == 'queued' ||
-                              task.status == 'running',
-                        )
-                        ? '加入队列'
-                        : '开始编辑',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                ],
-              ),
-            ),
+            ],
           ),
-        ),
-      ],
+        );
+        return Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: form),
+                          const SizedBox(width: 14),
+                          Expanded(child: settings),
+                        ],
+                      )
+                    : Column(
+                        children: [form, const SizedBox(height: 16), settings],
+                      ),
+              ),
+            ),
+            if (box.maxHeight > 160)
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _promptCtrl,
+                builder: (_, v, _) => WorkbenchSubmit(
+                  title: busy
+                      ? '加入队列'
+                      : edit
+                      ? '开始编辑'
+                      : '开始生成',
+                  icon: edit
+                      ? CupertinoIcons.wand_stars
+                      : CupertinoIcons.sparkles,
+                  busy: _submitting,
+                  onTap: v.text.trim().isEmpty
+                      ? null
+                      : () => _runGenerate(editMode: edit),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
-  // ---------- 图库 ----------
+  String _qualityLabel(String value) => switch (value) {
+    'auto' => '自动',
+    'low' => '低',
+    'medium' => '中',
+    'high' => '高',
+    _ => value,
+  };
 
   Widget _buildLibraryView() {
     final p = DawnPalette.of(context);
@@ -1862,288 +1805,325 @@ class _StudioTabState extends ConsumerState<StudioTab> {
 
   Widget _buildQueueView() {
     final p = DawnPalette.of(context);
-    final failedCount = _tasks.where((task) => task.status == 'error').length;
-    final hasFinished = _tasks.any(
-      (task) => task.status == 'success' || task.status == 'error',
-    );
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-          child: Row(
+    final tasks = _tasks;
+    final failed = tasks.where((task) => task.status == 'error').length;
+    final finished = tasks
+        .where((task) => task.status == 'success' || task.status == 'error')
+        .length;
+    final concurrency = _maxConcurrentTasks;
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+      itemCount: tasks.isEmpty ? 2 : tasks.length + 1,
+      itemBuilder: (ctx, index) {
+        if (index == 0) {
+          return Column(
             children: [
-              Text(
-                '生成队列',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Row(
-                children: [
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(24, 24),
-                    onPressed: _maxConcurrentTasks <= 1
-                        ? null
-                        : () => _setConcurrency(_maxConcurrentTasks - 1),
-                    child: const Icon(CupertinoIcons.minus, size: 14),
-                  ),
-                  Text(
-                    '$_maxConcurrentTasks 并发',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(24, 24),
-                    onPressed: _maxConcurrentTasks >= 8
-                        ? null
-                        : () => _setConcurrency(_maxConcurrentTasks + 1),
-                    child: const Icon(CupertinoIcons.plus, size: 14),
-                  ),
-                ],
-              ),
-              const Spacer(),
-              if (failedCount > 0)
-                CupertinoButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(28, 28),
-                  onPressed: _retryAllFailedTasks,
-                  child: Text(
-                    '重试失败 ($failedCount)',
-                    style: const TextStyle(fontSize: 12, color: iosRed),
-                  ),
-                ),
-              if (hasFinished)
-                CupertinoButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(28, 28),
-                  onPressed: _clearFinishedTasks,
-                  child: Text(
-                    '清理完成',
-                    style: TextStyle(fontSize: 12, color: p.ink2),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _tasks.isEmpty
-              ? const IosEmptyHint(
-                  icon: CupertinoIcons.list_bullet,
-                  title: '队列为空',
-                  subtitle: '生成、编辑或对话触发的绘图任务会显示在这里',
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                  itemCount: _tasks.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (ctx, index) {
-                    final task = _tasks[index];
-                    final statusText = switch (task.status) {
-                      'queued' => '等待中',
-                      'running' => '生成中',
-                      'success' => '已完成',
-                      _ => '失败',
-                    };
-                    final mode = task.request['mode'] == 'edit' ? '编辑' : '生成';
-                    return GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _showTaskDetail(task),
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: p.cardBg,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: task.status == 'error'
-                                ? iosRed.withValues(alpha: 0.4)
-                                : p.separator,
-                          ),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (task.request['inputImageB64'] is String)
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.memory(
-                                  base64Decode(
-                                    (task.request['inputImageB64'] as String)
-                                        .split(',')
-                                        .last,
-                                  ),
-                                  width: 40,
-                                  height: 40,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(
-                                    width: 40,
-                                    height: 40,
-                                    color: p.groupedBg,
-                                  ),
-                                ),
-                              )
-                            else if (task.entries.isNotEmpty)
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.network(
-                                  HarnessClient.instance
-                                      .resourceUri(
-                                        '/studio/${task.entries.first.id}',
-                                      )
-                                      .toString(),
-                                  width: 40,
-                                  height: 40,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(
-                                    width: 40,
-                                    height: 40,
-                                    color: p.groupedBg,
-                                  ),
-                                ),
-                              )
-                            else
-                              Container(
-                                width: 40,
-                                height: 40,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: p.groupedBg,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Icon(
-                                  mode == '编辑'
-                                      ? CupertinoIcons.pencil
-                                      : CupertinoIcons.sparkles,
-                                  size: 18,
-                                  color: p.indigo,
-                                ),
-                              ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    task.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    '${task.createdByAgent ? 'AI · ' : ''}$mode · $statusText',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: task.status == 'success'
-                                          ? const Color(0xFF34C759)
-                                          : task.status == 'error'
-                                          ? iosRed
-                                          : p.ink2,
-                                    ),
-                                  ),
-                                  if (task.error?.isNotEmpty == true) ...[
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      task.error!,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: iosRed,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                            if (task.status == 'error')
-                              CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                minimumSize: const Size(28, 28),
-                                onPressed: () => _retryTask(task.id),
-                                child: const Icon(
-                                  CupertinoIcons.arrow_clockwise,
-                                  size: 16,
-                                ),
-                              ),
-                            if (task.status != 'running')
-                              CupertinoButton(
-                                padding: EdgeInsets.zero,
-                                minimumSize: const Size(28, 28),
-                                onPressed: () => _removeTask(task.id),
-                                child: const Icon(
-                                  CupertinoIcons.xmark,
-                                  size: 16,
-                                ),
-                              ),
-                            Icon(
-                              CupertinoIcons.chevron_right,
-                              size: 14,
-                              color: p.ink3,
-                            ),
-                          ],
+              WorkbenchPanel(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '同时运行',
+                          style: TextStyle(fontSize: 15, color: p.ink),
                         ),
                       ),
-                    );
-                  },
+                      for (final diff in [-1, 1]) ...[
+                        if (diff == 1)
+                          Text(
+                            '$concurrency',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: p.ink,
+                            ),
+                          ),
+                        WorkbenchButton(
+                          label: diff < 0 ? '减少并发数' : '增加并发数',
+                          onTap:
+                              concurrency + diff < 1 || concurrency + diff > 8
+                              ? null
+                              : () => _setConcurrency(concurrency + diff),
+                          child: Icon(
+                            diff < 0
+                                ? CupertinoIcons.minus
+                                : CupertinoIcons.plus,
+                            size: 16,
+                            color:
+                                concurrency + diff < 1 || concurrency + diff > 8
+                                ? p.ink3
+                                : p.indigo,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-        ),
-      ],
+              ),
+              if (tasks.isNotEmpty)
+                WorkbenchCaption(
+                  '队列 · ${tasks.length}',
+                  action: finished == 0
+                      ? null
+                      : WorkbenchButton(
+                          label: '队列操作',
+                          onTap: () => _queueActions(failed),
+                          child: Icon(
+                            CupertinoIcons.ellipsis,
+                            color: p.ink2,
+                            size: 18,
+                          ),
+                        ),
+                ),
+            ],
+          );
+        }
+        if (tasks.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.only(top: 24),
+            child: IosEmptyHint(
+              icon: CupertinoIcons.list_bullet,
+              title: '队列为空',
+              subtitle: '生成、编辑或对话触发的绘图任务会显示在这里',
+            ),
+          );
+        }
+        final task = tasks[index - 1];
+        final mode = task.request['mode'] == 'edit' ? '编辑' : '生成';
+        final running = task.status == 'running';
+        final error = task.status == 'error';
+        final tone = error
+            ? iosRed
+            : task.status == 'success'
+            ? CupertinoColors.systemGreen.resolveFrom(context)
+            : p.indigo;
+        final icon = Container(
+          width: 42,
+          height: 42,
+          alignment: Alignment.center,
+          color: tone.withValues(alpha: .08),
+          child: running
+              ? CupertinoActivityIndicator(radius: 8, color: tone)
+              : Icon(
+                  error
+                      ? CupertinoIcons.exclamationmark_circle
+                      : mode == '编辑'
+                      ? CupertinoIcons.pencil
+                      : CupertinoIcons.sparkles,
+                  color: tone,
+                  size: 19,
+                ),
+        );
+        Widget thumbnail() {
+          if (task.entries.isNotEmpty) {
+            return Image.network(
+              HarnessClient.instance
+                  .resourceUri('/studio/${task.entries.first.id}')
+                  .toString(),
+              width: 42,
+              height: 42,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => icon,
+            );
+          }
+          final source = task.request['inputImageId'];
+          if (source is String && source.isNotEmpty) {
+            return Image.network(
+              HarnessClient.instance.resourceUri('/studio/$source').toString(),
+              width: 42,
+              height: 42,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => icon,
+            );
+          }
+          final encoded = task.request['inputImageB64'];
+          if (encoded is String && encoded.isNotEmpty) {
+            try {
+              return Image.memory(
+                base64Decode(encoded.split(',').last),
+                cacheWidth: 126,
+                width: 42,
+                height: 42,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => icon,
+              );
+            } on FormatException {
+              return icon;
+            }
+          }
+          return icon;
+        }
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: WorkbenchPanel(
+            child: Row(
+              children: [
+                Expanded(
+                  child: CupertinoButton(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+                    onPressed: () => _showTaskDetail(task),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: thumbnail(),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                task.label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  height: 1.36,
+                                  color: p.ink,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${task.createdByAgent ? 'AI · ' : ''}$mode · ${_taskStatus(task.status)}',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: error ? iosRed : p.ink2,
+                                ),
+                              ),
+                              if (error && task.error?.isNotEmpty == true)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    task.error!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: p.ink2,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (error)
+                  WorkbenchButton(
+                    label: '重试任务',
+                    onTap: () => _retryTask(task.id),
+                    child: Icon(
+                      CupertinoIcons.arrow_clockwise,
+                      size: 17,
+                      color: p.indigo,
+                    ),
+                  ),
+                WorkbenchButton(
+                  label: '查看任务详情',
+                  onTap: () => _showTaskDetail(task),
+                  child: Icon(
+                    CupertinoIcons.chevron_forward,
+                    size: 14,
+                    color: p.ink3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
+  }
+
+  Future<void> _queueActions(int failed) async {
+    final result = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        title: const Text('绘图队列'),
+        actions: [
+          if (failed > 0)
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.pop(ctx, 'retry'),
+              child: Text('重试 $failed 个失败任务'),
+            ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, 'clear'),
+            child: const Text('清除完成和失败的记录'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (result == 'clear') _clearFinishedTasks();
+    if (result == 'retry') _retryAllFailedTasks();
   }
 
   Widget _paramRow(
     String label,
-    List<String> options,
+    List<String> choices,
     String current,
-    ValueChanged<String> onChanged,
+    ValueChanged<String> change,
   ) {
-    // 窄屏（手机）下分段控件会溢出，改用可换行的选择芯片
     final p = DawnPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: p.ink2)),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final o in options)
-                GestureDetector(
-                  onTap: () => onChanged(o),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: current == o ? iosBlue : p.groupedBg,
-                      borderRadius: BorderRadius.circular(8),
-                      border: current == o
-                          ? null
-                          : Border.all(color: p.separator),
-                    ),
-                    child: Text(
-                      o,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: current == o
-                            ? FontWeight.w600
-                            : FontWeight.w400,
-                        color: current == o ? const Color(0xFFFFFFFF) : p.ink,
+          SizedBox(
+            width: 63,
+            child: Text(label, style: TextStyle(fontSize: 14.5, color: p.ink)),
+          ),
+          Expanded(
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 2,
+              children: [
+                for (final value in choices)
+                  WorkbenchButton(
+                    label: '$label $value',
+                    selected: current == value,
+                    onTap: () => change(value),
+                    child: AnimatedContainer(
+                      duration: workbenchMotion(context, 170),
+                      constraints: const BoxConstraints(minWidth: 40),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: current == value
+                            ? p.indigo.withValues(alpha: .125)
+                            : p.ink.withValues(alpha: .038),
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                      child: Text(
+                        label == '质量'
+                            ? _qualityLabel(value)
+                            : value.toUpperCase(),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: current == value
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: current == value ? p.indigo : p.ink2,
+                        ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ],
       ),

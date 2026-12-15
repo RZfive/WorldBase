@@ -1904,6 +1904,20 @@ impl ProjectRuntime {
         }))
     }
 
+    /// Read only the managed process lifecycle for a task list. Avoid issuing
+    /// a health-check request to every app on every phone refresh.
+    pub async fn process_states(&self) -> HashMap<String, String> {
+        self.servers
+            .lock()
+            .await
+            .iter_mut()
+            .map(|(id, server)| {
+                server.refresh_lifecycle();
+                (id.clone(), server.info.status.clone())
+            })
+            .collect()
+    }
+
     /// Return recent buffered process output in chronological order. Buffering
     /// is per runtime process and is intentionally retained after it exits so
     /// callers can diagnose a failed startup.

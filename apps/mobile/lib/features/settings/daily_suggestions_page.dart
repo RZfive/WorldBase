@@ -361,13 +361,13 @@ class _DailySuggestionsCardState extends ConsumerState<_DailySuggestionsCard> {
           ),
         IosSection(
           header: '每日推荐',
-          footer: '开启后每天生成一次,会消耗一次模型调用(约 2–4k tokens)。关闭后已生成内容会立即从对话页移除。',
+          footer: '开启后每天调用一次模型，约消耗 2,000 至 4,000 个词元。可在「工具库 → 每日推荐」查看结果。',
           children: [
             _SwitchRow(
               icon: CupertinoIcons.lightbulb_fill,
               iconColor: iosPurple,
               title: '开启每日推荐',
-              subtitle: '在对话空态展示基于你的会话和应用生成的卡片',
+              subtitle: '根据你的会话和应用生成建议',
               value: enabled,
               onChanged: (value) => unawaited(_notifier.setEnabled(value)),
             ),
@@ -394,7 +394,7 @@ class _DailySuggestionsCardState extends ConsumerState<_DailySuggestionsCard> {
           on: enabled,
           IosSection(
             header: '每类条数',
-            footer: '每种类型生成的条数,展示总数不超过 9 张卡片。',
+            footer: '每日最多展示 9 条。',
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -459,7 +459,7 @@ class _DailySuggestionsCardState extends ConsumerState<_DailySuggestionsCard> {
           on: prefs.needsModel,
           IosSection(
             header: '使用模型',
-            footer: '可以选一个更便宜的模型专门用于生成推荐,默认跟随当前对话模型。',
+            footer: '默认跟随当前对话模型，也可为推荐单独选择模型。',
             children: [
               IosRow(
                 icon: CupertinoIcons.cloud_fill,
@@ -559,13 +559,13 @@ class _DailySuggestionsCardState extends ConsumerState<_DailySuggestionsCard> {
         const SizedBox(height: 24),
         IosSection(
           header: '知识探索',
-          footer: '每天在对话页放几张能引起好奇的知识卡片,点开就能和 AI 聊起来。随机知识用本地题库,不依赖模型;配置模型后题库会自动补充,其余来源需要模型服务。',
+          footer: '随机知识来自本机题库。配置模型后可自动补充题库并使用其他来源。',
           children: [
             _SwitchRow(
               icon: CupertinoIcons.sparkles,
               iconColor: iosOrange,
               title: '开启知识探索',
-              subtitle: '在对话空态展示今日知识卡片',
+              subtitle: '在「工具库 → 每日推荐」查看今日知识',
               value: knowledgeEnabled,
               onChanged: (value) => unawaited(_updateKnowledge(knowledge.copyWith(enabled: value))),
             ),

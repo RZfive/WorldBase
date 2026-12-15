@@ -63,27 +63,31 @@ void main() {
     expect(restored.visibility, 'expandable_internal_transcript');
   });
 
-  test('Group session resolves typed mentions to durable Agent ids', () {
-    final session = GroupSession.fromJson({
-      'id': 'group-session',
-      'topic': '产品讨论',
-      'mode': 'discussion',
-      'status': 'open',
-      'members': [
-        {'name': '工程', 'agentId': 'short-engineer-agent'},
-        {'name': '产品经理', 'agentId': 'product-agent'},
-        {'name': '工程师', 'agentId': 'engineer-agent'},
-        {'name': '临时评审'},
-      ],
-    });
+  test(
+    'Group session keeps durable Agent IDs and unbound names for autocomplete',
+    () {
+      final session = GroupSession.fromJson({
+        'id': 'group-session',
+        'topic': '产品讨论',
+        'mode': 'discussion',
+        'status': 'open',
+        'members': [
+          {'name': '工程', 'agentId': 'short-engineer-agent'},
+          {'name': '产品经理', 'agentId': 'product-agent'},
+          {'name': '工程师', 'agentId': 'engineer-agent'},
+          {'name': '临时评审'},
+        ],
+      });
 
-    expect(session.memberNames, ['工程', '产品经理', '工程师', '临时评审']);
-    expect(session.mentionedMemberIds('@工程师 请检查实现，@临时评审 看风险'), [
-      'engineer-agent',
-      '临时评审',
-    ]);
-    expect(session.mentionedMemberIds('请全员讨论'), isEmpty);
-  });
+      expect(session.memberNames, ['工程', '产品经理', '工程师', '临时评审']);
+      expect(session.normalizedMembers.map((member) => member['agentId']), [
+        'short-engineer-agent',
+        'product-agent',
+        'engineer-agent',
+        null,
+      ]);
+    },
+  );
 
   test('Only the shared group transcript is recognized as a group chat', () {
     final transcript = ConversationMeta(
@@ -283,33 +287,35 @@ void main() {
     expect(snapshot.servers.single.capabilities.prompts, isTrue);
   });
 
-  test('Group session preserves native board and injection state', () {
-    final session = GroupSession.fromJson({
-      'id': 'group-1',
-      'topic': 'Release',
-      'mode': 'discussion',
-      'status': 'running',
-      'createdAt': '2026-09-05T00:00:00Z',
-      'maxParallelWorkers': 3,
-      'members': [],
-      'board': {'goal': 'Ship safely'},
-      'boardUpdates': [
-        {'field': 'goal', 'op': 'set'},
-      ],
-      'pendingInjections': [
-        {
-          'content': 'Check rollback',
-          'targetAgentIds': ['reviewer'],
-        },
-      ],
-      'activeMemberIds': ['reviewer'],
-    });
+  test(
+    'The group projection keeps native injection state and ignores internal metadata',
+    () {
+      final session = GroupSession.fromJson({
+        'id': 'group-1',
+        'topic': 'Release',
+        'mode': 'discussion',
+        'status': 'running',
+        'createdAt': '2026-09-05T00:00:00Z',
+        'maxParallelWorkers': 3,
+        'members': [],
+        'board': {'goal': 'Ship safely'},
+        'boardUpdates': [
+          {'field': 'goal', 'op': 'set'},
+        ],
+        'pendingInjections': [
+          {
+            'content': 'Check rollback',
+            'targetAgentIds': ['reviewer'],
+          },
+        ],
+        'activeMemberIds': ['reviewer'],
+      });
 
-    expect(session.createdAt, '2026-09-05T00:00:00Z');
-    expect(session.maxParallelWorkers, 3);
-    expect(session.board['goal'], 'Ship safely');
-    expect(session.boardUpdates.single['field'], 'goal');
-    expect(session.pendingInjections.single['content'], 'Check rollback');
-    expect(session.activeMemberIds, ['reviewer']);
-  });
+      expect(session.createdAt, '2026-09-05T00:00:00Z');
+      expect(session.maxParallelWorkers, 3);
+      expect(session.normalizedMembers, isEmpty);
+      expect(session.pendingInjections.single['content'], 'Check rollback');
+      expect(session.activeMemberIds, ['reviewer']);
+    },
+  );
 }

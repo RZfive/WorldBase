@@ -8,6 +8,7 @@ import '../../app/host_bridge_ui.dart';
 import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/providers.dart';
+import '../../core/workbench.dart';
 
 /// 应用页(晨昏 2.0):Agent 生成的轻应用与网页快捷方式合并为一个网格,
 /// 不再分类、无默认条目。长按删除,右上角添加网页快捷方式。
@@ -20,6 +21,8 @@ class LaunchpadTab extends ConsumerStatefulWidget {
 
 class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
   List<LightApp>? _generatedApps;
+  bool _failed = false;
+  String _search = '';
   StreamSubscription? _connSub;
 
   @override
@@ -41,8 +44,20 @@ class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
   Future<void> _loadGenerated() async {
     try {
       final apps = await HarnessClient.instance.listLightApps();
-      if (mounted) setState(() => _generatedApps = apps);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _generatedApps = apps;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _failed = true;
+          _generatedApps ??= [];
+        });
+      }
+    }
   }
 
   @override
@@ -51,61 +66,97 @@ class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
     ref.listen(lightAppsVersionProvider, (_, _) => _loadGenerated());
     final webApps = ref.watch(webAppsProvider).value ?? const <WebApp>[];
 
-    final generated = _generatedApps;
-    final loading = generated == null;
-    final empty = !loading && generated.isEmpty && webApps.isEmpty;
-
+    final items =
+        <({String name, bool web, VoidCallback open, VoidCallback remove})>[
+          for (final app in _generatedApps ?? const <LightApp>[])
+            (
+              name: app.name,
+              web: false,
+              open: () => Navigator.of(
+                context,
+              ).push(cupertinoRoute(_LightAppPage(app: app))),
+              remove: () => _confirmRemoveGenerated(context, app),
+            ),
+          for (final (index, app) in webApps.indexed)
+            (
+              name: app.name,
+              web: true,
+              open: () => Navigator.of(
+                context,
+              ).push(cupertinoRoute(_WebviewPage(app: app))),
+              remove: () => _confirmRemoveWeb(context, ref, index),
+            ),
+        ];
+    final filtered = items
+        .where((item) => item.name.toLowerCase().contains(_search))
+        .toList();
     return IosScreen(
       navBar: IosNavBar(
+        title: '应用广场',
         actions: [
           IosIconButton(
             icon: CupertinoIcons.add_circled,
+            tooltip: '添加网页快捷方式',
             onPressed: () => _addApp(context, ref),
           ),
         ],
       ),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(0, 4, 0, 20),
-        children: [
-          if (loading)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: CupertinoActivityIndicator(),
-            )
-          else if (empty)
-            _EmptyApps()
-          else
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 4,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 14,
-                  childAspectRatio: 0.78,
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          if (_failed)
+            SliverToBoxAdapter(
+              child: CupertinoButton(
+                onPressed: _loadGenerated,
+                child: const Text(
+                  '无法刷新轻应用，点按重试',
+                  style: TextStyle(fontSize: 14),
                 ),
-                itemCount: generated.length + webApps.length,
-                itemBuilder: (ctx, i) {
-                  if (i < generated.length) {
-                    final app = generated[i];
-                    return _AppIcon(
-                      name: app.name,
-                      onOpen: () => Navigator.of(
-                        context,
-                      ).push(cupertinoRoute(_LightAppPage(app: app))),
-                      onLongPress: () => _confirmRemoveGenerated(context, app),
-                    );
-                  }
-                  final web = webApps[i - generated.length];
+              ),
+            ),
+          if (items.length > 6 || _search.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: CupertinoSearchTextField(
+                  placeholder: '搜索应用',
+                  onChanged: (v) =>
+                      setState(() => _search = v.trim().toLowerCase()),
+                ),
+              ),
+            ),
+          if (_generatedApps == null && items.isEmpty)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CupertinoActivityIndicator()),
+            )
+          else if (filtered.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: IosEmptyHint(
+                icon: CupertinoIcons.square_grid_2x2,
+                title: _search.isEmpty ? '还没有应用' : '没有匹配的应用',
+                subtitle: _search.isEmpty ? '在本机对话中生成小工具，或点右上角添加网页。' : null,
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+              sliver: SliverGrid.builder(
+                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                  maxCrossAxisExtent: 124,
+                  mainAxisExtent: 108,
+                  crossAxisSpacing: 6,
+                  mainAxisSpacing: 6,
+                ),
+                itemCount: filtered.length,
+                itemBuilder: (_, index) {
+                  final item = filtered[index];
                   return _AppIcon(
-                    name: web.name,
-                    onOpen: () => Navigator.of(
-                      context,
-                    ).push(cupertinoRoute(_WebviewPage(app: web))),
-                    onLongPress: () =>
-                        _confirmRemoveWeb(context, ref, i - generated.length),
+                    name: item.name,
+                    web: item.web,
+                    onOpen: item.open,
+                    onLongPress: item.remove,
                   );
                 },
               ),
@@ -171,175 +222,141 @@ class _LaunchpadTabState extends ConsumerState<LaunchpadTab> {
   }
 
   Future<void> _addApp(BuildContext context, WidgetRef ref) async {
-    final nameCtrl = TextEditingController();
-    final urlCtrl = TextEditingController();
-    await showCupertinoDialog<void>(
+    final name = TextEditingController();
+    final url = TextEditingController();
+    String? error;
+    final result = await showCupertinoModalPopup<WebApp>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('添加网页快捷方式'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Column(
-            children: [
-              CupertinoTextField(
-                controller: nameCtrl,
-                placeholder: '名称',
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, update) => WorkbenchSheet(
+          title: '添加网页快捷方式',
+          shrink: true,
+          footer: WorkbenchSubmit(
+            title: '添加',
+            error: error,
+            onTap: () {
+              final text = url.text.trim();
+              final uri = Uri.tryParse(
+                text.contains('://') ? text : 'https://$text',
+              );
+              if (uri == null ||
+                  uri.host.isEmpty ||
+                  uri.userInfo.isNotEmpty ||
+                  !['http', 'https'].contains(uri.scheme)) {
+                update(() => error = '请输入有效的网页地址。');
+                return;
+              }
+              Navigator.pop(
+                ctx,
+                WebApp(
+                  name: name.text.trim().isEmpty ? uri.host : name.text.trim(),
+                  url: uri.toString(),
                 ),
+              );
+            },
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+            child: WorkbenchPanel(
+              child: Column(
+                children: [
+                  CupertinoTextField(
+                    controller: name,
+                    placeholder: '名称（选填）',
+                    decoration: const BoxDecoration(),
+                    padding: const EdgeInsets.all(14),
+                  ),
+                  const WorkbenchDivider(),
+                  CupertinoTextField(
+                    controller: url,
+                    placeholder: 'https://example.com',
+                    decoration: const BoxDecoration(),
+                    autocorrect: false,
+                    keyboardType: TextInputType.url,
+                    padding: const EdgeInsets.all(14),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              CupertinoTextField(
-                controller: urlCtrl,
-                placeholder: 'https://example.com',
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () {
-              final url = urlCtrl.text.trim();
-              if (url.isEmpty) return;
-              ref
-                  .read(webAppsProvider.notifier)
-                  .add(
-                    WebApp(
-                      name: nameCtrl.text.trim().isEmpty
-                          ? url
-                          : nameCtrl.text.trim(),
-                      url: url.startsWith('http') ? url : 'https://$url',
-                    ),
-                  );
-              Navigator.pop(ctx);
-            },
-            child: const Text('添加'),
-          ),
-        ],
       ),
     );
+    name.dispose();
+    url.dispose();
+    if (mounted && result != null) {
+      ref.read(webAppsProvider.notifier).add(result);
+    }
   }
 }
 
-/// 统一的应用图标:晨昏渐变首字块(不区分轻应用/网页)。
 class _AppIcon extends StatelessWidget {
   const _AppIcon({
     required this.name,
+    required this.web,
     required this.onOpen,
     required this.onLongPress,
   });
-
   final String name;
+  final bool web;
   final VoidCallback onOpen;
   final VoidCallback onLongPress;
-
-  static const _gradients = [
-    [Color(0xFF5B6BE0), Color(0xFF9A6BD6)],
-    [Color(0xFF9A6BD6), Color(0xFFE8826B)],
-    [Color(0xFFE8826B), Color(0xFFE8A26B)],
-    [Color(0xFF5B6BE0), Color(0xFFE8826B)],
-  ];
-
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    final gradient = _gradients[name.hashCode.abs() % _gradients.length];
-    final monogram = name.isEmpty ? '?' : name.characters.first.toUpperCase();
-    return GestureDetector(
-      onTap: onOpen,
-      onLongPress: onLongPress,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 58,
-            height: 58,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: gradient,
+    final accent = [
+      p.indigo,
+      iosTeal,
+      iosPurple,
+      iosOrange,
+    ][name.hashCode.abs() % 4];
+    return Semantics(
+      button: true,
+      label: web ? '网页 $name' : '轻应用 $name',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onOpen,
+        onLongPress: onLongPress,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            WorkbenchPanel(
+              radius: 16,
+              child: Container(
+                width: 52,
+                height: 52,
+                color: accent.withValues(alpha: .08),
+                alignment: Alignment.center,
+                child: web
+                    ? Icon(CupertinoIcons.globe, color: accent, size: 23)
+                    : Text(
+                        name.isEmpty
+                            ? 'W'
+                            : name.characters.first.toUpperCase(),
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 21,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                        ),
+                      ),
               ),
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: gradient.first.withValues(alpha: 0.3),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
-                ),
-              ],
             ),
-            alignment: Alignment.center,
-            child: Text(
-              monogram,
-              style: const TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
-                color: Color(0xFFFFFFFF),
-              ),
+            const SizedBox(height: 7),
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: p.ink),
             ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 11, color: p.ink),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-/// 空态:一个应用都没有时。
-class _EmptyApps extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.all(28),
-      decoration: BoxDecoration(
-        color: p.cardBg,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        children: [
-          Icon(CupertinoIcons.square_grid_2x2, size: 38, color: p.ink3),
-          const SizedBox(height: 10),
-          Text(
-            '还没有应用',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w600,
-              color: p.ink,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '在对话里让 Agent「做一个记事本应用」,\n或点右上角添加网页快捷方式',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12, color: p.ink2, height: 1.5),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 轻应用 WebView 页。
 class _LightAppPage extends StatelessWidget {
   const _LightAppPage({required this.app});
 

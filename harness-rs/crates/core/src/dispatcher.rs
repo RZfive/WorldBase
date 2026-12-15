@@ -166,6 +166,12 @@ pub async fn dispatch(
         MEMORY_SAVE => memory_save(hub, params),
         MEMORY_PIN => memory_pin(hub, params),
         MEMORY_COMPACT => memory_compact(hub, params),
+        MEMORY_COMPACT_WITH_MODEL => {
+            let provider_id = optional_string_value(&params, &["providerId"])?;
+            let model = optional_string_value(&params, &["model"])?;
+            let id = crate::memory_compaction::start(hub, provider_id, model).map_err(internal)?;
+            Ok(json!({ "id": id }))
+        }
         MEMORY_COMPACT_STATUS => memory_compact_status(hub),
         MEMORY_CONFIGURE_EMBEDDING => memory_configure_embedding(hub, params).await,
         MEMORY_INDEX_STATUS => hub.memory_queue.index_status().await.map_err(internal),
@@ -179,6 +185,7 @@ pub async fn dispatch(
         SCHEDULE_DELETE => schedule_delete(hub, params),
         SCHEDULE_RUN => schedule_run(hub, ctx, params).await,
 
+        GROUP_OPEN_ROOM => open_agent_room(hub, ctx, params),
         GROUP_CREATE => group_create(hub, params),
         GROUP_GET => group_get(hub, params),
         GROUP_ADD_MEMBER => group_add_member(hub, params),
@@ -899,20 +906,18 @@ fn same_message_shape(left: &ChatMessage, right: &ChatMessage) -> bool {
 fn conv_list(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let limit = u32::try_from(optional_u64_param(&params, &["limit"], 50, "limit")?)
         .map_err(|_| params_err("limit is too large"))?;
-    // Native group member runs need isolated histories for correct parallel
-    // execution, but those implementation conversations must never appear as
-    // separate chats in a client sidebar. The group page owns their shared,
-    // user-visible transcript.
+    let offset = u32::try_from(optional_u64_param(&params, &["offset"], 0, "offset")?)
+        .map_err(|_| params_err("offset is too large"))?;
+    let query = optional_string_value(&params, &["query"])?.unwrap_or("");
+    let ids = if params.get("ids").is_some_and(|v| !v.is_null()) {
+        Some(string_array_param(&params, &["ids"], "ids")?)
+    } else {
+        None
+    };
     let list = hub
         .store
-        .list_conversations(limit.saturating_mul(4).max(limit))
-        .map_err(internal)?
-        .into_iter()
-        .filter(|conversation| {
-            !(conversation.id.starts_with("group-") && conversation.agent_id.is_some())
-        })
-        .take(limit as usize)
-        .collect::<Vec<_>>();
+        .conversation_page(query, limit, offset, ids.as_deref())
+        .map_err(internal)?;
     Ok(json!({ "conversations": list }))
 }
 
@@ -921,6 +926,20 @@ fn conv_messages(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let limit = u32::try_from(optional_u64_param(&params, &["limit"], 200, "limit")?)
         .map_err(|_| params_err("limit is too large"))?;
     let messages = hub.store.list_messages(id, limit).map_err(internal)?;
+    if id.starts_with("group-") && params.get("roomTranscript") == Some(&Value::Bool(true)) {
+        // The UI needs the complete public message, not the truncated window
+        // supplied to read_room_messages, or private storage headers.
+        let rows: Vec<Value> = messages.into_iter().map(|message| {
+            let (author, body) = group_history_content(&message.role, &message.content);
+            let mut row = json!(message);
+            if message.role == Role::Assistant {
+                row["content"] = json!(worldbase_group::GroupEngine::sanitize_member_output(body));
+                row["member"] = json!(author);
+            }
+            row
+        }).collect();
+        return Ok(json!({ "messages": rows }));
+    }
     Ok(json!({ "messages": messages }))
 }
 
@@ -2683,7 +2702,7 @@ async fn schedule_run(
 
 const GROUP_MEMBER_HISTORY_PREFIX: &str = "[[worldbase-group-member]]";
 
-fn group_conversation_id(group_id: &str) -> String {
+pub(crate) fn group_conversation_id(group_id: &str) -> String {
     format!("group-{group_id}")
 }
 
@@ -2725,23 +2744,100 @@ fn persist_group_member_message(
     Ok(())
 }
 
+/// A user can paste any text, including a valid-looking storage header.
+/// Only the harness writes the assistant's author field.
+pub(crate) fn group_history_content<'a>(role: &Role, text: &'a str) -> (Option<String>, &'a str) {
+    if *role == Role::Assistant {
+        if let Some((header, body)) = text
+            .strip_prefix(GROUP_MEMBER_HISTORY_PREFIX)
+            .and_then(|rest| rest.split_once('\n'))
+        {
+            if let Ok(meta) = serde_json::from_str::<Value>(header) {
+                let name = meta.get("name").and_then(Value::as_str)
+                    .map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+                return (name, body);
+            }
+        }
+    }
+    (None, text)
+}
+
 fn read_native_group_messages(hub: &Hub, group_id: &str, before_id: i64, limit: u32) -> Result<Value> {
     let messages = hub.store.list_messages_before(&group_conversation_id(group_id), limit + 1, before_id)?;
     let has_more = messages.len() > limit as usize;
     let messages = &messages[usize::from(has_more)..];
     let before_id = has_more.then(|| messages[0].id);
     let rows = messages.iter().map(|message| {
-        let mut author = if message.role == Role::User { "User".to_string() } else { "Room".to_string() };
-        let mut content = message.content.as_str();
-        if let Some((header, body)) = content.strip_prefix(GROUP_MEMBER_HISTORY_PREFIX).and_then(|value| value.split_once('\n')) {
-            if let Ok(header) = serde_json::from_str::<Value>(header) {
-                author = header.get("name").and_then(Value::as_str).unwrap_or("Room").to_string();
-            }
-            content = body;
-        }
+        let (author, content) = group_history_content(&message.role, &message.content);
+        let author = author.as_deref().unwrap_or(if message.role == Role::User { "User" } else { "Room" });
         json!({ "id": message.id, "author": author, "content": content.chars().take(6000).collect::<String>() })
     }).collect::<Vec<_>>();
     Ok(json!({ "messages": rows, "beforeId": before_id }))
+}
+
+fn room_member(agent: AgentDefinition) -> GroupMember {
+    let persona = [agent.description.trim(), agent.system_prompt.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    GroupMember {
+        name: agent.name,
+        persona,
+        agent_id: Some(agent.id),
+        allowed_tool_names: agent.allowed_tools,
+        denied_tool_names: agent.denied_tools,
+        provider: None,
+        local_runtime: agent.provider_id.as_deref() == Some("local-cli"),
+    }
+}
+
+/// The host picks a saved group. Rust owns the durable room ID, the current
+/// roster, per-member policy, and the conversation that holds the transcript.
+fn open_agent_room(
+    hub: &Arc<Hub>,
+    ctx: &ConnectionContext,
+    params: Value,
+) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let (_, _, group) = room_group_for_update(hub, id)?;
+    let mut members = Vec::new();
+    let mut seen = HashSet::new();
+    for id in std::iter::once(&group.coordinator_agent_id).chain(&group.member_agent_ids) {
+        if id.is_empty() || !seen.insert(id) {
+            continue;
+        }
+        let agent = hub.store.get_agent(id).map_err(internal)?
+            .ok_or_else(|| params_err("群成员已变更，请先更新群聊成员。"))?;
+        let member = room_member(agent);
+        if member.local_runtime && !ctx.desktop_allowed() {
+            return Err(params_err("本机无法运行桌面命令行助手，请使用在线群聊。"));
+        }
+        members.push(member);
+    }
+    if members.is_empty() {
+        return Err(params_err("请先为群聊添加助手。"));
+    }
+    let mode = if members.len() == 1 { "coordinator_only" } else { "targeted" };
+    let room = native_room_id(&group);
+    let mut result = group_create(hub, json!({
+        "topic": group.name, "room": true, "mode": mode,
+        "sessionId": room, "logicalGroupId": group.id, "members": members,
+        "coordinator": members[0].name, "maxParallelWorkers": group.max_parallel_workers,
+    }))?;
+    result["conversationId"] = json!(group_conversation_id(&room));
+    result["logicalGroupId"] = json!(group.id);
+    Ok(result)
+}
+
+fn room_address(session: &GroupSessionMeta, text: &str) -> worldbase_online_groups::RoomAddress {
+    let members = session.members.iter().filter_map(|member| {
+        Some((group_member_id(member)?, member.name.as_str()))
+    });
+    let coordinator = session.members.iter()
+        .find(|member| Some(&member.name) == session.coordinator.as_ref())
+        .and_then(group_member_id).unwrap_or_default();
+    worldbase_online_groups::address_room(text, members, coordinator)
 }
 
 fn group_create(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -2834,6 +2930,14 @@ fn group_inject(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let session = sessions
         .get_mut(id)
         .ok_or_else(|| ErrorObject::invalid_params("group session not found"))?;
+    if session.room && target_agent_ids.is_empty()
+        && params.get("routeMentions") == Some(&Value::Bool(true))
+    {
+        let address = room_address(session, content);
+        if address.explicit {
+            target_agent_ids = address.agent_ids;
+        }
+    }
     target_agent_ids.sort();
     target_agent_ids.dedup();
     let unknown_target = target_agent_ids.iter().find(|target| {
@@ -2969,7 +3073,7 @@ fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
     let group_id = sanitize_group_id(logical_group_id);
     let index = groups
         .iter()
-        .position(|group| group_string(group, "id").as_deref() == Some(group_id.as_str()))
+        .position(|group| stored_group_id(group).as_deref() == Some(group_id.as_str()))
         .ok_or_else(|| params_err("group not found"))?;
     let mut group: AgentGroupDefinition = serde_json::from_value(normalize_agent_group(
         &groups[index],
@@ -2987,21 +3091,7 @@ fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
     let mut joined_live = false;
     if let Some(session) = session {
         if !session.members.iter().any(|member| group_member_id(member) == Some(agent.id.as_str())) {
-            let local_runtime = agent.provider_id.as_deref() == Some("local-cli");
-            let persona = [agent.description.trim(), agent.system_prompt.trim()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            session.members.push(GroupMember {
-                name: agent.name,
-                persona,
-                agent_id: Some(agent.id),
-                allowed_tool_names: agent.allowed_tools,
-                denied_tool_names: agent.denied_tools,
-                provider: None,
-                local_runtime,
-            });
+            session.members.push(room_member(agent));
             joined_live = true;
         }
     }
@@ -3178,7 +3268,7 @@ fn purge_room_context(
     Ok(())
 }
 
-fn native_room_id(group: &AgentGroupDefinition) -> String {
+pub(crate) fn native_room_id(group: &AgentGroupDefinition) -> String {
     match &group.room_context_id {
         Some(context_id) => format!("room:{context_id}"),
         None => format!("room-{}", group.id),
@@ -3193,7 +3283,7 @@ fn room_group_for_update(
     let group_id = sanitize_group_id(logical_id);
     let index = groups
         .iter()
-        .position(|group| group_string(group, "id").as_deref() == Some(group_id.as_str()))
+        .position(|group| stored_group_id(group).as_deref() == Some(group_id.as_str()))
         .ok_or_else(|| params_err("group not found"))?;
     let group = serde_json::from_value(normalize_agent_group(
         &groups[index],
@@ -3408,7 +3498,7 @@ impl worldbase_tools::GroupCollaborationRuntime for NativeGroupCollaborationRunt
                 &self.hub,
                 &self.group_id,
                 &self.member.name,
-                &format!("To {}:\n{request}", target.name),
+                &format!("@{} {request}", target.name),
             )?;
         }
         let mut message = GroupPeerMessage {
@@ -3653,6 +3743,9 @@ async fn run_native_group_member(
         context.denied_tool_names = member.denied_tool_names.clone();
     }
     let public_room = hub.group_sessions.lock().unwrap().get(group_id).is_some_and(|session| session.room);
+    if public_room && !capabilities.platform.starts_with("desktop") {
+        context.denied_tool_names.extend(["read_board".into(), "update_board".into()]);
+    }
     let audience = if public_room {
         "Report your result and evidence directly to the room."
     } else {
@@ -3807,6 +3900,15 @@ fn group_message(
     let max_parallel_workers = live.max_parallel_workers;
     let is_room = live.room;
     let selected_members = string_array_param(&params, &["memberIds", "member_ids"], "memberIds")?;
+    // The desktop host may already have resolved a turn and planned handoffs.
+    // Thin clients send the original text and let the shared resolver do it.
+    let selected_members = if is_room && selected_members.is_empty()
+        && params.get("routeMentions") == Some(&Value::Bool(true))
+    {
+        room_address(live, &text).agent_ids
+    } else {
+        selected_members
+    };
     let member_requests: std::collections::HashMap<String, String> = params.get("memberRequests")
         .map(|value| serde_json::from_value(value.clone()))
         .transpose().map_err(|error| params_err(error.to_string()))?.unwrap_or_default();
@@ -3818,6 +3920,11 @@ fn group_message(
         .transpose()
         .map_err(|error| params_err(error.to_string()))?
         .unwrap_or_default();
+    let room_delivery = if ctx.desktop_allowed() {
+        worldbase_group::RoomDelivery::HostHandoff
+    } else {
+        worldbase_group::RoomDelivery::NativePeer
+    };
     if !is_room {
         run_context.system_prompt_sections.push("## Native Rust group deliberation\n- You are producing an internal group note. Do not address the end user directly.\n- Use the shared board and the assigned group prompt. Keep the conclusion concise and concrete.".into());
     }
@@ -3907,6 +4014,7 @@ fn group_message(
             round,
             (!selected_members_for_task.is_empty()).then_some(selected_members_for_task.as_slice()),
             max_parallel_workers,
+            room_delivery,
             |member, prompt| {
                 let hub = hub2.clone();
                 let hub_for_finish = hub2.clone();
@@ -5064,16 +5172,7 @@ fn sanitize_agent_id(value: &str) -> String {
 }
 
 fn create_agent_id(name: &str) -> String {
-    let slug = group_slug(name);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    sanitize_agent_id(&format!(
-        "agent_{}_{}",
-        if slug.is_empty() { "custom" } else { &slug },
-        base36(millis)
-    ))
+    new_workspace_id("agent", name, "custom")
 }
 
 fn agent_string(value: &Value, key: &str) -> Result<Option<String>, ErrorObject> {
@@ -5241,53 +5340,36 @@ fn sanitize_group_id(value: &str) -> String {
         .collect()
 }
 
-fn group_slug(value: &str) -> String {
+fn stored_group_id(group: &Value) -> Option<String> {
+    // Early mobile versions persisted the CJK slug before applying the
+    // filename rules that the catalog applies on the next read.
+    group_string(group, "id").map(|id| sanitize_group_id(&id))
+}
+
+// A slug alone can be empty for non-ASCII names. Two rapid saves can
+// share the same millisecond and must never upsert each other's records.
+fn new_workspace_id(prefix: &str, name: &str, fallback: &str) -> String {
     let mut slug = String::new();
-    let mut pending_separator = false;
-    for character in value.chars() {
-        if character.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&character) {
-            if pending_separator && !slug.is_empty() {
-                slug.push('_');
-            }
-            pending_separator = false;
-            slug.push(character.to_ascii_lowercase());
-        } else if !slug.is_empty() {
-            pending_separator = true;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
         }
-        if slug.chars().count() >= 36 {
+        if slug.len() == 36 {
             break;
         }
     }
-    while slug.ends_with('_') {
-        slug.pop();
-    }
-    slug
-}
-
-fn base36(mut value: u128) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".into();
-    }
-    let mut output = Vec::new();
-    while value > 0 {
-        output.push(DIGITS[(value % 36) as usize] as char);
-        value /= 36;
-    }
-    output.iter().rev().collect()
+    let label = if slug.is_empty() {
+        fallback
+    } else {
+        slug.trim_end_matches('_')
+    };
+    format!("{prefix}_{label}_{}", uuid::Uuid::new_v4().simple())
 }
 
 fn create_group_id(name: &str) -> String {
-    let slug = group_slug(name);
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or_default();
-    format!(
-        "group_{}_{}",
-        if slug.is_empty() { "team" } else { &slug },
-        base36(millis)
-    )
+    new_workspace_id("group", name, "team")
 }
 
 fn group_number(value: &Value, key: &str) -> Option<f64> {
@@ -5478,8 +5560,8 @@ fn normalize_agent_group(value: &Value, existing: Option<&Value>, fallback_name:
     })
 }
 
-fn agent_group_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
-    let groups = hub
+pub(crate) fn agent_group_definitions(hub: &Hub) -> Result<Vec<AgentGroupDefinition>, ErrorObject> {
+    let mut groups = hub
         .store
         .get_agent_groups_setting()
         .map_err(internal)?
@@ -5487,9 +5569,18 @@ fn agent_group_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
         .map(|group| normalize_agent_group(&group, Some(&group), "Untitled group"))
         .filter_map(|group| serde_json::from_value::<AgentGroupDefinition>(group).ok())
         .collect::<Vec<_>>();
-    let mut groups = groups;
     groups.sort_by(|left, right| left.created_at.cmp(&right.created_at));
-    Ok(json!({ "groups": groups }))
+    Ok(groups)
+}
+
+fn agent_group_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
+    let groups = agent_group_definitions(hub)?;
+    let rows = groups.iter().map(|group| {
+        let mut row = json!(group);
+        row["nativeRoomId"] = json!(native_room_id(group));
+        row
+    }).collect::<Vec<_>>();
+    Ok(json!({ "groups": rows }))
 }
 
 fn agent_group_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -5500,7 +5591,7 @@ fn agent_group_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
         .get_agent_groups_setting()
         .map_err(internal)?
         .into_iter()
-        .find(|group| group_string(group, "id").as_deref() == Some(id.as_str()))
+        .find(|group| stored_group_id(group).as_deref() == Some(id.as_str()))
         .map(|group| normalize_agent_group(&group, Some(&group), "Untitled group"))
         .and_then(|group| serde_json::from_value::<AgentGroupDefinition>(group).ok());
     Ok(json!({ "group": group }))
@@ -5517,7 +5608,7 @@ fn agent_group_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
     let existing_index = requested_id.as_deref().and_then(|id| {
         groups
             .iter()
-            .position(|group| group_string(group, "id").as_deref() == Some(id))
+            .position(|group| stored_group_id(group).as_deref() == Some(id))
     });
     let existing = existing_index.and_then(|index| groups.get(index));
     let fallback_name =
@@ -5547,7 +5638,7 @@ fn agent_group_delete(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObjec
     let mut groups = hub.store.get_agent_groups_setting().map_err(internal)?;
     let Some(index) = groups
         .iter()
-        .position(|group| group_string(group, "id").as_deref() == Some(id.as_str()))
+        .position(|group| stored_group_id(group).as_deref() == Some(id.as_str()))
     else {
         return Ok(json!({ "deleted": false }));
     };
@@ -5573,6 +5664,19 @@ fn studio_generate(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
     studio_sync_legacy_mirror(hub)?;
     let mut p: ImageGenerateParams =
         serde_json::from_value(params.clone()).map_err(|e| params_err(e.to_string()))?;
+    // A queued edit of an existing library asset only needs its stable ID.
+    // Resolve it with the same library lookup as studio.library.read. The
+    // original bytes never have to travel to Flutter, disk queue and back.
+    if let Some(id) = optional_string_value(&params, &["inputImageId"])? {
+        if p.mode != "edit" || p.input_image_b64.is_some() || !p.input_images.is_empty() {
+            return Err(params_err("inputImageId requires an edit without other inputs"));
+        }
+        let image = hub.store.get_image(id).map_err(internal)?
+            .ok_or_else(|| params_err("reference image not found"))?;
+        let data = studio_data_url(&image.file)?
+            .ok_or_else(|| params_err("reference image file not found"))?;
+        p.input_image_b64 = data.split_once(',').map(|(_, encoded)| encoded.to_owned());
+    }
     // 显式模型：与供应商解析一致（model 覆盖 active_model）
     if let Some(model) = optional_string_value(&params, &["model"])? {
         p.model = Some(model.to_string());
@@ -6181,13 +6285,23 @@ fn conversation_fork(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
         .get_message(&p.conversation_id, p.message_id)
         .map_err(internal)?
         .ok_or_else(|| ErrorObject::invalid_params("message not found"))?;
+    // chat.send persists its own user message, including the new attachment
+    // parts. Keeping the original here would duplicate the edited turn.
+    let last_kept = if p.before_anchor {
+        if p.message_id <= 0 || anchor.role != Role::User || p.new_text.is_some() {
+            return Err(params_err("beforeAnchor requires a user message and no newText"));
+        }
+        p.message_id - 1
+    } else {
+        p.message_id
+    };
 
     match mode.as_str() {
         "inplace" => {
             // 破坏性：截断 anchor 之后；若带 new_text 则覆写 anchor 内容
             let truncated = hub
                 .store
-                .truncate_after(&p.conversation_id, p.message_id)
+                .truncate_after(&p.conversation_id, last_kept)
                 .map_err(internal)?;
             if let Some(text) = &p.new_text {
                 hub.store
@@ -6209,7 +6323,7 @@ fn conversation_fork(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
                 .map_err(internal)?;
             let ids = hub
                 .store
-                .message_ids_up_to(&p.conversation_id, Some(p.message_id))
+                .message_ids_up_to(&p.conversation_id, Some(last_kept))
                 .map_err(internal)?;
             let mut copied = 0i64;
             for mid in ids {
@@ -6224,9 +6338,6 @@ fn conversation_fork(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
                     copied += 1;
                 }
             }
-            // drop 谱系中间态字段
-            let _ = anchor;
-            let _ = &source;
             Ok(serde_json::to_value(ForkResult {
                 conversation_id: new_conv.id,
                 truncated: copied,
@@ -6866,6 +6977,29 @@ async fn exec_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rapid_workspace_creates_keep_distinct_portable_ids() {
+        let mut seen = std::collections::HashSet::new();
+        let names = ["策划", "研发", "评审", "评审", "Rust 评审 Team", "Rust Team"];
+        for name in names.repeat(32) {
+            let agent = super::create_agent_id(name);
+            let group = super::create_group_id(name);
+            assert_eq!(agent, super::sanitize_agent_id(&agent));
+            assert_eq!(group, super::sanitize_group_id(&group));
+            assert!(seen.insert(agent));
+            assert!(seen.insert(group));
+        }
+    }
+
+    #[test]
+    fn room_history_keeps_users_verbatim_and_reuses_member_output_filter() {
+        let text = "[[worldbase-group-member]]{\"name\":\"评审\"}\n建议先验证事件链路。\n[board] tasks|add|验证事件链路\n当前黑板：\n任务:[验证事件链路]";
+        assert_eq!(super::group_history_content(&super::Role::User, text), (None, text));
+        let (member, content) = super::group_history_content(&super::Role::Assistant, text);
+        assert_eq!(member.as_deref(), Some("评审"));
+        assert_eq!(worldbase_group::GroupEngine::sanitize_member_output(content), "建议先验证事件链路。");
+    }
+
     use super::CancelRunOnDrop;
     use crate::hub::{Hub, RunHandle};
     use std::sync::Arc;

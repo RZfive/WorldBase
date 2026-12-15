@@ -364,6 +364,11 @@ pub struct ChatRunContext {
     /// TypeScript memory store.
     #[serde(default)]
     pub memory_scopes: Vec<MemoryScopeRef>,
+    /// Opt in to Harness-managed recall and completion for a local chat.
+    /// Supply only the human-entered text, before adding document excerpts.
+    /// Omit this for hosts managing ingestion themselves and for one-shot calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_memory_text: Option<String>,
     /// The current user message used for scoped memory retrieval.
     #[serde(default)]
     pub memory_query: Option<String>,
@@ -749,6 +754,10 @@ pub struct ForkParams {
     /// 编辑模式下的新文本。
     #[serde(default)]
     pub new_text: Option<String>,
+    /// A client sending the edited turn through chat.send needs only the
+    /// preceding context. Plain forks still include the selected message.
+    #[serde(default)]
+    pub before_anchor: bool,
     /// "fork"（默认，安全分叉）| "inplace"（截断原会话，破坏性）。
     #[serde(default)]
     pub mode: String,
@@ -1049,8 +1058,9 @@ pub struct MemoryEntry {
 /// Electron Agent Workspace memory entry.  The legacy `MemoryEntry` above is
 /// retained for the `memory.add/search` tool contract; this richer shape is
 /// used by the `memory.list/save/...` RPCs and maps one-to-one to Electron's
-/// `memory_entries` table.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `memory_entries` table. The compactor compares a snapshot of this record
+/// before applying a plan to avoid replacing edits made while a model ran.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceMemoryEntry {
     #[serde(default)]

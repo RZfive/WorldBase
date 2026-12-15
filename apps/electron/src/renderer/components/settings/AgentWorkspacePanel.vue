@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { languageModels } from '../../../shared/generation-models'
+import AgentBuilder from './AgentBuilder.vue'
+import type { AgentBlueprint } from './agent-creation'
+import UiIcon from '../ui/icon/UiIcon.vue'
+import ConfirmDialog from '../launchpad/ConfirmDialog.vue'
 import UiIconPicker from '../ui/icon/UiIconPicker.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
-import { plainUiText, normalizeUiIcon } from '../../lib/ui-icons'
+import AgentAvatar from '../ui/icon/AgentAvatar.vue'
+import { normalizeUiIcon } from '../../lib/ui-icons'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
@@ -18,11 +22,44 @@ interface ToolCatalogEntry {
   description: string
 }
 
-type WorkspaceTab = 'agents' | 'groups' | 'bindings'
+type WorkspaceSection = 'agents' | 'groups' | 'bindings'
+type WorkspaceEntity = 'agent' | 'group' | 'binding'
 
+const props = defineProps<{ section?: WorkspaceSection; createAgent?: boolean }>()
+const emit = defineEmits<{ 'start-chat': [agentId: string] }>()
 const { t } = useI18n()
+// AISettings keys each page by category. Drafts and subscriptions belong to
+// that page for the lifetime of the component.
+const section = props.section ?? 'agents'
+const page = {
+  agents: { title: 'settings.nav.agentWorkspace', create: 'settings.agentWorkspace.newAgent' },
+  groups: { title: 'settings.nav.groupChats', create: 'settings.agentWorkspace.newGroup' },
+  bindings: { title: 'settings.nav.imBindings', create: 'settings.agentWorkspace.newBinding' }
+}[section]
+const showBuilder = ref(section === 'agents' && !!props.createAgent)
+const brief = ref('')
+const query = ref('')
+const busy = ref(false)
+const loading = ref(true)
+const confirmRemoval = ref(false)
+const scopeLabels = {
+  user: 'settings.agentWorkspace.scopeUser',
+  agent: 'settings.agentWorkspace.scopeAgent',
+  project: 'settings.agentWorkspace.scopeProject',
+  group: 'settings.agentWorkspace.scopeGroup',
+  channel: 'settings.agentWorkspace.scopeChannel'
+}
+const reasoningOptions = {
+  none: 'settings.agentWorkspace.none',
+  minimal: 'settings.agentWorkspace.reasoningMinimal',
+  low: 'chatUi.reasoningLow',
+  medium: 'chatUi.reasoningMedium',
+  high: 'chatUi.reasoningHigh',
+  xhigh: 'settings.agentWorkspace.reasoningXHigh',
+  max: 'chatUi.reasoningMax',
+  ultra: 'settings.agentWorkspace.reasoningUltra'
+}
 
-const activeTab = ref<WorkspaceTab>('agents')
 const agents = ref<AgentDefinition[]>([])
 const groups = ref<AgentGroupDefinition[]>([])
 const localAgents = ref<LocalAgentProfile[]>([])
@@ -106,6 +143,22 @@ const bindingTest = reactive({
   result: ''
 })
 
+const currentDraft = { agents: draftAgent, groups: draftGroup, bindings: draftBinding }[section]
+const initialDraft = ref(JSON.stringify(currentDraft))
+const draftModified = computed(() => JSON.stringify(currentDraft) !== initialDraft.value)
+const agentModified = computed(() => section === 'agents' && draftModified.value)
+
+function rememberDraft () {
+  initialDraft.value = JSON.stringify(currentDraft)
+}
+
+function canLeave (): boolean {
+  const modified = showBuilder.value ? Boolean(brief.value.trim()) : draftModified.value
+  return loading.value || !modified || window.confirm(t('settings.agentWorkspace.discardChanges'))
+}
+
+defineExpose({ canLeave })
+
 const selectedConnector = computed(() => {
   return connectors.value.find(connector => connector.id === draftBinding.connectorType) || null
 })
@@ -120,8 +173,90 @@ const bindingOpenClawUrl = computed(() => {
   return `http://localhost:19527/api/im/openclaw/${bindingPart}`
 })
 
+let statusTimeout: ReturnType<typeof setTimeout> | undefined
 function setStatus (message: string) {
+  clearTimeout(statusTimeout)
   statusMessage.value = message
+  if (message) statusTimeout = setTimeout(() => { statusMessage.value = '' }, 5000)
+}
+
+async function runAction (action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  setStatus('')
+  try {
+    await action()
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : String(error))
+  } finally {
+    busy.value = false
+  }
+}
+
+const entries = computed(() => {
+  if (section === 'agents') {
+    return agents.value.map(agent => ({
+      id: agent.id, name: agent.name, icon: agent.icon || 'svg:bot',
+      description: agent.description || agent.modelId || t('settings.agentWorkspace.defaultModel'),
+      active: !showBuilder.value && draftAgent.id === agent.id,
+      select: () => { if (canLeave()) loadAgentIntoDraft(agent) }
+    }))
+  }
+  if (section === 'groups') {
+    return groups.value.map(group => ({
+      id: group.id, name: group.name, icon: group.icon || 'svg:users',
+      description: group.description || t('settings.agentWorkspace.noDescription'),
+      active: draftGroup.id === group.id, select: () => { if (canLeave()) loadGroupIntoDraft(group) }
+    }))
+  }
+  return bindings.value.map(binding => ({
+    id: binding.id, name: binding.name || binding.externalChannelId || binding.id, icon: 'svg:plug',
+    description: [binding.connectorType, t(binding.autoReply ? 'settings.agentWorkspace.autoReply' : 'settings.agentWorkspace.receiveOnly'),
+      agents.value.find(agent => agent.id === binding.defaultAgentId)?.name ||
+      groups.value.find(group => group.id === binding.boundGroupId)?.name].filter(Boolean).join(' · '),
+    active: draftBinding.id === binding.id, select: () => { if (canLeave()) loadBindingIntoDraft(binding) }
+  }))
+})
+const visibleEntries = computed(() => {
+  const term = query.value.trim().toLowerCase()
+  return term ? entries.value.filter(row => (row.name + ' ' + row.description).toLowerCase().includes(term)) : entries.value
+})
+
+function changeEntry (event: Event) {
+  const select = event.target as HTMLSelectElement
+  entries.value.find(entry => entry.id === select.value)?.select()
+  // Restore the visible selection if the user cancelled discarding changes.
+  select.value = entries.value.find(entry => entry.active)?.id || ''
+}
+
+function createEntry () {
+  if (!canLeave()) return
+  if (section === 'agents') {
+    showBuilder.value = true
+  } else if (section === 'groups') {
+    resetGroupDraft()
+  } else {
+    resetBindingDraft()
+  }
+  query.value = ''
+  setStatus('')
+}
+
+function editBlueprint (draft?: AgentBlueprint) {
+  resetAgentDraft()
+  if (draft) Object.assign(draftAgent, draft)
+  else draftAgent.systemPrompt = brief.value.trim()
+  showBuilder.value = false
+}
+
+function duplicateAgent () {
+  draftAgent.id = ''
+  draftAgent.name = t('settings.agentWorkspace.copyName', { name: draftAgent.name })
+}
+
+function confirmDelete () {
+  confirmRemoval.value = false
+  void runAction({ agents: removeAgent, groups: removeGroup, bindings: removeBinding }[section])
 }
 
 function toggleStringValue<T extends string> (collection: T[], value: T): T[] {
@@ -143,24 +278,35 @@ const availableModels = computed(() => {
   return selectedProvider.value?.models || []
 })
 
+// Keep saved restrictions visible and editable while catalogs are unavailable.
+function includeSavedOptions (options: { value: string; label: string; description?: string }[], saved: string[]) {
+  const known = new Set(options.map(item => item.value))
+  for (const value of new Set(saved)) {
+    if (!known.has(value)) options.push({ value, label: value })
+  }
+  return options
+}
+
 const skillOptions = computed(() => {
-  return skills.value.map(skill => ({
+  return includeSavedOptions(skills.value.map(skill => ({
     value: skill.id,
     label: skill.name,
     description: skill.description
-  }))
+  })), draftAgent.skillIds)
 })
 
 const toolOptions = computed(() => {
-  return agentTools.value.map(tool => ({
+  return includeSavedOptions(agentTools.value.map(tool => ({
     value: tool.name,
     label: tool.name,
     description: tool.description
-  }))
+  })), [...draftAgent.allowedTools, ...draftAgent.deniedTools])
 })
 
 function getDefaultProviderSelection (): { providerId: string; modelId: string } {
-  const provider = languageProviders.value.find(item => item.id === providersConfig.value.activeProviderId) || languageProviders.value[0]
+  const provider = languageProviders.value.find(item => item.id === providersConfig.value.activeProviderId)
+    || languageProviders.value.find(item => providersConfig.value.enabledProviderIds.includes(item.id))
+    || languageProviders.value[0]
 
   if (!provider) {
     return { providerId: '', modelId: '' }
@@ -170,37 +316,6 @@ function getDefaultProviderSelection (): { providerId: string; modelId: string }
     providerId: provider.id,
     modelId: provider.activeModel || provider.models[0] || ''
   }
-}
-
-function syncDraftAgentModel (preferProviderDefault = false) {
-  if (draftIsLocalAgent.value) return
-  const provider = selectedProvider.value
-  if (!provider) {
-    draftAgent.modelId = ''
-    return
-  }
-
-  if (preferProviderDefault || !provider.models.includes(draftAgent.modelId)) {
-    draftAgent.modelId = provider.activeModel || provider.models[0] || ''
-  }
-}
-
-function pruneAgentSelections () {
-  const validSkillIds = new Set(skills.value.map(skill => skill.id))
-  draftAgent.skillIds = draftAgent.skillIds.filter(skillId => validSkillIds.has(skillId))
-
-  const validToolNames = new Set(agentTools.value.map(tool => tool.name))
-  draftAgent.allowedTools = draftAgent.allowedTools.filter(toolName => validToolNames.has(toolName))
-  draftAgent.deniedTools = draftAgent.deniedTools.filter(toolName => validToolNames.has(toolName))
-
-  const validProviderIds = new Set(languageProviders.value.map(provider => provider.id))
-  if (!draftIsLocalAgent.value && draftAgent.providerId && !validProviderIds.has(draftAgent.providerId)) {
-    const defaults = getDefaultProviderSelection()
-    draftAgent.providerId = defaults.providerId
-    draftAgent.modelId = defaults.modelId
-  }
-
-  syncDraftAgentModel(false)
 }
 
 function resetAgentDraft () {
@@ -223,13 +338,12 @@ function resetAgentDraft () {
   draftAgent.allowKnowledge = true
   draftAgent.autoReplyEnabled = false
   draftAgent.autoReplyRequireMention = true
+  rememberDraft()
 }
 
-function loadAgentIntoDraft (agent?: AgentDefinition | null) {
-  if (!agent) {
-    resetAgentDraft()
-    return
-  }
+function loadAgentIntoDraft (agent: AgentDefinition) {
+  showBuilder.value = false
+  brief.value = ''
 
   draftAgent.id = agent.id
   draftAgent.name = agent.name
@@ -249,7 +363,7 @@ function loadAgentIntoDraft (agent?: AgentDefinition | null) {
   draftAgent.allowKnowledge = agent.memoryWritePolicy.allowKnowledge
   draftAgent.autoReplyEnabled = agent.autoReplyPolicy?.enabled ?? false
   draftAgent.autoReplyRequireMention = agent.autoReplyPolicy?.requireMention ?? true
-  pruneAgentSelections()
+  rememberDraft()
 }
 
 function resetGroupDraft () {
@@ -262,6 +376,7 @@ function resetGroupDraft () {
   draftGroup.maxRounds = 3
   draftGroup.maxParallelWorkers = 2
   draftGroup.sharedMemoryScopes = ['group']
+  rememberDraft()
 }
 
 function loadGroupIntoDraft (group?: AgentGroupDefinition | null) {
@@ -279,6 +394,7 @@ function loadGroupIntoDraft (group?: AgentGroupDefinition | null) {
   draftGroup.maxRounds = group.maxRounds
   draftGroup.maxParallelWorkers = group.maxParallelWorkers
   draftGroup.sharedMemoryScopes = [...group.sharedMemoryScopes]
+  rememberDraft()
 }
 
 function resetBindingDraft () {
@@ -300,6 +416,8 @@ function resetBindingDraft () {
   draftBinding.botUserId = ''
   draftBinding.autoReply = false
   draftBinding.requireApprovalForRiskyTools = true
+  bindingTest.result = ''
+  rememberDraft()
 }
 
 function loadBindingIntoDraft (binding?: ChannelBinding | null) {
@@ -326,14 +444,17 @@ function loadBindingIntoDraft (binding?: ChannelBinding | null) {
   draftBinding.botUserId = binding.botUserId || ''
   draftBinding.autoReply = binding.autoReply
   draftBinding.requireApprovalForRiskyTools = binding.requireApprovalForRiskyTools
+  bindingTest.result = ''
+  rememberDraft()
 }
 
 async function loadAgents () {
   if (!window.electronAPI?.listAgents) return
   agents.value = await window.electronAPI.listAgents()
-  if (!draftAgent.id && agents.value.length > 0) {
-    loadAgentIntoDraft(agents.value[0])
-  }
+  if (section !== 'agents' || !draftAgent.id || showBuilder.value || draftModified.value) return
+  const updated = agents.value.find(agent => agent.id === draftAgent.id)
+  if (updated) loadAgentIntoDraft(updated)
+  else selectInitialAgent()
 }
 
 async function loadGroups () {
@@ -341,16 +462,27 @@ async function loadGroups () {
   const next = await window.electronAPI.listAgentGroups()
   const previous = groups.value.find(group => group.id === draftGroup.id)
   const updated = next.find(group => group.id === draftGroup.id)
-  if (previous && updated) {
+  groups.value = next
+  if (section !== 'groups' || !draftGroup.id) return
+  if (!draftModified.value) {
+    loadGroupIntoDraft(updated ?? next[0])
+  } else if (previous && updated) {
+    // Joining a local agent also changes the roster outside this form. Merge
+    // just the changed members so an in-progress name or settings edit survives.
     const added = updated.memberAgentIds.filter(id => !previous.memberAgentIds.includes(id))
     draftGroup.memberAgentIds = [...new Set([
       ...draftGroup.memberAgentIds.filter(id => !previous.memberAgentIds.includes(id) || updated.memberAgentIds.includes(id)),
       ...added
     ])]
+    const baseline = JSON.parse(initialDraft.value) as typeof draftGroup
+    baseline.memberAgentIds = updated.memberAgentIds
+    initialDraft.value = JSON.stringify(baseline)
   }
-  groups.value = next
-  if (!draftGroup.id && groups.value.length > 0) {
-    loadGroupIntoDraft(groups.value[0])
+}
+
+function onLocalAgentsToggle (event: Event) {
+  if ((event.target as HTMLDetailsElement).open && !localAgents.value.length && !localAgentsLoading.value) {
+    void discoverLocalAgents()
   }
 }
 
@@ -370,8 +502,7 @@ async function joinLocalAgent (agentId: string) {
   if (!draftGroup.id || !window.electronAPI?.joinLocalAgentGroup) return
   try {
     const result = await window.electronAPI.joinLocalAgentGroup(agentId, draftGroup.id)
-    await Promise.all([loadAgents(), loadGroups(), loadBindings()])
-    loadGroupIntoDraft(result.group)
+    await Promise.all([loadAgents(), loadGroups()])
     setStatus(t('settings.agentWorkspace.localAgentJoined', { name: result.agent.name }))
   } catch (error) {
     setStatus((error as Error).message)
@@ -383,13 +514,16 @@ async function discoverSessionsForAgent (agentId: string) {
   localSessionAgentId.value = agentId
   localSessions.value = []
   localSessionId.value = ''
-  if (!localSessionWorkspace.value.trim()) {
+  const workspace = localSessionWorkspace.value.trim()
+  if (!workspace) {
     setStatus(t('settings.agentWorkspace.localSessionWorkspaceRequired'))
     return
   }
   localSessionsLoading.value = true
   try {
-    localSessions.value = await window.electronAPI.listLocalAgentSessions(agentId, localSessionWorkspace.value.trim())
+    const sessions = await window.electronAPI.listLocalAgentSessions(agentId, workspace)
+    if (localSessionAgentId.value !== agentId || localSessionWorkspace.value.trim() !== workspace) return
+    localSessions.value = sessions
     if (localSessions.value.length === 0) setStatus(t('settings.agentWorkspace.noLocalSessions'))
   } catch (error) {
     setStatus((error as Error).message)
@@ -402,8 +536,7 @@ async function resumeLocalSession () {
   if (!draftGroup.id || !localSessionId.value || !window.electronAPI?.resumeLocalAgentInGroup) return
   try {
     const result = await window.electronAPI.resumeLocalAgentInGroup(localSessionAgentId.value, draftGroup.id, localSessionId.value, localSessionWorkspace.value.trim())
-    await Promise.all([loadAgents(), loadGroups(), loadBindings()])
-    loadGroupIntoDraft(result.group)
+    await Promise.all([loadAgents(), loadGroups()])
     setStatus(t('settings.agentWorkspace.localSessionJoined', { name: result.agent.name }))
   } catch (error) {
     setStatus((error as Error).message)
@@ -418,77 +551,70 @@ async function pickLocalSessionWorkspace () {
 }
 
 async function loadBindings () {
-  if (!window.electronAPI?.listChannelBindings || !window.electronAPI?.listImConnectors) return
-  const [nextBindings, nextConnectors] = await Promise.all([
-    window.electronAPI.listChannelBindings(),
-    window.electronAPI.listImConnectors()
-  ])
-  bindings.value = nextBindings
-  connectors.value = nextConnectors
-  if (!draftBinding.id && bindings.value.length > 0) {
-    loadBindingIntoDraft(bindings.value[0])
-  }
+  if (!window.electronAPI?.listChannelBindings) return
+  bindings.value = await window.electronAPI.listChannelBindings()
+  if (!draftBinding.id || draftModified.value) return
+  loadBindingIntoDraft(bindings.value.find(binding => binding.id === draftBinding.id) ?? bindings.value[0])
+}
+
+async function loadConnectors () {
+  if (window.electronAPI?.listImConnectors) connectors.value = await window.electronAPI.listImConnectors()
 }
 
 async function loadProvidersCatalog () {
   if (!window.electronAPI?.getProviders) return
   providersConfig.value = await window.electronAPI.getProviders()
-  if (!draftAgent.id && !draftAgent.providerId) {
+  if (!draftAgent.id && !draftAgent.providerId && !draftModified.value) {
     const defaults = getDefaultProviderSelection()
     draftAgent.providerId = defaults.providerId
     draftAgent.modelId = defaults.modelId
+    rememberDraft()
   }
-  pruneAgentSelections()
 }
 
 async function loadSkillsCatalog () {
   if (!window.electronAPI?.listSkills) return
   skills.value = await window.electronAPI.listSkills()
-  pruneAgentSelections()
 }
 
 async function loadToolCatalog () {
   if (!window.electronAPI?.listAgentToolDefinitions) return
   agentTools.value = await window.electronAPI.listAgentToolDefinitions()
-  pruneAgentSelections()
 }
 
-async function loadAll () {
-  await Promise.all([
-    loadProvidersCatalog(),
-    loadSkillsCatalog(),
-    loadToolCatalog(),
-    loadAgents(),
-    loadGroups(),
-    loadBindings(),
-    discoverLocalAgents()
-  ])
+async function loadPage (entity?: WorkspaceEntity) {
+  const tasks: Promise<void>[] = []
+  if (!entity || entity === 'agent') tasks.push(loadAgents())
+  if (section !== 'agents' && (!entity || entity === 'group')) tasks.push(loadGroups())
+  if (section === 'bindings') {
+    if (!entity || entity === 'binding') tasks.push(loadBindings())
+    if (!entity) tasks.push(loadConnectors())
+  }
+  if (section === 'agents' && !entity) {
+    tasks.push(loadProvidersCatalog(), loadSkillsCatalog(), loadToolCatalog())
+  }
+  const results = await Promise.allSettled(tasks)
+  const failure = results.find(result => result.status === 'rejected')
+  if (failure) throw failure.reason
 }
 
-async function reloadAgentWorkspaceEntities (entity?: 'agent' | 'group' | 'binding') {
-  if (entity === 'agent') {
-    await Promise.all([loadAgents(), loadGroups(), loadBindings()])
-    return
-  }
-
-  if (entity === 'group') {
-    await Promise.all([loadGroups(), loadBindings()])
-    return
-  }
-
-  if (entity === 'binding') {
-    await loadBindings()
-    return
-  }
-
-  await Promise.all([loadAgents(), loadGroups(), loadBindings()])
+function reportLoadError (error: unknown) {
+  setStatus(error instanceof Error ? error.message : String(error))
 }
 
-async function saveAgent () {
+async function saveAgent (chat = false) {
+  if (!draftAgent.name.trim()) {
+    setStatus(t('settings.agentWorkspace.nameRequired'))
+    return
+  }
+  if (chat && draftAgent.id && !agentModified.value) {
+    emit('start-chat', draftAgent.id)
+    return
+  }
   if (!window.electronAPI?.saveAgent) return
   const saved = await window.electronAPI.saveAgent({
     id: draftAgent.id || undefined,
-    name: draftAgent.name,
+    name: draftAgent.name.trim(),
     icon: draftAgent.icon.trim() || undefined,
     description: draftAgent.description,
     systemPrompt: draftAgent.systemPrompt,
@@ -510,8 +636,13 @@ async function saveAgent () {
       requireMention: draftAgent.autoReplyRequireMention
     }
   })
-  await loadAgents()
   loadAgentIntoDraft(saved)
+  query.value = ''
+  if (chat) {
+    emit('start-chat', saved.id)
+    return
+  }
+  await loadAgents()
   setStatus(t('settings.agentWorkspace.agentSaved', { name: saved.name }))
 }
 
@@ -522,26 +653,36 @@ async function removeAgent () {
     setStatus(t('settings.agentWorkspace.agentDeleteBlocked'))
     return
   }
-  resetAgentDraft()
   await loadAgents()
+  query.value = ''
+  selectInitialAgent()
   setStatus(t('settings.agentWorkspace.agentDeleted'))
 }
 
 async function saveGroup () {
+  if (!draftGroup.name.trim()) {
+    setStatus(t('settings.agentWorkspace.groupNameRequired'))
+    return
+  }
+  if (![draftGroup.maxRounds, draftGroup.maxParallelWorkers].every(n => Number.isInteger(n) && n >= 1 && n <= 5)) {
+    setStatus(t('settings.agentWorkspace.groupLimits'))
+    return
+  }
   if (!window.electronAPI?.saveAgentGroup) return
   const saved = await window.electronAPI.saveAgentGroup({
     id: draftGroup.id || undefined,
-    name: draftGroup.name,
+    name: draftGroup.name.trim(),
     icon: draftGroup.icon.trim() || undefined,
-    description: draftGroup.description || undefined,
+    description: draftGroup.description.trim(),
     coordinatorAgentId: draftGroup.coordinatorAgentId,
     memberAgentIds: [...draftGroup.memberAgentIds],
     maxRounds: draftGroup.maxRounds,
     maxParallelWorkers: draftGroup.maxParallelWorkers,
     sharedMemoryScopes: [...draftGroup.sharedMemoryScopes]
   })
-  await loadGroups()
+  query.value = ''
   loadGroupIntoDraft(saved)
+  await loadGroups()
   setStatus(t('settings.agentWorkspace.groupSaved', { name: saved.name }))
 }
 
@@ -552,8 +693,9 @@ async function removeGroup () {
       setStatus(t('settings.agentWorkspace.groupDeleteFailed'))
       return
     }
-    resetGroupDraft()
     await loadGroups()
+    loadGroupIntoDraft(groups.value[0])
+    query.value = ''
     setStatus(t('settings.agentWorkspace.groupDeleted'))
   } catch (error) {
     setStatus(error instanceof Error ? error.message : t('settings.agentWorkspace.groupDeleteFailed'))
@@ -561,12 +703,16 @@ async function removeGroup () {
 }
 
 async function saveBinding () {
+  if (!draftBinding.externalChannelId.trim()) {
+    setStatus(t('settings.agentWorkspace.channelRequired'))
+    return
+  }
   if (!window.electronAPI?.saveChannelBinding) return
   const saved = await window.electronAPI.saveChannelBinding({
     id: draftBinding.id || undefined,
     connectorType: draftBinding.connectorType,
     name: draftBinding.name || undefined,
-    externalChannelId: draftBinding.externalChannelId,
+    externalChannelId: draftBinding.externalChannelId.trim(),
     externalThreadId: draftBinding.externalThreadId || undefined,
     boundConversationId: draftBinding.boundConversationId || undefined,
     boundGroupId: draftBinding.boundGroupId || undefined,
@@ -582,8 +728,9 @@ async function saveBinding () {
     autoReply: draftBinding.autoReply,
     requireApprovalForRiskyTools: draftBinding.requireApprovalForRiskyTools
   })
-  await loadBindings()
+  query.value = ''
   loadBindingIntoDraft(saved)
+  await loadBindings()
   setStatus(t('settings.agentWorkspace.bindingSaved', { channel: saved.externalChannelId }))
 }
 
@@ -594,20 +741,24 @@ async function removeBinding () {
     setStatus(t('settings.agentWorkspace.bindingDeleteFailed'))
     return
   }
-  resetBindingDraft()
   await loadBindings()
+  loadBindingIntoDraft(bindings.value[0])
+  query.value = ''
   setStatus(t('settings.agentWorkspace.bindingDeleted'))
 }
 
 async function testBindingReply () {
-  if (!draftBinding.id || !window.electronAPI?.testChannelBinding || bindingTest.running) return
+  if (!draftBinding.id || !window.electronAPI?.testChannelBinding || bindingTest.running || draftModified.value) return
+  const id = draftBinding.id
   bindingTest.running = true
   bindingTest.result = ''
   try {
-    const result = await window.electronAPI.testChannelBinding(draftBinding.id, bindingTest.text)
+    const result = await window.electronAPI.testChannelBinding(id, bindingTest.text)
+    if (id !== draftBinding.id) return
     bindingTest.result = result.reply || t('settings.agentWorkspace.noReplyGenerated')
     setStatus(t('settings.agentWorkspace.bindingTestDone'))
   } catch (error) {
+    if (id !== draftBinding.id) return
     bindingTest.result = t('settings.agentWorkspace.bindingTestFailedWithMessage', { message: (error as Error).message })
     setStatus(t('settings.agentWorkspace.bindingTestFailed'))
   } finally {
@@ -616,231 +767,282 @@ async function testBindingReply () {
 }
 
 
-onMounted(() => {
-  void loadAll()
+function selectInitialAgent () {
+  const first = agents.value.find(agent => agent.id !== 'agent_default')
+  if (first) loadAgentIntoDraft(first)
+  else {
+    resetAgentDraft()
+    showBuilder.value = true
+  }
+}
 
-  if (window.electronAPI?.onProvidersChanged) {
+onMounted(() => {
+  void runAction(loadPage).then(() => {
+    if (section === 'agents' && !showBuilder.value) selectInitialAgent()
+    if (section === 'groups') loadGroupIntoDraft(groups.value[0])
+    if (section === 'bindings') loadBindingIntoDraft(bindings.value[0])
+    loading.value = false
+  })
+
+  if (section === 'agents' && window.electronAPI?.onProvidersChanged) {
     providerChangeCleanup = window.electronAPI.onProvidersChanged(() => {
-      void loadProvidersCatalog()
+      void loadProvidersCatalog().catch(reportLoadError)
     })
   }
 
-  if (window.electronAPI?.onSkillsChanged) {
+  if (section === 'agents' && window.electronAPI?.onSkillsChanged) {
     skillsChangeCleanup = window.electronAPI.onSkillsChanged(() => {
-      void loadSkillsCatalog()
+      void loadSkillsCatalog().catch(reportLoadError)
     })
   }
 
   if (window.electronAPI?.onAgentWorkspaceChanged) {
     workspaceChangeCleanup = window.electronAPI.onAgentWorkspaceChanged((event) => {
-      void reloadAgentWorkspaceEntities(event.entity)
+      void loadPage(event.entity).catch(reportLoadError)
     })
   }
 
 })
 
 onUnmounted(() => {
+  clearTimeout(statusTimeout)
   providerChangeCleanup?.()
   skillsChangeCleanup?.()
   workspaceChangeCleanup?.()
 })
 
-watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
-  if (!nextProviderId || nextProviderId === previousProviderId) return
-  syncDraftAgentModel(true)
-})
+if (section === 'agents') {
+  // Apply a provider's default before loadAgentIntoDraft restores the saved model.
+  watch(() => draftAgent.providerId, () => {
+    if (!draftIsLocalAgent.value) draftAgent.modelId = selectedProvider.value?.activeModel || ''
+  }, { flush: 'sync' })
+} else if (section === 'groups') {
+  watch(() => draftGroup.id, () => {
+    localSessionAgentId.value = ''
+    localSessionWorkspace.value = ''
+  })
+  watch(localSessionWorkspace, () => {
+    localSessionId.value = ''
+    localSessions.value = []
+  })
+} else {
+  watch(() => draftBinding.id, () => {
+    bindingTest.text = t('settings.agentWorkspace.bindingTestDefaultText')
+  })
+}
 
 </script>
 
 <template>
-  <div class="workspace-panel">
+  <div class="workspace-panel" :data-section="section" :aria-busy="busy">
     <div class="panel-header">
-      <div>
-        <h2>{{ $t('settings.agentWorkspace.title') }}</h2>
-        <p>{{ $t('settings.agentWorkspace.description') }}</p>
-      </div>
-      <span v-if="statusMessage" class="status-chip">{{ statusMessage }}</span>
-    </div>
-
-    <div class="tab-strip">
-      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'agents' }]" @click="activeTab = 'agents'">Agent</UiButton>
-      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'groups' }]" @click="activeTab = 'groups'">{{ $t('settings.agentWorkspace.tabGroups') }}</UiButton>
-      <UiButton variant="ghost" size="row" :class="['tab-btn', { active: activeTab === 'bindings' }]" @click="activeTab = 'bindings'">{{ $t('settings.agentWorkspace.tabBindings') }}</UiButton>
-    </div>
-
-    <div v-if="activeTab === 'agents'" class="workspace-grid">
-      <aside class="list-panel">
-        <div class="list-toolbar">
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadAgentIntoDraft(null)">{{ $t('settings.agentWorkspace.newAgent') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadAgents">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
-        </div>
-        <UiButton variant="ghost" size="row"
-          v-for="agent in agents"
-          :key="agent.id"
-          :class="['list-item', { active: draftAgent.id === agent.id }]"
-          @click="loadAgentIntoDraft(agent)"
-        >
-          <div class="list-item-main">
-            <span class="list-item-icon"><UiIconText :text="agent.icon || 'svg:bot'" /></span>
-            <div>
-              <strong>{{ agent.name }}</strong>
-              <span>{{ agent.description || $t('settings.agentWorkspace.noDescription') }}</span>
-            </div>
-          </div>
+      <h2>{{ $t(page.title) }}</h2>
+      <div v-if="!loading" class="header-actions">
+        <UiButton variant="ghost" size="icon-sm" :title="$t('settings.agentWorkspace.refresh')"
+          :aria-label="$t('settings.agentWorkspace.refresh')" :disabled="busy"
+          @click="runAction(loadPage)">
+          <UiIcon name="refresh" />
         </UiButton>
+        <UiButton v-if="showBuilder && agents.length" variant="secondary"
+          size="sm" :disabled="busy" @click="canLeave() && loadAgentIntoDraft(agents.find(agent => agent.id === draftAgent.id) || agents[0])">
+          <UiIcon name="arrow-left" />{{ $t('settings.agentWorkspace.viewAgents') }}
+        </UiButton>
+        <UiButton v-else-if="currentDraft.id" variant="default" size="sm"
+          :class="{ 'new-agent-btn': section === 'agents' }" :disabled="busy" @click="createEntry">
+          <UiIcon :name="section === 'agents' ? 'sparkles' : 'pencil'" />{{ $t(page.create) }}
+        </UiButton>
+      </div>
+    </div>
+
+    <p v-if="statusMessage" class="workspace-status" role="status">{{ statusMessage }}</p>
+    <p v-if="loading" role="status">{{ $t('common.loading') }}</p>
+    <div v-else class="workspace-grid" :class="{ 'has-entries': entries.length }" :inert="busy">
+      <aside v-if="entries.length" class="list-panel">
+        <UiInput v-if="entries.length > 4 || query" v-model="query" variant="search"
+          :placeholder="$t('settings.agentWorkspace.searchItems')" :aria-label="$t('settings.agentWorkspace.searchItems')" />
+        <div class="entry-list">
+          <UiButton v-for="entry in visibleEntries" :key="entry.id" variant="ghost" size="row"
+            class="list-item" :class="{ active: entry.active }" :aria-pressed="entry.active"
+            :title="entry.name + ' · ' + entry.description" @click="!entry.active && entry.select()">
+            <AgentAvatar :icon="entry.icon" />
+            <span class="list-item-copy">
+              <strong>{{ entry.name }}</strong>
+              <span>{{ entry.description }}</span>
+            </span>
+          </UiButton>
+          <p v-if="!visibleEntries.length" class="empty-search">{{ $t('settings.agentWorkspace.emptySearch') }}</p>
+        </div>
       </aside>
+      <div v-if="entries.length" class="compact-list">
+        <UiNativeSelect as-child>
+          <select :aria-label="$t(page.title)" :value="entries.find(entry => entry.active)?.id || ''" @change="changeEntry">
+            <option value="" disabled>{{ $t(page.create) }}</option>
+            <option v-for="entry in entries" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
+          </select>
+        </UiNativeSelect>
+      </div>
 
-      <section class="editor-panel">
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.name') }}</span>
-            <UiInput as-child><input v-model="draftAgent.name" class="input" :placeholder="$t('settings.agentWorkspace.agentNamePlaceholder')"></UiInput>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.icon') }}</span>
-            <UiIconPicker v-model="draftAgent.icon" />
-          </label>
-        </div>
-
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.reasoningStrength') }}</span>
-            <UiNativeSelect as-child><select v-model="draftAgent.reasoningStrength" class="input">
-              <option value="none">none</option>
-              <option value="minimal">minimal</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="xhigh">xhigh</option>
-              <option value="max">max</option>
-              <option value="ultra">ultra</option>
-            </select></UiNativeSelect>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.modelProvider') }}</span>
-            <UiNativeSelect as-child><select v-model="draftAgent.providerId" class="input" :disabled="draftIsLocalAgent">
-              <option v-if="draftIsLocalAgent" value="local-cli">{{ $t('settings.agentWorkspace.localAgents') }}</option>
-              <option value="">{{ $t('settings.agentWorkspace.selectProvider') }}</option>
-              <option v-for="provider in languageProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
-            </select></UiNativeSelect>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.model') }}</span>
-            <UiNativeSelect as-child><select v-model="draftAgent.modelId" class="input" :disabled="!draftAgent.providerId || draftIsLocalAgent">
-              <option v-if="draftIsLocalAgent" :value="draftAgent.modelId">{{ draftAgent.modelId }}</option>
-              <option value="">{{ $t('settings.agentWorkspace.selectModel') }}</option>
-              <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
-            </select></UiNativeSelect>
-          </label>
-        </div>
-
-        <label>
-          <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
-          <UiInput as-child><input v-model="draftAgent.description" class="input" :placeholder="$t('settings.agentWorkspace.agentDescriptionPlaceholder')"></UiInput>
-        </label>
-
-        <label>
-          <span>{{ $t('settings.agentWorkspace.systemPrompt') }}</span>
-          <UiTextarea as-child><textarea v-model="draftAgent.systemPrompt" class="textarea" rows="8" :placeholder="$t('settings.agentWorkspace.systemPromptPlaceholder')"></textarea></UiTextarea>
-        </label>
-
-        <div class="form-grid three-col multi-select-grid">
-          <MultiSelectDropdown
-            v-model="draftAgent.skillIds"
-            :label="$t('settings.agentWorkspace.defaultSkills')"
-            :placeholder="$t('settings.agentWorkspace.selectSkills')"
-            :search-placeholder="$t('settings.agentWorkspace.searchSkill')"
-            :empty-text="$t('settings.agentWorkspace.noInstalledSkills')"
-            :options="skillOptions"
-          />
-          <MultiSelectDropdown
-            v-model="draftAgent.allowedTools"
-            :label="$t('settings.agentWorkspace.allowedTools')"
-            :placeholder="$t('settings.agentWorkspace.emptyMeansUnlimited')"
-            :search-placeholder="$t('settings.agentWorkspace.searchTool')"
-            :empty-text="$t('settings.agentWorkspace.noTools')"
-            :options="toolOptions"
-          />
-          <MultiSelectDropdown
-            v-model="draftAgent.deniedTools"
-            :label="$t('settings.agentWorkspace.deniedTools')"
-            :placeholder="$t('settings.agentWorkspace.selectDisabledTools')"
-            :search-placeholder="$t('settings.agentWorkspace.searchTool')"
-            :empty-text="$t('settings.agentWorkspace.noTools')"
-            :options="toolOptions"
-          />
-        </div>
-
-        <div class="check-grid">
-          <div>
-            <h3>{{ $t('settings.agentWorkspace.memoryScopes') }}</h3>
-            <label v-for="scope in ['user', 'agent', 'project', 'group', 'channel']" :key="scope" class="check-row">
-              <UiCheckbox as-child><input
-                :checked="draftAgent.memoryScopes.includes(scope as AgentMemoryScope)"
-                type="checkbox"
-                @change="draftAgent.memoryScopes = toggleStringValue(draftAgent.memoryScopes, scope as AgentMemoryScope)"
-              ></UiCheckbox>
-              <span>{{ scope }}</span>
+      <AgentBuilder v-if="showBuilder" v-model="brief"
+        :selection="getDefaultProviderSelection()" @edit="editBlueprint" />
+      <section v-else-if="section === 'agents'" :key="'Agent-' + draftAgent.id" class="editor-panel agent-editor">
+        <div class="editor-fields">
+          <div class="editor-title">
+            <UiButton v-if="!draftAgent.id" variant="ghost" size="sm" class="builder-back"
+              @click="createEntry">
+              <UiIcon name="arrow-left" />{{ $t('settings.agentWorkspace.backToBuilder') }}
+            </UiButton>
+            <template v-else>
+              <h3>{{ draftAgent.name }}</h3>
+              <UiButton v-if="!draftIsLocalAgent" variant="ghost" size="sm" @click="duplicateAgent">
+                <UiIcon name="copy" />{{ $t('settings.agentWorkspace.copyAgent') }}
+              </UiButton>
+            </template>
+          </div>
+          <div class="identity-fields">
+            <div class="icon-field">
+              <span>{{ $t('settings.agentWorkspace.icon') }}</span>
+              <UiIconPicker v-model="draftAgent.icon" />
+            </div>
+            <label class="agent-name">
+              <span>{{ $t('settings.agentWorkspace.name') }}</span>
+              <UiInput v-model="draftAgent.name" required :placeholder="$t('settings.agentWorkspace.agentNamePlaceholder')" />
             </label>
           </div>
+          <label>
+            <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
+            <UiInput v-model="draftAgent.description" :placeholder="$t('settings.agentWorkspace.agentDescriptionPlaceholder')" />
+          </label>
+          <label class="agent-prompt">
+            <span>{{ $t('settings.agentWorkspace.systemPrompt') }}</span>
+            <UiTextarea v-model="draftAgent.systemPrompt" rows="6" :placeholder="$t('settings.agentWorkspace.systemPromptPlaceholder')" />
+          </label>
 
-          <div>
-            <h3>{{ $t('settings.agentWorkspace.memoryWritePolicy') }}</h3>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowUserTraits" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepUserTraits') }}</span></label>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowAgentSkills" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepAgentSkills') }}</span></label>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowSteps" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepImportantSteps') }}</span></label>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowKnowledge" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepKnowledge') }}</span></label>
-          </div>
+          <details class="agent-advanced">
+            <summary>
+              <UiIcon name="settings" />
+              {{ $t('settings.agentWorkspace.advanced') }}
+              <span>{{ draftAgent.modelId || $t('settings.agentWorkspace.defaultModel') }}</span>
+              <UiIcon name="chevron-right" class="disclosure-icon" />
+            </summary>
+            <div class="advanced-fields">
+              <h3>{{ $t('settings.agentWorkspace.modelSettings') }}</h3>
+              <div class="form-grid three-col">
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.reasoningStrength') }}</span>
+                  <UiNativeSelect as-child><select v-model="draftAgent.reasoningStrength" class="input">
+                    <option v-for="(key, value) in reasoningOptions" :key="value" :value="value">{{ $t(key) }}</option>
+                  </select></UiNativeSelect>
+                </label>
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.modelProvider') }}</span>
+                  <UiNativeSelect as-child><select v-model="draftAgent.providerId" class="input" :disabled="draftIsLocalAgent">
+                    <option v-if="draftIsLocalAgent" value="local-cli">{{ $t('settings.agentWorkspace.localAgents') }}</option>
+                    <option v-else-if="draftAgent.providerId && !selectedProvider" :value="draftAgent.providerId">{{ draftAgent.providerId }}</option>
+                    <option value="">{{ $t('settings.agentWorkspace.selectProvider') }}</option>
+                    <option v-for="provider in languageProviders" :key="provider.id" :value="provider.id">{{ provider.name }}</option>
+                  </select></UiNativeSelect>
+                </label>
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.model') }}</span>
+                  <UiNativeSelect as-child><select v-model="draftAgent.modelId" class="input" :disabled="!draftAgent.providerId || draftIsLocalAgent">
+                    <option v-if="draftAgent.modelId && !availableModels.includes(draftAgent.modelId)" :value="draftAgent.modelId">{{ draftAgent.modelId }}</option>
+                    <option value="">{{ $t('settings.agentWorkspace.selectModel') }}</option>
+                    <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
+                  </select></UiNativeSelect>
+                </label>
+              </div>
+              <h3>{{ $t('settings.agentWorkspace.accessSettings') }}</h3>
+              <div class="form-grid three-col multi-select-grid">
+                <MultiSelectDropdown
+                  v-model="draftAgent.skillIds"
+                  :label="$t('settings.agentWorkspace.defaultSkills')"
+                  :placeholder="$t('settings.agentWorkspace.selectSkills')"
+                  :search-placeholder="$t('settings.agentWorkspace.searchSkill')"
+                  :empty-text="$t('settings.agentWorkspace.noInstalledSkills')"
+                  :options="skillOptions"
+                />
+                <MultiSelectDropdown
+                  v-model="draftAgent.allowedTools"
+                  :label="$t('settings.agentWorkspace.allowedTools')"
+                  :placeholder="$t('settings.agentWorkspace.emptyMeansUnlimited')"
+                  :search-placeholder="$t('settings.agentWorkspace.searchTool')"
+                  :empty-text="$t('settings.agentWorkspace.noTools')"
+                  :options="toolOptions"
+                />
+                <MultiSelectDropdown
+                  v-model="draftAgent.deniedTools"
+                  :label="$t('settings.agentWorkspace.deniedTools')"
+                  :placeholder="$t('settings.agentWorkspace.selectDisabledTools')"
+                  :search-placeholder="$t('settings.agentWorkspace.searchTool')"
+                  :empty-text="$t('settings.agentWorkspace.noTools')"
+                  :options="toolOptions"
+                />
+              </div>
+              <h3>{{ $t('settings.agentWorkspace.memorySettings') }}</h3>
+              <div class="check-grid">
+                <div>
+                  <h3>{{ $t('settings.agentWorkspace.memoryScopes') }}</h3>
+                  <label v-for="scope in ['user', 'agent', 'project', 'group', 'channel']" :key="scope" class="check-row">
+                    <UiCheckbox as-child><input
+                      :checked="draftAgent.memoryScopes.includes(scope as AgentMemoryScope)"
+                      type="checkbox"
+                      @change="draftAgent.memoryScopes = toggleStringValue(draftAgent.memoryScopes, scope as AgentMemoryScope)"
+                    ></UiCheckbox>
+                    <span>{{ $t(scopeLabels[scope as AgentMemoryScope]) }}</span>
+                  </label>
+                </div>
 
-          <div>
-            <h3>{{ $t('settings.agentWorkspace.autoReply') }}</h3>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyEnabled" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.enableAutoReply') }}</span></label>
-            <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyRequireMention" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireMention') }}</span></label>
-          </div>
+                <div>
+                  <h3>{{ $t('settings.agentWorkspace.memoryWritePolicy') }}</h3>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowUserTraits" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepUserTraits') }}</span></label>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowAgentSkills" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepAgentSkills') }}</span></label>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowSteps" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepImportantSteps') }}</span></label>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.allowKnowledge" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.keepKnowledge') }}</span></label>
+                </div>
+
+                <div>
+                  <h3>{{ $t('settings.agentWorkspace.autoReply') }}</h3>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyEnabled" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.enableAutoReply') }}</span></label>
+                  <label class="check-row"><UiCheckbox as-child><input v-model="draftAgent.autoReplyRequireMention" :disabled="!draftAgent.autoReplyEnabled" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireMention') }}</span></label>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
-
         <div class="action-row">
-          <UiButton variant="default" size="sm" class="primary-btn" @click="saveAgent">{{ $t('settings.agentWorkspace.saveAgent') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeAgent" :disabled="!draftAgent.id">{{ $t('settings.agentWorkspace.deleteAgent') }}</UiButton>
+          <UiButton v-if="draftAgent.id && draftAgent.id !== 'agent_default'" variant="ghost" size="icon-sm"
+            class="delete-btn" :title="$t('settings.agentWorkspace.deleteAgent')" :aria-label="$t('settings.agentWorkspace.deleteAgent')"
+            @click="confirmRemoval = true"><UiIcon name="trash" /></UiButton>
+          <UiButton variant="secondary" size="sm" class="save-chat-btn" :disabled="!draftAgent.name.trim()"
+            @click="runAction(() => saveAgent(true))">
+            <UiIcon name="message" />
+            {{ $t(draftAgent.id && !agentModified ? 'settings.agentWorkspace.startChat' : 'settings.agentWorkspace.saveAndChat') }}
+          </UiButton>
+          <UiButton variant="default" size="sm" class="save-agent-btn" :disabled="!draftAgent.name.trim()"
+            @click="runAction(saveAgent)">{{ $t('settings.agentWorkspace.saveAgent') }}</UiButton>
         </div>
       </section>
-    </div>
 
-    <div v-else-if="activeTab === 'groups'" class="workspace-grid">
-      <aside class="list-panel">
-        <div class="list-toolbar">
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadGroupIntoDraft(null)">{{ $t('settings.agentWorkspace.newGroup') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadGroups">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
-        </div>
-        <UiButton variant="ghost" size="row"
-          v-for="group in groups"
-          :key="group.id"
-          :class="['list-item', { active: draftGroup.id === group.id }]"
-          @click="loadGroupIntoDraft(group)"
-        >
-          <div class="list-item-main">
-            <span class="list-item-icon group"><UiIconText :text="group.icon || 'svg:users'" /></span>
-            <div>
-              <strong>{{ group.name }}</strong>
-              <span>{{ group.description || $t('settings.agentWorkspace.noDescription') }}</span>
-            </div>
+      <section v-else-if="section === 'groups'" :key="'Group-' + draftGroup.id" class="editor-panel group-editor">
+        <div class="editor-fields">
+          <div v-if="!draftGroup.id" class="new-entry-intro">
+            <h3>{{ $t(page.create) }}</h3>
+            <p>{{ $t('settings.agentWorkspace.groupIntro') }}</p>
           </div>
-        </UiButton>
-      </aside>
-
-      <section class="editor-panel">
-        <div class="form-grid two-col">
+          <div class="identity-fields">
+            <div class="icon-field">
+              <span>{{ $t('settings.agentWorkspace.icon') }}</span>
+              <UiIconPicker v-model="draftGroup.icon" />
+            </div>
+            <label>
+              <span>{{ $t('settings.agentWorkspace.groupName') }}</span>
+              <UiInput v-model="draftGroup.name" required :placeholder="$t('settings.agentWorkspace.groupNamePlaceholder')" />
+            </label>
+          </div>
           <label>
-            <span>{{ $t('settings.agentWorkspace.groupName') }}</span>
-            <UiInput as-child><input v-model="draftGroup.name" class="input" :placeholder="$t('settings.agentWorkspace.groupNamePlaceholder')"></UiInput>
+            <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
+            <UiInput v-model="draftGroup.description" :placeholder="$t('settings.agentWorkspace.groupDescriptionPlaceholder')" />
           </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.icon') }}</span>
-            <UiIconPicker v-model="draftGroup.icon" />
-          </label>
-        </div>
-
-        <div class="form-grid two-col">
           <label>
             <span>{{ $t('settings.agentWorkspace.roomDefaultReplyAgent') }}</span>
             <UiNativeSelect as-child><select v-model="draftGroup.coordinatorAgentId" class="input">
@@ -848,227 +1050,230 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
               <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
             </select></UiNativeSelect>
           </label>
-        </div>
-
-        <label>
-          <span>{{ $t('settings.agentWorkspace.descriptionLabel') }}</span>
-          <UiInput as-child><input v-model="draftGroup.description" class="input" :placeholder="$t('settings.agentWorkspace.groupDescriptionPlaceholder')"></UiInput>
-        </label>
-
-        <section class="local-agent-card">
-          <div class="local-agent-head">
-            <div>
-              <h3>{{ $t('settings.agentWorkspace.localAgents') }}</h3>
-              <p>{{ $t('settings.agentWorkspace.localAgentsHint') }}</p>
+          <div v-if="agents.length" class="group-members">
+            <h3>{{ $t('settings.agentWorkspace.members') }} · {{ draftGroup.memberAgentIds.length }}</h3>
+            <div class="member-list">
+              <label v-for="agent in agents" :key="agent.id" class="check-row" :title="agent.name">
+                <UiCheckbox as-child><input v-model="draftGroup.memberAgentIds" type="checkbox" :value="agent.id"></UiCheckbox>
+                <UiIcon :name="agent.icon || 'bot'" />
+                <span>{{ agent.name }}</span>
+              </label>
             </div>
-            <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localAgentsLoading" @click="discoverLocalAgents">{{ $t('settings.agentWorkspace.discoverLocalAgents') }}</UiButton>
           </div>
-          <div v-for="agent in localAgents" :key="agent.agentId" class="local-agent-row">
-            <div>
-              <strong>{{ agent.name }}</strong>
-              <span>{{ agent.available ? (agent.version || $t('settings.agentWorkspace.localAgentAvailable')) : $t('settings.agentWorkspace.localAgentNotFound') }}</span>
-              <code v-if="agent.executablePath">{{ agent.executablePath }}</code>
+          <details v-if="draftGroup.id" class="agent-advanced" @toggle="onLocalAgentsToggle">
+            <summary>
+              <UiIcon name="laptop" />
+              {{ $t('settings.agentWorkspace.localAgents') }}
+              <UiIcon name="chevron-right" class="disclosure-icon" />
+            </summary>
+            <div class="local-agent-card">
+              <div class="local-agent-head">
+                <div>
+                  <p>{{ $t('settings.agentWorkspace.localAgentsHint') }}</p>
+                </div>
+                <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localAgentsLoading" @click="discoverLocalAgents">{{ $t('settings.agentWorkspace.discoverLocalAgents') }}</UiButton>
+              </div>
+              <div v-for="agent in localAgents" :key="agent.agentId" class="local-agent-row">
+                <div>
+                  <strong>{{ agent.name }}</strong>
+                  <span>{{ agent.available ? (agent.version || $t('settings.agentWorkspace.localAgentAvailable')) : $t('settings.agentWorkspace.localAgentNotFound') }}</span>
+                  <code v-if="agent.executablePath">{{ agent.executablePath }}</code>
+                </div>
+                <div class="local-agent-actions">
+                  <UiButton variant="ghost" size="sm" v-if="agent.available && agent.supportsSessionDiscovery" class="ghost-btn small" type="button" :disabled="!draftGroup.id || localSessionsLoading" @click="discoverSessionsForAgent(agent.agentId)">{{ $t('settings.agentWorkspace.findLocalSessions') }}</UiButton>
+                  <UiButton variant="ghost" size="sm"
+                    class="ghost-btn small"
+                    type="button"
+                    :disabled="!agent.available || !draftGroup.id || draftGroup.memberAgentIds.includes(agent.agentId)"
+                    @click="runAction(() => joinLocalAgent(agent.agentId))"
+                  >
+                    {{ draftGroup.memberAgentIds.includes(agent.agentId) ? $t('settings.agentWorkspace.localAgentInGroup') : $t('settings.agentWorkspace.addLocalAgent') }}
+                  </UiButton>
+                </div>
+              </div>
+              <div v-if="localSessionAgentId" class="local-session-picker">
+                <strong>{{ $t('settings.agentWorkspace.resumeLocalSession') }}</strong>
+                <div class="local-session-actions">
+                  <UiInput as-child><input v-model="localSessionWorkspace" class="input" type="text" :placeholder="$t('settings.agentWorkspace.localSessionWorkspacePlaceholder')"></UiInput>
+                  <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" @click="pickLocalSessionWorkspace">{{ $t('settings.agentWorkspace.chooseLocalSessionWorkspace') }}</UiButton>
+                </div>
+                <div class="local-session-actions">
+                  <UiNativeSelect as-child><select v-model="localSessionId" class="input" :disabled="localSessionsLoading">
+                    <option value="">{{ $t('settings.agentWorkspace.selectLocalSession') }}</option>
+                    <option v-for="session in localSessions" :key="`${session.agentId}:${session.sessionId}`" :value="session.sessionId">{{ session.title }} · {{ session.sessionId }}</option>
+                  </select></UiNativeSelect>
+                  <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localSessionsLoading" @click="discoverSessionsForAgent(localSessionAgentId)">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
+                  <UiButton variant="default" size="sm" class="primary-btn" type="button" :disabled="!localSessionId || !localSessionWorkspace.trim()" @click="runAction(resumeLocalSession)">{{ $t('settings.agentWorkspace.resumeAndJoin') }}</UiButton>
+                </div>
+              </div>
             </div>
-            <div class="local-agent-actions">
-              <UiButton variant="ghost" size="sm" v-if="agent.available && agent.supportsSessionDiscovery" class="ghost-btn small" type="button" :disabled="!draftGroup.id || localSessionsLoading" @click="discoverSessionsForAgent(agent.agentId)">{{ $t('settings.agentWorkspace.findLocalSessions') }}</UiButton>
-              <UiButton variant="ghost" size="sm"
-                class="ghost-btn small"
-                type="button"
-                :disabled="!agent.available || !draftGroup.id || draftGroup.memberAgentIds.includes(agent.agentId)"
-                @click="joinLocalAgent(agent.agentId)"
-              >
-                {{ draftGroup.memberAgentIds.includes(agent.agentId) ? $t('settings.agentWorkspace.localAgentInGroup') : $t('settings.agentWorkspace.addLocalAgent') }}
+          </details>
+          <details class="agent-advanced">
+            <summary>
+              <UiIcon name="settings" />
+              {{ $t('settings.agentWorkspace.advanced') }}
+              <UiIcon name="chevron-right" class="disclosure-icon" />
+            </summary>
+            <div class="advanced-fields">
+              <div class="form-grid two-col">
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.maxRounds') }}</span>
+                  <UiInput as-child><input v-model.number="draftGroup.maxRounds" class="input" min="1" max="5" type="number"></UiInput>
+                </label>
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.maxParallelWorkers') }}</span>
+                  <UiInput as-child><input v-model.number="draftGroup.maxParallelWorkers" class="input" min="1" max="5" type="number"></UiInput>
+                </label>
+              </div>
+              <h3>{{ $t('settings.agentWorkspace.sharedMemoryScopes') }}</h3>
+              <div class="check-grid">
+                <label v-for="scope in ['group', 'project', 'channel']" :key="scope" class="check-row">
+                  <UiCheckbox as-child><input v-model="draftGroup.sharedMemoryScopes" type="checkbox" :value="scope"></UiCheckbox>
+                  <span>{{ $t(scopeLabels[scope as AgentMemoryScope]) }}</span>
+                </label>
+              </div>
+            </div>
+          </details>
+        </div>
+        <div class="action-row">
+          <UiButton v-if="draftGroup.id" variant="ghost" size="sm" class="delete-btn" @click="confirmRemoval = true">
+            <UiIcon name="trash" />{{ $t('settings.agentWorkspace.deleteGroup') }}
+          </UiButton>
+          <UiButton variant="default" size="sm" class="save-group-btn" :disabled="!draftGroup.name.trim()" @click="runAction(saveGroup)">
+            {{ $t('settings.agentWorkspace.saveGroup') }}
+          </UiButton>
+        </div>
+      </section>
+
+      <section v-else :key="'Binding-' + draftBinding.id" class="editor-panel binding-editor">
+        <div class="editor-fields">
+          <div v-if="!draftBinding.id" class="new-entry-intro">
+            <h3>{{ $t(page.create) }}</h3>
+            <p>{{ $t('settings.agentWorkspace.bindingIntro') }}</p>
+          </div>
+          <div class="form-grid two-col">
+            <label>
+              <span>{{ $t('settings.agentWorkspace.connector') }}</span>
+              <UiNativeSelect as-child><select v-model="draftBinding.connectorType" class="input">
+                <option v-if="!selectedConnector" :value="draftBinding.connectorType">{{ draftBinding.connectorType }}</option>
+                <option v-for="connector in connectors" :key="connector.id" :value="connector.id">{{ connector.name }}</option>
+              </select></UiNativeSelect>
+            </label>
+            <label>
+              <span>{{ $t('settings.agentWorkspace.bindingName') }}</span>
+              <UiInput v-model="draftBinding.name" :placeholder="$t('settings.agentWorkspace.bindingNamePlaceholder')" />
+            </label>
+          </div>
+          <p v-if="selectedConnector" class="connector-description">{{ selectedConnector.description }}</p>
+          <div class="form-grid two-col">
+            <label>
+              <span>{{ $t('settings.agentWorkspace.externalChannelId') }}</span>
+              <UiInput v-model="draftBinding.externalChannelId" required :placeholder="$t('settings.agentWorkspace.required')" />
+            </label>
+            <label>
+              <span>{{ $t('settings.agentWorkspace.externalThreadId') }}</span>
+              <UiInput v-model="draftBinding.externalThreadId" :placeholder="$t('settings.agentWorkspace.optional')" />
+            </label>
+          </div>
+
+          <div v-if="selectedConnector?.credentialFields.length" class="form-grid two-col">
+            <label v-for="field in selectedConnector.credentialFields" :key="field.key">
+              <span>{{ field.label }}</span>
+              <UiInput as-child><input
+                v-model="draftBinding[field.key]"
+                class="input"
+                :type="field.secret ? 'password' : 'text'"
+                :autocomplete="field.secret ? 'new-password' : 'off'"
+                :placeholder="field.placeholder || $t('settings.agentWorkspace.optional')"
+              ></UiInput>
+            </label>
+          </div>
+          <div class="form-grid two-col">
+            <label>
+              <span>{{ $t('settings.agentWorkspace.defaultAgent') }}</span>
+              <UiNativeSelect as-child><select v-model="draftBinding.defaultAgentId" class="input">
+                <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
+                <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
+              </select></UiNativeSelect>
+            </label>
+            <label>
+              <span>{{ $t('settings.agentWorkspace.boundGroup') }}</span>
+              <UiNativeSelect as-child><select v-model="draftBinding.boundGroupId" class="input">
+                <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
+                <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
+              </select></UiNativeSelect>
+            </label>
+          </div>
+          <details class="agent-advanced">
+            <summary>
+              <UiIcon name="settings" />
+              {{ $t('settings.agentWorkspace.routingOptions') }}
+              <span>{{ $t(draftBinding.autoReply ? 'settings.agentWorkspace.autoReply' : 'settings.agentWorkspace.receiveOnly') }}</span>
+              <UiIcon name="chevron-right" class="disclosure-icon" />
+            </summary>
+            <div class="advanced-fields">
+              <label>
+                <span>{{ $t('settings.agentWorkspace.boundConversationId') }}</span>
+                <UiInput v-model="draftBinding.boundConversationId" :placeholder="$t('settings.agentWorkspace.optional')" />
+              </label>
+              <div class="form-grid two-col">
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.targetProjectId') }}</span>
+                  <UiInput v-model="draftBinding.targetProjectId" :placeholder="$t('settings.agentWorkspace.optional')" />
+                </label>
+                <label>
+                  <span>{{ $t('settings.agentWorkspace.botUserId') }}</span>
+                  <UiInput v-model="draftBinding.botUserId" :placeholder="$t('settings.agentWorkspace.botUserIdPlaceholder')" />
+                </label>
+              </div>
+              <label class="check-row">
+                <UiCheckbox as-child><input v-model="draftBinding.autoReply" type="checkbox"></UiCheckbox>
+                <span>{{ $t('settings.agentWorkspace.autoReply') }}</span>
+              </label>
+              <label class="check-row">
+                <UiCheckbox as-child><input v-model="draftBinding.requireApprovalForRiskyTools" type="checkbox"></UiCheckbox>
+                <span>{{ $t('settings.agentWorkspace.requireRiskyApproval') }}</span>
+              </label>
+            </div>
+          </details>
+          <details v-if="draftBinding.id" class="agent-advanced">
+            <summary>
+              <UiIcon name="link" />
+              {{ $t('settings.agentWorkspace.callbackUrls') }}
+              <UiIcon name="chevron-right" class="disclosure-icon" />
+            </summary>
+            <div class="binding-endpoint-list">
+              <code>{{ bindingWebhookUrl }}</code>
+              <code v-if="draftBinding.connectorType === 'custom'">{{ bindingOpenClawUrl }}</code>
+            </div>
+          </details>
+          <div v-if="draftBinding.id" class="binding-test-card">
+            <div class="binding-test-head">
+              <strong>{{ $t('settings.agentWorkspace.localTest') }}</strong>
+              <span>{{ $t(draftModified ? 'settings.agentWorkspace.saveBeforeTest' : 'settings.agentWorkspace.localTestHint') }}</span>
+            </div>
+            <div class="binding-test-row">
+              <UiInput v-model="bindingTest.text" :placeholder="$t('settings.agentWorkspace.bindingTestPlaceholder')" />
+              <UiButton variant="secondary" size="sm" type="button" :disabled="draftModified || bindingTest.running" @click="testBindingReply">
+                {{ bindingTest.running ? $t('settings.agentWorkspace.testing') : $t('settings.agentWorkspace.sendTest') }}
               </UiButton>
             </div>
+            <p v-if="bindingTest.result && !draftModified" class="binding-test-result" role="status">{{ bindingTest.result }}</p>
           </div>
-          <div v-if="localSessionAgentId" class="local-session-picker">
-            <strong>{{ $t('settings.agentWorkspace.resumeLocalSession') }}</strong>
-            <div class="local-session-actions">
-              <UiInput as-child><input v-model="localSessionWorkspace" class="input" type="text" :placeholder="$t('settings.agentWorkspace.localSessionWorkspacePlaceholder')"></UiInput>
-              <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" @click="pickLocalSessionWorkspace">{{ $t('settings.agentWorkspace.chooseLocalSessionWorkspace') }}</UiButton>
-            </div>
-            <div class="local-session-actions">
-              <UiNativeSelect as-child><select v-model="localSessionId" class="input" :disabled="localSessionsLoading">
-                <option value="">{{ $t('settings.agentWorkspace.selectLocalSession') }}</option>
-                <option v-for="session in localSessions" :key="`${session.agentId}:${session.sessionId}`" :value="session.sessionId">{{ session.title }} · {{ session.sessionId }}</option>
-              </select></UiNativeSelect>
-              <UiButton variant="ghost" size="sm" class="ghost-btn small" type="button" :disabled="localSessionsLoading" @click="discoverSessionsForAgent(localSessionAgentId)">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
-              <UiButton variant="default" size="sm" class="primary-btn" type="button" :disabled="!localSessionId || !localSessionWorkspace.trim()" @click="resumeLocalSession">{{ $t('settings.agentWorkspace.resumeAndJoin') }}</UiButton>
-            </div>
-          </div>
-        </section>
-
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.maxRounds') }}</span>
-            <UiInput as-child><input v-model.number="draftGroup.maxRounds" class="input" min="1" max="5" type="number"></UiInput>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.maxParallelWorkers') }}</span>
-            <UiInput as-child><input v-model.number="draftGroup.maxParallelWorkers" class="input" min="1" max="5" type="number"></UiInput>
-          </label>
         </div>
-
-        <div class="check-grid">
-          <div>
-            <h3>{{ $t('settings.agentWorkspace.members') }}</h3>
-            <label v-for="agent in agents" :key="agent.id" class="check-row">
-              <UiCheckbox as-child><input
-                :checked="draftGroup.memberAgentIds.includes(agent.id)"
-                type="checkbox"
-                @change="draftGroup.memberAgentIds = toggleStringValue(draftGroup.memberAgentIds, agent.id)"
-              ></UiCheckbox>
-              <span>{{ agent.name }}</span>
-            </label>
-          </div>
-
-          <div>
-            <h3>{{ $t('settings.agentWorkspace.sharedMemoryScopes') }}</h3>
-            <label v-for="scope in ['group', 'project', 'channel']" :key="scope" class="check-row">
-              <UiCheckbox as-child><input
-                :checked="draftGroup.sharedMemoryScopes.includes(scope as 'group' | 'project' | 'channel')"
-                type="checkbox"
-                @change="draftGroup.sharedMemoryScopes = toggleStringValue(draftGroup.sharedMemoryScopes, scope as 'group' | 'project' | 'channel')"
-              ></UiCheckbox>
-              <span>{{ scope }}</span>
-            </label>
-          </div>
-
-        </div>
-
         <div class="action-row">
-          <UiButton variant="default" size="sm" class="primary-btn" @click="saveGroup">{{ $t('settings.agentWorkspace.saveGroup') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeGroup" :disabled="!draftGroup.id">{{ $t('settings.agentWorkspace.deleteGroup') }}</UiButton>
+          <UiButton v-if="draftBinding.id" variant="ghost" size="sm" class="delete-btn" @click="confirmRemoval = true">
+            <UiIcon name="trash" />{{ $t('settings.agentWorkspace.deleteBinding') }}
+          </UiButton>
+          <UiButton variant="default" size="sm" class="save-binding-btn" :disabled="!draftBinding.externalChannelId.trim()" @click="runAction(saveBinding)">
+            {{ $t('settings.agentWorkspace.saveBinding') }}
+          </UiButton>
         </div>
       </section>
     </div>
-
-    <div v-else-if="activeTab === 'bindings'" class="workspace-grid">
-      <aside class="list-panel">
-        <div class="list-toolbar">
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadBindingIntoDraft(null)">{{ $t('settings.agentWorkspace.newBinding') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="loadBindings">{{ $t('settings.agentWorkspace.refresh') }}</UiButton>
-        </div>
-        <UiButton variant="ghost" size="row"
-          v-for="binding in bindings"
-          :key="binding.id"
-          :class="['list-item', { active: draftBinding.id === binding.id }]"
-          @click="loadBindingIntoDraft(binding)"
-        >
-          <strong>{{ binding.name || `${binding.connectorType} · ${binding.externalChannelId || binding.id}` }}</strong>
-          <span>{{ binding.autoReply ? $t('settings.agentWorkspace.autoReply') : $t('settings.agentWorkspace.receiveOnly') }} · {{ binding.defaultAgentId || binding.boundGroupId || $t('settings.agentWorkspace.defaultModel') }}</span>
-        </UiButton>
-      </aside>
-
-      <section class="editor-panel">
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.bindingName') }}</span>
-            <UiInput as-child><input v-model="draftBinding.name" class="input" :placeholder="$t('settings.agentWorkspace.bindingNamePlaceholder')"></UiInput>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.connector') }}</span>
-            <UiNativeSelect as-child><select v-model="draftBinding.connectorType" class="input">
-              <option v-for="connector in connectors" :key="connector.id" :value="connector.id">{{ connector.name }}</option>
-            </select></UiNativeSelect>
-          </label>
-        </div>
-
-        <div class="binding-endpoint-card">
-          <div>
-            <strong>{{ selectedConnector?.name || draftBinding.connectorType }}</strong>
-            <span>{{ selectedConnector?.description }}</span>
-          </div>
-          <div class="binding-endpoint-list">
-            <code>{{ bindingWebhookUrl }}</code>
-            <code v-if="draftBinding.connectorType === 'custom'">{{ bindingOpenClawUrl }}</code>
-          </div>
-        </div>
-
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.defaultAgent') }}</span>
-            <UiNativeSelect as-child><select v-model="draftBinding.defaultAgentId" class="input">
-              <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
-              <option v-for="agent in agents" :key="agent.id" :value="agent.id">{{ agent.name }}</option>
-            </select></UiNativeSelect>
-          </label>
-        </div>
-
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.externalChannelId') }}</span>
-            <UiInput as-child><input v-model="draftBinding.externalChannelId" class="input" :placeholder="$t('settings.agentWorkspace.required')"></UiInput>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.externalThreadId') }}</span>
-            <UiInput as-child><input v-model="draftBinding.externalThreadId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
-          </label>
-        </div>
-
-        <div class="form-grid three-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.boundConversationId') }}</span>
-            <UiInput as-child><input v-model="draftBinding.boundConversationId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.boundGroup') }}</span>
-            <UiNativeSelect as-child><select v-model="draftBinding.boundGroupId" class="input">
-              <option value="">{{ $t('settings.agentWorkspace.none') }}</option>
-              <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option>
-            </select></UiNativeSelect>
-          </label>
-          <label>
-            <span>{{ $t('settings.agentWorkspace.targetProjectId') }}</span>
-            <UiInput as-child><input v-model="draftBinding.targetProjectId" class="input" :placeholder="$t('settings.agentWorkspace.optional')"></UiInput>
-          </label>
-        </div>
-
-        <div v-if="selectedConnector?.credentialFields.length" class="form-grid two-col">
-          <label v-for="field in selectedConnector.credentialFields" :key="field.key">
-            <span>{{ field.label }}</span>
-            <UiInput as-child><input
-              v-model="draftBinding[field.key]"
-              class="input"
-              :type="field.secret ? 'password' : 'text'"
-              :placeholder="field.placeholder || $t('settings.agentWorkspace.optional')"
-            ></UiInput>
-          </label>
-        </div>
-
-        <div class="form-grid two-col">
-          <label>
-            <span>{{ $t('settings.agentWorkspace.botUserId') }}</span>
-            <UiInput as-child><input v-model="draftBinding.botUserId" class="input" :placeholder="$t('settings.agentWorkspace.botUserIdPlaceholder')"></UiInput>
-          </label>
-        </div>
-
-        <div class="check-grid single-col">
-          <label class="check-row"><UiCheckbox as-child><input v-model="draftBinding.autoReply" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.autoReply') }}</span></label>
-          <label class="check-row"><UiCheckbox as-child><input v-model="draftBinding.requireApprovalForRiskyTools" type="checkbox"></UiCheckbox><span>{{ $t('settings.agentWorkspace.requireRiskyApproval') }}</span></label>
-        </div>
-
-        <div class="binding-test-card">
-          <div class="binding-test-head">
-            <strong>{{ $t('settings.agentWorkspace.localTest') }}</strong>
-            <span>{{ $t('settings.agentWorkspace.localTestHint') }}</span>
-          </div>
-          <div class="binding-test-row">
-            <UiInput as-child><input v-model="bindingTest.text" class="input" :placeholder="$t('settings.agentWorkspace.bindingTestPlaceholder')"></UiInput>
-            <UiButton variant="ghost" size="sm" class="ghost-btn" type="button" :disabled="!draftBinding.id || bindingTest.running" @click="testBindingReply">
-              {{ bindingTest.running ? $t('settings.agentWorkspace.testing') : $t('settings.agentWorkspace.sendTest') }}
-            </UiButton>
-          </div>
-          <p v-if="bindingTest.result" class="binding-test-result">{{ bindingTest.result }}</p>
-        </div>
-
-        <div class="action-row">
-          <UiButton variant="default" size="sm" class="primary-btn" @click="saveBinding">{{ $t('settings.agentWorkspace.saveBinding') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ghost-btn" @click="removeBinding" :disabled="!draftBinding.id">{{ $t('settings.agentWorkspace.deleteBinding') }}</UiButton>
-        </div>
-      </section>
-    </div>
-
+    <ConfirmDialog :visible="confirmRemoval"
+      :message="$t('settings.agentWorkspace.confirmRemove', { name: entries.find(entry => entry.active)?.name })"
+      @confirm="confirmDelete" @cancel="confirmRemoval = false" />
   </div>
 </template>
 
@@ -1076,133 +1281,242 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
 @reference '../../../tailwind.css';
 
 .workspace-panel {
+  container: workspace / inline-size;
+  position: relative;
+  box-sizing: border-box;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  height: 100%;
-  padding: 18px 20px;
-  gap: 14px;
-  overflow: hidden;
+  gap: 16px;
+  padding: 20px 24px;
+  color: var(--ui-ink);
 }
 
-.panel-header {
+.panel-header,
+.header-actions,
+.editor-title,
+.action-row,
+.agent-advanced summary {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.panel-header h2 {
-  margin: 0 0 6px;
-  @apply text-ui-section;
-}
-
-.panel-header p {
-  margin: 0;
-  @apply text-(--app-text-soft) text-ui-caption;
-}
-
-.status-chip {
-  padding: 6px 10px;
-  @apply rounded-[999px] [background:var(--app-accent-soft)] text-ui-accent text-ui-caption whitespace-nowrap; corner-shape: round;
-}
-
-.tab-strip {
-  display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-.tab-btn,
-.ghost-btn,
-.primary-btn {
-  @apply cursor-pointer;
+.panel-header,
+.editor-title {
+  justify-content: space-between;
 }
 
-.tab-btn.active,
-.ghost-btn.active {
-  @apply text-ui-accent;
+.panel-header h2 {
+  @apply font-semibold;
+  font-size: 20px;
+  line-height: 28px;
+  margin: 0;
 }
 
-.tab-btn:disabled,
-.ghost-btn:disabled,
-.primary-btn:disabled {
-  @apply cursor-not-allowed;
-  opacity: 0.55;
+.workspace-status {
+  position: absolute;
+  z-index: 2;
+  inset: auto 24px 86px auto;
+  max-width: min(calc(100% - 48px), 460px);
+  max-height: 40%;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 14px;
+  @apply text-ui-body rounded-[var(--ui-radius-control)] bg-ui-floating shadow-(--ui-shadow-floating);
+}
+
+.list-item.active {
+  color: var(--ui-accent-ink);
+  background: color-mix(in srgb, var(--ui-accent-ink) 11%, transparent);
 }
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 16px;
   min-height: 0;
   flex: 1;
 }
 
-.list-panel,
-.editor-panel {
-  min-height: 0;
-  @apply [background:var(--app-panel)];
-  border: 1px solid var(--app-border);
-  @apply rounded-lg;
+.workspace-grid.has-entries {
+  grid-template-columns: clamp(188px, 25%, 268px) minmax(0, 1fr);
 }
 
-.list-panel {
+.compact-list {
+  display: none;
+}
+
+.list-panel,
+.editor-panel,
+.editor-fields,
+.entry-list {
   display: flex;
   flex-direction: column;
-  padding: 10px;
-  gap: 8px;
-  overflow: auto;
+  min-height: 0;
+  min-width: 0;
 }
 
-.list-toolbar,
-.action-row {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+.list-panel { gap: 10px; }
+.list-panel :deep(.ui-search-field) { flex: none; }
+
+.entry-list {
+  overflow-y: auto;
+  gap: 4px;
 }
 
 .list-item {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-  padding: 10px 12px;
-  @apply cursor-pointer;
-}
-
-.list-item-main {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
   width: 100%;
+  padding: 10px;
+  gap: 10px;
+  color: var(--ui-ink);
 }
 
-.list-item-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  @apply rounded-[var(--ui-radius-control)];
-  background: color-mix(in srgb, var(--app-accent) 12%, var(--app-panel));
-  @apply text-[length:1rem];
-  flex-shrink: 0;
+.list-item-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
 }
 
-.list-item-icon.group {
-  background: color-mix(in srgb, #14b8a6 16%, var(--app-panel));
+.list-item-copy > *,
+.editor-title h3 {
+  @apply truncate;
 }
 
-.list-item span {
-  @apply text-(--app-text-soft) text-ui-caption;
+.list-item-copy span,
+.empty-search {
+  @apply text-ui-caption text-ui-muted;
+}
+
+.empty-search {
+  text-align: center;
+  padding: 16px;
 }
 
 .editor-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-  overflow: auto;
+  container: editor / inline-size;
+  background: var(--ui-surface);
+  border-radius: var(--ui-radius-panel);
 }
+
+.editor-fields {
+  flex: 1;
+  overflow-y: auto;
+  gap: 16px;
+  padding: 20px;
+}
+
+.editor-fields > * {
+  flex-shrink: 0;
+}
+
+.editor-title h3,
+.new-entry-intro h3,
+.advanced-fields > h3 {
+  @apply text-ui-body font-semibold;
+  margin: 0;
+}
+
+.new-entry-intro p,
+.connector-description {
+  margin: 4px 0 0;
+  @apply text-ui-caption text-ui-muted;
+  line-height: 1.55;
+}
+
+.connector-description {
+  margin-top: -8px;
+}
+
+.group-members h3 {
+  margin: 0 0 6px;
+  @apply text-ui-caption text-ui-muted font-medium;
+}
+
+.member-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 4px;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.member-list .check-row {
+  padding: 8px;
+  @apply rounded-[var(--ui-radius-control)] text-ui-body;
+}
+
+.member-list .check-row:hover { background: var(--ui-field-hover); }
+.member-list .check-row:has(:checked) { background: var(--ui-field); }
+.member-list .check-row span { @apply truncate; }
+
+.builder-back {
+  margin-inline-start: -10px;
+}
+
+.identity-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+}
+
+.icon-field :deep(.ui-icon-picker-trigger) { height: 36px; }
+
+.agent-prompt textarea {
+  min-height: 120px;
+  line-height: 1.65;
+}
+
+.agent-advanced {
+  border-top: 1px solid var(--ui-stroke);
+}
+
+.agent-advanced + .agent-advanced { margin-top: -16px; }
+.agent-advanced[open] + .agent-advanced { margin-top: 0; }
+.disclosure-icon { margin-inline-start: auto; }
+
+.agent-advanced summary {
+  @apply text-ui-body font-medium;
+  padding-block: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.agent-advanced summary::-webkit-details-marker { display: none; }
+
+.agent-advanced summary span {
+  @apply text-ui-caption text-ui-muted truncate;
+  flex: 1;
+  text-align: end;
+}
+
+.agent-advanced[open] .disclosure-icon { transform: rotate(90deg); }
+
+.advanced-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 8px;
+}
+
+.advanced-fields > h3:not(:first-child) {
+  padding-top: 10px;
+}
+
+.action-row {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--ui-stroke);
+}
+
+.delete-btn { margin-inline-end: auto; }
+.delete-btn:hover { color: var(--app-danger); }
 
 .form-grid {
   display: grid;
@@ -1221,21 +1535,18 @@ watch(() => draftAgent.providerId, (nextProviderId, previousProviderId) => {
   align-items: start;
 }
 
-label {
+label,
+.icon-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
   @apply text-(--app-text-soft) text-ui-caption;
 }
 
-.input,
-.textarea {
+.input {
   width: 100%;
   box-sizing: border-box;
-}
-
-.textarea {
-  resize: vertical;
 }
 
 .local-agent-card {
@@ -1276,7 +1587,6 @@ label {
   border-top: 1px solid var(--app-border);
 }
 
-.local-agent-head h3,
 .local-agent-head p {
   margin: 0;
 }
@@ -1303,47 +1613,26 @@ label {
   gap: 14px;
 }
 
-.check-grid.single-col {
-  grid-template-columns: 1fr;
-}
-
 .check-grid h3 {
   margin: 0 0 8px;
   @apply text-ui-caption text-foreground;
 }
 
 .check-row {
+  padding-block: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
   flex-direction: row;
   align-items: center;
   gap: 8px;
 }
 
-.binding-endpoint-card {
-  display: grid;
-  grid-template-columns: minmax(180px, 0.7fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  padding: 12px;
-  border: 1px solid var(--app-border);
-  @apply rounded-md [background:var(--app-main-surface)];
-}
-
-.binding-endpoint-card strong,
-.binding-endpoint-card span {
-  display: block;
-}
-
-.binding-endpoint-card span {
-  margin-top: 4px;
-  @apply text-(--app-text-soft) text-ui-caption;
-  line-height: 1.45;
-}
-
-.binding-endpoint-card code {
+.binding-endpoint-list code {
   min-width: 0;
   padding: 8px 10px;
   @apply rounded-sm [background:var(--app-panel-subtle)] text-foreground text-ui-caption;
   overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .binding-endpoint-list {
@@ -1385,21 +1674,34 @@ label {
   white-space: pre-wrap;
 }
 
-
-
-
-@media (max-width: 1100px) {
-  .binding-endpoint-card {
-    grid-template-columns: 1fr 1fr;
+@container workspace (max-width: 640px) {
+  .workspace-grid.has-entries {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
   }
 
-  .binding-endpoint-card code,
-  .binding-test-row {
-    grid-column: 1 / -1;
-  }
+  .list-panel { display: none; }
+  .compact-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
 
-  .binding-test-row {
-    grid-template-columns: 1fr;
-  }
+@container workspace (max-width: 440px) {
+  .panel-header { flex-wrap: wrap; }
+}
+
+@container editor (max-width: 640px) {
+  .form-grid.three-col { grid-template-columns: minmax(0, 1fr); }
+  .local-agent-row,
+  .local-agent-head,
+  .binding-test-head { flex-wrap: wrap; }
+  .check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container editor (max-width: 460px) {
+  .editor-fields,
+  .action-row { padding: 14px; }
+  .form-grid.two-col,
+  .check-grid,
+  .binding-test-row { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

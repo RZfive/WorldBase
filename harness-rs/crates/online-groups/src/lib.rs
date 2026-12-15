@@ -43,7 +43,9 @@ mod types;
 mod acceptance;
 
 pub use error::{code, GroupError, GroupResult};
+pub use mentions::{address_room, RoomAddress};
 pub use service::{OnlineGroups, OpenOptions};
+pub use types::REACTION_EMOJI;
 pub use worldbase_lan::bridge::{HostBridge, NoHost};
 pub use worldbase_lan::channel::{PeerChannel, PeerRequest, PeerResponse};
 pub use worldbase_lan::DiscoveryIdentity;

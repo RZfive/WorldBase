@@ -481,6 +481,14 @@ watch([() => props.onlineGroupOpenRequest, conversationsLoaded], ([request, load
   void openOnlineGroupConversation(request.groupId)
 }, { immediate: true })
 
+// Saving a new agent can finish before the workspace change notification
+// refreshes the chat catalog. Keep the request until the agent is available.
+watch([() => props.agentOpenRequest, conversationsLoaded, availableAgents], ([agentId, loaded, agents]) => {
+  if (!agentId || !loaded || !agents.some(agent => agent.id === agentId)) return
+  emit('agentOpenRequestConsumed')
+  void openAgentWorkspaceConversation(agentId)
+}, { immediate: true })
+
 async function decideOnlineDelegation (delegationId: string, approved: boolean): Promise<void> {
   const groupId = activeOnlineGroupId.value
   if (!groupId) return
@@ -2225,6 +2233,8 @@ watch(
           @toggle-collapse="toggleConversationSidebar"
           @select-conversation="loadConversation"
           @open-agent="openAgentWorkspaceConversation"
+          @new-agent="emit('openSettings', 'agent-workspace', { createAgent: true })"
+          @manage-agents="emit('openSettings', 'agent-workspace')"
           @open-group="openGroupWorkspaceConversation"
           @open-online-groups="onlineGroupsOpen = true"
           @open-long-term-goal="openLongTermGoal"

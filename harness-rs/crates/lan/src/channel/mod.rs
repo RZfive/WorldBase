@@ -20,6 +20,7 @@ mod probe;
 pub mod relay;
 pub mod server;
 pub mod service;
+pub mod task_link;
 mod storage;
 mod util;
 

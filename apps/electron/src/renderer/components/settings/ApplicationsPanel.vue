@@ -491,7 +491,7 @@ onMounted(() => {
 
 .panel-heading h2 {
   margin: 0;
-  @apply text-ui-dialog text-(--app-text-strong);
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .panel-heading p,
@@ -598,6 +598,7 @@ onMounted(() => {
 
 .app-identity {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .app-name-row {
@@ -963,11 +964,12 @@ onMounted(() => {
   padding: 0 18px 16px;
 }
 
-@media (max-width: 720px) {
+@container settings-content (max-width: 720px) {
   .apps-panel {
-    padding: 16px;
+    padding-inline: 18px;
   }
 
+  .panel-header,
   .app-card-head {
     flex-direction: column;
   }

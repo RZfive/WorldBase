@@ -1,2 +1,7 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
+// Cargo produces one native simulator slice per build. Keep Xcode's
+// default ARCHS so that concrete simulator destinations remain eligible.
+WB_OTHER_SIM_ARCH_arm64 = x86_64
+WB_OTHER_SIM_ARCH_x86_64 = arm64
+EXCLUDED_ARCHS[sdk=iphonesimulator*] = $(inherited) $(WB_OTHER_SIM_ARCH_$(NATIVE_ARCH_ACTUAL))

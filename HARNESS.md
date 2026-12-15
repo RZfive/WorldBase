@@ -16,7 +16,7 @@ the-world/
 │   │   ├── providers/             # Anthropic / OpenAI(兼容端点) / Mock + SSE 解析
 │   │   ├── tools/                 # Agent 工具编排、跨端工具、Electron host 兼容层和能力过滤
 │   │   ├── core/                  # Hub、Agent loop、权限引擎、dispatcher
-│   │   ├── group/                 # 群组协作状态机（5 模式 + 黑板）
+│   │   ├── group/                 # 助手群聊、成员调度和历史协作协议
 │   │   ├── lan/                   # 局域网 WorldBase 发现（UDP 组播）
 │   │   ├── memory/                # SQLite/FTS5 会话/消息/长期记忆/设置
 │   │   ├── skills/                # YAML Skill 加载与执行
@@ -57,17 +57,19 @@ harness-rs/cli -- in-process -------------------> harness-rs/core
 - ✅ **跨端文档能力已迁移**：`docs` crate 已提供 xlsx/xls、pdf、docx、pptx、csv、md、json、txt 等解析，以及 docx/xlsx/pptx/csv/文本的基础写入；Electron 复杂展示、原文件打开、Office 兼容和桌面 UI 语义仍可由宿主层实现。
 - ✅ **Rust workspace 验证通过**：`cargo test --manifest-path harness-rs/Cargo.toml --workspace` 通过；core 单元/E2E、provider、tools、docs、project-runtime、IM connector 等均有测试覆盖。
 - ✅ **协议新增（对齐桌面端）**：`provider.list/save/delete/setActive`（多供应商）、`agent.list/get/save/delete`（Agent 绑定人设/供应商/模型）、`studio.generate/list/delete`（绘图）、`conversation.fork`（分叉 fork 模式 / 就地编辑 inplace 模式）、`group.inject`（HITL 澄清注入）、`group.board.update`（黑板操作）、`skill.save/delete`、`host.respond`（反向请求应答）、`ask_user`/`read_current_page`/`interact_current_page` 宿主域工具。
-- ✅ **在线群组**：`worldbase-lan` 在 harness 内负责 UDP 组播发现（`lan.discovery.start/update/stop/status/refresh`）；Electron 在线群组服务负责邀请/入群、群聊、文件传输和 Agent 委派审批。群聊复用主消息面板，右侧成员栏按“真人 → 所属 Agent”展示成员和授权状态。跨用户 Agent 委派默认 `pending_owner_approval`，只有目标 Agent 所有者实例能批准执行。详见 [lan-online-groups.md](docs/lan-online-groups.md)。
+- ✅ **在线群聊**由 `worldbase-online-groups` 和 `worldbase-lan` 处理身份、成员、消息、附件、表情、已读和跨设备委派。桌面可用局域网发现，手机通过受信任的邀请或中继加入已有群聊，使用独立设备身份。助手所有者保留批准权。详见 [lan-online-groups.md](docs/lan-online-groups.md)。
 - ✅ **Electron 默认走 Rust**：`ai:chat`、`ai:chatStream`、`ai:updateSessionAuthMode`、`ai:stopStream` 按设置选择后端；缺失或非法配置归一化为 Rust，只有显式 `ts` 才进入冻结兼容实现。Rust 不可用或握手失败会向调用方报错，不会静默启动 Node Agent Loop。
 - ✅ **Electron 工具 ownership 已明确**：现有 68 个 Node 宿主工具是冻结兼容子集，名称、description 和 JSON Schema 由快照检查保持一致。新 Rust 工具可通过 `electron_native()` 进入 Electron 目录，无需新增 Node placeholder，且不能被同名 host override 覆盖。
-- ✅ **移动端 Agent Loop 主路径已跑通**：`apps/mobile` Flutter 工程（四 Tab：对话/应用/绘图/我的，**iOS/Apple 风格 UI**——浅色分组列表、iOS 信息气泡、Cupertino 分段控件/弹窗/动作表、毛玻璃 TabBar，设计系统在 `lib/core/ios_ui.dart`）；这里的“跑通”指 Rust Agent Loop、FFI/WS 协议和主要功能面，不等同于已完成真机发布验证：
-  - **对话**：会话抽屉（搜索/重命名/删除/分叉标记）、消息长按菜单（复制/编辑重发-分叉模式/就地覆盖/从此分叉）、Agent 选择、流式气泡、工具卡片、权限确认弹窗、ask_user 问答弹窗
-  - **群组**：桌面 5 模式选择、成员编辑器、成员气泡、六字段黑板查看、HITL 注入
-  - **绘图 Studio**：提示词 + 8 种比例 + 数量 → 生成（OpenAI images / mock SVG）→ 图库网格（`/studio/{id}` 取图）→ 删除
-  - **应用**：轻应用（Web 快捷方式 + 内置 WebView + 页面自动化桥）、技能管理（新建/删除）、定时任务（创建/删除，移动端降级提示）
-  - **我的**：**模型供应商管理**（协议 auto/openai/anthropic、Base URL、API Key、模型列表、生图能力、设默认）、Agent 工作区、长期记忆检索/添加、MCP 服务状态、连接配置收进「高级」
+- ✅ **移动端**进入本机对话，顶部切换协作。Flutter 负责视图、交互、平台能力与草稿。优先复用现有 Rust Harness 服务与协议，在现有服务补齐缺少的能力。具体范围见[移动端实现与规划](docs/mobile-workbench-plan.md)。
+  - **对话**使用 Rust 的会话分页、检索、分叉、运行时事件、权限与问答。模型协议由 `provider.detectProtocol`、`provider.fetchModels` 和供应商设置处理，支持 OpenAI Chat、Responses 和 Anthropic。
+  - **记忆**在 `chat.send` 的 `localMemoryText` 中单独提供本轮原始文字，由 [Rust 运行上下文](harness-rs/crates/core/src/agent/local_memory.rs) 应用助手权限和范围、采集有效补充和成功工具。`memory.compactWithModel` 与 `memory.compactStatus` 统一由 Harness 发起模型整理、记录进度和校验写入。Flutter 只选择模型和显示进度。
+  - **本机助手群聊**复用 `agentGroup.*`，以 `group.openRoom` 打开持久会话。点名、默认回复、全员回复、助手咨询和运行中补充由 Rust 处理。手机显示群聊消息与成员列表。
+  - **在线群聊和桌面协作**由通过鉴权的本机 WebSocket 暴露 `mobile.groups`、`mobile.desktop`。手机仅作为受限客户端，项目令牌、群聊证书和工具权限相互隔离。操作清单见 [项目客户端](harness-rs/crates/lan-api/src/client.rs) 及 [群聊适配](harness-rs/crates/mobile-ffi/src/groups.rs)。
+  - **电脑任务**复用已有加密设备通道，电脑在 `lan.channel.taskAccess` 中单独授权。群聊邀请和项目令牌均不授予操作权限。手机经 `mobile.groups` 的 `taskDevices`、`taskLink` 请求受限视图。授权时限、动作及防重在 [Rust 设备通道](harness-rs/crates/lan/src/channel/task_link.rs) 执行，任务源和指令复用 [Harness 调度入口](harness-rs/crates/core/src/lan/tasks.rs)。
+  - **共享电脑上的本机助手群聊**需要在电脑授权时额外启用 `shareRooms`，默认关闭。`taskLink` 的 `rooms` 和 `room` 通过本次授权下的临时凭据，读取[当前群成员和分页文字](harness-rs/crates/core/src/lan/rooms.rs)。群访问凭据不具备任务操作权限。需要两端发言时使用在线群聊。
+  - **绘图和工具**复用 Studio 生成、改图、图库与队列，保留轻应用、技能、记忆、计划任务、用量与助手设置。
 - ✅ **文档 DTO 路径边界已收敛**：artifact 内部持久化保留 canonical source/render 路径，`doc.import/get/list/preview.ensure` 对外只返回 workspace 相对路径；workspace 外部文件只返回 basename。Electron 打开原文件与预览 host callback 仍使用内部路径。
-- ✅ **验证入口已统一**：`pnpm harness:check` 执行 Rust 格式、workspace 测试、Electron 类型检查和 Harness/Electron 回归；`pnpm test:flutter` 全量 88 项通过，作为独立的较慢跨端门禁。
+- ✅ **验证入口已统一**：`pnpm harness:check` 执行 Rust 格式、workspace 测试、Electron 类型检查和 Harness/Electron 回归；`pnpm test:flutter` 重建本机动态库并运行 Flutter 全量测试，作为独立的较慢跨端门禁。
 - ⏳ **后续发布验证**：cargokit/最终打包、Android/iOS 真机 UI 与生命周期、后台恢复和所有 ABI 仍待完成。Node Agent Loop 不再开发；Electron host tools 继续按平台适配器维护。
 
 ## Electron Harness 选择与迁移

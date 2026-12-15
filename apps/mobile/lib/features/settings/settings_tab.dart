@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
@@ -8,8 +7,15 @@ import '../../core/glass.dart';
 import '../../core/ios_ui.dart';
 import '../../core/memory_compaction.dart';
 import '../../core/providers.dart';
+import '../../core/workbench.dart';
+import '../../core/markdown_renderer.dart';
+import '../common/model_picker.dart';
+import '../chat/group_page.dart';
 import 'application_catalog_page.dart';
 import 'daily_suggestions_page.dart';
+import 'provider_editor.dart';
+
+export 'provider_editor.dart' show showProviderEditor;
 
 /// 我的 Tab：设置层级与 Electron 桌面端一致（降级项除外）：
 /// 模型供应商 / 用量统计 / MCP 服务 / 技能 / Agent 工作区 / 定时任务 / 通用与关于。
@@ -18,99 +24,119 @@ class SettingsTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final p = DawnPalette.of(context);
+    final config = ref.watch(providersProvider);
+    final providers = (config.value?['providers'] as List? ?? const [])
+        .whereType<Map>();
+    final active = providers
+        .where((p) => p['id'] == config.value?['activeProviderId'])
+        .firstOrNull;
+    final name = [
+      active?['name'],
+      active?['activeModel'],
+    ].whereType<String>().where((s) => s.isNotEmpty).join(' · ');
     return IosScreen(
-      navBar: const IosNavBar(),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(0, 4, 0, 24),
-        children: [
-          const IosSection(
-            header: '模型',
+      navBar: const IosNavBar(title: '我的'),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final first = Column(
             children: [
-              SettingsEntry(
-                icon: CupertinoIcons.cloud_fill,
-                iconColor: iosIndigo,
-                title: '模型供应商',
-                subtitle: '多供应商 · 模型上下文与价格 · 生图能力',
-                page: ProvidersPage(),
+              IosSection(
+                header: '模型与助手',
+                children: [
+                  SettingsEntry(
+                    icon: CupertinoIcons.cloud,
+                    iconColor: iosIndigo,
+                    title: '模型供应商',
+                    subtitle: name.isNotEmpty
+                        ? name
+                        : providers.isEmpty
+                        ? '添加密钥，选择模型'
+                        : '管理已连接的服务',
+                    page: const ProvidersPage(),
+                  ),
+                  const SettingsEntry(
+                    icon: CupertinoIcons.person_2,
+                    iconColor: iosTeal,
+                    title: 'Agent 工作区',
+                    subtitle: '助手、群聊与长期记忆',
+                    page: AgentWorkspacePage(),
+                  ),
+                  const SettingsEntry(
+                    icon: CupertinoIcons.chart_pie,
+                    iconColor: iosBlue,
+                    title: '用量统计',
+                    page: UsagePage(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const IosSection(
+                header: '任务与效率',
+                children: [
+                  SettingsEntry(
+                    icon: CupertinoIcons.doc_text,
+                    iconColor: iosOrange,
+                    title: '技能',
+                    page: SkillsPage(),
+                  ),
+                  SettingsEntry(
+                    icon: CupertinoIcons.alarm,
+                    iconColor: iosGreen,
+                    title: '定时任务',
+                    page: SchedulesPage(),
+                  ),
+                  SettingsEntry(
+                    icon: CupertinoIcons.lightbulb,
+                    iconColor: iosPurple,
+                    title: '每日推荐',
+                    page: DailySuggestionsPage(),
+                  ),
+                ],
               ),
             ],
-          ),
-          const SizedBox(height: 14),
-          IosSection(
-            header: '智能体',
+          );
+          const second = IosSection(
+            header: '应用与连接',
             children: [
               SettingsEntry(
-                icon: CupertinoIcons.person_2_fill,
-                iconColor: iosTeal,
-                title: 'Agent 工作区',
-                subtitle: 'Agent 管理 · 长期记忆',
-                page: const AgentWorkspacePage(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          const IosSection(
-            header: '数据与效率',
-            children: [
-              SettingsEntry(
-                icon: CupertinoIcons.chart_pie_fill,
-                iconColor: iosBlue,
-                title: '用量统计',
-                subtitle: '成本 · tokens · 每日趋势',
-                page: UsagePage(),
-              ),
-              SettingsEntry(
-                icon: CupertinoIcons.doc_text_fill,
-                iconColor: iosOrange,
-                title: '技能',
-                subtitle: 'YAML 技能的新建与管理',
-                page: SkillsPage(),
-              ),
-              SettingsEntry(
-                icon: CupertinoIcons.alarm_fill,
-                iconColor: iosGreen,
-                title: '定时任务',
-                subtitle: 'cron 定时 · 移动端补跑语义',
-                page: SchedulesPage(),
-              ),
-              SettingsEntry(
-                icon: CupertinoIcons.lightbulb_fill,
+                icon: CupertinoIcons.square_grid_2x2,
                 iconColor: iosPurple,
-                title: '每日推荐',
-                subtitle: '空态灵感手牌 · 每日推荐与知识探索',
-                page: DailySuggestionsPage(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          IosSection(
-            header: '扩展与连接',
-            children: [
-              const SettingsEntry(
-                icon: CupertinoIcons.square_grid_2x2_fill,
-                iconColor: iosPurple,
-                title: '应用 / Applications',
-                subtitle: '应用目录 · 能力 · 信任与健康（只读）',
+                title: '应用目录',
                 page: ApplicationCatalogPage(),
               ),
               SettingsEntry(
-                icon: CupertinoIcons.cube_box_fill,
+                icon: CupertinoIcons.cube_box,
                 iconColor: iosPink,
                 title: 'MCP 服务',
-                subtitle: '远程 server 连接与工具',
                 page: McpPage(),
               ),
               SettingsEntry(
-                icon: CupertinoIcons.gear_alt_fill,
-                iconColor: p.ink2,
+                icon: CupertinoIcons.gear_alt,
+                iconColor: iosIndigo,
                 title: '通用与关于',
-                subtitle: 'Harness 连接 · 版本信息',
                 page: AdvancedPage(),
               ),
             ],
-          ),
-        ],
+          );
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(0, 6, 0, 20),
+            children: [
+              if (box.maxWidth >= 620)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: first),
+                    const Expanded(child: second),
+                  ],
+                )
+              else ...[
+                first,
+                const SizedBox(height: 12),
+                second,
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -158,6 +184,7 @@ class SettingsSubPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return IosScreen(
       navBar: IosNavBar(
+        title: title,
         leading: IosIconButton(
           icon: CupertinoIcons.chevron_left,
           onPressed: () => Navigator.of(context).pop(),
@@ -209,7 +236,7 @@ class _AgentWorkspacePageState extends ConsumerState<AgentWorkspacePage> {
                 ),
                 1: Padding(
                   padding: EdgeInsets.symmetric(vertical: 5),
-                  child: Text('群组', style: TextStyle(fontSize: 13)),
+                  child: Text('群聊', style: TextStyle(fontSize: 13)),
                 ),
                 2: Padding(
                   padding: EdgeInsets.symmetric(vertical: 5),
@@ -305,59 +332,137 @@ class _ProvidersCard extends ConsumerStatefulWidget {
 }
 
 class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
-  Map<String, dynamic>? _config;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final config = await HarnessClient.instance.listProviders();
-      if (mounted) setState(() => _config = config);
-    } catch (_) {}
-  }
-
-  List<ProviderEntry> _entries() {
-    final list = _config?['providers'] as List? ?? [];
-    return list
-        .map((e) => ProviderEntry.fromJson((e as Map).cast<String, dynamic>()))
-        .toList();
-  }
-
-  String? _activeId() => _config?['activeProviderId'] as String?;
+  String? _activeId() =>
+      ref.read(providersProvider).value?['activeProviderId'] as String?;
 
   @override
   Widget build(BuildContext context) {
-    final entries = _entries();
+    final config = ref.watch(providersProvider);
+    final p = DawnPalette.of(context);
+    final entries = (config.value?['providers'] as List? ?? const [])
+        .whereType<Map>()
+        .map((m) => ProviderEntry.fromJson(m.cast<String, dynamic>()))
+        .toList();
     final activeId = _activeId();
-    return IosSection(
-      header: '模型供应商',
-      footer: entries.isEmpty
-          ? '未配置时使用 mock（演示模式）。添加 Anthropic 或任意 OpenAI 兼容端点。'
-          : '每个模型可单独设置上下文、价格与生图/编辑能力',
+    return Column(
       children: [
-        if (entries.isEmpty)
-          IosRow(
-            icon: CupertinoIcons.plus_circle_fill,
-            iconColor: iosBlue,
-            title: '添加供应商',
-            onTap: () => _editProvider(null),
-          )
-        else
-          for (final p in entries)
-            IosRow(
-              icon: CupertinoIcons.cloud_fill,
-              iconColor: p.id == activeId ? iosGreen : iosIndigo,
-              title: p.id == activeId ? '${p.name}（默认）' : p.name,
-              subtitle:
-                  '${p.apiProtocol.isEmpty ? 'auto' : p.apiProtocol} · ${p.models.length} 个模型 · ${p.models.any((m) => m.imageGeneration) ? '支持生图' : '纯文本'}',
-              onTap: () => _showProviderActions(context, p),
+        if (config.isLoading)
+          const Padding(
+            padding: EdgeInsets.all(20),
+            child: CupertinoActivityIndicator(),
+          ),
+        if (config.hasError)
+          Center(
+            child: CupertinoButton(
+              onPressed: () => ref.read(providersProvider.notifier).refresh(),
+              child: const Text('无法读取供应商，点按重试'),
             ),
+          ),
+        if (entries.isNotEmpty)
+          IosSection(
+            header: '已添加',
+            children: [
+              for (final item in entries)
+                IosRow(
+                  icon: CupertinoIcons.cloud,
+                  iconColor: item.id == activeId ? p.indigo : p.ink2,
+                  title: item.name,
+                  subtitle: [
+                    protocolLabel(item.apiProtocol),
+                    if (item.activeModel.isNotEmpty) item.activeModel,
+                    '${item.models.length} 个模型',
+                  ].join(' · '),
+                  onTap: () => _editProvider(item),
+                  onLongPress: () => _showProviderActions(context, item),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (item.id == activeId)
+                        Text(
+                          '默认',
+                          style: TextStyle(fontSize: 12, color: p.indigo),
+                        ),
+                      WorkbenchButton(
+                        label: '管理 ${item.name}',
+                        onTap: () => _showProviderActions(context, item),
+                        child: Icon(
+                          CupertinoIcons.ellipsis,
+                          size: 19,
+                          color: p.ink2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        const SizedBox(height: 16),
+        IosSection(
+          footer: entries.isEmpty
+              ? '支持 OpenAI Responses、Chat Completions 和 Anthropic Messages。'
+              : '点按服务可编辑模型。更多操作可切换默认供应商。',
+          children: [
+            IosRow(
+              icon: CupertinoIcons.add,
+              iconColor: iosBlue,
+              title: '添加供应商',
+              onTap: () => _editProvider(null),
+            ),
+          ],
+        ),
       ],
     );
+  }
+
+  Future<void> _change(ProviderEntry item, {bool delete = false}) async {
+    if (delete) {
+      final confirmed = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text('删除「${item.name}」？'),
+          content: const Text('将移除这项连接及其模型设置，保留已有对话。'),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx, true),
+              isDestructiveAction: true,
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+    }
+    try {
+      if (delete) {
+        await HarnessClient.instance.deleteProvider(item.id);
+        if (!mounted) return;
+        if (ref.read(chatTargetProvider).providerId == item.id) {
+          ref.read(chatTargetProvider.notifier).set(const ChatTarget());
+        }
+      } else {
+        await HarnessClient.instance.setActiveProvider(item.id);
+      }
+      if (mounted) await ref.read(providersProvider.notifier).refresh();
+    } catch (_) {
+      if (!mounted) return;
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('未能更新供应商'),
+          content: const Text('请检查本机服务连接后重试。'),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('好'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   void _showProviderActions(BuildContext context, ProviderEntry p) {
@@ -370,9 +475,7 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
             CupertinoActionSheetAction(
               onPressed: () async {
                 Navigator.pop(ctx);
-                await HarnessClient.instance.setActiveProvider(p.id);
-                await _load();
-                ref.read(providersProvider.notifier).refresh();
+                await _change(p);
               },
               child: const Text('设为默认'),
             ),
@@ -387,8 +490,7 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
             isDestructiveAction: true,
             onPressed: () async {
               Navigator.pop(ctx);
-              await HarnessClient.instance.deleteProvider(p.id);
-              await _load();
+              await _change(p, delete: true);
             },
             child: const Text('删除'),
           ),
@@ -402,1000 +504,44 @@ class _ProvidersCardState extends ConsumerState<_ProvidersCard> {
   }
 
   Future<void> _editProvider(ProviderEntry? existing) async {
-    final p = DawnPalette.of(context);
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final urlCtrl = TextEditingController(text: existing?.baseUrl ?? '');
-    final keyCtrl = TextEditingController(text: existing?.apiKey ?? '');
-    var protocol = existing?.apiProtocol == 'openai'
-        ? 'openai-chat'
-        : (existing?.apiProtocol ?? '');
-    var enableThinking = existing?.enableThinking ?? false;
-
-    // 模型编辑的持久控制器（与 models 下标一一对应）
-    final models = <ModelInfo>[];
-    final idCtrls = <TextEditingController>[];
-    final ctxCtrls = <TextEditingController>[];
-    final inCtrls = <TextEditingController>[];
-    final outCtrls = <TextEditingController>[];
-    void addModel([ModelInfo? seed]) {
-      final m =
-          seed ??
-          ModelInfo(
-            id: '',
-            contextWindowK: 128,
-            inputPrice: 0,
-            outputPrice: 0,
-            imageGeneration: false,
-            imageEditing: false,
+    final saved = await showProviderEditor(context, existing: existing);
+    if (!mounted || saved == null) return;
+    final target = ref.read(chatTargetProvider);
+    if (target.providerId == saved.id) {
+      ref
+          .read(chatTargetProvider.notifier)
+          .set(
+            ChatTarget(
+              providerId: saved.id,
+              providerName: saved.name,
+              model: saved.models.any((m) => m.id == target.model)
+                  ? target.model
+                  : saved.activeModel,
+            ),
           );
-      models.add(m);
-      idCtrls.add(TextEditingController(text: m.id));
-      ctxCtrls.add(
-        TextEditingController(
-          text: m.contextWindowK == 0 ? '' : '${m.contextWindowK}',
-        ),
-      );
-      inCtrls.add(
-        TextEditingController(text: m.inputPrice == 0 ? '' : '${m.inputPrice}'),
-      );
-      outCtrls.add(
-        TextEditingController(
-          text: m.outputPrice == 0 ? '' : '${m.outputPrice}',
-        ),
-      );
     }
-
-    for (final m in existing?.models ?? const <ModelInfo>[]) {
-      addModel(m);
-    }
-    if (models.isEmpty) addModel();
-    var activeModel = existing?.activeModel ?? '';
-    int? expandedIdx = existing == null ? 0 : null;
-    var saving = false;
-    String? saveError;
-
-    await showCupertinoModalPopup<void>(
-      context: context,
-      builder: (ctx) => Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.92,
-        ),
-        decoration: BoxDecoration(
-          color: p.groupedBg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-        ),
-        child: SafeArea(
-          child: StatefulBuilder(
-            builder: (ctx, setSheet) => SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    existing == null ? '添加供应商' : '编辑供应商',
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _field(nameCtrl, '名称'),
-                  const SizedBox(height: 10),
-                  Text('API 协议', style: TextStyle(fontSize: 13, color: p.ink2)),
-                  const SizedBox(height: 6),
-                  CupertinoSlidingSegmentedControl<String>(
-                    groupValue: protocol,
-                    children: const {
-                      '': Padding(
-                        padding: EdgeInsets.symmetric(vertical: 5),
-                        child: Text('auto', style: TextStyle(fontSize: 12)),
-                      ),
-                      'openai-chat': Padding(
-                        padding: EdgeInsets.symmetric(vertical: 5),
-                        child: Text('OpenAI', style: TextStyle(fontSize: 12)),
-                      ),
-                      'openai-responses': Padding(
-                        padding: EdgeInsets.symmetric(vertical: 5),
-                        child: Text(
-                          'Responses',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      'anthropic': Padding(
-                        padding: EdgeInsets.symmetric(vertical: 5),
-                        child: Text(
-                          'Anthropic',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    },
-                    onValueChanged: (v) => setSheet(() => protocol = v ?? ''),
-                  ),
-                  const SizedBox(height: 10),
-                  _field(
-                    urlCtrl,
-                    'Base URL',
-                    hint: 'https://api.deepseek.com/v1',
-                  ),
-                  const SizedBox(height: 10),
-                  _field(keyCtrl, 'API Key', obscure: true),
-                  const SizedBox(height: 8),
-                  _capSwitch(
-                    '默认启用深度思考',
-                    enableThinking,
-                    (value) => setSheet(() => enableThinking = value),
-                  ),
-                  const SizedBox(height: 12),
-                  _RemoteModelPicker(
-                    urlController: urlCtrl,
-                    apiKeyController: keyCtrl,
-                    apiProtocol: protocol,
-                    existingModelIds: idCtrls
-                        .map((controller) => controller.text.trim())
-                        .where((id) => id.isNotEmpty)
-                        .toList(),
-                    onAdd: (modelIds) => setSheet(() {
-                      if (models.length == 1 &&
-                          idCtrls.first.text.trim().isEmpty) {
-                        models.removeAt(0);
-                        idCtrls.removeAt(0).dispose();
-                        ctxCtrls.removeAt(0).dispose();
-                        inCtrls.removeAt(0).dispose();
-                        outCtrls.removeAt(0).dispose();
-                      }
-                      final existingIds = idCtrls
-                          .map((controller) => controller.text.trim())
-                          .toSet();
-                      for (final modelId in modelIds) {
-                        if (!existingIds.add(modelId)) continue;
-                        addModel(ModelInfo(id: modelId, contextWindowK: 128));
-                      }
-                      if (activeModel.isEmpty && modelIds.isNotEmpty) {
-                        activeModel = modelIds.first;
-                      }
-                      expandedIdx = models.isEmpty ? null : models.length - 1;
-                      saveError = null;
-                    }),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '模型（逐模型设置能力与价格）',
-                          style: TextStyle(fontSize: 13, color: p.ink2),
-                        ),
-                      ),
-                      CupertinoButton(
-                        padding: const EdgeInsets.all(4),
-                        onPressed: () => setSheet(() {
-                          addModel();
-                          expandedIdx = models.length - 1;
-                          saveError = null;
-                        }),
-                        minimumSize: Size(0, 0),
-                        child: const Icon(
-                          CupertinoIcons.add_circled,
-                          size: 22,
-                          color: iosBlue,
-                        ),
-                      ),
-                    ],
-                  ),
-                  IosSection(
-                    children: [
-                      for (var i = 0; i < models.length; i++)
-                        _modelCard(
-                          setSheet: setSheet,
-                          models: models,
-                          idCtrls: idCtrls,
-                          ctxCtrls: ctxCtrls,
-                          inCtrls: inCtrls,
-                          outCtrls: outCtrls,
-                          i: i,
-                          activeModel: activeModel,
-                          protocol: protocol,
-                          expandedIdx: expandedIdx,
-                          onExpand: (idx) => setSheet(() => expandedIdx = idx),
-                          onSetDefault: () => setSheet(
-                            () => activeModel = idCtrls[i].text.trim(),
-                          ),
-                          onDelete: () => setSheet(() {
-                            models.removeAt(i);
-                            idCtrls.removeAt(i).dispose();
-                            ctxCtrls.removeAt(i).dispose();
-                            inCtrls.removeAt(i).dispose();
-                            outCtrls.removeAt(i).dispose();
-                            expandedIdx = null;
-                            saveError = null;
-                          }),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  if (saveError != null) ...[
-                    Text(
-                      saveError!,
-                      style: const TextStyle(fontSize: 13, color: iosRed),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  SizedBox(
-                    width: double.infinity,
-                    child: CupertinoButton.filled(
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final validModels = <ModelInfo>[];
-                              for (var i = 0; i < models.length; i++) {
-                                final id = idCtrls[i].text.trim();
-                                if (id.isEmpty) continue;
-                                validModels.add(
-                                  ModelInfo(
-                                    id: id,
-                                    contextWindowK:
-                                        int.tryParse(ctxCtrls[i].text.trim()) ??
-                                        0,
-                                    inputPrice:
-                                        double.tryParse(
-                                          inCtrls[i].text.trim(),
-                                        ) ??
-                                        0,
-                                    outputPrice:
-                                        double.tryParse(
-                                          outCtrls[i].text.trim(),
-                                        ) ??
-                                        0,
-                                    imageGeneration: models[i].imageGeneration,
-                                    imageEditing: models[i].imageEditing,
-                                    persistentReasoning:
-                                        models[i].persistentReasoning &&
-                                        models[i].supportsPersistentReasoning(
-                                          protocol,
-                                        ),
-                                  ),
-                                );
-                              }
-                              if (validModels.isEmpty) {
-                                setSheet(() {
-                                  saveError = '请先添加模型并填写模型名称 / ID';
-                                  expandedIdx = models.isEmpty ? null : 0;
-                                });
-                                return;
-                              }
-                              final entry = ProviderEntry(
-                                id:
-                                    existing?.id ??
-                                    'p-${DateTime.now().millisecondsSinceEpoch}',
-                                name: nameCtrl.text.trim().isEmpty
-                                    ? '供应商'
-                                    : nameCtrl.text.trim(),
-                                baseUrl: urlCtrl.text.trim(),
-                                apiKey: keyCtrl.text.trim(),
-                                apiProtocol: protocol,
-                                models: validModels,
-                                activeModel:
-                                    validModels.any((m) => m.id == activeModel)
-                                    ? activeModel
-                                    : (validModels.isEmpty
-                                          ? ''
-                                          : validModels.first.id),
-                                temperature: existing?.temperature,
-                                enableThinking: enableThinking,
-                                imageGeneration: validModels.any(
-                                  (m) => m.imageGeneration,
-                                ),
-                              );
-                              setSheet(() {
-                                saving = true;
-                                saveError = null;
-                              });
-                              try {
-                                await HarnessClient.instance.saveProvider(
-                                  entry,
-                                );
-                                if (ctx.mounted) Navigator.pop(ctx);
-                                await _load();
-                                ref.read(providersProvider.notifier).refresh();
-                              } catch (e) {
-                                if (ctx.mounted) {
-                                  setSheet(() => saveError = '保存失败：$e');
-                                }
-                              } finally {
-                                if (ctx.mounted) setSheet(() => saving = false);
-                              }
-                            },
-                      child: saving
-                          ? const CupertinoActivityIndicator(
-                              color: CupertinoColors.white,
-                            )
-                          : const Text(
-                              '保存',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    nameCtrl.dispose();
-    urlCtrl.dispose();
-    keyCtrl.dispose();
-    for (final controller in idCtrls) {
-      controller.dispose();
-    }
-    for (final controller in ctxCtrls) {
-      controller.dispose();
-    }
-    for (final controller in inCtrls) {
-      controller.dispose();
-    }
-    for (final controller in outCtrls) {
-      controller.dispose();
-    }
+    await ref.read(providersProvider.notifier).refresh();
   }
+}
 
-  /// 模型卡片：折叠显示摘要与能力徽章，展开后逐项编辑（移动端友好）。
-  Widget _modelCard({
-    required StateSetter setSheet,
-    required List<ModelInfo> models,
-    required List<TextEditingController> idCtrls,
-    required List<TextEditingController> ctxCtrls,
-    required List<TextEditingController> inCtrls,
-    required List<TextEditingController> outCtrls,
-    required int i,
-    required String activeModel,
-    required String protocol,
-    required int? expandedIdx,
-    required ValueChanged<int?> onExpand,
-    required VoidCallback onSetDefault,
-    required VoidCallback onDelete,
-  }) {
-    final p = DawnPalette.of(context);
-    final m = models[i];
-    final expanded = expandedIdx == i;
-    final isDefault = m.id.isNotEmpty && m.id == activeModel;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+class _LoadFailure extends StatelessWidget {
+  const _LoadFailure({required this.onRetry});
+  final VoidCallback onRetry;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 16),
+    child: IosSection(
       children: [
-        // 折叠头
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => onExpand(expanded ? null : i),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              children: [
-                Icon(
-                  isDefault
-                      ? CupertinoIcons.checkmark_circle_fill
-                      : CupertinoIcons.circle,
-                  size: 20,
-                  color: isDefault ? iosGreen : p.separator,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        m.id.isEmpty ? '（未命名模型）' : m.id,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '上下文 ${m.contextWindowK}K · 入 ${m.inputPrice}/M · 出 ${m.outputPrice}/M',
-                        style: TextStyle(fontSize: 11, color: p.ink2),
-                      ),
-                    ],
-                  ),
-                ),
-                if (m.imageGeneration)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 4),
-                    child: Icon(
-                      CupertinoIcons.paintbrush_fill,
-                      size: 14,
-                      color: iosPink,
-                    ),
-                  ),
-                if (m.imageEditing)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 4),
-                    child: Icon(
-                      CupertinoIcons.wand_stars,
-                      size: 14,
-                      color: iosPurple,
-                    ),
-                  ),
-                const SizedBox(width: 6),
-                Icon(
-                  expanded
-                      ? CupertinoIcons.chevron_up
-                      : CupertinoIcons.chevron_down,
-                  size: 14,
-                  color: p.ink2,
-                ),
-              ],
-            ),
-          ),
+        IosRow(
+          icon: CupertinoIcons.arrow_clockwise,
+          iconColor: iosBlue,
+          title: '无法读取，点按重试',
+          subtitle: '请检查本机引擎是否已连接。',
+          onTap: onRetry,
         ),
-        // 展开编辑区
-        if (expanded)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _miniField(
-                  idCtrls[i],
-                  '模型名称 / ID',
-                  keyboardType: TextInputType.text,
-                  onChanged: (value) =>
-                      setSheet(() => models[i].id = value.trim()),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _miniField(
-                        ctxCtrls[i],
-                        '上下文 (K)',
-                        onChanged: (value) => setSheet(
-                          () => models[i].contextWindowK =
-                              int.tryParse(value.trim()) ?? 0,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _miniField(
-                        inCtrls[i],
-                        '输入价 /1M',
-                        onChanged: (value) => setSheet(
-                          () => models[i].inputPrice =
-                              double.tryParse(value.trim()) ?? 0,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _miniField(
-                        outCtrls[i],
-                        '输出价 /1M',
-                        onChanged: (value) => setSheet(
-                          () => models[i].outputPrice =
-                              double.tryParse(value.trim()) ?? 0,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _capSwitch(
-                  '支持图片生成',
-                  m.imageGeneration,
-                  (v) => setSheet(() => models[i].imageGeneration = v),
-                ),
-                _capSwitch(
-                  '支持图片编辑（参考图）',
-                  m.imageEditing,
-                  (v) => setSheet(() => models[i].imageEditing = v),
-                ),
-                if (m.supportsPersistentReasoning(protocol)) ...[
-                  _capSwitch(
-                    '持续推理（Beta）',
-                    m.persistentReasoning,
-                    (value) => setSheet(() => m.persistentReasoning = value),
-                  ),
-                  Text(
-                    '对话开启思考后可用；替代固定推理强度，每轮最多 24 小时。',
-                    style: TextStyle(fontSize: 12, color: p.ink2),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      onPressed: onSetDefault,
-                      minimumSize: Size(0, 0),
-                      child: Text(
-                        isDefault ? '已是默认 ✓' : '设为默认',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: isDefault ? iosGreen : iosBlue,
-                        ),
-                      ),
-                    ),
-                    const Spacer(),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      onPressed: onDelete,
-                      minimumSize: Size(0, 0),
-                      child: const Text(
-                        '删除',
-                        style: TextStyle(fontSize: 13, color: iosRed),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
       ],
-    );
-  }
-
-  Widget _capSwitch(String label, bool value, ValueChanged<bool> onChanged) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              label,
-              style: const TextStyle(fontSize: 14, letterSpacing: -0.2),
-            ),
-          ),
-          CupertinoSwitch(
-            activeTrackColor: iosGreen,
-            value: value,
-            onChanged: onChanged,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _miniField(
-    TextEditingController ctrl,
-    String label, {
-    TextInputType keyboardType = const TextInputType.numberWithOptions(
-      decimal: true,
     ),
-    ValueChanged<String>? onChanged,
-  }) {
-    final p = DawnPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(fontSize: 10, color: p.ink2)),
-        const SizedBox(height: 3),
-        CupertinoTextField(
-          controller: ctrl,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: BoxDecoration(
-            color: p.groupedBg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: p.separator),
-          ),
-          style: TextStyle(fontSize: 12, color: p.ink),
-          keyboardType: keyboardType,
-          onChanged: onChanged,
-        ),
-      ],
-    );
-  }
-
-  Widget _field(
-    TextEditingController ctrl,
-    String label, {
-    String? hint,
-    bool obscure = false,
-  }) {
-    final p = DawnPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(fontSize: 13, color: p.ink2)),
-        const SizedBox(height: 5),
-        CupertinoTextField(
-          controller: ctrl,
-          obscureText: obscure,
-          placeholder: hint,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: p.cardBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: p.separator),
-          ),
-          style: TextStyle(fontSize: 15, letterSpacing: -0.3, color: p.ink),
-        ),
-      ],
-    );
-  }
-}
-
-class _RemoteModelPicker extends StatefulWidget {
-  const _RemoteModelPicker({
-    required this.urlController,
-    required this.apiKeyController,
-    required this.apiProtocol,
-    required this.existingModelIds,
-    required this.onAdd,
-  });
-
-  final TextEditingController urlController;
-  final TextEditingController apiKeyController;
-  final String apiProtocol;
-  final List<String> existingModelIds;
-  final ValueChanged<List<String>> onAdd;
-
-  @override
-  State<_RemoteModelPicker> createState() => _RemoteModelPickerState();
-}
-
-class _RemoteModelPickerState extends State<_RemoteModelPicker> {
-  Timer? _debounce;
-  int _requestId = 0;
-  List<String> _models = const [];
-  bool _loading = false;
-  String? _error;
-
-  List<String> get _availableModels {
-    final configured = widget.existingModelIds.toSet();
-    return _models.where((model) => !configured.contains(model)).toList();
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    widget.urlController.addListener(_scheduleFetch);
-    widget.apiKeyController.addListener(_scheduleFetch);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _scheduleFetch();
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant _RemoteModelPicker oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.urlController != widget.urlController) {
-      oldWidget.urlController.removeListener(_scheduleFetch);
-      widget.urlController.addListener(_scheduleFetch);
-    }
-    if (oldWidget.apiKeyController != widget.apiKeyController) {
-      oldWidget.apiKeyController.removeListener(_scheduleFetch);
-      widget.apiKeyController.addListener(_scheduleFetch);
-    }
-    if (oldWidget.apiProtocol != widget.apiProtocol) _scheduleFetch();
-  }
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _requestId += 1;
-    widget.urlController.removeListener(_scheduleFetch);
-    widget.apiKeyController.removeListener(_scheduleFetch);
-    super.dispose();
-  }
-
-  void _scheduleFetch() {
-    if (!mounted) return;
-    _debounce?.cancel();
-    _requestId += 1;
-    final ready =
-        widget.urlController.text.trim().isNotEmpty &&
-        widget.apiKeyController.text.trim().isNotEmpty;
-    if (!ready) {
-      if (mounted) {
-        setState(() {
-          _models = const [];
-          _loading = false;
-          _error = null;
-        });
-      }
-      return;
-    }
-    if (mounted) {
-      setState(() {
-        _models = const [];
-        _loading = false;
-        _error = null;
-      });
-    }
-    _debounce = Timer(const Duration(milliseconds: 700), _fetchModels);
-  }
-
-  Future<void> _fetchModels() async {
-    _debounce?.cancel();
-    _debounce = null;
-    final baseUrl = widget.urlController.text.trim();
-    final apiKey = widget.apiKeyController.text.trim();
-    if (baseUrl.isEmpty || apiKey.isEmpty) return;
-
-    final requestId = ++_requestId;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final models = await HarnessClient.instance.fetchProviderModels(
-        baseUrl: baseUrl,
-        apiKey: apiKey,
-        apiProtocol: widget.apiProtocol,
-      );
-      if (!mounted || requestId != _requestId) return;
-      setState(() {
-        _models = models;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted || requestId != _requestId) return;
-      setState(() {
-        _models = const [];
-        _loading = false;
-        _error = error.toString();
-      });
-    }
-  }
-
-  Future<void> _showSelector() async {
-    final available = _availableModels;
-    if (available.isEmpty) return;
-    final queryController = TextEditingController();
-    final selected = <String>{};
-    final result = await showCupertinoModalPopup<List<String>>(
-      context: context,
-      builder: (sheetContext) {
-        final palette = DawnPalette.of(sheetContext);
-        return StatefulBuilder(
-          builder: (sheetContext, setSheet) {
-            final query = queryController.text.trim().toLowerCase();
-            final visible = query.isEmpty
-                ? available
-                : available
-                      .where((model) => model.toLowerCase().contains(query))
-                      .toList();
-            return Container(
-              height: MediaQuery.of(sheetContext).size.height * 0.72,
-              decoration: BoxDecoration(
-                color: palette.groupedBg,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(14),
-                ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            '选择远端模型',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          CupertinoSearchTextField(
-                            controller: queryController,
-                            placeholder: '模糊搜索模型名称',
-                            onChanged: (_) => setSheet(() {}),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(height: 1, color: palette.separator),
-                    Expanded(
-                      child: visible.isEmpty
-                          ? Center(
-                              child: Text(
-                                '没有匹配的模型',
-                                style: TextStyle(color: palette.ink2),
-                              ),
-                            )
-                          : ListView.builder(
-                              itemCount: visible.length,
-                              itemBuilder: (context, index) {
-                                final model = visible[index];
-                                final checked = selected.contains(model);
-                                return GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => setSheet(() {
-                                    if (!selected.add(model)) {
-                                      selected.remove(model);
-                                    }
-                                  }),
-                                  child: Container(
-                                    constraints: const BoxConstraints(
-                                      minHeight: 48,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 16,
-                                      vertical: 10,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: palette.separator,
-                                          width: 0.5,
-                                        ),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            model,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              color: palette.ink,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Icon(
-                                          checked
-                                              ? CupertinoIcons
-                                                    .checkmark_square_fill
-                                              : CupertinoIcons.square,
-                                          size: 21,
-                                          color: checked
-                                              ? iosBlue
-                                              : palette.ink2,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                    Container(height: 1, color: palette.separator),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                      child: Row(
-                        children: [
-                          CupertinoButton(
-                            onPressed: () => Navigator.pop(sheetContext),
-                            child: const Text('取消'),
-                          ),
-                          const Spacer(),
-                          CupertinoButton.filled(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 9,
-                            ),
-                            onPressed: selected.isEmpty
-                                ? null
-                                : () => Navigator.pop(
-                                    sheetContext,
-                                    selected.toList()..sort(),
-                                  ),
-                            child: Text('添加所选 (${selected.length})'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-    queryController.dispose();
-    if (mounted && result != null && result.isNotEmpty) widget.onAdd(result);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = DawnPalette.of(context);
-    final available = _availableModels;
-    final ready =
-        widget.urlController.text.trim().isNotEmpty &&
-        widget.apiKeyController.text.trim().isNotEmpty;
-    final status = !ready
-        ? '填写 Base URL 和 API Key 后自动拉取'
-        : _loading
-        ? '正在拉取远端模型...'
-        : _error != null
-        ? '拉取失败：$_error'
-        : _models.isEmpty
-        ? '暂无远端模型'
-        : available.isEmpty
-        ? '拉取到的模型均已添加'
-        : '已拉取 ${_models.length} 个模型，可添加 ${available.length} 个';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '从供应商选择模型（可多选）',
-          style: TextStyle(fontSize: 13, color: palette.ink2),
-        ),
-        const SizedBox(height: 5),
-        Row(
-          children: [
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: available.isEmpty ? null : _showSelector,
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 42),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.cardBg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: palette.separator),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          available.isEmpty
-                              ? '选择远端模型'
-                              : '选择远端模型（${available.length}）',
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: available.isEmpty
-                                ? palette.ink2
-                                : palette.ink,
-                          ),
-                        ),
-                      ),
-                      Icon(
-                        CupertinoIcons.chevron_down,
-                        size: 14,
-                        color: palette.ink2,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            CupertinoButton(
-              padding: const EdgeInsets.all(9),
-              minimumSize: const Size(40, 40),
-              onPressed: ready && !_loading ? _fetchModels : null,
-              child: _loading
-                  ? const CupertinoActivityIndicator(radius: 8)
-                  : const Icon(CupertinoIcons.refresh, size: 20),
-            ),
-          ],
-        ),
-        const SizedBox(height: 5),
-        Text(
-          status,
-          style: TextStyle(
-            fontSize: 11,
-            color: _error == null ? palette.ink2 : iosRed,
-          ),
-        ),
-      ],
-    );
-  }
+  );
 }
 
 class _AgentsCard extends ConsumerStatefulWidget {
@@ -1414,48 +560,55 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
     _load();
   }
 
+  bool _failed = false;
   Future<void> _load() async {
     try {
       final agents = await HarnessClient.instance.listAgents();
-      if (mounted) setState(() => _agents = agents);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _agents = agents;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_failed) return _LoadFailure(onRetry: _load);
     return IosSection(
-      header: 'Agent 工作区',
-      footer: '对话页新建会话时可绑定 Agent（人设 + 独立供应商/模型）',
+      header: '对话助手',
+      footer: '在新对话的设置中选择助手。每位助手可以使用独立的模型和提示词。',
       children: [
         if (_agents == null)
           const Padding(
             padding: EdgeInsets.all(16),
             child: CupertinoActivityIndicator(),
-          )
-        else if (_agents!.isEmpty)
+          ),
+        for (final a in _agents ?? const <AgentDefinition>[])
           IosRow(
-            icon: CupertinoIcons.person_crop_circle_badge_plus,
-            iconColor: iosBlue,
-            title: '新建 Agent',
-            onTap: () => _editAgent(null),
-          )
-        else
-          for (final a in _agents!)
-            IosRow(
-              icon: CupertinoIcons.person_fill,
-              iconColor: iosTeal,
-              title: '${a.icon.isEmpty ? '🤖' : a.icon} ${a.name}',
-              subtitle: a.description.isEmpty ? a.systemPrompt : a.description,
-              onTap: () => _editAgent(a),
-            ),
+            icon: CupertinoIcons.person,
+            iconColor: iosTeal,
+            title: a.icon.isEmpty ? a.name : '${a.icon} ${a.name}',
+            subtitle: a.description.isEmpty ? a.systemPrompt : a.description,
+            onTap: () => _editAgent(a),
+          ),
+        IosRow(
+          icon: CupertinoIcons.plus,
+          iconColor: iosBlue,
+          title: '新建助手',
+          onTap: () => _editAgent(null),
+        ),
       ],
     );
   }
 
   Future<void> _editAgent(AgentDefinition? existing) async {
     final p = DawnPalette.of(context);
-    final providers = await HarnessClient.instance.listProviders();
-    final providerList = (providers['providers'] as List?)?.cast<Map>() ?? [];
+    final providers = ref.read(providersProvider).value;
+    String? selectedModel = existing?.modelId;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final iconCtrl = TextEditingController(
       text: existing?.icon.isEmpty == true ? '🤖' : existing?.icon ?? '🤖',
@@ -1465,90 +618,87 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
       text: existing?.systemPrompt ?? '',
     );
     String? providerId = existing?.providerId;
+    String? error;
+    bool saving = false;
 
     if (!mounted) return;
-    await showCupertinoModalPopup<void>(
+    await showWorkbenchForm<void>(
       context: context,
-      builder: (ctx) => Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.9,
-        ),
-        decoration: BoxDecoration(
-          color: p.groupedBg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-        ),
-        child: SafeArea(
-          child: StatefulBuilder(
-            builder: (ctx, setSheet) => SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    existing == null ? '新建 Agent' : '编辑 Agent',
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 60,
-                        child: CupertinoTextField(
-                          controller: iconCtrl,
-                          textAlign: TextAlign.center,
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          decoration: BoxDecoration(
-                            color: p.cardBg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: p.separator),
-                          ),
+      builder: (ctx) => WorkbenchSheet(
+        title: existing == null ? '新建助手' : '编辑助手',
+        shrink: true,
+        child: StatefulBuilder(
+          builder: (ctx, setSheet) => SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 60,
+                      child: CupertinoTextField(
+                        controller: iconCtrl,
+                        textAlign: TextAlign.center,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        decoration: BoxDecoration(
+                          color: p.cardBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: p.separator),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(child: _field(nameCtrl, '名称')),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _field(descCtrl, '描述'),
-                  const SizedBox(height: 10),
-                  _field(promptCtrl, '人设（系统提示词）'),
-                  const SizedBox(height: 12),
-                  Text(
-                    '绑定供应商（可选）',
-                    style: TextStyle(fontSize: 13, color: p.ink2),
-                  ),
-                  const SizedBox(height: 6),
-                  CupertinoSlidingSegmentedControl<String>(
-                    groupValue: providerId ?? '',
-                    children: {
-                      '': const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 5),
-                        child: Text('默认', style: TextStyle(fontSize: 12)),
-                      ),
-                      for (final p in providerList)
-                        p['id'] as String: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Text(
-                            (p['name'] as String?) ?? '',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                    },
-                    onValueChanged: (v) => setSheet(
-                      () => providerId = (v == null || v.isEmpty) ? null : v,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(child: _field(nameCtrl, '名称')),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _field(descCtrl, '描述'),
+                const SizedBox(height: 10),
+                _field(promptCtrl, '人设（系统提示词）'),
+                const SizedBox(height: 12),
+                WorkbenchPanel(
+                  child: IosRow(
+                    icon: CupertinoIcons.cloud,
+                    iconColor: p.indigo,
+                    title: '对话模型',
+                    subtitle:
+                        selectedModel ??
+                        (providerId == null ? '跟随默认设置' : '使用供应商的默认模型'),
+                    onTap: () => showModelPickerSheet(
+                      ctx,
+                      cachedConfig: providers,
+                      selectedProviderId: providerId,
+                      selectedModel: selectedModel,
+                      onSelected: (id, model, _) {
+                        if (ctx.mounted) {
+                          setSheet(() {
+                            providerId = id;
+                            selectedModel = model;
+                          });
+                        }
+                      },
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    child: CupertinoButton.filled(
-                      onPressed: () async {
-                        if (nameCtrl.text.trim().isEmpty) return;
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: WorkbenchSubmit(
+                    title: '保存',
+                    busy: saving,
+                    error: error,
+                    onTap: () async {
+                      if (nameCtrl.text.trim().isEmpty) {
+                        setSheet(() => error = '请填写助手名称。');
+                        return;
+                      }
+                      setSheet(() {
+                        saving = true;
+                        error = null;
+                      });
+                      try {
                         await HarnessClient.instance.saveAgent(
                           AgentDefinition(
                             id: existing?.id ?? '',
@@ -1557,7 +707,7 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
                             description: descCtrl.text.trim(),
                             systemPrompt: promptCtrl.text,
                             providerId: providerId,
-                            modelId: existing?.modelId,
+                            modelId: selectedModel,
                             reasoningStrength:
                                 existing?.reasoningStrength ?? 'medium',
                             skillIds: existing?.skillIds ?? const [],
@@ -1586,21 +736,29 @@ class _AgentsCardState extends ConsumerState<_AgentsCard> {
                         );
                         if (ctx.mounted) Navigator.pop(ctx);
                         await _load();
-                        ref.read(agentsProvider.notifier).refresh();
-                      },
-                      child: const Text(
-                        '保存',
-                        style: TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
+                        if (mounted) {
+                          ref.read(agentsProvider.notifier).refresh();
+                        }
+                      } catch (_) {
+                        if (ctx.mounted) {
+                          setSheet(() {
+                            saving = false;
+                            error = '保存失败，请稍后重试。';
+                          });
+                        }
+                      }
+                    },
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
+    for (final c in [nameCtrl, iconCtrl, descCtrl, promptCtrl]) {
+      c.dispose();
+    }
   }
 
   Widget _field(TextEditingController ctrl, String label, {String? hint}) {
@@ -1633,69 +791,50 @@ class _AgentGroupsCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final agents = ref.watch(agentsProvider).value ?? const <AgentDefinition>[];
-    final agentsById = {for (final agent in agents) agent.id: agent};
-    return ref
-        .watch(agentGroupsProvider)
-        .when(
-          loading: () => const IosSection(
-            header: 'Agent 群组',
-            children: [
-              Padding(
-                padding: EdgeInsets.all(16),
-                child: CupertinoActivityIndicator(),
-              ),
-            ],
+    final names = {for (final agent in agents) agent.id: agent.name};
+    final groups = ref.watch(agentGroupsProvider);
+    final running = ref
+        .watch(activeRoomsProvider)
+        .values
+        .map((r) => r.logicalGroupId)
+        .toSet();
+    return IosSection(
+      header: '群聊',
+      footer: (groups.value ?? []).isEmpty ? null : '长按本机群聊可以删除，正在回复的群聊请先停止。',
+      children: [
+        IosRow(
+          icon: CupertinoIcons.person_2_fill,
+          iconColor: iosIndigo,
+          title: '全部群聊',
+          subtitle: '本机助手与在线群聊',
+          onTap: () =>
+              Navigator.of(context).push(cupertinoRoute(const GroupPage())),
+        ),
+        if (groups.hasError)
+          IosRow(
+            icon: CupertinoIcons.exclamationmark_circle_fill,
+            iconColor: iosRed,
+            title: '本机群聊加载失败，点按重试',
+            onTap: () => ref.read(agentGroupsProvider.notifier).refresh(),
           ),
-          error: (error, _) => IosSection(
-            header: 'Agent 群组',
-            children: [
-              IosRow(
-                icon: CupertinoIcons.exclamationmark_circle_fill,
-                iconColor: iosRed,
-                title: '群组加载失败',
-                subtitle: '$error',
-                onTap: () => ref.read(agentGroupsProvider.notifier).refresh(),
-              ),
-            ],
+        for (final group in groups.value ?? const <AgentGroupDefinition>[])
+          IosRow(
+            icon: CupertinoIcons.bubble_left_bubble_right,
+            iconColor: iosTeal,
+            title: group.name,
+            subtitle: {
+              group.coordinatorAgentId,
+              ...group.memberAgentIds,
+            }.map((id) => names[id]).whereType<String>().join('、'),
+            onTap: () => Navigator.of(
+              context,
+            ).push(cupertinoRoute(GroupPage(initialGroupId: group.id))),
+            onLongPress: running.contains(group.id)
+                ? null
+                : () => _showActions(context, ref, group),
           ),
-          data: (groups) => IosSection(
-            header: 'Agent 群组',
-            footer: 'AI 可通过 create_agent_group 创建群组；群组协作页可直接选择并发起讨论',
-            children: groups.isEmpty
-                ? const [
-                    IosRow(
-                      icon: CupertinoIcons.person_2_fill,
-                      iconColor: iosIndigo,
-                      title: '暂无群组',
-                      subtitle: '在对话中让 AI 创建，创建后会自动出现在这里',
-                    ),
-                  ]
-                : [
-                    for (final group in groups)
-                      IosRow(
-                        icon: CupertinoIcons.person_2_fill,
-                        iconColor: iosIndigo,
-                        title:
-                            '${group.icon.isEmpty ? '👥' : group.icon} ${group.name}',
-                        subtitle: _groupSummary(group, agentsById),
-                        onTap: () => _showActions(context, ref, group),
-                      ),
-                  ],
-          ),
-        );
-  }
-
-  String _groupSummary(
-    AgentGroupDefinition group,
-    Map<String, AgentDefinition> agentsById,
-  ) {
-    final coordinator =
-        agentsById[group.coordinatorAgentId]?.name ?? group.coordinatorAgentId;
-    final members = group.memberAgentIds
-        .map((id) => agentsById[id]?.name ?? id)
-        .where((name) => name.isNotEmpty)
-        .join('、');
-    return '协调者：$coordinator · 成员：$members';
+      ],
+    );
   }
 
   void _showActions(
@@ -1707,16 +846,40 @@ class _AgentGroupsCard extends ConsumerWidget {
       context: context,
       builder: (ctx) => CupertinoActionSheet(
         title: Text(group.name),
-        message: group.description.isEmpty ? null : Text(group.description),
+        message: const Text('确认删除这个本机群聊？此操作无法撤销。'),
         actions: [
           CupertinoActionSheetAction(
             isDestructiveAction: true,
             onPressed: () async {
               Navigator.pop(ctx);
-              await HarnessClient.instance.deleteAgentGroup(group.id);
-              await ref.read(agentGroupsProvider.notifier).refresh();
+              if (ref
+                  .read(activeRoomsProvider)
+                  .values
+                  .any((r) => r.logicalGroupId == group.id)) {
+                return;
+              }
+              try {
+                await HarnessClient.instance.deleteAgentGroup(group.id);
+                if (context.mounted) {
+                  await ref.read(agentGroupsProvider.notifier).refresh();
+                }
+              } catch (_) {
+                if (!context.mounted) return;
+                showCupertinoDialog<void>(
+                  context: context,
+                  builder: (dialog) => CupertinoAlertDialog(
+                    title: const Text('未能删除群聊'),
+                    actions: [
+                      CupertinoDialogAction(
+                        onPressed: () => Navigator.pop(dialog),
+                        child: const Text('好'),
+                      ),
+                    ],
+                  ),
+                );
+              }
             },
-            child: const Text('删除群组'),
+            child: const Text('删除群聊'),
           ),
         ],
         cancelButton: CupertinoActionSheetAction(
@@ -1741,6 +904,7 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
   final _queryCtrl = TextEditingController();
   List<WorkspaceMemoryEntry>? _entries;
   String _indexSummary = '';
+  bool _memoryFailed = false;
   bool _compacting = false;
   String _compactProgress = '';
 
@@ -1748,6 +912,22 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
   void initState() {
     super.initState();
     _load();
+    _resumeCompaction();
+  }
+
+  Future<void> _resumeCompaction() async {
+    try {
+      final status = await HarnessClient.instance.memoryCompactionStatus();
+      final id = status['id'];
+      if (mounted &&
+          !_compacting &&
+          id is String &&
+          status['status'] == 'running') {
+        await _observeCompaction(id: id);
+      }
+    } catch (_) {
+      // The memory list remains usable even while the local service reconnects.
+    }
   }
 
   @override
@@ -1761,9 +941,14 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
       final entries = await HarnessClient.instance.listWorkspaceMemories(
         query: _queryCtrl.text.trim().isEmpty ? null : _queryCtrl.text.trim(),
       );
-      if (mounted) setState(() => _entries = entries);
+      if (mounted) {
+        setState(() {
+          _entries = entries;
+          _memoryFailed = false;
+        });
+      }
     } catch (_) {
-      if (mounted) setState(() => _entries = const []);
+      if (mounted) setState(() => _memoryFailed = true);
     }
     try {
       final status = await HarnessClient.instance.memoryIndexStatus();
@@ -1801,19 +986,19 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
     _ => type,
   };
 
-  /// 单飞保护：同一时刻只允许一轮整理（对齐桌面端 activeMemoryCompactionPromise）。
   Future<void> _runCompaction() async {
     if (_compacting) return;
+    final target = ref.read(chatTargetProvider);
     final confirmed = await showCupertinoDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('AI 整理记忆'),
-        content: const Padding(
-          padding: EdgeInsets.only(top: 8),
+        content: Padding(
+          padding: const EdgeInsets.only(top: 8),
           child: Text(
-            'AI 将合并重复记忆、改写松散表达、清理无价值碎片，并写回记忆库。'
-            '置顶记忆受保护；user 作用域的个人事实不会参与整理。',
-            style: TextStyle(fontSize: 13),
+            '将分批发送记忆给 ${target.label}，可能产生费用。'
+            '模型会合并、改写或删除重复和无效内容，结果自动保存。个人记忆和置顶内容不会发送。',
+            style: const TextStyle(fontSize: 13),
           ),
         ),
         actions: [
@@ -1829,51 +1014,48 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || _compacting) return;
+    await _observeCompaction(target: target);
+  }
+
+  Future<void> _observeCompaction({String? id, ChatTarget? target}) async {
     setState(() {
       _compacting = true;
-      _compactProgress = '正在扫描…';
+      _compactProgress = '正在扫描记忆…';
     });
-    final target = ref.read(chatTargetProvider);
+    final client = HarnessClient.instance;
     try {
-      final result = await runMemoryCompaction(
-        HarnessClient.instance,
-        providerId: target.providerId,
-        modelId: target.model,
-        onProgress: ({
-          required stage,
-          detail,
-          required totalChunks,
-          required completedChunks,
-        }) {
-          if (mounted) {
-            setState(() {
-              _compactProgress = detail == null || detail.isEmpty
-                  ? stage
-                  : '$stage · $detail';
-            });
+      final task =
+          id ??
+          await client.startMemoryCompaction(
+            providerId: target?.providerId,
+            model: target?.model,
+          );
+      await for (final update in observeMemoryCompaction(
+        task,
+        read: client.memoryCompactionStatus,
+        isVisible: () => mounted,
+      )) {
+        if (!mounted) return;
+        setState(() => _compactProgress = update.label);
+        if (update.result != null) {
+          await _load();
+          if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+            _showCompactResult(update.result!);
           }
-        },
-      );
-      await _load();
-      if (mounted) {
-        setState(() {
-          _compacting = false;
-          _compactProgress = '';
-        });
-        _showCompactResult(result);
+        }
       }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _compacting = false;
-          _compactProgress = '';
-        });
+    } catch (error) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
         await showCupertinoDialog<void>(
           context: context,
           builder: (ctx) => CupertinoAlertDialog(
-            title: const Text('整理失败'),
-            content: Text('$e'),
+            title: const Text('整理未完成'),
+            content: Text(
+              error is CompactionFailure
+                  ? error.message
+                  : '请稍后重新打开记忆查看进度。手机不会自动重试。',
+            ),
             actions: [
               CupertinoDialogAction(
                 isDefaultAction: true,
@@ -1883,6 +1065,13 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
             ],
           ),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _compacting = false;
+          _compactProgress = '';
+        });
       }
     }
   }
@@ -1897,8 +1086,8 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
           padding: const EdgeInsets.only(top: 8),
           child: Text(
             '扫描 ${readInt('scanned')} 条 · 删除 '
-            '${readInt('deleted') + readInt('removedUseless')} 条 · '
-            '合并 ${readInt('merged')} 组 · 改写 ${readInt('updated')} 条',
+            '${readInt('removedUseless')} 条 · '
+            '合并 ${readInt('merged')} 条 · 更新 ${readInt('updated')} 条',
             style: const TextStyle(fontSize: 13),
           ),
         ),
@@ -1918,9 +1107,7 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
     final p = DawnPalette.of(context);
     return IosSection(
       header: '长期记忆',
-      footer: _indexSummary.isEmpty
-          ? '与桌面端共用 user:local-user 记忆库，聊天后自动沉淀'
-          : '$_indexSummary · 聊天后自动沉淀',
+      footer: _indexSummary.isEmpty ? '对话产生的长期记忆保存在这台设备上。' : _indexSummary,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
@@ -1973,7 +1160,14 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
             ],
           ),
         ),
-        if (_entries == null)
+        if (_memoryFailed)
+          IosRow(
+            icon: CupertinoIcons.arrow_clockwise,
+            iconColor: p.indigo,
+            title: '无法读取记忆，点按重试',
+            onTap: _load,
+          )
+        else if (_entries == null)
           const Padding(
             padding: EdgeInsets.all(16),
             child: CupertinoActivityIndicator(),
@@ -1987,9 +1181,7 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
         else
           for (final entry in _entries!)
             IosRow(
-              icon: entry.pinned
-                  ? CupertinoIcons.pin_fill
-                  : CupertinoIcons.pin,
+              icon: entry.pinned ? CupertinoIcons.pin_fill : CupertinoIcons.pin,
               iconColor: entry.pinned ? iosOrange : p.ink2,
               title: entry.title,
               subtitle:
@@ -2086,122 +1278,106 @@ class _MemoryCardState extends ConsumerState<_MemoryCard> {
     var saving = false;
     String? error;
 
-    await showCupertinoModalPopup<void>(
+    await showWorkbenchForm<void>(
       context: context,
       builder: (ctx) {
         final p = DawnPalette.of(context);
-        return Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.85,
-          ),
-          decoration: BoxDecoration(
-            color: p.groupedBg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-          ),
-          child: SafeArea(
-            child: StatefulBuilder(
-              builder: (ctx, setSheet) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+        return WorkbenchSheet(
+          title: existing == null ? '新建记忆' : '编辑记忆',
+          shrink: true,
+          child: StatefulBuilder(
+            builder: (ctx, setSheet) => SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _memoryField(titleCtrl, '标题（必填）', p),
+                  const SizedBox(height: 10),
+                  _memoryField(summaryCtrl, '摘要（必填）', p, maxLines: 3),
+                  const SizedBox(height: 10),
+                  _memoryField(detailsCtrl, '详情（可选）', p, maxLines: 4),
+                  const SizedBox(height: 10),
+                  _memoryField(tagsCtrl, '标签（逗号分隔，可选）', p),
+                  if (error != null) ...[
+                    const SizedBox(height: 8),
                     Text(
-                      existing == null ? '新建记忆' : '编辑记忆',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _memoryField(titleCtrl, '标题（必填）', p),
-                    const SizedBox(height: 10),
-                    _memoryField(summaryCtrl, '摘要（必填）', p, maxLines: 3),
-                    const SizedBox(height: 10),
-                    _memoryField(detailsCtrl, '详情（可选）', p, maxLines: 4),
-                    const SizedBox(height: 10),
-                    _memoryField(tagsCtrl, '标签（逗号分隔，可选）', p),
-                    if (error != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        error!,
-                        style: const TextStyle(fontSize: 13, color: iosRed),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CupertinoButton(
-                            onPressed: saving ? null : () => Navigator.pop(ctx),
-                            child: const Text('取消'),
-                          ),
-                        ),
-                        Expanded(
-                          child: CupertinoButton.filled(
-                            onPressed: saving
-                                ? null
-                                : () async {
-                                    final title = titleCtrl.text.trim();
-                                    final summary = summaryCtrl.text.trim();
-                                    if (title.isEmpty || summary.isEmpty) {
-                                      setSheet(() => error = '标题和摘要不能为空');
-                                      return;
-                                    }
-                                    setSheet(() {
-                                      saving = true;
-                                      error = null;
-                                    });
-                                    try {
-                                      final tags = tagsCtrl.text
-                                          .split(RegExp(r'[,，]'))
-                                          .map((tag) => tag.trim())
-                                          .where((tag) => tag.isNotEmpty)
-                                          .toSet()
-                                          .toList();
-                                      await HarnessClient
-                                          .instance
-                                          .saveWorkspaceMemory(
-                                            WorkspaceMemoryEntry(
-                                              id: existing?.id ?? '',
-                                              // 编辑时保留原有作用域与类型；新建
-                                              // 落在桌面端同一 user:local-user 域。
-                                              scopeType:
-                                                  existing?.scopeType ?? 'user',
-                                              scopeId:
-                                                  existing?.scopeId ??
-                                                  'local-user',
-                                              memoryType:
-                                                  existing?.memoryType ??
-                                                  'knowledge',
-                                              title: title,
-                                              summary: summary,
-                                              details: detailsCtrl.text.trim(),
-                                              tags: tags,
-                                              importance:
-                                                  existing?.importance ?? 0.5,
-                                              confidence:
-                                                  existing?.confidence ?? 0.5,
-                                              pinned: existing?.pinned ?? false,
-                                            ),
-                                          );
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      await _load();
-                                    } catch (e) {
-                                      if (ctx.mounted) {
-                                        setSheet(() {
-                                          saving = false;
-                                          error = '$e';
-                                        });
-                                      }
-                                    }
-                                  },
-                            child: Text(existing == null ? '创建' : '保存'),
-                          ),
-                        ),
-                      ],
+                      error!,
+                      style: const TextStyle(fontSize: 13, color: iosRed),
                     ),
                   ],
-                ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CupertinoButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          child: const Text('取消'),
+                        ),
+                      ),
+                      Expanded(
+                        child: CupertinoButton.filled(
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  final title = titleCtrl.text.trim();
+                                  final summary = summaryCtrl.text.trim();
+                                  if (title.isEmpty || summary.isEmpty) {
+                                    setSheet(() => error = '标题和摘要不能为空');
+                                    return;
+                                  }
+                                  setSheet(() {
+                                    saving = true;
+                                    error = null;
+                                  });
+                                  try {
+                                    final tags = tagsCtrl.text
+                                        .split(RegExp(r'[,，]'))
+                                        .map((tag) => tag.trim())
+                                        .where((tag) => tag.isNotEmpty)
+                                        .toSet()
+                                        .toList();
+                                    await HarnessClient.instance
+                                        .saveWorkspaceMemory(
+                                          WorkspaceMemoryEntry(
+                                            id: existing?.id ?? '',
+                                            // 编辑时保留原有作用域与类型；新建
+                                            // 落在桌面端同一 user:local-user 域。
+                                            scopeType:
+                                                existing?.scopeType ?? 'user',
+                                            scopeId:
+                                                existing?.scopeId ??
+                                                'local-user',
+                                            memoryType:
+                                                existing?.memoryType ??
+                                                'knowledge',
+                                            title: title,
+                                            summary: summary,
+                                            details: detailsCtrl.text.trim(),
+                                            tags: tags,
+                                            importance:
+                                                existing?.importance ?? 0.5,
+                                            confidence:
+                                                existing?.confidence ?? 0.5,
+                                            pinned: existing?.pinned ?? false,
+                                          ),
+                                        );
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    await _load();
+                                  } catch (e) {
+                                    if (ctx.mounted) {
+                                      setSheet(() {
+                                        saving = false;
+                                        error = '$e';
+                                      });
+                                    }
+                                  }
+                                },
+                          child: Text(existing == null ? '创建' : '保存'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -2234,25 +1410,34 @@ class _McpCardState extends ConsumerState<_McpCard> {
     _load();
   }
 
+  bool _failed = false;
   Future<void> _load() async {
     try {
       final state = await HarnessClient.instance.mcpList();
-      if (mounted) setState(() => _mcpState = state);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _mcpState = state;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_failed) return _LoadFailure(onRetry: _load);
     final servers = _mcpState?['servers'] as List? ?? [];
     final tools = _mcpState?['tools'] as List? ?? [];
     return IosSection(
       header: 'MCP 服务',
-      footer: '配置存于 settings.mcpServers；移动端仅远程传输可用',
+      footer: '手机支持远程 MCP 服务。更改连接配置后可点按重新加载。',
       children: [
         IosRow(
           icon: CupertinoIcons.cube_box_fill,
           iconColor: iosOrange,
-          title: '已连接 $servers 个 server',
+          title: '已配置 ${servers.length} 个服务',
           subtitle: '共 ${tools.length} 个工具',
           trailing: CupertinoButton(
             padding: const EdgeInsets.all(4),
@@ -2281,11 +1466,12 @@ class _McpCardState extends ConsumerState<_McpCard> {
                   ),
           ),
         ),
-        for (final t in tools.take(8))
+        for (final t in tools.whereType<Map>())
           IosRow(
             icon: CupertinoIcons.wrench_fill,
             iconColor: iosTeal,
-            title: '${(t as Map)['server']}/${t['name']}',
+            title: t['name']?.toString() ?? '工具',
+            subtitle: t['server']?.toString(),
           ),
       ],
     );
@@ -2304,15 +1490,35 @@ class _AdvancedCard extends ConsumerStatefulWidget {
 class _AdvancedCardState extends ConsumerState<_AdvancedCard> {
   @override
   Widget build(BuildContext context) {
-    return const IosSection(
+    final state = ref.watch(connectionProvider);
+    return IosSection(
       header: '关于',
-      footer: 'harness 以进程内 FFI 运行，随应用启动与退出，无需配置',
+      footer: '本机引擎随应用启动。AI 对话使用你选择的模型服务。',
+
       children: [
-        IosRow(
+        const IosRow(
           icon: CupertinoIcons.info_circle_fill,
           iconColor: iosBlue,
           title: 'WorldBase Mobile',
-          subtitle: 'Rust Harness v0.1 · 协议 1.0 · 进程内 FFI',
+          subtitle: '移动客户端',
+        ),
+        IosRow(
+          icon: CupertinoIcons.bolt,
+          iconColor: state == HarnessState.connected ? iosGreen : iosOrange,
+          title: '本机引擎',
+          subtitle: switch (state) {
+            HarnessState.connected => '已连接',
+            HarnessState.connecting => '正在连接',
+            _ => '未连接，点按重试',
+          },
+          onTap: state != HarnessState.disconnected
+              ? null
+              : () async {
+                  await ref.read(connectionProvider.notifier).reconnect();
+                  if (!mounted) return;
+                  ref.read(providersProvider.notifier).refresh();
+                  ref.read(conversationsProvider.notifier).refresh();
+                },
         ),
       ],
     );
@@ -2338,11 +1544,19 @@ class _UsageCardState extends ConsumerState<_UsageCard> {
     _load();
   }
 
+  bool _failed = false;
   Future<void> _load() async {
     try {
       final summary = await HarnessClient.instance.usageSummary(days: 30);
-      if (mounted) setState(() => _summary = summary);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _summary = summary;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   String _fmtTokens(int n) {
@@ -2353,11 +1567,12 @@ class _UsageCardState extends ConsumerState<_UsageCard> {
 
   @override
   Widget build(BuildContext context) {
+    if (_failed) return _LoadFailure(onRetry: _load);
     final s = _summary;
     final p = DawnPalette.of(context);
     return IosSection(
       header: '用量（近 30 天）',
-      footer: '每次对话按供应商模型单价（/1M tokens）记账',
+      footer: '费用根据模型设置中的每百万 Token 单价估算。',
       children: [
         if (s == null)
           const Padding(
@@ -2527,31 +1742,32 @@ class _SkillsCardState extends ConsumerState<_SkillsCard> {
     _load();
   }
 
+  bool _failed = false;
   Future<void> _load() async {
     try {
       final skills = await HarnessClient.instance.listSkills();
-      if (mounted) setState(() => _skills = skills);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _skills = skills;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
+    if (_failed) return _LoadFailure(onRetry: _load);
     return IosSection(
       header: '技能',
-      footer: '技能以 YAML 存于 harness，Agent 可调用',
+      footer: '技能保存在本机，可供对话助手调用。',
       children: [
         if (_skills == null)
           const Padding(
             padding: EdgeInsets.all(16),
             child: CupertinoActivityIndicator(),
-          )
-        else if (_skills!.isEmpty)
-          IosRow(
-            icon: CupertinoIcons.sparkles,
-            iconColor: p.ink2,
-            title: '暂无技能，点按新建',
-            onTap: () => _createSkill(context),
           )
         else
           for (final s in _skills!)
@@ -2576,49 +1792,61 @@ class _SkillsCardState extends ConsumerState<_SkillsCard> {
     final p = DawnPalette.of(context);
     showCupertinoModalPopup<void>(
       context: context,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: p.groupedBg,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
-        ),
-        child: SafeArea(
+      builder: (ctx) => WorkbenchSheet(
+        title: skill.name,
+        shrink: true,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-                child: Text(
-                  skill.name,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+              if (skill.description.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 0, 4, 14),
+                  child: Text(
+                    skill.description,
+                    style: TextStyle(color: p.ink2, fontSize: 14, height: 1.45),
+                  ),
+                ),
+              WorkbenchPanel(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: MarkdownMessage(
+                    data: skill.instructions,
+                    isUser: false,
+                    allowNetworkImages: false,
                   ),
                 ),
               ),
-              IosSection(
-                children: [
-                  IosRow(
-                    icon: CupertinoIcons.doc_plaintext,
-                    iconColor: iosBlue,
-                    title: skill.description.isEmpty
-                        ? '（无描述）'
-                        : skill.description,
-                    subtitle: skill.instructions,
-                  ),
-                  IosRow(
-                    icon: CupertinoIcons.trash_fill,
-                    iconColor: iosRed,
-                    title: '删除技能',
-                    onTap: () async {
-                      await HarnessClient.instance.deleteSkill(skill.name);
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      _load();
-                    },
-                  ),
-                ],
+              CupertinoButton(
+                onPressed: () async {
+                  final confirmed = await showCupertinoDialog<bool>(
+                    context: ctx,
+                    builder: (dialog) => CupertinoAlertDialog(
+                      title: Text('删除技能「${skill.name}」？'),
+                      actions: [
+                        CupertinoDialogAction(
+                          onPressed: () => Navigator.pop(dialog),
+                          child: const Text('取消'),
+                        ),
+                        CupertinoDialogAction(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          isDestructiveAction: true,
+                          child: const Text('删除'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (confirmed != true || !ctx.mounted) return;
+                  await HarnessClient.instance.deleteSkill(skill.name);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (mounted) _load();
+                },
+                child: const Text(
+                  '删除技能',
+                  style: TextStyle(color: iosRed, fontSize: 15),
+                ),
               ),
-              const SizedBox(height: 12),
             ],
           ),
         ),
@@ -2659,13 +1887,61 @@ class _SkillsCardState extends ConsumerState<_SkillsCard> {
           .toList();
     }
 
-    await showCupertinoDialog<void>(
+    await showWorkbenchForm<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => CupertinoAlertDialog(
-          title: const Text('新建技能（YAML）'),
-          content: Padding(
-            padding: const EdgeInsets.only(top: 12),
+        builder: (ctx, setDialog) => WorkbenchSheet(
+          title: '新建技能',
+          shrink: true,
+          footer: WorkbenchSubmit(
+            title: '保存',
+            busy: saving,
+            onTap: () async {
+              if (nameCtrl.text.trim().isEmpty ||
+                  instrCtrl.text.trim().isEmpty) {
+                setDialog(() => error = '名称和指令内容不能为空');
+                return;
+              }
+              List<SkillArgument> arguments;
+              try {
+                arguments = parseArguments(argsCtrl.text);
+              } catch (e) {
+                setDialog(() => error = '$e');
+                return;
+              }
+              setDialog(() {
+                saving = true;
+                error = null;
+              });
+              try {
+                await HarnessClient.instance.saveSkill(
+                  nameCtrl.text.trim(),
+                  descCtrl.text.trim(),
+                  instrCtrl.text,
+                  whenToUse: whenCtrl.text,
+                  arguments: arguments,
+                  allowedTools: toolsCtrl.text
+                      .split(RegExp(r'[,\n]'))
+                      .map((tool) => tool.trim())
+                      .where((tool) => tool.isNotEmpty)
+                      .toList(),
+                  context: skillContext,
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+                _load();
+              } catch (e) {
+                if (ctx.mounted) {
+                  setDialog(() {
+                    saving = false;
+                    error = '$e';
+                  });
+                }
+              }
+            },
+          ),
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
             child: Column(
               children: [
                 CupertinoTextField(
@@ -2757,63 +2033,19 @@ class _SkillsCardState extends ConsumerState<_SkillsCard> {
               ],
             ),
           ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            CupertinoDialogAction(
-              isDefaultAction: true,
-              onPressed: saving
-                  ? null
-                  : () async {
-                      if (nameCtrl.text.trim().isEmpty ||
-                          instrCtrl.text.trim().isEmpty) {
-                        setDialog(() => error = '名称和指令内容不能为空');
-                        return;
-                      }
-                      List<SkillArgument> arguments;
-                      try {
-                        arguments = parseArguments(argsCtrl.text);
-                      } catch (e) {
-                        setDialog(() => error = '$e');
-                        return;
-                      }
-                      setDialog(() {
-                        saving = true;
-                        error = null;
-                      });
-                      try {
-                        await HarnessClient.instance.saveSkill(
-                          nameCtrl.text.trim(),
-                          descCtrl.text.trim(),
-                          instrCtrl.text,
-                          whenToUse: whenCtrl.text,
-                          arguments: arguments,
-                          allowedTools: toolsCtrl.text
-                              .split(RegExp(r'[,\n]'))
-                              .map((tool) => tool.trim())
-                              .where((tool) => tool.isNotEmpty)
-                              .toList(),
-                          context: skillContext,
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        _load();
-                      } catch (e) {
-                        if (ctx.mounted) {
-                          setDialog(() {
-                            saving = false;
-                            error = '$e';
-                          });
-                        }
-                      }
-                    },
-              child: const Text('保存'),
-            ),
-          ],
         ),
       ),
     );
+    for (final c in [
+      nameCtrl,
+      descCtrl,
+      instrCtrl,
+      whenCtrl,
+      toolsCtrl,
+      argsCtrl,
+    ]) {
+      c.dispose();
+    }
   }
 }
 
@@ -2832,6 +2064,7 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
   List<McpServerSnapshot> _mcpServers = const [];
   List<ProviderEntry> _providers = const [];
   String? _activeProviderId;
+
   /// 全局定时任务执行模型（Rust settings），未单独钉扎的任务都走它。
   String? _schedulerProviderId;
   String? _schedulerModelId;
@@ -2842,11 +2075,19 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
     _load();
   }
 
+  bool _failed = false;
   Future<void> _load() async {
     try {
       final schedules = await HarnessClient.instance.listSchedules();
-      if (mounted) setState(() => _schedules = schedules);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _schedules = schedules;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
     try {
       final skills = await HarnessClient.instance.listSkills();
       if (mounted) setState(() => _skills = skills);
@@ -2858,8 +2099,9 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
     try {
       final config = await HarnessClient.instance.listProviders();
       final list = config['providers'] as List? ?? const [];
-      final providerValue = await HarnessClient.instance
-          .getSetting('scheduler.providerId');
+      final providerValue = await HarnessClient.instance.getSetting(
+        'scheduler.providerId',
+      );
       final modelValue = await HarnessClient.instance.getSetting(
         'scheduler.modelId',
       );
@@ -2908,7 +2150,9 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
     }
     final provider =
         _providerDisplayName(_schedulerProviderId) ?? _schedulerProviderId!;
-    return _schedulerModelId == null ? provider : '$provider / $_schedulerModelId';
+    return _schedulerModelId == null
+        ? provider
+        : '$provider / $_schedulerModelId';
   }
 
   Future<void> _saveSchedulerModel() async {
@@ -2930,142 +2174,126 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
     var providerId = _schedulerProviderId;
     final modelCtrl = TextEditingController(text: _schedulerModelId ?? '');
     var saving = false;
-    await showCupertinoModalPopup<void>(
+    await showWorkbenchForm<void>(
       context: context,
       builder: (ctx) {
         final p = DawnPalette.of(context);
-        return Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.6,
-          ),
-          decoration: BoxDecoration(
-            color: p.groupedBg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-          ),
-          child: SafeArea(
-            child: StatefulBuilder(
-              builder: (ctx, setSheet) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '定时任务执行模型',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
+        return WorkbenchSheet(
+          title: '定时任务执行模型',
+          shrink: true,
+          child: StatefulBuilder(
+            builder: (ctx, setSheet) => SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CupertinoButton(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    const SizedBox(height: 12),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      minimumSize: const Size(0, 0),
-                      color: p.cardBg,
-                      borderRadius: BorderRadius.circular(10),
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final picked =
-                                  await showCupertinoModalPopup<String>(
-                                    context: ctx,
-                                    builder: (sheetCtx) => CupertinoActionSheet(
-                                      title: const Text('定时任务供应商（与聊天默认分离）'),
-                                      actions: [
-                                        CupertinoActionSheetAction(
-                                          onPressed: () =>
-                                              Navigator.pop(sheetCtx, ''),
-                                          child: const Text('跟随默认供应商'),
-                                        ),
-                                        for (final provider in _providers)
-                                          CupertinoActionSheetAction(
-                                            onPressed: () => Navigator.pop(
-                                              sheetCtx,
-                                              provider.id,
-                                            ),
-                                            child: Text(provider.name),
-                                          ),
-                                      ],
-                                      cancelButton: CupertinoActionSheetAction(
+                    minimumSize: const Size(0, 0),
+                    color: p.cardBg,
+                    borderRadius: BorderRadius.circular(10),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            final picked =
+                                await showCupertinoModalPopup<String>(
+                                  context: ctx,
+                                  builder: (sheetCtx) => CupertinoActionSheet(
+                                    title: const Text('定时任务供应商（与聊天默认分离）'),
+                                    actions: [
+                                      CupertinoActionSheetAction(
                                         onPressed: () =>
-                                            Navigator.pop(sheetCtx),
-                                        child: const Text('取消'),
+                                            Navigator.pop(sheetCtx, ''),
+                                        child: const Text('跟随默认供应商'),
                                       ),
+                                      for (final provider in _providers)
+                                        CupertinoActionSheetAction(
+                                          onPressed: () => Navigator.pop(
+                                            sheetCtx,
+                                            provider.id,
+                                          ),
+                                          child: Text(provider.name),
+                                        ),
+                                    ],
+                                    cancelButton: CupertinoActionSheetAction(
+                                      onPressed: () => Navigator.pop(sheetCtx),
+                                      child: const Text('取消'),
                                     ),
-                                  );
-                              if (picked == null) return;
-                              setSheet(() {
-                                providerId = picked.isEmpty ? null : picked;
-                                if (providerId == null) modelCtrl.clear();
-                              });
-                            },
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '供应商：${providerId == null ? '跟随默认供应商' : _providerDisplayName(providerId) ?? providerId!}',
-                              style: TextStyle(fontSize: 14, color: p.ink),
-                            ),
-                          ),
-                          Icon(
-                            CupertinoIcons.chevron_down,
-                            size: 14,
-                            color: p.ink3,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _scheduleField(
-                      modelCtrl,
-                      '模型 ID（留空 = 供应商默认）',
-                      p,
-                      hint: _modelHintsFor(providerId).isEmpty
-                          ? '如 claude-sonnet-4'
-                          : _modelHintsFor(providerId).first,
-                    ),
-                    if (_modelHintsFor(providerId).length > 1)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '可用模型：${_modelHintsFor(providerId).join(', ')}',
-                          style: TextStyle(fontSize: 11, color: p.ink2),
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    Row(
+                                  ),
+                                );
+                            if (picked == null) return;
+                            setSheet(() {
+                              providerId = picked.isEmpty ? null : picked;
+                              if (providerId == null) modelCtrl.clear();
+                            });
+                          },
+                    child: Row(
                       children: [
                         Expanded(
-                          child: CupertinoButton(
-                            onPressed: saving ? null : () => Navigator.pop(ctx),
-                            child: const Text('取消'),
+                          child: Text(
+                            '供应商：${providerId == null ? '跟随默认供应商' : _providerDisplayName(providerId) ?? providerId!}',
+                            style: TextStyle(fontSize: 14, color: p.ink),
                           ),
                         ),
-                        Expanded(
-                          child: CupertinoButton.filled(
-                            onPressed: saving
-                                ? null
-                                : () async {
-                                    setSheet(() => saving = true);
-                                    setState(() {
-                                      _schedulerProviderId = providerId;
-                                      final text = modelCtrl.text.trim();
-                                      _schedulerModelId = text.isEmpty
-                                          ? null
-                                          : text;
-                                    });
-                                    await _saveSchedulerModel();
-                                    if (ctx.mounted) Navigator.pop(ctx);
-                                  },
-                            child: const Text('保存'),
-                          ),
+                        Icon(
+                          CupertinoIcons.chevron_down,
+                          size: 14,
+                          color: p.ink3,
                         ),
                       ],
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 8),
+                  _scheduleField(
+                    modelCtrl,
+                    '模型 ID（留空 = 供应商默认）',
+                    p,
+                    hint: _modelHintsFor(providerId).isEmpty
+                        ? '如 claude-sonnet-4'
+                        : _modelHintsFor(providerId).first,
+                  ),
+                  if (_modelHintsFor(providerId).length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '可用模型：${_modelHintsFor(providerId).join(', ')}',
+                        style: TextStyle(fontSize: 11, color: p.ink2),
+                      ),
+                    ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CupertinoButton(
+                          onPressed: saving ? null : () => Navigator.pop(ctx),
+                          child: const Text('取消'),
+                        ),
+                      ),
+                      Expanded(
+                        child: CupertinoButton.filled(
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  setSheet(() => saving = true);
+                                  setState(() {
+                                    _schedulerProviderId = providerId;
+                                    final text = modelCtrl.text.trim();
+                                    _schedulerModelId = text.isEmpty
+                                        ? null
+                                        : text;
+                                  });
+                                  await _saveSchedulerModel();
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                },
+                          child: const Text('保存'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -3103,7 +2331,14 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
   }
 
   String _statusLabel(ScheduleEntry entry) {
-    final status = entry.lastStatus.isEmpty ? 'idle' : entry.lastStatus;
+    final status = switch (entry.lastStatus) {
+      'running' => '执行中',
+      'success' || 'completed' || 'done' => '已完成',
+      'error' || 'failed' => '执行失败',
+      'skipped' => '已跳过',
+      'idle' || '' => '待执行',
+      _ => entry.lastStatus,
+    };
     final enabled = entry.enabled ? '已启用' : '已停用';
     final next = entry.nextRunAt == null ? '' : ' · 下次 ${entry.nextRunAt}';
     final retry = entry.retryPolicy.maxRetries > 0
@@ -3139,18 +2374,25 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
     return IosSection(
-      header: '定时任务',
-      footer: '移动端语义降级：iOS 后台触发受限，由系统补跑',
+      header: '计划列表',
+      footer: 'iOS 可能限制后台运行。任务执行时间以客户端记录为准。',
       children: [
-        if (_schedules == null)
+        if (_failed)
+          IosRow(
+            icon: CupertinoIcons.arrow_clockwise,
+            iconColor: p.indigo,
+            title: '无法刷新任务，点按重试',
+            onTap: _load,
+          ),
+        if (_schedules == null && !_failed)
           const Padding(
             padding: EdgeInsets.all(16),
             child: CupertinoActivityIndicator(),
           )
-        else if (_schedules!.isEmpty)
+        else if (_schedules?.isEmpty == true)
           IosRow(icon: CupertinoIcons.alarm, iconColor: p.ink2, title: '暂无任务')
         else
-          for (final s in _schedules!)
+          for (final s in _schedules ?? const <ScheduleEntry>[])
             IosRow(
               icon: CupertinoIcons.alarm_fill,
               iconColor: s.enabled ? iosGreen : p.ink2,
@@ -3169,7 +2411,8 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
         IosRow(
           icon: CupertinoIcons.add_circled,
           iconColor: iosBlue,
-          title: '新建任务',
+          key: const ValueKey('schedule-create'),
+          title: '新建定时任务',
           onTap: () => _create(context),
         ),
       ],
@@ -3380,420 +2623,413 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
       }
     }
 
-    await showCupertinoModalPopup<void>(
-      context: context,
+    final route = CupertinoPageRoute<void>(
       builder: (ctx) {
-        final p = DawnPalette.of(context);
-        return Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.92,
-          ),
-          decoration: BoxDecoration(
-            color: p.groupedBg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-          ),
-          child: SafeArea(
-            child: StatefulBuilder(
-              builder: (ctx, setSheet) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      existing == null ? '新建定时任务' : '编辑定时任务',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _scheduleField(nameCtrl, '名称', p),
-                    const SizedBox(height: 10),
-                    _scheduleField(taskCtrl, '任务 / Prompt', p, maxLines: 3),
-                    const SizedBox(height: 10),
-                    Text('调度模式', style: TextStyle(fontSize: 13, color: p.ink2)),
-                    const SizedBox(height: 6),
-                    CupertinoSlidingSegmentedControl<String>(
-                      groupValue: kind,
-                      children: const {
-                        'cron': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('cron', style: TextStyle(fontSize: 11)),
+        final p = DawnPalette.of(ctx);
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            Future<void> submit() async {
+              if (saving) return;
+              FocusScope.of(ctx).unfocus();
+              final name = nameCtrl.text.trim();
+              final task = taskCtrl.text.trim();
+              final schedule = buildSchedule();
+              if (name.isEmpty || task.isEmpty) {
+                setSheet(() => error = '名称和任务内容不能为空');
+                return;
+              }
+              if (kind == 'cron' && cronCtrl.text.trim().isEmpty) {
+                setSheet(() => error = '请输入 cron 表达式');
+                return;
+              }
+              setSheet(() {
+                saving = true;
+                error = null;
+              });
+              try {
+                final retryPolicy = ScheduledTaskRetryPolicy(
+                  maxRetries: int.tryParse(maxRetriesCtrl.text.trim()) ?? 0,
+                  retryDelayMinutes:
+                      int.tryParse(retryDelayCtrl.text.trim()) ?? 5,
+                );
+                final skillIds = parseStrings(skillsCtrl.text);
+                final mcpIds = parseStrings(mcpCtrl.text);
+                final modelIdText = modelCtrl.text.trim();
+                if (existing == null) {
+                  await HarnessClient.instance.createSchedule(
+                    name,
+                    kind == 'cron' ? cronCtrl.text.trim() : '',
+                    task,
+                    schedule: schedule,
+                    enabled: enabled,
+                    selectedSkillIds: skillIds,
+                    selectedMcpServerIds: mcpIds,
+                    toolPolicy: toolPolicy,
+                    // 新建时空值 = 不钉扎（跟随执行模型）。
+                    providerId: providerId == null || providerId!.isEmpty
+                        ? null
+                        : providerId,
+                    modelId: modelIdText.isEmpty ? null : modelIdText,
+                    retryPolicy: retryPolicy,
+                    createdBy: 'manual',
+                  );
+                } else {
+                  await HarnessClient.instance.updateSchedule(
+                    existing.id,
+                    name: name,
+                    task: task,
+                    cron: kind == 'cron' ? cronCtrl.text.trim() : '',
+                    schedule: schedule,
+                    enabled: enabled,
+                    selectedSkillIds: skillIds,
+                    selectedMcpServerIds: mcpIds,
+                    toolPolicy: toolPolicy,
+                    // 空字符串 = 清除钉扎，回归执行模型。
+                    providerId: providerId,
+                    modelId: modelIdText,
+                    retryPolicy: retryPolicy,
+                  );
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+                await _load();
+              } catch (e) {
+                if (ctx.mounted) {
+                  setSheet(() {
+                    saving = false;
+                    error = '$e';
+                  });
+                }
+              }
+            }
+
+            return PopScope(
+              canPop: !saving,
+              child: WorkbenchPage(
+                title: existing == null ? '新建定时任务' : '编辑定时任务',
+                close: true,
+                maxWidth: 600,
+                footer: WorkbenchSubmit(
+                  title: existing == null ? '创建' : '保存',
+                  onTap: submit,
+                  busy: saving,
+                  error: error,
+                ),
+                child: AbsorbPointer(
+                  absorbing: saving,
+                  child: SingleChildScrollView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _scheduleField(nameCtrl, '任务名称', p, hint: '例如，每周工作回顾'),
+                        const SizedBox(height: 10),
+                        _scheduleField(
+                          taskCtrl,
+                          '任务内容',
+                          p,
+                          hint: '描述希望助手完成的事',
+                          maxLines: 3,
                         ),
-                        'once': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('一次', style: TextStyle(fontSize: 11)),
+                        const SizedBox(height: 10),
+                        Text(
+                          '调度模式',
+                          style: TextStyle(fontSize: 13, color: p.ink2),
                         ),
-                        'interval': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('间隔', style: TextStyle(fontSize: 11)),
-                        ),
-                        'daily': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('每日', style: TextStyle(fontSize: 11)),
-                        ),
-                        'weekly': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('每周', style: TextStyle(fontSize: 11)),
-                        ),
-                        'dates': Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 5,
-                          ),
-                          child: Text('日期', style: TextStyle(fontSize: 11)),
-                        ),
-                      },
-                      onValueChanged: (value) {
-                        if (!saving) setSheet(() => kind = value ?? kind);
-                      },
-                    ),
-                    const SizedBox(height: 10),
-                    if (kind == 'cron')
-                      _scheduleField(
-                        cronCtrl,
-                        'Cron 表达式（5 段）',
-                        p,
-                        hint: '0 9 * * 1-5',
-                      )
-                    else if (kind == 'once')
-                      _scheduleField(
-                        runAtCtrl,
-                        '运行时间（ISO 8601）',
-                        p,
-                        hint: '2026-09-05T09:00:00+08:00',
-                      )
-                    else if (kind == 'interval') ...[
-                      _scheduleField(
-                        everyMinutesCtrl,
-                        '间隔分钟数',
-                        p,
-                        keyboardType: TextInputType.number,
-                      ),
-                      const SizedBox(height: 8),
-                      _scheduleField(startAtCtrl, '开始时间（可选，ISO 8601）', p),
-                    ] else if (kind == 'daily')
-                      _scheduleField(
-                        timeOfDayCtrl,
-                        '每日时间（HH:mm）',
-                        p,
-                        hint: '09:00',
-                      )
-                    else if (kind == 'weekly') ...[
-                      _scheduleField(
-                        weekdaysCtrl,
-                        '星期（ISO 1=周一，逗号分隔）',
-                        p,
-                        hint: '1,2,3,4,5',
-                      ),
-                      const SizedBox(height: 8),
-                      _scheduleField(
-                        timeOfDayCtrl,
-                        '每周时间（HH:mm）',
-                        p,
-                        hint: '09:00',
-                      ),
-                    ] else
-                      _scheduleField(
-                        datesCtrl,
-                        '运行日期（每行一个 ISO 8601）',
-                        p,
-                        maxLines: 4,
-                      ),
-                    const SizedBox(height: 10),
-                    _scheduleSwitch(
-                      '启用任务',
-                      enabled,
-                      (value) => setSheet(() => enabled = value),
-                    ),
-                    const SizedBox(height: 8),
-                    _scheduleField(skillsCtrl, '选择技能 ID（逗号分隔，可选）', p),
-                    if (_skills.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '可用技能：${_skills.map((skill) => skill.name).join(', ')}',
-                          style: TextStyle(fontSize: 11, color: p.ink2),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                    _scheduleField(mcpCtrl, '选择 MCP server ID（逗号分隔，可选）', p),
-                    if (_mcpServers.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '可用 MCP：${_mcpServers.map((server) => server.id).join(', ')}',
-                          style: TextStyle(fontSize: 11, color: p.ink2),
-                        ),
-                      ),
-                    const SizedBox(height: 10),
-                    Text('模型来源', style: TextStyle(fontSize: 13, color: p.ink2)),
-                    const SizedBox(height: 6),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      minimumSize: const Size(0, 0),
-                      color: p.cardBg,
-                      borderRadius: BorderRadius.circular(10),
-                      onPressed: saving
-                          ? null
-                          : () async {
-                              final picked = await showCupertinoModalPopup<String>(
-                                context: ctx,
-                                builder: (sheetCtx) => CupertinoActionSheet(
-                                  title: const Text('本任务供应商（可单独覆盖）'),
-                                  actions: [
-                                    CupertinoActionSheetAction(
-                                      onPressed: () =>
-                                          Navigator.pop(sheetCtx, ''),
-                                      child: const Text('跟随执行模型 / 默认'),
-                                    ),
-                                    for (final provider in _providers)
-                                      CupertinoActionSheetAction(
+                        const SizedBox(height: 6),
+
+                        LayoutBuilder(
+                          builder: (_, box) {
+                            final cols = box.maxWidth >= 490 ? 6 : 3;
+                            final itemWidth =
+                                (box.maxWidth - (cols - 1) * 6) / cols;
+                            return Wrap(
+                              spacing: 6,
+                              runSpacing: 5,
+                              children: [
+                                for (final option in const {
+                                  'once': '一次',
+                                  'interval': '间隔',
+                                  'daily': '每日',
+                                  'weekly': '每周',
+                                  'dates': '日期',
+                                  'cron': 'cron',
+                                }.entries)
+                                  Semantics(
+                                    selected: kind == option.key,
+                                    child: SizedBox(
+                                      width: itemWidth,
+                                      child: CupertinoButton(
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 10,
+                                        ),
+                                        borderRadius: BorderRadius.circular(15),
+                                        color: kind == option.key
+                                            ? p.indigo
+                                            : p.ink.withValues(alpha: .055),
                                         onPressed: () =>
-                                            Navigator.pop(sheetCtx, provider.id),
-                                        child: Text(provider.name),
+                                            setSheet(() => kind = option.key),
+                                        child: Text(
+                                          option.value,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            color: kind == option.key
+                                                ? (p.isDark
+                                                      ? const Color(0xff16182a)
+                                                      : CupertinoColors.white)
+                                                : p.ink,
+                                            fontWeight: kind == option.key
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                          ),
+                                        ),
                                       ),
-                                  ],
-                                  cancelButton: CupertinoActionSheetAction(
-                                    onPressed: () => Navigator.pop(sheetCtx),
-                                    child: const Text('取消'),
+                                    ),
                                   ),
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        if (kind == 'cron')
+                          _scheduleField(
+                            cronCtrl,
+                            'Cron 表达式（5 段）',
+                            p,
+                            hint: '0 9 * * 1-5',
+                          )
+                        else if (kind == 'once')
+                          _scheduleField(
+                            runAtCtrl,
+                            '运行时间（ISO 8601）',
+                            p,
+                            hint: '2026-09-05T09:00:00+08:00',
+                          )
+                        else if (kind == 'interval') ...[
+                          _scheduleField(
+                            everyMinutesCtrl,
+                            '间隔分钟数',
+                            p,
+                            keyboardType: TextInputType.number,
+                          ),
+                          const SizedBox(height: 8),
+                          _scheduleField(startAtCtrl, '开始时间（可选，ISO 8601）', p),
+                        ] else if (kind == 'daily')
+                          _scheduleField(
+                            timeOfDayCtrl,
+                            '每日时间（HH:mm）',
+                            p,
+                            hint: '09:00',
+                          )
+                        else if (kind == 'weekly') ...[
+                          _scheduleField(
+                            weekdaysCtrl,
+                            '星期（ISO 1=周一，逗号分隔）',
+                            p,
+                            hint: '1,2,3,4,5',
+                          ),
+                          const SizedBox(height: 8),
+                          _scheduleField(
+                            timeOfDayCtrl,
+                            '每周时间（HH:mm）',
+                            p,
+                            hint: '09:00',
+                          ),
+                        ] else
+                          _scheduleField(
+                            datesCtrl,
+                            '运行日期（每行一个 ISO 8601）',
+                            p,
+                            maxLines: 4,
+                          ),
+                        const SizedBox(height: 10),
+                        _scheduleSwitch(
+                          '启用任务',
+                          enabled,
+                          (value) => setSheet(() => enabled = value),
+                        ),
+                        const SizedBox(height: 8),
+
+                        _scheduleChoices(skillsCtrl, '技能（可选）', p, {
+                          for (final skill in _skills) skill.name: skill.name,
+                        }),
+                        const SizedBox(height: 14),
+                        _scheduleChoices(mcpCtrl, 'MCP 服务（可选）', p, {
+                          for (final server in _mcpServers)
+                            server.id: server.name,
+                        }),
+                        const SizedBox(height: 16),
+                        Text(
+                          '模型来源',
+                          style: TextStyle(fontSize: 13, color: p.ink2),
+                        ),
+                        const SizedBox(height: 6),
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          minimumSize: const Size(0, 0),
+                          color: p.cardBg,
+                          borderRadius: BorderRadius.circular(10),
+                          onPressed: saving
+                              ? null
+                              : () async {
+                                  final picked =
+                                      await showCupertinoModalPopup<String>(
+                                        context: ctx,
+                                        builder: (sheetCtx) =>
+                                            CupertinoActionSheet(
+                                              title: const Text(
+                                                '本任务供应商（可单独覆盖）',
+                                              ),
+                                              actions: [
+                                                CupertinoActionSheetAction(
+                                                  onPressed: () =>
+                                                      Navigator.pop(
+                                                        sheetCtx,
+                                                        '',
+                                                      ),
+                                                  child: const Text(
+                                                    '跟随执行模型 / 默认',
+                                                  ),
+                                                ),
+                                                for (final provider
+                                                    in _providers)
+                                                  CupertinoActionSheetAction(
+                                                    onPressed: () =>
+                                                        Navigator.pop(
+                                                          sheetCtx,
+                                                          provider.id,
+                                                        ),
+                                                    child: Text(provider.name),
+                                                  ),
+                                              ],
+                                              cancelButton:
+                                                  CupertinoActionSheetAction(
+                                                    onPressed: () =>
+                                                        Navigator.pop(sheetCtx),
+                                                    child: const Text('取消'),
+                                                  ),
+                                            ),
+                                      );
+                                  if (picked == null || !ctx.mounted) return;
+                                  setSheet(() {
+                                    providerId = picked;
+                                    if (providerId == null ||
+                                        providerId!.isEmpty) {
+                                      modelCtrl.clear();
+                                    }
+                                  });
+                                },
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '供应商：${providerLabel(providerId)}',
+                                  style: TextStyle(fontSize: 14, color: p.ink),
                                 ),
-                              );
-                              if (picked == null) return;
-                              setSheet(() {
-                                providerId = picked;
-                                if (providerId == null || providerId!.isEmpty) {
-                                  modelCtrl.clear();
-                                }
-                              });
-                            },
-                      child: Row(
-                        children: [
-                          Expanded(
+                              ),
+                              Icon(
+                                CupertinoIcons.chevron_down,
+                                size: 14,
+                                color: p.ink3,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        _scheduleField(
+                          modelCtrl,
+                          '模型 ID（可选）',
+                          p,
+                          hint: modelHints(providerId).isEmpty
+                              ? '如 claude-sonnet-4'
+                              : modelHints(providerId).first,
+                        ),
+                        if (modelHints(providerId).length > 1)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              '供应商：${providerLabel(providerId)}',
-                              style: TextStyle(fontSize: 14, color: p.ink),
+                              '可用模型：${modelHints(providerId).join(', ')}',
+                              style: TextStyle(fontSize: 13, color: p.ink2),
                             ),
                           ),
-                          Icon(
-                            CupertinoIcons.chevron_down,
-                            size: 14,
-                            color: p.ink3,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    _scheduleField(
-                      modelCtrl,
-                      '模型 ID（留空 = 跟随上层默认）',
-                      p,
-                      hint: modelHints(providerId).isEmpty
-                          ? '如 claude-sonnet-4'
-                          : modelHints(providerId).first,
-                    ),
-                    if (modelHints(providerId).length > 1)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          '可用模型：${modelHints(providerId).join(', ')}',
-                          style: TextStyle(fontSize: 11, color: p.ink2),
+                        const SizedBox(height: 10),
+                        Text(
+                          '工具权限',
+                          style: TextStyle(fontSize: 13, color: p.ink2),
                         ),
-                      ),
-                    const SizedBox(height: 10),
-                    Text('工具权限', style: TextStyle(fontSize: 13, color: p.ink2)),
-                    const SizedBox(height: 6),
-                    CupertinoSlidingSegmentedControl<String>(
-                      groupValue: toolPolicy,
-                      children: const {
-                        'standard': Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-                          child: Text('标准', style: TextStyle(fontSize: 11)),
+                        const SizedBox(height: 6),
+                        CupertinoSlidingSegmentedControl<String>(
+                          groupValue: toolPolicy,
+                          children: const {
+                            'standard': Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 5,
+                              ),
+                              child: Text('标准', style: TextStyle(fontSize: 13)),
+                            ),
+                            'autoApprove': Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 5,
+                              ),
+                              child: Text(
+                                '自动批准',
+                                style: TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          },
+                          onValueChanged: (value) {
+                            if (!saving) {
+                              setSheet(() => toolPolicy = value ?? toolPolicy);
+                            }
+                          },
                         ),
-                        'autoApprove': Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-                          child: Text('自动批准', style: TextStyle(fontSize: 11)),
+                        const SizedBox(height: 4),
+                        Text(
+                          toolPolicy == 'autoApprove'
+                              ? '执行时将自动批准可用工具的确认请求。请仅用于可信的任务。'
+                              : '执行时跳过需要确认的操作。',
+                          style: TextStyle(fontSize: 13, color: p.ink2),
                         ),
-                      },
-                      onValueChanged: (value) {
-                        if (!saving) {
-                          setSheet(() => toolPolicy = value ?? toolPolicy);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      toolPolicy == 'autoApprove'
-                          ? '任务运行时自动批准需要确认的工具与 shell 命令；rm -rf、sudo 等毁灭性命令仍会被拒绝。'
-                          : '只能使用无需确认的工具，shell 等需要确认的操作会被跳过。',
-                      style: TextStyle(fontSize: 11, color: p.ink2),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _scheduleField(
-                            maxRetriesCtrl,
-                            '最大重试次数',
-                            p,
-                            keyboardType: TextInputType.number,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _scheduleField(
-                            retryDelayCtrl,
-                            '重试间隔（分钟）',
-                            p,
-                            keyboardType: TextInputType.number,
-                          ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _scheduleField(
+                                maxRetriesCtrl,
+                                '最大重试次数',
+                                p,
+                                keyboardType: TextInputType.number,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _scheduleField(
+                                retryDelayCtrl,
+                                '重试间隔（分钟）',
+                                p,
+                                keyboardType: TextInputType.number,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
-                    if (error != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        error!,
-                        style: const TextStyle(fontSize: 13, color: iosRed),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CupertinoButton(
-                            onPressed: saving ? null : () => Navigator.pop(ctx),
-                            child: const Text('取消'),
-                          ),
-                        ),
-                        Expanded(
-                          child: CupertinoButton.filled(
-                            onPressed: saving
-                                ? null
-                                : () async {
-                                    final name = nameCtrl.text.trim();
-                                    final task = taskCtrl.text.trim();
-                                    final schedule = buildSchedule();
-                                    if (name.isEmpty || task.isEmpty) {
-                                      setSheet(() => error = '名称和任务内容不能为空');
-                                      return;
-                                    }
-                                    if (kind == 'cron' &&
-                                        cronCtrl.text.trim().isEmpty) {
-                                      setSheet(() => error = '请输入 cron 表达式');
-                                      return;
-                                    }
-                                    setSheet(() {
-                                      saving = true;
-                                      error = null;
-                                    });
-                                    try {
-                                      final retryPolicy =
-                                          ScheduledTaskRetryPolicy(
-                                            maxRetries:
-                                                int.tryParse(
-                                                  maxRetriesCtrl.text.trim(),
-                                                ) ??
-                                                0,
-                                            retryDelayMinutes:
-                                                int.tryParse(
-                                                  retryDelayCtrl.text.trim(),
-                                                ) ??
-                                                5,
-                                          );
-                                      final skillIds = parseStrings(
-                                        skillsCtrl.text,
-                                      );
-                                      final mcpIds = parseStrings(mcpCtrl.text);
-                                      final modelIdText = modelCtrl.text.trim();
-                                      if (existing == null) {
-                                        await HarnessClient.instance
-                                            .createSchedule(
-                                              name,
-                                              kind == 'cron'
-                                                  ? cronCtrl.text.trim()
-                                                  : '',
-                                              task,
-                                              schedule: schedule,
-                                              enabled: enabled,
-                                              selectedSkillIds: skillIds,
-                                              selectedMcpServerIds: mcpIds,
-                                              toolPolicy: toolPolicy,
-                                              // 新建时空值 = 不钉扎（跟随执行模型）。
-                                              providerId:
-                                                  providerId == null ||
-                                                      providerId!.isEmpty
-                                                  ? null
-                                                  : providerId,
-                                              modelId: modelIdText.isEmpty
-                                                  ? null
-                                                  : modelIdText,
-                                              retryPolicy: retryPolicy,
-                                              createdBy: 'manual',
-                                            );
-                                      } else {
-                                        await HarnessClient.instance
-                                            .updateSchedule(
-                                              existing.id,
-                                              name: name,
-                                              task: task,
-                                              cron: kind == 'cron'
-                                                  ? cronCtrl.text.trim()
-                                                  : '',
-                                              schedule: schedule,
-                                              enabled: enabled,
-                                              selectedSkillIds: skillIds,
-                                              selectedMcpServerIds: mcpIds,
-                                              toolPolicy: toolPolicy,
-                                              // 空字符串 = 清除钉扎，回归执行模型。
-                                              providerId: providerId,
-                                              modelId: modelIdText,
-                                              retryPolicy: retryPolicy,
-                                            );
-                                      }
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      await _load();
-                                    } catch (e) {
-                                      if (ctx.mounted) {
-                                        setSheet(() {
-                                          saving = false;
-                                          error = '$e';
-                                        });
-                                      }
-                                    }
-                                  },
-                            child: Text(existing == null ? '创建' : '保存'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
+    await Navigator.of(context).push(route);
+    await route.completed;
     nameCtrl.dispose();
     taskCtrl.dispose();
     cronCtrl.dispose();
@@ -3808,6 +3044,57 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
     modelCtrl.dispose();
     maxRetriesCtrl.dispose();
     retryDelayCtrl.dispose();
+  }
+
+  Widget _scheduleChoices(
+    TextEditingController controller,
+    String title,
+    DawnPalette p,
+    Map<String, String> names,
+  ) {
+    if (names.isEmpty) {
+      return _scheduleField(controller, title, p, hint: '多个 ID 用逗号分隔');
+    }
+    return ValueListenableBuilder(
+      valueListenable: controller,
+      builder: (_, value, _) {
+        final selected = value.text
+            .split(RegExp(r'[,\n]'))
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toSet();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title, style: TextStyle(color: p.ink2, fontSize: 13)),
+            const SizedBox(height: 6),
+            WorkbenchPanel(
+              child: Column(
+                children: [
+                  for (final id in {...names.keys, ...selected})
+                    IosRow(
+                      title: names[id] ?? id,
+                      icon: CupertinoIcons.check_mark_circled,
+                      iconColor: selected.contains(id) ? p.indigo : p.ink3,
+                      trailing: Icon(
+                        selected.contains(id)
+                            ? CupertinoIcons.check_mark_circled_solid
+                            : CupertinoIcons.circle,
+                        color: selected.contains(id) ? p.indigo : p.ink3,
+                        size: 20,
+                      ),
+                      onTap: () {
+                        if (!selected.remove(id)) selected.add(id);
+                        controller.text = selected.join(', ');
+                      },
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _scheduleField(
@@ -3831,10 +3118,10 @@ class _SchedulesCardState extends ConsumerState<_SchedulesCard> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: p.cardBg,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: p.separator),
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(color: p.ink.withValues(alpha: .1), width: .7),
           ),
-          style: TextStyle(fontSize: 14, color: p.ink),
+          style: TextStyle(fontSize: 16, color: p.ink),
         ),
       ],
     );

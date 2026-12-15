@@ -18,6 +18,64 @@ EventFrame _frame(
 }
 
 void main() {
+  test(
+    'tool receipts update in call order, preserve the full output and stop on disconnect',
+    () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final chat = container.read(chatProvider.notifier);
+      chat.restoreConversationForTesting('a', [
+        UiMessage(
+          id: 'pending',
+          role: 'assistant',
+          streaming: true,
+          text: '正在核对。',
+        ),
+      ], select: true);
+      chat.startConversationRunForTesting('a', 's');
+      void emit(int i, String kind, Map<String, dynamic> data) =>
+          chat.handleFrameForTesting(_frame('s', i, kind, data));
+      for (var i = 0; i < 3; i++) {
+        emit(i + 1, 'tool_call', {
+          'callId': 'c$i',
+          'name': 'read_file',
+          'args': {'path': '$i.md'},
+        });
+      }
+      expect(container.read(chatProvider).first.text, '正在核对。');
+      expect(
+        container
+            .read(chatProvider)
+            .where((m) => m.toolPhase == ToolPhase.running),
+        hasLength(3),
+      );
+      final full = 'A' * 502 + '结尾';
+      emit(4, 'tool_result', {
+        'call_id': 'c1',
+        'name': 'read_file',
+        'content': full,
+      });
+      emit(5, 'tool_result', {
+        'callId': 'c0',
+        'name': 'read_file',
+        'content': '权限不足',
+        'isError': true,
+      });
+      emit(6, 'done', {});
+      final receipts = container
+          .read(chatProvider)
+          .where((m) => m.isTool)
+          .toList();
+      expect(receipts, hasLength(3));
+      expect(receipts[0].text, '权限不足');
+      expect(receipts[0].toolArguments, contains('0.md'));
+      expect(receipts[0].isError, isTrue);
+      expect(receipts[1].text, full);
+      expect(receipts[1].toolPhase, ToolPhase.completed);
+      expect(receipts[2].toolPhase, ToolPhase.interrupted);
+    },
+  );
+
   test('steering splits the response and keeps the same background run', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);

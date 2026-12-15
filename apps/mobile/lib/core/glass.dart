@@ -86,67 +86,75 @@ class DawnPalette {
   final Color tableHeadBg;
 
   const DawnPalette._light()
-      : this._(
-          isDark: false,
-          bgGradient: const [
-            Color(0xFFE0E7F6),
-            Color(0xFFEBE8F2),
-            Color(0xFFF8E9DF),
-            Color(0xFFF5E0D6),
-          ],
-          ink: const Color(0xFF24252D),
-          ink2: const Color(0xFF6A6F85),
-          ink3: const Color(0xFF9A9EB2),
-          indigo: const Color(0xFF5B6BE0),
-          coral: const Color(0xFFE8826B),
-          glassFill1: const Color(0x85FFFFFF),
-          glassFill2: const Color(0x70FFFFFF),
-          glassFill3: const Color(0x61FFFFFF),
-          glassBorder: const Color(0xADFFFFFF),
-          glassHighlight: const Color(0xF2FFFFFF),
-          shadowColor: const Color(0x386068B4),
-          userBubbleGradient: const [Color(0xFF5B6BE0), Color(0xFF9A6BD6), Color(0xFFE8826B)],
-          aiBubbleFill: const Color(0x70FFFFFF),
-          aiBubbleBorder: const Color(0x94FFFFFF),
-          drawerFill: const Color(0xADF0F2FA),
-          groupedBg: const Color(0xFFEEF0F6),
-          cardBg: const Color(0xFFFFFFFF),
-          separator: const Color(0xFFE3E5EE),
-          codeInlineBg: const Color(0xFFE5E7EB),
-          tableHeadBg: const Color(0xFFF2F2F7),
-        );
+    : this._(
+        isDark: false,
+        bgGradient: const [
+          Color(0xFFE0E7F6),
+          Color(0xFFEBE8F2),
+          Color(0xFFF8E9DF),
+          Color(0xFFF5E0D6),
+        ],
+        ink: const Color(0xFF24252D),
+        ink2: const Color(0xFF6A6F85),
+        ink3: const Color(0xFF9A9EB2),
+        indigo: const Color(0xFF5B6BE0),
+        coral: const Color(0xFFE8826B),
+        glassFill1: const Color(0x85FFFFFF),
+        glassFill2: const Color(0x70FFFFFF),
+        glassFill3: const Color(0x61FFFFFF),
+        glassBorder: const Color(0xADFFFFFF),
+        glassHighlight: const Color(0xF2FFFFFF),
+        shadowColor: const Color(0x386068B4),
+        userBubbleGradient: const [
+          Color(0xFF5B6BE0),
+          Color(0xFF9A6BD6),
+          Color(0xFFE8826B),
+        ],
+        aiBubbleFill: const Color(0x70FFFFFF),
+        aiBubbleBorder: const Color(0x94FFFFFF),
+        drawerFill: const Color(0xADF0F2FA),
+        groupedBg: const Color(0xFFEEF0F6),
+        cardBg: const Color(0xFFFFFFFF),
+        separator: const Color(0xFFE3E5EE),
+        codeInlineBg: const Color(0xFFE5E7EB),
+        tableHeadBg: const Color(0xFFF2F2F7),
+      );
 
   const DawnPalette._dark()
-      : this._(
-          isDark: true,
-          // 夜间整体压暗、色温转蓝紫,曦橙只留在强调件上。
-          bgGradient: const [
-            Color(0xFF14161F),
-            Color(0xFF1A1928),
-            Color(0xFF231E2C),
-            Color(0xFF292028),
-          ],
-          ink: const Color(0xFFECEDF2),
-          ink2: const Color(0xFF9CA0B4),
-          ink3: const Color(0xFF6E7286),
-          indigo: const Color(0xFF8B96F0),
-          coral: const Color(0xFFE89A82),
-          glassFill1: const Color(0x8C12141E),
-          glassFill2: const Color(0x7312141E),
-          glassFill3: const Color(0x6112141E),
-          glassBorder: const Color(0x2EFFFFFF),
-          glassHighlight: const Color(0x33FFFFFF),
-          shadowColor: const Color(0x66000000),
-          userBubbleGradient: const [Color(0xFF6B7BE8), Color(0xFF9A6BD6), Color(0xFFE8826B)],
-          aiBubbleFill: const Color(0x73181A26),
-          aiBubbleBorder: const Color(0x2EFFFFFF),
-          drawerFill: const Color(0xC2141620),
-          groupedBg: const Color(0xFF14161F),
-          cardBg: const Color(0xFF1F2129),
-          separator: const Color(0xFF2E3038),
-          codeInlineBg: const Color(0x1FFFFFFF),
-          tableHeadBg: const Color(0x14FFFFFF),
-        );
+    : this._(
+        isDark: true,
+        // 夜间整体压暗、色温转蓝紫,曦橙只留在强调件上。
+        bgGradient: const [
+          Color(0xFF14161F),
+          Color(0xFF1A1928),
+          Color(0xFF231E2C),
+          Color(0xFF292028),
+        ],
+        ink: const Color(0xFFECEDF2),
+        ink2: const Color(0xFF9CA0B4),
+        ink3: const Color(0xFF6E7286),
+        indigo: const Color(0xFF8B96F0),
+        coral: const Color(0xFFE89A82),
+        glassFill1: const Color(0x8C12141E),
+        glassFill2: const Color(0x7312141E),
+        glassFill3: const Color(0x6112141E),
+        glassBorder: const Color(0x2EFFFFFF),
+        glassHighlight: const Color(0x33FFFFFF),
+        shadowColor: const Color(0x66000000),
+        userBubbleGradient: const [
+          Color(0xFF6B7BE8),
+          Color(0xFF9A6BD6),
+          Color(0xFFE8826B),
+        ],
+        aiBubbleFill: const Color(0x73181A26),
+        aiBubbleBorder: const Color(0x2EFFFFFF),
+        drawerFill: const Color(0xC2141620),
+        groupedBg: const Color(0xFF14161F),
+        cardBg: const Color(0xFF1F2129),
+        separator: const Color(0xFF2E3038),
+        codeInlineBg: const Color(0x1FFFFFFF),
+        tableHeadBg: const Color(0x14FFFFFF),
+      );
 }
 
 /// 玻璃层级:L1 浮岛 / L2 气泡 / L3 内容。
@@ -241,7 +249,11 @@ class GlassContainer extends StatelessWidget {
     }
 
     if (onTap != null) {
-      return GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: glass);
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: glass,
+      );
     }
     return glass;
   }
@@ -287,7 +299,10 @@ class _DawnOrbState extends State<DawnOrb> with SingleTickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 4500));
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 4500),
+    );
     if (widget.animate) _ctrl.repeat(reverse: true);
   }
 
@@ -317,12 +332,21 @@ class _DawnOrbState extends State<DawnOrb> with SingleTickerProviderStateMixin {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 gradient: SweepGradient(
-                  colors: [p.indigo, const Color(0xFFB078D8), p.coral, p.indigo],
+                  colors: [
+                    p.indigo,
+                    const Color(0xFFB078D8),
+                    p.coral,
+                    p.indigo,
+                  ],
                   transform: const GradientRotation(3.6),
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Color.lerp(p.indigo, p.coral, 0.5)!.withValues(alpha: glow),
+                    color: Color.lerp(
+                      p.indigo,
+                      p.coral,
+                      0.5,
+                    )!.withValues(alpha: glow),
                     blurRadius: widget.size * (0.55 + 0.35 * t),
                     spreadRadius: widget.size * 0.06,
                   ),
@@ -331,52 +355,6 @@ class _DawnOrbState extends State<DawnOrb> with SingleTickerProviderStateMixin {
             ),
           );
         },
-      ),
-    );
-  }
-}
-
-/// 流式光标:一道渐变的"光",而不是灰色转圈。
-class LightCursor extends StatefulWidget {
-  const LightCursor({super.key});
-
-  @override
-  State<LightCursor> createState() => _LightCursorState();
-}
-
-class _LightCursorState extends State<LightCursor> with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))
-      ..repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    return FadeTransition(
-      opacity: Tween(begin: 0.25, end: 1.0).animate(_ctrl),
-      child: Container(
-        width: 2.5,
-        height: 14,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(1.5),
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [p.indigo, p.coral],
-          ),
-          boxShadow: [BoxShadow(color: p.indigo.withValues(alpha: 0.7), blurRadius: 7)],
-        ),
       ),
     );
   }
@@ -411,8 +389,14 @@ class GlassToggle extends StatelessWidget {
         children: [
           Icon(icon, size: 12, color: color),
           const SizedBox(width: 5),
-          Text(label,
-              style: TextStyle(fontSize: 11, color: color, fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              color: color,
+              fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
         ],
       ),
     );
@@ -423,29 +407,30 @@ class GlassToggle extends StatelessWidget {
 class DawnSendButton extends StatelessWidget {
   const DawnSendButton({required this.onTap, super.key});
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
+    return CupertinoButton(
+      padding: EdgeInsets.zero,
+      minimumSize: const Size.square(44),
+      onPressed: onTap,
+      child: AnimatedContainer(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 165),
         width: 32,
         height: 32,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [p.indigo, p.coral],
-          ),
-          boxShadow: [
-            BoxShadow(color: p.indigo.withValues(alpha: 0.45), blurRadius: 12, offset: const Offset(0, 4)),
-          ],
-          border: Border.all(color: p.glassHighlight, width: 1),
+          color: onTap == null ? p.ink : const Color(0xff087bff),
         ),
-        child: const Icon(CupertinoIcons.arrow_up, size: 17, color: Colors.white),
+        child: Icon(
+          CupertinoIcons.arrow_up,
+          size: 18,
+          color: onTap == null && p.isDark ? Colors.black : Colors.white,
+        ),
       ),
     );
   }

@@ -41,6 +41,8 @@ const emit = defineEmits<{
   (e: 'toggleCollapse'): void
   (e: 'selectConversation', id: string): void
   (e: 'openAgent', agentId: string): void
+  (e: 'newAgent'): void
+  (e: 'manageAgents'): void
   (e: 'openGroup', groupId: string): void
   (e: 'openOnlineGroups'): void
   (e: 'openLongTermGoal', goalId: string): void
@@ -247,6 +249,20 @@ const {
   toRef(props, 'conversationListLoaded'),
   defaultFolderName
 )
+
+const AGENT_PREVIEW_LIMIT = 4
+const showAllAgents = ref(false)
+const agentsExpanded = computed(() => isSectionExpanded('agents', filteredAgentItems.value.length))
+const visibleAgentItems = computed(() => {
+  const items = filteredAgentItems.value
+  if (isSearching.value || showAllAgents.value || items.length <= AGENT_PREVIEW_LIMIT) return items
+
+  // Keep the current conversation in view, without reordering the other rows.
+  const preview = items.slice(0, AGENT_PREVIEW_LIMIT)
+  const active = items.find(item => item.isActive)
+  if (active && !preview.includes(active)) preview[AGENT_PREVIEW_LIMIT - 1] = active
+  return preview
+})
 
 // ── Grouping modes (time / project / folders) ──────────────────────────────
 // The mode lives here but is mirrored to the parent (collapsed-capsule flyout
@@ -497,34 +513,57 @@ function cancelRenameConversation () {
     </header>
     <span class="sr-only" role="status">{{ searchAnnouncement }}</span>
     <div ref="listEl" class="conv-list" :class="{ searching: isSearching }">
-      <section v-if="filteredAgentItems.length > 0" class="conv-section">
-        <UiButton variant="ghost" size="row"
-          class="conv-section-toggle"
-          :class="{ collapsed: !isSectionExpanded('agents', filteredAgentItems.length) }"
-          :aria-expanded="isSectionExpanded('agents', filteredAgentItems.length)"
-          :aria-disabled="isSearching"
-          type="button"
-          @click="toggleSection('agents')"
-        >
-          <span class="conv-section-toggle-copy">
-            <SidebarIcon name="robot" class="conv-section-icon" :size="15" />
-            <span class="conv-section-title">Agent</span>
-          </span>
-          <span class="conv-section-meta">{{ filteredAgentItems.length }}<template v-if="isSearching">/{{ props.agentItems.length }}</template></span>
-          <span class="conv-section-caret-shell" aria-hidden="true">
-            <svg class="conv-section-caret" viewBox="0 0 16 16" fill="none">
-              <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
-        </UiButton>
-        <div
-          class="conv-section-body"
-          :class="{ collapsed: !isSectionExpanded('agents', filteredAgentItems.length) }"
-          :inert="!isSectionExpanded('agents', filteredAgentItems.length)"
-        >
+      <section v-if="!isSearching || filteredAgentItems.length" class="conv-section conv-agents">
+        <div class="conv-section-toggle-shell">
+          <UiButton variant="ghost" size="row"
+            class="conv-section-toggle conv-section-toggle-embedded"
+            :class="{ collapsed: !agentsExpanded }"
+            :aria-expanded="agentsExpanded"
+            :aria-disabled="isSearching"
+            type="button"
+            @click="toggleSection('agents')"
+          >
+            <span class="conv-section-toggle-copy">
+              <SidebarIcon name="robot" class="conv-section-icon" :size="15" />
+              <span class="conv-section-title">Agent</span>
+            </span>
+            <span v-if="filteredAgentItems.length" class="conv-section-meta">{{ filteredAgentItems.length }}<template v-if="isSearching">/{{ props.agentItems.length }}</template></span>
+          </UiButton>
+          <UiButton variant="ghost" size="icon-xs"
+            class="conv-agent-manage"
+            type="button"
+            :aria-label="$t('settings.nav.agentWorkspace')"
+            :title="$t('settings.nav.agentWorkspace')"
+            @click="emit('manageAgents')"
+          >
+            <SidebarIcon name="settings" :size="15" class="size-[15px]" />
+          </UiButton>
+          <UiButton variant="ghost" size="icon-xs"
+            class="conv-agent-create"
+            type="button"
+            :aria-label="$t('settings.agentWorkspace.newAgent')"
+            :title="$t('settings.agentWorkspace.newAgent')"
+            @click="emit('newAgent')"
+          >
+            <SidebarIcon name="plus" :size="15" class="size-[15px]" />
+          </UiButton>
+          <UiButton variant="ghost" size="icon-sm"
+            class="conv-section-caret-btn"
+            :class="{ collapsed: !agentsExpanded }"
+            type="button"
+            aria-hidden="true"
+            tabindex="-1"
+            @click="toggleSection('agents')"
+          >
+            <span class="conv-section-caret-shell">
+              <SidebarIcon name="chevron" class="conv-section-caret" :size="14" />
+            </span>
+          </UiButton>
+        </div>
+        <div class="conv-section-body" :class="{ collapsed: !agentsExpanded }" :inert="!agentsExpanded">
           <div class="conv-section-body-inner">
             <ConversationSidebarItemCard
-              v-for="item in filteredAgentItems"
+              v-for="item in visibleAgentItems"
               :key="`agent-${item.id}`"
               :item="item"
               variant="agent"
@@ -533,6 +572,23 @@ function cancelRenameConversation () {
               @click="emit('openAgent', item.id)"
               @delete="item.conversationId && emit('deleteConversation', item.conversationId)"
             />
+            <UiButton v-if="!props.agentItems.length" variant="ghost" size="sm"
+              class="conv-empty-action conv-agent-first"
+              type="button"
+              @click="emit('newAgent')"
+            >
+              <SidebarIcon name="plus" :size="14" />
+              {{ $t('chatUi.createFirstAgent') }}
+            </UiButton>
+            <UiButton v-else-if="!isSearching && filteredAgentItems.length > AGENT_PREVIEW_LIMIT"
+              variant="ghost" size="xs" class="conv-agent-more"
+              type="button"
+              :aria-expanded="showAllAgents"
+              @click="showAllAgents = !showAllAgents"
+            >
+              {{ showAllAgents ? $t('chatUi.showFewerAgents') : $t('chatUi.showAllAgents', { count: filteredAgentItems.length }) }}
+              <SidebarIcon name="chevron" :size="12" :class="{ 'rotate-180': showAllAgents }" />
+            </UiButton>
           </div>
         </div>
       </section>
@@ -1464,6 +1520,18 @@ function cancelRenameConversation () {
 .conv-empty-action {
   width: 100%;
   @apply cursor-pointer;
+}
+
+.conv-agents .conv-section-body-inner {
+  gap: 2px;
+}
+
+.conv-agent-first {
+  @apply justify-start px-2 text-ui-caption text-ui-accent;
+}
+
+.conv-agent-more {
+  @apply justify-start pl-10;
 }
 
 /* Hover and focus labels for the icon buttons. */

@@ -110,6 +110,7 @@ export interface ChatPanelProps {
   /** Latest AI-staged document draft; consumed on first watch. */
   workspaceDraftRequest?: { payload: DocumentDraftPayloadDTO & { conversationId?: string }; seq: number } | null
   onlineGroupOpenRequest?: { groupId: string } | null
+  agentOpenRequest?: string | null
 }
 
 export interface ChatPanelEmit {
@@ -118,6 +119,7 @@ export interface ChatPanelEmit {
   (e: 'workspaceTabControlResult', response: WorkspaceTabControlResponseEnvelope): void
   (e: 'workspaceDraftRequestConsumed'): void
   (e: 'onlineGroupOpenRequestConsumed'): void
+  (e: 'agentOpenRequestConsumed'): void
   /** A background conversation opened/activated a browser or project tab. */
   (e: 'backgroundWorkspaceTabOpened', payload: BackgroundWorkspaceTabOpenedPayload): void
   /** A background conversation closed a workspace tab. */
@@ -195,6 +197,7 @@ export interface ChatSurfaceStatusSummary {
 export interface OpenSettingsOptions {
   /** Open the provider panel straight into "use this template" for the given template id. */
   useProviderTemplate?: string
+  createAgent?: boolean
 }
 
 export interface SidebarAgentItem {

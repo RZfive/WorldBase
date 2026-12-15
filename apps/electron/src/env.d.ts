@@ -1374,6 +1374,7 @@ interface ElectronAPI {
   refreshOnlineGroups: () => Promise<OnlineGroupState>
   /** Takes a discovered instance's changed certificate as the one to know it by from now on. The state returned says what happened in `trustOutcome`. */
   trustOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  manageTaskSharing: import('./shared/task-sharing.js').ManageTaskSharing
   /** Says this instance knows a device: its “新设备” / “身份已变更” mark goes away. */
   acknowledgeOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
   createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[]; joinPolicy?: string }) => Promise<OnlineGroup>

@@ -1,11 +1,5 @@
-/// 共享设计系统（晨昏 2.0）：主题、分组列表、导航栏、聊天气泡、输入条。
-///
-/// 配色定稿方向 A「晨昏」：晨蓝 #5B6BE0 → 曦橙 #E8826B，薄雾蓝分组底。
-/// 对话主页的流体玻璃材质在 core/glass.dart；本文件的组件服务于
-/// 设置/应用/绘图等分组列表页与群组页（深浅色续接见 glass.dart 的 DawnPalette）。
+/// Shared phone and unfolded-window controls for settings, tools and chat.
 library;
-
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'glass.dart';
 import 'markdown_renderer.dart';
 import 'providers.dart';
+import 'workbench.dart';
 
 /// 晨蓝（晨昏主色，原 iOS 系统蓝 #007AFF 的替换）。
 const Color iosBlue = Color(0xFF5B6BE0);
@@ -124,83 +119,104 @@ ThemeData buildDawnDarkTheme() {
   );
 }
 
-/// iOS 紧凑导航栏（无标题文字，图标左右分布，44pt 高）。
 class IosNavBar extends StatelessWidget {
   const IosNavBar({
     super.key,
+    this.title,
     this.leading,
     this.actions = const [],
     this.bottom,
   });
-
+  final String? title;
   final Widget? leading;
   final List<Widget> actions;
   final Widget? bottom;
-
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: Container(
-          color: p.groupedBg.withValues(alpha: 0.82),
-          child: Column(
+    final back =
+        leading ??
+        (Navigator.of(context).canPop()
+            ? WorkbenchIcon(
+                label: '返回',
+                icon: CupertinoIcons.chevron_left,
+                onTap: () => Navigator.maybePop(context),
+              )
+            : const SizedBox(width: 44));
+    final compact =
+        actions.length > 1 || actions.any((a) => a is! IosIconButton);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          child: Row(
             children: [
-              SizedBox(
-                height: 44,
-                child: Row(
-                  children: [
-                    if (leading != null)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 4),
-                        child: leading!,
-                      )
-                    else
-                      const SizedBox(width: 12),
-                    const Spacer(),
-                    ...actions.map(
-                      (a) => Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: a,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
+              back,
+              if (compact) const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title ?? '',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: compact ? TextAlign.left : TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: p.ink,
+                  ),
                 ),
               ),
-              ?bottom,
+              if (actions.isEmpty)
+                const SizedBox(width: 44)
+              else
+                for (final action in actions)
+                  if (action is IosIconButton)
+                    action
+                  else
+                    Flexible(
+                      flex: 2,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: action,
+                      ),
+                    ),
             ],
           ),
         ),
-      ),
+        ?bottom,
+      ],
     );
   }
 }
 
-/// 屏幕容器：iOS 分组背景。
 class IosScreen extends StatelessWidget {
   const IosScreen({required this.child, this.navBar, super.key});
-
   final Widget child;
   final Widget? navBar;
-
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: DawnPalette.of(context).groupedBg,
-      drawer: null,
-      body: Column(
-        children: [
-          if (navBar != null) SafeArea(bottom: false, child: navBar!),
-          Expanded(child: child),
-        ],
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: DawnPalette.of(context).cardBg,
+    body: WorkbenchBackground(
+      child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                children: [
+                  if (navBar != null && box.maxHeight > 145) navBar!,
+                  Expanded(child: child),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
-    );
-  }
+    ),
+  );
 }
 
-/// 内嵌分组卡片（inset grouped）+ 头部标题。
 class IosSection extends StatelessWidget {
   const IosSection({
     required this.children,
@@ -208,70 +224,55 @@ class IosSection extends StatelessWidget {
     this.footer,
     super.key,
   });
-
   final List<Widget> children;
   final String? header;
   final String? footer;
-
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (header != null)
-          Padding(
-            padding: const EdgeInsets.only(
-              left: 20,
-              right: 20,
-              top: 14,
-              bottom: 6,
-            ),
-            child: Text(
-              header!,
-              style: TextStyle(
-                fontSize: 13,
-                color: p.ink2,
-                letterSpacing: -0.1,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (header != null && header!.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(5, 11, 5, 8),
+              child: Text(
+                header!,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: p.ink2,
+                ),
               ),
             ),
-          ),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: p.cardBg,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(children: _withSeparators(children, p)),
-        ),
-        if (footer != null)
-          Padding(
-            padding: const EdgeInsets.only(left: 20, right: 20, top: 6),
-            child: Text(footer!, style: TextStyle(fontSize: 12, color: p.ink2)),
-          ),
-      ],
+          if (children.isNotEmpty)
+            WorkbenchPanel(
+              child: Column(
+                children: [
+                  for (var i = 0; i < children.length; i++) ...[
+                    if (i > 0)
+                      WorkbenchDivider(inset: children[i] is IosRow ? 56 : 16),
+                    children[i],
+                  ],
+                ],
+              ),
+            ),
+          if (footer != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(5, 8, 5, 0),
+              child: Text(
+                footer!,
+                style: TextStyle(fontSize: 12.5, height: 1.48, color: p.ink2),
+              ),
+            ),
+        ],
+      ),
     );
-  }
-
-  List<Widget> _withSeparators(List<Widget> items, DawnPalette p) {
-    final out = <Widget>[];
-    for (var i = 0; i < items.length; i++) {
-      out.add(items[i]);
-      if (i != items.length - 1) {
-        out.add(
-          Padding(
-            padding: const EdgeInsets.only(left: 56),
-            child: Divider(height: 1, thickness: 0.5, color: p.separator),
-          ),
-        );
-      }
-    }
-    return out;
   }
 }
 
-/// 设置行：彩色圆角图标块 + 标题/副标题 + 尾部。
 class IosRow extends StatelessWidget {
   const IosRow({
     required this.icon,
@@ -283,7 +284,6 @@ class IosRow extends StatelessWidget {
     this.onLongPress,
     super.key,
   });
-
   final IconData icon;
   final Color iconColor;
   final String title;
@@ -295,63 +295,76 @@ class IosRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    return CupertinoButton(
-      padding: EdgeInsets.zero,
-      onPressed: onTap,
-      minimumSize: Size(0, 0),
-      child: GestureDetector(
-        onLongPress: onLongPress,
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: iconColor,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Icon(icon, size: 17, color: const Color(0xFFFFFFFF)),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 16,
-                        letterSpacing: -0.3,
-                        color: p.ink,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (subtitle != null && subtitle!.isNotEmpty) ...[
-                      const SizedBox(height: 1),
-                      Text(
-                        subtitle!,
-                        style: TextStyle(fontSize: 12.5, color: p.ink2),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              ?trailing,
-            ],
+    final tone = Color.lerp(iconColor, p.ink, p.isDark ? .23 : .20)!;
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Row(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: p.isDark ? .16 : .092),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: SizedBox.square(
+              dimension: 31,
+              child: Icon(icon, size: 17, color: tone),
+            ),
           ),
-        ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w500,
+                    color: p.ink,
+                  ),
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.38,
+                      color: p.ink2,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (trailing != null) ...[
+            const SizedBox(width: 5),
+            trailing!,
+          ] else if (onTap != null) ...[
+            const SizedBox(width: 8),
+            Icon(CupertinoIcons.chevron_forward, size: 13, color: p.ink3),
+          ],
+        ],
       ),
+    );
+    return GestureDetector(
+      onLongPress: onLongPress,
+      behavior: HitTestBehavior.opaque,
+      child: onTap == null
+          ? content
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: onTap,
+              child: content,
+            ),
     );
   }
 }
 
-/// iOS 风格导航图标按钮。
 class IosIconButton extends StatelessWidget {
   const IosIconButton({
     required this.icon,
@@ -359,18 +372,37 @@ class IosIconButton extends StatelessWidget {
     this.tooltip,
     super.key,
   });
-
   final IconData icon;
   final VoidCallback? onPressed;
   final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton(
-      padding: const EdgeInsets.all(6),
-      onPressed: onPressed,
-      minimumSize: Size(0, 0),
-      child: Icon(icon, size: 22, color: DawnPalette.of(context).indigo),
+    final label =
+        tooltip ??
+        switch (icon) {
+          CupertinoIcons.chevron_left => '返回',
+          CupertinoIcons.add_circled || CupertinoIcons.plus => '新建',
+          CupertinoIcons.refresh => '刷新',
+          CupertinoIcons.square_list => '任务看板',
+          CupertinoIcons.person_2_fill => '群组列表',
+          _ => '操作',
+        };
+    return WorkbenchButton(
+      label: label,
+      onTap: onPressed,
+      child: WorkbenchGlass(
+        child: SizedBox.square(
+          dimension: 34,
+          child: Icon(
+            icon == CupertinoIcons.add_circled ? CupertinoIcons.plus : icon,
+            size: 18,
+            color: onPressed == null
+                ? DawnPalette.of(context).ink3
+                : DawnPalette.of(context).ink,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -444,59 +476,49 @@ class IosBubble extends StatelessWidget {
       child: GestureDetector(
         onLongPress: onLongPress,
         child: Container(
-          margin: EdgeInsets.only(
-            top: 3,
-            bottom: 3,
-            left: isUser ? 56 : 8,
-            right: isUser ? 8 : 56,
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
-          constraints: BoxConstraints(
-            maxWidth:
-                (MediaQuery.sizeOf(context).width * (isUser ? 0.86 : 0.96))
-                    .clamp(260.0, 680.0),
-          ),
-          decoration: BoxDecoration(
-            color: isUser ? null : p.cardBg,
-            gradient: isUser
-                ? const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF5B6BE0),
-                      Color(0xFF9A6BD6),
-                      Color(0xFFE8826B),
-                    ],
-                  )
-                : null,
-            border: isUser ? null : Border.all(color: p.separator),
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(21),
-              topRight: const Radius.circular(21),
-              bottomLeft: Radius.circular(isUser ? 21 : 8),
-              bottomRight: Radius.circular(isUser ? 8 : 21),
-            ),
-          ),
+          margin: EdgeInsets.fromLTRB(isUser ? 54 : 17, 6, 16, 6),
+          padding: isUser
+              ? const EdgeInsets.symmetric(horizontal: 14, vertical: 10)
+              : const EdgeInsets.symmetric(vertical: 4),
+          decoration: !isUser
+              ? null
+              : BoxDecoration(
+                  color: p.isDark
+                      ? const Color(0xff233857)
+                      : const Color(0xffe5efff),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(19),
+                    topRight: Radius.circular(19),
+                    bottomLeft: Radius.circular(19),
+                    bottomRight: Radius.circular(6),
+                  ),
+                ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (isGroup && member != null)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 2),
+                  padding: const EdgeInsets.only(bottom: 6),
                   child: Text(
-                    '@$member',
+                    member!,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13,
                       fontWeight: FontWeight.w600,
                       color: p.indigo,
                     ),
                   ),
                 ),
-              MarkdownMessage(
-                data: text.isEmpty && isStreaming ? '…' : text,
-                isUser: isUser,
-                isStreaming: isStreaming,
-              ),
+              if (isUser && !text.contains('\n'))
+                Text(
+                  text,
+                  style: TextStyle(fontSize: 16, height: 1.48, color: p.ink),
+                )
+              else if (text.isNotEmpty)
+                MarkdownMessage(
+                  data: text,
+                  isUser: false,
+                  isStreaming: isStreaming,
+                ),
               if (isStreaming)
                 const Padding(
                   padding: EdgeInsets.only(top: 4),
@@ -510,80 +532,6 @@ class IosBubble extends StatelessWidget {
   }
 }
 
-/// 工具调用卡片（iOS 通知样式）。
-class IosToolCard extends StatelessWidget {
-  const IosToolCard({
-    required this.name,
-    required this.text,
-    this.isError = false,
-    super.key,
-  });
-
-  final String name;
-  final String text;
-  final bool isError;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DawnPalette.of(context);
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        constraints: const BoxConstraints(maxWidth: 300),
-        decoration: BoxDecoration(
-          color: p.cardBg,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isError ? iosRed.withValues(alpha: 0.4) : p.separator,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: p.shadowColor.withValues(alpha: 0.12),
-              blurRadius: 16,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(
-              isError
-                  ? CupertinoIcons.exclamationmark_circle_fill
-                  : CupertinoIcons.wrench_fill,
-              size: 15,
-              color: isError ? iosRed : p.indigo,
-            ),
-            const SizedBox(width: 7),
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '工具 · $name',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.2,
-                      color: p.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(text, style: TextStyle(fontSize: 12, color: p.ink2)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// iOS 信息风格输入条（圆角输入 + 蓝色圆形发送键）。
 class IosChatInputBar extends StatelessWidget {
   const IosChatInputBar({
     required this.controller,
@@ -611,80 +559,61 @@ class IosChatInputBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
-      decoration: BoxDecoration(
-        color: p.groupedBg,
-        border: Border(top: BorderSide(color: p.separator, width: 0.5)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (leading != null) ...[
-              SizedBox(width: 36, height: 36, child: Center(child: leading)),
-              const SizedBox(width: 4),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      child: WorkbenchGlass(
+        radius: 26,
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (leading != null)
+                SizedBox.square(dimension: 44, child: Center(child: leading)),
+              Expanded(
+                child: CupertinoTextField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  enabled: enabled,
+                  placeholder: hint,
+                  placeholderStyle: TextStyle(fontSize: 16, color: p.ink2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 11,
+                  ),
+                  decoration: const BoxDecoration(),
+                  style: TextStyle(fontSize: 16, color: p.ink, height: 1.4),
+                  onSubmitted: onSubmitted,
+                  onChanged: onChanged,
+                  minLines: 1,
+                  maxLines:
+                      MediaQuery.sizeOf(context).height -
+                              MediaQuery.viewInsetsOf(context).bottom <
+                          390
+                      ? 1
+                      : 4,
+                ),
+              ),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: controller,
+                builder: (_, value, _) => Semantics(
+                  label: '发送',
+                  child: DawnSendButton(
+                    onTap:
+                        enabled && sendEnabled && value.text.trim().isNotEmpty
+                        ? onSend
+                        : null,
+                  ),
+                ),
+              ),
             ],
-            Expanded(
-              child: CupertinoTextField(
-                controller: controller,
-                focusNode: focusNode,
-                enabled: enabled,
-                placeholder: hint,
-                placeholderStyle: TextStyle(fontSize: 16, color: p.ink3),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: p.cardBg,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: p.separator),
-                ),
-                style: TextStyle(
-                  fontSize: 16,
-                  letterSpacing: -0.3,
-                  color: p.ink,
-                ),
-                onSubmitted: onSubmitted,
-                onChanged: onChanged,
-                minLines: 1,
-                maxLines: 4,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Opacity(
-              opacity: sendEnabled ? 1 : 0.42,
-              child: GestureDetector(
-                onTap: sendEnabled ? onSend : null,
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [Color(0xFF5B6BE0), Color(0xFFE8826B)],
-                    ),
-                  ),
-                  child: const Icon(
-                    CupertinoIcons.arrow_up,
-                    size: 17,
-                    color: Color(0xFFFFFFFF),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// iOS 主按钮。
 class IosPrimaryButton extends StatelessWidget {
   const IosPrimaryButton({
     required this.label,
@@ -699,8 +628,11 @@ class IosPrimaryButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoButton.filled(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+    return CupertinoButton(
+      color: const Color(0xff495fe2),
+      foregroundColor: Colors.white,
+      borderRadius: BorderRadius.circular(26),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       onPressed: onPressed,
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -736,7 +668,7 @@ class IosEmptyHint extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 52, color: p.ink3),
+          Icon(icon, size: 30, color: p.ink2),
           const SizedBox(height: 12),
           Text(
             title,

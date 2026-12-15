@@ -29,22 +29,27 @@ void main() {
     expect(message.text, '建议先补齐事件渲染。');
   });
 
-  test('group_message hides blackboard directives and prompt snapshots', () {
+  test('a native peer exchange appears once under each sender', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     final controller = container.read(groupChatProvider.notifier);
-
-    controller.handleFrameForTesting(
-      _frame(2, 'group_message', {
-        'member': '工程测试',
-        'content': '建议先验证事件链路。\n[board] tasks|add|验证事件链路\n当前黑板：\n任务:[验证事件链路]',
-      }),
-    );
-
-    final message = container.read(groupChatProvider).single;
-    expect(message.text, '建议先验证事件链路。');
-    expect(message.text, isNot(contains('[board]')));
-    expect(message.text, isNot(contains('当前黑板')));
+    for (final status in ['pending', 'completed', 'completed']) {
+      controller.handleFrameForTesting(
+        _frame(2, 'group_peer_message', {
+          'message': {
+            'id': 'exchange1',
+            'fromAgentName': '策划',
+            'toAgentName': '研发',
+            'request': '可以开工吗？',
+            'status': status,
+            'response': status == 'completed' ? '**可以**' : '',
+          },
+        }),
+      );
+    }
+    final messages = container.read(groupChatProvider);
+    expect(messages.map((m) => m.member), ['策划', '研发']);
+    expect(messages.map((m) => m.text), ['@研发 可以开工吗？', '**可以**']);
   });
 
   test('notice is retained for errors but is not rendered as a reply', () {
@@ -115,16 +120,8 @@ void main() {
 
     controller.restoreHistoryForTesting([
       ChatMessage(id: 1, role: 'user', content: '一起评审这个方案'),
-      ChatMessage(
-        id: 2,
-        role: 'assistant',
-        content: '[[worldbase-group-member]]{"name":"产品"}\n先明确用户目标。',
-      ),
-      ChatMessage(
-        id: 3,
-        role: 'assistant',
-        content: '[[worldbase-group-member]]{"name":"工程"}\n再检查实现风险。',
-      ),
+      ChatMessage(id: 2, role: 'assistant', member: '产品', content: '先明确用户目标。'),
+      ChatMessage(id: 3, role: 'assistant', member: '工程', content: '再检查实现风险。'),
     ]);
 
     final messages = container.read(groupChatProvider);
@@ -132,24 +129,6 @@ void main() {
     expect(messages.map((message) => message.role), ['user', 'group', 'group']);
     expect(messages[1].member, '产品');
     expect(messages[2].member, '工程');
-  });
-
-  test('persisted member replies hide legacy board directives', () {
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final controller = container.read(groupChatProvider.notifier);
-
-    controller.restoreHistoryForTesting([
-      ChatMessage(
-        id: 1,
-        role: 'assistant',
-        content:
-            '[[worldbase-group-member]]{"name":"产品"}\n结论保留。\n[board] decisions|add|采用方案 A',
-      ),
-    ]);
-
-    final message = container.read(groupChatProvider).single;
-    expect(message.text, '结论保留。');
   });
 
   test(

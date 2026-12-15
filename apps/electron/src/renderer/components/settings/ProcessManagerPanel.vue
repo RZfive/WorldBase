@@ -447,7 +447,7 @@ function isAlive (status: string): boolean {
 
 .pm-title {
   margin: 0;
-  @apply text-ui-dialog;
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .pm-desc {
@@ -688,7 +688,7 @@ function isAlive (status: string): boolean {
   @apply text-muted-foreground text-ui-caption;
 }
 
-@media (max-width: 800px) {
+@container settings-content (max-width: 620px) {
   .pm-root {
     padding: 18px;
   }

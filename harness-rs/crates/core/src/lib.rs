@@ -7,6 +7,7 @@ pub mod dispatcher;
 mod document_rewrite;
 pub mod hub;
 pub mod lan;
+mod memory_compaction;
 pub mod permissions;
 pub mod studio;
 mod subagents;

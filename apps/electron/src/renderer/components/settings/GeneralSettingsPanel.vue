@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import UiIcon from '../ui/icon/UiIcon.vue'
-import UiIconText from '../ui/icon/UiIconText.vue'
 import UiSwitch from "../ui/switch/Switch.vue";
 import UiButton from "../ui/button/Button.vue";
 import UiInput from "../ui/input/Input.vue";
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
 import type { ComputerUsePermissionTarget } from "../../../shared/computer-use-permissions";
@@ -40,8 +39,7 @@ import {
 } from "../../utils/chat-font-preferences";
 import { DEFAULT_CHAT_FONT_SIZE } from "../../../shared/chat-font-preferences";
 
-type GeneralSectionId =
-  "appearance" | "font" | "execution" | "transfer" | "language";
+import type { GeneralSectionId } from './settings-navigation'
 
 interface ThemeOption {
   id: ThemePreference;
@@ -54,22 +52,19 @@ interface LanguageOption {
   id: LanguagePreference;
   labelKey: string;
   descKey: string;
-  glyphs: readonly [string, string];
-  displayName: string;
   sample: string;
-  localeCode: string;
-  tone: "zh" | "en" | "auto";
 }
 
-interface GeneralSection {
-  id: GeneralSectionId;
-  icon: string;
-  label: string;
-  summary: string;
-  status: string;
-  title: string;
-  description: string;
-}
+const props = defineProps<{ section?: GeneralSectionId }>();
+const emit = defineEmits<{ sectionChange: [id: GeneralSectionId] }>();
+
+const sections: Array<{ id: GeneralSectionId; icon: string }> = [
+  { id: "appearance", icon: "palette" },
+  { id: "font", icon: "Aa" },
+  { id: "language", icon: "globe" },
+  { id: "execution", icon: "bell" },
+  { id: "transfer", icon: "refresh" },
+];
 
 const FEEDBACK_DISPLAY_DURATION_MS = 2200;
 const { t } = useI18n();
@@ -100,35 +95,23 @@ const languageOptions: LanguageOption[] = [
     id: "zh-CN",
     labelKey: "settings.general.language.zhCN",
     descKey: "settings.general.language.zhCNDesc",
-    glyphs: ["中", "文"],
-    displayName: "中文",
     sample: "你好，世界",
-    localeCode: "ZH-CN",
-    tone: "zh",
   },
   {
     id: "en-US",
     labelKey: "settings.general.language.enUS",
     descKey: "settings.general.language.enUSDesc",
-    glyphs: ["E", "N"],
-    displayName: "English",
     sample: "Hello, world",
-    localeCode: "EN-US",
-    tone: "en",
   },
   {
     id: "system",
     labelKey: "settings.general.language.system",
     descKey: "settings.general.language.systemDesc",
-    glyphs: ["中", "A"],
-    displayName: "Auto",
-    sample: "跟随系统 / System",
-    localeCode: "AUTO",
-    tone: "auto",
+    sample: "文 / A",
   },
 ];
 
-const activeSectionId = ref<GeneralSectionId>("appearance");
+const activeSectionId = ref<GeneralSectionId>(props.section ?? "appearance");
 const themePreference = ref<ThemePreference>("system");
 const languagePreference = ref<LanguagePreference>("system");
 const executionPreferences = ref<AIExecutionPreferences>({
@@ -206,79 +189,32 @@ const effectiveThemeLabel = computed(() => {
     : t("settings.general.appearance.statusLight");
 });
 
-const sections = computed<GeneralSection[]>(() => {
-  const themeSummary = t("settings.general.appearance.summary", {
-    label: currentThemeOption.value ? t(currentThemeOption.value.labelKey) : "",
-  });
-  const fontSummary = currentFontFamilyLabel.value;
-  const fontStatusKey = "settings.general.font.sizeStatus";
-  const executionSummary = executionPreferences.value.notifyOnTaskComplete
+const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
+  appearance: themePreference.value === "system"
+    ? effectiveThemeLabel.value
+    : t(currentThemeOption.value.labelKey),
+  font: `${currentFontFamilyLabel.value} · ${chatFontPreferences.value.fontSize}px`,
+  language: t(currentLanguageOption.value.labelKey),
+  execution: executionPreferences.value.notifyOnTaskComplete
     ? t("settings.general.execution.summaryOn")
-    : t("settings.general.execution.summaryOff");
-  const transferSummary = exporting.value
+    : t("settings.general.execution.summaryOff"),
+  transfer: exporting.value
     ? t("settings.general.transfer.summaryExporting")
     : importing.value
       ? t("settings.general.transfer.summaryImporting")
-      : t("settings.general.transfer.summaryIdle");
-  const languageSummary = t("settings.general.language.summary", {
-    label: t(currentLanguageOption.value.labelKey),
-  });
+      : t("settings.general.transfer.summaryIdle"),
+}));
 
-  return [
-    {
-      id: "appearance",
-      icon: "◐",
-      label: t("settings.general.appearance.navLabel"),
-      summary: themeSummary,
-      status: effectiveThemeLabel.value,
-      title: t("settings.general.appearance.title"),
-      description: t("settings.general.appearance.description"),
-    },
-    {
-      id: "font",
-      icon: "Aa",
-      label: t("settings.general.font.navLabel"),
-      summary: fontSummary,
-      status: t(fontStatusKey),
-      title: t("settings.general.font.title"),
-      description: t("settings.general.font.description"),
-    },
-    {
-      id: "execution",
-      icon: "◎",
-      label: t("settings.general.execution.navLabel"),
-      summary: executionSummary,
-      status: t("settings.general.execution.status"),
-      title: t("settings.general.execution.title"),
-      description: t("settings.general.execution.description"),
-    },
-    {
-      id: "language",
-      icon: "文/A",
-      label: t("settings.general.language.navLabel"),
-      summary: languageSummary,
-      status: t("settings.general.language.status"),
-      title: t("settings.general.language.title"),
-      description: t("settings.general.language.description"),
-    },
-    {
-      id: "transfer",
-      icon: "⇄",
-      label: t("settings.general.transfer.navLabel"),
-      summary: transferSummary,
-      status: t("settings.general.transfer.status"),
-      title: t("settings.general.transfer.title"),
-      description: t("settings.general.transfer.description"),
-    },
-  ];
+watch(() => props.section, (section) => {
+  activeSectionId.value = section ?? "appearance";
 });
+watch(activeSectionId, closeFontDropdown);
 
-const activeSection = computed(() => {
-  return (
-    sections.value.find((section) => section.id === activeSectionId.value) ||
-    sections.value[0]
-  );
-});
+function selectSection(id: GeneralSectionId) {
+  if (activeSectionId.value === id) return;
+  activeSectionId.value = id;
+  emit("sectionChange", id);
+}
 
 function setFeedback(message: string) {
   feedback.value = message;
@@ -640,58 +576,69 @@ function handleFontReposition() {
 
 <template>
   <div class="gs-root">
-    <aside class="gs-nav ui-window-drag">
-      <div class="gs-nav-list">
-        <UiButton
-          variant="ghost"
-          size="row"
-          v-for="section in sections"
-          :key="section.id"
-          :class="['gs-nav-item', { active: activeSectionId === section.id }]"
-          @click="activeSectionId = section.id"
-        >
-          <span class="gs-nav-icon"><UiIconText :text="section.icon" /></span>
-          <div class="gs-nav-copy">
-            <span class="gs-nav-label">{{ section.label }}</span>
-            <span class="gs-nav-summary">{{ section.summary }}</span>
-          </div>
-          <span class="gs-nav-status">{{ section.status }}</span>
-        </UiButton>
-      </div>
-    </aside>
+    <header class="gs-header ui-window-drag">
+      <h2 class="gs-title">{{ $t("settings.nav.general") }}</h2>
+    </header>
+    <div class="gs-nav-list" role="group" :aria-label="$t('settings.nav.general')">
+      <UiButton
+        v-for="item in sections"
+        :key="item.id"
+        :data-section="item.id"
+        variant="ghost"
+        size="sm"
+        class="gs-nav-item"
+        :class="{ active: activeSectionId === item.id }"
+        :aria-pressed="activeSectionId === item.id"
+        :title="sectionSummaries[item.id]"
+        @click="selectSection(item.id)"
+      >
+        <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">{{ item.icon }}</span>
+        <UiIcon v-else :name="item.icon" />
+        {{ $t(`settings.general.${item.id}.navLabel`) }}
+      </UiButton>
+    </div>
 
-    <section class="gs-detail">
+    <p v-if="feedback" class="gs-feedback" role="status">{{ feedback }}</p>
+    <section
+      :key="activeSectionId"
+      class="gs-detail"
+      :aria-label="$t(`settings.general.${activeSectionId}.title`)"
+    >
       <div class="gs-detail-shell">
+        <p class="gs-detail-desc">
+          {{ $t(`settings.general.${activeSectionId}.description`) }}
+        </p>
         <template v-if="activeSectionId === 'appearance'">
           <div class="gs-theme-grid">
             <UiButton
-              variant="ghost"
-              size="row"
               v-for="option in themeOptions"
               :key="option.id"
-              :class="[
-                'gs-theme-card',
-                `tone-${option.previewTone}`,
-                { active: themePreference === option.id },
-              ]"
+              variant="card"
+              size="row"
+              class="gs-theme-card"
+              :class="{ active: themePreference === option.id }"
+              :aria-pressed="themePreference === option.id"
+              :disabled="savingTheme"
               @click="selectTheme(option.id)"
             >
-              <div class="gs-theme-card-top">
-                <div class="gs-theme-visual">
-                  <span class="gs-theme-orb orb-a" />
-                  <span class="gs-theme-orb orb-b" />
-                  <span class="gs-theme-orb orb-c" />
-                </div>
+              <span class="gs-theme-visual" aria-hidden="true">
                 <span
-                  v-if="themePreference === option.id"
-                  class="gs-theme-badge"
-                  >{{ $t("common.current") }}</span
+                  v-for="tone in option.previewTone === 'system' ? ['light', 'dark'] : [option.previewTone]"
+                  :key="tone"
+                  class="gs-theme-window"
+                  :class="`tone-${tone}`"
                 >
-              </div>
-              <div class="gs-theme-card-body">
-                <span class="gs-theme-label">{{ $t(option.labelKey) }}</span>
-                <span class="gs-theme-hint">{{ $t(option.descKey) }}</span>
-              </div>
+                  <span class="gs-preview-nav"><span /><span /><span /></span>
+                  <span class="gs-preview-chat"><span /><span /><span /></span>
+                </span>
+              </span>
+              <span class="gs-choice-title">
+                {{ $t(option.labelKey) }}
+                <span class="gs-choice-check" aria-hidden="true">
+                  <UiIcon v-if="themePreference === option.id" name="check" />
+                </span>
+              </span>
+              <span class="gs-control-hint">{{ $t(option.descKey) }}</span>
             </UiButton>
           </div>
         </template>
@@ -712,6 +659,7 @@ function handleFontReposition() {
                   ref="fontTriggerRef"
                   type="button"
                   class="gs-font-trigger"
+                  :aria-expanded="fontDropdownOpen"
                   :disabled="savingFont"
                   @click="toggleFontDropdown"
                 >
@@ -757,6 +705,7 @@ function handleFontReposition() {
                         size="row"
                         type="button"
                         class="gs-font-item"
+                        :aria-pressed="chatFontPreferences.fontFamily === ''"
                         :class="{
                           active: chatFontPreferences.fontFamily === '',
                         }"
@@ -773,6 +722,7 @@ function handleFontReposition() {
                         :key="font"
                         type="button"
                         class="gs-font-item"
+                        :aria-pressed="chatFontPreferences.fontFamily === font"
                         :class="{
                           active: chatFontPreferences.fontFamily === font,
                         }"
@@ -805,54 +755,57 @@ function handleFontReposition() {
             </div>
           </section>
 
-          <div
-            class="gs-font-preview"
-            :style="{
-              fontSize: `${chatFontPreferences.fontSize}px`,
-              fontFamily: currentFontFamilyStyle,
-            }"
-          >
-            <span class="gs-font-preview-text">{{
-              $t("settings.general.font.previewSample")
-            }}</span>
-            <span class="gs-font-size-value"
-              >{{ chatFontPreferences.fontSize }}px</span
+          <section class="gs-font-size-card">
+            <span class="gs-control-title">{{ $t("settings.general.font.sizeTitle") }}</span>
+            <div
+              class="gs-font-preview"
+              :style="{
+                fontSize: `${chatFontPreferences.fontSize}px`,
+                fontFamily: currentFontFamilyStyle,
+              }"
             >
-          </div>
-
-          <div class="gs-font-slider" :style="fontSliderStyle">
-            <UiInput as-child
-              ><input
-                class="gs-font-slider-input"
-                type="range"
-                :min="fontSliderMin"
-                :max="fontSliderMax"
-                step="1"
-                :value="chatFontPreferences.fontSize"
-                :disabled="savingFont"
-                :aria-label="$t('settings.general.font.sizeTitle')"
-                @input="onFontSizeInput"
-                @change="onFontSizeChange"
-            /></UiInput>
-            <div class="gs-font-slider-ticks" aria-hidden="true">
-              <span
-                v-for="tick in fontSizeTicks"
-                :key="tick.px"
-                class="gs-font-slider-tick"
-                :class="{ active: chatFontPreferences.fontSize === tick.px }"
-                :style="{ left: `${chatFontSizeToPercent(tick.px)}%` }"
+              <span class="gs-font-preview-text">{{
+                $t("settings.general.font.previewSample")
+              }}</span>
+              <span class="gs-font-size-value"
+                >{{ chatFontPreferences.fontSize }}px</span
               >
-                <span class="gs-font-slider-tick-mark" />
-                <span class="gs-font-slider-tick-label">{{
-                  $t(tick.labelKey)
-                }}</span>
-              </span>
             </div>
-            <div class="gs-font-slider-scale">
-              <span>{{ fontSliderMin }}</span>
-              <span>{{ fontSliderMax }}</span>
+
+            <div class="gs-font-slider" :style="fontSliderStyle">
+              <UiInput as-child
+                ><input
+                  class="gs-font-slider-input"
+                  type="range"
+                  :min="fontSliderMin"
+                  :max="fontSliderMax"
+                  step="1"
+                  :value="chatFontPreferences.fontSize"
+                  :disabled="savingFont"
+                  :aria-label="$t('settings.general.font.sizeTitle')"
+                  @input="onFontSizeInput"
+                  @change="onFontSizeChange"
+              /></UiInput>
+              <div class="gs-font-slider-ticks" aria-hidden="true">
+                <span
+                  v-for="tick in fontSizeTicks"
+                  :key="tick.px"
+                  class="gs-font-slider-tick"
+                  :class="{ active: chatFontPreferences.fontSize === tick.px }"
+                  :style="{ left: `${chatFontSizeToPercent(tick.px)}%` }"
+                >
+                  <span class="gs-font-slider-tick-mark" />
+                  <span class="gs-font-slider-tick-label">{{
+                    $t(tick.labelKey)
+                  }}</span>
+                </span>
+              </div>
+              <div class="gs-font-slider-scale">
+                <span>{{ fontSliderMin }}</span>
+                <span>{{ fontSliderMax }}</span>
+              </div>
             </div>
-          </div>
+          </section>
         </template>
 
         <template v-else-if="activeSectionId === 'execution'">
@@ -957,48 +910,24 @@ function handleFontReposition() {
         <template v-else-if="activeSectionId === 'language'">
           <div class="gs-language-grid">
             <UiButton
-              variant="ghost"
-              size="row"
               v-for="option in languageOptions"
               :key="option.id"
-              :class="[
-                'gs-language-card',
-                `lang-card-${option.tone}`,
-                { active: languagePreference === option.id },
-              ]"
+              variant="card"
+              size="row"
+              class="gs-language-card"
+              :class="{ active: languagePreference === option.id }"
+              :aria-pressed="languagePreference === option.id"
               :disabled="savingLanguage"
               @click="selectLanguage(option.id)"
             >
-              <div class="gs-language-card-top">
-                <div
-                  :class="['gs-language-visual', `lang-${option.tone}`]"
-                  aria-hidden="true"
-                >
-                  <span class="gs-language-code">{{ option.localeCode }}</span>
-                  <span class="gs-language-glyphs">
-                    <span
-                      v-for="glyph in option.glyphs"
-                      :key="glyph"
-                      class="gs-language-glyph"
-                    >
-                      {{ glyph }}
-                    </span>
-                  </span>
-                  <span class="gs-language-display">{{
-                    option.displayName
-                  }}</span>
-                  <span class="gs-language-sample">{{ option.sample }}</span>
-                </div>
-                <span
-                  v-if="languagePreference === option.id"
-                  class="gs-language-badge"
-                  >{{ $t("common.current") }}</span
-                >
-              </div>
-              <div class="gs-language-card-body">
-                <span class="gs-language-label">{{ $t(option.labelKey) }}</span>
-                <span class="gs-language-hint">{{ $t(option.descKey) }}</span>
-              </div>
+              <span class="gs-language-visual" aria-hidden="true">{{ option.sample }}</span>
+              <span class="gs-choice-title">
+                {{ $t(option.labelKey) }}
+                <span class="gs-choice-check" aria-hidden="true">
+                  <UiIcon v-if="languagePreference === option.id" name="check" />
+                </span>
+              </span>
+              <span class="gs-control-hint">{{ $t(option.descKey) }}</span>
             </UiButton>
           </div>
         </template>
@@ -1012,9 +941,7 @@ function handleFontReposition() {
               :disabled="exporting || importing"
               @click="exportConfig"
             >
-              <span class="gs-transfer-kicker">{{
-                $t("settings.general.transfer.exportKicker")
-              }}</span>
+              <span class="gs-transfer-icon"><UiIcon name="arrow-down-to-line" /></span>
               <strong class="gs-transfer-title">{{
                 $t("settings.general.transfer.exportTitle")
               }}</strong>
@@ -1035,9 +962,7 @@ function handleFontReposition() {
               :disabled="exporting || importing"
               @click="importConfig"
             >
-              <span class="gs-transfer-kicker">{{
-                $t("settings.general.transfer.importKicker")
-              }}</span>
+              <span class="gs-transfer-icon"><UiIcon name="arrow-up-from-line" /></span>
               <strong class="gs-transfer-title">{{
                 $t("settings.general.transfer.importTitle")
               }}</strong>
@@ -1076,577 +1001,269 @@ function handleFontReposition() {
 @reference '../../../tailwind.css';
 
 .gs-root {
-  --ui-surface: var(--ui-content-surface);
-  --app-panel: var(--ui-content-surface);
-  --app-panel-strong: var(--ui-content-surface);
+  container: general / inline-size;
+  position: relative;
   display: flex;
+  flex-direction: column;
   height: 100%;
-  @apply text-foreground;
-  background: var(--ui-surface);
+  min-height: 0;
+  gap: 16px;
+  padding: 20px 24px;
+  color: var(--ui-ink);
 }
 
-.gs-nav {
-  width: 260px;
-  flex-shrink: 0;
+.gs-header {
   display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 20px 16px;
-  border-right: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.02);
-}
-
-.gs-nav-header {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.gs-kicker,
-.gs-detail-kicker,
-.gs-transfer-kicker,
-.gs-detail-meta-label,
-.gs-overview-label,
-.gs-footnote-title {
-  @apply text-ui-caption;
-  letter-spacing: normal;
-  @apply uppercase text-(--app-text-faint);
-}
-
-.gs-title,
-.gs-detail-title {
-  margin: 0;
-  @apply text-(--app-text-strong);
+  align-items: center;
+  min-height: 32px;
 }
 
 .gs-title {
-  @apply text-ui-dialog;
-}
-
-.gs-desc,
-.gs-detail-desc,
-.gs-nav-summary,
-.gs-overview-text,
-.gs-theme-hint,
-.gs-language-hint,
-.gs-control-hint,
-.gs-note-card p,
-.gs-note-panel p,
-.gs-nav-footnote p,
-.gs-transfer-text {
   margin: 0;
-  @apply text-muted-foreground;
-  line-height: 1.6;
-}
-
-.gs-feedback {
-  @apply text-ui-caption text-ui-accent;
+  @apply text-ui-title font-semibold;
 }
 
 .gs-nav-list {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ui-stroke);
 }
 
-.gs-nav-item {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
-  width: 100%;
-  padding: 12px;
-  @apply cursor-pointer;
-  transition:
-    border-color 0.14s ease,
-    background 0.14s ease,
-    transform 0.14s ease;
+.gs-nav-item.active {
+  font-weight: 600;
+  color: var(--ui-accent-ink);
+  background: color-mix(in srgb, var(--ui-accent-ink) 11%, transparent);
 }
 
-.gs-nav-item:hover {
-  transform: translateX(2px);
+.gs-type-icon {
+  font-weight: 600;
+  letter-spacing: -0.03em;
 }
 
-.gs-nav-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  @apply rounded-sm;
-  background: rgba(255, 255, 255, 0.05);
-  @apply text-(--app-text-soft) text-[length:0.9em];
-}
-
-.gs-nav-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.gs-nav-label,
-.gs-theme-label,
-.gs-language-label,
-.gs-control-title,
-.gs-note-title,
-.gs-transfer-title,
-.gs-detail-meta-value,
-.gs-overview-value {
-  @apply text-foreground;
-}
-
-.gs-nav-label,
-.gs-control-title,
-.gs-transfer-title {
-  @apply text-ui-caption font-semibold;
-}
-
-.gs-nav-summary {
-  @apply text-ui-caption;
-}
-
-.gs-nav-status {
-  grid-column: 2;
-  @apply text-ui-caption text-(--app-text-faint);
-}
-
-.gs-nav-footnote {
-  margin-top: auto;
-  padding: 14px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
+.gs-feedback {
+  position: absolute;
+  z-index: 2;
+  inset: auto 24px 24px auto;
+  max-width: min(calc(100% - 48px), 460px);
+  max-height: 40%;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 14px;
+  @apply text-ui-body rounded-[var(--ui-radius-control)] bg-ui-floating shadow-(--ui-shadow-floating);
 }
 
 .gs-detail {
   flex: 1;
-  min-width: 0;
-  padding: 24px 28px;
+  min-height: 0;
   overflow: auto;
+  /* Leave room for the keyboard focus ring at the edges of each row. */
+  margin: -4px;
+  padding: 4px;
 }
 
 .gs-detail-shell {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  min-height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 980px;
+  gap: 14px;
 }
 
-.gs-detail-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px 20px;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-dialog)];
-  background: var(--ui-surface);
+.gs-detail-desc,
+.gs-control-hint,
+.gs-note-card p,
+.gs-transfer-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+  @apply text-ui-caption text-ui-muted;
 }
 
-.gs-detail-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.gs-detail-desc {
+  @apply text-ui-body;
 }
 
-.gs-detail-title {
-  @apply text-ui-dialog;
-}
-
-.gs-detail-meta {
-  min-width: 180px;
-  padding: 12px 14px;
-  @apply rounded-[var(--ui-radius-card)] [background:var(--app-panel-subtle)];
-  border: 1px solid rgba(255, 255, 255, 0.04);
-}
-
-.gs-detail-meta-value {
-  display: block;
-  margin-top: 4px;
-  @apply text-ui-caption font-semibold;
-}
-
-.gs-overview-grid,
 .gs-transfer-grid,
 .gs-note-grid,
 .gs-theme-grid,
 .gs-language-grid {
   display: grid;
-  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.gs-overview-grid,
 .gs-transfer-grid,
 .gs-note-grid {
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.gs-overview-grid.single {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.gs-overview-card,
-.gs-note-card,
-.gs-note-panel,
+.gs-theme-card,
+.gs-language-card,
 .gs-transfer-card,
-.gs-control-card {
-  padding: 18px;
+.gs-control-card,
+.gs-font-size-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-panel);
 }
 
-.gs-overview-value {
-  display: block;
-  margin-top: 8px;
-  @apply text-ui-dialog;
-}
-
-.gs-overview-text {
-  margin-top: 8px;
-  @apply text-ui-caption;
-}
-
-.gs-theme-grid,
-.gs-language-grid {
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+.gs-transfer-card:hover:not(:disabled),
+.gs-theme-card:hover:not(:disabled),
+.gs-language-card:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ui-accent-ink) 52%, transparent);
 }
 
 .gs-theme-card,
 .gs-language-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  @apply cursor-pointer;
-  transition:
-    border-color 0.14s ease,
-    transform 0.14s ease,
-    box-shadow 0.14s ease;
+  align-items: stretch;
 }
 
-.gs-theme-card:hover,
-.gs-language-card:hover {
-  transform: translateY(-2px);
+.gs-theme-card.active,
+.gs-language-card.active {
+  border-color: var(--ui-accent-ink);
 }
 
-.gs-theme-card-top,
-.gs-language-card-top {
+.gs-choice-title {
   display: flex;
-  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  @apply text-ui-section font-semibold;
 }
 
-.gs-language-card {
-  min-height: 172px;
+.gs-choice-check {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 1px solid var(--ui-check-border);
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+.active .gs-choice-check {
+  color: white;
+  border-color: transparent;
+  background: var(--ui-primary);
+}
+
+.gs-theme-visual,
+.gs-language-visual {
+  display: grid;
   overflow: hidden;
-  position: relative;
-}
-
-.gs-language-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.62;
-  pointer-events: none;
-}
-
-.lang-card-zh::before {
-  background: var(--ui-surface);
-}
-
-.lang-card-en::before {
-  background: var(--ui-surface);
-}
-
-.lang-card-auto::before {
-  background: var(--ui-surface);
-}
-
-.gs-language-card > * {
-  position: relative;
-}
-
-.gs-theme-visual {
-  width: 72px;
-  height: 72px;
-  @apply rounded-[var(--ui-radius-dialog)];
-  position: relative;
-  overflow: hidden;
+  border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--ui-stroke);
 }
 
 .gs-language-visual {
-  display: flex;
-  flex-direction: column;
-  width: 132px;
-  min-height: 126px;
-  padding: 12px;
-  @apply rounded-[var(--ui-radius-large)];
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  overflow: hidden;
-  position: relative;
-  box-shadow: none;
+  place-items: center;
+  height: 64px;
+  color: var(--ui-ink);
+  background: var(--ui-content-surface);
+  @apply text-ui-title font-medium;
 }
 
-.gs-language-visual::after {
-  content: "";
-  position: absolute;
-  right: -24px;
-  bottom: -28px;
-  width: 82px;
-  height: 82px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: rgba(255, 255, 255, 0.2);
-  pointer-events: none;
+.gs-theme-visual {
+  height: 92px;
 }
 
-.lang-zh {
-  background:
-    radial-gradient(
-      circle at 85% 16%,
-      rgba(255, 255, 255, 0.58),
-      transparent 26%
-    ),
-    linear-gradient(
-      135deg,
-      rgba(255, 240, 210, 0.98),
-      rgba(245, 156, 78, 0.96)
-    ),
-    #f59c4e;
-  @apply text-[#642400];
-}
-
-.lang-en {
-  background:
-    radial-gradient(
-      circle at 86% 16%,
-      rgba(255, 255, 255, 0.56),
-      transparent 26%
-    ),
-    linear-gradient(
-      135deg,
-      rgba(232, 246, 255, 0.98),
-      rgba(62, 151, 222, 0.92)
-    ),
-    #3e97de;
-  @apply text-[#09284a];
-}
-
-.lang-auto {
-  background:
-    radial-gradient(
-      circle at 86% 16%,
-      rgba(255, 255, 255, 0.58),
-      transparent 26%
-    ),
-    linear-gradient(
-      135deg,
-      rgba(255, 238, 201, 0.98),
-      rgba(221, 239, 255, 0.96) 52%,
-      rgba(212, 248, 232, 0.92)
-    ),
-    #ddefef;
-  @apply text-[#1d2c44];
-}
-
-.gs-language-code {
-  align-self: flex-start;
-  position: relative;
-  z-index: 1;
-  padding: 4px 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: rgba(255, 255, 255, 0.48);
-  @apply text-ui-caption;
-  line-height: 1;
-  font-weight: 800;
-  letter-spacing: normal;
-}
-
-.gs-language-glyphs {
-  position: relative;
-  z-index: 1;
+.gs-theme-window {
+  grid-area: 1 / 1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 12px;
+  grid-template-columns: 28% minmax(0, 1fr);
+  background: #f0f3f8;
+  color: #c7d0df;
+  --preview-surface: #fff;
+  --preview-accent: #8191d9;
 }
 
-.gs-language-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-  aspect-ratio: 1;
-  @apply rounded-[var(--ui-radius-card)];
-  background: rgba(255, 255, 255, 0.46);
-  box-shadow: none;
-  @apply text-[length:1.52em];
-  line-height: 1;
-  font-weight: 800;
-  letter-spacing: -0.04em;
+.gs-theme-window.tone-dark {
+  background: #182332;
+  color: #455269;
+  --preview-surface: #101823;
+  --preview-accent: #798bd4;
 }
 
-.lang-en .gs-language-glyph {
-  font-family: Georgia, "Times New Roman", serif;
-  @apply text-[length:1.42em];
-  letter-spacing: 0;
+/* The system option combines the same two previews at their midpoint. */
+.gs-theme-window + .gs-theme-window {
+  clip-path: inset(0 0 0 50%);
 }
 
-.lang-auto .gs-language-glyph {
-  @apply text-[#1d2c44];
-}
-
-.gs-language-display {
-  position: relative;
-  z-index: 1;
-  margin-top: 10px;
-  @apply text-ui-caption;
-  line-height: 1;
-  font-weight: 800;
-  letter-spacing: normal;
-}
-
-.gs-language-sample {
-  position: relative;
-  z-index: 1;
-  margin-top: 7px;
-  @apply text-ui-caption;
-  line-height: 1.2;
-  @apply font-bold;
-  letter-spacing: normal;
-}
-
-.lang-auto .gs-language-sample {
-  @apply text-[#1d2c44];
-}
-
-.tone-light .gs-theme-visual {
-  background: linear-gradient(180deg, #fbfdff, #dfe7f3);
-}
-
-.tone-dark .gs-theme-visual {
-  background: linear-gradient(180deg, #152033, #070b14);
-}
-
-.tone-system .gs-theme-visual {
-  background: linear-gradient(135deg, #f2f6fb 0 50%, #0b1220 50% 100%);
-}
-
-.gs-theme-orb {
-  position: absolute;
-  display: block;
-  @apply rounded-[999px]; corner-shape: round;
-}
-
-.orb-a {
-  width: 34px;
-  height: 34px;
-  top: 10px;
-  left: 10px;
-  background: rgba(255, 255, 255, 0.45);
-}
-
-.orb-b {
-  width: 26px;
-  height: 26px;
-  right: 10px;
-  top: 18px;
-  background: rgba(94, 123, 255, 0.55);
-}
-
-.orb-c {
-  width: 40px;
-  height: 12px;
-  left: 14px;
-  bottom: 12px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: rgba(255, 255, 255, 0.3);
-}
-
-.gs-theme-badge,
-.gs-language-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: rgba(94, 123, 255, 0.14);
-  @apply text-ui-accent text-ui-caption font-semibold;
-}
-
-.gs-theme-card-body,
-.gs-language-card-body {
+.gs-preview-nav,
+.gs-preview-chat {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  padding: 14px 14%;
 }
 
-.gs-theme-label,
-.gs-language-label {
-  @apply text-ui-body font-semibold;
+.gs-preview-nav {
+  background: var(--preview-surface);
 }
 
-.gs-theme-hint,
-.gs-language-hint {
-  @apply text-ui-caption;
+.gs-preview-nav span,
+.gs-preview-chat span {
+  height: 5px;
+  background: currentColor;
+  border-radius: var(--ui-radius-xs);
+}
+
+.gs-preview-nav span:first-child,
+.gs-preview-chat span:first-child {
+  background: var(--preview-accent);
+}
+
+.gs-preview-nav span:last-child {
+  width: 70%;
+}
+
+.gs-preview-chat {
+  padding: 14px 10%;
+}
+
+.gs-preview-chat span:first-child {
+  align-self: end;
+  width: 58%;
+  height: 10px;
+}
+
+.gs-preview-chat span:nth-child(2) {
+  width: 78%;
+  height: 14px;
+}
+
+.gs-preview-chat span:last-child {
+  margin-top: auto;
+  background: var(--preview-surface);
+  height: 13px;
 }
 
 .gs-control-card {
-  display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  gap: 16px;
 }
 
 .gs-control-copy {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.gs-control-hint {
-  @apply text-ui-caption;
-}
-
-.gs-harness-card {
-  align-items: flex-start;
-}
-
-.gs-harness-segmented {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: min(100%, 360px);
-  flex-shrink: 0;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--app-border);
-  @apply rounded-sm [background:var(--app-panel-subtle)];
-}
-
-.gs-harness-option {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px 9px;
-  border: 1px solid transparent;
-  @apply rounded-[var(--ui-radius-sm)];
-  background: transparent;
-  @apply text-muted-foreground text-left cursor-pointer;
-}
-
-.gs-harness-option:hover:not(:disabled) {
-  @apply text-foreground;
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.gs-harness-option.active {
-  border-color: rgba(94, 123, 255, 0.4);
-  background: rgba(94, 123, 255, 0.16);
-  @apply text-foreground;
-}
-
-.gs-harness-option:disabled {
-  @apply cursor-default;
-  opacity: 0.7;
+.gs-control-title,
+.gs-note-title,
+.gs-transfer-title {
+  @apply text-ui-body font-semibold;
 }
 
 .computer-use-perm-hint {
@@ -1698,94 +1315,50 @@ function handleFontReposition() {
   @apply cursor-default;
 }
 
-.gs-harness-option span {
-  overflow-wrap: anywhere;
-  @apply text-ui-caption font-semibold;
-  line-height: 1.25;
-}
-
-.gs-harness-option small {
-  overflow-wrap: anywhere;
-  @apply text-(--app-text-faint) text-ui-caption;
-  line-height: 1.3;
-}
-
 .gs-transfer-card {
   align-items: flex-start;
   text-align: left;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  @apply cursor-pointer;
 }
 
-.gs-transfer-card:disabled {
-  opacity: 0.65;
-  @apply cursor-default;
+.gs-transfer-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-accent-ink);
+  background: var(--app-accent-soft);
 }
 
 .gs-transfer-action {
   margin-top: auto;
-  @apply text-ui-accent text-ui-caption font-semibold;
+  padding-top: 6px;
+  @apply text-ui-accent text-ui-body font-medium;
 }
 
-.gs-note-card p,
-.gs-note-panel p,
-.gs-transfer-text,
-.gs-control-hint {
-  @apply text-ui-caption;
-}
-
-@media (max-width: 980px) {
-  .gs-root {
-    flex-direction: column;
-  }
-
-  .gs-nav {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--app-border);
-  }
-
-  .gs-detail {
-    padding: 20px 18px;
-  }
-
-  .gs-detail-header,
-  .gs-control-card {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .gs-harness-segmented {
-    width: 100%;
-  }
-}
-
-.gs-font-family-card {
-  align-items: center;
+.gs-note-card {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 4px 16px;
 }
 
 .gs-font-picker {
   position: relative;
+  width: min(42%, 250px);
   flex-shrink: 0;
 }
 
 .gs-font-trigger {
-  display: inline-flex;
-  align-items: center;
+  width: 100%;
   gap: 10px;
-  min-width: 190px;
-  padding: 9px 12px;
+  text-align: left;
   border: 1px solid var(--app-border-strong);
-  @apply rounded-md [background:var(--app-input-bg)] text-foreground cursor-pointer;
-  transition:
-    border-color 0.14s ease,
-    background 0.14s ease;
 }
 
-.gs-font-trigger:hover:not(:disabled) {
-  border-color: var(--app-accent-glow);
+.gs-font-trigger:hover:not(:disabled),
+.gs-font-trigger[aria-expanded="true"] {
+  border-color: var(--ui-accent-ink);
 }
 
 .gs-font-trigger:disabled {
@@ -1853,8 +1426,9 @@ function handleFontReposition() {
   margin: 0;
 }
 
-.gs-font-slider-input:focus {
-  outline: none;
+.gs-font-slider-input:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
 }
 
 .gs-font-slider-input::-webkit-slider-runnable-track {
@@ -1956,6 +1530,78 @@ function handleFontReposition() {
   margin-top: 22px;
   @apply text-ui-caption text-(--app-text-faint);
   font-variant-numeric: tabular-nums;
+}
+
+@container general (max-width: 650px) {
+  .gs-nav-item {
+    padding-inline: 9px;
+  }
+
+  .gs-nav-item :deep(svg),
+  .gs-type-icon {
+    display: none;
+  }
+
+  .gs-theme-card,
+  .gs-language-card {
+    padding: 12px;
+  }
+}
+
+@container general (max-width: 500px) {
+  .gs-transfer-grid,
+  .gs-note-grid,
+  .gs-theme-grid,
+  .gs-language-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gs-theme-card,
+  .gs-language-card {
+    display: grid;
+    grid-template-columns: minmax(88px, 30%) minmax(0, 1fr);
+    align-items: center;
+    gap: 4px 12px;
+  }
+
+  .gs-theme-visual,
+  .gs-language-visual {
+    grid-row: 1 / 3;
+    height: 70px;
+  }
+
+  .gs-language-visual {
+    @apply text-ui-body;
+  }
+
+  .gs-preview-chat,
+  .gs-preview-nav {
+    padding-block: 9px;
+    gap: 6px;
+  }
+
+  .gs-choice-title {
+    margin: 0;
+    align-self: end;
+  }
+
+  .gs-control-hint {
+    align-self: start;
+  }
+
+  .gs-font-family-card,
+  .gs-control-card:has(.gs-permission-btn) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gs-permission-btn {
+    align-self: start;
+  }
+
+  .gs-font-picker {
+    width: 100%;
+  }
 }
 </style>
 

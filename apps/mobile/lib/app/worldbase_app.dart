@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/daily_suggestions_provider.dart';
 import '../core/ios_ui.dart';
 import '../core/providers.dart';
 import '../features/chat/chat_tab.dart';
 import 'host_bridge_ui.dart';
 
-/// WorldBase 移动端(晨昏 2.0):对话即主页,无底部 Tab。
-/// 历史会话、应用、绘图和设置从左侧抽屉进入；输入栏回形针导入附件。
+/// 本机对话优先。应用级任务在切换页面、展开或折叠时继续运行。
 class WorldBaseApp extends ConsumerStatefulWidget {
   const WorldBaseApp({super.key});
 
@@ -22,13 +22,16 @@ class _WorldBaseAppState extends ConsumerState<WorldBaseApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Future.microtask(() async {
+      if (!mounted) return;
       await ref.read(connectionProvider.notifier).connect();
+      if (!mounted) return;
       // These application-level controllers own long-running chat and image
       // streams, so navigation never controls their lifetime.
       ref.read(chatProvider);
-      ref.read(groupChatProvider);
       ref.read(studioQueueProvider);
+      ref.read(dailySuggestionsProvider);
       ref.read(conversationsProvider.notifier).refresh();
+      ref.read(providersProvider.notifier).refresh();
     });
   }
 
@@ -49,6 +52,7 @@ class _WorldBaseAppState extends ConsumerState<WorldBaseApp>
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'WorldBase',
+      debugShowCheckedModeBanner: false,
       theme: buildIosTheme(),
       darkTheme: buildDawnDarkTheme(),
       themeMode: ThemeMode.system,
@@ -58,11 +62,16 @@ class _WorldBaseAppState extends ConsumerState<WorldBaseApp>
         final dark = Theme.of(context).brightness == Brightness.dark;
         return DefaultTextStyle(
           style: TextStyle(
-              fontSize: 15,
-              color: dark ? const Color(0xFFECEDF2) : iosLabel,
-              letterSpacing: -0.3,
-              fontFamilyFallback: const ['SF Pro Text', 'PingFang SC', 'Helvetica Neue']),
-          child: MediaQuery.withNoTextScaling(child: child ?? const SizedBox.shrink()),
+            fontSize: 15,
+            color: dark ? const Color(0xFFECEDF2) : iosLabel,
+            letterSpacing: -0.3,
+            fontFamilyFallback: const [
+              'SF Pro Text',
+              'PingFang SC',
+              'Helvetica Neue',
+            ],
+          ),
+          child: child ?? const SizedBox.shrink(),
         );
       },
       home: const GlobalDialogHost(child: ChatTab()),

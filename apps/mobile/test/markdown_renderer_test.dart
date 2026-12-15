@@ -7,6 +7,74 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:worldbase_mobile/core/markdown_renderer.dart';
 
 void main() {
+  testWidgets(
+    'wide Markdown tables and code scroll within a phone, copy uses original whitespace',
+    (tester) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(320, 660);
+      addTearDown(tester.view.reset);
+      final code = 'print("${'long ' * 14}");\n\treturn 0;';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? copied;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (
+        message,
+      ) async {
+        if (message.method == 'Clipboard.setData') {
+          copied = message.arguments['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MarkdownMessage(
+                isUser: false,
+                data:
+                    '|区域|第一季度|第二季度|第三季度|第四季度|\n|---|---|---|---|---|\n|华东|11|2345|6789|34567|\n\n~~~dart\n$code\n~~~',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final horizontal = find.byWidgetPredicate(
+        (w) =>
+            w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
+      );
+      expect(horizontal, findsNWidgets(2));
+      expect(tester.getSize(find.byType(Table)).width, greaterThan(320));
+      await tester.tap(find.bySemanticsLabel('复制代码'));
+      await tester.pump();
+      expect(copied, code);
+      await tester.tap(find.bySemanticsLabel('自动换行'));
+      await tester.pumpAndSettle();
+      expect(horizontal, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('untrusted documents do not fetch remote images', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: MarkdownMessage(
+            data: '![image](https://example.invalid/tracker.png)',
+            isUser: false,
+            allowNetworkImages: false,
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(Image), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   md.Document document() => md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     blockSyntaxes: const [DisplayMathBlockSyntax(), SafeHtmlBlockSyntax()],

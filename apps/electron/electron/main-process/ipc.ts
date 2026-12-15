@@ -1,4 +1,5 @@
 import { callRelay } from './services.js'
+import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
@@ -2622,6 +2623,37 @@ export function setupIPC (): void {
     })
   }
   ipcMain.handle('relay:status', () => callRelay('relayStatus'))
+  let sharingDialogOpen = false
+  ipcMain.handle('tasks:sharing', async (event, input: unknown) => {
+    const owner = getMainWindow()
+    const trusted = () => owner && !owner.isDestroyed() && owner === getMainWindow() &&
+      event.sender === owner.webContents && event.senderFrame === owner.webContents.mainFrame
+    if (!owner || !trusted() || !input || typeof input !== 'object') throw new Error('Invalid sharing request')
+    const { op, peerId, safetyCode } = input as Record<string, unknown>
+    if (op === 'status' || op === 'revoke') return callRelay('taskAccess', { op })
+    if (op !== 'grant' || typeof peerId !== 'string' || !peerId || peerId.length > 256 ||
+        typeof safetyCode !== 'string' || !/^[0-9A-F]{4} [0-9A-F]{4} [0-9A-F]{4}$/.test(safetyCode) ||
+        sharingDialogOpen) throw new Error('Invalid device identity')
+    sharingDialogOpen = true
+    try {
+      // Only native user interaction can enable control. Never accept a
+      // control flag, button labels or a display name from the renderer.
+      const { response, checkboxChecked } = await dialog.showMessageBox(owner, {
+        type: 'question', defaultId: 0, cancelId: 0, noLink: true,
+        message: t('onlineGroups.shareTasksTitle', { code: safetyCode }),
+        detail: t('onlineGroups.shareTasksDetail'),
+        checkboxLabel: t('onlineGroups.shareLocalRooms'),
+        checkboxChecked: false,
+        buttons: [t('common.cancel'), t('onlineGroups.taskRead'), t('onlineGroups.taskControl')]
+      })
+      if (!trusted() || (response !== 1 && response !== 2)) return callRelay('taskAccess', { op: 'status' })
+      return callRelay('taskAccess', {
+        op: 'grant', peerId, safetyCode, control: response === 2, shareRooms: checkboxChecked === true
+      })
+    } finally {
+      sharingDialogOpen = false
+    }
+  })
   ipcMain.handle('relay:configure', (_event, config: unknown) => {
     if (!config || typeof config !== 'object') throw new TypeError('Invalid relay configuration')
     const input = config as Record<string, unknown>
@@ -2859,7 +2891,7 @@ export function setupIPC (): void {
     // wrote into the shared user-data/image-library directory.
     await startSelectedRustHarness()
     try {
-      const generated = await mainState.rustHarness!.studioGenerate(rustStudioParams(req))
+      const generated = await trackStudioGeneration(() => mainState.rustHarness!.studioGenerate(rustStudioParams(req)))
       const entries = generated.entries
         .map(entry => rustStudioImageEntry(entry, req))
         .filter((entry): entry is ImageLibraryEntry => Boolean(entry))

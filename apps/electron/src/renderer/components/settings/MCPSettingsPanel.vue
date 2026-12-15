@@ -963,7 +963,10 @@ function formatTimestamp(value?: string | null): string {
       </div>
 
       <div v-else class="mcp-empty-main">
-        {{ $t("settings.mcp.selectHint") }}
+        {{ $t(serverCards.length ? "settings.mcp.selectHint" : "settings.mcp.setupHint") }}
+        <UiButton v-if="!serverCards.length" variant="secondary" size="sm" :disabled="busy" @click="startAdd">
+          {{ $t("settings.mcp.addTitle") }}
+        </UiButton>
       </div>
     </section>
   </div>
@@ -987,13 +990,13 @@ function formatTimestamp(value?: string | null): string {
 }
 
 .mcp-sidebar {
-  width: clamp(260px, 28%, 300px);
+  width: clamp(268px, 30%, 320px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  padding: 14px;
+  padding: 20px;
   border-right: 1px solid var(--app-border);
   overflow-y: auto;
 }
@@ -1001,6 +1004,7 @@ function formatTimestamp(value?: string | null): string {
 .mcp-sidebar-header,
 .mcp-main-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -1016,7 +1020,17 @@ function formatTimestamp(value?: string | null): string {
 .mcp-list-card-head h4,
 .mcp-summary-head h4 {
   margin: 0;
-  @apply text-ui-body text-foreground;
+  @apply text-foreground;
+}
+
+.mcp-sidebar-header h3 {
+  @apply text-ui-title font-semibold text-(--app-text-strong);
+}
+
+.mcp-main-header h3,
+.mcp-list-card-head h4,
+.mcp-summary-head h4 {
+  @apply text-ui-body;
 }
 
 .mcp-sidebar-header h3,
@@ -1047,7 +1061,7 @@ function formatTimestamp(value?: string | null): string {
 .mcp-editor-actions {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1080,6 +1094,9 @@ function formatTimestamp(value?: string | null): string {
 }
 
 .mcp-server-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
   width: 100%;
   min-width: 0;
   padding: 12px;
@@ -1103,6 +1120,7 @@ function formatTimestamp(value?: string | null): string {
 
 .mcp-server-card-top {
   align-items: center;
+  justify-content: flex-start;
 }
 
 .mcp-server-card-titles {
@@ -1160,7 +1178,7 @@ function formatTimestamp(value?: string | null): string {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 18px;
+  padding: 20px;
   overflow: hidden;
 }
 
@@ -1184,6 +1202,12 @@ function formatTimestamp(value?: string | null): string {
 .mcp-empty-list,
 .mcp-empty-block {
   padding: 12px 14px;
+}
+
+.mcp-empty-main {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
 }
 
 .mcp-feedback {
@@ -1464,7 +1488,7 @@ function formatTimestamp(value?: string | null): string {
   @apply text-(--app-text-soft) text-ui-caption;
 }
 
-@media (max-width: 1100px) {
+@container settings-content (max-width: 840px) {
   .mcp-root {
     flex-direction: column;
   }
@@ -1480,10 +1504,13 @@ function formatTimestamp(value?: string | null): string {
     overflow-y: auto;
   }
 
+  .mcp-editor-card {
+    flex-shrink: 0;
+  }
+
   .mcp-detail-grid,
-  .mcp-form-grid,
-  .mcp-summary-grid {
-    grid-template-columns: 1fr;
+  .mcp-form-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .mcp-detail-grid {

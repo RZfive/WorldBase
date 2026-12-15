@@ -237,6 +237,7 @@ pub struct ChannelStatus {
 /// service sees it: [`PeerChannel`] is what it is asked for, and the rest is
 /// what the host asks of it.
 pub struct Channel {
+    tasks: Option<Arc<super::task_link::TaskLink>>,
     discovery: Arc<DiscoveryService>,
     /// Start and stop one at a time.
     lifecycle: tokio::sync::Mutex<()>,
@@ -342,6 +343,7 @@ impl Channel {
     pub fn new(discovery: Arc<DiscoveryService>) -> Self {
         Self {
             discovery,
+            tasks: None,
             lifecycle: tokio::sync::Mutex::new(()),
             retrusting: tokio::sync::Mutex::new(()),
             state: Mutex::new(ChannelState::default()),
@@ -351,6 +353,12 @@ impl Channel {
             certificates: Mutex::new(CertCache::default()),
             identity_note: Mutex::new(None),
         }
+    }
+
+    /// Installs the desktop-only task endpoint before attaching a peer handler.
+    pub fn with_task_host(mut self, host: Arc<dyn crate::bridge::HostBridge>) -> Self {
+        self.tasks = Some(Arc::new(super::task_link::TaskLink::new(host)));
+        self
     }
 
     /// Listen, so that the other instances can reach this one.
@@ -496,6 +504,7 @@ impl Channel {
             }
             STOP => Some(Ok(as_json(self.stop().await))),
             STATUS => Some(Ok(as_json(self.status()))),
+            "lan.channel.taskAccess" => self.tasks.as_ref().map(|tasks| tasks.manage(self, &params)),
             "lan.channel.relayStatus" => {
                 let status = self
                     .running()
@@ -504,15 +513,18 @@ impl Channel {
                 Some(Ok(serde_json::to_value(status).unwrap_or(Value::Null)))
             }
             "lan.channel.previewInvite" => Some(super::invite::preview(params["link"].as_str().unwrap_or("")).await.map_err(|e| LanError::Internal { message: e.to_string() })),
-            "lan.channel.redeemInvite" => Some(self.redeem_invite(params).await),
+            "lan.channel.redeemInvite" => Some(self.redeem_invite(params, false).await),
             "lan.channel.configureRelay" => Some(self.configure_relay(params).await),
             _ => None,
         }
     }
 
-    async fn redeem_invite(&self, params: Value) -> Result<Value, LanError> {
+    /// Redeem against this device identity. A relay-only host has no public
+    /// listener and must not dial the LAN hints in a remote roster.
+    pub async fn redeem_invite(&self, params: Value, relay_only: bool) -> Result<Value, LanError> {
         let running = self.running().ok_or_else(|| LanError::Internal { message: NOT_STARTED.into() })?;
-        let (config, data) = super::invite::redeem(params["link"].as_str().unwrap_or(""), params["groupId"].as_str().unwrap_or(""), &running.identity).await.map_err(|e| LanError::Internal { message: e.to_string() })?;
+        let (mut config, data) = super::invite::redeem(params["link"].as_str().unwrap_or(""), params["groupId"].as_str().unwrap_or(""), &running.identity).await.map_err(|e| LanError::Internal { message: e.to_string() })?;
+        config.force_relay = relay_only;
         self.configure_relay(serde_json::to_value(config).unwrap()).await?;
         Ok(data)
     }
@@ -543,6 +555,10 @@ impl Channel {
         .map_err(|_| LanError::Internal {
             message: "无法保存中继配置".into(),
         })?;
+        // Changing the network must not carry an earlier desktop grant.
+        if let Some(tasks) = &self.tasks {
+            tasks.revoke();
+        }
         let mut current = util::lock(&running.relay);
         current.take();
         let relay = Arc::new(Relay::start(
@@ -643,6 +659,9 @@ impl Channel {
     /// Take the channel down, if it is up, and wait for it to have let go of
     /// the port.
     async fn stop_running(&self) {
+        if let Some(tasks) = &self.tasks {
+            tasks.revoke();
+        }
         // Taken out of the state first, so that a request arriving meanwhile
         // finds no channel rather than one halfway down.
         let running = util::lock(&self.state).running.take();
@@ -1370,6 +1389,9 @@ impl PeerChannel for Channel {
                     message: IDENTITY_UNCHANGED.to_string(),
                 });
             }
+            if let Some(tasks) = &self.tasks {
+                tasks.revoke_peer(peer_id);
+            }
             // The client kept a connection that was verified against the certificate before, and would carry requests on it. Without it the next request proves itself against the record as it stands now.
             util::lock(&running.clients).remove(peer_id);
             return Ok(RetrustOutcome::Replaced {
@@ -1404,6 +1426,18 @@ impl PeerChannel for Channel {
     }
 
     fn set_handler(&self, handler: PeerHandler) {
+        let handler: PeerHandler = if let Some(tasks) = self.tasks.clone() {
+            Arc::new(move |request| {
+                if request.path == super::task_link::PATH {
+                    let tasks = tasks.clone();
+                    Box::pin(async move { Ok(tasks.answer(request).await) })
+                } else {
+                    handler(request)
+                }
+            })
+        } else {
+            handler
+        };
         *util::write(&self.handler) = Some(handler);
     }
 }

@@ -1554,7 +1554,7 @@ onUnmounted(() => {
   gap: 12px;
   height: 100%;
   min-height: 0;
-  padding: 20px clamp(16px, 2.5vw, 32px) 28px;
+  padding: 20px 24px 28px;
   overflow-y: auto;
   @apply text-foreground;
   background:
@@ -1588,9 +1588,7 @@ onUnmounted(() => {
 
 .memory-header h2 {
   margin: 0;
-  @apply text-(--app-text-strong);
-  font-size: clamp(1.18rem, 1.6vw, 1.4rem);
-  letter-spacing: normal;
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .memory-header p {
@@ -2473,7 +2471,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 1100px) {
+@container settings-content (max-width: 900px) {
   .memory-create-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2483,7 +2481,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 820px) {
+@container settings-content (max-width: 760px) {
   .memory-settings {
     padding: 22px 18px 28px;
   }
@@ -2526,7 +2524,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 620px) {
+@container settings-content (max-width: 620px) {
   .memory-header,
   .entries-heading {
     align-items: flex-start;

@@ -4,7 +4,7 @@ import { Trash2Icon as LucideTrash2Icon } from '@lucide/vue'
 import { superellipseIcon } from '../../../lib/superellipse-icon'
 const Trash2Icon = superellipseIcon(LucideTrash2Icon)
 import UiButton from '../../ui/button/Button.vue'
-import UiIcon from '../../ui/icon/UiIcon.vue'
+import AgentAvatar from '../../ui/icon/AgentAvatar.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import SidebarIcon from './SidebarIcon.vue'
@@ -120,9 +120,7 @@ watch(
       :title="variant === 'agent' ? [item.title, item.subtitle].filter(Boolean).join('\n') : undefined"
       @keydown.enter.space.self.prevent="emit('click')"
     >
-      <span v-if="variant === 'agent'" class="conv-agent-icon" aria-hidden="true">
-        <UiIcon :name="item.icon || 'bot'" />
-      </span>
+      <AgentAvatar v-if="variant === 'agent'" class="conv-agent-icon" :icon="item.icon" compact />
       <div class="conv-copy">
         <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation || variant === 'agent' }]">
           <div class="conv-title-stack">
@@ -446,17 +444,6 @@ watch(
   outline: 2px solid var(--app-accent);
   outline-offset: 2px;
   @apply rounded-[var(--ui-radius-sm)];
-}
-
-.conv-agent-icon {
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  @apply size-6 rounded-[var(--ui-radius-sm)] bg-ui-field text-ui-muted text-[15px];
-}
-
-.agent-item.active .conv-agent-icon {
-  @apply bg-ui-surface text-ui-accent;
 }
 
 .agent-item .conv-status {

@@ -49,6 +49,7 @@ import type { WorkspaceTabControlRequest } from '../../src/shared/workspace-cont
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types.js'
 import { mainState } from './state.js'
+import { controlDesktopBot, desktopTaskRows } from './task-link.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
 import { assertFolderWorkspaceRoot } from '../../src/main/folder-workspace/folder-workspace-fs.js'
@@ -436,7 +437,7 @@ const viewedGroup = createViewedGroupMemory()
  * @param args the arguments of the call, in the order they were passed
  */
 /** Relay configuration travels directly to the original Rust channel. Never log credentials. */
-export async function callRelay (method: 'relayStatus' | 'configureRelay' | 'previewInvite' | 'redeemInvite', params: Record<string, unknown> = {}): Promise<JsonRpcResult> {
+export async function callRelay (method: 'relayStatus' | 'configureRelay' | 'previewInvite' | 'redeemInvite' | 'taskAccess', params: Record<string, unknown> = {}): Promise<JsonRpcResult> {
   if (!lanStarter) throw new Error('Online group service is not initialized.')
   await startSelectedRustHarness()
   await lanStarter.ensure()
@@ -853,6 +854,8 @@ function handleRustHostEvent (event: string, payload: unknown): void {
 }
 
 async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpcResult> {
+  if (request.requestKind === 'taskLink.list') return await desktopTaskRows(mainState)
+  if (request.requestKind === 'taskLink.command') return controlDesktopBot(mainState, request.payload)
   // The LAN services in the harness ask through the same channel as the rest
   // of it. What they need is the main process's own, so it is answered here.
   if (isLanHostRequest(request.requestKind)) {

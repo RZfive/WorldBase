@@ -131,9 +131,13 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           id: agent.id,
           conversationId: conversation?.id || null,
           title: agent.name,
-          subtitle: `${selection.providerName} · ${selection.modelId || t('chatUi.unconfiguredModel')}`,
+          subtitle: [
+            agent.description?.trim(),
+            `${selection.providerName} · ${selection.modelId || t('chatUi.unconfiguredModel')}`
+          ].filter(Boolean).join('\n'),
           searchText: buildSidebarSearchText([
             agent.name,
+            agent.description,
             selection.providerName,
             selection.modelId,
             conversation?.title,

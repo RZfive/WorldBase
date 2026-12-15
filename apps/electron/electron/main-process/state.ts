@@ -114,6 +114,7 @@ export const mainState = {
   studioTaskStore: null as StudioTaskStore | null,
   generateCreativeCanvasAudio: null as ((request: unknown) => Promise<CreativeCanvasAudioAsset>) | null,
   submitCreativeCanvasVideo: null as ((request: unknown) => Promise<CreativeCanvasVideoJob>) | null,
+  listCreativeCanvasVideos: null as (() => Promise<CreativeCanvasVideoJob[]>) | null,
   usageStore: null as UsageStore | null,
   pendingStudioImageTasks: [] as ImageStudioGenerateRequest[],
   mcpService: null as MCPService | null,

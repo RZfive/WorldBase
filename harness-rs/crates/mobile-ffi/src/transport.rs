@@ -27,6 +27,7 @@ struct TransportState {
     hub: Arc<Hub>,
     capabilities: Arc<Capabilities>,
     auth_token: Arc<str>,
+    groups: Arc<crate::groups::MobileGroups>,
 }
 
 /// 启动 loopback 传输（阻塞）。
@@ -38,6 +39,7 @@ pub async fn run(
     ready: std::sync::mpsc::SyncSender<()>,
 ) -> anyhow::Result<()> {
     let state = TransportState {
+        groups: Arc::new(crate::groups::MobileGroups::new(&hub)),
         hub,
         capabilities: Arc::new(capabilities),
         auth_token: auth_token.into(),
@@ -153,6 +155,7 @@ async fn ws_handler(
 
 async fn ws_connection(state: TransportState, socket: WebSocket) {
     let (mut ws_tx, mut ws_rx) = socket.split();
+    let desktop = Arc::new(worldbase_lan_api::client::DesktopSession::default());
     // Capability negotiation belongs to the WebSocket connection, not an
     // individual request. `initialize` mutates this context and every later
     // request on the same socket must observe the negotiated capabilities.
@@ -196,10 +199,20 @@ async fn ws_connection(state: TransportState, socket: WebSocket) {
                             Incoming::Request(req) => {
                                 let hub = state.hub.clone();
                                 let ctx = ctx.clone();
+                                let groups = state.groups.clone();
+                                let desktop = desktop.clone();
                                 let id = req.id.clone();
                                 let resp_tx_task = resp_tx.clone();
                                 tokio::spawn(async move {
-                                    let result = dispatcher::dispatch(&hub, &ctx, &req.method, req.params).await;
+                                    let result = if req.method == "mobile.groups" {
+                                        groups.call(req.params).await
+                                    } else if req.method == "mobile.desktop" {
+                                        Ok(desktop.dispatch(req.params).await.unwrap_or_else(|failure| {
+                                            serde_json::json!({"failure": failure})
+                                        }))
+                                    } else {
+                                        dispatcher::dispatch(&hub, &ctx, &req.method, req.params).await
+                                    };
                                     let resp = match result {
                                         Ok(value) => Response::success(id, value),
                                         Err(err) => Response::error(id, err),
@@ -223,6 +236,7 @@ async fn ws_connection(state: TransportState, socket: WebSocket) {
             else => break,
         }
     }
+    desktop.disconnect();
     writer.abort();
 }
 

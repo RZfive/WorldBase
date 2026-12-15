@@ -160,10 +160,6 @@ onMounted(async () => {
 
       <p v-if="feedback" class="lc-feedback">{{ feedback }}</p>
 
-      <div v-if="conversations.length === 0" class="lc-empty">
-        {{ $t('settings.logCenter.empty') }}
-      </div>
-
       <UiButton variant="ghost" size="row"
         v-for="conversation in conversations"
         :key="conversation.id"
@@ -254,7 +250,7 @@ onMounted(async () => {
       </template>
 
       <div v-else class="lc-detail-empty">
-        {{ $t('settings.logCenter.detailEmpty') }}
+        {{ $t(loading ? 'common.loading' : conversations.length ? 'settings.logCenter.detailEmpty' : 'settings.logCenter.empty') }}
       </div>
     </section>
   </div>
@@ -270,10 +266,10 @@ onMounted(async () => {
 }
 
 .lc-sidebar {
-  width: 320px;
+  width: clamp(248px, 32%, 320px);
   flex-shrink: 0;
   border-right: 1px solid var(--app-border);
-  padding: 18px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -289,7 +285,11 @@ onMounted(async () => {
   gap: 12px;
 }
 
-.lc-title,
+.lc-title {
+  margin: 0;
+  @apply text-ui-title font-semibold text-(--app-text-strong);
+}
+
 .lc-detail-title {
   margin: 0;
   @apply text-ui-section text-(--app-text-strong);
@@ -348,7 +348,6 @@ onMounted(async () => {
   @apply text-ui-caption text-ui-accent;
 }
 
-.lc-empty,
 .lc-detail-empty {
   display: flex;
   align-items: center;
@@ -358,8 +357,12 @@ onMounted(async () => {
 }
 
 .lc-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   width: 100%;
   padding: 12px;
+  overflow-wrap: anywhere;
   @apply cursor-pointer;
 }
 
@@ -398,6 +401,7 @@ onMounted(async () => {
   min-width: 0;
   padding: 20px 24px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .lc-session-list {
@@ -437,5 +441,33 @@ onMounted(async () => {
 
 .lc-section-body {
   padding: 0 12px 12px;
+}
+
+@container settings-content (max-width: 840px) {
+  .lc-session-header {
+    flex-direction: column;
+  }
+
+  .lc-session-tags {
+    justify-content: flex-start;
+  }
+
+  .lc-detail,
+  .lc-sidebar {
+    padding-inline: 16px;
+  }
+}
+
+@container settings-content (max-width: 600px) {
+  .lc-root {
+    flex-direction: column;
+  }
+
+  .lc-sidebar {
+    width: 100%;
+    max-height: 40%;
+    border-right: none;
+    border-bottom: 1px solid var(--app-border);
+  }
 }
 </style>

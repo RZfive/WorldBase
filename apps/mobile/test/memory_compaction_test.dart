@@ -1,165 +1,162 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/core/harness_client.dart';
 import 'package:worldbase_mobile/core/memory_compaction.dart';
 
-WorkspaceMemoryEntry _entry(
-  String id, {
-  String scopeType = 'agent',
-  String scopeId = 'agent_default',
-  String memoryType = 'knowledge',
-  String title = 't',
-  String summary = 's',
-  bool pinned = false,
-}) => WorkspaceMemoryEntry(
-  id: id,
-  scopeType: scopeType,
-  scopeId: scopeId,
-  memoryType: memoryType,
-  title: title,
-  summary: summary,
-  pinned: pinned,
-);
-
 void main() {
-  group('extractJsonObjectCandidate', () {
-    test('accepts plain, fenced and embedded JSON objects', () {
-      expect(extractJsonObjectCandidate('{"a":1}'), '{"a":1}');
-      expect(
-        extractJsonObjectCandidate('```json\n{"a":1}\n```'),
-        '{"a":1}',
+  test(
+    'local memory includes only the original user text and delegates scopes',
+    () {
+      final params = buildChatSendParams(
+        conversationId: 'c',
+        text: '帮我摘要\n\n文件里有私人信息',
+        localMemoryText: '帮我摘要',
+        memoryScopes: const [
+          {'scopeType': 'project', 'scopeId': 'stale'},
+        ],
       );
-      expect(
-        extractJsonObjectCandidate('结果如下：{"a":1} 请查收'),
-        '{"a":1}',
-      );
-    });
+      expect(params['localMemoryText'], '帮我摘要');
+      expect(params.containsKey('memoryScopes'), isFalse);
+      final oneShot = buildChatSendParams(conversationId: 'c', text: 'other');
+      expect(oneShot.containsKey('localMemoryText'), isFalse);
+      expect(oneShot['memoryScopes'], isEmpty);
+    },
+  );
 
-    test('returns null when no object is present', () {
-      expect(extractJsonObjectCandidate(''), isNull);
-      expect(extractJsonObjectCandidate('没有对象'), isNull);
-      expect(extractJsonObjectCandidate('[1,2,3]'), isNull);
-    });
-  });
-
-  group('parseMemoryCompactionPlan', () {
-    test('strips reasoning blocks and fenced markdown before parsing', () {
-      final raw = '<think>先想想…{"deleteIds":["x"]}</think>\n'
-          '```json\n{"deleteIds":["m1"]}\n```';
-      final plan = parseMemoryCompactionPlan(raw, [_entry('m1')]);
-      expect(plan['deleteIds'], ['m1']);
-    });
-
-    test('only allows ids from the current chunk and dedupes', () {
-      final raw = jsonEncode({
-        'deleteIds': ['m1', 'm1', 'other', ''],
-        'mergeGroups': [
-          {
-            'ids': ['m1', 'm2', 'ghost'],
-            'targetId': 'm1',
-            'title': '合并标题',
-          },
-          {'ids': ['m1']},
-        ],
-        'updates': [
-          {
-            'id': 'm1',
-            'title': '更短标题',
-            'summary': '更准确的摘要',
-            'importance': 4,
-            'confidence': -1,
-          },
-          {'id': 'ghost', 'title': '越界更新'},
-        ],
-      });
-      final plan = parseMemoryCompactionPlan(raw, [
-        _entry('m1'),
-        _entry('m2'),
-      ]);
-      expect(plan['deleteIds'], ['m1']);
-      final groups = plan['mergeGroups'] as List;
-      expect(groups.length, 1);
-      expect(groups.first['ids'], ['m1', 'm2']);
-      expect(groups.first['targetId'], 'm1');
-      expect(groups.first['title'], '合并标题');
-      final updates = plan['updates'] as List;
-      expect(updates.length, 1);
-      // 数字被夹取到 [0, 1]。
-      expect(updates.first['importance'], 1.0);
-      expect(updates.first['confidence'], 0.0);
-      expect(plan['updates'].length, 1);
-    });
-
-    test('throws a readable error for non-JSON output', () {
-      expect(
-        () => parseMemoryCompactionPlan('我不会输出 JSON', [_entry('m1')]),
-        throwsFormatException,
-      );
-    });
-  });
-
-  test('mergeMemoryCompactionPlans unions and concatenates', () {
-    final merged = mergeMemoryCompactionPlans([
-      {
-        'deleteIds': ['a'],
-        'mergeGroups': [
-          {'ids': ['a', 'b']},
-        ],
-        'updates': [
-          {'id': 'a'},
-        ],
-      },
-      {
-        'deleteIds': ['a', 'c'],
-        'mergeGroups': <Map<String, dynamic>>[],
-        'updates': [
-          {'id': 'c'},
-        ],
-      },
-    ]);
-    expect(merged['deleteIds'], ['a', 'c']);
-    expect((merged['mergeGroups'] as List).length, 1);
-    expect((merged['updates'] as List).length, 2);
-  });
-
-  group('chunkMemoryEntriesForAiCompaction', () {
-    test('groups by scope/type and never mixes groups', () {
-      final chunks = chunkMemoryEntriesForAiCompaction([
-        _entry('1', scopeId: 'a'),
-        _entry('2', scopeId: 'b'),
-        _entry('3', scopeId: 'a', memoryType: 'step'),
-      ]);
-      expect(chunks.length, 3);
-    });
-
-    test('splits a large same-group run at the chunk size', () {
-      final entries = List.generate(
-        memoryCompactionChunkSize + 10,
-        (index) => _entry('m$index'),
-      );
-      final chunks = chunkMemoryEntriesForAiCompaction(entries);
-      expect(chunks.length, 2);
-      expect(chunks.first.length, memoryCompactionChunkSize);
-      expect(chunks.last.length, 10);
-    });
-  });
-
-  test('serializeMemoryEntryForAi keeps the desktop contract shape', () {
-    final json = serializeMemoryEntryForAi(
-      _entry(
-        'm1',
-        title: '标题',
-        summary: '摘要',
-        pinned: true,
-      ),
+  test('user input may be empty for an image-only turn', () {
+    final params = buildChatSendParams(
+      conversationId: 'c',
+      text: 'quoted text',
+      localMemoryText: '',
     );
-    expect(json['id'], 'm1');
-    expect(json['scope'], 'agent/agent_default');
-    expect(json['type'], 'knowledge');
-    expect(json['pinned'], isTrue);
-    expect(json.containsKey('details'), isFalse);
-    expect(json['importance'], 0.5);
-    expect(json['confidence'], 0.5);
+    expect(params['localMemoryText'], '');
   });
+
+  const result = {
+    'deleted': 2,
+    'removedUseless': 1,
+    'merged': 1,
+    'retained': 5,
+  };
+  Map<String, dynamic> status(String phase) => {
+    'id': 'first',
+    'stage': phase,
+    'status': phase == 'done' ? 'completed' : 'running',
+    'completedChunks': 1,
+    'totalChunks': 3,
+    if (phase == 'done') 'result': result,
+  };
+
+  test(
+    'observes native scan, planning, apply and result without extra polling',
+    () async {
+      final phases = ['scanning', 'planning', 'applying', 'done'];
+      final states = await observeMemoryCompaction(
+        'first',
+        read: () async => status(phases.removeAt(0)),
+        isVisible: () => true,
+        interval: Duration.zero,
+      ).toList();
+      expect(states.map((e) => e.label), [
+        '正在扫描记忆…',
+        '正在整理第 2 / 3 批',
+        '正在保存整理结果…',
+        '整理完成',
+      ]);
+      expect(states.last.result, result);
+      expect(phases, isEmpty);
+    },
+  );
+
+  test(
+    'closing the view stops polling without another native request',
+    () async {
+      var visible = true;
+      var reads = 0;
+      final states = await observeMemoryCompaction(
+        'first',
+        read: () async {
+          reads++;
+          visible = false;
+          return status('planning');
+        },
+        isVisible: () => visible,
+        interval: Duration.zero,
+      ).toList();
+      expect(states, isEmpty);
+      expect(reads, 1);
+    },
+  );
+
+  test(
+    'a resumed view accepts a result already available on the first read',
+    () async {
+      final update = await observeMemoryCompaction(
+        'first',
+        read: () async => status('done'),
+        isVisible: () => true,
+        interval: Duration.zero,
+      ).single;
+      expect(update.result, result);
+    },
+  );
+
+  test('a different task cannot provide the result', () {
+    expect(
+      () => MemoryCompactionProgress.fromStatus('second', status('done')),
+      throwsA(isA<CompactionFailure>()),
+    );
+  });
+
+  test('a missing result is never presented as a successful no-op', () {
+    expect(
+      () => MemoryCompactionProgress.fromStatus(
+        'first',
+        status('done')..remove('result'),
+      ),
+      throwsA(isA<CompactionFailure>()),
+    );
+  });
+
+  test('an idle harness after restart ends polling', () async {
+    await expectLater(
+      observeMemoryCompaction(
+        'first',
+        read: () async => {'id': 'first', 'status': 'idle'},
+        isVisible: () => true,
+        interval: Duration.zero,
+      ),
+      emitsError(isA<CompactionFailure>()),
+    );
+  });
+
+  test(
+    'raw provider errors are not shown in the UI and never restart a task',
+    () async {
+      var reads = 0;
+      final stream = observeMemoryCompaction(
+        'first',
+        read: () async {
+          reads++;
+          return {
+            'id': 'first',
+            'status': 'failed',
+            'error': 'private details',
+          };
+        },
+        isVisible: () => true,
+        interval: Duration.zero,
+      );
+      await expectLater(
+        stream,
+        emitsError(
+          isA<CompactionFailure>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('private details')),
+          ),
+        ),
+      );
+      expect(reads, 1);
+    },
+  );
 }

@@ -122,7 +122,7 @@ Object.assign(window, {
       activeProviderId: 'main',
       enabledProviderIds: ['main'],
     }),
-    getCostSettings: async () => ({ modelPricing: {}, budgetLimit: null }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
     onAppUpdateState: () => () => {},
   },
 });

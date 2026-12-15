@@ -42,5 +42,13 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
+    # Xcode 27 requires iOS 15 or newer, even for dependency resource
+    # bundles. Keep the deployment setting for earlier SDKs unchanged.
+    target.build_configurations.each do |config|
+      minimum = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if minimum.to_s.to_f < 15
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET[sdk=iphone*27.*]'] = '15.0'
+      end
+    end
   end
 end

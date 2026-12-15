@@ -48,7 +48,7 @@ class _ApplicationCatalogPageState extends State<ApplicationCatalogPage> {
   Widget build(BuildContext context) {
     final p = DawnPalette.of(context);
     return SettingsSubPage(
-      title: '应用 / Applications',
+      title: '应用目录',
       child: ListView(
         padding: const EdgeInsets.only(top: 4, bottom: 24),
         children: [
@@ -80,7 +80,7 @@ class _ApplicationCatalogPageState extends State<ApplicationCatalogPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '$_error',
+                        '请检查本机服务后重试。',
                         style: TextStyle(fontSize: 12.5, color: p.ink2),
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
@@ -108,7 +108,7 @@ class _ApplicationCatalogPageState extends State<ApplicationCatalogPage> {
                   icon: CupertinoIcons.square_stack,
                   iconColor: iosOrange,
                   title: '暂无应用',
-                  subtitle: 'Rust 目录尚未注册任何应用',
+                  subtitle: '连接应用后在这里查看可用功能',
                 ),
               ],
             )
@@ -123,7 +123,7 @@ class _ApplicationCatalogPageState extends State<ApplicationCatalogPage> {
                 icon: CupertinoIcons.lock_fill,
                 iconColor: iosOrange,
                 title: '管理仅在桌面端',
-                subtitle: '启用 / 禁用、授权与审计请使用桌面端设置',
+                subtitle: '请在桌面端启用、停用应用或管理授权与审计',
               ),
             ],
           ),
@@ -190,7 +190,7 @@ class _ApplicationSection extends StatelessWidget {
               icon: CupertinoIcons.wrench,
               iconColor: iosOrange,
               title: '暂无能力',
-              subtitle: '该应用没有声明可调用的 capability',
+              subtitle: '此应用还没有可用的操作',
             ),
         ],
       ),

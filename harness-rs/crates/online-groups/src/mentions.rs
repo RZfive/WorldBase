@@ -143,9 +143,23 @@ fn is_closing(c: char) -> bool {
     BRACKETS.iter().any(|(_, end)| *end == c)
 }
 
+/// Use the same names, aliases, boundaries and broadcast terms in an
+/// in-process Agent room as when addressing Agents through an online group.
+pub fn address_room<'a>(
+    text: &str,
+    members: impl IntoIterator<Item = (&'a str, &'a str)>,
+    coordinator_id: &str,
+) -> RoomAddress {
+    let roster: Vec<_> = members
+        .into_iter()
+        .map(|(id, name)| RoomMember { id, name, also_called: None })
+        .collect();
+    resolve_room_address(text, &roster, coordinator_id, &AGENT_ALL_TOKENS)
+}
+
 /// Who a message is addressed to, and what is left of it once the names are
 /// taken out.
-pub(crate) struct RoomAddress {
+pub struct RoomAddress {
     /// In the order the text names them; of those that one name names
     /// together, in the order the roster has them.
     pub agent_ids: Vec<String>,

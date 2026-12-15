@@ -2826,7 +2826,7 @@ function formatContextWindow (value: number): string {
 }
 
 .pp-detail {
-  --pp-detail-gutter: 28px;
+  --pp-detail-gutter: 24px;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2858,9 +2858,9 @@ function formatContextWindow (value: number): string {
   position: sticky;
   top: 0;
   z-index: 4;
-  min-height: 48px;
+  min-height: 60px;
   margin: 0 calc(-1 * var(--pp-detail-gutter)) 14px;
-  padding: 6px var(--pp-detail-gutter);
+  padding: 16px var(--pp-detail-gutter) 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-border) 60%, transparent);
   background: color-mix(in srgb, var(--app-main-surface) 80%, transparent);
   backdrop-filter: blur(10px);
@@ -2868,12 +2868,15 @@ function formatContextWindow (value: number): string {
 
 .pp-detail-title {
   flex: 1 0 auto;
+  margin: 0;
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .pp-global-actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -2890,14 +2893,9 @@ function formatContextWindow (value: number): string {
   text-align: right;
 }
 
-.pp-detail-title,
 .pp-section-title-main {
-  margin: 0;
+  margin: 0 0 4px;
   @apply text-ui-dialog text-(--app-text-strong);
-}
-
-.pp-section-title-main {
-  margin-bottom: 4px;
 }
 
 .pp-hint,
@@ -3206,6 +3204,7 @@ function formatContextWindow (value: number): string {
 .pp-model-name,
 .pp-model-view-name,
 .pp-row-value {
+  overflow-wrap: anywhere;
   @apply text-foreground;
 }
 
@@ -3503,19 +3502,27 @@ function formatContextWindow (value: number): string {
   gap: 8px 12px;
 }
 
-@media (max-width: 980px) {
+@container settings-content (max-width: 760px) {
   .pp-root {
     flex-direction: column;
   }
 
   .pp-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
     width: 100%;
     border-right: none;
     border-bottom: 1px solid var(--app-border);
   }
 
   .pp-providers {
-    max-height: 180px;
+    grid-area: 2 / 1 / 3 / -1;
+    max-height: min(20vh, 152px);
+  }
+
+  .pp-add-btn {
+    margin: 14px 16px 8px 0;
   }
 
   .pp-detail {
@@ -3523,11 +3530,15 @@ function formatContextWindow (value: number): string {
   }
 }
 
-@media (max-width: 720px) {
+@container settings-content (max-width: 620px) {
   .pp-connection-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .pp-detail-head,
+  .pp-global-header {
+    flex-wrap: wrap;
+  }
 }
 
 /* Embedding model catalog */

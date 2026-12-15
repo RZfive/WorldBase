@@ -537,9 +537,31 @@ try {
     await evaluate("document.querySelectorAll('[data-variant=custom]').length"),
     0,
   );
-  await clickElement(
-    "[...document.querySelectorAll('.gs-nav-item')].find(el => el.textContent.includes('执行'))",
-  );
+  const settingsLink = category => `document.querySelector('.cat-item[data-category="${category}"]')`;
+  const settingsSearch = "document.querySelector('.nav-search input')";
+  await waitFor("document.querySelectorAll('.cat-item').length === 16");
+  assert.equal(await evaluate("document.querySelectorAll('.nav-section').length"), 5);
+  const collaborationToggle = "document.querySelectorAll('.nav-section .group-heading')[2]";
+  await clickElement(collaborationToggle);
+  await waitFor(`!${settingsLink('group-chats')}`);
+  await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'k', ctrlKey:true, cancelable:true}))");
+  await waitFor(`document.activeElement === ${settingsSearch}`);
+  await call('Input.insertText', { text: 'IM' });
+  await waitFor(`${settingsLink('im-bindings')}?.classList.contains('highlighted')`);
+  await pressKey('Escape', 27);
+  await waitFor(`!${settingsLink('im-bindings')} && !${settingsSearch}.value`);
+  await clickElement(collaborationToggle);
+  await waitFor(`!!${settingsLink('group-chats')}`);
+  await clickElement(settingsSearch);
+  await call('Input.insertText', { text: 'no-such-setting' });
+  await waitFor("document.querySelector('.nav-scroll .no-results')");
+  await clickElement("document.querySelector('.nav-scroll .no-results button')");
+  await waitFor(`document.activeElement === ${settingsSearch}`);
+  await call('Input.insertText', { text: '屏幕录制' });
+  await waitFor("document.querySelector('.cat-item.highlighted')?.dataset.section === 'execution'");
+  await pressKey('Enter', 13);
+  await waitFor("document.querySelector('.gs-nav-item.active')?.dataset.section === 'execution'");
+  assert.equal(await evaluate(`${settingsSearch}.value`), '');
   await waitFor("Boolean(document.querySelector('[data-slot=switch]'))");
   await clickElement("document.querySelector('[data-slot=switch]')");
   await waitFor("window.__businessWrites.length === 1");
@@ -554,7 +576,7 @@ try {
       Buffer.from(shot.data, "base64"),
     );
   }
-  await clickElement("[...document.querySelectorAll('.gs-nav-item')].find(e=>e.textContent.includes('配置迁移'))");
+  await clickElement("document.querySelector('.gs-nav-item[data-section=transfer]')");
   await waitFor("document.querySelectorAll('.gs-transfer-card').length === 2");
   const transferCards=await evaluate("[...document.querySelectorAll('.gs-transfer-card')].map(e=>({variant:e.dataset.variant,bg:getComputedStyle(e).backgroundColor,align:getComputedStyle(e).alignItems}))");
   assert.ok(transferCards.every(e=>e.variant==='card'&&e.align==='flex-start'));
@@ -670,6 +692,11 @@ try {
   await evaluate(`document.documentElement.dataset.theme = 'dark';
     document.querySelector('.settings-root').style.width = '800px';
     document.querySelector('.storage-panel').scrollTop = 0`);
+  await waitFor("document.querySelector('.settings-menu-trigger')");
+  await clickElement("document.querySelector('.settings-menu-trigger')");
+  await waitFor(`document.activeElement === ${settingsSearch} && !!${settingsLink('storage')}`);
+  await clickElement(settingsLink('storage'));
+  await waitFor("!document.querySelector('.settings-popover')");
   assert.ok(await evaluate(`(() => {
     const panel = document.querySelector('.storage-panel');
     return panel.scrollWidth <= panel.clientWidth &&
@@ -841,11 +868,77 @@ try {
   console.log(
     "Business pages: styled navigation, saved Switch/Checkbox state, provider fields and bridged Select, both themes, confirmation dialog passed",
   );
-  await evaluate("window.__businessTest.category('agent-workspace')");
-  await waitFor("document.querySelector('.workspace-panel .tab-strip')");
+  await evaluate(`(() => {
+    const test = window.__agentTest = { api: window.electronAPI, saves: [], requests: [] };
+    window.electronAPI = {
+      ...test.api,
+      listAgents: async () => test.saves.map((agent, index) => ({ ...agent, id: 'agent-' + index })),
+      saveAgent: async agent => {
+        test.saves.push(structuredClone(agent));
+        return { ...agent, id: 'agent-' + (test.saves.length - 1) };
+      },
+      quickAsk: async request => {
+        test.requests.push(request);
+        return { ok: true, answer: JSON.stringify({
+          name: '会议助手', description: '整理会议记录', systemPrompt: '列出决策、负责人及截止时间。', icon: 'document'
+        }) };
+      }
+    };
+    window.__businessTest.category('agent-workspace');
+  })()`);
+  const agentField = selector => `document.querySelector('.workspace-panel ${selector}')`;
+  const assertWorkspaceFits = async selector => {
+    for (const target of ['.workspace-panel', selector]) {
+      assert.ok(await evaluate(`(() => {
+        const el = document.querySelector('${target}');
+        return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1;
+      })()`), `${target} fits without horizontal scrolling`);
+    }
+  };
+  await waitFor("document.querySelectorAll('.agent-builder .agent-template').length === 6");
+  await assertWorkspaceFits('.agent-builder');
+  assert.equal(await evaluate("document.querySelectorAll('.workspace-panel .tab-btn,.group-editor,.binding-editor').length"), 0);
+  await clickElement(agentField('.agent-template'));
+  const agentName = agentField('.agent-name input');
+  const agentPrompt = agentField('.agent-prompt textarea');
+  await waitFor(`${agentName}?.value === '调研助手' && ${agentPrompt}?.value.length > 0`);
+  await assertWorkspaceFits('.agent-editor');
+  assert.equal(await evaluate(`${agentField('details.agent-advanced')}.open`), false);
+  assert.deepEqual(await evaluate('[window.__agentTest.saves.length, window.__agentTest.requests.length]'), [0, 0]);
+  await evaluate(`${agentName}.focus(); ${agentName}.select()`);
+  await call('Input.insertText', { text: '竞品调研' });
+  await clickElement(agentField('.save-agent-btn'));
+  await waitFor("window.__agentTest.saves.length === 1 && !document.querySelector('.builder-back')");
+  assert.deepEqual(await evaluate(`window.__agentTest.saves.map(a => [a.name, a.icon, a.providerId, a.modelId])`),
+    [['竞品调研', 'svg:globe', 'main', 'gpt-test']]);
+  await clickElement(agentField('.new-agent-btn'));
+  await waitFor(agentField('.agent-brief textarea'));
+  await clickElement(agentField('.agent-brief textarea'));
+  await call('Input.insertText', { text: '帮我整理会议记录' });
+  await waitFor(agentField('.generate-agent-btn:not(:disabled)'));
+  await clickElement(agentField('.generate-agent-btn'));
+  await waitFor(`${agentName}?.value === '会议助手' && ${agentPrompt}?.value === '列出决策、负责人及截止时间。'`);
+  assert.deepEqual(await evaluate('window.__agentTest.requests.map(r => [r.selection, r.providerId, r.model])'),
+    [['帮我整理会议记录', 'main', 'gpt-test']]);
+  assert.equal(await evaluate('window.__agentTest.saves.length'), 1, 'AI output stays editable until saved');
   const workspaceSaveButton = "document.querySelector('.workspace-panel .editor-panel button[data-variant=default]')";
-  for (const [tab, label] of ['保存 Agent', '保存群组', '保存绑定'].entries()) {
-    await clickElement(`document.querySelectorAll('.workspace-panel .tab-btn')[${tab}]`);
+  for (const [category, section, label] of [
+    ['agent-workspace', 'agents', '保存 Agent'],
+    ['group-chats', 'groups', '保存群聊'],
+    ['im-bindings', 'bindings', '保存绑定']
+  ]) {
+    if (section === 'groups') {
+      await evaluate('window.__agentTest.confirm = window.confirm; window.confirm = () => false');
+      await clickElement(settingsLink(category));
+      assert.equal(await evaluate(`${agentName}.value`), '会议助手', 'cancelling navigation retains the draft');
+      await evaluate('window.confirm = window.__agentTest.confirm');
+      await clickElement(agentField('.save-agent-btn'));
+      await waitFor("window.__agentTest.saves.length === 2 && !document.querySelector('.builder-back')");
+    }
+    await clickElement(settingsLink(category));
+    await waitFor(`document.querySelector('.workspace-panel')?.dataset.section === '${section}'`);
+    assert.equal(await evaluate(`${settingsLink(category)}.getAttribute('aria-current')`), 'page');
+    assert.equal(await evaluate("document.querySelectorAll('.workspace-panel .tab-btn').length"), 0);
     await waitFor(`${workspaceSaveButton}?.textContent.trim() === ${JSON.stringify(label)}`);
     for (const theme of ['light', 'dark']) {
       await evaluate(`document.documentElement.dataset.theme = '${theme}'`);
@@ -865,7 +958,8 @@ try {
       assert.ok(contrast >= 4.5, `${theme}: ${label} contrast ${contrast} must be >= 4.5`);
     }
   }
-  console.log('Agent Workspace: all three save buttons meet text contrast in both themes');
+  await evaluate("window.electronAPI = window.__agentTest.api; delete window.__agentTest");
+  console.log('Settings: grouped navigation, search, agent drafts, standalone group and IM pages and save contrast in both themes passed');
   await evaluate('window.__businessTest.suggestions()');
   await waitFor("document.querySelectorAll('.ess-card').length === 9");
   const assertOpaqueCards = async selector => {

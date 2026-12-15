@@ -1041,6 +1041,7 @@ export async function registerCreativeCanvasVideoIpc (
 
   const submit = (request: unknown) => service.submit(request)
   mainState.submitCreativeCanvasVideo = submit
+  mainState.listCreativeCanvasVideos = () => service.list()
   ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.submit, (_event, rawRequest) => submit(rawRequest))
   ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.list, async () => {
     return await service.list()

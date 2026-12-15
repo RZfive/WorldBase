@@ -174,7 +174,7 @@ onMounted(loadSkills)
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 20px 28px;
+  padding: 20px 24px;
   overflow-y: auto;
   @apply text-foreground;
 }
@@ -188,7 +188,7 @@ onMounted(loadSkills)
 
 .sm-title {
   margin: 0 0 4px;
-  @apply text-ui-dialog text-(--app-text-strong);
+  @apply text-ui-title font-semibold text-(--app-text-strong);
 }
 
 .sm-desc {
@@ -224,6 +224,7 @@ onMounted(loadSkills)
 
 .sm-item {
   border-bottom: 1px solid var(--app-border);
+  overflow-wrap: anywhere;
 }
 .sm-item:last-child { border-bottom: none; }
 

@@ -578,6 +578,36 @@ impl Hub {
         Ok((provider, entry, model))
     }
 
+    /// Use the same accounting for interactive turns and tool-free requests.
+    /// Returns the cost and total input including both types of cache tokens.
+    pub(crate) fn record_model_usage(
+        &self,
+        conversation_id: Option<&str>,
+        entry: Option<&worldbase_protocol::types::ProviderEntry>,
+        model: &str,
+        usage: &worldbase_providers::TokenUsage,
+    ) -> (f64, u64) {
+        let (pin, pout, pcache) = self.model_prices(entry, model);
+        let input = if usage.input_includes_cache_read {
+            usage.input_tokens.saturating_sub(usage.cache_read_tokens)
+        } else {
+            usage.input_tokens
+        };
+        let cost = input as f64 / 1_000_000.0 * pin
+            + usage.output_tokens as f64 / 1_000_000.0 * pout
+            + usage.cache_read_tokens as f64 / 1_000_000.0 * pcache
+            + usage.cache_creation_tokens as f64 / 1_000_000.0 * pin;
+        let _ = self.store.record_usage(
+            conversation_id,
+            entry.map(|e| e.id.as_str()),
+            model,
+            usage.input_tokens,
+            usage.output_tokens,
+            cost,
+        );
+        (cost, input + usage.cache_read_tokens + usage.cache_creation_tokens)
+    }
+
     /// 模型单价（每 1M tokens）：输入、输出、缓存读取，按 entry 内模型匹配。
     pub fn model_prices(
         &self,

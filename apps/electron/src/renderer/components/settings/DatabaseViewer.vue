@@ -279,9 +279,9 @@ onMounted(() => {
 .dv-list { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .dv-list-header {
   display: flex; align-items: flex-start; justify-content: space-between;
-  padding: 20px 28px 0; flex-shrink: 0; gap: 16px;
+  padding: 20px 24px 0; flex-shrink: 0; gap: 16px; flex-wrap: wrap;
 }
-.dv-title { margin: 0 0 4px; @apply text-ui-dialog text-(--app-text-strong); }
+.dv-title { margin: 0 0 4px; @apply text-ui-title font-semibold text-(--app-text-strong); }
 .dv-desc { margin: 0; @apply text-ui-caption text-muted-foreground; }
 .dv-list-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 
@@ -294,7 +294,7 @@ onMounted(() => {
 }
 .dv-btn:disabled { opacity: 0.5; @apply cursor-not-allowed; }
 
-.dv-separator { height: 1px; @apply [background:var(--app-border)]; margin: 16px 28px; flex-shrink: 0; }
+.dv-separator { height: 1px; @apply [background:var(--app-border)]; margin: 16px 24px; flex-shrink: 0; }
 
 .dv-empty {
   @apply text-center; padding: 40px 20px; @apply text-muted-foreground; flex: 1;
@@ -303,7 +303,7 @@ onMounted(() => {
 .dv-error { color: var(--app-danger, #ef4444); }
 .dv-empty-hint { @apply text-ui-caption text-(--app-text-faint); margin-top: 6px; }
 
-.dv-items { flex: 1; overflow-y: auto; padding: 0 28px 20px; display: flex; flex-direction: column; }
+.dv-items { flex: 1; overflow-y: auto; padding: 0 24px 20px; display: flex; flex-direction: column; }
 
 .dv-item {
   padding: 12px 4px; border-bottom: 1px solid var(--app-border);
@@ -332,7 +332,8 @@ onMounted(() => {
 .dv-detail { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 .dv-detail-header {
   display: flex; align-items: center; gap: 14px;
-  padding: 14px 28px; border-bottom: 1px solid var(--app-border); flex-shrink: 0;
+  padding: 20px 24px; border-bottom: 1px solid var(--app-border); flex-shrink: 0;
+  overflow-wrap: anywhere;
 }
 .dv-detail-sub { @apply text-ui-caption text-muted-foreground; }
 .dv-back { @apply cursor-pointer;

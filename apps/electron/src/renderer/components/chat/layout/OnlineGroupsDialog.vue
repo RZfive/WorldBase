@@ -44,6 +44,24 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const api = window.electronAPI!
+const sharing = ref<import('../../../../shared/task-sharing.js').TaskSharing | null>(null)
+let sharingRevision = 0
+
+async function manageTasks (op: 'grant' | 'status' | 'revoke', peer?: LanDiscoveredPeer) {
+  if (!api.manageTaskSharing || busy.value) return
+  const revision = ++sharingRevision
+  if (op !== 'status') busy.value = true
+  try {
+    const grant = await api.manageTaskSharing(op === 'grant'
+      ? { op, peerId: peer!.instanceId, safetyCode: peer!.safetyCode! }
+      : { op })
+    if (revision === sharingRevision) sharing.value = grant
+  } catch {
+    if (op !== 'status') error.value = t('onlineGroups.taskAccessError')
+  } finally {
+    if (op !== 'status') busy.value = false
+  }
+}
 type TabKey = 'discover' | 'groups' | 'inbox'
 
 const state = ref<OnlineGroupState | null>(null)
@@ -153,6 +171,7 @@ async function loadState (quiet = false): Promise<void> {
   const failureBefore = discoveryFailure.value
   try {
     state.value = await api.getOnlineGroupState()
+    if (!quiet || sharing.value) void manageTasks('status')
     syncIdentity()
     if (!inviteTargetGroupId.value || !manageableGroups.value.some(group => group.id === inviteTargetGroupId.value)) {
       inviteTargetGroupId.value = manageableGroups.value[0]?.id || ''
@@ -671,6 +690,16 @@ onBeforeUnmount(() => {
                   </UiButton>
                 </div>
                 </div>
+                <div v-if="sharing" class="online-peer-group-row">
+                  <span>{{ $t('onlineGroups.taskSharing', {
+                    name: sharing.name || sharing.safetyCode,
+                    access: $t(sharing.control ? 'onlineGroups.taskControl' : 'onlineGroups.taskRead'),
+                    minutes: Math.ceil(sharing.remainingSeconds / 60)
+                  }) }}<template v-if="sharing.shareRooms"> · {{ $t('onlineGroups.sharingLocalRooms') }}</template></span>
+                  <UiButton variant="ghost" size="sm" type="button" :disabled="busy" @click="manageTasks('revoke')">
+                    {{ $t('onlineGroups.taskRevoke') }}
+                  </UiButton>
+                </div>
                 <div v-if="peers.length === 0" class="online-empty">
                   <span>◎</span>
                   <strong>{{ $t('onlineGroups.noPeers') }}</strong>
@@ -705,6 +734,12 @@ onBeforeUnmount(() => {
                       <OnlineGroupTrustMark :freshness="peer.freshness" :safety-code="peer.safetyCode" />
                       <UiButton variant="ghost" size="sm" v-if="peer.freshness" class="online-link" type="button" :disabled="busy" @click="acknowledgePeer(peer)">
                         {{ $t('onlineGroups.acknowledgePeer') }}
+                      </UiButton>
+                    </div>
+                    <div v-if="peer.link === 'secure' && peer.safetyCode && peer.hostname === 'WorldBase Mobile' && api.manageTaskSharing"
+                      class="online-peer-group-row">
+                      <UiButton variant="ghost" size="sm" class="online-link" type="button" :disabled="busy" @click="manageTasks('grant', peer)">
+                        {{ $t('onlineGroups.shareTasks') }}
                       </UiButton>
                     </div>
                     <!-- A peer that cannot be reached in private says why here, and what can be done about it. -->

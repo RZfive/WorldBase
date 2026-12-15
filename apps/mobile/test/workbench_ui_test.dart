@@ -1,0 +1,950 @@
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:worldbase_mobile/app/host_bridge_ui.dart';
+import 'package:worldbase_mobile/core/ios_ui.dart';
+import 'package:worldbase_mobile/core/daily_suggestions_provider.dart';
+import 'package:worldbase_mobile/core/markdown_renderer.dart';
+import 'package:worldbase_mobile/features/chat/group_page.dart';
+import 'package:worldbase_mobile/features/chat/desktop_tasks.dart';
+import 'package:worldbase_mobile/core/online_groups.dart';
+import 'package:worldbase_mobile/core/glass.dart';
+import 'package:worldbase_mobile/features/chat/room_setup.dart';
+import 'package:worldbase_mobile/features/chat/room_join.dart';
+import 'package:worldbase_mobile/core/providers.dart';
+import 'package:worldbase_mobile/features/chat/local_tools.dart';
+import 'package:worldbase_mobile/features/chat/task_execution.dart';
+import 'package:worldbase_mobile/features/chat/workbench_tools.dart';
+import 'package:worldbase_mobile/features/common/model_picker.dart';
+import 'package:worldbase_mobile/features/settings/settings_tab.dart';
+import 'package:worldbase_mobile/features/studio/studio_tab.dart';
+
+class _Online extends OnlineGroupsController {
+  bool control = true, denied = false, lost = false;
+  int extras = 0;
+  int roomTime = 1700;
+  final calls = <({String action, List<dynamic> args})>[];
+  @override
+  Future<OnlineGroupIndex> build() async => OnlineGroupIndex.fromJson({
+    'identity': {'instanceId': 'self', 'displayName': '小王'},
+    'reactionEmoji': ['👍', '❤️', '🎉'],
+    'relay': {
+      'connected': true,
+      'configured': true,
+      'url': 'wss://example.test',
+    },
+    'groups': [
+      {
+        'id': 'abc',
+        'name': '移动端发布群',
+        'accessRole': 'member',
+        'members': [
+          {
+            'kind': 'agent',
+            'agentName': '评审',
+            'peerId': 'desktop',
+            'peerName': 'Mac',
+          },
+          {
+            'kind': 'agent',
+            'agentName': '设计',
+            'peerId': 'desktop',
+            'peerName': 'Mac',
+          },
+          {'kind': 'human', 'peerName': '小王', 'peerId': 'self'},
+        ],
+        'delegations': [
+          {
+            'sourceMessageId': '1',
+            'toAgentName': '评审',
+            'status': 'pending_owner_approval',
+          },
+        ],
+        'messages': [
+          {
+            'id': '1',
+            'kind': 'human',
+            'senderName': '小王',
+            'senderPeerId': 'self',
+            'content': '@设计 @评审 这版可以发布了吗？',
+            'receipts': [
+              {'peerId': 'desktop', 'status': 'read'},
+            ],
+          },
+          {
+            'id': '2',
+            'kind': 'agent',
+            'senderName': '设计',
+            'senderPeerId': 'desktop',
+            'content': '导航和输入框已经按真机尺寸调整。建议把 **群聊** 放到协作页顶部。',
+            'replyTo': '1',
+          },
+          {
+            'id': '3',
+            'kind': 'agent',
+            'senderName': '评审',
+            'senderPeerId': 'desktop',
+            'content': '我再确认两项。\n\n- [x] 小屏输入与键盘避让\n- [ ] 宽屏切换保留草稿',
+          },
+        ],
+      },
+    ],
+  });
+  @override
+  Future<void> refresh() async {}
+  @override
+  Future<dynamic> call(String action, [List<dynamic> args = const []]) async {
+    calls.add((action: action, args: args));
+    if (action == 'taskDevices') {
+      return {
+        'localCode': 'A391 58BC DE02',
+        'connected': true,
+        'devices': [
+          {
+            'peerId': 'desktop',
+            'name': '工作室 Mac',
+            'hostname': 'MacBook',
+            'safetyCode': '3738 9293 A415',
+          },
+        ],
+      };
+    }
+    if (action == 'taskLink') {
+      final request = args.first['request'] as GroupJson;
+      if (denied) throw Exception('请在电脑上重新授权。');
+      if (request['op'] == 'command' && lost) throw Exception('未收到回执');
+      if (request['op'] == 'rooms') {
+        return {
+          'remainingSeconds': 1725,
+          'rooms': [
+            {
+              'ticket': 'read-ticket',
+              'title': '产品评审组',
+              'running': false,
+              'count': 2,
+            },
+            {'ticket': 'second', 'title': '旅行规划', 'running': false, 'count': 3},
+          ],
+        };
+      }
+      if (request['op'] == 'room') {
+        return {
+          'remainingSeconds': roomTime,
+          'title': '产品评审组',
+          'members': ['设计', '工程'],
+          'running': false,
+          if (request['before'] == null) 'before': 23,
+          'messages': request['before'] != null
+              ? [
+                  {'member': null, 'text': '上周的讨论'},
+                ]
+              : [
+                  {'member': null, 'text': '@设计 展开时能保留正在写的内容吗？'},
+                  {'member': '设计', 'text': '可以。展开后左侧是**会话列表**，右边保留当前对话。'},
+                  {'member': '工程', 'text': '草稿会跟着会话走，输入到一半也可以切换。'},
+                ],
+        };
+      }
+      if (request['op'] != 'list') return {'ok': true};
+      return {
+        'control': control,
+        'remainingSeconds': 2735,
+        'tasks': [
+          {
+            'kind': 'chat',
+            'title': '检查发布说明',
+            'status': 'running',
+            'ticket': 'one',
+            'actions': ['steer', 'stop'],
+          },
+          {
+            'kind': 'project',
+            'title': '团队主页',
+            'status': 'running',
+            'ticket': 'two',
+            'actions': ['stop'],
+          },
+          {'kind': 'video', 'title': '春日短片', 'status': 'queued'},
+          {
+            'kind': 'bot',
+            'title': '用户反馈整理',
+            'status': 'ready',
+            'ticket': 'three',
+            'actions': ['pause', 'run'],
+          },
+          {
+            'kind': 'schedule',
+            'title': '周五例会纪要',
+            'status': 'completed',
+            'ticket': 'four',
+            'actions': ['run'],
+          },
+          for (var i = 0; i < extras; i++)
+            {'kind': 'studio', 'title': '图集 $i', 'status': 'queued'},
+        ],
+      };
+    }
+    if (action == 'previewInvite') {
+      return {
+        'groupId': 'xyz',
+        'name': '受邀加入的群',
+        'server': 'https://example.test',
+      };
+    }
+    if (action == 'sendMessage') return {'deliveryErrors': []};
+    return {};
+  }
+}
+
+class _Groups extends AgentGroupsNotifier {
+  @override
+  Future<List<AgentGroupDefinition>> build() async => [
+    AgentGroupDefinition(
+      id: 'g',
+      name: '本机测试群',
+      coordinatorAgentId: 'a',
+      memberAgentIds: ['a', 'b'],
+      nativeRoomId: 'room-g',
+    ),
+  ];
+  @override
+  Future<void> refresh() async {}
+}
+
+class _Agents extends AgentsNotifier {
+  @override
+  Future<List<AgentDefinition>> build() async => [
+    AgentDefinition(id: 'a', name: '策划'),
+    AgentDefinition(id: 'b', name: '研发'),
+  ];
+  @override
+  Future<void> refresh() async {}
+}
+
+class _Ideas extends DailySuggestionsNotifier {
+  @override
+  DailySuggestionState build() => const DailySuggestionState(
+    loaded: true,
+    daily: [
+      WorkSuggestion(
+        id: 'item',
+        layer: 'daily',
+        type: 'plan',
+        source: 'static',
+        title: '整理本周',
+        prompt: '帮我整理本周',
+      ),
+    ],
+  );
+}
+
+class _Queue extends StudioQueueController {
+  @override
+  StudioQueueState build() => StudioQueueState(
+    initialized: true,
+    tasks: [
+      for (final status in ['success', 'error', 'queued'])
+        StudioTask(
+          id: status,
+          status: status,
+          createdAt: 1,
+          request: const {'n': 2},
+          label: '$status · 测试绘图',
+          error: status == 'error' ? '服务不可用' : null,
+        ),
+    ],
+  );
+}
+
+class _Models extends ProvidersNotifier {
+  @override
+  Future<Map<String, dynamic>> build() async => _config();
+}
+
+Map<String, dynamic> _config() => {
+  'activeProviderId': 'one',
+  'providers': [
+    ProviderEntry(
+      id: 'one',
+      name: '测试服务',
+      apiProtocol: 'openai-responses',
+      activeModel: 'm-0',
+      models: [
+        for (var i = 0; i < 20; i++)
+          ModelInfo(id: 'm-$i', imageGeneration: i == 7, imageEditing: i == 8),
+      ],
+    ).toJson(),
+  ],
+};
+
+Widget _app(Widget home, {double scale = 1, bool dark = false}) =>
+    ProviderScope(
+      retry: (_, _) => null,
+      overrides: [
+        studioQueueProvider.overrideWith(_Queue.new),
+        onlineGroupsProvider.overrideWith(_Online.new),
+        agentGroupsProvider.overrideWith(_Groups.new),
+        agentsProvider.overrideWith(_Agents.new),
+        dailySuggestionsProvider.overrideWith(_Ideas.new),
+        providersProvider.overrideWith(_Models.new),
+      ],
+      child: MaterialApp(
+        theme: dark ? buildDawnDarkTheme() : buildIosTheme(),
+        home: home,
+        builder: (ctx, child) => MediaQuery(
+          data: MediaQuery.of(
+            ctx,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+      ),
+    );
+
+void _phone(WidgetTester tester, [Size size = const Size(320, 568)]) {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.reset);
+}
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'editing a provider keeps protocol, model details and credentials isolated across resize',
+    (tester) async {
+      _phone(tester);
+      final existing = ProviderEntry.fromJson(
+        (_config()['providers'] as List).first,
+      );
+      existing
+        ..apiKey = 'test-key'
+        ..baseUrl = 'https://example.invalid/v1';
+      await tester.pumpWidget(
+        _app(
+          Scaffold(
+            body: Builder(
+              builder: (ctx) => CupertinoButton(
+                onPressed: () => showProviderEditor(ctx, existing: existing),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.text('OpenAI Responses'), findsOneWidget);
+      final key = find.byKey(const ValueKey('provider-key'));
+      expect(tester.widget<CupertinoTextField>(key).obscureText, isTrue);
+      await tester.tap(find.bySemanticsLabel('显示密钥'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<CupertinoTextField>(key).obscureText, isFalse);
+      await tester.enterText(
+        find.byKey(const ValueKey('provider-url')),
+        'https://other.invalid/v1',
+      );
+      tester.view.physicalSize = const Size(951, 669);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CupertinoTextField>(key).controller!.text,
+        'test-key',
+      );
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(find.text('继续使用已有密钥？'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('m-0'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CupertinoSwitch).first);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(CupertinoTextField).first, 'm-1');
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('这个模型已添加。'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(existing.models.first.imageGeneration, isFalse);
+      expect(existing.models.first.id, 'm-0');
+      expect(existing.baseUrl, 'https://example.invalid/v1');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'model search, protocol groups and editing-only capability filters',
+    (tester) async {
+      _phone(tester);
+      String? choice;
+      await tester.pumpWidget(
+        _app(
+          Scaffold(
+            body: Builder(
+              builder: (ctx) => CupertinoButton(
+                onPressed: () => showModelPickerSheet(
+                  ctx,
+                  cachedConfig: _config(),
+                  imageOnly: true,
+                  imageMode: 'edit',
+                  onSelected: (id, model, _) => choice = model,
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('OpenAI Responses'), findsOneWidget);
+      expect(find.text('m-7'), findsNothing);
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'm-8');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('m-8').last);
+      await tester.pumpAndSettle();
+      expect(choice, 'm-8');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'GFM tasks import once, persist completion and skip code examples',
+    (tester) async {
+      _phone(tester);
+      final tasks = markdownTasks(
+        '- [ ] 带水\n- [x] 检查路线\n- [ ] 带水\n~~~\n- [ ] 仅作为示例\n~~~\n- 普通列表',
+      );
+      expect(tasks.map((item) => item.title), isNot(contains('仅作为示例')));
+      Widget page() =>
+          _app(LocalToolPage(tool: LocalTool.checklist, additions: tasks));
+      await tester.pumpWidget(page());
+      await tester.pumpAndSettle();
+      expect(find.text('带水'), findsOneWidget);
+      expect(find.text('已完成 1 / 2 项'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('标为完成'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(page());
+      await tester.pumpAndSettle();
+      expect(find.text('已完成 2 / 2 项'), findsOneWidget);
+      expect(find.text('带到本机对话'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'task card exposes both arguments and untruncated output on demand',
+    (tester) async {
+      _phone(tester);
+      String? opened;
+      final content = '长文本' * 350 + '最后的回执';
+      await tester.pumpWidget(
+        _app(
+          Scaffold(
+            body: SingleChildScrollView(
+              child: TaskExecution(
+                message: UiMessage(
+                  id: 'a',
+                  role: 'tool',
+                  toolName: 'read_file',
+                  toolPhase: ToolPhase.completed,
+                  toolArguments: '{"path":"今日.md"}',
+                  text: content,
+                ),
+                onOpenApps: () {},
+                onRead: (data, raw) => opened = data,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('已完成'), findsOneWidget);
+      expect(find.text('执行结果'), findsNothing);
+      await tester.tap(find.text('读取文件'));
+      await tester.pumpAndSettle();
+      expect(find.text('调用参数'), findsOneWidget);
+      await tester.ensureVisible(find.bySemanticsLabel('查看完整执行结果'));
+      await tester.tap(find.bySemanticsLabel('查看完整执行结果'));
+      expect(opened, content);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('long scheduled reports keep the last paragraph and Markdown', (
+    tester,
+  ) async {
+    _phone(tester);
+    await tester.pumpWidget(
+      _app(
+        Scaffold(
+          body: ScheduleReport(
+            title: '月报',
+            trigger: '手动运行',
+            failed: false,
+            body: '## 月报\n\n${'内容' * 520}\n\n末尾确认',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('末尾确认'), findsOneWidget);
+    await tester.ensureVisible(find.text('末尾确认'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'studio opens directly on queue, shows failures, then edits on a wide display',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(
+        _app(const StudioTab(showQueue: true), scale: 1.25),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('服务不可用'), findsOneWidget);
+      await tester.tap(find.text('error · 测试绘图'));
+      await tester.pumpAndSettle();
+      expect(find.text('失败原因'), findsOneWidget);
+      expect(find.text('重试任务'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('生成').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(CupertinoTextField).first, '保留提示词');
+      tester.view.physicalSize = const Size(951, 669);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      tester.view.padding = const FakeViewPadding(left: 60);
+      await tester.pumpAndSettle();
+      expect(find.text('保留提示词'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'paired desktop tasks honor view-only access, filter lazily and drop results on pause or revoke',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_app(const DesktopTasksPage(), scale: 1.3));
+      await tester.pumpAndSettle();
+      final controller =
+          ProviderScope.containerOf(
+                tester.element(find.byType(DesktopTasksPage)),
+              ).read(onlineGroupsProvider.notifier)
+              as _Online;
+      controller.control = false;
+      controller.extras = 800;
+      expect(find.text('A391 58BC DE02'), findsOneWidget);
+      final mac = find.text('工作室 Mac');
+      await tester.ensureVisible(mac);
+      await tester.tap(mac);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('仅查看'), findsOneWidget);
+      expect(find.text('805 项任务'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(IosRow), matching: find.text('图集 799')),
+        findsNothing,
+      );
+      await tester.tap(find.text('检查发布说明'));
+      await tester.pumpAndSettle();
+      expect(find.text('补充要求'), findsNothing);
+      await tester.enterText(find.byType(CupertinoSearchTextField), '图集 799');
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(IosRow), matching: find.text('图集 799')),
+        findsOneWidget,
+      );
+      tester.view.physicalSize = const Size(951, 669);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(IosRow), matching: find.text('图集 799')),
+        findsOneWidget,
+      );
+      final reads = controller.calls.length;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 10));
+      expect(controller.calls.length, reads);
+      expect(
+        find.descendant(of: find.byType(IosRow), matching: find.text('图集 799')),
+        findsNothing,
+      );
+      controller.denied = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('请在电脑上重新授权。'), findsOneWidget);
+      expect(find.text('805 项任务'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'desktop group viewer uses read-only tickets and native history cursors',
+    (tester) async {
+      _phone(tester, const Size(393, 852));
+      await tester.pumpWidget(_app(const DesktopTasksPage(rooms: true)));
+      await tester.pumpAndSettle();
+      final controller =
+          ProviderScope.containerOf(
+                tester.element(find.byType(DesktopTasksPage)),
+              ).read(onlineGroupsProvider.notifier)
+              as _Online;
+      expect(find.textContaining('共享本机助手群聊'), findsOneWidget);
+      await tester.tap(find.text('工作室 Mac'));
+      await tester.pumpAndSettle();
+      expect(find.text('产品评审组'), findsOneWidget);
+      await tester.enterText(find.byType(CupertinoSearchTextField), '产品');
+      await tester.pumpAndSettle();
+      expect(find.text('旅行规划'), findsNothing);
+      tester.view.physicalSize = const Size(852, 393);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.viewInsets = const FakeViewPadding();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('产品评审组'));
+      await tester.pumpAndSettle();
+      expect(find.text('设计 · 工程'), findsOneWidget);
+      expect(find.byType(MarkdownMessage), findsWidgets);
+      expect(find.byType(CupertinoTextField), findsNothing);
+      expect(find.byType(DawnSendButton), findsNothing);
+      expect((controller.calls.last.args.first as Map)['request'], {
+        'op': 'room',
+        'ticket': 'read-ticket',
+      });
+      await tester.tap(find.text('更早的消息'));
+      await tester.pumpAndSettle();
+      expect(find.text('上周的讨论'), findsOneWidget);
+      expect(controller.calls.last.args.first['request']['before'], 23);
+      tester.view.physicalSize = const Size(951, 669);
+      await tester.pumpAndSettle();
+      expect(find.text('上周的讨论'), findsOneWidget);
+      controller.roomTime = 3;
+      await tester.tap(find.text('较新消息'));
+      await tester.pumpAndSettle();
+      expect(find.text('上周的讨论'), findsNothing);
+      expect(find.textContaining('@设计 展开时'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('@设计 展开时'), findsNothing);
+      expect(find.text('产品评审组'), findsNothing);
+      expect(find.textContaining('授权已到期'), findsOneWidget);
+      controller.denied = true;
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('旅行规划'), findsNothing);
+      expect(find.text('请在电脑上重新授权。'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'returning from the background checks authorization before showing a room',
+    (tester) async {
+      _phone(tester, const Size(375, 667));
+      await tester.pumpWidget(
+        _app(
+          const DesktopTasksPage(
+            rooms: true,
+            roomTicket: 'read-ticket',
+            device: {'peerId': 'desktop', 'safetyCode': 'code'},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final controller =
+          ProviderScope.containerOf(
+                tester.element(find.byType(DesktopTasksPage)),
+              ).read(onlineGroupsProvider.notifier)
+              as _Online;
+      expect(find.text('设计 · 工程'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(find.text('设计 · 工程'), findsNothing);
+      controller.denied = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('请在电脑上重新授权。'), findsOneWidget);
+      expect(find.text('设计 · 工程'), findsNothing);
+      expect(find.textContaining('@设计 展开时'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'remote steering uses a ticket only after confirmation and never retries a lost receipt',
+    (tester) async {
+      _phone(tester, const Size(390, 844));
+      await tester.pumpWidget(_app(const DesktopTasksPage()));
+      await tester.pumpAndSettle();
+      final controller =
+          ProviderScope.containerOf(
+                tester.element(find.byType(DesktopTasksPage)),
+              ).read(onlineGroupsProvider.notifier)
+              as _Online;
+      await tester.tap(find.text('工作室 Mac'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('检查发布说明'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('补充要求'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(CupertinoAlertDialog),
+          matching: find.byType(CupertinoTextField),
+        ),
+        '  补充一段结论  ',
+      );
+      await tester.pumpAndSettle();
+      expect(controller.calls.where((c) => c.action == 'taskLink').length, 1);
+      controller.lost = true;
+      await tester.tap(find.text('发送'));
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 20));
+      final writes = controller.calls.where(
+        (c) =>
+            c.action == 'taskLink' &&
+            c.args.first['request']['op'] == 'command',
+      );
+      expect(writes.single.args.first, {
+        'peerId': 'desktop',
+        'safetyCode': '3738 9293 A415',
+        'request': {
+          'op': 'command',
+          'ticket': 'one',
+          'action': 'steer',
+          'text': '补充一段结论',
+        },
+      });
+      expect(find.textContaining('未确认操作结果'), findsOneWidget);
+      expect(find.text('检查发布说明'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'relay form for device sharing opens separately without group invitation fields',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(_app(const DesktopTasksPage()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('已连接中继'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机显示名称'), findsOneWidget);
+      expect(find.text('邀请链接'), findsNothing);
+      expect(find.text('可加入的群聊'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'desktop groups and local rooms share one compact inbox with real mentions',
+    (tester) async {
+      _phone(tester, const Size(390, 844));
+      await tester.pumpWidget(_app(const GroupPage()));
+      await tester.pumpAndSettle();
+      final controller =
+          ProviderScope.containerOf(
+                tester.element(find.byType(GroupPage)),
+              ).read(onlineGroupsProvider.notifier)
+              as _Online;
+      expect(find.text('本机测试群'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('room-true-abc')));
+      await tester.pumpAndSettle();
+      expect(find.text('设计'), findsOneWidget);
+      expect(find.text('评审'), findsOneWidget);
+      expect(find.text('已读'), findsOneWidget);
+      expect(find.text('评审 · 等待所属设备批准'), findsOneWidget);
+      await tester.longPress(find.text('@设计 @评审 这版可以发布了吗？'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('👍'));
+      await tester.pumpAndSettle();
+      expect(
+        controller.calls
+            .where((c) => c.action == 'setMessageReaction')
+            .single
+            .args,
+        ['abc', '1', '👍', true],
+      );
+      expect(find.byType(MarkdownMessage), findsNWidgets(2));
+      expect(
+        controller.calls.map((c) => c.action),
+        containsAll(['sync', 'markMessagesRead']),
+      );
+      final input = find.byKey(const ValueKey('room-input'));
+      await tester.enterText(input, '请看 @');
+      await tester.pumpAndSettle();
+      expect(find.text('@小王'), findsNothing);
+      await tester.tap(find.text('@评审'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        '请看 @评审 ',
+      );
+      tester.view.physicalSize = const Size(669, 951);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      expect(find.text('本机测试群'), findsOneWidget);
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        '请看 @评审 ',
+      );
+      await tester.tap(find.byType(DawnSendButton));
+      await tester.pumpAndSettle();
+      final sent = controller.calls
+          .where((c) => c.action == 'sendMessage')
+          .single;
+      expect(sent.args, ['abc', '请看 @评审', [], {}]);
+      expect(
+        tester.widget<CupertinoTextField>(input).controller!.text,
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('a new local room uses a member picker and a primary assistant', (
+    tester,
+  ) async {
+    _phone(tester);
+    await tester.pumpWidget(_app(const GroupPage(), scale: 1.25, dark: true));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.plus).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(RoomSetupPage), findsOneWidget);
+    for (final id in ['a', 'b']) {
+      final item = find.byKey(ValueKey('member-$id'));
+      await tester.ensureVisible(item);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('主助手'), findsOneWidget);
+    expect(find.text('开始群聊'), findsOneWidget);
+    expect(find.textContaining('黑板'), findsNothing);
+    expect(find.textContaining('辩论'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('entering a desktop invitation only previews until confirmed', (
+    tester,
+  ) async {
+    _phone(tester);
+    await tester.pumpWidget(_app(const GroupPage()));
+    await tester.pumpAndSettle();
+    final controller =
+        ProviderScope.containerOf(
+              tester.element(find.byType(GroupPage)),
+            ).read(onlineGroupsProvider.notifier)
+            as _Online;
+    await tester.tap(find.text('加入桌面群聊'));
+    await tester.pumpAndSettle();
+    expect(find.byType(JoinRoomPage), findsOneWidget);
+    await tester.enterText(
+      find.byType(CupertinoTextField).first,
+      'https://example.test/invite/${'a' * 43}',
+    );
+    await tester.tap(find.text('预览邀请'));
+    await tester.pumpAndSettle();
+    expect(find.text('受邀加入的群'), findsOneWidget);
+    expect(find.text('确认加入'), findsOneWidget);
+    expect(controller.calls.map((c) => c.action), contains('previewInvite'));
+    expect(
+      controller.calls.map((c) => c.action),
+      isNot(contains('joinInvite')),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a recommendation in tools fills a draft only after explicit selection',
+    (tester) async {
+      _phone(tester, const Size(393, 852));
+      String? inserted;
+      await tester.pumpWidget(
+        _app(
+          Scaffold(
+            body: Builder(
+              builder: (ctx) => CupertinoButton(
+                onPressed: () => Navigator.of(ctx).push(
+                  cupertinoRoute(
+                    WorkbenchTools(
+                      onInsert: (prompt) => inserted = prompt,
+                      onApps: () {},
+                      onGroup: () {},
+                      onStudio: () {},
+                    ),
+                  ),
+                ),
+                child: const Text('工具库'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('工具库'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('每日推荐'));
+      await tester.pumpAndSettle();
+      expect(inserted, isNull);
+      await tester.tap(find.text('整理本周'));
+      await tester.pumpAndSettle();
+      expect(inserted, '帮我整理本周');
+      expect(find.text('工具库'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'larger text and a keyboard on narrow and wide settings, provider and reader',
+    (tester) async {
+      _phone(tester);
+      await tester.pumpWidget(
+        _app(const SettingsTab(), scale: 1.6, dark: true),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('模型供应商'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('添加供应商'));
+      await tester.tap(find.text('添加供应商'));
+      await tester.pumpAndSettle();
+      expect(find.text('检测并保存'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('provider-url')),
+        'https://example.invalid/v1',
+      );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 264);
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(find.text('检测并保存')).dy, lessThan(304));
+      tester.view.physicalSize = const Size(951, 669);
+      await tester.pumpAndSettle();
+      expect(find.text('https://example.invalid/v1'), findsOneWidget);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        _app(
+          WorkbenchReader(
+            title: '阅读',
+            markdown: '## 内容\n\n正文',
+            onInsert: (_) {},
+          ),
+          scale: 1.5,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('源码'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('## 内容'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}

@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 pub use worldbase_lan::bridge::{HarnessBridge, HostBridge, NoHost, AGENT_REQUEST_TIMEOUT};
 
+pub mod client;
 pub mod request;
 
 mod auth;

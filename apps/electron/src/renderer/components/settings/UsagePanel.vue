@@ -655,8 +655,6 @@ onBeforeUnmount(() => {
 <style scoped>
 @reference '../../../tailwind.css';
 
-/* 20px 28px padding matches sibling panels (CostSettingsPanel etc.) so the
-   panel sits inside the content area instead of touching the edges. */
 .usage-panel {
   /* Mirrors CostSettingsPanel: height:100% + overflow-y:auto is the verified
      scroll pattern inside .cat-content. box-sizing ensures padding doesn't
@@ -667,7 +665,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px 28px;
+  padding: 20px 24px;
   overflow-y: auto;
   @apply text-foreground;
 }
@@ -680,7 +678,7 @@ onBeforeUnmount(() => {
 .usage-panel > * { flex-shrink: 0; }
 
 .usage-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.usage-title { margin: 0; @apply text-ui-section; }
+.usage-title { margin: 0; @apply text-ui-title font-semibold text-(--app-text-strong); }
 .usage-desc { margin: 4px 0 0; @apply text-muted-foreground text-ui-caption; }
 
 .usage-actions { display: flex; gap: 8px; flex-shrink: 0; }
@@ -787,9 +785,10 @@ onBeforeUnmount(() => {
 
 .usage-range-label { margin: 0; @apply text-muted-foreground text-ui-caption; }
 
-.usage-table { border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)]; overflow: hidden; }
+.usage-table { border: 1px solid var(--app-border); @apply rounded-[var(--ui-radius-control)]; overflow-x: auto; }
 .usage-row {
   display: grid;
+  min-width: 600px;
   grid-template-columns: minmax(0, 2fr) repeat(5, minmax(0, 1fr));
   gap: 8px;
   padding: 9px 12px;
@@ -831,8 +830,8 @@ onBeforeUnmount(() => {
 .col-rate { @apply font-medium; }
 .rate-good { @apply text-(--app-success); }
 
-@media (max-width: 720px) {
-  .usage-panel { padding: 14px 16px; }
+@container settings-content (max-width: 720px) {
+  .usage-panel { padding-inline: 18px; }
   .usage-head { flex-direction: column; }
   .usage-row { grid-template-columns: minmax(0, 1.6fr) repeat(5, minmax(0, 1fr)); @apply text-ui-caption; }
   .line-chart { height: 180px; }

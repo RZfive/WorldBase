@@ -5,6 +5,7 @@
 //! 以相同 JSON-RPC 协议接入，握手时声明移动端 capabilities。
 //! 移动端能力隔离由握手后的 runtime capability gate 执行。
 
+mod groups;
 mod transport;
 
 use std::ffi::{c_char, CStr};

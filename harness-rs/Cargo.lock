@@ -3162,15 +3162,20 @@ name = "worldbase-mobile-ffi"
 version = "1.7.14"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "futures",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",
  "uuid",
  "worldbase-core",
+ "worldbase-lan",
+ "worldbase-lan-api",
  "worldbase-mcp-client",
  "worldbase-memory",
+ "worldbase-online-groups",
  "worldbase-protocol",
 ]
 

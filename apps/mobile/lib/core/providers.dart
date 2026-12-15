@@ -34,10 +34,11 @@ export 'harness_client.dart'
 class ConnectionNotifier extends Notifier<HarnessState> {
   @override
   HarnessState build() {
-    HarnessClient.instance.stateStream.listen((s) {
-      if (state != s) state = s;
+    final sub = HarnessClient.instance.stateStream.listen((s) {
+      if (ref.mounted && state != s) state = s;
     });
-    return HarnessState.disconnected;
+    ref.onDispose(sub.cancel);
+    return HarnessClient.instance.state;
   }
 
   Future<void> connect() async {
@@ -100,11 +101,35 @@ final currentConversationProvider =
 /// 会话列表。
 class ConversationsNotifier extends AsyncNotifier<List<ConversationMeta>> {
   final Map<String, ConversationMeta> _optimistic = {};
+  static const pageSize = 100;
+  int _loaded = 0;
+  int _revision = 0;
+  bool hasMore = false;
 
   @override
   Future<List<ConversationMeta>> build() async {
     final remote = await HarnessClient.instance.listConversations();
+    _loaded = remote.length;
+    hasMore = _loaded == pageSize;
     return _mergeOptimistic(remote);
+  }
+
+  Future<List<ConversationMeta>> search(String query, int offset) =>
+      HarnessClient.instance.listConversations(query: query, offset: offset);
+
+  Future<List<ConversationMeta>> lookup(List<String> ids) =>
+      HarnessClient.instance.listConversations(ids: ids, limit: ids.length);
+
+  Future<void> loadNext() async {
+    if (!hasMore) return;
+    final revision = ++_revision;
+    final page = await HarnessClient.instance.listConversations(
+      offset: _loaded,
+    );
+    if (!ref.mounted || revision != _revision) return;
+    _loaded += page.length;
+    hasMore = page.length == pageSize;
+    state = AsyncData(_mergeOptimistic([..._current(), ...page]));
   }
 
   List<ConversationMeta> _current() => state.maybeWhen(
@@ -120,20 +145,29 @@ class ConversationsNotifier extends AsyncNotifier<List<ConversationMeta>> {
   void remove(String conversationId) {
     _optimistic.remove(conversationId);
     final current = _current();
-    state = AsyncData(current.where((conversation) => conversation.id != conversationId).toList());
+    state = AsyncData(
+      current
+          .where((conversation) => conversation.id != conversationId)
+          .toList(),
+    );
   }
 
   Future<void> refresh() async {
+    final revision = ++_revision;
+    final limit = _loaded > pageSize ? _loaded : pageSize;
     final result = await AsyncValue.guard(
-      () => HarnessClient.instance.listConversations(),
+      () => HarnessClient.instance.listConversations(limit: limit),
     );
+    if (!ref.mounted || revision != _revision) return;
     if (result.hasValue) {
       final remote = result.value ?? const <ConversationMeta>[];
+      _loaded = remote.length;
+      hasMore = remote.length == limit;
       for (final conversation in remote) {
         _optimistic.remove(conversation.id);
       }
       state = AsyncData(_mergeOptimistic(remote));
-    } else {
+    } else if (!state.hasValue) {
       state = result;
     }
   }
@@ -295,8 +329,10 @@ class ChatSwitches {
   final bool enableThinking;
   final String reasoningStrength;
   final double? temperature;
+
   /// 计划模式：Rust 侧拦截变更类工具（不隐藏工具目录）。
   final bool planMode;
+
   /// 本次运行的费用上限（美元），每次 provider 调用后由 Rust 检查。
   final double? budgetLimit;
 
@@ -340,14 +376,13 @@ class ChatSwitchesNotifier extends Notifier<ChatSwitches> {
 
   void setPlanMode(bool value) => state = state.copyWith(planMode: value);
 
-  void setBudgetLimit(double? value) =>
-      state = ChatSwitches(
-        enableThinking: state.enableThinking,
-        reasoningStrength: state.reasoningStrength,
-        temperature: state.temperature,
-        planMode: state.planMode,
-        budgetLimit: value != null && value > 0 ? value : null,
-      );
+  void setBudgetLimit(double? value) => state = ChatSwitches(
+    enableThinking: state.enableThinking,
+    reasoningStrength: state.reasoningStrength,
+    temperature: state.temperature,
+    planMode: state.planMode,
+    budgetLimit: value != null && value > 0 ? value : null,
+  );
 }
 
 final chatSwitchesProvider =
@@ -369,12 +404,17 @@ final lightAppsVersionProvider =
     );
 
 /// 聊天消息 UI 模型。
+enum ToolPhase { running, recorded, completed, interrupted }
+
 class UiMessage {
   UiMessage({
     required this.id,
     required this.role,
     this.text = '',
     this.toolName,
+    this.toolCallId,
+    this.toolPhase,
+    this.toolArguments,
     this.isError = false,
     this.streaming = false,
     this.member,
@@ -391,6 +431,9 @@ class UiMessage {
   final String role; // user / assistant / tool / group
   String text;
   String? toolName;
+  String? toolCallId;
+  ToolPhase? toolPhase;
+  String? toolArguments;
   bool isError;
   bool streaming;
   String? member; // 群组成员名
@@ -422,21 +465,6 @@ class _AssistantCheckpoint {
   final List<ChatAttachment> attachments;
 }
 
-/// 一轮对话完成后写入记忆库的计划（发送时刻的快照）。
-class _MemoryIngestPlan {
-  const _MemoryIngestPlan({
-    required this.conversationId,
-    required this.userMessages,
-    required this.scopes,
-    this.agent,
-  });
-
-  final String conversationId;
-  final List<String> userMessages;
-  final List<Map<String, String>> scopes;
-  final Map<String, dynamic>? agent;
-}
-
 /// 聊天控制器：流式接收、工具渲染、分叉/编辑。
 class ChatController extends Notifier<List<UiMessage>> {
   static const _draftConversationId = '__new_conversation__';
@@ -466,9 +494,9 @@ class ChatController extends Notifier<List<UiMessage>> {
   final Map<String, _AssistantCheckpoint> _assistantCheckpoints = {};
   final Map<String, String> _streamConversationIds = {};
   final Map<String, String> _conversationStreamIds = {};
+  // A per-run UI notice. Keep it out of the transcript and memory ingestion.
+  final Set<String> _reasoningFallbackStreams = {};
   final Map<String, StreamSubscription<EventFrame>> _chatSubscriptions = {};
-  // 会话结束后写入记忆库所需的每流快照（scopes 与 agent 随发送时刻固定）。
-  final Map<String, _MemoryIngestPlan> _memoryIngestPlans = {};
   final Set<String> _startingConversationIds = {};
   final Set<String> _deletedConversationIds = {};
   final Map<String, _ChatImageTarget> _imageStreamMessages = {};
@@ -484,6 +512,8 @@ class ChatController extends Notifier<List<UiMessage>> {
 
   bool get busy => isConversationRunning(_currentConversationId);
   String? get activeStreamId => _conversationStreamIds[_currentConversationId];
+  bool get activeReasoningFallback =>
+      _reasoningFallbackStreams.contains(activeStreamId);
 
   Future<bool> steer(String text) async {
     final streamId = activeStreamId;
@@ -498,6 +528,22 @@ class ChatController extends Notifier<List<UiMessage>> {
   Set<String> get runningConversationIds =>
       {..._conversationStreamIds.keys, ..._startingConversationIds}
         ..remove(_draftConversationId);
+
+  /// Only report work already loaded by this client. An unanswered tool
+  /// call in old history is a record, never evidence of a live task.
+  UiMessage? latestExecution(String conversationId) {
+    final cached = _conversationMessages[conversationId];
+    if (cached == null) return null;
+    UiMessage? latest;
+    for (final m in cached.reversed) {
+      if (m.role == 'user') break;
+      if (m.isError || m.isTool) latest ??= m;
+      if (m.toolPhase == ToolPhase.running || m.imageStatus == 'waiting') {
+        return m;
+      }
+    }
+    return latest;
+  }
 
   bool isConversationRunning(String conversationId) =>
       _startingConversationIds.contains(conversationId) ||
@@ -558,7 +604,9 @@ class ChatController extends Notifier<List<UiMessage>> {
             id: _newId(),
             role: 'tool',
             toolName: map['name'] as String?,
-            text: '调用 ${map['name'] ?? '工具'}',
+            toolCallId: _callId(map),
+            toolPhase: ToolPhase.recorded,
+            toolArguments: _arguments(map['args']),
             dbId: m.id,
           ),
         );
@@ -585,6 +633,7 @@ class ChatController extends Notifier<List<UiMessage>> {
           name,
           content,
           result['isError'] == true || result['is_error'] == true,
+          _callId(result),
         );
       }
       if (m.content.isNotEmpty || m.parts.isNotEmpty) {
@@ -614,6 +663,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     final streamId = _conversationStreamIds.remove(conversationId);
     if (streamId != null) {
       _streamConversationIds.remove(streamId);
+      _reasoningFallbackStreams.remove(streamId);
       _chatSubscriptions.remove(streamId)?.cancel();
     }
     _assistantCheckpoints.remove(conversationId);
@@ -699,12 +749,64 @@ class ChatController extends Notifier<List<UiMessage>> {
     _removeConversationCache(conversationId);
   }
 
+  String? _callId(Map<String, dynamic> value) {
+    for (final key in const [
+      'toolCallId',
+      'tool_call_id',
+      'callId',
+      'call_id',
+      'id',
+    ]) {
+      final id = value[key];
+      if (id is String && id.isNotEmpty) return id;
+    }
+    return null;
+  }
+
+  String? _arguments(Object? args) {
+    if (args == null || args is Map && args.isEmpty) return null;
+    return args is String ? args : jsonEncode(args);
+  }
+
+  /// Preserve the order in which operations started, even when concurrent
+  /// invocations of the same tool return in reverse order. Legacy hosts may
+  /// omit call IDs, in which case only match a compatible, unfinished call.
+  void _putReceipt(
+    List<UiMessage> messages,
+    UiMessage receipt,
+    String? callId,
+  ) {
+    receipt
+      ..toolPhase = ToolPhase.completed
+      ..toolCallId = callId;
+    final index = messages.lastIndexWhere((m) {
+      if (m.toolPhase != ToolPhase.running &&
+          m.toolPhase != ToolPhase.recorded) {
+        return false;
+      }
+      if (callId != null && m.toolCallId != null) return callId == m.toolCallId;
+      return m.toolName == receipt.toolName;
+    });
+    if (index < 0) {
+      final pending = messages.indexWhere((m) => m.id == 'pending');
+      messages.insert(pending < 0 ? messages.length : pending, receipt);
+      return;
+    }
+    final call = messages[index];
+    receipt.toolArguments = call.toolArguments;
+    receipt.toolCallId ??= call.toolCallId;
+    if (receipt.toolName?.isNotEmpty != true) receipt.toolName = call.toolName;
+    messages[index] = receipt;
+  }
+
   void _appendHistoricalToolResult(
     List<UiMessage> list,
     String name,
     String content,
     bool isError,
+    String? callId,
   ) {
+    void add(UiMessage message) => _putReceipt(list, message, callId);
     if (!isError && (name == 'generate_image' || name == 'edit_image')) {
       try {
         final result = jsonDecode(content);
@@ -714,7 +816,7 @@ class ChatController extends Notifier<List<UiMessage>> {
               .whereType<Map>()
               .map((item) => ImageEntry.fromJson(item.cast<String, dynamic>()))
               .toList();
-          list.add(
+          add(
             UiMessage(
               id: _newId(),
               role: 'tool',
@@ -735,7 +837,7 @@ class ChatController extends Notifier<List<UiMessage>> {
               .whereType<String>()
               .where((prompt) => prompt.trim().isNotEmpty)
               .toList();
-          list.add(
+          add(
             UiMessage(
               id: _newId(),
               role: 'tool',
@@ -752,15 +854,12 @@ class ChatController extends Notifier<List<UiMessage>> {
         // Keep a compact text receipt for malformed or legacy tool results.
       }
     }
-    final short = content.length > 160
-        ? '${content.substring(0, 160)}…'
-        : content;
-    list.add(
+    add(
       UiMessage(
         id: _newId(),
         role: 'tool',
         toolName: name,
-        text: isError ? '❌ $short' : '✅ $short',
+        text: content,
         isError: isError,
       ),
     );
@@ -806,6 +905,7 @@ class ChatController extends Notifier<List<UiMessage>> {
   Future<bool> send(
     String text, {
     List<ChatAttachment> attachments = const [],
+    bool Function(ConversationMeta conversation)? onCreated,
   }) async {
     final normalized = text.trim();
     var conversation = ref.read(currentConversationProvider);
@@ -823,9 +923,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     // message, not this one.
     final target = ref.read(chatTargetProvider);
     final switches = ref.read(chatSwitchesProvider);
-    // 记忆召回作用域与 Agent 随本轮发送快照（对齐桌面端 runtimeContext）。
     final agent = ref.read(selectedAgentProvider);
-    final memoryScopes = HarnessClient.buildChatMemoryScopes(agent);
     var conversationId = initialConversationId;
     try {
       final filesPrompt = buildChatUploadedFilesPrompt(attachments);
@@ -848,12 +946,13 @@ class ChatController extends Notifier<List<UiMessage>> {
       if (conversation == null) {
         conversation = await client.createConversation(
           titleSeed.length > 16 ? '${titleSeed.substring(0, 16)}…' : titleSeed,
-          agentId: ref.read(selectedAgentProvider)?.id,
+          agentId: agent?.id,
         );
         conversationId = conversation.id;
         _startingConversationIds.remove(_draftConversationId);
         _startingConversationIds.add(conversationId);
-        if (ref.read(currentConversationProvider) == null) {
+        final keepSelected = onCreated?.call(conversation) ?? true;
+        if (keepSelected && ref.read(currentConversationProvider) == null) {
           ref.read(currentConversationProvider.notifier).set(conversation);
         }
         // The native list can lag behind conversation.create. Insert the row
@@ -893,16 +992,10 @@ class ChatController extends Notifier<List<UiMessage>> {
         contentParts: contentParts,
         planModeActive: switches.planMode,
         budgetLimit: switches.budgetLimit,
-        memoryScopes: memoryScopes,
+        // Only the user's words are eligible for memory. The Harness resolves
+        // the bound agent, scope, steering and successful tool results per run.
+        localMemoryText: normalized,
       );
-      if (normalized.isNotEmpty && memoryScopes.isNotEmpty) {
-        _memoryIngestPlans[streamId] = _MemoryIngestPlan(
-          conversationId: conversationId,
-          userMessages: [normalized],
-          scopes: memoryScopes,
-          agent: agent?.toJson(),
-        );
-      }
 
       if (_deletedConversationIds.contains(conversationId)) {
         _startingConversationIds.remove(conversationId);
@@ -945,7 +1038,12 @@ class ChatController extends Notifier<List<UiMessage>> {
       } else {
         _publishMessages(conversationId, [
           ...messages,
-          UiMessage(id: _newId(), role: 'assistant', text: '⚠️ 发送失败：$e'),
+          UiMessage(
+            id: _newId(),
+            role: 'assistant',
+            isError: true,
+            text: '⚠️ 发送失败：$e',
+          ),
         ]);
       }
       // Once the optimistic user bubble exists, the composer payload belongs
@@ -961,15 +1059,15 @@ class ChatController extends Notifier<List<UiMessage>> {
         _conversationStreamIds[conversationId] != frame.streamId) {
       return;
     }
-    // ignore: avoid_print
-    print(
-      '[chat] evt ${frame.kind} ${frame.kind == 'delta' ? frame.data['text'] : ''}',
-    );
     switch (frame.kind) {
+      case 'reasoning_fallback':
+        if (_reasoningFallbackStreams.add(frame.streamId) &&
+            conversationId == _currentConversationId) {
+          _publishRuntimeChange(conversationId);
+        }
       case 'steered':
         final content = frame.data['content'] as String? ?? '';
         if (content.isEmpty) return;
-        _memoryIngestPlans[frame.streamId]?.userMessages.add(content);
         _assistantCheckpoints.remove(conversationId);
         final messages = [..._messagesFor(conversationId)];
         final index = messages.indexWhere((message) => message.id == 'pending');
@@ -1003,22 +1101,25 @@ class ChatController extends Notifier<List<UiMessage>> {
         _insertToolCall(
           conversationId,
           frame.data['name'] as String? ?? '',
-          (frame.data['args'] as Map?)?.toString() ?? '',
+          _arguments(frame.data['args']),
+          _callId(frame.data),
         );
       case 'tool_result':
         final toolName = frame.data['name'] as String? ?? '';
+        final failed =
+            frame.data['isError'] == true || frame.data['is_error'] == true;
         _insertToolResult(
           conversationId,
           toolName,
           frame.data['content'] as String? ?? '',
-          frame.data['isError'] as bool? ?? false,
+          failed,
+          _callId(frame.data),
         );
         // Agent 生成了新轻应用 → 应用 Tab 自动刷新
-        if (frame.data['name'] == 'create_lightweight_app' &&
-            frame.data['isError'] != true) {
+        if (frame.data['name'] == 'create_lightweight_app' && !failed) {
           ref.read(lightAppsVersionProvider.notifier).bump();
         }
-        if (frame.data['isError'] != true) {
+        if (!failed) {
           if (toolName == 'create_agent') {
             ref.read(agentsProvider.notifier).refresh();
           } else if (toolName == 'create_agent_group') {
@@ -1055,43 +1156,19 @@ class ChatController extends Notifier<List<UiMessage>> {
   void _finishChatStream(String streamId, String conversationId) {
     if (_streamConversationIds[streamId] != conversationId) return;
     _streamConversationIds.remove(streamId);
+    _reasoningFallbackStreams.remove(streamId);
     if (_conversationStreamIds[conversationId] == streamId) {
       _conversationStreamIds.remove(conversationId);
     }
     _assistantCheckpoints.remove(conversationId);
+    for (final message
+        in _conversationMessages[conversationId] ?? const <UiMessage>[]) {
+      if (message.toolPhase == ToolPhase.running) {
+        message.toolPhase = ToolPhase.interrupted;
+      }
+    }
     _chatSubscriptions.remove(streamId)?.cancel();
     _publishRuntimeChange(conversationId);
-    final plan = _memoryIngestPlans.remove(streamId);
-    if (plan != null) unawaited(_ingestConversationMemory(plan));
-  }
-
-  /// 会话结束后把本轮对话写入 Rust 记忆库（对齐桌面端 done 后的
-  /// ingestMemory：同 scopes 读写，带 Agent 写入策略）。失败静默，
-  /// 不影响聊天主流程。
-  Future<void> _ingestConversationMemory(_MemoryIngestPlan plan) async {
-    try {
-      final messages = _messagesFor(plan.conversationId);
-      var assistantText = '';
-      final toolNames = <String>[];
-      for (final message in messages) {
-        if (message.role == 'assistant' && message.text.isNotEmpty) {
-          assistantText = message.text;
-        } else if (message.isTool && message.toolName?.isNotEmpty == true) {
-          toolNames.add(message.toolName!);
-        }
-      }
-      if (assistantText.isEmpty && toolNames.isEmpty) return;
-      await HarnessClient.instance.ingestConversationMemory(
-        scopes: plan.scopes,
-        userMessages: plan.userMessages,
-        finalAssistantText: assistantText,
-        sourceConversationId: plan.conversationId,
-        toolNames: toolNames,
-        agent: plan.agent,
-      );
-    } catch (_) {
-      // 记忆写入失败不影响会话；下次会话仍会重试写入。
-    }
   }
 
   void _appendToLastAssistant(String conversationId, String delta) {
@@ -1154,6 +1231,7 @@ class ChatController extends Notifier<List<UiMessage>> {
           id: _newId(),
           role: 'assistant',
           text: finalText ?? m.text,
+          isError: finalText != null,
           streaming: false,
           attachments: m.attachments,
         );
@@ -1164,37 +1242,58 @@ class ChatController extends Notifier<List<UiMessage>> {
     if (finalText != null && finalText.isNotEmpty) {
       _publishMessages(conversationId, [
         ...messages,
-        UiMessage(id: _newId(), role: 'assistant', text: finalText),
+        UiMessage(
+          id: _newId(),
+          role: 'assistant',
+          text: finalText,
+          isError: true,
+        ),
       ]);
     }
   }
 
-  void _insertToolCall(String conversationId, String name, String argsSummary) {
+  void _insertToolCall(
+    String conversationId,
+    String name,
+    String? args,
+    String? callId,
+  ) {
     final cached = _conversationMessages[conversationId];
     if (cached == null || _deletedConversationIds.contains(conversationId)) {
       return;
     }
     final messages = [...cached];
-    for (var i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].id == 'pending') {
-        messages[i] = UiMessage(
-          id: _newId(),
-          role: 'tool',
-          toolName: name,
-          text: argsSummary.isEmpty ? '执行中…' : argsSummary,
-        );
-        _publishMessages(conversationId, [
-          ...messages,
-          UiMessage(
-            id: 'pending',
-            role: 'assistant',
-            text: '',
-            streaming: true,
-          ),
-        ]);
-        return;
-      }
+    final pending = messages.indexWhere((m) => m.id == 'pending');
+    if (pending < 0) return;
+    if (callId != null &&
+        messages.any(
+          (m) => m.toolPhase == ToolPhase.running && m.toolCallId == callId,
+        )) {
+      return;
     }
+    final previous = messages.removeAt(pending);
+    if (previous.text.isNotEmpty || previous.attachments.isNotEmpty) {
+      messages.add(
+        UiMessage(
+          id: _newId(),
+          role: 'assistant',
+          text: previous.text,
+          attachments: previous.attachments,
+        ),
+      );
+    }
+    _publishMessages(conversationId, [
+      ...messages,
+      UiMessage(
+        id: _newId(),
+        role: 'tool',
+        toolName: name,
+        toolCallId: callId,
+        toolPhase: ToolPhase.running,
+        toolArguments: args,
+      ),
+      UiMessage(id: 'pending', role: 'assistant', streaming: true),
+    ]);
   }
 
   void _insertToolResult(
@@ -1202,14 +1301,18 @@ class ChatController extends Notifier<List<UiMessage>> {
     String name,
     String content,
     bool isError,
+    String? callId,
   ) {
     final messages = _conversationMessages[conversationId];
     if (messages == null || _deletedConversationIds.contains(conversationId)) {
       return;
     }
-    final short = content.length > 160
-        ? '${content.substring(0, 160)}…'
-        : content;
+    void add(UiMessage receipt) {
+      final updated = [...messages];
+      _putReceipt(updated, receipt, callId);
+      _publishMessages(conversationId, updated);
+    }
+
     if (!isError && (name == 'generate_image' || name == 'edit_image')) {
       try {
         final result = jsonDecode(content);
@@ -1241,7 +1344,7 @@ class ChatController extends Notifier<List<UiMessage>> {
                 .where((prompt) => prompt.trim().isNotEmpty)
                 .toList(),
           );
-          _publishMessages(conversationId, [...messages, imageMessage]);
+          add(imageMessage);
           ref
               .read(studioQueueProvider.notifier)
               .registerChatTasks(
@@ -1259,8 +1362,7 @@ class ChatController extends Notifier<List<UiMessage>> {
               .whereType<Map>()
               .map((item) => ImageEntry.fromJson(item.cast<String, dynamic>()))
               .toList();
-          _publishMessages(conversationId, [
-            ...messages,
+          add(
             UiMessage(
               id: _newId(),
               role: 'tool',
@@ -1271,23 +1373,22 @@ class ChatController extends Notifier<List<UiMessage>> {
               imageExpected: entries.length,
               imageReceived: entries.length,
             ),
-          ]);
+          );
           return;
         }
       } catch (_) {
         // Fall through to the compact text receipt for older hosts.
       }
     }
-    _publishMessages(conversationId, [
-      ...messages,
+    add(
       UiMessage(
         id: _newId(),
         role: 'tool',
         toolName: name,
-        text: isError ? '❌ $short' : '✅ $short',
+        text: content,
         isError: isError,
       ),
-    ]);
+    );
   }
 
   Future<void> waitForImages(String messageId) async {
@@ -1380,6 +1481,7 @@ class ChatController extends Notifier<List<UiMessage>> {
             request['format'] as String? ?? request['outputFormat'] as String?,
         size: request['size'] as String?,
         n: (request['n'] as num?)?.toInt() ?? 1,
+        inputImageId: request['inputImageId'] as String?,
         inputImageB64: request['inputImageB64'] as String?,
         inputImages:
             (request['inputImages'] as List?)?.whereType<String>().toList() ??
@@ -2131,6 +2233,7 @@ class StudioQueueController extends Notifier<StudioQueueState> {
             request['format'] as String? ?? request['outputFormat'] as String?,
         size: request['size'] as String?,
         n: (request['n'] as num?)?.toInt() ?? 1,
+        inputImageId: request['inputImageId'] as String?,
         inputImageB64: request['inputImageB64'] as String?,
         inputImages:
             (request['inputImages'] as List?)?.whereType<String>().toList() ??
@@ -2310,12 +2413,27 @@ final studioQueueProvider =
       StudioQueueController.new,
     );
 
-/// 群组 UI 状态。
-class GroupChatController extends Notifier<List<UiMessage>> {
-  static const _memberHistoryPrefix = '[[worldbase-group-member]]';
-
+/// Keep one subscription per room. Opening another conversation must not
+/// cancel a discussion. Only the identifiers needed for navigation live here.
+class ActiveRooms extends Notifier<Map<String, GroupSession>> {
   @override
-  List<UiMessage> build() => [];
+  Map<String, GroupSession> build() => {};
+  void setBusy(GroupSession room, bool busy) {
+    state = busy ? {...state, room.id: room} : ({...state}..remove(room.id));
+  }
+}
+
+final activeRoomsProvider =
+    NotifierProvider<ActiveRooms, Map<String, GroupSession>>(ActiveRooms.new);
+
+class GroupChatController extends Notifier<List<UiMessage>> {
+  @override
+  List<UiMessage> build() {
+    ref.onDispose(() {
+      _sub?.cancel();
+    });
+    return [];
+  }
 
   GroupSession? _session;
   StreamSubscription<EventFrame>? _sub;
@@ -2325,69 +2443,35 @@ class GroupChatController extends Notifier<List<UiMessage>> {
   String _assistantCheckpoint = '';
   bool _receivedReply = false;
   bool _terminalReceived = false;
-  bool _busy = false;
+  bool _running = false;
+  void Function()? _release;
+  bool get _busy => _running;
+  set _busy(bool value) {
+    if (_running == value) return;
+    _running = value;
+    if (!ref.mounted) return;
+    // Keep background conversations alive only for the duration of the run.
+    if (value) {
+      _release = ref.keepAlive().close;
+    } else {
+      _release?.call();
+      _release = null;
+    }
+    final current = _session;
+    if (current != null && ref.mounted) {
+      ref.read(activeRoomsProvider.notifier).setBusy(current, value);
+    }
+  }
 
   GroupSession? get session => _session;
   bool get busy => _busy;
 
-  Future<void> createAndOpen({
-    required String topic,
-    required String mode,
-    required List<Map<String, String>> members,
-    String? coordinator,
-    String? sessionId,
-    int maxParallelWorkers = 2,
-  }) async {
-    _session = await HarnessClient.instance.groupCreate(
-      topic: topic,
-      mode: mode,
-      members: members,
-      coordinator: coordinator,
-      sessionId: sessionId,
-      maxParallelWorkers: maxParallelWorkers,
-    );
+  Future<void> openRoom(String groupId) async {
+    if (_busy) return;
+    final room = await HarnessClient.instance.openRoom(groupId);
+    if (!ref.mounted) return;
+    _session = room;
     await _restoreHistory();
-  }
-
-  Future<void> openAgentGroup(
-    AgentGroupDefinition group,
-    List<AgentDefinition> agents,
-  ) async {
-    if (_session?.id == group.id) {
-      if (!_busy) await refreshSession();
-      return;
-    }
-    if (_busy) {
-      throw StateError('“${_session?.topic ?? '当前群聊'}”仍在执行，请等待完成后再切换群聊');
-    }
-    final agentsById = {for (final agent in agents) agent.id: agent};
-    final members = <Map<String, String>>[];
-    for (final id in group.memberAgentIds) {
-      final agent = agentsById[id];
-      if (agent == null) continue;
-      members.add({
-        'name': agent.name,
-        'persona': agent.systemPrompt.isNotEmpty
-            ? agent.systemPrompt
-            : agent.description,
-        'agentId': agent.id,
-      });
-    }
-    if (members.length < 2) {
-      throw StateError('群组至少需要两个有效 Agent，请先在 Agent 工作区检查成员');
-    }
-    final coordinator = agentsById[group.coordinatorAgentId];
-    if (coordinator == null) {
-      throw StateError('群组协调者不存在，请先在 Agent 工作区检查配置');
-    }
-    await createAndOpen(
-      topic: group.name,
-      mode: 'discussion',
-      members: members,
-      coordinator: coordinator.name,
-      sessionId: group.id,
-      maxParallelWorkers: group.maxParallelWorkers.clamp(1, 5),
-    );
   }
 
   Future<void> _restoreHistory() async {
@@ -2396,24 +2480,28 @@ class GroupChatController extends Notifier<List<UiMessage>> {
       state = [];
       return;
     }
-    final messages = await HarnessClient.instance.listMessages(conversationId);
-    _setPersistedHistory(messages);
+    await loadRoomHistory(conversationId);
+  }
+
+  Future<void> loadRoomHistory(String conversationId) async {
+    final messages = await HarnessClient.instance.listMessages(
+      conversationId,
+      roomTranscript: true,
+    );
+    if (ref.mounted && !_busy) _setPersistedHistory(messages);
   }
 
   void _setPersistedHistory(List<ChatMessage> messages) {
     final restored = <UiMessage>[];
     for (final message in messages) {
       if (message.isTool || message.content.trim().isEmpty) continue;
-      final decoded = _decodeMemberHistory(message.content);
-      final visibleText = message.role == 'user'
-          ? decoded.text.trim()
-          : _sanitizeGroupReply(decoded.text);
+      final visibleText = message.content.trim();
       if (visibleText.isEmpty) continue;
       restored.add(
         UiMessage(
           id: 'history-${message.id}',
-          role: decoded.member == null ? message.role : 'group',
-          member: decoded.member,
+          role: message.member == null ? message.role : 'group',
+          member: message.member,
           text: visibleText,
           dbId: message.id,
         ),
@@ -2422,40 +2510,13 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     state = restored;
   }
 
-  ({String? member, String text}) _decodeMemberHistory(String content) {
-    if (!content.startsWith(_memberHistoryPrefix)) {
-      return (member: null, text: content);
-    }
-    final lineEnd = content.indexOf('\n');
-    if (lineEnd < 0) return (member: null, text: content);
-    try {
-      final metadata = jsonDecode(
-        content.substring(_memberHistoryPrefix.length, lineEnd),
-      );
-      final member = metadata is Map ? metadata['name'] as String? : null;
-      if (member == null || member.trim().isEmpty) {
-        return (member: null, text: content.substring(lineEnd + 1));
-      }
-      return (member: member, text: content.substring(lineEnd + 1));
-    } catch (_) {
-      return (member: null, text: content);
-    }
-  }
-
   @visibleForTesting
   void restoreHistoryForTesting(List<ChatMessage> messages) =>
       _setPersistedHistory(messages);
 
-  Future<GroupSession?> refreshSession() async {
-    final sessionId = _session?.id;
-    if (sessionId == null) return null;
-    try {
-      final snapshot = await HarnessClient.instance.groupGet(sessionId);
-      if (_session?.id == sessionId) _session = snapshot;
-    } catch (_) {
-      // Keep the last valid snapshot when a transient refresh fails.
-    }
-    return _session;
+  Future<void> stop() async {
+    final id = _activeStreamId;
+    if (id != null) await HarnessClient.instance.abortChat(streamId: id);
   }
 
   Future<bool> send(String text) async {
@@ -2467,12 +2528,15 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     _receivedReply = false;
     _terminalReceived = false;
     final normalized = text.trim();
-    final members = _session!.mentionedMemberIds(normalized);
+
     try {
+      // A room reuses its stream ID. Detach the previous turn before
+      // sending, so even an immediate Rust reply goes into the backlog.
+      await _sub?.cancel();
+      _sub = null;
       final streamId = await HarnessClient.instance.groupMessage(
         _session!.id,
         normalized,
-        memberIds: members,
       );
       state = [
         ...state,
@@ -2489,7 +2553,6 @@ class GroupChatController extends Notifier<List<UiMessage>> {
         ),
       ];
       _activeStreamId = streamId;
-      await _sub?.cancel();
       _sub = HarnessClient.instance
           .subscribeStream(streamId)
           .listen(
@@ -2529,7 +2592,7 @@ class GroupChatController extends Notifier<List<UiMessage>> {
         final delta = frame.data['text'] as String? ?? '';
         if (delta.isEmpty) return;
         _assistantBuffer += delta;
-        _updatePendingText(_sanitizeGroupReply(_assistantBuffer));
+        _updatePendingText(_assistantBuffer);
       case 'assistant_message':
         final content = frame.data['content'] as String? ?? _assistantBuffer;
         _assistantCheckpoint = content;
@@ -2545,6 +2608,42 @@ class GroupChatController extends Notifier<List<UiMessage>> {
           member: frame.data['member'] as String?,
           content: frame.data['content'] as String? ?? '',
         );
+      case 'group_peer_message':
+        final exchange = (frame.data['message'] as Map?)
+            ?.cast<String, dynamic>();
+        if (exchange == null) return;
+        final key = exchange['id'] ?? frame.seq;
+        final to = exchange['toAgentName'] as String? ?? '助手';
+        final from = exchange['fromAgentName'] as String?;
+        final question = exchange['request'] as String? ?? '';
+        if (question.isNotEmpty && !state.any((m) => m.id == 'peer-$key')) {
+          _appendGroupReply(
+            id: 'peer-$key',
+            member: from,
+            content: '@$to $question',
+          );
+        }
+        if (exchange['status'] == 'completed' &&
+            !state.any((m) => m.id == 'reply-$key')) {
+          _appendGroupReply(
+            id: 'reply-$key',
+            member: to,
+            content: exchange['response'] as String? ?? '',
+          );
+        } else if (['failed', 'timeout'].contains(exchange['status']) &&
+            !state.any((m) => m.id == 'reply-$key')) {
+          state = [
+            ...state.where((m) => !m.streaming),
+            UiMessage(
+              id: 'reply-$key',
+              member: to,
+              role: 'group',
+              text: '这次未能回复。',
+              isError: true,
+            ),
+            ...state.where((m) => m.streaming),
+          ];
+        }
       case 'group_direct_reply':
         final reply = (frame.data['reply'] as Map?)?.cast<String, dynamic>();
         if (reply == null) return;
@@ -2553,13 +2652,28 @@ class GroupChatController extends Notifier<List<UiMessage>> {
           member: reply['agentName'] as String?,
           content: reply['content'] as String? ?? '',
         );
-      case 'board_update':
-        unawaited(refreshSession());
+      case 'group_member_failed':
+        final id = frame.data['agentId'] ?? frame.data['agent_id'];
+        final who = _session?.normalizedMembers
+            .where((m) => m['agentId'] == id)
+            .firstOrNull;
+        state = [
+          ...state.where((m) => !m.streaming),
+          UiMessage(
+            id: 'failure-${frame.seq}',
+            role: 'group',
+            member: who?['name'] as String? ?? '助手',
+            isError: true,
+            text: '这次没能完成回复，请检查模型配置后重试。',
+          ),
+          ...state.where((m) => m.streaming),
+        ];
+        _receivedReply = true;
       case 'reset':
         // Discard partial text from the failed provider attempt. The next
         // retry starts from the last completed assistant checkpoint.
         _assistantBuffer = _assistantCheckpoint;
-        _updatePendingText(_sanitizeGroupReply(_assistantBuffer));
+        _updatePendingText(_assistantBuffer);
       case 'error':
         _finishWithError(frame.data['message'] as String? ?? '群聊执行失败');
       case 'done':
@@ -2583,7 +2697,7 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     required String content,
     String? member,
   }) {
-    final visibleContent = _sanitizeGroupReply(content);
+    final visibleContent = content.trim();
     if (visibleContent.isEmpty) return;
     final pending = state.where((message) => message.streaming).toList();
     state = [
@@ -2592,48 +2706,6 @@ class GroupChatController extends Notifier<List<UiMessage>> {
       ...pending,
     ];
     _receivedReply = true;
-  }
-
-  String _sanitizeGroupReply(String content) {
-    final visible = <String>[];
-    var inBoardSnapshot = false;
-    for (final line in content.split('\n')) {
-      var normalized = line.trim();
-      if (normalized.startsWith('- ') ||
-          normalized.startsWith('* ') ||
-          normalized.startsWith('> ')) {
-        normalized = normalized.substring(2).trimLeft();
-      }
-      normalized = normalized.replaceFirst(RegExp(r'^#{1,6}\s*'), '');
-      if (normalized.startsWith('[board]')) continue;
-
-      final heading = normalized
-          .replaceAll(RegExp(r'[：:]$'), '')
-          .trim()
-          .toLowerCase();
-      if (const {'当前黑板', '任务黑板', '共享黑板'}.contains(heading) ||
-          heading.startsWith('shared group board')) {
-        inBoardSnapshot = true;
-        continue;
-      }
-
-      final isBoardField = RegExp(
-        r'^(目标|假设|任务|决策|证据|待解问题|goal|assumptions|tasks|decisions|evidence|open questions)\s*[：:]',
-        caseSensitive: false,
-      ).hasMatch(normalized);
-      final isBoardTask = RegExp(
-        r'^(?:·\s*)?\[(todo|running|blocked|done)\]',
-        caseSensitive: false,
-      ).hasMatch(normalized);
-      if (inBoardSnapshot) {
-        if (normalized.isEmpty || isBoardField || isBoardTask) continue;
-        inBoardSnapshot = false;
-      }
-      final isCompactBoardList =
-          isBoardField && RegExp(r'[：:]\s*\[').hasMatch(normalized);
-      if (!isCompactBoardList) visible.add(line);
-    }
-    return visible.join('\n').trim();
   }
 
   void _updatePendingText(String text) {
@@ -2688,16 +2760,18 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     state = messages;
   }
 
-  /// HITL 注入：讨论进行中发送澄清。
+  /// 在正在进行的群聊中补充要求。
   Future<void> inject(String content) async {
-    if (_session == null) return;
-    await HarnessClient.instance.groupInject(_session!.id, content);
+    final current = _session?.id;
+    if (current == null) return;
+    await HarnessClient.instance.groupInject(current, content);
+    if (!ref.mounted || _session?.id != current) return;
     state = [
       ...state,
       UiMessage(
         id: 'inject-${DateTime.now().microsecondsSinceEpoch}',
         role: 'user',
-        text: '💬 注入：$content',
+        text: content,
       ),
     ];
   }
@@ -2707,29 +2781,13 @@ class GroupChatController extends Notifier<List<UiMessage>> {
     messages.removeWhere((m) => m.streaming);
     state = messages;
   }
-
-  Future<void> close() async {
-    final streamId = _activeStreamId;
-    if (streamId != null) {
-      try {
-        await HarnessClient.instance.abortChat(streamId: streamId);
-      } catch (_) {}
-    }
-    _sub?.cancel();
-    _sub = null;
-    _activeStreamId = null;
-    _latestNotice = null;
-    _assistantBuffer = '';
-    _assistantCheckpoint = '';
-    _receivedReply = false;
-    _terminalReceived = false;
-    _session = null;
-    _busy = false;
-    state = [];
-  }
 }
 
-final groupChatProvider =
-    NotifierProvider<GroupChatController, List<UiMessage>>(
-      GroupChatController.new,
+final roomChatProvider = NotifierProvider.autoDispose
+    .family<GroupChatController, List<UiMessage>, String>(
+      (id) => GroupChatController(),
     );
+
+/// For exercising projection of legacy transcript events without a live room.
+@visibleForTesting
+final groupChatProvider = roomChatProvider('');

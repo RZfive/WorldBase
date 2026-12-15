@@ -1,5 +1,6 @@
 //! Agent 循环：流式事件发布、工具执行、权限询问、中止与断点续传。
 
+mod local_memory;
 mod tool_selection;
 
 use self::tool_selection::DeferredTools;
@@ -8459,7 +8460,14 @@ async fn run_chat_inner(
         .filter(|agent_id| !agent_id.is_empty())
         .map(ToOwned::to_owned)
         .or(conversation_agent_id);
-    let agent = agent_id.and_then(|agent_id| hub.store.get_agent(&agent_id).ok().flatten());
+    let agent = agent_id.as_deref().and_then(|id| hub.store.get_agent(id).ok().flatten());
+    let mut turn_memory = local_memory::TurnMemory::begin(
+        &mut context,
+        agent.as_ref(),
+        group_collaboration.is_none()
+            && subagent_nesting_depth == 0
+            && (agent_id.is_none() || agent.is_some()),
+    );
     apply_persisted_agent_context(&hub, &mut context, agent.as_ref());
     if subagent_nesting_depth >= MAX_SUBAGENT_NESTING_DEPTH {
         context.denied_tool_names.push("spawn_subagents".into());
@@ -8911,6 +8919,7 @@ async fn run_chat_inner(
                     content.clone(),
                 ));
                 if user {
+                    turn_memory.record_user(&content);
                     publish(&hub, &channel, &stream_id, EventKind::Steered { content }).await;
                 }
             }
@@ -9535,29 +9544,14 @@ async fn run_chat_inner(
                         stop_reason = reason;
                         // 用量记账（成本按供应商模型单价换算）
                         let model_name = model_override.as_deref().unwrap_or(provider.model());
-                        let (pin, pout, pcache) =
-                            hub.model_prices(provider_entry.as_ref(), model_name);
-                        let uncached_input_tokens = if usage.input_includes_cache_read {
-                            usage.input_tokens.saturating_sub(usage.cache_read_tokens)
-                        } else {
-                            usage.input_tokens
-                        };
-                        let cost = uncached_input_tokens as f64 / 1_000_000.0 * pin
-                            + usage.output_tokens as f64 / 1_000_000.0 * pout
-                            + usage.cache_read_tokens as f64 / 1_000_000.0 * pcache
-                            + usage.cache_creation_tokens as f64 / 1_000_000.0 * pin;
-                        let _ = hub.store.record_usage(
+                        let (cost, input) = hub.record_model_usage(
                             Some(&conversation_id),
-                            provider_entry.as_ref().map(|e| e.id.as_str()),
+                            provider_entry.as_ref(),
                             model_name,
-                            usage.input_tokens,
-                            usage.output_tokens,
-                            cost,
+                            &usage,
                         );
                         total_cost += cost;
-                        total_input_tokens += uncached_input_tokens
-                            + usage.cache_read_tokens
-                            + usage.cache_creation_tokens;
+                        total_input_tokens += input;
                         total_output_tokens += usage.output_tokens;
                         token_estimator.calibrate_from_actual(request_estimate, usage.input_tokens);
                         publish(
@@ -9925,6 +9919,7 @@ async fn run_chat_inner(
                 )
                 .await;
             }
+            turn_memory.complete(&hub.store, &conversation_id, agent.as_ref(), &context);
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
             result = Ok(finish_content);
             break;
@@ -10045,6 +10040,11 @@ async fn run_chat_inner(
             if !steering.try_finish() {
                 llm_messages.push(assistant_msg);
                 continue;
+            }
+            if !matches!(stop_reason.as_str(), "length" | "max_tokens" | "content_filter")
+                && (!assistant_content.is_empty() || !record.parts.is_empty())
+            {
+                turn_memory.complete(&hub.store, &conversation_id, agent.as_ref(), &context);
             }
             publish(&hub, &channel, &stream_id, EventKind::Done { stop_reason }).await;
             result = Ok(assistant_content);
@@ -10222,6 +10222,7 @@ async fn run_chat_inner(
                 .map(|(_, _, input)| input.clone())
                 .unwrap_or(serde_json::Value::Null);
             if !execution.is_error {
+                turn_memory.record_tool(&execution.name);
                 deferred.after_success(&catalog, &execution.name, &args);
             }
             if let Ok(mut ledger) = context_ledger.lock() {

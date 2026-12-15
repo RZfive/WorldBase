@@ -2,7 +2,7 @@
 ///
 /// 对接 mobile FFI 在同一应用进程内开放的 loopback WS/HTTP transport：
 /// - initialize 握手 + 移动端 capabilities（排除 subprocess/port_binding/webhook）
-/// - 会话/消息/分叉编辑、供应商、Agent、群组（5 模式/黑板/HITL 注入）、
+/// - 会话/消息/分叉编辑、供应商、Agent、本机助手群聊、在线群聊和桌面协作、
 ///   Studio 生图、技能、定时任务、记忆、MCP、设置
 /// - 流式事件（seq 排序）+ 断线重连 chat.resume 续传
 /// - 权限询问（permission_request → chat.respond）
@@ -75,6 +75,7 @@ Map<String, dynamic> buildChatSendParams({
   bool planModeActive = false,
   double? budgetLimit,
   List<Map<String, String>> memoryScopes = const [],
+  String? localMemoryText,
   List<String>? systemPromptSections,
   List<String> allowedToolNames = const [],
 }) {
@@ -92,11 +93,12 @@ Map<String, dynamic> buildChatSendParams({
     if (contentParts.isNotEmpty) 'contentParts': contentParts,
     // 运行上下文（对齐 Rust ChatRunContext / Electron chat.send 组装）：
     // 计划模式由 Rust 拦截变更类工具；预算上限每次 provider 调用后检查；
-    // 空 memoryScopes 时 Rust 跳过记忆召回；非空 allowedToolNames 为白名单
-    // （Rust 语义：空 = 不限制）。
+    // 本机对话只传用户原文，由 Rust 决定记忆范围。一次性调用默认不启用记忆。
+    // allowedToolNames 为空时采用 Harness 的默认工具策略。
     'planModeActive': planModeActive,
     'budgetLimit': ?budgetLimit,
-    'memoryScopes': memoryScopes,
+    if (localMemoryText == null) 'memoryScopes': memoryScopes,
+    'localMemoryText': ?localMemoryText,
     if (allowedToolNames.isNotEmpty) 'allowedToolNames': allowedToolNames,
   };
   final sections = <String>[
@@ -625,6 +627,7 @@ class ChatMessage {
     required this.id,
     required this.role,
     required this.content,
+    this.member,
     this.parts = const [],
     this.toolCalls = const [],
     this.toolResults = const [],
@@ -632,6 +635,7 @@ class ChatMessage {
   final int id;
   final String role;
   final String content;
+  final String? member;
   final List<Map<String, dynamic>> parts;
   final List<dynamic> toolCalls;
   final List<dynamic> toolResults;
@@ -641,6 +645,7 @@ class ChatMessage {
     id: (j['id'] as num?)?.toInt() ?? 0,
     role: j['role'] as String? ?? 'user',
     content: j['content'] as String? ?? '',
+    member: j['member'] as String?,
     parts: (j['parts'] as List? ?? const [])
         .whereType<Map>()
         .map((part) => part.cast<String, dynamic>())
@@ -694,6 +699,25 @@ class ModelInfo {
   );
 }
 
+/// Wire values shared with the Rust provider factory. An empty value in
+/// the editor means "probe on save", never an implicit fallback to Chat.
+String providerProtocol(String? value) => switch (value?.trim().toLowerCase()) {
+  'openai' || 'openai-chat' || 'chat' => 'openai-chat',
+  'openai-responses' ||
+  'openai_responses' ||
+  'responses' ||
+  'response' => 'openai-responses',
+  'anthropic' => 'anthropic',
+  _ => '',
+};
+
+String protocolLabel(String? value) => switch (providerProtocol(value)) {
+  'openai-chat' => 'OpenAI Chat Completions',
+  'openai-responses' => 'OpenAI Responses',
+  'anthropic' => 'Anthropic Messages',
+  _ => '自动检测',
+};
+
 class ProviderEntry {
   ProviderEntry({
     required this.id,
@@ -736,7 +760,7 @@ class ProviderEntry {
     name: j['name'] as String? ?? '',
     baseUrl: j['baseUrl'] as String? ?? '',
     apiKey: j['apiKey'] as String? ?? '',
-    apiProtocol: j['apiProtocol'] as String? ?? '',
+    apiProtocol: providerProtocol(j['apiProtocol'] as String?),
     models:
         (j['models'] as List?)
             ?.map((e) => ModelInfo.fromJson((e as Map).cast<String, dynamic>()))
@@ -849,6 +873,7 @@ class AgentGroupDefinition {
     required this.name,
     required this.coordinatorAgentId,
     required this.memberAgentIds,
+    this.nativeRoomId,
     this.icon = '',
     this.description = '',
     this.maxRounds = 2,
@@ -865,6 +890,7 @@ class AgentGroupDefinition {
   final String description;
   final String coordinatorAgentId;
   final List<String> memberAgentIds;
+  final String? nativeRoomId;
   final int maxRounds;
   final int maxParallelWorkers;
   final List<String> sharedMemoryScopes;
@@ -894,6 +920,7 @@ class AgentGroupDefinition {
         icon: j['icon'] as String? ?? '',
         description: j['description'] as String? ?? '',
         coordinatorAgentId: j['coordinatorAgentId'] as String? ?? '',
+        nativeRoomId: j['nativeRoomId'] as String?,
         memberAgentIds:
             (j['memberAgentIds'] as List?)?.whereType<String>().toList() ?? [],
         maxRounds: (j['maxRounds'] as num?)?.toInt() ?? 2,
@@ -1115,31 +1142,29 @@ class GroupSession {
   GroupSession({
     required this.id,
     required this.topic,
+    this.room = false,
+    this.logicalGroupId,
     required this.mode,
     required this.members,
     required this.status,
     this.coordinator,
     this.conversationId = '',
-    this.board = const {},
-    this.rounds = const [],
     this.createdAt = '',
     this.maxParallelWorkers = 2,
-    this.boardUpdates = const [],
     this.pendingInjections = const [],
     this.activeMemberIds = const [],
   });
   final String id;
   final String topic;
+  final bool room;
+  final String? logicalGroupId;
   final String mode;
   final List<dynamic> members;
   final String status;
   final String? coordinator;
   final String conversationId;
-  final Map<String, dynamic> board;
-  final List<dynamic> rounds;
   final String createdAt;
   final int maxParallelWorkers;
-  final List<dynamic> boardUpdates;
   final List<dynamic> pendingInjections;
   final List<String> activeMemberIds;
 
@@ -1153,40 +1178,22 @@ class GroupSession {
       .where((name) => name.isNotEmpty)
       .toList(growable: false);
 
-  List<String> mentionedMemberIds(String text) {
-    final result = <String>[];
-    for (final member in normalizedMembers) {
-      final name = member['name'] as String? ?? '';
-      if (name.isEmpty) continue;
-      final mention = RegExp(
-        '@${RegExp.escape(name)}(?=\$|[\\s,，。.!！？;；:：])',
-        caseSensitive: false,
-      );
-      if (!mention.hasMatch(text)) continue;
-      final agentId = member['agentId'] as String?;
-      result.add(agentId == null || agentId.isEmpty ? name : agentId);
-    }
-    return result;
-  }
-
   static GroupSession fromJson(Map<String, dynamic> j) => GroupSession(
     id: j['id'] as String,
     topic: j['topic'] as String? ?? '',
+    room: j['room'] == true,
+    logicalGroupId: j['logicalGroupId'] as String?,
     mode: j['mode'] as String? ?? 'discussion',
     members: j['members'] as List? ?? [],
     status: j['status'] as String? ?? 'open',
     coordinator: j['coordinator'] as String?,
     conversationId:
         j['conversationId'] as String? ?? 'group-${j['id'] as String}',
-    board: (j['board'] as Map?)?.cast<String, dynamic>() ?? {},
-    rounds: j['rounds'] as List? ?? [],
     createdAt: (j['createdAt'] ?? j['created_at']) as String? ?? '',
     maxParallelWorkers:
         ((j['maxParallelWorkers'] ?? j['max_parallel_workers']) as num?)
             ?.toInt() ??
         2,
-    boardUpdates:
-        j['boardUpdates'] as List? ?? j['board_updates'] as List? ?? [],
     pendingInjections:
         j['pendingInjections'] as List? ??
         j['pending_injections'] as List? ??
@@ -1400,9 +1407,11 @@ class ScheduleEntry {
   final ScheduledTaskSchedule? schedule;
   final List<String> selectedSkillIds;
   final List<String> selectedMcpServerIds;
+
   /// 无人值守运行的工具权限模式：`standard` 保持默认（ask 类工具与 shell 一律
   /// 跳过）；`autoApprove` 运行时自动批准（毁灭性命令仍由 Rust 权限引擎拒绝）。
   final String toolPolicy;
+
   /// 任务级供应商/模型钉扎（与全局默认供应商分离；null = 跟随默认）。
   final String? providerId;
   final String? modelId;
@@ -1890,7 +1899,8 @@ class HostRequest {
   });
   final String streamId;
   final String requestId;
-  final String kind; // ask_user / page_automation / document.openOriginal / scheduler.progress / scheduler.report
+  final String
+  kind; // ask_user / page_automation / document.openOriginal / scheduler.progress / scheduler.report
   final Map<String, dynamic> payload;
 }
 
@@ -2081,6 +2091,12 @@ class HarnessClient {
   }
 
   void _dispatchFrame(EventFrame frame) {
+    // Rust host broadcasts (including onlineGroups.changed) all use seq=0.
+    // They are not replayable chat streams and must never enter that cache.
+    if (frame.kind == 'host_event') {
+      _allFramesCtrl.add(frame);
+      return;
+    }
     final last = _lastSeq[frame.streamId] ?? -1;
     // Resume/reconnect may replay a frame already delivered live. Ignore
     // duplicates before forwarding to UI/global listeners.
@@ -2148,7 +2164,15 @@ class HarnessClient {
       ),
     );
     try {
-      return await completer.future.timeout(const Duration(seconds: 60));
+      return await completer.future.timeout(
+        Duration(
+          seconds: method == 'mobile.desktop'
+              ? 130
+              : method == 'mobile.groups'
+              ? 90
+              : 60,
+        ),
+      );
     } finally {
       if (identical(_pending['$id'], completer)) {
         _pending.remove('$id');
@@ -2185,8 +2209,18 @@ class HarnessClient {
 
   // ---------- 会话 ----------
 
-  Future<List<ConversationMeta>> listConversations() async {
-    final result = await call('conversation.list', {'limit': 100});
+  Future<List<ConversationMeta>> listConversations({
+    int limit = 100,
+    int offset = 0,
+    String query = '',
+    List<String>? ids,
+  }) async {
+    final result = await call('conversation.list', {
+      'ids': ?ids,
+      'limit': limit,
+      if (offset > 0) 'offset': offset,
+      if (query.isNotEmpty) 'query': query,
+    });
     final list = result?['conversations'] as List? ?? [];
     return list
         .map(
@@ -2206,8 +2240,14 @@ class HarnessClient {
     return ConversationMeta.fromJson((result as Map).cast<String, dynamic>());
   }
 
-  Future<List<ChatMessage>> listMessages(String conversationId) async {
-    final result = await call('conversation.messages', {'id': conversationId});
+  Future<List<ChatMessage>> listMessages(
+    String conversationId, {
+    bool roomTranscript = false,
+  }) async {
+    final result = await call('conversation.messages', {
+      'id': conversationId,
+      if (roomTranscript) 'roomTranscript': true,
+    });
     final list = result?['messages'] as List? ?? [];
     return list
         .map((e) => ChatMessage.fromJson((e as Map).cast<String, dynamic>()))
@@ -2238,6 +2278,7 @@ class HarnessClient {
     bool planModeActive = false,
     double? budgetLimit,
     List<Map<String, String>> memoryScopes = const [],
+    String? localMemoryText,
     List<String>? systemPromptSections,
     List<String> allowedToolNames = const [],
   }) async {
@@ -2254,6 +2295,7 @@ class HarnessClient {
       planModeActive: planModeActive,
       budgetLimit: budgetLimit,
       memoryScopes: memoryScopes,
+      localMemoryText: localMemoryText,
       systemPromptSections: systemPromptSections,
       allowedToolNames: allowedToolNames,
     );
@@ -2563,12 +2605,14 @@ class HarnessClient {
     String conversationId,
     int messageId, {
     String? newText,
+    bool beforeAnchor = false,
     String mode = 'fork',
   }) async {
     final result = await call('conversation.fork', {
       'conversationId': conversationId,
       'messageId': messageId,
       'mode': mode,
+      if (beforeAnchor) 'beforeAnchor': true,
       'newText': ?newText,
     });
     return (result as Map).cast<String, dynamic>();
@@ -2592,6 +2636,21 @@ class HarnessClient {
       };
     }
     return result.cast<String, dynamic>();
+  }
+
+  Future<String?> detectProviderProtocol({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+  }) async {
+    final result = await call('provider.detectProtocol', {
+      'baseUrl': baseUrl,
+      'apiKey': apiKey,
+      'model': model,
+    });
+    if (result is! Map) return null;
+    final detected = providerProtocol(result['protocol'] as String?);
+    return detected.isEmpty ? null : detected;
   }
 
   Future<List<String>> fetchProviderModels({
@@ -2686,6 +2745,7 @@ class HarnessClient {
     String? format,
     String? size,
     int n = 1,
+    String? inputImageId,
     String? inputImageB64,
     List<String> inputImages = const [],
     String? folder,
@@ -2706,6 +2766,7 @@ class HarnessClient {
       'n': n,
       'providerId': ?providerId,
       if (model != null && model.isNotEmpty) 'model': model,
+      'inputImageId': ?inputImageId,
       'inputImageB64': ?inputImageB64,
       if (inputImages.isNotEmpty) 'inputImages': inputImages,
       if (folder != null && folder.isNotEmpty) 'folder': folder,
@@ -2873,39 +2934,16 @@ class HarnessClient {
 
   // ---------- 群组 ----------
 
-  Future<GroupSession> groupCreate({
-    required String topic,
-    required String mode,
-    required List<Map<String, String>> members,
-    String? coordinator,
-    String? sessionId,
-    int maxParallelWorkers = 2,
-  }) async {
-    final result = await call('group.create', {
-      'topic': topic,
-      'mode': mode,
-      'members': members,
-      'coordinator': ?coordinator,
-      'sessionId': ?sessionId,
-      'maxParallelWorkers': maxParallelWorkers,
-    });
+  Future<GroupSession> openRoom(String id) async {
+    final result = await call('group.openRoom', {'id': id});
     return GroupSession.fromJson((result as Map).cast<String, dynamic>());
   }
 
-  Future<GroupSession> groupGet(String id) async {
-    final result = await call('group.get', {'id': id});
-    return GroupSession.fromJson((result as Map).cast<String, dynamic>());
-  }
-
-  Future<String> groupMessage(
-    String id,
-    String text, {
-    List<String> memberIds = const [],
-  }) async {
+  Future<String> groupMessage(String id, String text) async {
     final result = await call('group.message', {
       'id': id,
       'text': text,
-      if (memberIds.isNotEmpty) 'memberIds': memberIds,
+      'routeMentions': true,
     });
     final streamId = result is Map
         ? (result['streamId'] ?? result['stream_id']) as String?
@@ -2915,20 +2953,16 @@ class HarnessClient {
     return resolved;
   }
 
-  Future<void> groupInject(String id, String content) =>
-      call('group.inject', {'id': id, 'content': content});
-
-  Future<dynamic> groupBoardUpdate(
-    String id,
-    String field,
-    String op,
-    String value,
-  ) => call('group.board.update', {
+  Future<void> groupInject(String id, String content) => call('group.inject', {
     'id': id,
-    'field': field,
-    'op': op,
-    'value': value,
+    'content': content,
+    'routeMentions': true,
   });
+
+  Future<dynamic> onlineGroups(
+    String action, [
+    List<dynamic> args = const [],
+  ]) => call('mobile.groups', {'action': action, 'args': args});
 
   // ---------- 技能 ----------
 
@@ -3118,12 +3152,19 @@ class HarnessClient {
     return result?['deleted'] == true;
   }
 
-  /// 应用压缩计划（Rust 只执行 plan；AI 编排在宿主侧）。
-  Future<Map<String, dynamic>> compactWorkspaceMemories(
-    Map<String, dynamic> plan,
-  ) async {
-    final result = await call('memory.compact', {'plan': plan});
-    return (result as Map?)?.cast<String, dynamic>() ?? const {};
+  Future<String> startMemoryCompaction({
+    String? providerId,
+    String? model,
+  }) async {
+    final result = await call('memory.compactWithModel', {
+      'providerId': ?providerId,
+      'model': ?model,
+    });
+    final id = result?['id'];
+    if (id is! String || id.isEmpty) {
+      throw const FormatException('memory.compactWithModel missing id');
+    }
+    return id;
   }
 
   Future<Map<String, dynamic>> memoryCompactionStatus() async {
@@ -3142,45 +3183,9 @@ class HarnessClient {
     Map<String, dynamic>? config,
     bool retryFailed = false,
   }) => call('memory.configureEmbedding', {
-      'config': config,
-      'retryFailed': retryFailed,
-    });
-
-  /// 会话结束后把本轮对话写入记忆库（对齐 Electron 的会话后 ingest，
-  /// 与 chat.send 的召回 scopes 保持同域）。
-  Future<void> ingestConversationMemory({
-    required List<Map<String, String>> scopes,
-    required List<String> userMessages,
-    String? finalAssistantText,
-    String? sourceConversationId,
-    List<String> toolNames = const [],
-    Map<String, dynamic>? agent,
-  }) {
-    final assistant = (finalAssistantText ?? '').trim();
-    final conversation = (sourceConversationId ?? '').trim();
-    return call('memory.ingest', {
-      'scopes': scopes,
-      'userMessages': userMessages,
-      if (assistant.isNotEmpty) 'finalAssistantText': assistant,
-      if (conversation.isNotEmpty) 'sourceConversationId': conversation,
-      if (toolNames.isNotEmpty) 'toolNames': toolNames,
-      'agent': ?agent,
-    });
-  }
-
-  /// 聊天召回作用域（对齐 Electron agent-context.ts 的 resolveRustMemoryScopes
-  /// 子集）：手动/自动记忆都落在 `user:local-user`，选中 Agent 时追加其私有域。
-  static List<Map<String, String>> buildChatMemoryScopes(
-    AgentDefinition? agent,
-  ) {
-    final enabled = agent?.memoryScopes ?? const ['user', 'agent', 'project'];
-    return [
-      if (enabled.contains('user'))
-        {'scopeType': 'user', 'scopeId': 'local-user'},
-      if (agent != null && agent.id.isNotEmpty && enabled.contains('agent'))
-        {'scopeType': 'agent', 'scopeId': agent.id},
-    ];
-  }
+    'config': config,
+    'retryFailed': retryFailed,
+  });
 
   // ---------- MCP ----------
 

@@ -16,6 +16,7 @@ use worldbase_protocol::types::{
     WorkspaceMemoryEntry, WorkspaceMemorySearchOptions,
 };
 
+mod compaction;
 mod compaction_metrics;
 mod context_store;
 mod embedding;
@@ -26,6 +27,7 @@ mod room_store;
 mod search;
 mod transcript_store;
 mod vector;
+pub use compaction::MemoryCompactionJob;
 pub use compaction_metrics::CompactionMetricRecord;
 pub use context_store::StoredCompactionCheckpoint;
 pub use search::{is_personal_memory_query, merge_memory_recall, personal_profile_category_terms};
@@ -1576,6 +1578,39 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    /// Filter out member runs *before* paginating the user-visible history.
+    /// Search plain message text in SQLite so a phone never needs to fetch
+    /// every transcript, attachment or tool result to run a local search.
+    pub fn conversation_page(
+        &self,
+        query: &str,
+        limit: u32,
+        offset: u32,
+        ids: Option<&[String]>,
+    ) -> Result<Vec<ConversationMeta>> {
+        // Pinned and archived rows may be older than the first page. Bind
+        // their IDs as a JSON array rather than interpolating SQL or making
+        // the client retrieve every intervening page.
+        let selected = ids.map(serde_json::to_string).transpose()?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+             FROM conversations c
+             WHERE NOT (c.id GLOB 'group-*' AND c.agent_id IS NOT NULL)
+               AND (?4 IS NULL OR c.id IN (SELECT value FROM json_each(?4)))
+               AND (?1 = '' OR instr(lower(c.title), lower(?1)) > 0 OR EXISTS (
+                   SELECT 1 FROM messages m WHERE m.conversation_id = c.id
+                     AND m.role IN ('user', 'assistant') AND instr(lower(m.content), lower(?1)) > 0
+               ))
+             ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![query.trim(), limit, offset, selected],
+            Self::row_to_meta,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn get_conversation(&self, id: &str) -> Result<Option<ConversationMeta>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -2289,7 +2324,7 @@ impl Store {
     /// rewritten by a model-generated plan; this is the write-side boundary
     /// behind any input filtering. It must not intercept manual deletes or
     /// explicit forgetting, which go through `delete_workspace_memory`.
-    fn protected_from_model_compaction(entry: &WorkspaceMemoryEntry) -> bool {
+    pub fn protected_from_model_compaction(entry: &WorkspaceMemoryEntry) -> bool {
         entry.scope_type == "user" || entry.pinned
     }
 
@@ -2319,26 +2354,16 @@ impl Store {
         &self,
         plan: &MemoryCompactionPlan,
     ) -> Result<MemoryCompactionResult> {
-        let task_id = format!("memory_compact_{}", uuid::Uuid::new_v4().simple());
-        let started_at = now_ts();
-        {
-            let mut status = self.memory_compaction_status.lock().unwrap();
-            *status = MemoryCompactionStatus {
-                id: Some(task_id),
-                status: "running".into(),
-                stage: "applying".into(),
-                detail: None,
-                scanned: 0,
-                total_chunks: 0,
-                completed_chunks: 0,
-                started_at: Some(started_at),
-                updated_at: now_ts(),
-                finished_at: None,
-                result: None,
-                error: None,
-            };
-        }
+        self.reserve_compaction()?;
+        self.apply_reserved_compaction(plan, None)
+    }
 
+    fn apply_reserved_compaction(
+        &self,
+        plan: &MemoryCompactionPlan,
+        snapshot: Option<&[WorkspaceMemoryEntry]>,
+    ) -> Result<MemoryCompactionResult> {
+        self.memory_compaction_status.lock().unwrap().stage = "applying".into();
         let operation = (|| -> Result<MemoryCompactionResult> {
             let entries = self.list_workspace_memories(50_000)?;
             let scanned = entries.len() as u32;
@@ -2346,6 +2371,19 @@ impl Store {
                 .into_iter()
                 .map(|entry| (entry.id.clone(), entry))
                 .collect();
+            if let Some(snapshot) = snapshot {
+                // A phone may leave the editor open while a long model call
+                // runs. Reject stale plans before applying even the first edit.
+                let original: HashMap<_, _> = snapshot.iter().map(|e| (&e.id, e)).collect();
+                for id in plan.delete_ids.iter()
+                    .chain(plan.merge_groups.iter().flat_map(|g| &g.ids))
+                    .chain(plan.updates.iter().map(|u| &u.id))
+                {
+                    let unchanged = original.get(id).zip(by_id.get(id))
+                        .is_some_and(|(before, current)| *before == current);
+                    anyhow::ensure!(unchanged, "memory changed while planning");
+                }
+            }
             let mut deleted_ids = HashSet::new();
             let mut deleted = 0u32;
             let mut removed_useless = 0u32;
@@ -2535,7 +2573,7 @@ impl Store {
                 status.status = "completed".into();
                 status.stage = "done".into();
                 status.scanned = result.scanned;
-                status.completed_chunks = result.scanned;
+                status.completed_chunks = status.total_chunks;
                 status.result = Some(result.clone());
                 status.finished_at = Some(now_ts());
                 status.error = None;
@@ -3633,6 +3671,56 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(store.delete_workspace_memory("user-fact").unwrap());
+    }
+
+    #[test]
+    fn conversation_page_searches_text_and_pages_visible_sessions() {
+        let store = temp_store();
+        let a = store.create_conversation("周末", None).unwrap();
+        let b = store.create_conversation("Budget", None).unwrap();
+        store
+            .ensure_conversation("group-internal", "Budget", Some("agent"))
+            .unwrap();
+        store
+            .ensure_conversation("group-public", "项目", None)
+            .unwrap();
+        store
+            .append_message(
+                &a.id,
+                &ChatMessage {
+                    id: 0,
+                    role: Role::User,
+                    content: "旅行 50%".into(),
+                    parts: vec![],
+                    tool_calls: vec![],
+                    tool_results: vec![],
+                    created_at: None,
+                },
+            )
+            .unwrap();
+        let all = store.conversation_page("", 10, 0, None).unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().any(|c| c.id == "group-public"));
+        assert_eq!(
+            store.conversation_page("", 1, 1, None).unwrap()[0].id,
+            all[1].id
+        );
+        assert_eq!(
+            store.conversation_page("旅行", 1, 0, None).unwrap()[0].id,
+            a.id
+        );
+        assert_eq!(store.conversation_page("%", 10, 0, None).unwrap().len(), 1);
+        let selected = [a.id.clone(), "group-internal".into()];
+        let pinned = store.conversation_page("", 10, 0, Some(&selected)).unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, a.id);
+        assert!(store
+            .conversation_page("", 10, 0, Some(&[]))
+            .unwrap()
+            .is_empty());
+        let matches = store.conversation_page("budget", 10, 0, None).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, b.id);
     }
 
     #[test]

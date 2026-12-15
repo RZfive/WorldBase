@@ -668,6 +668,7 @@ export interface ElectronAPI {
   refreshOnlineGroups: () => Promise<OnlineGroupState>
   /** Takes a discovered instance's changed certificate as the one to know it by from now on. The state returned says what happened in `trustOutcome`. */
   trustOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
+  manageTaskSharing: import('../src/shared/task-sharing.js').ManageTaskSharing
   /** Says this instance knows a device: its “新设备” / “身份已变更” mark goes away. */
   acknowledgeOnlineGroupPeer: (peerId: string) => Promise<OnlineGroupState>
   createOnlineGroup: (input: { name: string; icon?: string; description?: string; role?: string; invitePeerIds?: string[]; joinPolicy?: string }) => Promise<OnlineGroupState['groups'][number]>
@@ -1072,6 +1073,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveOnlineGroupIdentity: (identity) => ipcRenderer.invoke('onlineGroups:saveIdentity', identity),
   refreshOnlineGroups: () => ipcRenderer.invoke('onlineGroups:refresh'),
   trustOnlineGroupPeer: (peerId) => ipcRenderer.invoke('onlineGroups:trustPeer', peerId),
+  manageTaskSharing: request => ipcRenderer.invoke('tasks:sharing', request),
   acknowledgeOnlineGroupPeer: (peerId) => ipcRenderer.invoke('onlineGroups:acknowledge-peer', peerId),
   createOnlineGroup: (input) => ipcRenderer.invoke('onlineGroups:create', input),
   updateOnlineGroup: (groupId, input) => ipcRenderer.invoke('onlineGroups:update', groupId, input),

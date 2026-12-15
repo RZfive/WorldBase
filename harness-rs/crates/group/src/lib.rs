@@ -17,6 +17,14 @@ pub type OnMessageFn<'a> = &'a mut (dyn FnMut(&GroupMember, String, u32) + Send)
 /// 黑板变更回调。
 pub type OnBoardFn<'a> = &'a mut (dyn FnMut(&GroupBoard) + Send);
 
+/// How the runtime can reach another member in a public room. Desktop
+/// hosts can schedule handoffs. Embedded clients have the native peer tool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RoomDelivery {
+    HostHandoff,
+    NativePeer,
+}
+
 pub struct GroupEngine;
 
 impl GroupEngine {
@@ -202,6 +210,7 @@ impl GroupEngine {
             round,
             selected_members,
             1,
+            RoomDelivery::HostHandoff,
             execute_member,
             before_member,
             apply_inline_board_directives,
@@ -224,6 +233,7 @@ impl GroupEngine {
         round: u32,
         selected_members: Option<&[String]>,
         max_parallel_workers: usize,
+        room_delivery: RoomDelivery,
         mut execute_member: F,
         mut before_member: H,
         apply_inline_board_directives: bool,
@@ -279,6 +289,7 @@ impl GroupEngine {
                     member,
                     user_input,
                     &injection_text,
+                    room_delivery,
                     apply_inline_board_directives,
                 );
                 let execution = execute_member(member.clone(), prompt);
@@ -638,6 +649,7 @@ fn build_prompt(
     member: &GroupMember,
     user_input: &str,
     injections: &[String],
+    room_delivery: RoomDelivery,
     allow_inline_board_directives: bool,
 ) -> String {
     let others: String = session
@@ -667,6 +679,8 @@ fn build_prompt(
     if session.room {
         let collaboration = if others.is_empty() {
             "当前群内没有其他可交接成员。请独立完成属于你的部分；只有在缺少必要信息、授权或需要用户做决定时才停下来。"
+        } else if room_delivery == RoomDelivery::NativePeer {
+            "你正在群聊中。以自己的身份直接回复，保留 Markdown 排版。需要其他成员的意见时，如有 message_agent 工具，用上方成员 ID 发出具体问题，工具会返回对方的回答。不要代替其他成员发言，不要重复转发原文或循环互相提问。需要更早的上下文时可用 read_room_messages。"
         } else {
             "按团队成员的方式自主推进：把用户消息当作整体目标，而不是要转发的原文；先判断并完成自己的贡献，再把需要协作的部分拆成具体子任务。当下一步需要其他成员的执行、专长意见、讨论、评审、验证或决定时，立即调用 handoff_room_task 主动 @ 对方，并在任务中写清对方负责的具体部分、必要上下文、限制和真实交付物或证据；群聊会把它显示为你对 @成员 的直接发言。禁止把用户原文或轻微改写后的原文直接作为交接内容。每个成员的名字、角色说明和人设已经由系统注入，交接正文不要再要求对方扮演某种身份、问候、自我介绍、采用某种语气或输出格式，也不要写只验收问候/身份表演的验收标准。多步骤或跨领域目标应主动拆成具体部分，可并行的立即分别交接，不要等用户点名成员。把本轮需要交接的任务一次交清后立即结束当前回合：接收成员只会在你的回合结束后启动，完成时运行时会自动把结果以可见 @回传 事件交还给你，并在后续轮次重新唤起你汇总。禁止在同一回合读取群消息、等待或轮询对方回复，也不要代对方发言或虚构结果。后续由群运行时继续推进，直到目标完成或出现真正需要用户决定的阻塞。调用 ask_user 前先判断是否存在安全、可回退的默认值；有默认值就说明假设并继续，不要为了确认或非阻塞偏好停下来。只有某个回答确实阻塞下一步时，才把当前所有阻塞决策合并到同一次 ask_user 调用，方便用户一起回答。不要把本可内部完成的协作交回给用户，不要请用户代为转达或让用户再 @ 某位成员。只有在缺少必要信息/授权、需要用户做产品或风险决策，或你的部分已完成且无需其他成员继续时，才直接回复用户。"
         };
@@ -1040,11 +1054,24 @@ mod tests {
     #[test]
     fn native_prompt_uses_tools_without_exposing_board_directives() {
         let session = GroupEngine::create("t", GroupMode::Discussion, members(), None).unwrap();
-        let prompt = build_prompt(&session, &session.members[0], "开始", &[], false);
+        let prompt = build_prompt(&session, &session.members[0], "开始", &[], RoomDelivery::HostHandoff, false);
 
         assert!(prompt.contains("不要复述当前黑板"));
         assert!(prompt.contains("只能调用 update_board 工具"));
         assert!(!prompt.contains("可另起一行使用隐藏指令"));
+    }
+
+    #[test]
+    fn embedded_room_uses_only_native_peer_delivery() {
+        let mut session = GroupEngine::create("t", GroupMode::Targeted, members(), None).unwrap();
+        session.room = true;
+        let prompt = build_prompt(
+            &session, &session.members[0], "一起检查", &[], RoomDelivery::NativePeer, false,
+        );
+        assert!(prompt.contains("message_agent"));
+        assert!(prompt.contains("@工程师"));
+        assert!(!prompt.contains("handoff_room_task"));
+        assert!(!prompt.contains("board"));
     }
 
     #[test]
@@ -1057,6 +1084,7 @@ mod tests {
             &session.members[0],
             "你好",
             &["请简短回答".into()],
+            RoomDelivery::HostHandoff,
             false,
         );
         assert!(prompt.contains("handoff_room_task"));
@@ -1126,6 +1154,7 @@ mod tests {
             1,
             None,
             max_parallel_workers,
+            RoomDelivery::HostHandoff,
             {
                 let running = running.clone();
                 let peak = peak.clone();

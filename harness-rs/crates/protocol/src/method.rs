@@ -41,6 +41,7 @@ pub const MEMORY_LIST: &str = "memory.list";
 pub const MEMORY_SAVE: &str = "memory.save";
 pub const MEMORY_PIN: &str = "memory.pin";
 pub const MEMORY_COMPACT: &str = "memory.compact";
+pub const MEMORY_COMPACT_WITH_MODEL: &str = "memory.compactWithModel";
 pub const MEMORY_COMPACT_STATUS: &str = "memory.compactStatus";
 pub const MEMORY_CONFIGURE_EMBEDDING: &str = "memory.configureEmbedding";
 pub const MEMORY_INDEX_STATUS: &str = "memory.indexStatus";
@@ -54,6 +55,8 @@ pub const SCHEDULE_UPDATE: &str = "schedule.update";
 pub const SCHEDULE_DELETE: &str = "schedule.delete";
 pub const SCHEDULE_RUN: &str = "schedule.run";
 
+/// Open a saved Agent Workspace room using its persisted roster and context.
+pub const GROUP_OPEN_ROOM: &str = "group.openRoom";
 pub const GROUP_CREATE: &str = "group.create";
 pub const GROUP_GET: &str = "group.get";
 pub const GROUP_ADD_MEMBER: &str = "group.add_member";
@@ -369,6 +372,7 @@ pub const ALL_METHODS: &[&str] = &[
     MEMORY_SAVE,
     MEMORY_PIN,
     MEMORY_COMPACT,
+    MEMORY_COMPACT_WITH_MODEL,
     MEMORY_COMPACT_STATUS,
     SKILL_LIST,
     SKILL_RUN,
@@ -377,6 +381,7 @@ pub const ALL_METHODS: &[&str] = &[
     SCHEDULE_UPDATE,
     SCHEDULE_DELETE,
     SCHEDULE_RUN,
+    GROUP_OPEN_ROOM,
     GROUP_CREATE,
     GROUP_GET,
     GROUP_ADD_MEMBER,

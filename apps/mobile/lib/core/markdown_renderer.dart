@@ -5,8 +5,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
+import 'package:flutter_highlight/themes/atom-one-light.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:highlight/languages/all.dart' as highlight_languages;
@@ -15,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'glass.dart';
+import 'workbench.dart';
 
 /// Markdown renderer shared by one-to-one and group conversations.
 ///
@@ -27,12 +30,14 @@ class MarkdownMessage extends StatefulWidget {
     required this.data,
     required this.isUser,
     this.isStreaming = false,
+    this.allowNetworkImages = true,
     super.key,
   });
 
   final String data;
   final bool isUser;
   final bool isStreaming;
+  final bool allowNetworkImages;
 
   @override
   State<MarkdownMessage> createState() => _MarkdownMessageState();
@@ -80,17 +85,24 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
     final accent = widget.isUser ? Colors.white : p.indigo;
 
     final styleSheet = MarkdownStyleSheet(
-      p: TextStyle(fontSize: 16.5, height: 1.32, color: foreground),
-      a: TextStyle(color: accent, decoration: TextDecoration.underline),
+      p: TextStyle(fontSize: 16, height: 1.58, color: foreground),
+      h1Padding: const EdgeInsets.only(top: 6),
+      h2Padding: const EdgeInsets.only(top: 5),
+      h3Padding: const EdgeInsets.only(top: 3),
+      a: TextStyle(
+        color: accent,
+        decoration: TextDecoration.underline,
+        decorationColor: accent.withValues(alpha: .5),
+      ),
       h1: TextStyle(
-        fontSize: 20,
-        height: 1.35,
+        fontSize: 22,
+        height: 1.38,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
       h2: TextStyle(
-        fontSize: 18.5,
-        height: 1.35,
+        fontSize: 19,
+        height: 1.4,
         fontWeight: FontWeight.w700,
         color: foreground,
       ),
@@ -121,8 +133,10 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       em: TextStyle(fontStyle: FontStyle.italic, color: foreground),
       strong: TextStyle(fontWeight: FontWeight.w700, color: foreground),
       del: TextStyle(decoration: TextDecoration.lineThrough, color: muted),
-      blockquote: TextStyle(fontSize: 16, height: 1.32, color: muted),
+      blockquote: TextStyle(fontSize: 15, height: 1.55, color: muted),
       blockquoteDecoration: BoxDecoration(
+        color: accent.withValues(alpha: .055),
+        borderRadius: const BorderRadius.horizontal(right: Radius.circular(10)),
         border: Border(
           left: BorderSide(
             color: widget.isUser ? Colors.white70 : p.indigo,
@@ -130,53 +144,63 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
           ),
         ),
       ),
-      blockquotePadding: const EdgeInsets.only(left: 12),
+      blockquotePadding: const EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 8,
+      ),
       code: TextStyle(
         fontFamily: 'monospace',
+        fontFamilyFallback: const ['Menlo', 'PingFang SC', 'Noto Sans CJK SC'],
         fontSize: 13.5,
         height: 1.45,
-        color: widget.isUser ? Colors.white : p.ink,
-        backgroundColor: widget.isUser
-            ? Colors.white24
-            : p.codeInlineBg,
-      ),
-      codeblockDecoration: BoxDecoration(
         color: widget.isUser
-            ? const Color(0xFF1F2937)
-            : const Color(0xFF282C34),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: widget.isUser ? Colors.white24 : const Color(0xFF3F4652),
-        ),
+            ? Colors.white
+            : p.isDark
+            ? const Color(0xffc4baff)
+            : const Color(0xff5942a4),
+        backgroundColor: accent.withValues(alpha: .09),
       ),
-      codeblockPadding: const EdgeInsets.all(12),
-      tableHead: TextStyle(fontWeight: FontWeight.w700, color: foreground),
-      tableBody: TextStyle(fontSize: 14, height: 1.35, color: foreground),
+      codeblockDecoration: const BoxDecoration(),
+      codeblockPadding: EdgeInsets.zero,
+      tableHead: TextStyle(
+        fontSize: 14,
+        height: 1.45,
+        fontWeight: FontWeight.w600,
+        color: foreground,
+      ),
+      tableBody: TextStyle(fontSize: 14, height: 1.48, color: foreground),
+      tableColumnWidth: const _ReadingColumn(),
+      tableVerticalAlignment: TableCellVerticalAlignment.middle,
       tableBorder: TableBorder.all(
-        color: widget.isUser ? Colors.white38 : p.separator,
-        width: 0.8,
+        color: widget.isUser ? Colors.white38 : p.ink.withValues(alpha: .12),
+        width: 0.65,
+        borderRadius: BorderRadius.circular(12),
       ),
       tableHeadCellsDecoration: BoxDecoration(
-        color: widget.isUser ? Colors.white12 : p.tableHeadBg,
+        color: accent.withValues(alpha: .078),
       ),
-      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      tableCellsPadding: const EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 9,
+      ),
       tableHeadCellsPadding: const EdgeInsets.symmetric(
-        horizontal: 8,
-        vertical: 6,
+        horizontal: 12,
+        vertical: 10,
       ),
-      tablePadding: const EdgeInsets.symmetric(vertical: 6),
+      tablePadding: const EdgeInsets.only(top: 2, bottom: 7),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(
           top: BorderSide(color: widget.isUser ? Colors.white38 : p.separator),
         ),
       ),
-      listIndent: 22,
-      listBullet: TextStyle(fontSize: 16, color: foreground),
+      listIndent: 19,
+      listBulletPadding: const EdgeInsets.only(right: 5),
+      listBullet: TextStyle(fontSize: 15, height: 1.55, color: muted),
       checkbox: TextStyle(
         fontSize: 17,
         color: widget.isUser ? Colors.white : p.indigo,
       ),
-      blockSpacing: 8,
+      blockSpacing: 10,
       textScaler: MediaQuery.textScalerOf(context),
     );
 
@@ -366,10 +390,19 @@ class _MarkdownMessageState extends State<MarkdownMessage> {
       styleSheet: styleSheet,
       softLineBreak: true,
       builders: builders,
-      checkboxBuilder: (checked) => Icon(
-        checked ? CupertinoIcons.checkmark_square_fill : CupertinoIcons.square,
-        size: 17,
-        color: widget.isUser ? Colors.white : p.indigo,
+      checkboxBuilder: (checked) => Semantics(
+        label: checked ? '已完成' : '待办',
+        checked: checked,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: Icon(
+            checked
+                ? CupertinoIcons.check_mark_circled_solid
+                : CupertinoIcons.circle,
+            size: 17,
+            color: checked ? accent : muted,
+          ),
+        ),
       ),
       imageBuilder: (uri, title, alt) =>
           MarkdownImage(uri: uri, title: title, alt: alt),
@@ -1006,6 +1039,11 @@ class InlineRichElementBuilder extends MarkdownElementBuilder {
       case 'kbd':
         return style.copyWith(
           fontFamily: 'monospace',
+          fontFamilyFallback: const [
+            'Menlo',
+            'PingFang SC',
+            'Noto Sans CJK SC',
+          ],
           fontSize: (style.fontSize ?? 16) * 0.86,
         );
       case 'a':
@@ -1018,6 +1056,11 @@ class InlineRichElementBuilder extends MarkdownElementBuilder {
       case 'var':
         return style.copyWith(
           fontFamily: 'monospace',
+          fontFamilyFallback: const [
+            'Menlo',
+            'PingFang SC',
+            'Noto Sans CJK SC',
+          ],
           backgroundColor: isUser ? Colors.white24 : p.codeInlineBg,
         );
       default:
@@ -1025,7 +1068,11 @@ class InlineRichElementBuilder extends MarkdownElementBuilder {
     }
   }
 
-  TextStyle _styleForElement(TextStyle style, md.Element element, DawnPalette p) {
+  TextStyle _styleForElement(
+    TextStyle style,
+    md.Element element,
+    DawnPalette p,
+  ) {
     return _applyInlineStyle(
       _styleForTag(style, tag, p),
       element.attributes['style'],
@@ -1113,13 +1160,22 @@ class InlineRichElementBuilder extends MarkdownElementBuilder {
       }
 
       spans.addAll(
-        _inlineSpans(context, node.children ?? const <md.Node>[], childStyle, p),
+        _inlineSpans(
+          context,
+          node.children ?? const <md.Node>[],
+          childStyle,
+          p,
+        ),
       );
     }
     return spans;
   }
 
-  TextStyle _styleForNestedTag(TextStyle style, String elementTag, DawnPalette p) {
+  TextStyle _styleForNestedTag(
+    TextStyle style,
+    String elementTag,
+    DawnPalette p,
+  ) {
     switch (elementTag) {
       case 'b':
       case 'strong':
@@ -1159,6 +1215,11 @@ class InlineRichElementBuilder extends MarkdownElementBuilder {
       case 'var':
         return style.copyWith(
           fontFamily: 'monospace',
+          fontFamilyFallback: const [
+            'Menlo',
+            'PingFang SC',
+            'Noto Sans CJK SC',
+          ],
           fontSize: (style.fontSize ?? 16) * 0.86,
           backgroundColor: isUser ? Colors.white24 : p.codeInlineBg,
         );
@@ -1572,6 +1633,18 @@ Widget _mathWidget(
   );
 }
 
+/// The Markdown package scrolls intrinsic tables horizontally. Capping a
+/// single cell stops prose or a URL from forcing a screen-wide column.
+class _ReadingColumn extends IntrinsicColumnWidth {
+  const _ReadingColumn();
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) =>
+      super.minIntrinsicWidth(cells, containerWidth).clamp(72.0, 264.0);
+  @override
+  double maxIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) =>
+      super.maxIntrinsicWidth(cells, containerWidth).clamp(72.0, 264.0);
+}
+
 class CodeBlockBuilder extends MarkdownElementBuilder {
   CodeBlockBuilder({required this.isUser, required this.isStreaming});
 
@@ -1611,48 +1684,155 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
   }
 }
 
-Widget _codeFallback(String code, String language, bool isUser) {
-  final label = _isKnownHighlightLanguage(language) ? language : null;
-  return Container(
-    width: double.infinity,
-    decoration: BoxDecoration(
-      color: isUser ? const Color(0xFF1F2937) : const Color(0xFF282C34),
-      borderRadius: BorderRadius.circular(10),
-    ),
-    clipBehavior: Clip.antiAlias,
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (label != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 9, 12, 0),
-            child: Text(
-              label.toUpperCase(),
-              style: const TextStyle(
-                fontSize: 10,
-                color: Color(0xFF9CA3AF),
-                fontWeight: FontWeight.w600,
+Widget _codeFallback(String code, String language, bool isUser) =>
+    _CodePanel(code: code, language: language, forceDark: isUser);
+
+class _CodePanel extends StatefulWidget {
+  const _CodePanel({
+    required this.code,
+    required this.language,
+    required this.forceDark,
+  });
+  final String code;
+  final String language;
+  final bool forceDark;
+  @override
+  State<_CodePanel> createState() => _CodePanelState();
+}
+
+class _CodePanelState extends State<_CodePanel> {
+  bool _wrap = false;
+  bool _copied = false;
+  Timer? _timer;
+
+  @override
+  void didUpdateWidget(_CodePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.code != widget.code) _copied = false;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    final code = widget.code;
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted || code != widget.code) return;
+    setState(() => _copied = true);
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 1800), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    final dark = p.isDark || widget.forceDark;
+    final theme = dark ? atomOneDarkTheme : atomOneLightTheme;
+    final foreground = dark ? const Color(0xffe2e5ef) : p.ink;
+    final muted = dark ? const Color(0xffb7bfcd) : p.ink2;
+    final accent = dark ? const Color(0xffadbaff) : p.indigo;
+    final label = _isKnownHighlightLanguage(widget.language)
+        ? widget.language
+        : null;
+    final scale = MediaQuery.textScalerOf(context).scale(13.5);
+    final style = TextStyle(
+      fontFamily: 'monospace',
+      fontFamilyFallback: const ['Menlo', 'PingFang SC', 'Noto Sans CJK SC'],
+      fontSize: scale,
+      height: 1.56,
+    );
+    // Avoid running the syntax highlighter on very large logs.
+    final content = widget.code.length > 32000
+        ? Text(
+            widget.code,
+            textScaler: TextScaler.noScaling,
+            style: style.copyWith(color: foreground),
+          )
+        : HighlightView(
+            widget.code,
+            language: label ?? 'plaintext',
+            theme: theme,
+            textStyle: style,
+            padding: EdgeInsets.zero,
+            tabSize: 4,
+          );
+    return Container(
+      width: double.infinity,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: theme['root']?.backgroundColor,
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(color: foreground.withValues(alpha: .10), width: .7),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ColoredBox(
+            color: foreground.withValues(alpha: .042),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 13, right: 3),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label?.toUpperCase() ?? '代码',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        letterSpacing: .5,
+                        fontWeight: FontWeight.w600,
+                        color: muted,
+                      ),
+                    ),
+                  ),
+                  WorkbenchButton(
+                    label: _wrap ? '取消自动换行' : '自动换行',
+                    selected: _wrap,
+                    onTap: () => setState(() => _wrap = !_wrap),
+                    child: Icon(
+                      CupertinoIcons.return_icon,
+                      size: 16,
+                      color: _wrap ? accent : muted,
+                    ),
+                  ),
+                  WorkbenchButton(
+                    label: _copied ? '已复制代码' : '复制代码',
+                    onTap: _copy,
+                    child: AnimatedSwitcher(
+                      duration: workbenchMotion(context, 160),
+                      child: Icon(
+                        _copied
+                            ? CupertinoIcons.check_mark
+                            : CupertinoIcons.doc_on_doc,
+                        key: ValueKey(_copied),
+                        size: 16,
+                        color: _copied ? accent : muted,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.all(12),
-          child: HighlightView(
-            code,
-            language: language.isEmpty ? 'plaintext' : language,
-            theme: atomOneDarkTheme,
-            textStyle: const TextStyle(
-              fontFamily: 'monospace',
-              fontSize: 13.5,
-              height: 1.45,
+          if (_wrap)
+            Padding(padding: const EdgeInsets.all(13), child: content)
+          else
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              primary: false,
+              padding: const EdgeInsets.all(13),
+              child: content,
             ),
-            padding: EdgeInsets.zero,
-          ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }
 
 bool _isKnownHighlightLanguage(String language) {
@@ -1676,6 +1856,12 @@ class MarkdownImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fallbackColor = DawnPalette.of(context).ink2;
+    // Includes images nested inside inline markdown. A remote project file
+    // must not initiate new connections just because the reader was opened.
+    final message = context.findAncestorWidgetOfExactType<MarkdownMessage>();
+    if (message?.allowNetworkImages == false && uri.scheme != 'data') {
+      return _unsupportedImage(alt ?? '外部图片', fallbackColor);
+    }
     final image = _buildImage(alt, fallbackColor);
     return GestureDetector(
       onTap: () => _showPreview(context, fallbackColor),
@@ -1780,9 +1966,7 @@ class _MermaidDiagramCardState extends State<MermaidDiagramCard> {
       margin: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
         color: widget.isUser ? const Color(0xFF1F2937) : p.cardBg,
-        border: Border.all(
-          color: widget.isUser ? Colors.white24 : p.separator,
-        ),
+        border: Border.all(color: widget.isUser ? Colors.white24 : p.separator),
         borderRadius: BorderRadius.circular(10),
       ),
       clipBehavior: Clip.antiAlias,
@@ -1797,7 +1981,10 @@ class _MermaidDiagramCardState extends State<MermaidDiagramCard> {
       onTap: () => showDialog<void>(
         context: context,
         builder: (_) => MermaidPreviewDialog(
-            code: widget.code, isUser: widget.isUser, darkMode: p.isDark),
+          code: widget.code,
+          isUser: widget.isUser,
+          darkMode: p.isDark,
+        ),
       ),
       child: card,
     );
@@ -1898,7 +2085,9 @@ class _MermaidWebViewState extends State<_MermaidWebView> {
     if (defaultTargetPlatform != TargetPlatform.macOS) {
       try {
         await controller.setBackgroundColor(
-          widget.isUser || widget.darkMode ? const Color(0xFF1F2937) : Colors.white,
+          widget.isUser || widget.darkMode
+              ? const Color(0xFF1F2937)
+              : Colors.white,
         );
       } catch (error) {
         // Keep rendering if a platform implementation omits this optional
@@ -1906,17 +2095,8 @@ class _MermaidWebViewState extends State<_MermaidWebView> {
         debugPrint('Mermaid WebView: background unavailable: $error');
       }
     }
-    try {
-      await controller.setOnConsoleMessage((message) {
-        // Keep platform WebView failures diagnosable without exposing them in
-        // the conversation UI. This is particularly useful for local asset
-        // and JavaScript errors on WKWebView.
-        debugPrint('Mermaid WebView ${message.level.name}: ${message.message}');
-      });
-    } catch (error) {
-      // Older platform implementations may not expose console forwarding.
-      debugPrint('Mermaid WebView: console unavailable: $error');
-    }
+    // Diagram errors can echo private Markdown. Surface rendering status
+    // through the bounded channel instead of forwarding the JS console.
     await controller.addJavaScriptChannel(
       _mermaidStatusChannel,
       onMessageReceived: (message) {

@@ -112,13 +112,26 @@ void main() {
     final doneWaiters = <String, Completer<void>>{};
     final doneStreams = <String>{};
     final deltaText = <String, StringBuffer>{};
+    final memberReplies = <String>[];
+    final changes = <Map>[];
 
     ws.stream.listen((raw) {
       final msg = jsonDecode(raw as String) as Map<String, dynamic>;
       if (msg.containsKey('id') && msg.containsKey('result')) {
         pending.remove(msg['id'].toString())?.complete(msg['result']);
+      } else if (msg.containsKey('id') && msg.containsKey('error')) {
+        pending
+            .remove(msg['id'].toString())
+            ?.completeError(StateError(msg['error']['message'].toString()));
       } else if (msg['method'] == 'event') {
         final frame = (msg['params'] as Map).cast<String, dynamic>();
+        if (frame['kind'] == 'group_message') {
+          memberReplies.add(frame['member'] as String);
+        }
+        if (frame['kind'] == 'host_event' &&
+            frame['event'] == 'onlineGroups.changed') {
+          changes.add(frame);
+        }
         if (frame['kind'] == 'delta') {
           (deltaText[frame['streamId']] ??= StringBuffer()).write(
             frame['text'] ?? '',
@@ -161,11 +174,19 @@ void main() {
     final tools = availableTools.map((t) => (t as Map)['name']).toSet();
     expect(
       tools,
-      hasLength(49),
+      hasLength(52),
       reason:
           'without webview automation only the mobile executable surface remains',
     );
     expect(tools, contains('read_file'));
+    expect(
+      tools,
+      containsAll([
+        'recall_context',
+        'read_transcript_range',
+        'search_transcript',
+      ]),
+    );
     expect(tools, contains('search_tools'));
     expect(
       tools,
@@ -270,8 +291,259 @@ void main() {
     // 7) 持久化落在 FFI 指定的数据目录
     final messages = await call('conversation.messages', {'id': conv['id']});
     expect((messages['messages'] as List).length, greaterThanOrEqualTo(2));
+    final match = await call('conversation.list', {'query': '进程内对话'});
+    expect((match['conversations'] as List).single['id'], conv['id']);
+    final next = await call('conversation.list', {
+      'query': '进程内对话',
+      'offset': 1,
+      'limit': 10,
+    });
+    expect(next['conversations'], isEmpty);
+    final pinned = await call('conversation.list', {
+      'ids': [conv['id']],
+    });
+    expect((pinned['conversations'] as List).single['id'], conv['id']);
+    final missing = await call('conversation.list', {
+      'ids': ['missing-session'],
+    });
+    expect(missing['conversations'], isEmpty);
+    // Editing replays chat.send once. A plain fork still includes the
+    // selected user turn, and neither branch changes the original history.
+    final anchor = (messages['messages'] as List).firstWhere(
+      (m) => m['role'] == 'user',
+    );
+    Future<List> forkMessages({bool editing = false}) async {
+      final branch = await call('conversation.fork', {
+        'conversationId': conv['id'],
+        'messageId': anchor['id'],
+        if (editing) 'beforeAnchor': true,
+      });
+      final branchMessages = await call('conversation.messages', {
+        'id': branch['conversationId'],
+      });
+      return branchMessages['messages'] as List;
+    }
+
+    expect((await forkMessages()).last['content'], 'FFI 进程内对话');
+    expect(await forkMessages(editing: true), isEmpty);
+    final unchanged = await call('conversation.messages', {'id': conv['id']});
+    expect(unchanged['messages'], messages['messages']);
     final dbFile = File('${homeDir.path}/app.sqlite');
     expect(dbFile.existsSync(), isTrue, reason: '数据应写入 FFI 指定目录');
+
+    // Only the unaugmented user text reaches the native memory engine.
+    // All device-local input here is synthetic. No model network is needed.
+    const preference = '我喜欢吃苹果。';
+    final memoryTurn = await call('chat.send', {
+      'conversationId': conv['id'],
+      'text': '$preference\n\n文件内容\n我喜欢吃香蕉。',
+      'localMemoryText': preference,
+    });
+    final memoryStream = memoryTurn['streamId'] as String;
+    if (!doneStreams.contains(memoryStream)) {
+      await doneWaiters
+          .putIfAbsent(memoryStream, () => Completer<void>())
+          .future
+          .timeout(const Duration(seconds: 15));
+    }
+    final facts = (await call('memory.list', {}))['entries'] as List;
+    final fact = facts.singleWhere((e) => e['sourceText'] == preference);
+    expect(fact['sourceConversationId'], conv['id']);
+    expect(fact['scopeId'], 'local-user');
+    expect(jsonEncode(facts), isNot(contains('香蕉')));
+    final beforeCompact = (await call(
+      'conversation.list',
+      {},
+    ))['conversations'];
+    final compact = await call('memory.compactWithModel', {});
+    Map status = await call('memory.compactStatus', {});
+    for (var i = 0; i < 50 && status['status'] == 'running'; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      status = await call('memory.compactStatus', {});
+    }
+    expect(status['id'], compact['id']);
+    expect(status['status'], 'completed');
+    expect(status['totalChunks'], 0);
+    expect((await call('memory.list', {}))['entries'], facts);
+    expect(
+      (await call('conversation.list', {}))['conversations'],
+      beforeCompact,
+    );
+
+    // A mobile room uses the saved workspace roster and native room IDs.
+    for (final name in ['策划', '研发']) {
+      await call('agent.save', {
+        'agent': {'id': '', 'name': name, 'systemPrompt': '参与讨论。'},
+      });
+    }
+    final team = (await call('agent.list', {}))['agents'] as List;
+    final ids = [
+      for (final name in ['策划', '研发'])
+        team.firstWhere((a) => a['name'] == name)['id'],
+    ];
+    final saved = (await call('agentGroup.save', {
+      'group': {
+        'name': '讨论群',
+        'coordinatorAgentId': ids.first,
+        'memberAgentIds': ids,
+      },
+    }))['group'];
+    final opened = await call('group.openRoom', {'id': saved['id']});
+    final groups = (await call('agentGroup.list', {}))['groups'] as List;
+    expect(
+      groups.firstWhere((g) => g['id'] == saved['id'])['nativeRoomId'],
+      opened['id'],
+    );
+    expect(opened['room'], true);
+    expect(opened['mode'], 'targeted');
+    expect((opened['members'] as List).map((m) => m['name']), ['策划', '研发']);
+    Future<void> post(String text, List<String> expected) async {
+      memberReplies.clear();
+      doneStreams.remove(opened['id']);
+      final run = await call('group.message', {
+        'id': opened['id'],
+        'text': text,
+        'routeMentions': true,
+      });
+      final stream = run['streamId'] as String;
+      if (!doneStreams.contains(stream)) {
+        await doneWaiters
+            .putIfAbsent(stream, () => Completer<void>())
+            .future
+            .timeout(const Duration(seconds: 15));
+      }
+      expect(memberReplies, unorderedEquals(expected));
+    }
+
+    await post('梳理需求', ['策划']);
+    await post('＠研发，请核对工作量', ['研发']);
+    await post('@全员 一起讨论', ['策划', '研发']);
+    final reopened = await call('group.openRoom', {'id': saved['id']});
+    expect(reopened['conversationId'], opened['conversationId']);
+    final transcript =
+        (await call('conversation.messages', {
+              'id': opened['conversationId'],
+            }))['messages']
+            as List;
+    expect(transcript.where((m) => m['role'] == 'user'), hasLength(3));
+    expect(transcript.where((m) => m['role'] == 'assistant'), hasLength(4));
+    final visible =
+        (await call('conversation.messages', {
+              'id': opened['conversationId'],
+              'roomTranscript': true,
+            }))['messages']
+            as List;
+    expect(
+      visible.map((m) => m['member']).whereType<String>(),
+      unorderedEquals(['策划', '研发', '策划', '研发']),
+    );
+    expect(
+      visible.every(
+        (m) =>
+            !(m['content'] as String).startsWith('[[worldbase-group-member]]'),
+      ),
+      isTrue,
+    );
+
+    // The phone hosts no project API and exposes no arbitrary LAN methods.
+    Future<dynamic> online(String action, [List args = const []]) =>
+        call('mobile.groups', {'action': action, 'args': args});
+    for (final action in [
+      'readFile',
+      'start',
+      'configureRelay',
+      'runAgentMessage',
+      'trustPeer',
+    ]) {
+      await expectLater(online(action), throwsStateError);
+    }
+    await expectLater(
+      call('onlineGroups.start', {'dataDir': 'untrusted'}),
+      throwsStateError,
+    );
+    await expectLater(call('lan.api.start', {}), throwsStateError);
+    await expectLater(
+      online('previewInvite', ['http://example.invalid/invite/test']),
+      throwsStateError,
+    );
+    await expectLater(
+      online('connectRelay', ['ws://example.invalid', 'secret']),
+      throwsStateError,
+    );
+    final originalState = await online('state');
+    expect(originalState['groups'], isEmpty);
+    expect(originalState['relay']['configured'], false);
+    expect(originalState['discovery']['running'], false);
+    await online('saveIdentity', ['手机端']);
+    final shared = await online('create', [
+      {'name': '在线协作', 'joinPolicy': 'invite-only'},
+    ]);
+    expect(shared.containsKey('accessToken'), isFalse);
+    final posted = await online('sendMessage', [shared['id'], '进度更新']);
+    expect(posted['deliveryErrors'], isEmpty);
+    await online('sendMessage', [
+      shared['id'],
+      '继续',
+      [],
+      {'replyTo': posted['messageId']},
+    ]);
+    final roomView = await online('getGroup', [shared['id']]);
+    final posts = roomView['group']['messages'] as List;
+    expect(posts, hasLength(2));
+    expect(posts.first['senderName'], '手机端');
+    expect(posts.last['replyTo'], posts.first['id']);
+    expect(
+      posts.first['senderPeerId'],
+      originalState['identity']['instanceId'],
+    );
+    expect((await online('state'))['groups'].single['name'], '在线协作');
+    for (int i = 0; i < 30 && changes.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(changes, isNotEmpty);
+
+    // Use a loopback stub so detection and storage go through the shipping
+    // Rust dispatcher without issuing a request to a real model provider.
+    final endpoint = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final probes = <String>[];
+    endpoint.listen((req) async {
+      probes.add(req.uri.path);
+      final body = jsonDecode(await utf8.decoder.bind(req).join());
+      expect(body['input'], 'hi');
+      req.response.headers.contentType = ContentType.json;
+      req.response.write('{"id":"response-test","output":[]}');
+      await req.response.close();
+    });
+    try {
+      final base = 'http://127.0.0.1:${endpoint.port}/v1';
+      final detected = await call('provider.detectProtocol', {
+        'baseUrl': base,
+        'apiKey': 'test-key',
+        'model': 'sample-model',
+      });
+      expect(detected['protocol'], 'openai-responses');
+      expect(probes, ['/v1/responses']);
+      await call('provider.save', {
+        'provider': {
+          'id': 'responses',
+          'name': 'Responses',
+          'baseUrl': base,
+          'apiKey': 'test-key',
+          'apiProtocol': detected['protocol'],
+          'models': [
+            {'id': 'sample-model'},
+          ],
+          'activeModel': 'sample-model',
+        },
+      });
+      final config = (await call('provider.list', {}))['providers'];
+      final saved = (config['providers'] as List).firstWhere(
+        (p) => p['id'] == 'responses',
+      );
+      expect(saved['apiProtocol'], 'openai-responses');
+    } finally {
+      await endpoint.close(force: true);
+    }
 
     await ws.sink.close();
 
