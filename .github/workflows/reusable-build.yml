@@ -167,6 +167,14 @@ jobs:
       - name: Build Electron (macOS ARM)
         run: pnpm --dir apps/electron electron:build:mac:arm64
 
+      - name: Verify macOS ARM disk image
+        working-directory: apps/electron/release
+        run: |
+          dmg="WorldBase-${GITHUB_REF_NAME#v}-arm64.dmg"
+          test -s "$dmg" || { echo "::error::Missing or empty $dmg"; exit 1; }
+          hdiutil verify "$dmg"
+          shasum -a 256 "$dmg" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Verify packaged Rust harness
         run: |
           harness='apps/electron/release/mac-arm64/WorldBase.app/Contents/Resources/harness/worldbase-app-server'
