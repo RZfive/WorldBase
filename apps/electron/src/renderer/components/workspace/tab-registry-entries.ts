@@ -1,4 +1,5 @@
 import { registerWorkspaceTab } from './tab-registry'
+import { MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
 import FolderWorkspaceTab from './tabs/FolderWorkspaceTab.vue'
 import DocumentFileTab from './tabs/DocumentFileTab.vue'
@@ -82,8 +83,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     titleKey: 'chatUi.workspaceTabFolder',
     icon: FOLDER_ICON,
     singleton: true,
-    minWidth: 280 + 420 + 12,
-    maxWidth: 1320,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 980,
     component: FolderWorkspaceTab,
     resolveProps: () => ({
@@ -103,8 +104,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     titleKey: 'chatUi.workspaceTabDocument',
     icon: DOCUMENT_ICON,
     singleton: false,
-    minWidth: 420,
-    maxWidth: 1280,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 900,
     component: DocumentFileTab,
     matches: (tab, payload) => {
@@ -134,8 +135,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     titleKey: 'chatUi.workspaceTabBrowser',
     icon: BROWSER_ICON,
     singleton: false,
-    minWidth: 520,
-    maxWidth: 1800,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 1100,
     component: BrowserWorkspaceTab,
     matches: (tab, payload) => normalizeUrlKey(tab.state?.url) === normalizeUrlKey(payload?.url),
@@ -151,8 +152,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     titleKey: 'chatUi.workspaceTabTerminal',
     icon: TERMINAL_ICON,
     singleton: false,
-    minWidth: 420,
-    maxWidth: 1320,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 760,
     component: TerminalWorkspaceTab,
     matches: (tab, payload) => {
@@ -177,8 +178,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     titleKey: 'chatUi.workspaceTabProject',
     icon: PROJECT_APP_ICON,
     singleton: false,
-    minWidth: 520,
-    maxWidth: 1800,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 1100,
     component: ProjectAppWorkspaceTab,
     matches: (tab, payload) => {
@@ -199,8 +200,8 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     icon: CODING_DIFF_ICON,
     singleton: false,
     userAddable: false,
-    minWidth: 640,
-    maxWidth: 1600,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
     defaultWidth: 960,
     component: CodingDiffTab,
     matches: (tab, payload) => tab.state?.conversationId === payload?.conversationId,

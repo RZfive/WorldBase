@@ -1,17 +1,24 @@
+import {
+  INLINE_CHAT_IMAGE_BYTES, INLINE_CHAT_FILE_BYTES, INLINE_CHAT_TEXT_CHARS, MAX_STAGED_CHAT_BYTES
+} from '../../../../shared/chat-attachments.js'
 import type { PendingAttachment, UploadedAttachmentResult } from './types'
 
 export const MAX_ATTACHMENT_PREVIEW_TEXT_LENGTH = 180
-export const MAX_IMAGE_ATTACHMENT_SIZE_BYTES = 20 * 1024 * 1024
-export const MAX_DOCUMENT_ATTACHMENT_SIZE_BYTES = 100 * 1024 * 1024
+export const MAX_IMAGE_ATTACHMENT_SIZE_BYTES = INLINE_CHAT_IMAGE_BYTES
 
 export function formatFileSize (size: number): string {
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  if (size >= 1024 ** 3) return `${(size / 1024 ** 3).toFixed(1)} GB`
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
 export function getElectronFilePath (file: File): string | null {
-  const candidate = (file as File & { path?: string }).path
+  // Modern Electron removed File.path. The isolated preload resolves native
+  // picker, paste and drop files without reading their contents.
+  const candidate = window.electronAPI?.getPathForFile
+    ? window.electronAPI.getPathForFile(file)
+    : (file as File & { path?: string }).path
   return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate : null
 }
 
@@ -32,12 +39,23 @@ async function readFileAsUint8Array (file: File): Promise<Uint8Array> {
   return new Uint8Array(await file.arrayBuffer())
 }
 
-export async function readUploadedAttachment (file: File, unsupportedErrorMessage?: string): Promise<UploadedAttachmentResult> {
+export async function readUploadedAttachment (file: File, unsupportedErrorMessage?: string, localFileHint?: string): Promise<UploadedAttachmentResult> {
   // Electron exposes the local path for picker/drop files. Read from disk in
   // the main process so large Office files are not copied through renderer IPC.
   const filePath = getElectronFilePath(file)
   if (filePath && window.electronAPI?.readUploadedAttachmentFile) {
     return window.electronAPI.readUploadedAttachmentFile(filePath)
+  }
+
+  if (file.size > INLINE_CHAT_FILE_BYTES) {
+    if (file.size <= MAX_STAGED_CHAT_BYTES && window.electronAPI?.stageChatAttachment) {
+      try {
+        return await window.electronAPI.stageChatAttachment(file)
+      } catch (error) {
+        if (!localFileHint) throw error
+      }
+    }
+    throw new Error(localFileHint || unsupportedErrorMessage || 'Choose the local file instead.')
   }
 
   if (window.electronAPI?.readUploadedAttachmentBuffer) {
@@ -58,10 +76,42 @@ export function trimPreviewText (content: string, maxLength = MAX_ATTACHMENT_PRE
   return `${normalized.slice(0, maxLength)}…`
 }
 
+// Apply one text budget across the entire batch. Keep the actual pending files
+// intact so removing an earlier attachment frees up space for the next one.
+export function boundedAttachments (files: PendingAttachment[], excerptLabel = ''): PendingAttachment[] {
+  let remaining = INLINE_CHAT_TEXT_CHARS
+  return files.map(file => {
+    if (file.mode === 'reference') return file
+    const content = file.promptContent.slice(0, remaining).replace(/[\uD800-\uDBFF]$/, '')
+    remaining -= content.length
+    if (content === file.promptContent) return file
+    return {
+      ...file, mode: 'excerpt', promptContent: content,
+      previewText: [excerptLabel, trimPreviewText(content)].filter(Boolean).join(' · ')
+    }
+  })
+}
+
 export function buildUploadedFilesPrompt (files: PendingAttachment[]): string {
-  return files
-    .map(file => `【用户附件：${file.name}】\n文件类型：${file.fileType.toUpperCase()}\n文件内容如下：\n${file.promptContent}\n【附件结束】`)
-    .join('\n\n')
+  return boundedAttachments(files).map(file => {
+    const reference = file.mode === 'reference'
+    const content = reference ? '' : file.promptContent
+    const partial = file.mode === 'excerpt'
+    if (!reference && !partial) {
+      return `【用户附件：${file.name}】\n文件类型：${file.fileType.toUpperCase()}\n文件内容如下：\n${content}\n【附件结束】`
+    }
+    const local = /^(?:[a-z]:[\\/]|[\\/]{2}|\/)/i.test(file.filePath)
+    const metadata = JSON.stringify({
+      name: file.name, type: file.fileType, size: file.fileSizeLabel,
+      ...(local ? { localPath: file.filePath } : {}),
+      ...(file.temporaryId ? { temporary: true } : {})
+    })
+    const status = content ? '仅附部分提取内容，未包含全文。' : '仅引用文件，未读取正文。'
+    const guidance = local
+      ? '如需原文，请在现有权限内按需分段读取本地文件，无法读取时请说明。'
+      : '没有可用的本地路径，如需完整内容请让用户选择本机文件。'
+    return `【用户附件：${reference ? '本地引用' : '节选'}】\n${metadata}\n${status}${guidance}\n${content}\n【附件结束】`
+  }).join('\n\n')
 }
 
 export function extractDocumentTagRefs (text: string, pattern: RegExp): { regionIds: string[]; normalizedText: string } {

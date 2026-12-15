@@ -1,6 +1,7 @@
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import { stageChatAttachment, type UploadedAttachmentResult } from '../src/shared/chat-attachments.js'
 import type { ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentGroupProgressSnapshot, AgentGroupUserInjection, AgentMemoryScope, AuthRequestPayload, ChannelBinding, ChatStreamResult, ConnectorDefinition, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType, RoomMemberMessage, RoomMemberStatus } from '../src/shared/agent-workspace-types.js'
@@ -38,7 +39,8 @@ import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanv
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
-import type { DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
+import type { OfficeEditRequest, DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
+import type { DocumentRewriteRequest, DocumentRewriteResult } from '../src/main/document-edit/document-writing-service.js'
 import type { DailySuggestionPreferences, DailySuggestionSnapshot } from '../src/shared/daily-suggestion-types.js'
 
 interface BrowserPageEmulationViewportRequest {
@@ -729,7 +731,7 @@ export interface ElectronAPI {
   getMemoryCompactionStatus: () => Promise<MemoryCompactionStatus>
   onMemoryCompactionStatusChanged: (callback: (status: MemoryCompactionStatus) => void) => () => void
   saveImageToFile: (imageUrl: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
-  saveMarkdownToFile: (markdown: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
+  saveMarkdownToFile: (markdown: string, defaultName?: string, artifactId?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
@@ -760,9 +762,12 @@ export interface ElectronAPI {
   getUsageSummary: (from?: string, to?: string) => Promise<UsageSummary[]>
   clearUsage: (beforeDate?: string) => Promise<{ removed: number }>
   onStudioImageTasksAdded: (callback: (payload: { count: number }) => void) => () => void
-  readUploadedAttachmentFile: (filePath: string) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
-  readUploadedAttachmentBuffer: (payload: { fileName: string; fileType?: string; bytes: Uint8Array }) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
-  readUploadedOfficeFile: (filePath: string) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
+  getPathForFile: (file: File) => string
+  stageChatAttachment: (file: File) => Promise<UploadedAttachmentResult>
+  discardStagedChatAttachment: (id: string) => Promise<void>
+  readUploadedAttachmentFile: (filePath: string) => Promise<UploadedAttachmentResult>
+  readUploadedAttachmentBuffer: (payload: { fileName: string; fileType?: string; bytes: Uint8Array }) => Promise<UploadedAttachmentResult>
+  readUploadedOfficeFile: (filePath: string) => Promise<UploadedAttachmentResult>
 
   // Projects
   listProjects: () => Promise<Array<Record<string, unknown>>>
@@ -933,12 +938,15 @@ export interface ElectronAPI {
   listDocuments: () => Promise<unknown[]>
   getDocument: (artifactId: string) => Promise<unknown | null>
   ensureDocumentRenderPreview: (artifactId: string) => Promise<unknown | null>
+  loadWorkbookPage: (artifactId: string, sheetIndex: number, rowStart: number, columnStart: number) => Promise<import('../src/shared/workbook-page.js').WorkbookPage>
   getDocumentRenderData: (artifactId: string) => Promise<{ mimeType: string; bytes: Uint8Array } | null>
   openDocumentOriginal: (artifactId: string) => Promise<{ success: boolean; supported?: boolean; error?: string }>
   removeDocument: (artifactId: string) => Promise<boolean>
-  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string }) => Promise<Record<string, unknown>>
-  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string }) => Promise<{ canceled: boolean; filePath?: string; artifact?: unknown }>
-  discardDocumentDraft: (artifactId: string) => Promise<{ discarded: boolean }>
+  stageOfficeEdits: (request: OfficeEditRequest) => Promise<Record<string, unknown>>
+  rewriteDocumentText: (request: DocumentRewriteRequest) => Promise<DocumentRewriteResult>
+  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string; draftPath?: string }) => Promise<Record<string, unknown>>
+  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string; draftPath?: string }) => Promise<{ canceled: boolean; filePath?: string; artifact?: unknown }>
+  discardDocumentDraft: (artifactId: string, draftPath?: string) => Promise<{ discarded: boolean }>
   getDocumentDraft: (filePath: string) => Promise<Record<string, unknown> | null>
   refreshDocumentFromDisk: (filePath: string) => Promise<{ artifact: unknown }>
   buildDocumentFileContextPrompt: (artifactIds: string[]) => Promise<string>
@@ -1150,7 +1158,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => { ipcRenderer.removeListener('memory:compactionStatusChanged', handler) }
   },
   saveImageToFile: (imageUrl: string, defaultName?: string) => ipcRenderer.invoke('media:saveImage', imageUrl, defaultName),
-  saveMarkdownToFile: (markdown: string, defaultName?: string) => ipcRenderer.invoke('media:saveMarkdown', markdown, defaultName),
+  saveMarkdownToFile: (markdown: string, defaultName?: string, artifactId?: string) => ipcRenderer.invoke('media:saveMarkdown', markdown, defaultName, artifactId),
   generateStudioImage: (req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> => ipcRenderer.invoke('image:generate', req),
   submitCreativeCanvasVideo: (request) => ipcRenderer.invoke('creative-canvas:video:submit', request),
   listCreativeCanvasVideos: () => ipcRenderer.invoke('creative-canvas:video:list'),
@@ -1208,6 +1216,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('image:studio:tasksAdded', handler)
     return () => { ipcRenderer.removeListener('image:studio:tasksAdded', handler) }
   },
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  stageChatAttachment: (file: File) => stageChatAttachment(file, request => ipcRenderer.invoke('chat:stageAttachment', request)),
+  discardStagedChatAttachment: async (id: string) => { await ipcRenderer.invoke('chat:stageAttachment', { action: 'cancel', id }) },
   readUploadedAttachmentFile: (filePath: string) => ipcRenderer.invoke('chat:readUploadedAttachmentFile', filePath),
   readUploadedAttachmentBuffer: (payload: { fileName: string; fileType?: string; bytes: Uint8Array }) => ipcRenderer.invoke('chat:readUploadedAttachmentBuffer', payload),
   readUploadedOfficeFile: (filePath: string) => ipcRenderer.invoke('chat:readUploadedOfficeFile', filePath),
@@ -1486,14 +1497,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importDocument: (filePath: string) => ipcRenderer.invoke('document:import', filePath),
   createInMemoryDocument: (payload: { title?: string; markdown: string }) => ipcRenderer.invoke('document:createInMemory', payload),
   listDocuments: () => ipcRenderer.invoke('document:list'),
-  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string }) => ipcRenderer.invoke('document:applyDraft', payload),
-  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string }) => ipcRenderer.invoke('document:saveDraftAs', payload),
-  discardDocumentDraft: (artifactId: string) => ipcRenderer.invoke('document:discardDraft', artifactId),
+  stageOfficeEdits: (request: OfficeEditRequest) => ipcRenderer.invoke('document:stageOfficeEdits', request),
+  rewriteDocumentText: (request: DocumentRewriteRequest) => ipcRenderer.invoke('document:rewriteText', request),
+  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string; draftPath?: string }) => ipcRenderer.invoke('document:applyDraft', payload),
+  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string; draftPath?: string }) => ipcRenderer.invoke('document:saveDraftAs', payload),
+  discardDocumentDraft: (artifactId: string, draftPath?: string) => ipcRenderer.invoke('document:discardDraft', artifactId, draftPath),
   getDocumentDraft: (filePath: string) => ipcRenderer.invoke('document:getDraft', filePath),
   refreshDocumentFromDisk: (filePath: string) => ipcRenderer.invoke('document:refreshFromDisk', filePath),
   buildDocumentFileContextPrompt: (artifactIds: string[]) => ipcRenderer.invoke('document:buildFileContextPrompt', artifactIds),
   getDocument: (artifactId: string) => ipcRenderer.invoke('document:get', artifactId),
   ensureDocumentRenderPreview: (artifactId: string) => ipcRenderer.invoke('document:ensureRenderPreview', artifactId),
+  loadWorkbookPage: (artifactId, sheetIndex, rowStart, columnStart) => ipcRenderer.invoke('document:workbookPage', artifactId, sheetIndex, rowStart, columnStart),
   getDocumentRenderData: (artifactId: string) => ipcRenderer.invoke('document:getRenderData', artifactId),
   openDocumentOriginal: (artifactId: string) => ipcRenderer.invoke('document:openOriginal', artifactId),
   removeDocument: (artifactId: string) => ipcRenderer.invoke('document:remove', artifactId),

@@ -2,12 +2,13 @@
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github-dark.css'
 import SidebarIcon from '../../chat/layout/SidebarIcon.vue'
 import { renderMarkdown } from '../../chat/markdown'
-import { workspaceStore } from '../workspace-store'
+import { folderDocumentExtension, folderDocumentReference, workspaceStore } from '../workspace-store'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
 type WorkspaceState = ConversationFolderWorkspaceState
@@ -47,8 +48,12 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'insertSelectionTag', tag: string): void
   (e: 'updateWorkspace', state: WorkspaceState | null): void
+  (e: 'openDocument', document: ConversationDocumentReference): void
 }>()
 
+const { t } = useI18n()
+const searchListId = useId()
+const searchResultsRef = ref<HTMLElement | null>(null)
 const treeListRef = ref<HTMLElement | null>(null)
 const fileSearchInputRef = ref<HTMLInputElement | null>(null)
 const codePreviewRef = ref<HTMLElement | null>(null)
@@ -75,7 +80,9 @@ const promptedForOpen = ref(false)
 /** Mirrors onActivated/onDeactivated so cached (KeepAlive) tabs stay passive. */
 const isActiveTab = ref(false)
 
-const SIDEBAR_WIDTH = 280
+let listedRoot = ''
+let treeRequest = 0
+let fileRequest = 0
 
 /**
  * 目录树默认收起：代码查看默认只显示单文件预览。仅当用户导入代码区
@@ -152,6 +159,17 @@ const searchResults = computed(() => {
     .map(result => result.item)
 })
 const hasFileSearch = computed(() => normalizedFileSearchQuery.value.length > 0)
+const highlightedDocument = ref('')
+const suggestedDocument = computed(() => {
+  if (!props.trackChatContext || selectedFile.value) return null
+  if (hasFileSearch.value) {
+    const active = searchResults.value[activeSearchIndex.value]
+    return active && folderDocumentExtension(active) ? active : null
+  }
+  const files = allFileEntries.value
+  return files.find(item => item.path === highlightedDocument.value && folderDocumentExtension(item)) ||
+    files.find(folderDocumentExtension) || null
+})
 const normalizedCodeSelection = computed(() => {
   const start = codeSelectionStart.value
   const end = codeSelectionEnd.value
@@ -602,7 +620,7 @@ function getFileBadge (item: WorkspaceEntry): string {
   if (item.kind === 'svg') return 'SVG'
   if (item.kind === 'image') return 'IMG'
   if (item.language) return item.language.toUpperCase().slice(0, 6)
-  if (item.kind === 'binary') return 'BIN'
+  if (item.kind === 'binary') return (props.trackChatContext && folderDocumentExtension(item)) || 'BIN'
   if (item.kind === 'large') return 'BIG'
   return 'TXT'
 }
@@ -612,7 +630,7 @@ function getFileIcon (item: WorkspaceEntry): string {
   if (item.kind === 'markdown') return 'MD'
   if (item.kind === 'svg') return 'SVG'
   if (item.kind === 'image') return 'IMG'
-  if (item.kind === 'binary') return 'BIN'
+  if (item.kind === 'binary') return getFileBadge(item)
   return item.language?.slice(0, 2).toUpperCase() || 'F'
 }
 
@@ -633,7 +651,7 @@ async function openSearchResult (item: WorkspaceEntry): Promise<void> {
 }
 
 function handleSearchKeydown (event: KeyboardEvent): void {
-  if (!hasFileSearch.value) return
+  if (!hasFileSearch.value || event.isComposing) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     activeSearchIndex.value = searchResults.value.length > 0
@@ -656,6 +674,7 @@ function handleSearchKeydown (event: KeyboardEvent): void {
   }
   if (event.key === 'Escape') {
     event.preventDefault()
+    event.stopPropagation()
     clearFileSearch()
   }
 }
@@ -889,11 +908,15 @@ function unbindWorkspaceShortcuts (): void {
 
 async function loadWorkspaceTree (preferredFilePath?: string | null): Promise<void> {
   if (!currentRootPath.value || !window.electronAPI?.listFolderWorkspaceFiles) return
+  const root = currentRootPath.value
+  const request = ++treeRequest
   isLoadingTree.value = true
   workspaceError.value = ''
 
   try {
-    const result = await window.electronAPI.listFolderWorkspaceFiles(currentRootPath.value)
+    const result = await window.electronAPI.listFolderWorkspaceFiles(root)
+    if (request !== treeRequest || root !== currentRootPath.value) return
+    listedRoot = result.rootPath
     currentRootName.value = result.rootName
     fileTree.value = result.entries
     expandTopLevelDirectories()
@@ -902,16 +925,21 @@ async function loadWorkspaceTree (preferredFilePath?: string | null): Promise<vo
     if (nextFile) {
       await openFile(nextFile, { persist: false })
     } else {
+      fileRequest++
+      isLoadingFile.value = false
+      fileError.value = ''
       selectedFile.value = null
       currentActiveFilePath.value = null
+      if (props.trackChatContext && result.entries.length > 0) isTreeExpanded.value = true
     }
-    emitWorkspaceState()
+    if (request === treeRequest && root === currentRootPath.value) emitWorkspaceState()
   } catch (error) {
+    if (request !== treeRequest || root !== currentRootPath.value) return
     fileTree.value = []
     selectedFile.value = null
     workspaceError.value = (error as Error).message
   } finally {
-    isLoadingTree.value = false
+    if (request === treeRequest) isLoadingTree.value = false
   }
 }
 
@@ -926,6 +954,8 @@ async function chooseFolder (): Promise<void> {
     currentRootPath.value = result.rootPath
     currentRootName.value = result.rootName || result.rootPath
     currentActiveFilePath.value = null
+    clearFileSearch()
+    fileTree.value = []
     selectedFile.value = null
     expandedDirs.value = new Set()
     // 用户导入代码区的瞬间展开目录树，便于确认导入内容；之后可手动收起。
@@ -948,12 +978,30 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
     toggleDirectory(item)
     return
   }
-  if (!currentRootPath.value || !window.electronAPI?.readFolderWorkspaceFile) return
+  if (!currentRootPath.value) return
+  // Only a user gesture may switch pages. Folder restore and background tree
+  // refresh must not open an Office document or overwrite the selected code.
+  if (props.trackChatContext) {
+    const document = folderDocumentReference(listedRoot, item)
+    if (document) {
+      if (options?.persist !== false) emit('openDocument', document)
+      else if (!selectedFile.value) {
+        highlightedDocument.value = item.path
+        isTreeExpanded.value = true
+        fileError.value = ''
+      }
+      return
+    }
+  }
+  if (!window.electronAPI?.readFolderWorkspaceFile) return
+  const request = ++fileRequest
+  const root = currentRootPath.value
   if (item.kind === 'binary') {
+    isLoadingFile.value = false
     selectedFile.value = null
     currentActiveFilePath.value = item.path
     resetCodeSelection()
-    fileError.value = 'Binary file preview is unavailable.'
+    fileError.value = t('chatUi.sidebarWorkBinary')
     if (options?.persist !== false) emitWorkspaceState()
     return
   }
@@ -963,14 +1011,17 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
   currentActiveFilePath.value = item.path
   resetCodeSelection()
   try {
-    selectedFile.value = await window.electronAPI.readFolderWorkspaceFile(currentRootPath.value, item.path)
+    const result = await window.electronAPI.readFolderWorkspaceFile(root, item.path)
+    if (request !== fileRequest || root !== currentRootPath.value) return
+    selectedFile.value = result
     if (options?.persist !== false) emitWorkspaceState()
   } catch (error) {
+    if (request !== fileRequest || root !== currentRootPath.value) return
     selectedFile.value = null
     fileError.value = (error as Error).message
     if (options?.persist !== false) emitWorkspaceState()
   } finally {
-    isLoadingFile.value = false
+    if (request === fileRequest) isLoadingFile.value = false
   }
 }
 
@@ -988,6 +1039,10 @@ async function syncFromExternalProps (): Promise<void> {
 
   if (!isActiveTab.value || !rootPath) return
   if (rootPath !== previousRootPath) {
+    clearFileSearch()
+    fileTree.value = []
+    selectedFile.value = null
+    highlightedDocument.value = ''
     expandedDirs.value = new Set()
     await loadWorkspaceTree(activeFilePath)
     return
@@ -1007,11 +1062,10 @@ watch(
   }
 )
 
-watch(searchResults, (results) => {
-  if (activeSearchIndex.value >= results.length) {
-    activeSearchIndex.value = 0
-  }
-})
+watch(searchResults, () => { activeSearchIndex.value = 0 })
+watch([searchResults, activeSearchIndex], () => {
+  searchResultsRef.value?.children[activeSearchIndex.value]?.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 
 watch(normalizedCodeSelection, (selection) => {
   if (!selection) return
@@ -1065,6 +1119,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  treeRequest++
+  fileRequest++
   handleTabDeactivated()
   stopPreviewRenderLoops()
   if (workspaceRefreshTimer !== null) {
@@ -1108,20 +1164,31 @@ defineExpose({
               v-model="fileSearchQuery"
               class="file-search-input"
               type="search"
+              role="combobox"
+              :aria-label="$t('chatUi.searchFilesPlaceholder')"
+              :aria-expanded="hasFileSearch"
+              :aria-controls="hasFileSearch ? searchListId : undefined"
+              :aria-activedescendant="searchResults.length ? searchListId + '-' + activeSearchIndex : undefined"
               :placeholder="$t('chatUi.searchFilesPlaceholder')"
               @keydown="handleSearchKeydown"
             ></UiInput>
             <UiButton variant="ghost" size="icon-sm" v-if="fileSearchQuery" class="file-search-clear" type="button" :title="$t('common.clear')" @click="clearFileSearch">×</UiButton>
           </div>
-          <div v-if="hasFileSearch" class="file-search-results">
+          <div v-if="hasFileSearch" :id="searchListId" ref="searchResultsRef" class="file-search-results" role="listbox" :aria-label="$t('chatUi.searchFilesPlaceholder')">
             <UiButton variant="secondary" size="sm"
               v-for="(item, index) in searchResults"
               :key="item.path"
               class="file-search-result"
+              :id="searchListId + '-' + index"
+              role="option"
+              :aria-selected="index === activeSearchIndex"
+              :data-doc="trackChatContext && folderDocumentExtension(item) || undefined"
+              tabindex="-1"
               :class="{ active: index === activeSearchIndex }"
               type="button"
               :title="item.path"
-              @mousedown.prevent="openSearchResult(item)"
+              @mousedown.prevent
+              @click="openSearchResult(item)"
             >
               <span class="file-search-result-icon"><UiIconText :text="getFileIcon(item)" /></span>
               <span class="file-search-result-copy">
@@ -1133,15 +1200,21 @@ defineExpose({
           </div>
           <div v-if="workspaceError" class="workspace-error inline">{{ workspaceError }}</div>
           <div v-if="isLoadingTree" class="tree-loading">{{ $t('chatUi.loadingPlain') }}</div>
-          <div v-else ref="treeListRef" class="tree-list">
+          <div v-else-if="!hasFileSearch" ref="treeListRef" class="tree-list">
             <UiButton variant="ghost" size="row"
               v-for="item in flatFileTree"
               :key="item.path"
               class="tree-item"
-              :class="{ active: selectedPath === item.path, directory: item.type === 'directory', disabled: item.kind === 'binary' }"
+              :class="{ active: selectedPath === item.path, directory: item.type === 'directory' }"
+              :data-doc="trackChatContext && folderDocumentExtension(item) || undefined"
+              :aria-expanded="item.type === 'directory' ? expandedDirs.has(item.path) : undefined"
+              :aria-current="selectedPath === item.path || undefined"
+              :aria-label="trackChatContext && folderDocumentExtension(item) ? $t('chatUi.sidebarWorkOpenDocument', { name: item.name }) : undefined"
               type="button"
-              :style="{ paddingLeft: `${10 + item.depth * 16}px` }"
+              :style="{ paddingLeft: `${10 + Math.min(6, item.depth) * 14}px` }"
               :title="item.path"
+              @pointerenter="highlightedDocument = item.path"
+              @focus="highlightedDocument = item.path"
               @click="openFile(item)"
             >
               <span class="tree-chevron" aria-hidden="true">
@@ -1154,7 +1227,7 @@ defineExpose({
           </div>
         </aside>
 
-        <main class="workspace-preview">
+        <main class="workspace-preview" :class="{ 'empty-preview': !selectedFile }">
           <div class="preview-header">
             <UiButton variant="ghost" size="row"
               class="workspace-icon-btn tree-toggle"
@@ -1259,6 +1332,14 @@ defineExpose({
 
           <div v-else-if="isLoadingFile" class="preview-placeholder">{{ $t('chatUi.readingPlain') }}</div>
           <div v-else-if="fileError" class="preview-error">{{ fileError }}</div>
+          <div v-else-if="suggestedDocument" class="document-intro" :data-doc="folderDocumentExtension(suggestedDocument)">
+            <span class="document-intro-icon" aria-hidden="true">{{ folderDocumentExtension(suggestedDocument) }}</span>
+            <strong :title="suggestedDocument.path">{{ suggestedDocument.name }}</strong>
+            <span v-if="suggestedDocument.size">{{ formatFileSize(suggestedDocument.size) }}</span>
+            <UiButton variant="secondary" size="sm" type="button" @click="openFile(suggestedDocument)">
+              {{ $t('chatUi.sidebarWorkView') }}
+            </UiButton>
+          </div>
           <div v-else class="preview-placeholder">{{ $t('chatUi.selectFileToPreview') }}</div>
         </main>
       </div>
@@ -1270,6 +1351,7 @@ defineExpose({
 @reference '../../../../tailwind.css';
 
 .folder-workspace-tab {
+  container: folder-view / inline-size;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -1368,7 +1450,7 @@ defineExpose({
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s;
 }
 
-@container compact-workspace (max-width: 520px) {
+@container folder-view (max-width: 620px) {
   .workspace-body {
     flex-direction: column;
   }
@@ -1384,6 +1466,15 @@ defineExpose({
 
   .tree-collapsed .workspace-tree {
     display: none;
+  }
+
+  .workspace-body .preview-meta {
+    display: none;
+  }
+
+  .workspace-body .preview-header {
+    padding: 4px 6px;
+    gap: 5px;
   }
 }
 
@@ -1429,8 +1520,8 @@ defineExpose({
 }
 
 .file-search-results {
-  flex: 0 0 auto;
-  max-height: 270px;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 4px 6px 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
@@ -1443,12 +1534,16 @@ defineExpose({
   width: 100%;
   min-width: 0;
   display: flex;
+  justify-content: flex-start;
+  text-align: left;
+  height: auto;
+  padding: 7px 8px;
+  gap: 8px;
   @apply cursor-pointer;
 }
 
 .file-search-result-icon {
-  flex: 0 0 24px;
-  width: 24px;
+  flex: 0 0 36px;
   height: 24px;
   display: inline-flex;
   align-items: center;
@@ -1527,6 +1622,25 @@ defineExpose({
   @apply text-(--app-text-strong);
 }
 
+.file-search-result.active,
+.tree-item.active {
+  background: color-mix(in srgb, var(--app-accent-soft) 56%, var(--app-panel));
+  box-shadow: inset 2px 0 var(--app-accent);
+}
+
+[data-doc^="DOC"] { --file-ink: #2464b8 }
+[data-doc^="XLS"] { --file-ink: #14784c }
+[data-doc^="PPT"] { --file-ink: #b44722 }
+[data-doc="PDF"] { --file-ink: #bb353c }
+
+[data-doc] :is(.tree-badge, .file-search-result-icon) {
+  background: color-mix(in srgb, var(--file-ink) 11%, var(--app-panel));
+  color: color-mix(in srgb, var(--file-ink) 70%, var(--app-text-strong));
+  font-size: 10px;
+  letter-spacing: .025em;
+  font-weight: 700;
+}
+
 .tree-chevron {
   width: 12px;
   flex: 0 0 12px;
@@ -1535,6 +1649,7 @@ defineExpose({
 
 .tree-name {
   min-width: 0;
+  text-align: left;
   flex: 1;
   overflow: hidden;
   @apply text-ellipsis whitespace-nowrap text-ui-caption;
@@ -1585,6 +1700,51 @@ defineExpose({
   flex-direction: column;
   background: #0b0f16;
 }
+
+.workspace-preview.empty-preview {
+  background: var(--app-panel);
+}
+
+.empty-preview .preview-header {
+  border-color: var(--app-border);
+}
+
+.document-intro {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  padding: 20px 14px;
+  gap: 7px;
+  @apply text-muted-foreground text-ui-caption;
+}
+
+.document-intro > strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
+  @apply text-foreground text-ui-body;
+}
+
+.document-intro-icon {
+  display: grid;
+  width: 66px;
+  height: 82px;
+  flex-shrink: 0;
+  place-items: center;
+  margin-bottom: 8px;
+  border: 1px solid color-mix(in srgb, var(--file-ink) 28%, transparent);
+  background: color-mix(in srgb, var(--file-ink) 9%, var(--app-panel));
+  color: color-mix(in srgb, var(--file-ink) 76%, var(--app-text-strong));
+  font-weight: 750;
+  border-radius: var(--ui-radius-sm);
+  box-shadow: 0 3px 10px #00000006;
+}
+
+.document-intro > button { margin-top: 12px }
 
 .preview-header {
   flex: 0 0 auto;

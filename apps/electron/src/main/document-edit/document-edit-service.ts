@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import fontkit from '@pdf-lib/fontkit'
 import {
   DOMParser,
   XMLSerializer,
@@ -10,16 +9,14 @@ import {
   type Node as XmlNode
 } from '@xmldom/xmldom'
 import JSZip from 'jszip'
-import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib'
+import { editPdf } from './pdf-edit.js'
 import sharp from 'sharp'
 import type {
   DocumentEditImagePayload,
   DocumentEditOperation,
   DocxInsertImageOperation,
   DocxReplaceTextOperation,
-  NormalizedDocumentRect,
-  PdfInsertImageOperation,
-  PdfReplaceTextOperation
+  PdfEditOperation
 } from '../../shared/document-edit-types.js'
 
 const WORD_NAMESPACE = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -31,170 +28,6 @@ const EMU_PER_INCH = 914400
 
 function clamp (value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
-}
-
-function normalizeRect (rect: NormalizedDocumentRect): NormalizedDocumentRect {
-  const x = clamp(Number(rect.x) || 0, 0, 1)
-  const y = clamp(Number(rect.y) || 0, 0, 1)
-  return {
-    x,
-    y,
-    width: clamp(Number(rect.width) || 0.1, 0.01, 1 - x),
-    height: clamp(Number(rect.height) || 0.04, 0.01, 1 - y)
-  }
-}
-
-function parseHexColor (value: string, fallback: string): ReturnType<typeof rgb> {
-  const normalized = /^#[0-9a-f]{6}$/i.test(value) ? value : fallback
-  return rgb(
-    parseInt(normalized.slice(1, 3), 16) / 255,
-    parseInt(normalized.slice(3, 5), 16) / 255,
-    parseInt(normalized.slice(5, 7), 16) / 255
-  )
-}
-
-function isWinAnsiText (value: string): boolean {
-  return /^[\x00-\xff]*$/.test(value)
-}
-
-async function findUnicodeFontPath (): Promise<string | null> {
-  const candidates = process.platform === 'win32'
-    ? [
-        path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'Deng.ttf'),
-        path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'simhei.ttf')
-      ]
-    : process.platform === 'darwin'
-      ? ['/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/Supplemental/Arial Unicode.ttf']
-      : [
-          '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-          '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
-        ]
-
-  for (const candidate of candidates) {
-    try {
-      await fs.access(candidate)
-      return candidate
-    } catch {
-      // Continue to the next system font candidate.
-    }
-  }
-  return null
-}
-
-async function embedTextFont (document: PDFDocument, text: string): Promise<PDFFont> {
-  if (isWinAnsiText(text)) {
-    return document.embedFont(StandardFonts.Helvetica)
-  }
-
-  const fontPath = await findUnicodeFontPath()
-  if (!fontPath) {
-    throw new Error('No Unicode font is available for the edited PDF text')
-  }
-
-  document.registerFontkit(fontkit)
-  return document.embedFont(await fs.readFile(fontPath), { subset: true })
-}
-
-function wrapText (text: string, font: PDFFont, fontSize: number, maxWidth: number): string[] {
-  const lines: string[] = []
-  for (const sourceLine of text.replace(/\r\n?/g, '\n').split('\n')) {
-    if (!sourceLine) {
-      lines.push('')
-      continue
-    }
-
-    let current = ''
-    for (const character of sourceLine) {
-      const candidate = `${current}${character}`
-      if (current && font.widthOfTextAtSize(candidate, fontSize) > maxWidth) {
-        lines.push(current)
-        current = character
-      } else {
-        current = candidate
-      }
-    }
-    if (current) lines.push(current)
-  }
-  return lines
-}
-
-function resolvePdfRect (page: PDFPage, input: NormalizedDocumentRect) {
-  const rect = normalizeRect(input)
-  const { width: pageWidth, height: pageHeight } = page.getSize()
-  const width = rect.width * pageWidth
-  const height = rect.height * pageHeight
-  return {
-    x: rect.x * pageWidth,
-    y: pageHeight - ((rect.y + rect.height) * pageHeight),
-    width,
-    height
-  }
-}
-
-async function applyPdfTextOperation (document: PDFDocument, operation: PdfReplaceTextOperation): Promise<void> {
-  const page = document.getPage(operation.pageIndex - 1)
-  if (!page) throw new Error(`PDF page ${operation.pageIndex} does not exist`)
-
-  const rect = resolvePdfRect(page, operation.rect)
-  const fontSize = clamp(operation.fontSize || 12, 6, 72)
-  const font = await embedTextFont(document, operation.afterText)
-  const lineHeight = fontSize * 1.18
-
-  page.drawRectangle({
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    color: parseHexColor(operation.backgroundColor, '#ffffff')
-  })
-
-  const lines = wrapText(operation.afterText, font, fontSize, Math.max(4, rect.width - 4))
-  let y = rect.y + rect.height - fontSize
-  for (const line of lines) {
-    if (y < rect.y) break
-    page.drawText(line, {
-      x: rect.x + 2,
-      y,
-      size: fontSize,
-      font,
-      color: parseHexColor(operation.color, '#111827'),
-      maxWidth: Math.max(4, rect.width - 4)
-    })
-    y -= lineHeight
-  }
-}
-
-async function embedPdfImage (document: PDFDocument, image: DocumentEditImagePayload) {
-  const bytes = image.bytes instanceof Uint8Array ? image.bytes : new Uint8Array(image.bytes)
-  return image.mimeType === 'image/png'
-    ? document.embedPng(bytes)
-    : document.embedJpg(bytes)
-}
-
-async function applyPdfImageOperation (document: PDFDocument, operation: PdfInsertImageOperation): Promise<void> {
-  const page = document.getPage(operation.pageIndex - 1)
-  if (!page) throw new Error(`PDF page ${operation.pageIndex} does not exist`)
-  const rect = resolvePdfRect(page, operation.rect)
-  const image = await embedPdfImage(document, operation.image)
-  page.drawImage(image, {
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    rotate: degrees(0)
-  })
-}
-
-async function exportPdfCopy (sourcePath: string, outputPath: string, operations: DocumentEditOperation[]): Promise<void> {
-  const document = await PDFDocument.load(await fs.readFile(sourcePath), { updateMetadata: false })
-  for (const operation of operations) {
-    if (operation.type === 'pdf_replace_text') {
-      await applyPdfTextOperation(document, operation)
-    } else if (operation.type === 'pdf_insert_image') {
-      await applyPdfImageOperation(document, operation)
-    }
-  }
-  await atomicWriteFile(outputPath, Buffer.from(await document.save()))
 }
 
 function getAttribute (element: XmlElement, qualifiedName: string, localName: string): string {
@@ -325,8 +158,8 @@ async function applyDocxImageOperation (
   anchor.parentNode.insertBefore(imageParagraph, anchor.nextSibling)
 }
 
-async function exportDocxCopy (sourcePath: string, outputPath: string, operations: DocumentEditOperation[]): Promise<void> {
-  const zip = await JSZip.loadAsync(await fs.readFile(sourcePath))
+async function editDocx (source: Buffer, operations: DocumentEditOperation[]): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(source)
   const documentXml = await zip.file('word/document.xml')?.async('string')
   if (!documentXml) throw new Error('The DOCX file is missing word/document.xml')
 
@@ -369,14 +202,19 @@ async function exportDocxCopy (sourcePath: string, outputPath: string, operation
   zip.file('word/document.xml', serializer.serializeToString(document))
   zip.file(relationshipPath, serializer.serializeToString(relationshipsDocument))
   zip.file('[Content_Types].xml', serializer.serializeToString(contentTypesDocument))
-  await atomicWriteFile(outputPath, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+  const output = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  await JSZip.loadAsync(output)
+  return output
 }
 
-async function atomicWriteFile (outputPath: string, content: Buffer): Promise<void> {
+async function atomicWriteFile (outputPath: string, content: Uint8Array, exclusive: boolean): Promise<void> {
   const temporaryPath = `${outputPath}.${randomUUID()}.tmp`
   try {
-    await fs.writeFile(temporaryPath, content)
-    await fs.rename(temporaryPath, outputPath)
+    await fs.writeFile(temporaryPath, content, { flag: 'wx' })
+    if (exclusive) {
+      await fs.link(temporaryPath, outputPath)
+      await fs.rm(temporaryPath, { force: true }).catch(() => {})
+    } else await fs.rename(temporaryPath, outputPath)
   } catch (error) {
     await fs.rm(temporaryPath, { force: true }).catch(() => {})
     throw error
@@ -388,8 +226,14 @@ export async function calculateDocumentSha256 (filePath: string): Promise<string
 }
 
 export async function readDocumentEditImage (filePath: string): Promise<DocumentEditImagePayload> {
-  const bytes = await fs.readFile(filePath)
+  if ((await fs.stat(filePath)).size > 32 * 1024 * 1024) throw new Error('PDF_IMAGE_LIMIT')
+  let bytes: Buffer = await fs.readFile(filePath)
   const metadata = await sharp(bytes).metadata()
+  if ((metadata.width || 0) * (metadata.height || 0) > 40_000_000) throw new Error('PDF_IMAGE_LIMIT')
+  if (metadata.orientation && metadata.orientation !== 1) {
+    bytes = await sharp(bytes).rotate().toBuffer()
+    if (metadata.orientation >= 5) [metadata.width, metadata.height] = [metadata.height, metadata.width]
+  }
   const mimeType = metadata.format === 'png' ? 'image/png' : metadata.format === 'jpeg' ? 'image/jpeg' : null
   if (!mimeType) throw new Error('Only PNG and JPEG images are supported')
   return {
@@ -405,19 +249,25 @@ export async function exportDocumentCopy (
   sourcePath: string,
   outputPath: string,
   fileType: 'pdf' | 'docx',
-  operations: DocumentEditOperation[]
+  operations: DocumentEditOperation[],
+  options: { sourceSha256?: string; exclusive?: boolean } = {}
 ): Promise<void> {
   if (path.resolve(sourcePath).toLowerCase() === path.resolve(outputPath).toLowerCase()) {
     throw new Error('The edited document must be saved as a copy')
   }
   if (operations.length === 0) throw new Error('There are no document changes to save')
 
+  const [from, to] = await Promise.all([fs.stat(sourcePath), fs.stat(outputPath).catch(() => null)])
+  if (to && from.dev === to.dev && from.ino === to.ino) throw new Error('The edited document must be saved as a copy')
+  const source = await fs.readFile(sourcePath)
+  if (options.sourceSha256 && createHash('sha256').update(source).digest('hex') !== options.sourceSha256) {
+    throw new Error('DOCUMENT_SOURCE_CHANGED')
+  }
   if (fileType === 'pdf') {
     if (operations.some(operation => !operation.type.startsWith('pdf_'))) {
       throw new Error('The edit session contains operations for another document format')
     }
-    await exportPdfCopy(sourcePath, outputPath, operations)
-    await PDFDocument.load(await fs.readFile(outputPath))
+    await atomicWriteFile(outputPath, await editPdf(source, operations as PdfEditOperation[]), !!options.exclusive)
     return
   }
   if (fileType === 'docx') {
@@ -427,8 +277,7 @@ export async function exportDocumentCopy (
     if (path.extname(sourcePath).toLowerCase() !== '.docx') {
       throw new Error('Legacy .doc files must be converted to .docx before editing')
     }
-    await exportDocxCopy(sourcePath, outputPath, operations)
-    await JSZip.loadAsync(await fs.readFile(outputPath))
+    await atomicWriteFile(outputPath, await editDocx(source, operations), !!options.exclusive)
     return
   }
   throw new Error(`Editing ${fileType} documents is not supported`)

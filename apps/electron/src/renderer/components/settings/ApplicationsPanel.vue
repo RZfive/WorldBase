@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
@@ -296,6 +297,7 @@ onMounted(() => {
         <div class="app-card-head">
           <div class="app-identity">
             <div class="app-name-row">
+              <ApplicationMark :app-id="app.appId" :type="app.runtimeKind" :size="30" />
               <h3>{{ app.name || app.appId }}</h3>
               <span :class="['pill', app.enabled ? 'pill-on' : 'pill-off']">
                 {{ app.enabled ? $t('settings.applications.enabled') : $t('settings.applications.disabled') }}

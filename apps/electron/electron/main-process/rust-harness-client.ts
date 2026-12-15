@@ -84,6 +84,7 @@ export function requestTimeoutMs (method: string): number {
   }
   // Protocol detection probes up to three wire protocols sequentially.
   if (method === 'provider.detectProtocol') return 90_000
+  if (method === 'doc.rewrite') return 130_000 // Rust bounds the complete model call to 120 seconds.
   return 15_000
 }
 

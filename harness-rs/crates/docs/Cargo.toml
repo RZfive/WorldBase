@@ -6,8 +6,9 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-calamine = { workspace = true }
+calamine = { workspace = true, features = ["dates"] }
 lopdf = { workspace = true }
+roxmltree = "0.20"
 serde = { workspace = true }
 serde_json = { workspace = true }
 zip = { workspace = true }

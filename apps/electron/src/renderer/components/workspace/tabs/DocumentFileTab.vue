@@ -1,14 +1,26 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DocumentWriting from './DocumentWriting.vue'
+import OfficeWorkbench from './OfficeWorkbench.vue'
+import OfficeNavigator from './OfficeNavigator.vue'
+import OfficeRuler from './OfficeRuler.vue'
+import UiInput from '../../ui/input/Input.vue'
+import { useOfficeLayout } from './use-office-layout'
+import {
+  ArrowRight, Check, ChevronLeft, ChevronRight, CircleCheck, Columns2, Eye, FilePenLine, History, Maximize,
+  LoaderCircle, Minimize, Minus, PencilLine, Plus, Save, SaveAll, Scan, Trash2, X
+} from '@lucide/vue'
+import { clearOfficeChanges, hasDraftEdits, revealOfficeItem, sheetTable } from './office-session'
 import DocumentRenderHost from '../../chat/blocks/DocumentRenderHost.vue'
 import {
   clearWorkspaceDocumentDraft,
   ensureWorkspaceTab,
   getWorkspaceDocumentDraft,
   normalizeDocumentFileKey,
-  stageWorkspaceDocumentDraft
+  stageWorkspaceDocumentDraft,
+  setWorkspaceTabDirty
 } from '../workspace-store'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
@@ -48,6 +60,7 @@ const state = props.tab.state as { filePath?: string; fileName?: string; documen
 const documentId = (state?.documentId || '').trim()
 const filePath = (state?.filePath || '').trim()
 const fileName = state?.fileName?.trim() || filePath.split(/[\\/]/).filter(Boolean).pop() || filePath
+const spreadsheet = /\.xlsx?$/i.test(filePath || fileName)
 const isEphemeralDocument = Boolean(documentId)
 
 const documentSummary = ref<DocumentFileSummary>({
@@ -86,7 +99,7 @@ const selectedDocument = computed<DocumentFileSummary | null>(() => (
 const zoomPercent = computed(() => `${Math.round(zoomScale.value * 100)}%`)
 // Anchor zoom-in at the top-left so the overflow stays reachable by scrolling;
 // zoom-out keeps the top-center anchor so the shrunken page stays centered.
-const canvasStyle = computed(() => ({
+const canvasStyle = computed(() => officeKind.value || managed.value ? {} : ({
   transform: `scale(${zoomScale.value})`,
   transformOrigin: zoomScale.value > 1 ? '0 0' : '50% 0'
 }))
@@ -399,10 +412,10 @@ function resolveNodeIdsInArtifact (artifact: DocumentArtifact | null, excerpt: s
   return searchNodes()
 }
 
-function hasSameNodeSelection (nodeIds: string[], excerpt: string): boolean {
+function sameSelection (nodeIds: string[], excerpt: string): SelectionRegion | undefined {
   const normalized = [...new Set(nodeIds)].sort()
   const normalizedExcerpt = excerpt.replace(/\s+/g, ' ').trim()
-  return activeSelections.value.some(selection => {
+  return activeSelections.value.find(selection => {
     if (selection.nodeIds.length !== normalized.length) return false
     const existing = [...selection.nodeIds].sort()
     if (!existing.every((nodeId, index) => nodeId === normalized[index])) return false
@@ -412,7 +425,7 @@ function hasSameNodeSelection (nodeIds: string[], excerpt: string): boolean {
 }
 
 function buildSelectionTag (selection: SelectionRegion): string {
-  const safeLabel = selection.label.replace(/\]\]/g, '').trim() || t('chatUi.documentTagFallback')
+  const safeLabel = selection.label.replace(/[\[\]]/g, '').trim() || t('chatUi.documentTagFallback')
   return `[[doc:${selection.id}|${safeLabel}]]`
 }
 
@@ -430,20 +443,22 @@ async function handleHighlightSelection (payload: HighlightSelectionPayload): Pr
   const artifactId = documentSummary.value.artifactId
   if (!window.electronAPI?.createDocumentSelection || !activeArtifact.value || !artifactId) return
   const nodeIds = Array.from(new Set(payload.nodeIds?.length ? payload.nodeIds : resolveSelectionNodeIds(payload.text, payload.pageIndex)))
-  if (hasSameNodeSelection(nodeIds, payload.text)) return
-
+  const existing = sameSelection(nodeIds, payload.text)
+  if (existing) return insertSelectionTag(existing)
   try {
-    await window.electronAPI.createDocumentSelection({
+    importError.value = ''
+    const region = await window.electronAPI.createDocumentSelection({
       artifactId,
       nodeIds,
       label: formatSelectionLabel(payload.text),
       color: nextColor(),
       excerpt: payload.text
     })
+    if (isActiveTab.value && artifactId === activeArtifact.value?.id) insertSelectionTag(region)
     await loadSelectionsForArtifact(artifactId)
     await refreshSelectionCount()
-  } catch (error) {
-    console.error('[document-file-tab] Failed to create tag from highlight:', error)
+  } catch {
+    importError.value = t('chatUi.docQuoteError')
   }
 }
 
@@ -458,9 +473,11 @@ async function removeSelection (regionId: string): Promise<void> {
 async function openOriginalFile (): Promise<void> {
   if (isEphemeralDocument || !activeArtifact.value || !window.electronAPI?.openDocumentOriginal) return
   importError.value = ''
-  const result = await window.electronAPI.openDocumentOriginal(activeArtifact.value.id)
-  if (!result.success) {
-    importError.value = t('chatUi.openOriginalFileFailed', { message: result.error || 'unknown error' })
+  try {
+    const result = await window.electronAPI.openDocumentOriginal(activeArtifact.value.id)
+    if (!result.success) importError.value = t('chatUi.openOriginalFileFailed', { message: result.error || 'unknown error' })
+  } catch (error) {
+    importError.value = t('chatUi.openOriginalFileFailed', { message: (error as Error).message })
   }
 }
 
@@ -477,15 +494,72 @@ async function copyFilePath (): Promise<void> {
 // AI draft preview (draft state owned by the Rust harness; UI mirrors it)
 // ---------------------------------------------------------------------------
 
-const draft = computed(() => (filePath ? getWorkspaceDocumentDraft(filePath) : null))
+// Keep the last reviewed copy on disk until a new revision has been staged.
+// Only this tab hides the banner while the user is revising that copy.
+const resumedPath = ref<string>()
+const draft = computed(() => {
+  const pending = filePath ? getWorkspaceDocumentDraft(filePath) : null
+  return pending && pending.draftPath !== resumedPath.value ? pending : null
+})
 const draftArtifact = ref<DocumentArtifact | null>(null)
+const officeSurface = shallowRef<HTMLElement | null>(null)
+const officeEditing = ref(false)
+const officePending = ref(0)
+const workbenchRoot = ref<HTMLElement>()
+const officeEditor = ref<InstanceType<typeof OfficeWorkbench>>()
+const renderHost = ref<InstanceType<typeof DocumentRenderHost>>()
+const fullScreen = ref(false)
+const {
+  kind: officeKind, selectedIndex, sections, navVisible, canNavigate, compact, layoutStyle, showRuler,
+  navigate, step, keydown: onStageKeydown, setNav
+} = useOfficeLayout(officeSurface, viewportRef, zoomScale)
+const sheetCount = computed(() => officeSurface.value?.querySelectorAll('.wb-xlsx-pane').length || 0)
+const managed = computed(() => {
+  const render = previewArtifact.value?.render
+  return render?.status === 'ready' && ['pdf', 'image', 'markdown', 'workbook'].includes(render.kind)
+})
+const editorDirty = ref(false)
+const unsaved = computed(() => editorDirty.value || (officePending.value > 0 && !draft.value))
+watch(unsaved, dirty => setWorkspaceTabDirty(props.tab.id, dirty), { flush: 'sync' })
+onBeforeUnmount(() => setWorkspaceTabDirty(props.tab.id, false))
+const legacyTarget = computed(() => ({ doc: 'DOCX', ppt: 'PPTX', xls: 'XLSX' } as Record<string, string>)[fileName.split('.').pop()?.toLowerCase() || ''])
+
+function openCopy (path: string): void {
+  const name = path.split(/[\\/]/).pop() || path
+  const opened = ensureWorkspaceTab('document', { filePath: path, fileName: name })
+  if (opened) opened.tab.title = name
+}
+
+const characterCount = computed(() => previewArtifact.value?.plainText?.replace(/\s/g, '').length ?? 0)
+const officeMode = computed(() => comparingOriginal.value ? 'officeCompareSource' : draft.value ? 'officeReviewBadge'
+  : officePending.value ? 'officeUnsaved' : officeEditing.value ? 'officeEditing' : 'officeViewing')
+const confirmingDiscard = ref(false)
+function syncFullScreen () {
+  fullScreen.value = Boolean(workbenchRoot.value && document.fullscreenElement === workbenchRoot.value)
+}
+async function toggleFullScreen () {
+  if (fullScreen.value) await document.exitFullscreen()
+  else await workbenchRoot.value?.requestFullscreen()
+}
+watch(workbenchRoot, (root, _, cleanup) => {
+  if (!root) return
+  document.addEventListener('fullscreenchange', syncFullScreen)
+  cleanup(() => document.removeEventListener('fullscreenchange', syncFullScreen))
+})
+const officeKey = computed(() => JSON.stringify([filePath || activeArtifact.value?.id, activeArtifact.value?.sourceSha256]))
+const canResumeDraft = computed(() => !!draft.value?.manual && hasDraftEdits(officeKey.value, draft.value.draftPath))
+const comparingOriginal = ref(false)
+function onOfficeDraft (payload: DocumentDraftPayloadDTO) {
+  resumedPath.value = undefined
+  stageWorkspaceDocumentDraft({ ...payload, filePath })
+}
 const draftBusy = ref(false)
 const draftError = ref('')
 const draftNotice = ref('')
 let draftToken = 0
 
 /** The tab previews the draft while one is pending, otherwise the original. */
-const previewArtifact = computed(() => (draft.value ? draftArtifact.value : activeArtifact.value))
+const previewArtifact = computed(() => (draft.value && !comparingOriginal.value ? draftArtifact.value : activeArtifact.value))
 
 // --- Draft change list / highlight / data-loss confirm -----------------------
 
@@ -532,9 +606,36 @@ const previewSelections = computed<SelectionRegion[]>(() => {
 
 function toggleChangeHighlight (index: number): void {
   activeChangeKey.value = activeChangeKey.value === index ? -1 : index
+  revealDraftChange()
 }
 
+function revealDraftChange (): void {
+  const surface = officeSurface.value
+  if (!surface) return
+  surface.querySelector('.office-match')?.classList.remove('office-match')
+  const change = draftChanges.value?.items[activeChangeKey.value]
+  if (!change) return
+  let element: HTMLElement | null | undefined
+  if (change.sheet && change.address && /^[A-Z]+[0-9]+$/.test(change.address)) {
+    element = sheetTable(surface, change.sheet)?.querySelector<HTMLElement>(`[data-office-cell="${change.address}"]`)
+  } else {
+    const scope = surface.querySelector<HTMLElement>(`[data-office-slide="${change.pageIndex}"]`) ?? surface
+    const text = (comparingOriginal.value ? change.before : change.after)?.trim()
+    if (text) element = Array.from(scope.querySelectorAll<HTMLElement>('[data-office-paragraph]')).find(
+      el => el.textContent?.trim().includes(text)
+    )
+    if (!element && change.opIndex != null) element = scope.querySelector<HTMLElement>(`[data-office-paragraph="${change.opIndex}"]`)
+  }
+  if (element) {
+    element.classList.add('office-match')
+    revealOfficeItem(surface, element)
+  }
+}
+
+watch(officeSurface, revealDraftChange, { flush: 'post' })
+
 function resetDraftDecisionState (): void {
+  confirmingDiscard.value = false
   draftChangesExpanded.value = false
   activeChangeKey.value = -1
   confirmingDataLoss.value = false
@@ -562,16 +663,20 @@ function requestApplyDraft (): void {
 const draftTimeLabel = computed(() => {
   if (!draft.value) return ''
   const date = new Date(draft.value.createdAt)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString()
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
 })
 
 watch(draft, (value) => {
   const token = ++draftToken
-  draftNotice.value = ''
+  comparingOriginal.value = false
+  if (value) draftNotice.value = ''
   resetDraftDecisionState()
+  if (value && (workbenchRoot.value?.clientWidth ?? 0) >= 860) draftChangesExpanded.value = true
   if (!value) {
     draftError.value = ''
+    const staleId = draftArtifact.value?.id
     draftArtifact.value = null
+    if (staleId) void window.electronAPI?.removeDocument(staleId).catch(() => {})
     return
   }
 
@@ -583,9 +688,13 @@ watch(draft, (value) => {
     }
     draftError.value = ''
     const previousDraftId = draftArtifact.value?.id
+    draftArtifact.value = null
     try {
       const { artifact } = await api.importDocument(value.draftPath)
-      if (token !== draftToken) return
+      if (token !== draftToken) {
+        void api.removeDocument(artifact.id).catch(() => {})
+        return
+      }
       draftArtifact.value = artifact
       if (previousDraftId && previousDraftId !== artifact.id && api.removeDocument) {
         // Draft re-imports are throwaway workbench entries; drop the stale one.
@@ -613,10 +722,15 @@ async function applyDraftToSource (): Promise<void> {
   try {
     await window.electronAPI.applyDocumentDraft({
       artifactId: current.artifactId,
+      draftPath: current.draftPath,
       sourceSha256: current.sourceSha256
     })
-    const { artifact } = await window.electronAPI.refreshDocumentFromDisk(filePath)
+    if (current.manual) clearOfficeChanges(officeKey.value)
     clearWorkspaceDocumentDraft(filePath)
+    draftNotice.value = t('chatUi.documentDraftApplied')
+    diskChange.value = null
+    const { artifact } = await window.electronAPI.refreshDocumentFromDisk(filePath)
+    activeSelections.value = []
     if (artifact) {
       activeArtifact.value = artifact
       documentSummary.value = {
@@ -628,9 +742,10 @@ async function applyDraftToSource (): Promise<void> {
         error: undefined
       }
     }
-    draftNotice.value = t('chatUi.documentDraftApplied')
   } catch (error) {
-    draftError.value = (error as Error).message || t('chatUi.documentDraftActionFailed')
+    const message = (error as Error).message || t('chatUi.documentDraftActionFailed')
+    if (draft.value) draftError.value = message
+    else importError.value = message
   } finally {
     draftBusy.value = false
   }
@@ -646,14 +761,14 @@ async function saveDraftAsCopy (): Promise<void> {
   try {
     const result = await window.electronAPI.saveDocumentDraftAs({
       artifactId: current.artifactId,
+      draftPath: current.draftPath,
       defaultName: fileName
     })
     if (!result.canceled && result.filePath) {
+      if (current.manual) clearOfficeChanges(officeKey.value)
       clearWorkspaceDocumentDraft(filePath)
       draftNotice.value = t('chatUi.documentDraftSavedAs')
-      const copyName = result.filePath.split(/[\\/]/).filter(Boolean).pop() || result.filePath
-      const opened = ensureWorkspaceTab('document', { filePath: result.filePath, fileName: copyName })
-      if (opened) opened.tab.title = copyName
+      openCopy(result.filePath)
     }
   } catch (error) {
     draftError.value = (error as Error).message || t('chatUi.documentDraftActionFailed')
@@ -669,7 +784,8 @@ async function discardDraft (): Promise<void> {
   draftError.value = ''
   draftNotice.value = ''
   try {
-    await window.electronAPI.discardDocumentDraft(current.artifactId)
+    await window.electronAPI.discardDocumentDraft(current.artifactId, current.draftPath)
+    if (current.manual) clearOfficeChanges(officeKey.value)
     clearWorkspaceDocumentDraft(filePath)
   } catch (error) {
     draftError.value = (error as Error).message || t('chatUi.documentDraftActionFailed')
@@ -684,8 +800,8 @@ async function restorePendingDraft (): Promise<void> {
   if (!window.electronAPI?.getDocumentDraft) return
   try {
     const record = await window.electronAPI.getDocumentDraft(filePath)
-    if (record && getWorkspaceDocumentDraft(filePath) === null) {
-      stageWorkspaceDocumentDraft(record)
+    if (record && getWorkspaceDocumentDraft(filePath)?.draftPath !== record.draftPath) {
+      stageWorkspaceDocumentDraft({ ...record, filePath })
     }
   } catch {
     // Harness unavailable or no draft: silent, the original preview stays.
@@ -696,7 +812,8 @@ async function restorePendingDraft (): Promise<void> {
 function insertDocumentContextTag (): void {
   const artifactId = documentSummary.value.artifactId
   if (!artifactId) return
-  emit('insertSelectionTag', `[[docfile:${artifactId}|${documentSummary.value.fileName || fileName}]]`)
+  const label = (documentSummary.value.fileName || fileName).replace(/[\[\]]/g, '')
+  emit('insertSelectionTag', '[[docfile:' + artifactId + '|' + label + ']]')
 }
 
 // ---------------------------------------------------------------------------
@@ -725,7 +842,7 @@ async function registerFileWatch (): Promise<void> {
 }
 
 async function reloadFromDisk (): Promise<void> {
-  if (!window.electronAPI?.refreshDocumentFromDisk) return
+  if (unsaved.value || !window.electronAPI?.refreshDocumentFromDisk) return
   diskSuppressUntil = Date.now() + DISK_SUPPRESS_MS
   diskChange.value = null
   try {
@@ -760,7 +877,7 @@ watch(
   () => {
     // Tab state is written at creation; later external mutations (restore)
     // re-resolve while the tab is active.
-    if (isActiveTab.value) void resolveDocumentArtifact()
+    if (isActiveTab.value && !unsaved.value) void resolveDocumentArtifact()
   }
 )
 
@@ -785,6 +902,7 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
+  if (fullScreen.value) void document.exitFullscreen()
   isActiveTab.value = false
   window.removeEventListener('focus', handleWindowFocus)
   fileChangedCleanup?.()
@@ -813,66 +931,131 @@ defineExpose({
 </script>
 
 <template>
-  <div class="document-file-tab">
+  <div ref="workbenchRoot" class="document-file-tab" :class="{ managed }" :data-office="officeKind" :style="layoutStyle">
+    <DocumentWriting v-if="hasRenderableDocument && previewArtifact" :key="previewArtifact.id"
+      :root="workbenchRoot" :office="officeEditor" :host="renderHost" :file-type="previewArtifact.fileType"
+      @quote="handleHighlightSelection" />
+    <OfficeWorkbench
+      v-if="!managed && officeSurface && !draft && activeArtifact?.sourceSha256"
+      ref="officeEditor"
+      :key="JSON.stringify([activeArtifact.id, tab.id, officeKey])"
+      :tab-id="tab.id"
+      :surface="officeSurface"
+      :artifact-id="activeArtifact.id"
+      :source-sha256="activeArtifact.sourceSha256"
+      :session-key="officeKey"
+      :previous-draft-path="resumedPath"
+      :selected-index="selectedIndex"
+      :can-navigate="canNavigate"
+      :nav-visible="navVisible"
+      :show-ruler="showRuler"
+      @pending="officePending = $event"
+      @toggle-nav="setNav(!navVisible)"
+      @toggle-ruler="showRuler = !showRuler"
+      @navigate="navigate($event)"
+      @return-to-draft="resumedPath = undefined"
+      @editing="officeEditing = $event"
+      @staged="onOfficeDraft"
+    />
+    <div v-if="draftNotice && !draft" class="doc-saved" role="status">
+      <CircleCheck class="size-4" />{{ draftNotice }}
+      <UiButton variant="ghost" size="icon-xs" :aria-label="t('chatUi.officeDismiss')" @click="draftNotice = ''"><X /></UiButton>
+    </div>
     <div class="doc-preview-stack">
-      <div ref="viewportRef" class="doc-viewport" :class="{ 'pdf-active': documentSummary.fileType === 'pdf' }">
-        <div ref="canvasRef" class="doc-canvas" :style="canvasStyle">
-          <template v-if="hasRenderableDocument && previewArtifact">
-            <div class="doc-paper">
-              <DocumentRenderHost
-                :artifact="previewArtifact"
-                :selections="previewSelections"
-                @highlight-selection="handleHighlightSelection"
-              />
+      <div class="doc-stage">
+        <template v-if="!draft && officeSurface && viewportRef && navVisible">
+          <UiButton v-if="compact" variant="ghost" size="inline" class="nav-backdrop" :aria-label="t('chatUi.officeNavClose')" @click="setNav(false)" />
+          <OfficeNavigator :surface="officeSurface" :viewport="viewportRef" :selected-index="selectedIndex"
+            :class="{ floating: compact }" @close="setNav(false)" @navigate="navigate($event, true)" />
+        </template>
+        <div ref="viewportRef" class="doc-viewport"
+          :class="{ 'pdf-active': documentSummary.fileType === 'pdf', 'snap-deck': officeKind === 'slides' && zoomScale <= 1 }"
+          :tabindex="officeKind === 'slides' ? 0 : undefined" @keydown="onStageKeydown">
+          <OfficeRuler v-if="officeKind === 'word' && officeSurface && viewportRef && showRuler"
+            :surface="officeSurface" :viewport="viewportRef" :scale="zoomScale" />
+          <div ref="canvasRef" class="doc-canvas" :style="canvasStyle">
+            <template v-if="hasRenderableDocument && previewArtifact">
+              <div class="doc-paper">
+                <DocumentRenderHost
+                  ref="renderHost"
+                  :tab-id="tab.id"
+                  :artifact="previewArtifact"
+                  :selections="previewSelections"
+                  @surface="officeSurface = $event"
+                  @dirty="editorDirty = $event"
+                  @open-copy="openCopy"
+                  @open-original="openOriginalFile"
+                  @highlight-selection="handleHighlightSelection"
+                />
+              </div>
+            </template>
+
+            <div v-else-if="previewLoading || isResolving" class="preview-state-card" role="status">
+              <LoaderCircle v-if="spreadsheet" class="size-5 animate-spin" aria-hidden="true" />
+              <div class="preview-state-title">{{ t(spreadsheet ? 'chatUi.workbookPageOpening' : 'chatUi.preparingDocumentPreview') }}</div>
+              <div class="preview-state-detail">{{ spreadsheet ? fileName : t('chatUi.preparingDocumentPreviewDetail') }}</div>
             </div>
-          </template>
 
-          <div v-else-if="previewLoading || isResolving" class="preview-state-card">
-            <div class="preview-state-title">{{ $t('chatUi.preparingDocumentPreview') }}</div>
-            <div class="preview-state-detail">{{ $t('chatUi.preparingDocumentPreviewDetail') }}</div>
-          </div>
+            <div v-else-if="selectedDocument" class="preview-state-card warning" role="alert">
+              <FilePenLine class="size-6" />
+              <div class="preview-state-title">{{ t(selectedDocument.status === 'missing' ? 'chatUi.documentFileMissing' : 'chatUi.documentUnavailable') }}</div>
+              <div class="preview-state-detail">{{ legacyTarget && selectedDocument.status !== 'missing'
+                ? t('chatUi.docLegacyHint', { format: legacyTarget }) : selectedDocument.error || t('chatUi.deleteAndReaddDocument') }}</div>
+              <div class="preview-state-path">{{ selectedDocument.filePath }}</div>
+              <div class="flex justify-center gap-2">
+                <UiButton size="sm" @click="resolveDocumentArtifact">{{ t('chatUi.docRetry') }}</UiButton>
+                <UiButton v-if="filePath" size="sm" variant="secondary" @click="copyFilePath">{{ t('chatUi.docCopyPath') }}</UiButton>
+              </div>
+            </div>
 
-          <div v-else-if="selectedDocument && selectedDocument.status === 'missing'" class="preview-state-card warning">
-            <div class="preview-state-title">{{ $t('chatUi.documentFileMissing') }}</div>
-            <div class="preview-state-detail">{{ selectedDocument.error }}</div>
-            <div class="preview-state-path">{{ selectedDocument.filePath }}</div>
-          </div>
-
-          <div v-else-if="selectedDocument" class="preview-state-card warning">
-            <div class="preview-state-title">{{ $t('chatUi.documentUnavailable') }}</div>
-            <div class="preview-state-detail">{{ selectedDocument.error || $t('chatUi.deleteAndReaddDocument') }}</div>
-            <div class="preview-state-path">{{ selectedDocument.filePath }}</div>
-          </div>
-
-          <div v-else class="preview-state-card">
-            <div class="preview-state-title">{{ fileName }}</div>
-            <div class="preview-state-detail">{{ $t('chatUi.preparingDocumentPreviewDetail') }}</div>
+            <div v-else class="preview-state-card">
+              <div class="preview-state-title">{{ fileName }}</div>
+              <div class="preview-state-detail">{{ $t('chatUi.preparingDocumentPreviewDetail') }}</div>
+            </div>
           </div>
         </div>
+
+        <aside v-if="draft && draftChangesExpanded && draftChanges?.items.length" class="doc-draft-change-list" :aria-label="t('chatUi.officeReviewDetails')">
+          <header class="doc-review-heading">
+            <History class="size-4" />{{ t('chatUi.officeReviewDetails') }}
+            <UiButton size="icon-xs" variant="ghost" class="ml-auto" :aria-label="t('chatUi.officeDismiss')" @click="draftChangesExpanded = false"><X /></UiButton>
+          </header>
+          <div class="doc-review-items">
+            <UiButton v-for="(item, index) in draftChanges.items" :key="index" variant="ghost" size="row"
+              class="doc-draft-change-item" :aria-pressed="activeChangeKey === index" @click="toggleChangeHighlight(index)">
+              <span class="doc-change-meta">
+                <span class="doc-change-kind" :class="item.kind">{{ t('chatUi.documentDraftChange_' + item.kind) }}</span>
+                <span v-if="item.sheet">{{ item.sheet }} · {{ item.address }}</span>
+                <span v-else-if="officeKind === 'slides' && item.pageIndex">{{ t('chatUi.officeSlide', { n: item.pageIndex }) }}</span>
+                <span class="ml-auto tabular-nums">{{ index + 1 }}</span>
+              </span>
+              <span class="doc-change-body">
+                <del v-if="item.before">{{ item.before }}</del>
+                <ArrowRight v-if="item.before && item.after" class="size-3" />
+                <ins v-if="item.after">{{ item.after }}</ins>
+                <span v-if="!item.before && !item.after">{{ item.anchor }}</span>
+              </span>
+            </UiButton>
+            <div v-if="draftChanges.truncated" class="p-3">{{ t('chatUi.documentDraftChangesTruncated') }}</div>
+          </div>
+        </aside>
       </div>
 
-      <!-- Checked-in context (selection tags) floats above the full-bleed preview. -->
-      <div v-if="activeSelections.length > 0 || importError" class="doc-context-bar">
-        <div
-          v-for="selection in activeSelections"
-          :key="selection.id"
-          class="selection-tag-card"
-          :style="{ '--tag-color': selection.color }"
-        >
-          <UiButton variant="secondary" size="sm" class="selection-tag" type="button" @click="insertSelectionTag(selection)">
-            <span class="tag-dot"></span>
-            <span class="tag-label">#{{ selection.label }}</span>
+      <details v-if="activeSelections.length" class="doc-excerpts">
+        <summary>{{ t('chatUi.docQuoteSelection') }} · {{ activeSelections.length }}</summary>
+        <div v-for="selection in activeSelections" :key="selection.id">
+          <UiButton size="xs" variant="ghost" :title="getSelectionTooltip(selection)" @click="insertSelectionTag(selection)">
+            <span class="truncate">{{ getSelectionTooltip(selection) }}</span>
           </UiButton>
-          <UiButton variant="ghost" size="icon-sm" class="tag-remove" type="button" :title="$t('chatUi.deleteTag')" @click.stop="removeSelection(selection.id)">×</UiButton>
-          <div class="selection-tooltip">{{ getSelectionTooltip(selection) }}</div>
+          <UiButton size="icon-xs" variant="ghost" :aria-label="t('chatUi.deleteTag')" @click="removeSelection(selection.id)"><X /></UiButton>
         </div>
-        <span v-if="importError" class="doc-context-error" :title="importError">{{ importError }}</span>
-      </div>
+      </details>
+      <div v-if="importError" class="doc-context-error" role="alert">{{ importError }}</div>
 
       <!-- Disk staleness: the file changed outside the draft flow. -->
       <div v-if="diskChange" class="doc-stale-banner" role="alert">
         <span class="doc-stale-text">{{ $t('chatUi.documentFileChangedBanner') }}</span>
-        <UiButton variant="default" size="sm" class="doc-stale-btn primary" type="button" @click="reloadFromDisk">
+        <UiButton variant="default" size="sm" class="doc-stale-btn primary" type="button" :disabled="unsaved" @click="reloadFromDisk">
           {{ $t('chatUi.documentFileChangedReload') }}
         </UiButton>
         <UiButton variant="secondary" size="sm" class="doc-stale-btn" type="button" @click="dismissDiskChange">
@@ -880,84 +1063,74 @@ defineExpose({
         </UiButton>
       </div>
 
-      <!-- Pending AI draft: floating decision bar above the previewed draft file. -->
-      <div v-if="draft" class="doc-draft-banner" role="status">
+      <div v-if="draft" class="doc-draft-banner">
         <div class="doc-draft-head">
-          <span class="doc-draft-badge">{{ $t('chatUi.documentDraftBadge') }}</span>
-          <span class="doc-draft-meta">{{ $t('chatUi.documentDraftMeta') }}<template v-if="draftTimeLabel"> · {{ draftTimeLabel }}</template></span>
+          <span class="doc-draft-badge"><FilePenLine class="size-4" />{{ t(draft.manual ? 'chatUi.officeReviewBadge' : 'chatUi.documentDraftBadge') }}</span>
+          <span class="doc-draft-meta">{{ t(comparingOriginal ? 'chatUi.officeOriginal' : draft.manual ? 'chatUi.officeReviewMeta' : 'chatUi.documentDraftMeta') }}<template v-if="draftTimeLabel"> · {{ draftTimeLabel }}</template></span>
+          <UiButton v-if="draftChangesCounts?.total" variant="ghost" size="xs" class="doc-draft-changes-toggle"
+            :title="t('chatUi.documentDraftChangesSummary', draftChangesCounts)" :aria-expanded="draftChangesExpanded" @click="draftChangesExpanded = !draftChangesExpanded">
+            <History />{{ t('chatUi.officeChangeCount', { count: draftChangesCounts.total }) }}
+          </UiButton>
+          <UiButton variant="ghost" size="xs" class="doc-draft-compare" :aria-pressed="comparingOriginal" @click="comparingOriginal = !comparingOriginal">
+            <Columns2 />{{ t(comparingOriginal ? 'chatUi.officeShowDraft' : 'chatUi.officeCompare') }}
+          </UiButton>
         </div>
         <div v-if="draftSummary" class="doc-draft-summary">{{ draftSummary }}</div>
-        <div v-if="draftDataLoss" class="doc-draft-loss-warning">
-          {{ $t('chatUi.documentDraftDataLossWarning', { count: draftDataLoss.mediaCount }) }}
+        <div v-if="draftDataLoss" class="doc-draft-loss-warning" role="alert">
+          {{ draftDataLoss.mediaCount ? t('chatUi.documentDraftDataLossWarning', { count: draftDataLoss.mediaCount }) : t('chatUi.officeRebuild') }}
         </div>
-        <UiButton variant="ghost" size="row"
-          v-if="draftChangesCounts && draftChangesCounts.total > 0"
-          class="doc-draft-changes-toggle"
-          type="button"
-          @click="draftChangesExpanded = !draftChangesExpanded"
-        >
-          <span class="doc-draft-changes-arrow">{{ draftChangesExpanded ? '▾' : '▸' }}</span>
-          {{ $t('chatUi.documentDraftChangesSummary', {
-            total: draftChangesCounts.total,
-            added: draftChangesCounts.added,
-            removed: draftChangesCounts.removed,
-            modified: draftChangesCounts.modified
-          }) }}
-        </UiButton>
-        <div v-if="draftChangesExpanded && draftChanges" class="doc-draft-change-list">
-          <UiButton variant="ghost" size="row"
-            v-for="(item, index) in draftChanges.items"
-            :key="index"
-            class="doc-draft-change-item"
-            :class="[item.kind, { active: activeChangeKey === index }]"
-            type="button"
-            @click="toggleChangeHighlight(index)"
-          >
-            <span class="doc-draft-change-kind">{{ $t(`chatUi.documentDraftChange_${item.kind}`) }}</span>
-            <span class="doc-draft-change-text">{{ item.before || item.after || item.anchor }}</span>
-          </UiButton>
-          <div v-if="draftChanges.truncated" class="doc-draft-change-truncated">
-            {{ $t('chatUi.documentDraftChangesTruncated') }}
-          </div>
+        <div v-if="draftError" class="doc-draft-error" role="alert">{{ draftError }}</div>
+        <div v-else-if="draftNotice" class="doc-draft-notice" role="status">{{ draftNotice }}</div>
+        <div v-if="confirmingDiscard" class="doc-draft-actions" role="alert">
+          {{ t('chatUi.officeDiscardConfirm') }}
+          <UiButton size="xs" variant="ghost" @click="confirmingDiscard = false">{{ t('chatUi.officeCancel') }}</UiButton>
+          <UiButton size="xs" variant="destructive" :disabled="draftBusy" @click="discardDraft()">{{ t('chatUi.documentDraftDiscard') }}</UiButton>
         </div>
-        <div v-if="draftError" class="doc-draft-error">{{ draftError }}</div>
-        <div v-else-if="draftNotice" class="doc-draft-notice">{{ draftNotice }}</div>
-        <div class="doc-draft-actions">
-          <UiButton variant="default" size="sm"
-            class="doc-draft-btn primary"
-            :class="{ danger: confirmingDataLoss }"
-            type="button"
-            :disabled="draftBusy"
-            @click="requestApplyDraft"
-          >
-            {{ confirmingDataLoss
-              ? $t('chatUi.documentDraftApplyConfirmLoss', { count: draftDataLoss?.mediaCount ?? 0 })
-              : $t('chatUi.documentDraftApply') }}
+        <div v-else class="doc-draft-actions">
+          <UiButton variant="ghost" size="xs" class="doc-discard" :disabled="draftBusy" :title="t('chatUi.documentDraftDiscard')" :aria-label="t('chatUi.documentDraftDiscard')" @click="confirmingDiscard = true">
+            <Trash2 /><span>{{ t('chatUi.documentDraftDiscard') }}</span>
           </UiButton>
-          <UiButton variant="secondary" size="sm" class="doc-draft-btn" type="button" :disabled="draftBusy" @click="saveDraftAsCopy">
-            {{ $t('chatUi.documentDraftSaveAs') }}
+          <UiButton v-if="canResumeDraft" variant="ghost" size="xs" :disabled="draftBusy" @click="resumedPath = draft.draftPath">
+            <PencilLine />{{ t('chatUi.officeResume') }}
           </UiButton>
-          <UiButton variant="ghost" size="sm" class="doc-draft-btn ghost" type="button" :disabled="draftBusy" @click="discardDraft">
-            {{ $t('chatUi.documentDraftDiscard') }}
+          <span class="flex-1"></span>
+          <UiButton variant="secondary" size="xs" :disabled="draftBusy || comparingOriginal" @click="saveDraftAsCopy">
+            <SaveAll />{{ t('chatUi.documentDraftSaveAs') }}
+          </UiButton>
+          <UiButton size="xs" class="doc-apply" :class="{ danger: confirmingDataLoss }"
+            :disabled="draftBusy || !draftArtifact || comparingOriginal" @click="requestApplyDraft">
+            <Save />{{ confirmingDataLoss
+              ? t(draftDataLoss?.mediaCount ? 'chatUi.documentDraftApplyConfirmLoss' : 'chatUi.officeConfirmRebuild', { count: draftDataLoss?.mediaCount ?? 0 })
+              : t('chatUi.documentDraftApply') }}
           </UiButton>
         </div>
       </div>
-
-      <div class="doc-zoom-cluster">
-        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomOut')" @click="zoomOut">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </UiButton>
-        <UiButton variant="secondary" size="sm" class="doc-zoom-value" type="button" :title="$t('chatUi.workspaceZoomReset')" @click="zoomReset">{{ zoomPercent }}</UiButton>
-        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn" type="button" :title="$t('chatUi.workspaceZoomIn')" @click="zoomIn">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        </UiButton>
+      <footer v-if="!managed && hasRenderableDocument" class="doc-zoom-cluster" :class="{ 'office-footer': officeKind }">
+        <template v-if="officeKind">
+          <span class="doc-mode" :class="{ unsaved: officePending && !draft }" :title="officePending ? t('chatUi.officePending') : ''">
+            <Check v-if="draft" /><PencilLine v-else-if="officeEditing" /><Eye v-else />{{ t('chatUi.' + officeMode) }}
+          </span>
+          <template v-if="officeKind === 'slides' && sections.length">
+            <span class="doc-zoom-divider"></span>
+            <UiButton variant="ghost" size="icon-xs" :disabled="selectedIndex === 0" :aria-label="t('chatUi.officePreviousSlide')" @click="step(-1)"><ChevronLeft /></UiButton>
+            <span class="slide-count" aria-live="polite">{{ selectedIndex + 1 }} / {{ sections.length }}</span>
+            <UiButton variant="ghost" size="icon-xs" :disabled="selectedIndex >= sections.length - 1" :aria-label="t('chatUi.officeNextSlide')" @click="step(1)"><ChevronRight /></UiButton>
+          </template>
+          <span v-else-if="!officePending" class="doc-stats">
+            {{ officeKind === 'word' ? t('chatUi.officeChars', { count: characterCount.toLocaleString() }) : t('chatUi.officeSheets', { count: sheetCount }) }}
+          </span>
+          <span class="flex-1"></span>
+        </template>
+        <UiButton variant="ghost" size="icon-xs" class="doc-zoom-btn" :title="t('chatUi.workspaceZoomOut')" :aria-label="t('chatUi.workspaceZoomOut')" :disabled="zoomScale <= ZOOM_MIN" @click="zoomOut"><Minus /></UiButton>
+        <UiInput v-if="officeKind" as-child class="zoom-slider">
+          <input type="range" :value="zoomScale" :min="ZOOM_MIN" :max="ZOOM_MAX" step="0.05" :aria-label="t('chatUi.officeZoom')" :aria-valuetext="zoomPercent" @input="zoomScale = Number(($event.target as HTMLInputElement).value)">
+        </UiInput>
+        <UiButton variant="ghost" size="icon-xs" class="doc-zoom-btn" :title="t('chatUi.workspaceZoomIn')" :aria-label="t('chatUi.workspaceZoomIn')" :disabled="zoomScale >= ZOOM_MAX" @click="zoomIn"><Plus /></UiButton>
+        <UiButton variant="ghost" size="xs" class="doc-zoom-value" :title="t('chatUi.workspaceZoomReset')" @click="zoomReset">{{ zoomPercent }}</UiButton>
         <span class="doc-zoom-divider"></span>
-        <UiButton variant="ghost" size="icon-sm" class="doc-zoom-btn doc-zoom-fit" type="button" :title="$t('chatUi.workspaceZoomFit')" @click="zoomFit">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 3H4v5"/><path d="M15 3h5v5"/><path d="M9 21H4v-5"/><path d="M15 21h5v-5"/>
-          </svg>
-        </UiButton>
-      </div>
+        <UiButton v-if="!officeKind || officeKind === 'slides'" variant="ghost" size="icon-xs" class="doc-zoom-btn" :title="t(officeKind ? 'chatUi.officeFit' : 'chatUi.workspaceZoomFit')" :aria-label="t(officeKind ? 'chatUi.officeFit' : 'chatUi.workspaceZoomFit')" @click="zoomFit"><Scan /></UiButton>
+        <UiButton v-if="officeKind" size="icon-xs" variant="ghost" :title="t(fullScreen ? 'chatUi.officeLeaveFullScreen' : 'chatUi.officeFullScreen')" :aria-label="t(fullScreen ? 'chatUi.officeLeaveFullScreen' : 'chatUi.officeFullScreen')" @click="toggleFullScreen"><Minimize v-if="fullScreen" /><Maximize v-else /></UiButton>
+      </footer>
     </div>
   </div>
 </template>
@@ -966,206 +1139,116 @@ defineExpose({
 @reference '../../../../tailwind.css';
 
 .document-file-tab {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  @apply [background:var(--app-panel)];
-  overflow: hidden;
-}
-
-.doc-preview-stack {
+  @apply flex flex-col min-w-0 min-h-0 h-full overflow-hidden;
   position: relative;
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
+  container: document / inline-size;
+  background: var(--app-panel);
+  color: var(--app-text);
+  --office-accent: #285fc7;
+  --office-ink: #94b9ff;
+  --office-border: color-mix(in srgb, var(--app-text) 11%, transparent);
+  --office-tint: color-mix(in srgb, var(--office-ink) 10%, transparent);
+  --office-desktop: color-mix(in srgb, var(--ui-canvas) 70%, var(--ui-field));
 }
-
+.document-file-tab[data-office=slides] { --office-accent: #bc4c26; --office-ink: #ffa17b; }
+.document-file-tab[data-office=workbook] { --office-accent: #097653; --office-ink: #69d7b0; }
+:root[data-theme=light] .document-file-tab { --office-ink: var(--office-accent); --office-desktop: #edf0f5; }
+.document-file-tab:fullscreen { width: 100vw; height: 100dvh; }
+.doc-preview-stack, .doc-stage { @apply flex relative min-h-0 min-w-0 flex-1; }
+.doc-preview-stack { flex-direction: column; }
+.doc-stage { overflow: hidden; }
+.nav-backdrop { position: absolute; inset: 0; z-index: 11; background: #17223933; }
+.doc-stage .office-navigator.floating { position: absolute; inset: 0 auto 0 0; z-index: 12; width: min(78%, 215px); box-shadow: 6px 0 20px #16203512; }
 .doc-draft-banner {
-  position: absolute;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 8;
-  width: min(560px, calc(100% - 32px));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  @apply rounded-[var(--ui-radius-card)];
-  border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  backdrop-filter: none;
-  box-shadow: none;
+  @apply flex flex-col shrink-0 text-ui-caption;
+  order: -2;
+  border-bottom: 1px solid var(--office-border);
+  background: var(--app-panel);
+  max-height: 46%;
+  overflow: auto;
 }
-
-.doc-stale-banner {
-  position: absolute;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 9;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  @apply rounded-md;
-  border: 1px solid color-mix(in srgb, #f59e0b 42%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-  backdrop-filter: none;
-  box-shadow: none;
+.doc-draft-head, .doc-draft-actions {
+  @apply flex items-center flex-wrap;
+  padding: 6px 12px;
+  gap: 5px;
 }
-
-.doc-stale-text {
-  @apply text-ui-caption font-semibold text-[#92400e];
-}
-
-.doc-stale-btn {
-  @apply cursor-pointer;
-}
-
-.doc-draft-summary {
-  @apply text-ui-caption;
-  line-height: 1.55;
-  @apply text-muted-foreground;
-  word-break: break-word;
-}
-
-.doc-draft-loss-warning {
-  @apply text-ui-caption;
-  line-height: 1.55;
-  @apply rounded-sm;
-  padding: 7px 9px;
-  @apply text-[#b91c1c];
-  background: color-mix(in srgb, #ef4444 14%, transparent);
-  border: 1px solid color-mix(in srgb, #ef4444 30%, transparent);
-  word-break: break-word;
-}
-
-.doc-draft-changes-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 4px 11px;
-  @apply cursor-pointer;
-}
-
-.doc-draft-changes-arrow {
-  @apply text-ui-caption;
-}
-
+.doc-draft-head { background: color-mix(in srgb, var(--office-ink) 4%, var(--app-panel)); }
+.doc-draft-actions { border-top: 1px solid var(--app-border); }
+.doc-draft-head :deep(button), .doc-draft-actions :deep(button) { border-radius: 7px; }
+.doc-draft-head :deep(button > svg), .doc-draft-actions :deep(button > svg) { width: 14px; height: 14px; }
+.doc-draft-badge { @apply inline-flex items-center gap-1.5 font-semibold; color: var(--office-ink); margin-inline-end: 3px; }
+.doc-draft-meta { @apply text-muted-foreground truncate; flex: 1; }
+.doc-draft-compare { color: var(--office-ink); }
+.doc-draft-compare[aria-pressed=true], .doc-draft-changes-toggle[aria-expanded=true] { color: var(--office-ink); background: var(--office-tint); }
+.doc-apply { background: var(--office-accent); color: white; }
+.doc-apply:hover { background: color-mix(in srgb, var(--office-accent) 84%, black); }
+.doc-apply.danger { background: #b83535; }
+.doc-discard:hover { color: var(--app-danger); background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
 .doc-draft-change-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 180px;
-  overflow-y: auto;
-  padding-right: 2px;
+  @apply flex flex-col shrink-0 min-h-0 text-ui-caption;
+  width: clamp(227px, 26%, 300px);
+  background: var(--app-panel);
+  border-left: 1px solid var(--office-border);
 }
-
-.doc-draft-change-item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 5px 9px;
-  @apply cursor-pointer;
+.doc-review-heading {
+  @apply flex shrink-0 items-center gap-2 font-semibold;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--app-border);
 }
-
-.doc-draft-change-kind {
-  flex: 0 0 auto;
-  @apply text-ui-caption font-bold rounded-[var(--ui-radius-sm)];
-  padding: 1px 6px;
-}
-
-.doc-draft-change-item.insert .doc-draft-change-kind {
-  @apply text-[#065f46];
-  background: color-mix(in srgb, #10b981 18%, transparent);
-}
-
-.doc-draft-change-item.delete .doc-draft-change-kind {
-  @apply text-[#991b1b];
-  background: color-mix(in srgb, #ef4444 18%, transparent);
-}
-
-.doc-draft-change-item.modify .doc-draft-change-kind {
-  @apply text-[#92400e];
-  background: color-mix(in srgb, #f59e0b 20%, transparent);
-}
-
-.doc-draft-change-text {
-  min-width: 0;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  @apply text-ui-caption;
-  line-height: 1.5;
-  @apply text-muted-foreground;
-  word-break: break-word;
-}
-
-.doc-draft-change-truncated {
-  @apply text-ui-caption text-muted-foreground;
-  padding: 2px 4px;
-}
-
-.doc-draft-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.doc-draft-badge {
-  padding: 2px 10px;
-  @apply rounded-[999px] text-ui-caption font-bold text-(--app-text-strong); corner-shape: round;
-  background: color-mix(in srgb, var(--app-accent-soft) 62%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-accent) 30%, transparent);
-}
-
-.doc-draft-meta {
-  @apply text-muted-foreground text-ui-caption;
-}
-
-.doc-draft-error,
-.doc-draft-notice {
-  @apply text-ui-caption rounded-sm;
-  padding: 6px 9px;
-  word-break: break-all;
-}
-
-.doc-draft-error {
-  @apply text-[#b91c1c];
-  background: color-mix(in srgb, #ef4444 12%, transparent);
-}
-
-.doc-draft-notice {
-  @apply text-[#166534];
-  background: color-mix(in srgb, #22c55e 14%, transparent);
-}
-
-.doc-draft-actions {
-  display: flex;
+.doc-review-items { overflow: auto; scrollbar-width: thin; padding: 5px 8px; }
+.doc-review-items .doc-draft-change-item {
+  @apply w-full flex flex-col items-stretch text-ui-caption;
+  padding: 11px 10px;
   gap: 6px;
-  flex-wrap: wrap;
+  border-radius: 7px;
+  margin: 3px 0;
 }
-
-.doc-draft-btn {
-  @apply cursor-pointer;
+.doc-draft-change-item[aria-pressed=true] { background: var(--office-tint); box-shadow: inset 2px 0 var(--office-ink); }
+.doc-change-meta, .doc-change-body { @apply flex items-center gap-1.5 flex-wrap; line-height: 1.55; overflow-wrap: anywhere; }
+.doc-change-meta { @apply text-muted-foreground; font-size: 11px; }
+.doc-change-kind { color: var(--office-ink); font-weight: 620; }
+.doc-change-kind.insert, .doc-change-body ins { color: var(--ui-online-badge-text); text-decoration: none; }
+.doc-change-kind.delete, .doc-change-body del { color: color-mix(in srgb, var(--app-danger) 68%, var(--app-text)); }
+.doc-change-body del { text-decoration-color: currentColor; }
+.doc-draft-summary, .doc-draft-loss-warning, .doc-draft-error, .doc-draft-notice {
+  @apply text-ui-caption text-muted-foreground;
+  overflow-wrap: anywhere;
+  padding: 6px 14px;
 }
-
-.doc-draft-btn:disabled {
-  opacity: 0.5;
-  @apply cursor-default;
+.doc-draft-error, .doc-draft-loss-warning { color: var(--app-danger); background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
+.doc-stale-banner, .doc-saved {
+  @apply flex shrink-0 items-center text-ui-caption;
+  padding: 3px 12px;
+  gap: 8px;
+  color: var(--ui-online-badge-text);
+  background: color-mix(in srgb, var(--ui-online-badge-text) 8%, var(--app-panel));
+}
+.doc-saved :deep(button) { margin-left: auto; }
+.doc-stale-banner { order: -3; flex-wrap: wrap; color: var(--app-text); background: color-mix(in srgb, #f2a234 13%, var(--app-panel)); }
+@container document (max-width: 760px) {
+  .doc-stage:has(.doc-draft-change-list) { flex-direction: column; }
+  .doc-draft-change-list { width: 100%; max-height: min(36%, 200px); border: 0; border-top: 1px solid var(--office-border); }
+  .doc-review-heading { padding-block: 2px; }
+  .doc-review-items { padding-block: 0; }
+  .doc-review-items .doc-draft-change-item { flex-direction: row; gap: 12px; padding-block: 6px; }
+  .doc-change-meta { flex: none; max-width: 38%; }
+  .doc-change-meta :last-child { display: none; }
+}
+@container document (max-width: 590px) {
+  .doc-draft-meta { display: none; }
+  .doc-draft-badge { margin-right: auto; }
+  .doc-draft-head, .doc-draft-actions { padding: 5px 8px; gap: 3px; }
+  .doc-draft-head :deep(button), .doc-draft-actions :deep(button) { padding-inline: 7px; gap: 4px; }
+  .doc-discard > span { display: none; }
+}
+@container document (max-width: 387px) {
+  .doc-draft-actions :deep(button:not(.doc-discard) svg), .doc-draft-head :deep(button svg) { display: none; }
 }
 
 .doc-viewport {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 16px;
   background:
@@ -1194,134 +1277,89 @@ defineExpose({
   overflow: hidden;
 }
 
-/* Checked-in context floats above the preview as a wrapping pill row; it
-   never consumes layout space and never clips (tooltips escape it). */
-.doc-context-bar {
-  position: absolute;
-  top: 10px;
-  left: 16px;
-  right: 16px;
-  z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
-  @apply rounded-md;
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 88%, transparent);
-  backdrop-filter: none;
-  box-shadow: none;
-}
-
-.doc-context-error {
-  max-width: 100%;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-  align-self: center;
-  padding: 3px 8px;
-  @apply rounded-sm text-(--app-danger);
-  background: color-mix(in srgb, var(--app-danger) 10%, transparent);
-  @apply text-ui-caption;
-}
-
-.selection-tag-card {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-}
-
-.selection-tag {
-  display: inline-flex;
-  max-width: 240px;
-  @apply cursor-pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.tag-dot {
-  width: 8px;
-  height: 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: var(--tag-color, #3b82f6);
-  flex: 0 0 auto;
-}
-
-.tag-label {
+.document-file-tab[data-office] .doc-viewport {
   min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption font-semibold;
+  padding: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: var(--office-desktop);
+  outline: none;
+  overflow-anchor: none;
 }
+.document-file-tab[data-office] .doc-paper { border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.document-file-tab[data-office=workbook] .doc-canvas { height: 100%; }
+.document-file-tab[data-office=workbook] .doc-viewport { overflow: hidden; }
+.managed .doc-viewport { padding: 0; overflow: hidden; }
+.managed .doc-canvas { height: 100%; }
+.managed .doc-paper { border: 0; border-radius: 0; }
+.doc-viewport.snap-deck { scroll-snap-type: y mandatory; }
+.doc-viewport:focus-visible { box-shadow: inset 0 0 0 1px var(--office-ink); }
 
-.tag-remove {
-  flex: 0 0 auto;
-  @apply cursor-pointer;
+/* Keep context and draft controls clear of the document's first lines. */
+.doc-excerpts, .doc-context-error {
+  @apply shrink-0 text-ui-caption;
+  overflow: auto;
+  max-height: 22%;
+  padding: 5px 12px;
+  color: var(--app-text-muted);
+  border-top: 1px solid var(--office-border);
 }
-
-/* Hover reveals the full excerpt below the pill; click-through disabled so it
-   never steals the pointer from the pill or the preview. */
-.selection-tooltip {
-  display: none;
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: 8;
-  max-width: 400px;
-  padding: 8px 11px;
-  @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 98%, transparent);
-  box-shadow: none;
-  @apply text-foreground text-ui-caption;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  pointer-events: none;
-}
-
-.selection-tag-card:hover .selection-tooltip {
-  display: block;
-}
-
+.doc-context-error { color: var(--app-danger); }
+.doc-excerpts summary { cursor: pointer; }
+.doc-excerpts > div { display: flex; align-items: center; gap: 6px; }
+.doc-excerpts > div :deep(button:first-child) { flex: 1; min-width: 0; justify-content: start; }
+.doc-excerpts > div :deep(button:first-child span) { border-left: 2px solid var(--office-ink); padding-inline-start: 8px; }
 .doc-zoom-cluster {
+  @apply inline-flex items-center text-muted-foreground text-ui-caption tabular-nums;
   position: absolute;
   right: 14px;
   bottom: 14px;
   z-index: 5;
-  display: inline-flex;
-  align-items: center;
   gap: 2px;
   padding: 4px;
-  @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
+  border-radius: var(--ui-radius-control);
+  border: 1px solid var(--office-border);
   background: color-mix(in srgb, var(--app-panel) 90%, transparent);
-  backdrop-filter: none;
-  box-shadow: none;
 }
-
-.doc-zoom-btn,
-.doc-zoom-value {
-  min-width: 26px;
-  @apply cursor-pointer;
-  display: inline-flex;
+.office-footer {
+  position: static;
+  flex: none;
+  height: 33px;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid var(--office-border);
+  background: var(--app-panel);
+  border-radius: 0;
+  font-size: 11.5px;
+  user-select: none;
 }
-
-.doc-zoom-btn:hover,
-.doc-zoom-value:hover {
-  @apply text-(--app-text-strong);
+.doc-mode { @apply inline-flex items-center gap-1.5; margin: 0 6px; }
+.doc-mode.unsaved { color: var(--office-ink); }
+.doc-mode.unsaved::before { width: 6px; height: 6px; border-radius: 50%; background: var(--office-ink); content: ""; }
+.doc-mode.unsaved svg { display: none; }
+.doc-stats { border-left: 1px solid var(--office-border); margin-left: 4px; padding-left: 12px; line-height: 12px; }
+.doc-zoom-cluster :deep(button) { border-radius: 6px; height: 24px; }
+.doc-zoom-cluster :deep(svg) { width: 14px; height: 14px; }
+.doc-zoom-value { min-width: 43px; padding: 2px 4px; font-size: 11.5px; }
+.doc-zoom-divider { width: 1px; height: 13px; margin: 0 4px; background: var(--office-border); }
+.doc-zoom-cluster :deep(.zoom-slider) {
+  width: clamp(78px, 11cqw, 125px); height: 16px; min-height: 0; padding: 0;
+  background: transparent; appearance: none; cursor: pointer;
 }
-
-.doc-zoom-value {
-  min-width: 48px;
-  font-variant-numeric: tabular-nums;
+.zoom-slider::-webkit-slider-runnable-track { height: 3px; background: color-mix(in srgb, var(--app-text) 17%, transparent); border-radius: 2px; }
+.zoom-slider::-webkit-slider-thumb {
+  appearance: none; width: 11px; height: 11px; margin-top: -4px; background: var(--app-panel);
+  border: 1.5px solid var(--office-ink); border-radius: 50%; box-shadow: 0 1px 3px #091b3522; corner-shape: round;
 }
-
-.doc-zoom-divider {
-  width: 1px;
-  height: 16px;
-  margin: 0 3px;
-  background: color-mix(in srgb, var(--app-border) 82%, transparent);
+.zoom-slider:focus-visible { outline: 1px solid var(--office-ink); }
+@container document (max-width: 525px) {
+  .office-footer { padding-inline: 5px; gap: 0; }
+  .office-footer :deep(.zoom-slider) { display: none; }
+  .doc-viewport :deep(.office-ruler) { display: none; }
+}
+@container document (max-width: 360px) {
+  .doc-mode svg, .doc-mode + .doc-zoom-divider, .doc-stats { display: none; }
+  .office-footer :deep(button[data-size=icon-xs]) { width: 24px; }
 }
 
 .preview-state-card {

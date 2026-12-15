@@ -1,4 +1,7 @@
 import { reactive, ref, type InjectionKey } from 'vue'
+import { MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
+import { forgetOfficeTab } from './tabs/office-session'
+import { rememberTextDraft } from '../chat/blocks/text-document-model'
 import {
   createWorkspaceTabId,
   getWorkspaceTabDefinition,
@@ -15,7 +18,7 @@ import type {
   BrowserAutomationSearchResults,
   BrowserAutomationSnapshot
 } from '../../../shared/page-automation-types.js'
-import type { ActiveCodeViewContext } from '../../../shared/folder-workspace-types.js'
+import type { ActiveCodeViewContext, FolderWorkspaceFileEntry } from '../../../shared/folder-workspace-types.js'
 import type { WorkspaceTabSummary, WorkspaceTabControlResult } from '../../../shared/workspace-control-types.js'
 
 export const DEFAULT_DOCUMENT_WORKSPACE_WIDTH = 900
@@ -83,6 +86,29 @@ export interface WorkspaceTerminalSurface {
 }
 
 export const workspaceTerminalSurfaces = reactive(new Map<string, WorkspaceTerminalSurface>())
+
+// IDs belong to individual mounted editors, including deactivated KeepAlive
+// entries. A conversation switch must not clear another editor's dirty flag.
+const dirtyWorkspaceTabs = reactive(new Set<string>())
+
+export function setWorkspaceTabDirty (tabId: string, dirty: boolean): void {
+  if (!tabId) return
+  if (dirty) dirtyWorkspaceTabs.add(tabId)
+  else dirtyWorkspaceTabs.delete(tabId)
+}
+
+export function isWorkspaceTabDirty (tabId: string): boolean {
+  return dirtyWorkspaceTabs.has(tabId)
+}
+
+export function hasDirtyWorkspaceTabs (): boolean {
+  return dirtyWorkspaceTabs.size > 0
+}
+
+/** Automation cannot grant consent to discard a user's unsaved changes. */
+export function assertWorkspaceTabCanAutoClose (tabId: string): void {
+  if (isWorkspaceTabDirty(tabId)) throw new Error('This tab has unsaved changes. Ask the user to save or close it first.')
+}
 
 // ---------------------------------------------------------------------------
 // Document tab helpers (one document per tab; binding derives from the tabs)
@@ -169,6 +195,22 @@ function getFolderWorkspaceName (rootPath: string, fallback?: string | null): st
   if (normalizedFallback) return normalizedFallback
   const segments = rootPath.split(/[\\/]/).filter(Boolean)
   return segments[segments.length - 1] || rootPath
+}
+
+/** Office and PDF entries are binary to the code viewer, but open in the document workbench. */
+export function folderDocumentExtension (entry: FolderWorkspaceFileEntry): string {
+  if (entry.type !== 'file' || entry.kind !== 'binary' || entry.name.startsWith('~$')) return ''
+  return /\.(docx?|xlsx?|pptx?|pdf)$/i.exec(entry.name)?.[1].toUpperCase() ?? ''
+}
+
+/** The listing returns an absolute root (including expanded ~/ paths) and slash-separated children. */
+export function folderDocumentReference (listedRoot: string, entry: FolderWorkspaceFileEntry): ConversationDocumentReference | null {
+  if (!folderDocumentExtension(entry) || !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(listedRoot)) return null
+  const parts = entry.path.split('/')
+  if (parts.at(-1) !== entry.name || parts.some(part => !part || part === '.' || part === '..' || /[\\:\0]/.test(part))) return null
+  const separator = listedRoot.includes('\\') && !listedRoot.startsWith('/') ? '\\' : '/'
+  const root = listedRoot.replace(/[\\/]+$/, '')
+  return { filePath: root + separator + parts.join(separator), fileName: entry.name }
 }
 
 function normalizeFolderWorkspacePathKey (value?: string | null): string {
@@ -290,10 +332,17 @@ export function ensureWorkspaceTab (kind: string, payload?: Record<string, unkno
   return { tab, created: true }
 }
 
+function releaseDocumentTab (id: string): void {
+  forgetOfficeTab(id)
+  rememberTextDraft(id, '')
+}
+
 export function removeWorkspaceTab (tabId: string): WorkspaceTabInstance | null {
   const tab = workspaceStore.tabs.value.find(item => item.id === tabId) || null
   if (!tab) return null
 
+  setWorkspaceTabDirty(tab.id, false)
+  if (tab.kind === 'document') releaseDocumentTab(tab.id)
   workspaceStore.tabs.value = workspaceStore.tabs.value.filter(item => item.id !== tabId)
   // Closing the tab releases its conversation binding; hiding the panel does
   // not. Document/browser bindings live on the tab itself, so only folder
@@ -593,6 +642,8 @@ export function applyWorkspaceControlToSnapshot (
   if (request.action === 'activate') {
     state.activeTabId = target.id
   } else {
+    assertWorkspaceTabCanAutoClose(target.id)
+    if (target.kind === 'document') releaseDocumentTab(target.id)
     const index = tabs.indexOf(target)
     if (index >= 0) tabs.splice(index, 1)
     if (state.activeTabId === target.id) {
@@ -623,10 +674,22 @@ export function buildCurrentWorkspaceState (): ConversationWorkspaceState | unde
   const tabs: ConversationWorkspaceTabState[] = []
 
   const folderState = buildCurrentFolderWorkspaceState()
-  if (folderState) tabs.push({ kind: 'folder', state: { ...folderState } })
+  if (folderState && !hasWorkspaceTabKind('folder')) tabs.push({ kind: 'folder', state: { ...folderState } })
 
   for (const tab of workspaceStore.tabs.value) {
-    if (tab.kind !== 'document') continue
+    if (tab.kind === 'folder') {
+      if (folderState) tabs.push({ id: tab.id, kind: 'folder', state: { ...folderState } })
+      continue
+    }
+    if (tab.kind !== 'document') {
+      tabs.push({
+        id: tab.id,
+        kind: tab.kind,
+        ...(tab.title ? { title: tab.title } : {}),
+        ...(tab.state ? { state: tab.state } : {})
+      })
+      continue
+    }
     const documentId = typeof tab.state?.documentId === 'string' ? tab.state.documentId.trim() : ''
     if (documentId) {
       tabs.push({
@@ -651,16 +714,6 @@ export function buildCurrentWorkspaceState (): ConversationWorkspaceState | unde
         filePath,
         fileName: typeof tab.state?.fileName === 'string' ? tab.state.fileName : getDocumentFileName(filePath)
       }
-    })
-  }
-
-  for (const tab of workspaceStore.tabs.value) {
-    if (tab.kind === 'folder' || tab.kind === 'document') continue
-    tabs.push({
-      id: tab.id,
-      kind: tab.kind,
-      ...(tab.title ? { title: tab.title } : {}),
-      ...(tab.state ? { state: tab.state } : {})
     })
   }
 
@@ -689,7 +742,10 @@ export function applyWorkspaceState (
     if (!getWorkspaceTabDefinition(entry.kind)) continue
 
     if (entry.kind === 'folder') {
+      if (folderApplied) continue
       applyFolderWorkspaceState((entry.state || null) as ConversationFolderWorkspaceState | null)
+      if (!workspaceStore.folderRootPath.value) continue
+      tabs.push({ id: entry.id || createWorkspaceTabId('folder'), kind: 'folder' })
       folderApplied = true
     } else if (entry.kind === 'document') {
       const rawState = entry.state as { documentId?: unknown; fileName?: unknown; ephemeral?: unknown } | undefined
@@ -755,6 +811,7 @@ export function applyWorkspaceState (
   if (!folderApplied) resetFolderWorkspaceState()
 
   workspaceStore.tabs.value = tabs
+  syncFolderTabTitle()
 
   const restoredActiveTabId = state?.activeTabId
   workspaceStore.activeTabId.value = (restoredActiveTabId && tabs.some(tab => tab.id === restoredActiveTabId))
@@ -762,8 +819,8 @@ export function applyWorkspaceState (
     : legacyActiveTabId ?? tabs[0]?.id ?? null
 
   const restoredWidth = state?.width ?? legacy?.folderWorkspace?.width ?? legacy?.documentWorkspace?.width
-  workspaceStore.width.value = typeof restoredWidth === 'number' && Number.isFinite(restoredWidth)
-    ? Math.round(restoredWidth)
+  workspaceStore.width.value = typeof restoredWidth === 'number' && Number.isFinite(restoredWidth) && restoredWidth > 0
+    ? Math.min(MAX_WORKSPACE_WIDTH, Math.max(MIN_WORKSPACE_WIDTH, Math.round(restoredWidth)))
     : DEFAULT_WORKSPACE_WIDTH
 
   void prefetchWorkspaceDocumentTabs()
@@ -783,6 +840,7 @@ export function resetWorkspaceState (): void {
 // ---------------------------------------------------------------------------
 
 export interface WorkspaceDocumentDraft {
+  manual?: boolean
   artifactId: string
   filePath: string
   draftPath: string
@@ -837,7 +895,8 @@ export async function prefetchWorkspaceDocumentTabs (): Promise<void> {
   const filePaths = Array.from(new Set(
     getDocumentTabs()
       .map(tab => getDocumentTabFilePath(tab))
-      .filter((filePath): filePath is string => Boolean(filePath))
+      // Defer workbook indexing until the user activates the restored tab.
+      .filter((filePath): filePath is string => !!filePath && !/\.xlsx?$/i.test(filePath))
   ))
   if (filePaths.length === 0) return
 
@@ -912,7 +971,7 @@ async function buildDocumentWorkspaceContextPrompt (): Promise<string | null> {
     '- If the user asks about "the document", "the opened file", "the workbench document", or similar phrasing, treat the files below as the relevant document context.',
     '- Use `list_documents` to verify available imported artifacts when needed, then `read_document` with the matching artifact_id to inspect document content. Do not claim no document is available before checking this context and the document tools.',
     '- To modify a document at the user\'s request, ALWAYS call the `doc_draft` tool; NEVER overwrite document files directly with write tools (they are blocked and destroy embedded images).',
-    '- For docx/pptx modifications run `doc_parse` first, then call `doc_draft` with the `ops` operation list (docx_replace_text / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide) using the parse output\'s stable indices. Full-content rebuilds (blocks/slides/sheets) destroy embedded images and trigger a data-loss warning for the user — only use them when the user explicitly asks to recreate the whole file.'
+    '- For docx/pptx/xlsx modifications run `doc_parse` first, then call `doc_draft` with the `ops` operation list (docx_replace_text / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide / xlsx_set_cell with sheet name, A1 address and either typed value or formula without a leading =) using the parse output\'s stable indices. Full-content rebuilds (blocks/slides/sheets) destroy embedded images and trigger a data-loss warning for the user — only use them when the user explicitly asks to recreate the whole file.'
   ]
 
   lines.push('Current document workspace files:')

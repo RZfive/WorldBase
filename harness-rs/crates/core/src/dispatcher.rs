@@ -212,6 +212,7 @@ pub async fn dispatch(
 
         DOC_PARSE => doc_parse(hub, params),
         DOC_WRITE => doc_write(hub, params),
+        DOC_REWRITE => crate::document_rewrite::rewrite(hub, params).await,
         DOC_IMPORT => doc_import(hub, params),
         DOC_LIST => doc_list(hub, params),
         DOC_GET => doc_get(hub, params),
@@ -220,6 +221,7 @@ pub async fn dispatch(
         DOC_OPEN_ORIGINAL => doc_open_original(hub, params).await,
         DOC_REMOVE => doc_remove(hub, params),
         DOC_EDIT_SOURCE => doc_edit_source(hub, params),
+        DOC_DRAFT_STAGE_EDITS => doc_draft_stage_edits(hub, params),
         DOC_DRAFT_APPLY => doc_draft_apply(hub, params),
         DOC_DRAFT_SAVE_AS => doc_draft_save_as(hub, params),
         DOC_DRAFT_DISCARD => doc_draft_discard(hub, params),
@@ -4518,14 +4520,30 @@ fn doc_edit_source(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
     worldbase_tools::document_artifacts::edit_source_state(&hub.workspace, id).map_err(internal)
 }
 
+fn doc_draft_stage_edits(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let file_path = required_string_param(&params, &["filePath"], "filePath")?;
+    let source = resolve_document_import_path(hub, file_path)?;
+    let sha = required_string_param(&params, &["sourceSha256"], "sourceSha256")?;
+    let ops = worldbase_tools::document::office_ops_from_input(&params).map_err(internal)?;
+    worldbase_tools::document_artifacts::stage_office_edits_checked(
+        &hub.workspace,
+        &source.to_string_lossy(),
+        sha,
+        ops,
+        optional_string_value(&params, &["previousDraftPath"])?,
+    )
+    .map_err(internal)
+}
+
 fn doc_draft_apply(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let id = document_id_param(&params)?;
     let expected_sha =
         optional_string_param_strict(&params, &["sourceSha256", "source_sha256"], "sourceSha256")?;
-    worldbase_tools::document_artifacts::apply_document_draft(
+    worldbase_tools::document_artifacts::apply_document_draft_checked(
         &hub.workspace,
         id,
         expected_sha.as_deref(),
+        params.get("draftPath").and_then(Value::as_str),
     )
     .map_err(internal)
 }
@@ -4539,14 +4557,24 @@ fn doc_draft_save_as(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
     } else {
         hub.workspace.join(target_path)
     };
-    worldbase_tools::document_artifacts::save_document_draft_as(&hub.workspace, id, &resolved)
-        .map_err(internal)
+    worldbase_tools::document_artifacts::save_document_draft_as_checked(
+        &hub.workspace,
+        id,
+        &resolved,
+        params.get("draftPath").and_then(Value::as_str),
+        params.get("noClobber").and_then(Value::as_bool).unwrap_or(false),
+    )
+    .map_err(internal)
 }
 
 fn doc_draft_discard(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let id = document_id_param(&params)?;
-    worldbase_tools::document_artifacts::discard_document_draft(&hub.workspace, id)
-        .map_err(internal)
+    worldbase_tools::document_artifacts::discard_document_draft_checked(
+        &hub.workspace,
+        id,
+        params.get("draftPath").and_then(Value::as_str),
+    )
+    .map_err(internal)
 }
 
 fn doc_draft_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
@@ -4632,6 +4660,8 @@ fn doc_write(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let path = required_string_param(&params, &["path"], "path")?;
     let kind = required_string_param(&params, &["kind"], "kind")?;
     let full = resolve_document_write_path(hub, path)?;
+    worldbase_tools::document_artifacts::ensure_document_write_allowed(&hub.workspace, &full)
+        .map_err(|error| params_err(error.to_string()))?;
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(internal)?;
     }
@@ -4650,14 +4680,14 @@ fn doc_write(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
             worldbase_docs::edit::write_docx(&full, &blocks).map_err(internal)?;
         }
         "xlsx" => {
-            let sheet_name =
-                doc_optional_string_alias(&params, &["sheet_name", "sheetName"], "sheet_name")?
-                    .unwrap_or_else(|| "Sheet1".to_string());
-            let sheets = vec![worldbase_docs::edit::Sheet {
-                name: sheet_name,
-                rows: doc_rows(&params, "rows")?,
-            }];
-            worldbase_docs::edit::write_xlsx(&full, &sheets).map_err(internal)?;
+            let sheets = worldbase_tools::document::sheets_from_input(&params)
+                .map_err(|error| params_err(error.to_string()))?;
+            worldbase_docs::edit::write_typed_xlsx(&full, &sheets).map_err(internal)?;
+        }
+        "pptx" => {
+            let slides = worldbase_tools::document::slides_from_input(&params)
+                .map_err(|error| params_err(error.to_string()))?;
+            worldbase_docs::edit::write_pptx(&full, &slides).map_err(internal)?;
         }
         other => return Err(params_err(format!("unsupported kind: {other}"))),
     }
@@ -4670,26 +4700,6 @@ fn cell(v: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
-}
-
-fn doc_optional_string_alias(
-    params: &Value,
-    aliases: &[&str],
-    label: &str,
-) -> Result<Option<String>, ErrorObject> {
-    let Some((key, value)) = aliases
-        .iter()
-        .find_map(|key| params.get(*key).map(|value| (*key, value)))
-    else {
-        return Ok(None);
-    };
-    let value = value
-        .as_str()
-        .ok_or_else(|| params_err(format!("{key} must be a string")))?;
-    if value.trim().is_empty() {
-        return Err(params_err(format!("{label} must not be empty")));
-    }
-    Ok(Some(value.to_string()))
 }
 
 fn doc_string_array(params: &Value, key: &str) -> Result<Vec<String>, ErrorObject> {

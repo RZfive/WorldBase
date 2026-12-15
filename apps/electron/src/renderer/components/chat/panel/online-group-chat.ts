@@ -523,7 +523,16 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     const images = pendingImages.value.map(image => ({...image}))
     const attachments = pendingFiles.value.map(file => ({...file}))
     if (!text && !images.length && !attachments.length) return false
-    if(images.length+attachments.length>5) {uploadFeedback.value=t('onlineGroups.fileLimit');return false}
+    // Peer chat must transfer actual bytes. Never expose local reference paths
+    // or send a text excerpt in place of the original binary attachment.
+    if (images.length + attachments.length > 5 || attachments.some(file => file.mode === 'reference')) {
+      uploadFeedback.value = t('onlineGroups.fileLimit')
+      return false
+    }
+    if (attachments.some(file => file.mode === 'excerpt' && !isAbsolutePath(file.filePath))) {
+      uploadFeedback.value = t('mainDialog.attachmentUseLocalFile')
+      return false
+    }
     const id = crypto.randomUUID()
     const reply = onlineReply.value
     const now = new Date().toISOString()

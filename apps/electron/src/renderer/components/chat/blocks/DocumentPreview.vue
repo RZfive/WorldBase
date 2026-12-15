@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiIconText from '../../ui/icon/UiIconText.vue'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 interface DocumentNode {
@@ -28,12 +28,7 @@ const props = defineProps<{
   selections: SelectionRegion[]
 }>()
 
-const emit = defineEmits<{
-  (e: 'highlightSelection', payload: { nodeIds: string[]; text: string }): void
-}>()
-
 const { t } = useI18n()
-const previewRoot = ref<HTMLElement | null>(null)
 
 const nodeSelectionMap = computed(() => {
   const map = new Map<string, { color: string; label: string; regionId: string }>()
@@ -93,48 +88,10 @@ function getSheetHeaderLabel (header: string, index: number): string {
   return header || t('chatUi.excelColumnFallback', { index: index + 1 })
 }
 
-function isSelectionInsidePreview (selection: Selection): boolean {
-  const root = previewRoot.value
-  const { anchorNode, focusNode } = selection
-  return !!root && !!anchorNode && !!focusNode && root.contains(anchorNode) && root.contains(focusNode)
-}
-
-function collectSelectedNodeIds (range: Range): string[] {
-  const root = previewRoot.value
-  if (!root) return []
-
-  const nodeIds = new Set<string>()
-  for (const element of root.querySelectorAll<HTMLElement>('[data-node-id]')) {
-    try {
-      if (!range.intersectsNode(element)) continue
-      const nodeId = element.dataset.nodeId
-      if (nodeId) nodeIds.add(nodeId)
-    } catch {
-      // Detached nodes can throw during range intersection checks.
-    }
-  }
-
-  return Array.from(nodeIds)
-}
-
-function handleTextSelection () {
-  const selection = window.getSelection()
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return
-  if (!isSelectionInsidePreview(selection)) return
-
-  const text = selection.toString().replace(/\s+/g, ' ').trim()
-  if (!text) return
-
-  const nodeIds = collectSelectedNodeIds(selection.getRangeAt(0))
-  if (nodeIds.length === 0) return
-
-  emit('highlightSelection', { nodeIds, text })
-  selection.removeAllRanges()
-}
 </script>
 
 <template>
-  <div ref="previewRoot" class="document-preview" @mouseup="handleTextSelection" @keyup="handleTextSelection">
+  <div class="document-preview">
     <div class="document-nodes">
       <template v-for="node in nodes" :key="node.id">
         <template v-if="isExcelSheet(node)">

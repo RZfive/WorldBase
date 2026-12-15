@@ -38,8 +38,8 @@ function registerSurface (): void {
   if (disposed) return
   browserSurfaces.set(props.tab.id, {
     kind: 'browser',
-    url: initialUrl,
-    title: initialTitle || initialUrl,
+    url: String(props.tab.state?.url || initialUrl),
+    title: props.tab.title || initialTitle || initialUrl,
     handle: browserRef.value
   })
 }
@@ -50,6 +50,7 @@ function handleStateChange (payload: BrowserAppStatePayload): void {
   if (!props.tab.state) props.tab.state = {}
   props.tab.state.url = payload.url
   props.tab.title = payload.title || payload.url || props.tab.id
+  props.tab.state.title = props.tab.title
   browserSurfaces.set(props.tab.id, {
     kind: 'browser',
     url: payload.url,
@@ -78,12 +79,7 @@ async function reload (): Promise<void> {
 }
 
 async function copyUrl (): Promise<void> {
-  const url = (props.tab.state?.url as string | undefined) || initialUrl
-  try {
-    await navigator.clipboard.writeText(url)
-  } catch {
-    // Clipboard writes can fail without permissions; the action is best-effort.
-  }
+  await browserRef.value?.copyUrl()
 }
 
 /** Parks the captured page content and appends a `[[web:]]` tag to the composer. */

@@ -4,12 +4,13 @@
  */
 
 /** Supported document file types. */
-export type DocumentFileType = 'pdf' | 'xlsx' | 'docx' | 'pptx' | 'md' | 'image' | 'unknown'
+export type DocumentFileType = 'pdf' | 'xlsx' | 'docx' | 'pptx' | 'md' | 'txt' | 'csv' | 'tsv' | 'image' | 'unknown'
 
 /** Real preview strategy attached to an imported document. */
 export interface DocumentRenderPreview {
   /** Whether the renderer should use a PDF preview, generated HTML, the chat Markdown pipeline, or structured DOM. */
-  kind: 'pdf' | 'html' | 'markdown' | 'image' | 'structured'
+  kind: 'pdf' | 'html' | 'markdown' | 'image' | 'structured' | 'workbook'
+  sheets?: import('../../shared/workbook-page.js').WorkbookSheet[]
   /** How the preview asset was produced. */
   source: 'original' | 'generated' | 'fallback'
   /** Whether the preferred preview path is currently available. */
@@ -58,6 +59,8 @@ export interface DocumentArtifact {
   fileType: DocumentFileType
   /** Flat text representation (for backward compat and AI prompt injection). */
   plainText: string
+  excerptOnly?: boolean
+  sourceSha256?: string
   /** Structured node tree – preserves document hierarchy for preview rendering. */
   nodes: DocumentNode[]
   /** Real preview metadata used by the renderer host. */

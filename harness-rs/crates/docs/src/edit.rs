@@ -5,6 +5,7 @@
 //!
 //! 复杂模板编辑仍由桌面侧注入；本层提供跨端基础文本 Office 生成。
 
+use crate::ops::CellValue;
 use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::Path;
@@ -18,9 +19,9 @@ pub enum DocBlock {
 }
 
 #[derive(Debug, Clone)]
-pub struct Sheet {
+pub struct Sheet<T = String> {
     pub name: String,
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<T>>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +91,37 @@ pub fn write_docx(path: &Path, blocks: &[DocBlock]) -> Result<()> {
 }
 
 pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
+    write_workbook(path, sheets, |text, row, col| {
+        CellValue::Text(text.clone()).new_cell_xml(row, col)
+    })
+}
+
+/// Keep JSON booleans and numbers typed without coercing literal strings
+/// (including account codes and strings beginning with '=') into formulas.
+pub fn write_typed_xlsx(path: &Path, sheets: &[Sheet<CellValue>]) -> Result<()> {
+    write_workbook(path, sheets, CellValue::new_cell_xml)
+}
+
+fn write_workbook<T>(
+    path: &Path,
+    sheets: &[Sheet<T>],
+    cell_xml: fn(&T, u32, u32) -> Result<String>,
+) -> Result<()> {
+    anyhow::ensure!(!sheets.is_empty(), "工作簿至少需要一个工作表");
+    let mut names = std::collections::HashSet::new();
+    for sheet in sheets {
+        let name = &sheet.name;
+        anyhow::ensure!(
+            !name.trim().is_empty()
+                && name.encode_utf16().count() <= 31
+                && !name.contains([':', '/', '\\', '?', '*', '[', ']'])
+                && !name.starts_with('\'')
+                && !name.ends_with('\'')
+                && !name.chars().any(char::is_control)
+                && names.insert(name.to_lowercase()),
+            "工作表名称无效或重复: {name}"
+        );
+    }
     let mut sheets_xml = String::new();
     let mut sheet_files = String::new();
     for (i, sheet) in sheets.iter().enumerate() {
@@ -97,12 +129,7 @@ pub fn write_xlsx(path: &Path, sheets: &[Sheet]) -> Result<()> {
         for (r, row) in sheet.rows.iter().enumerate() {
             let mut cells = String::new();
             for (c, cell) in row.iter().enumerate() {
-                let col = column_name(c)?;
-                cells.push_str(&format!(
-                    "<c r=\"{col}{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-                    r + 1,
-                    xml_escape(cell)
-                ));
+                cells.push_str(&cell_xml(cell, (r + 1) as u32, (c + 1) as u32)?);
             }
             rows_xml.push_str(&format!("<row r=\"{}\">{cells}</row>", r + 1));
         }
@@ -264,9 +291,11 @@ pub(crate) fn text_shape(
     text: &str,
     size: u32,
 ) -> String {
+    // DrawingML requires at least one a:p even when the text box is empty.
     let paragraphs = text
-        .lines()
+        .split('\n')
         .map(|line| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
             format!(
                 "<a:p><a:r><a:rPr lang=\"en-US\" sz=\"{size}\"/><a:t>{}</a:t></a:r><a:endParaRPr lang=\"en-US\" sz=\"{size}\"/></a:p>",
                 xml_escape(line)
@@ -278,7 +307,7 @@ pub(crate) fn text_shape(
     )
 }
 
-fn column_name(mut col: usize) -> Result<String> {
+pub(crate) fn column_name(mut col: usize) -> Result<String> {
     let mut out = Vec::new();
     loop {
         out.push(b'A' + (col % 26) as u8);

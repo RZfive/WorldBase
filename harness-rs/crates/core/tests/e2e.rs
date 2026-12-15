@@ -4186,6 +4186,200 @@ async fn workspace_memory_catalog_crud_and_compaction_via_dispatcher() {
 }
 
 #[tokio::test]
+async fn doc_manual_resume_survives_duplicate_import_and_loss_of_source() {
+    use serde_json::json;
+    use worldbase_protocol::method::*;
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let call = |method, args| dispatch(&hub, &ctx, method, args);
+    let name = "book.xlsx";
+    let source = hub.workspace.join(name);
+    call(
+        DOC_WRITE,
+        json!({"path":name,"kind":"xlsx","rows":[["original"]]}),
+    )
+    .await
+    .unwrap();
+    let read = call(DOC_PARSE, json!({"path":name})).await.unwrap();
+    let state = call(DOC_EDIT_SOURCE, json!({"artifactId":read["artifactId"]}))
+        .await
+        .unwrap();
+    let lookup = json!({"filePath":name});
+    let mut request = json!({
+        "filePath": name, "sourceSha256": state["sha256"],
+        "ops":[{"op":"xlsx_set_cell","sheet":"Sheet1","address":"A1","value":"first"}]
+    });
+    let first = call(DOC_DRAFT_STAGE_EDITS, request.clone()).await.unwrap();
+    let old = std::path::Path::new(first["draftPath"].as_str().unwrap());
+    let original = std::fs::read(&source).unwrap();
+    let first_bytes = std::fs::read(old).unwrap();
+
+    let mirror = call(DOC_PARSE, json!({"path":name})).await.unwrap();
+    assert_ne!(first["artifactId"], mirror["artifactId"]);
+    assert!(call(DOC_DRAFT_STAGE_EDITS, request.clone())
+        .await
+        .unwrap_err()
+        .message
+        .contains("draftConflict"));
+    request["previousDraftPath"] = first["draftPath"].clone();
+    request["ops"][0]["value"] = json!("second");
+    let mut invalid = request.clone();
+    invalid["ops"][0]["address"] = json!("A0");
+    assert!(call(DOC_DRAFT_STAGE_EDITS, invalid).await.is_err());
+    assert_eq!(std::fs::read(old).unwrap(), first_bytes);
+    assert_eq!(
+        call(DOC_DRAFT_GET, lookup.clone()).await.unwrap()["draftPath"],
+        first["draftPath"]
+    );
+
+    // A changed file cannot be used for restaging, even with the new hash.
+    std::fs::write(&source, b"external edit").unwrap();
+    assert!(call(DOC_DRAFT_STAGE_EDITS, request.clone())
+        .await
+        .unwrap_err()
+        .message
+        .contains("draftSourceChanged"));
+    let changed = call(DOC_EDIT_SOURCE, json!({"artifactId":mirror["artifactId"]}))
+        .await
+        .unwrap();
+    let mut rebased = request.clone();
+    rebased["sourceSha256"] = changed["sha256"].clone();
+    assert!(call(DOC_DRAFT_STAGE_EDITS, rebased)
+        .await
+        .unwrap_err()
+        .message
+        .contains("draftSourceChanged"));
+    std::fs::write(&source, &original).unwrap();
+    let current = call(DOC_DRAFT_STAGE_EDITS, request.clone()).await.unwrap();
+    assert_eq!(current["artifactId"], first["artifactId"]);
+    assert_ne!(current["draftPath"], first["draftPath"]);
+    assert!(!old.exists());
+    assert!(call(DOC_DRAFT_STAGE_EDITS, request.clone())
+        .await
+        .unwrap_err()
+        .message
+        .contains("draftConflict"));
+
+    let moved = hub.workspace.join("moved.xlsx");
+    std::fs::rename(&source, &moved).unwrap();
+    let restored = call(DOC_DRAFT_GET, lookup.clone()).await.unwrap();
+    assert_eq!(restored["draftPath"], current["draftPath"]);
+    let mut decision =
+        json!({"artifactId": restored["artifactId"], "draftPath": restored["draftPath"]});
+    assert!(call(DOC_DRAFT_APPLY, decision.clone()).await.is_err());
+    decision["targetPath"] = json!("recovered.xlsx");
+    let result = call(DOC_DRAFT_SAVE_AS, decision).await.unwrap();
+    assert!(result["artifact"]["plainText"]
+        .as_str()
+        .unwrap()
+        .contains("second"));
+    assert!(call(DOC_DRAFT_GET, lookup).await.unwrap().is_null());
+    assert_eq!(std::fs::read(&moved).unwrap(), original);
+    std::fs::rename(&moved, &source).unwrap();
+    request["previousDraftPath"] = current["draftPath"].clone();
+    assert!(call(DOC_DRAFT_STAGE_EDITS, request)
+        .await
+        .unwrap_err()
+        .message
+        .contains("draftConflict"));
+}
+
+#[tokio::test]
+async fn doc_manual_edits_check_versions_restore_and_save_a_copy_after_conflict() {
+    use serde_json::json;
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    for (name, body, op) in [
+        (
+            "brief.docx",
+            json!({"kind":"docx","blocks":[{"text":"Old"}]}),
+            json!({"op":"docx_replace_text","paragraphIndex":0,"expectBefore":"Old","afterText":"Revised"}),
+        ),
+        (
+            "slides.pptx",
+            json!({"kind":"pptx","slides":[{"title":"Old","content":["a"]}]}),
+            json!({"op":"pptx_replace_text","slide":1,"paragraphIndex":0,"expectBefore":"Old","afterText":"Revised"}),
+        ),
+        (
+            "data.xlsx",
+            json!({"kind":"xlsx","rows":[["Old"]]}),
+            json!({"op":"xlsx_set_cell","sheet":"Sheet1","address":"A1","value":"Revised"}),
+        ),
+    ] {
+        let mut write = body;
+        write["path"] = json!(name);
+        dispatch(&hub, &ctx, method::DOC_WRITE, write)
+            .await
+            .unwrap();
+        let source = hub.workspace.join(name);
+        let read = dispatch(&hub, &ctx, method::DOC_PARSE, json!({"path":name}))
+            .await
+            .unwrap();
+        let version = dispatch(
+            &hub,
+            &ctx,
+            method::DOC_EDIT_SOURCE,
+            json!({"artifactId":read["artifactId"]}),
+        )
+        .await
+        .unwrap();
+        let mut params = json!({"filePath":name,"sourceSha256":"stale","ops":[op]});
+        let stage = method::DOC_DRAFT_STAGE_EDITS;
+        let err = dispatch(&hub, &ctx, stage, params.clone())
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("draftSourceChanged"));
+        params["sourceSha256"] = version["sha256"].clone();
+        let draft = dispatch(&hub, &ctx, stage, params.clone()).await.unwrap();
+        assert_eq!(draft["manual"], true);
+        assert_eq!(draft["changes"]["counts"]["modified"], 1);
+        assert!(dispatch(&hub, &ctx, stage, params)
+            .await
+            .unwrap_err()
+            .message
+            .contains("draftConflict"));
+        let restored = dispatch(&hub, &ctx, method::DOC_DRAFT_GET, json!({"filePath":name}))
+            .await
+            .unwrap();
+        assert_eq!(restored["manual"], true);
+        assert_eq!(restored["draftPath"], draft["draftPath"]);
+        let stale = json!({"artifactId":draft["artifactId"],"draftPath":"other","targetPath":"copy.docx"});
+        for method in [method::DOC_DRAFT_APPLY, method::DOC_DRAFT_DISCARD, method::DOC_DRAFT_SAVE_AS] {
+            assert!(dispatch(&hub, &ctx, method, stale.clone()).await.unwrap_err().message.contains("draftConflict"));
+        }
+        std::fs::write(&source, "external change").unwrap();
+        let apply = json!({"artifactId":draft["artifactId"],"sourceSha256":version["sha256"]});
+        assert!(dispatch(&hub, &ctx, method::DOC_DRAFT_APPLY, apply)
+            .await
+            .unwrap_err()
+            .message
+            .contains("draftSourceChanged"));
+        let mut save = json!({"artifactId":draft["artifactId"], "targetPath":name});
+        assert!(
+            dispatch(&hub, &ctx, method::DOC_DRAFT_SAVE_AS, save.clone())
+                .await
+                .is_err()
+        );
+        save["targetPath"] = json!(format!("copy-{name}"));
+        let copy = hub.workspace.join(format!("copy-{name}"));
+        std::fs::write(&copy, "existing").unwrap();
+        save["noClobber"] = json!(true);
+        assert!(dispatch(&hub, &ctx, method::DOC_DRAFT_SAVE_AS, save.clone()).await.is_err());
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "existing");
+        save["noClobber"] = json!(false);
+        save["draftPath"] = draft["draftPath"].clone();
+        let result = dispatch(&hub, &ctx, method::DOC_DRAFT_SAVE_AS, save)
+            .await
+            .unwrap();
+        assert!(result["artifact"]["plainText"]
+            .as_str()
+            .unwrap()
+            .contains("Revised"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "external change");
+    }
+}
+
+#[tokio::test]
 async fn doc_roundtrip_via_dispatcher() {
     let hub = test_hub(vec![]).await;
     let ctx = ConnectionContext::new(Capabilities::desktop());
@@ -4216,6 +4410,39 @@ async fn doc_roundtrip_via_dispatcher() {
     .unwrap();
     assert_eq!(parsed["kind"], "docx");
     assert!(parsed["text"].as_str().unwrap().contains("Rust harness"));
+}
+
+#[tokio::test]
+async fn doc_write_dispatcher_creates_typed_workbooks_and_decks_without_overwriting() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let workbook = serde_json::json!({
+        "kind": "xlsx", "path": "totals.xlsx", "rows": [["001", 0, 2.5, false]]
+    });
+    let deck = serde_json::json!({
+        "kind": "pptx", "path": "report.pptx",
+        "slides": [{"title": "Overview", "content": ["First", "Second"]}]
+    });
+    for input in [workbook, deck] {
+        dispatch(&hub, &ctx, method::DOC_WRITE, input.clone())
+            .await
+            .unwrap();
+        let error = dispatch(&hub, &ctx, method::DOC_WRITE, input.clone())
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("doc_draft"));
+        let parsed = dispatch(&hub, &ctx, method::DOC_PARSE, input.clone())
+            .await
+            .unwrap();
+        if input["kind"] == "xlsx" {
+            assert_eq!(parsed["sheets"][0]["rows"], input["rows"]);
+        } else {
+            assert_eq!(
+                parsed["items"][0]["paragraphs"],
+                serde_json::json!(["Overview", "First", "Second"])
+            );
+        }
+    }
 }
 
 #[tokio::test]

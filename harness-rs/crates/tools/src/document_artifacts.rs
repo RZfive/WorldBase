@@ -1105,7 +1105,7 @@ pub fn edit_source_state(workspace: &Path, id: &str) -> Result<Value> {
 pub enum DraftContent {
     Text { kind: &'static str, body: String },
     Docx(Vec<worldbase_docs::edit::DocBlock>),
-    Xlsx(Vec<worldbase_docs::edit::Sheet>),
+    Xlsx(Vec<worldbase_docs::edit::Sheet<worldbase_docs::ops::CellValue>>),
     Pptx(Vec<worldbase_docs::edit::Slide>),
     OfficeOps(Vec<worldbase_docs::ops::OfficeOp>),
 }
@@ -1244,6 +1244,61 @@ fn draft_record_value(workspace: &Path, artifact: &DocumentArtifact) -> Value {
     value
 }
 
+// Serialize staging and decisions so a pending manual revision cannot be
+// replaced by a concurrent agent request between the check and the write.
+static DRAFT_WRITE: Mutex<()> = Mutex::new(());
+
+pub fn stage_office_edits(
+    workspace: &Path,
+    file_path: &str,
+    source_sha256: &str,
+    ops: Vec<worldbase_docs::ops::OfficeOp>,
+) -> Result<Value> {
+    stage_office_edits_checked(workspace, file_path, source_sha256, ops, None)
+}
+
+pub fn stage_office_edits_checked(
+    workspace: &Path,
+    file_path: &str,
+    source_sha256: &str,
+    ops: Vec<worldbase_docs::ops::OfficeOp>,
+    previous_draft_path: Option<&str>,
+) -> Result<Value> {
+    use worldbase_docs::ops::OfficeOp::*;
+    anyhow::ensure!(
+        !ops.is_empty() && ops.len() <= 2000,
+        "一次可提交 1 至 2000 项修改"
+    );
+    anyhow::ensure!(
+        ops.iter().all(|op| matches!(
+            op,
+            DocxReplaceText { .. }
+                | DocxInsertParagraphAfter { .. }
+                | PptxReplaceText { .. }
+                | PptxInsertSlideAfter { .. }
+                | XlsxSetCell { .. }
+        )),
+        "不支持此手动编辑操作"
+    );
+    let extension = Path::new(file_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("");
+    anyhow::ensure!(
+        extension.eq_ignore_ascii_case(ops[0].family()),
+        "手动编辑只支持对应的 OOXML 文件"
+    );
+    stage_draft(
+        workspace,
+        None,
+        Some(file_path),
+        DraftContent::OfficeOps(ops),
+        None,
+        Some(source_sha256),
+        previous_draft_path,
+    )
+}
+
 /// Author a full draft rewrite of a document.  Writes the draft bytes below
 /// `.worldbase/document-drafts/`, prunes older drafts of the same artifact,
 /// fingerprints the source file, and records the pending draft on the
@@ -1258,7 +1313,50 @@ pub fn stage_document_draft(
     content: DraftContent,
     summary: Option<String>,
 ) -> Result<Value> {
-    let mut artifact = resolve_artifact_for_draft(workspace, artifact_id, file_path)?;
+    stage_draft(
+        workspace,
+        artifact_id,
+        file_path,
+        content,
+        summary,
+        None,
+        None,
+    )
+}
+
+fn stage_draft(
+    workspace: &Path,
+    artifact_id: Option<&str>,
+    file_path: Option<&str>,
+    content: DraftContent,
+    summary: Option<String>,
+    manual_sha: Option<&str>,
+    previous_draft_path: Option<&str>,
+) -> Result<Value> {
+    let _guard = DRAFT_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    // A newer Electron mirror of the source may have no draft. Resume on
+    // the record that owns this exact revision, never on the newest mirror.
+    let mut artifact = if let Some(previous) = previous_draft_path {
+        let owner = pending_draft_artifact(workspace, file_path.context("缺少源文件路径")?)?
+            .context("draftConflict: 原修改稿已失效，请重新载入")?;
+        let pending = owner
+            .draft
+            .as_ref()
+            .context("draftConflict: 原修改稿已失效")?;
+        anyhow::ensure!(
+            pending["manual"] == true
+                && pending["path"].as_str() == Some(previous)
+                && Path::new(previous).is_file(),
+            "draftConflict: 修改稿已更新，请重新预览后再操作"
+        );
+        anyhow::ensure!(
+            manual_sha.is_some() && pending["sourceSha256"].as_str() == manual_sha,
+            "draftSourceChanged: 修改稿与源文件版本不一致，请另存为副本"
+        );
+        owner
+    } else {
+        resolve_artifact_for_draft(workspace, artifact_id, file_path)?
+    };
     if is_virtual_artifact(&artifact) {
         anyhow::bail!("虚拟文档没有源文件，无法生成修改草稿");
     }
@@ -1266,6 +1364,24 @@ pub fn stage_document_draft(
     anyhow::ensure!(source.is_file(), "文档源文件不存在: {}", source.display());
     if let Err(message) = artifact_type_matches_draft(&artifact.file_type, &content) {
         return Err(message);
+    }
+
+    let source_sha256 = file_sha256(&source)?;
+    if let Some(expected) = manual_sha {
+        anyhow::ensure!(
+            expected == source_sha256,
+            "draftSourceChanged: 文件已更改，请重新载入后再编辑"
+        );
+    }
+    if previous_draft_path.is_none() {
+        if let Some(owner) = pending_draft_artifact(workspace, &source.to_string_lossy())? {
+            anyhow::ensure!(
+                manual_sha.is_none()
+                    && !owner.draft.as_ref().is_some_and(|v| v["manual"] == true)
+                    && owner.id == artifact.id,
+                "draftConflict: 请先处理已有的修改稿"
+            );
+        }
     }
 
     let draft_extension = match &content {
@@ -1290,18 +1406,14 @@ pub fn stage_document_draft(
     std::fs::create_dir_all(&directory)
         .with_context(|| format!("create document draft directory {}", directory.display()))?;
 
-    // One live draft per artifact: prune earlier draft files before writing.
-    let draft_prefix = format!("{}-", artifact.id);
-    if let Ok(entries) = std::fs::read_dir(&directory) {
-        for entry in entries.filter_map(|entry| entry.ok()) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with(&draft_prefix) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-
+    // Keep the previous draft until the replacement and its record are durable.
+    let previous_path = artifact
+        .draft
+        .as_ref()
+        .and_then(|v| v["path"].as_str())
+        .map(PathBuf::from);
     let draft_path = unique_draft_path(&directory, &artifact.id, draft_extension);
+    let mut pending_file = tempfile::TempPath::try_from_path(&draft_path)?;
 
     // Fidelity-preserving path: copy the source package and apply ops, so
     // media/untouched styling survive verbatim.
@@ -1312,7 +1424,9 @@ pub fn stage_document_draft(
         match &content {
             DraftContent::Text { body, .. } => worldbase_docs::edit::write_text(&draft_path, body)?,
             DraftContent::Docx(blocks) => worldbase_docs::edit::write_docx(&draft_path, blocks)?,
-            DraftContent::Xlsx(sheets) => worldbase_docs::edit::write_xlsx(&draft_path, sheets)?,
+            DraftContent::Xlsx(sheets) => {
+                worldbase_docs::edit::write_typed_xlsx(&draft_path, sheets)?
+            }
             DraftContent::Pptx(slides) => worldbase_docs::edit::write_pptx(&draft_path, slides)?,
             DraftContent::OfficeOps(_) => unreachable!("ops handled above"),
         }
@@ -1321,7 +1435,12 @@ pub fn stage_document_draft(
     // Change list: op-derived when available (exact), otherwise computed by
     // diffing the source parse against the draft parse.
     let changes = match &content {
-        DraftContent::OfficeOps(ops) => changes_from_ops(ops),
+        DraftContent::OfficeOps(ops) if draft_extension == "xlsx" => {
+            // Desktop mirrors don't carry a calamine parse, and even a
+            // previous native import may predate an external update.
+            changes_from_ops(ops, &worldbase_docs::parse_file(&source)?)
+        }
+        DraftContent::OfficeOps(ops) => changes_from_ops(ops, &artifact.parsed),
         _ => {
             let draft_parsed = worldbase_docs::parse_file(&draft_path)?;
             let draft_text = draft_parsed
@@ -1338,19 +1457,21 @@ pub fn stage_document_draft(
         }
     };
 
-    // A full-content rebuild drops every media part of the source package;
-    // surface that to the user before they overwrite the original.
+    // Full rebuilds also drop charts, formulas and styles in files without images.
     let data_loss_risk = match &content {
         DraftContent::OfficeOps(_) | DraftContent::Text { .. } => None,
-        _ => match worldbase_docs::ops::count_media_parts(&source) {
-            Ok(count) if count > 0 => Some(json!({ "mediaCount": count })),
-            _ => None,
-        },
+        _ => Some(json!({
+            "mediaCount": worldbase_docs::ops::count_media_parts(&source).unwrap_or_default()
+        })),
     };
 
-    let source_sha256 = file_sha256(&source)?;
+    if file_sha256(&source)? != source_sha256 {
+        let _ = std::fs::remove_file(&draft_path);
+        anyhow::bail!("draftSourceChanged: 生成草稿时文件发生变化，请重新载入");
+    }
     let mut record = json!({
         "path": draft_path.to_string_lossy(),
+        "manual": manual_sha.is_some(),
         "fileType": draft_extension,
         "sourceSha256": source_sha256,
         "createdAt": worldbase_protocol::event::now_rfc3339(),
@@ -1366,11 +1487,19 @@ pub fn stage_document_draft(
     }
     artifact.draft = Some(record.clone());
     write_artifact(workspace, &artifact)?;
+    // The file was created by the document writer. Disarm the rollback
+    // guard without another fallible filesystem operation after publication.
+    pending_file.disable_cleanup(true);
+    if let Some(previous) = previous_path.filter(|path| path.parent() == Some(directory.as_path()))
+    {
+        let _ = std::fs::remove_file(previous);
+    }
 
     Ok(json!({
         "artifactId": artifact.id,
         "filePath": artifact.file_path,
         "draftPath": draft_path.to_string_lossy(),
+        "manual": manual_sha.is_some(),
         "fileType": draft_extension,
         "sourceSha256": source_sha256,
         "createdAt": record.get("createdAt").cloned().unwrap_or(Value::Null),
@@ -1712,14 +1841,36 @@ fn truncate_change_text(text: &str) -> String {
 }
 
 /// Op-derived change record: exact by construction (no diffing needed).
-fn changes_from_ops(ops: &[worldbase_docs::ops::OfficeOp]) -> Value {
+fn changes_from_ops(ops: &[worldbase_docs::ops::OfficeOp], parsed: &Value) -> Value {
     let mut items = Vec::new();
     let (mut added, mut removed, mut modified) = (0usize, 0usize, 0usize);
     for op in ops {
-        if items.len() >= MAX_DRAFT_CHANGES {
-            break;
-        }
         let item = match op {
+            worldbase_docs::ops::OfficeOp::XlsxSetCell {
+                sheet,
+                address,
+                value,
+            } => {
+                let (page, old) = parsed["sheets"]
+                    .as_array()
+                    .and_then(|tabs| {
+                        tabs.iter()
+                            .enumerate()
+                            .find(|(_, tab)| tab["name"] == *sheet)
+                    })
+                    .map(|(i, tab)| (i as i32 + 1, original_cell(tab, address)))
+                    .unwrap_or((1, None));
+                let mut item = if matches!(value, worldbase_docs::ops::CellValue::Empty) {
+                    removed += 1;
+                    change_item("delete", page, old.as_deref(), None)
+                } else {
+                    modified += 1;
+                    change_item("modify", page, old.as_deref(), Some(&value.to_string()))
+                };
+                item["sheet"] = json!(sheet);
+                item["address"] = json!(address);
+                item
+            }
             worldbase_docs::ops::OfficeOp::DocxReplaceText {
                 paragraph_index,
                 after_text,
@@ -1835,7 +1986,9 @@ fn changes_from_ops(ops: &[worldbase_docs::ops::OfficeOp]) -> Value {
                 change_item("delete", *index as i32, None, None)
             }
         };
-        items.push(item);
+        if items.len() < MAX_DRAFT_CHANGES {
+            items.push(item);
+        }
     }
     let total = added + removed + modified;
     json!({
@@ -1843,6 +1996,33 @@ fn changes_from_ops(ops: &[worldbase_docs::ops::OfficeOp]) -> Value {
         "counts": { "added": added, "removed": removed, "modified": modified, "total": total },
         "truncated": total > items.len(),
     })
+}
+
+fn original_cell(tab: &Value, address: &str) -> Option<String> {
+    if let Some(formula) = tab["formulas"][address].as_str() {
+        return Some(format!("={formula}"));
+    }
+    if tab["sparse"] == true {
+        let rows = tab["rows"].as_array()?;
+        let pos = worldbase_docs::ops::cell_position(address).ok()?;
+        let index = rows
+            .binary_search_by_key(&pos, |row| {
+                row[0]
+                    .as_str()
+                    .and_then(|addr| worldbase_docs::ops::cell_position(addr).ok())
+                    .unwrap_or_default()
+            })
+            .ok()?;
+        return Some(value_to_text(&rows[index][1]));
+    }
+    let (row, col) = worldbase_docs::ops::cell_position(address).ok()?;
+    let r = u64::from(row).checked_sub(tab["startRow"].as_u64()?)? as usize;
+    let c = u64::from(col).checked_sub(tab["startColumn"].as_u64()?)? as usize;
+    tab["rows"]
+        .get(r)?
+        .get(c)
+        .filter(|v| !v.is_null())
+        .map(value_to_text)
 }
 
 /// Direct-write guard：已导入工作区的文档与已存在的 Office 文件一律禁止
@@ -1882,6 +2062,24 @@ pub fn ensure_document_write_allowed(workspace: &Path, absolute_path: &Path) -> 
     Ok(())
 }
 
+// Each staged generation has a unique path. Matching only the source hash
+// would let a decision for draft A accidentally commit draft B.
+fn checked_draft_artifact(
+    workspace: &Path,
+    id: &str,
+    expected: Option<&str>,
+) -> Result<DocumentArtifact> {
+    let artifact =
+        get_document(workspace, id)?.ok_or_else(|| anyhow::anyhow!("文档不存在: {id}"))?;
+    if let Some(path) = expected {
+        anyhow::ensure!(
+            artifact.draft.as_ref().and_then(|v| v["path"].as_str()) == Some(path),
+            "draftConflict: 修改稿已更新，请重新预览后再操作"
+        );
+    }
+    Ok(artifact)
+}
+
 /// Overwrite the document source with its staged draft.  The original file is
 /// backed up first (newest 5 kept per artifact), the store record is re-parsed
 /// from the new bytes, and the render preview is invalidated so the workbench
@@ -1891,8 +2089,17 @@ pub fn apply_document_draft(
     id: &str,
     expected_source_sha256: Option<&str>,
 ) -> Result<Value> {
-    let artifact =
-        get_document(workspace, id)?.ok_or_else(|| anyhow::anyhow!("文档不存在: {id}"))?;
+    apply_document_draft_checked(workspace, id, expected_source_sha256, None)
+}
+
+pub fn apply_document_draft_checked(
+    workspace: &Path,
+    id: &str,
+    expected_source_sha256: Option<&str>,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let _guard = DRAFT_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let artifact = checked_draft_artifact(workspace, id, expected)?;
     let draft = artifact
         .draft
         .clone()
@@ -1929,6 +2136,8 @@ pub fn apply_document_draft(
         );
     }
 
+    // Validate the exact bytes being committed before replacing a user's file.
+    let parsed = worldbase_docs::parse_file(draft_path)?;
     // Backup the original before the first overwrite of this draft generation.
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1957,13 +2166,16 @@ pub fn apply_document_draft(
     ));
     std::fs::copy(draft_path, &temporary)
         .with_context(|| format!("stage draft write {}", temporary.display()))?;
+    if file_sha256(&source).as_deref().ok() != Some(current_sha.as_str()) {
+        let _ = std::fs::remove_file(&temporary);
+        anyhow::bail!("draftSourceChanged: 保存过程中原文件发生变化，请另存为副本");
+    }
     if let Err(error) = std::fs::rename(&temporary, &source) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error).with_context(|| format!("commit draft overwrite {}", source.display()));
     }
 
-    // Re-parse the saved file so the stored artifact reflects the new content.
-    let parsed = worldbase_docs::parse_file(&source)?;
+    // The parsed draft now matches the committed bytes.
     let text = parsed
         .get("text")
         .and_then(Value::as_str)
@@ -1990,8 +2202,18 @@ pub fn apply_document_draft(
 
 /// Write the staged draft to a user-chosen path without touching the original.
 pub fn save_document_draft_as(workspace: &Path, id: &str, target_path: &Path) -> Result<Value> {
-    let artifact =
-        get_document(workspace, id)?.ok_or_else(|| anyhow::anyhow!("文档不存在: {id}"))?;
+    save_document_draft_as_checked(workspace, id, target_path, None, false)
+}
+
+pub fn save_document_draft_as_checked(
+    workspace: &Path,
+    id: &str,
+    target_path: &Path,
+    expected: Option<&str>,
+    no_clobber: bool,
+) -> Result<Value> {
+    let _guard = DRAFT_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let artifact = checked_draft_artifact(workspace, id, expected)?;
     let draft = artifact
         .draft
         .clone()
@@ -2007,18 +2229,38 @@ pub fn save_document_draft_as(workspace: &Path, id: &str, target_path: &Path) ->
         "草稿文件已丢失，请放弃该草稿后重新生成"
     );
     let source = artifact_source_path(workspace, &artifact);
+    if let Some(extension) = draft_path.extension().and_then(|v| v.to_str()) {
+        if matches!(extension, "docx" | "xlsx" | "pptx") {
+            anyhow::ensure!(
+                target_path
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case(extension)),
+                "另存为文件的扩展名应为 .{extension}"
+            );
+        }
+    }
     anyhow::ensure!(
-        target_path != source,
+        target_path != source
+            && target_path.canonicalize().ok().is_none_or(|path| {
+                Some(&path) != source.canonicalize().ok().as_ref()
+                    && Some(&path) != draft_path.canonicalize().ok().as_ref()
+            }),
         "另存为路径与原文件相同；如需覆盖请使用保存操作"
     );
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create save-as directory {}", parent.display()))?;
     }
-    std::fs::copy(draft_path, target_path)
-        .with_context(|| format!("write draft copy {}", target_path.display()))?;
-
-    let parsed = worldbase_docs::parse_file(target_path)?;
+    let parsed = worldbase_docs::parse_file(draft_path)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(target_path.parent().unwrap_or(workspace))?;
+    std::io::copy(&mut std::fs::File::open(draft_path)?, &mut temporary)?;
+    if no_clobber {
+        temporary.persist_noclobber(target_path)
+    } else {
+        temporary.persist(target_path)
+    }
+    .with_context(|| format!("write draft copy {}", target_path.display()))?;
     let imported = import_parsed_document(workspace, target_path, &parsed)?;
     let _ = std::fs::remove_file(draft_path);
     write_artifact(workspace, &clear_draft_state(artifact))?;
@@ -2030,8 +2272,16 @@ pub fn save_document_draft_as(workspace: &Path, id: &str, target_path: &Path) ->
 
 /// Drop the staged draft: delete the draft bytes and clear the record.
 pub fn discard_document_draft(workspace: &Path, id: &str) -> Result<Value> {
-    let artifact =
-        get_document(workspace, id)?.ok_or_else(|| anyhow::anyhow!("文档不存在: {id}"))?;
+    discard_document_draft_checked(workspace, id, None)
+}
+
+pub fn discard_document_draft_checked(
+    workspace: &Path,
+    id: &str,
+    expected: Option<&str>,
+) -> Result<Value> {
+    let _guard = DRAFT_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let artifact = checked_draft_artifact(workspace, id, expected)?;
     let draft = artifact.draft.clone();
     if let Some(draft) = &draft {
         if let Some(path) = draft.get("path").and_then(Value::as_str) {
@@ -2046,21 +2296,31 @@ pub fn discard_document_draft(workspace: &Path, id: &str) -> Result<Value> {
 /// This RPC-facing helper intentionally returns absolute paths: it is only
 /// consumed by the desktop host process on the same machine.
 pub fn get_document_draft(workspace: &Path, file_path: &str) -> Result<Value> {
+    Ok(pending_draft_artifact(workspace, file_path)?
+        .map(|artifact| draft_record_value(workspace, &artifact))
+        .unwrap_or(Value::Null))
+}
+
+fn pending_draft_artifact(workspace: &Path, file_path: &str) -> Result<Option<DocumentArtifact>> {
     let candidate = Path::new(file_path);
     let absolute = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
         workspace.join(candidate)
     };
-    let Ok(canonical) = absolute.canonicalize() else {
-        return Ok(Value::Null);
-    };
+    // A moved/deleted source must not strand its independently saved draft.
+    // Resolve the existing ancestor to normalize aliases such as /var on macOS.
+    let canonical = canonicalize_existing_ancestor(&absolute).unwrap_or(absolute);
     for artifact in list_documents(workspace)? {
-        if artifact.draft.is_some() && artifact_source_path(workspace, &artifact) == canonical {
-            return Ok(draft_record_value(workspace, &artifact));
+        if artifact.draft.is_none() {
+            continue;
+        }
+        let source = artifact_source_path(workspace, &artifact);
+        if canonicalize_existing_ancestor(&source).unwrap_or(source) == canonical {
+            return Ok(Some(artifact));
         }
     }
-    Ok(Value::Null)
+    Ok(None)
 }
 
 fn prune_document_backups(directory: &Path, keep: usize) -> Result<()> {

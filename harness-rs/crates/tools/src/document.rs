@@ -12,6 +12,9 @@ impl Tool for DocParseTool {
     fn name(&self) -> &str {
         "doc_parse"
     }
+    fn electron_native(&self) -> bool {
+        true
+    }
     fn description(&self) -> &str {
         "解析文档（xlsx/pdf/docx/pptx/csv/json/md/txt）为结构化文本"
     }
@@ -44,20 +47,41 @@ impl Tool for DocWriteTool {
     fn name(&self) -> &str {
         "doc_write"
     }
+    fn electron_native(&self) -> bool {
+        true
+    }
     fn description(&self) -> &str {
-        "写入文档：kind=markdown/csv/docx/xlsx。目标路径若是已导入或已存在的 Office 文档会被拒绝——修改已有文档必须使用 doc_draft 生成草稿。"
+        "新建文档：kind=markdown/csv/docx/xlsx/pptx/text/json。已导入或已存在的 Office 文档请使用 doc_draft 生成修改草稿。"
     }
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string" },
-                "kind": { "type": "string", "enum": ["markdown", "csv", "docx", "xlsx", "text", "json"] },
+                "kind": { "type": "string", "enum": ["markdown", "csv", "docx", "xlsx", "pptx", "text", "json"] },
                 "content": { "type": "string", "description": "markdown/text/json 内容" },
                 "header": { "type": "array", "items": { "type": "string" }, "description": "csv 表头" },
-                "rows": { "type": "array", "items": { "type": "array" }, "description": "csv/xlsx 行" },
+                "rows": { "type": "array", "items": { "type": "array" }, "description": "csv/xlsx 行。xlsx 保留数值、布尔值与空值类型，字符串按原文写入，编号请使用字符串。" },
                 "sheet_name": { "type": "string", "description": "xlsx 工作表名称，默认 Sheet1" },
                 "sheetName": { "type": "string", "description": "xlsx 工作表名称别名，默认 Sheet1" },
+                "sheets": {
+                    "type": "array", "minItems": 1, "description": "xlsx 多表，每张表提供名称和行数据",
+                    "items": { "type": "object", "properties": {
+                        "name": { "type": "string" }, "rows": { "type": "array", "items": { "type": "array" } }
+                    }, "required": ["name", "rows"] }
+                },
+                "slides": {
+                    "type": "array", "minItems": 1,
+                    "description": "pptx 幻灯片，按演示顺序排列",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string" },
+                            "content": { "type": "array", "items": { "type": "string" } }
+                        },
+                        "required": ["title"]
+                    }
+                },
                 "blocks": {
                     "type": "array",
                     "description": "docx 文档块；type 可为 heading、paragraph、bullet 或 bold",
@@ -103,12 +127,11 @@ impl Tool for DocWriteTool {
                 worldbase_docs::edit::write_docx(&full, &blocks)?;
             }
             "xlsx" => {
-                let sheets = vec![worldbase_docs::edit::Sheet {
-                    name: optional_string_alias(&input, &["sheet_name", "sheetName"])?
-                        .unwrap_or_else(|| "Sheet1".to_string()),
-                    rows: rows_array(&input, "rows")?,
-                }];
-                worldbase_docs::edit::write_xlsx(&full, &sheets)?;
+                let sheets = sheets_from_input(&input)?;
+                worldbase_docs::edit::write_typed_xlsx(&full, &sheets)?;
+            }
+            "pptx" => {
+                worldbase_docs::edit::write_pptx(&full, &slides_from_input(&input)?)?;
             }
             other => anyhow::bail!("unsupported doc kind: {other}"),
         }
@@ -158,6 +181,20 @@ fn string_array(input: &Value, key: &str) -> Result<Vec<String>> {
 }
 
 fn rows_array(input: &Value, key: &str) -> Result<Vec<Vec<String>>> {
+    rows_with(input, key, value_to_cell)
+}
+
+fn xlsx_rows(input: &Value) -> Result<Vec<Vec<worldbase_docs::ops::CellValue>>> {
+    use worldbase_docs::ops::CellValue;
+    rows_with(input, "rows", |cell| match cell {
+        Value::Number(number) => CellValue::Number(number.clone()),
+        Value::Bool(value) => CellValue::Boolean(*value),
+        Value::Null => CellValue::Empty,
+        other => CellValue::Text(value_to_cell(other)),
+    })
+}
+
+fn rows_with<T>(input: &Value, key: &str, convert: fn(&Value) -> T) -> Result<Vec<Vec<T>>> {
     let Some(value) = input.get(key) else {
         return Ok(Vec::new());
     };
@@ -170,7 +207,7 @@ fn rows_array(input: &Value, key: &str) -> Result<Vec<Vec<String>>> {
             let cells = row
                 .as_array()
                 .ok_or_else(|| anyhow::anyhow!("{key}[{row_index}] must be an array"))?;
-            Ok(cells.iter().map(value_to_cell).collect())
+            Ok(cells.iter().map(convert).collect())
         })
         .collect()
 }
@@ -254,7 +291,7 @@ fn blocks_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::DocBlock
 }
 
 /// input.slides = [{title, content: string[]}]
-fn slides_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Slide>> {
+pub fn slides_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Slide>> {
     let Some(value) = input.get("slides") else {
         return Ok(Vec::new());
     };
@@ -294,7 +331,9 @@ fn slides_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Slide>> 
 
 /// input.sheets = [{name, rows}] (multi-sheet) with the single-sheet
 /// `rows` + `sheet_name` arguments as the fallback, mirroring doc_write.
-fn sheets_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Sheet>> {
+pub fn sheets_from_input(
+    input: &Value,
+) -> Result<Vec<worldbase_docs::edit::Sheet<worldbase_docs::ops::CellValue>>> {
     if let Some(value) = input.get("sheets") {
         let raw_sheets = value
             .as_array()
@@ -303,15 +342,9 @@ fn sheets_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Sheet>> 
             .iter()
             .enumerate()
             .map(|(index, sheet)| {
-                let sheet = sheet
-                    .as_object()
-                    .ok_or_else(|| anyhow::anyhow!("sheets[{index}] must be an object"))?;
-                let name = sheet
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Sheet")
-                    .to_string();
-                let rows = rows_array(&Value::Object(sheet.clone()), "rows")?;
+                anyhow::ensure!(sheet.is_object(), "sheets[{index}] must be an object");
+                let name = strict_required_string(sheet, "name")?.to_string();
+                let rows = xlsx_rows(sheet)?;
                 Ok(worldbase_docs::edit::Sheet { name, rows })
             })
             .collect();
@@ -319,7 +352,7 @@ fn sheets_from_input(input: &Value) -> Result<Vec<worldbase_docs::edit::Sheet>> 
     Ok(vec![worldbase_docs::edit::Sheet {
         name: optional_string_alias(input, &["sheet_name", "sheetName"])?
             .unwrap_or_else(|| "Sheet1".to_string()),
-        rows: rows_array(input, "rows")?,
+        rows: xlsx_rows(input)?,
     }])
 }
 
@@ -334,7 +367,7 @@ impl Tool for DocDraftTool {
         "doc_draft"
     }
     fn description(&self) -> &str {
-        "为已打开的文档生成修改草稿（不改动原文件）。修改已有 docx/pptx 时必须优先使用 ops 操作列表（保真编辑，图片/表格/样式保留）；全文重建（blocks/slides）会导致原文档图片丢失，仅限从空内容重写时使用。用户会在工作区实时预览草稿和变更清单，并自行决定保存到原文件或另存为副本。"
+        "为已打开的文档生成修改草稿（不改动原文件）。修改已有 docx/pptx/xlsx 时优先使用 ops 操作列表（保留图片、表格和样式）。更新 Excel 单元格使用 xlsx_set_cell。全文重建（blocks/slides/sheets/rows）会导致原文档图片、样式以及公式丢失，仅限用户明确要求整份重做。用户可在工作区预览草稿和变更清单并决定保存到原文件或另存为副本。"
     }
     fn input_schema(&self) -> Value {
         json!({
@@ -352,8 +385,13 @@ impl Tool for DocDraftTool {
                         "properties": {
                             "op": { "type": "string", "enum": [
                                 "docx_replace_text", "docx_insert_paragraph_after", "docx_delete_paragraph", "docx_insert_image",
-                                "pptx_replace_text", "pptx_insert_image", "pptx_insert_slide_after", "pptx_delete_slide"
+                                "pptx_replace_text", "pptx_insert_image", "pptx_insert_slide_after", "pptx_delete_slide",
+                                "xlsx_set_cell"
                             ] },
+                            "sheet": { "type": "string", "description": "xlsx_set_cell：实际工作表名称，见 doc_parse 的 sheets[].name" },
+                            "address": { "type": "string", "description": "xlsx_set_cell：A1 格式的单元格地址，例如 B3。参考 doc_parse 的 startRow、startColumn（1 基）。若 sparse 为 true，rows 各行为 [地址, 值]" },
+                            "value": { "type": ["string", "number", "boolean", "null"], "description": "xlsx_set_cell：文字、数值、布尔值或 null（清空），与 formula 二选一。字符串按原文写入" },
+                            "formula": { "type": "string", "description": "xlsx_set_cell：不含开头等号的公式，如 SUM(B2:B8)，打开 Excel 时重算" },
                             "paragraphIndex": { "type": "integer", "description": "docx：0 基段落索引；insert_paragraph_after 传 -1 表示追加到文末" },
                             "slide": { "type": "integer", "description": "pptx：1 基页码（演示顺序）" },
                             "index": { "type": "integer", "description": "pptx_insert_slide_after：0=插到最前，N=插到第 N 页之后；pptx_delete_slide：1 基页码" },
@@ -533,7 +571,7 @@ impl Tool for DocDraftTool {
             if let Some(object) = result.as_object_mut() {
                 object.insert(
                     "warning".into(),
-                    json!("原文件包含图片等媒体内容，当前全文重建草稿保存后会丢失它们；请改用 ops 操作列表做保真编辑，或明确告知用户损失。"),
+                    json!("全文重建可能丢失样式、公式、图片或图表。修改原文档请改用 ops，重建时请说明损失。"),
                 );
             }
         }
@@ -542,7 +580,7 @@ impl Tool for DocDraftTool {
 }
 
 /// input.ops → OfficeOp（字段别名与 -1 追加语义在此归一）。
-fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::OfficeOp>> {
+pub fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::OfficeOp>> {
     let Some(raw_ops) = input.get("ops").filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
     };
@@ -698,8 +736,24 @@ fn office_ops_from_input(input: &Value) -> Result<Vec<worldbase_docs::ops::Offic
                 "pptx_delete_slide" => Ok(worldbase_docs::ops::OfficeOp::PptxDeleteSlide {
                     index: slide_number(&["index", "slide"])?,
                 }),
+                "xlsx_set_cell" => {
+                    use worldbase_docs::ops::{CellValue, OfficeOp};
+                    let value = match (op.get("value"), op.get("formula")) {
+                        (None, Some(Value::String(formula))) => CellValue::Formula(formula.clone()),
+                        (Some(Value::String(text)), None) => CellValue::Text(text.clone()),
+                        (Some(Value::Number(number)), None) => CellValue::Number(number.clone()),
+                        (Some(Value::Bool(boolean)), None) => CellValue::Boolean(*boolean),
+                        (Some(Value::Null), None) => CellValue::Empty,
+                        _ => anyhow::bail!("ops[{index}] 需要 value（文字、数值、布尔值或 null）或 formula（字符串），二选一"),
+                    };
+                    Ok(OfficeOp::XlsxSetCell {
+                        sheet: text(&["sheet"])?,
+                        address: text(&["address"])?.to_ascii_uppercase(),
+                        value,
+                    })
+                }
                 other => anyhow::bail!(
-                    "ops[{index}].op 不支持: {other}（可用 docx_replace_text / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide）"
+                    "ops[{index}].op 不支持: {other}（可用 docx_replace_text / docx_insert_paragraph_after / docx_delete_paragraph / docx_insert_image / pptx_replace_text / pptx_insert_image / pptx_insert_slide_after / pptx_delete_slide / xlsx_set_cell）"
                 ),
             }
         })
@@ -712,6 +766,27 @@ mod tests {
     use crate::compat_tools::LocalWriteFileTool;
     use std::path::Path;
 
+    #[tokio::test]
+    async fn electron_document_tools_keep_workspace_and_permission_checks() {
+        let mut caps = worldbase_protocol::types::Capabilities::desktop();
+        caps.platform = "electron".into();
+        let tools = crate::filter_tools(&crate::builtin_tools(), &caps);
+        let temp = tempfile::tempdir().unwrap();
+        let services = e2e_services(temp.path());
+        let outside = temp.path().join("outside.docx");
+        for (name, permission) in [("doc_parse", "allow"), ("doc_write", "ask")] {
+            let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+            assert!(tool.electron_native());
+            assert_eq!(tool.permission(), permission);
+            let error = tool
+                .execute(json!({"path": outside, "kind": "docx"}), &services)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("escapes workspace"));
+            assert!(!outside.exists());
+        }
+    }
+
     #[test]
     fn doc_write_schema_advertises_format_specific_fields() {
         let schema = DocWriteTool.input_schema();
@@ -720,10 +795,64 @@ mod tests {
             .expect("doc_write properties");
         assert!(properties.contains_key("sheet_name"));
         assert!(properties.contains_key("blocks"));
+        assert!(properties["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("pptx")));
+        assert!(properties.contains_key("slides"));
         assert_eq!(
             properties["blocks"]["items"]["properties"]["type"]["enum"],
             json!(["heading", "paragraph", "bullet", "bold"])
         );
+    }
+
+    #[tokio::test]
+    async fn doc_write_preserves_excel_types_and_produces_readable_slides() {
+        let temp = tempfile::tempdir().unwrap();
+        let services = e2e_services(temp.path());
+        let rows = json!([
+            ["名称", "数量", "价格", "启用", "备注", "编号", "原文"],
+            ["苹果", 0, 2.75, false, null, "001", "=1+2"],
+            ["梨", -3, 4.5, true, "A & B", "002", "备注"]
+        ]);
+        DocWriteTool
+            .execute(
+                json!({"path": "inventory.xlsx", "kind": "xlsx", "sheetName": "库存", "rows": rows}),
+                &services,
+            )
+            .await
+            .unwrap();
+        let book = worldbase_docs::parse_file(&services.workspace.join("inventory.xlsx")).unwrap();
+        assert_eq!(book["sheets"][0]["name"], "库存");
+        assert_eq!(book["sheets"][0]["rows"], rows);
+        DocWriteTool
+            .execute(
+                json!({"path":"multi.xlsx","kind":"xlsx","sheets":[
+                    {"name":"A","rows":rows}, {"name":"B","rows":[[false,3.5]]}
+                ]}),
+                &services,
+            )
+            .await
+            .unwrap();
+        let multi = worldbase_docs::parse_file(&services.workspace.join("multi.xlsx")).unwrap();
+        assert_eq!(multi["sheets"][1]["rows"], json!([[false, 3.5]]));
+        let deck = json!({
+            "path": "inventory.pptx", "kind": "pptx",
+            "slides": [
+                { "title": "库存 & 销售", "content": ["第一行", "第二行"] },
+                { "title": "下一步" }
+            ]
+        });
+        DocWriteTool.execute(deck.clone(), &services).await.unwrap();
+        let presentation =
+            worldbase_docs::parse_file(&services.workspace.join("inventory.pptx")).unwrap();
+        assert_eq!(presentation["slides"], 2);
+        assert_eq!(
+            presentation["items"][0]["paragraphs"],
+            json!(["库存 & 销售", "第一行", "第二行"])
+        );
+        assert_eq!(presentation["items"][1]["paragraphs"], json!(["下一步"]));
+        assert!(DocWriteTool.execute(deck, &services).await.is_err());
     }
 
     #[test]
@@ -899,6 +1028,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn doc_draft_xlsx_edits_round_trip_through_copy_and_apply() {
+        use crate::document_artifacts::{
+            apply_document_draft, edit_source_state, save_document_draft_as, stage_office_edits,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let services = e2e_services(temp.path());
+        let workspace = &services.workspace;
+        let source = workspace.join("sales.xlsx");
+        let copy = workspace.join("sales-copy.xlsx");
+        worldbase_docs::edit::write_xlsx(
+            &source,
+            &[
+                worldbase_docs::edit::Sheet {
+                    name: "汇总".into(),
+                    rows: vec![],
+                },
+                worldbase_docs::edit::Sheet {
+                    name: "明细".into(),
+                    rows: vec![vec!["旧名称".into(), "3".into()]],
+                },
+            ],
+        )
+        .unwrap();
+        let original = std::fs::read(&source).unwrap();
+        let input = json!({
+            "file_path": source, "kind": "xlsx",
+            "ops": [
+                { "op": "xlsx_set_cell", "sheet": "明细", "address": "a1", "value": "新名称" },
+                { "op": "xlsx_set_cell", "sheet": "明细", "address": "B1", "value": 6.5 },
+                { "op": "xlsx_set_cell", "sheet": "明细", "address": "C1", "formula": "B1*2" },
+                { "op": "xlsx_set_cell", "sheet": "汇总", "address": "B7", "value": true }
+            ]
+        });
+        let result = DocDraftTool
+            .execute(input.clone(), &services)
+            .await
+            .unwrap();
+        let id = result["artifactId"].as_str().unwrap();
+        assert_eq!(result["changes"]["counts"]["total"], 4);
+        let first = &result["changes"]["items"][0];
+        assert_eq!(first["sheet"], "明细");
+        assert_eq!(first["address"], "A1");
+        assert_eq!(first["pageIndex"], 2);
+        assert_eq!(first["before"], "旧名称");
+        assert_eq!(first["after"], "新名称");
+        assert_eq!(result["changes"]["items"][2]["after"], "=B1*2");
+        save_document_draft_as(workspace, id, &copy).unwrap();
+        let parsed = worldbase_docs::parse_file(&copy).unwrap();
+        assert_eq!(parsed["sheets"][0]["startRow"], 7);
+        assert_eq!(parsed["sheets"][0]["startColumn"], 2);
+        assert_eq!(parsed["sheets"][0]["rows"][0][0], true);
+        assert_eq!(
+            parsed["sheets"][1]["rows"][0],
+            json!(["新名称", 6.5, "=B1*2"])
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+
+        let state = edit_source_state(workspace, id).unwrap();
+        let hash = state["sha256"].as_str().unwrap();
+        let ops = office_ops_from_input(&input).unwrap();
+        let draft = stage_office_edits(workspace, source.to_str().unwrap(), hash, ops).unwrap();
+        assert_eq!(draft["manual"], true);
+        let saved = apply_document_draft(workspace, id, Some(hash)).unwrap();
+        assert_eq!(
+            std::fs::read(workspace.join(saved["backupPath"].as_str().unwrap())).unwrap(),
+            original
+        );
+        assert_eq!(worldbase_docs::parse_file(&source).unwrap(), parsed);
+    }
+
+    #[test]
+    fn doc_draft_rejects_ambiguous_or_missing_cell_values() {
+        for fields in [
+            json!({}),
+            json!({"value": 1, "formula": "A1"}),
+            json!({"value": []}),
+            json!({"formula": false}),
+        ] {
+            let mut op = json!({"op": "xlsx_set_cell", "sheet": "Sheet1", "address": "A1"});
+            op.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(office_ops_from_input(&json!({"ops": [op]})).is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn doc_draft_pptx_ops_end_to_end_preserves_media() {
         let temp = tempfile::tempdir().unwrap();
         let tool_services = e2e_services(temp.path());
@@ -950,7 +1166,7 @@ mod tests {
         let source_parsed = worldbase_docs::parse_file(&source).unwrap();
         assert_eq!(
             source_parsed["items"][1]["paragraphs"][0],
-            json!("第二页原文")
+            json!("第二页 原文")
         );
 
         // getDocumentDraft 链路（渲染层补拉路径）能取回带 changes 的记录。

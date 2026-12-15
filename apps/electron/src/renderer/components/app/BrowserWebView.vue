@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ArrowRight, Check, ChevronDown, ChevronUp, CircleAlert, Copy, Globe, Minus, Plus, Search, X } from '@lucide/vue'
+import { browserAddress, browserLoadErrorCode, createBrowserFinder, nextZoomPercent, type BrowserFindGuest } from './browser-controls'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiIconText from '../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
@@ -71,7 +73,9 @@ interface NativeImageLike {
   resize?: (options: { width?: number; height?: number; quality?: "good" | "better" | "best" }) => NativeImageLike;
 }
 
-interface WebviewLikeElement extends HTMLElement {
+interface WebviewLikeElement extends HTMLElement, BrowserFindGuest {
+  stop?: () => void;
+  setZoomFactor?: (factor: number) => void;
   src: string;
   getURL: () => string;
   loadURL?: (url: string) => Promise<void> | void;
@@ -120,9 +124,137 @@ const addressInputRef = ref<HTMLInputElement | null>(null);
 const currentUrl = ref(props.url);
 const currentTitle = ref(props.title);
 const currentIcon = ref(props.icon);
-const addressInput = ref(props.url);
+const addressInput = ref(props.url === "about:blank" ? "" : props.url);
 const navigationBackAvailable = ref(false);
 const navigationForwardAvailable = ref(false);
+
+// Keep the initial src stable. Mirroring every guest URL back into :src can
+// re-issue history, redirect, and same-page navigations already made by Electron.
+const initialSrc = props.url;
+const loadingPage = ref(false);
+const failedPage = ref<{ url: string; code: string; crashed: boolean } | null>(null);
+const invalidAddress = ref(false);
+const zoomPercent = ref(100);
+const activeTool = ref<"find" | "zoom" | null>(null);
+const findInput = ref<HTMLInputElement | null>(null);
+const findButton = ref<{ $el: HTMLElement } | null>(null);
+const finder = createBrowserFinder(() => webviewRef.value);
+const findQuery = computed({ get: () => finder.state.text, set: finder.input });
+const notice = ref("");
+const pendingAddress = ref("");
+let noticeTimeout: ReturnType<typeof setTimeout> | undefined;
+let navigationSerial = 0;
+
+function flash(message: string) {
+  clearTimeout(noticeTimeout);
+  notice.value = message;
+  noticeTimeout = setTimeout(() => { notice.value = ""; }, 1800);
+}
+
+function focusAddress() {
+  addressInputRef.value?.focus({ preventScroll: true });
+  addressInputRef.value?.select();
+}
+
+function closeTool() {
+  activeTool.value = null;
+  finder.clear();
+}
+
+function toggleTool(tool: "find" | "zoom") {
+  const open = activeTool.value !== tool;
+  closeTool();
+  if (!open) return;
+  activeTool.value = tool;
+  if (tool === "find") void nextTick(() => findInput.value?.focus({ preventScroll: true }));
+  else syncZoom();
+}
+
+function syncZoom() {
+  const webview = webviewRef.value;
+  if (webview && !props.hideBar) zoomPercent.value = Math.round(webviewZoomFactor(webview) * 100);
+}
+
+function changeZoom(direction: -1 | 0 | 1) {
+  const webview = webviewRef.value;
+  try {
+    if (!webview?.setZoomFactor) throw new Error("Zoom unavailable");
+    const next = nextZoomPercent(Math.round(webviewZoomFactor(webview) * 100), direction);
+    webview.setZoomFactor(next / 100);
+    zoomPercent.value = next;
+  } catch {
+    flash(t("chatUi.browserUiUnavailable"));
+  }
+}
+
+function toolbarShortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || props.hideBar) return;
+  const key = event.key.toLowerCase();
+  if (event.metaKey || event.ctrlKey) {
+    if (key === "l") focusAddress();
+    else if (key === "f") {
+      if (activeTool.value === "find") { findInput.value?.focus(); findInput.value?.select(); }
+      else toggleTool("find");
+    } else if (key === "r") reloadPage();
+    else if (key === "0") changeZoom(0);
+    else if (key === "+" || key === "=") changeZoom(1);
+    else if (key === "-") changeZoom(-1);
+    else return;
+  } else if (event.altKey && (key === "arrowleft" || key === "arrowright")) {
+    navigateHistory(key === "arrowleft" ? "back" : "forward");
+  } else if (key === "escape" && activeTool.value) {
+    const find = activeTool.value === "find";
+    closeTool();
+    if (find) findButton.value?.$el?.focus({ preventScroll: true });
+  } else if (key === "escape" && loadingPage.value) stopLoading();
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function findOnEnter(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  finder.search(!event.shiftKey);
+}
+
+function showLoadFailure(url: string, reason: unknown, crashed = false) {
+  if (props.hideBar) return;
+  navigationSerial++;
+  loadingPage.value = false;
+  pendingAddress.value = "";
+  const safeUrl = normalizeWebUrlInput(url);
+  failedPage.value = { url: safeUrl || "about:blank", code: browserLoadErrorCode(reason), crashed };
+  closeTool();
+  syncAddressInput();
+}
+
+function stopLoading() {
+  const webview = webviewRef.value;
+  if (!webview) return;
+  try {
+    if (!webview.stop) throw new Error("Stop unavailable");
+    navigationSerial++;
+    webview.stop();
+    loadingPage.value = false;
+    pendingAddress.value = "";
+    syncFromWebview();
+    flash(t("chatUi.browserUiStopped"));
+  } catch {
+    flash(t("chatUi.browserUiUnavailable"));
+  }
+}
+
+async function copyUrl() {
+  const text = failedPage.value?.url || pendingAddress.value || currentUrl.value;
+  if (!text || text === "about:blank") return;
+  try {
+    await writeTextToClipboard(text);
+    flash(t("chatUi.copied"));
+  } catch {
+    flash(t("chatUi.browserUiCopyFailed"));
+  }
+}
 
 function navigateHistory(direction: "back" | "forward") {
   const webview = webviewRef.value;
@@ -176,40 +308,48 @@ const resolvedIcon = computed(() =>
 const ADDRESS_CONTEXT_MENU_WIDTH = 128;
 const ADDRESS_CONTEXT_MENU_HEIGHT = 112;
 
-function syncAddressInput(nextUrl = currentUrl.value) {
+function syncAddressInput(nextUrl = failedPage.value?.url || pendingAddress.value || currentUrl.value) {
   if (!isAddressInputFocused.value) {
-    addressInput.value = nextUrl;
+    addressInput.value = nextUrl === "about:blank" ? "" : nextUrl;
   }
 }
 
 function loadUrlInWebview(nextUrl: string) {
   const webview = webviewRef.value;
   if (!webview) return;
+  const serial = ++navigationSerial;
+  failedPage.value = null;
+  pendingAddress.value = nextUrl;
+  syncAddressInput();
+  const rejected = (error: unknown) => {
+    if (serial !== navigationSerial || webviewRef.value !== webview) return;
+    if (browserLoadErrorCode(error) === "ERR_ABORTED" || /\(-3\)/.test(String(error))) return;
+    showLoadFailure(nextUrl, error);
+  };
 
   try {
     if (typeof webview.loadURL === "function") {
-      webview.loadURL(nextUrl);
+      void Promise.resolve(webview.loadURL(nextUrl)).catch(rejected);
     } else {
       webview.src = nextUrl;
     }
-  } catch {
-    webview.src = nextUrl;
+  } catch (error) {
+    // A newly attached webview may not expose loadURL until its guest exists.
+    if (getWebContentsId() == null) webview.src = nextUrl;
+    else rejected(error);
   }
 }
 
-function submitAddress(event?: Event) {
-  const normalizedUrl = normalizeWebUrlInput(addressInput.value);
-  if (!normalizedUrl) {
-    addressInput.value = currentUrl.value;
+function submitAddress() {
+  const nextUrl = browserAddress(addressInput.value);
+  invalidAddress.value = !nextUrl;
+  if (!nextUrl) {
+    addressInputRef.value?.focus();
     return;
   }
-
-  currentUrl.value = normalizedUrl;
-  addressInput.value = normalizedUrl;
-  emitStateChange();
-  loadUrlInWebview(normalizedUrl);
-  const form = event?.target as HTMLFormElement | null;
-  form?.querySelector<HTMLInputElement>(".browser-view-url-input")?.blur();
+  addressInput.value = nextUrl;
+  loadUrlInWebview(nextUrl);
+  addressInputRef.value?.blur();
 }
 
 function handleAddressFocus(event: FocusEvent) {
@@ -220,11 +360,11 @@ function handleAddressFocus(event: FocusEvent) {
 
 function handleAddressBlur() {
   isAddressInputFocused.value = false;
-  addressInput.value = currentUrl.value;
+  invalidAddress.value = false;
+  syncAddressInput();
 }
 
 function cancelAddressEdit(event: KeyboardEvent) {
-  addressInput.value = currentUrl.value;
   (event.target as HTMLInputElement | null)?.blur();
 }
 
@@ -271,7 +411,7 @@ async function writeTextToClipboard(text: string): Promise<void> {
   textarea.select();
 
   try {
-    document.execCommand("copy");
+    if (!document.execCommand("copy")) throw new Error("Copy unavailable");
   } finally {
     textarea.remove();
   }
@@ -289,7 +429,13 @@ async function copyAddressInputText() {
   const text = getAddressCopyText();
   if (!text) return;
 
-  await writeTextToClipboard(text);
+  try {
+    await writeTextToClipboard(text);
+  } catch {
+    flash(t("chatUi.browserUiCopyFailed"));
+    hideAddressContextMenu();
+    return;
+  }
   addressContextMenu.copied = true;
   if (addressContextMenuResetTimer != null) window.clearTimeout(addressContextMenuResetTimer);
   addressContextMenuResetTimer = window.setTimeout(() => {
@@ -3365,6 +3511,10 @@ function readWebviewUrl (webview: WebviewLikeElement): string | undefined {
 }
 
 function reloadPage() {
+  if (failedPage.value) {
+    loadUrlInWebview(failedPage.value.url);
+    return;
+  }
   const webview = webviewRef.value;
   if (!webview) return;
   try {
@@ -3582,6 +3732,7 @@ defineExpose({
   isLoading,
   waitForReady,
   reload: reloadPage,
+  copyUrl,
 });
 
 /** Guest webContents id of the embedded page, or null before it attaches. */
@@ -3665,9 +3816,9 @@ function syncFromWebview() {
 
   try {
     const nextUrl = webview.getURL();
-    if (nextUrl) {
+    if (nextUrl && !nextUrl.startsWith("chrome-error:")) {
       currentUrl.value = nextUrl;
-      syncAddressInput(nextUrl);
+      syncAddressInput();
     }
   } catch {
     // Ignore transient URL access failures while the webview is navigating.
@@ -3694,9 +3845,24 @@ function attachWebviewListeners() {
     emitStateChange();
   };
 
-  const handleNavigation = () => {
+  const handleNavigation = (event: Event) => {
+    const payload = event as Event & { isMainFrame?: boolean; url?: string };
+    if (payload.isMainFrame === false) return;
+    if (event.type === "did-stop-loading") {
+      loadingPage.value = false;
+      pendingAddress.value = "";
+    } else if (!payload.url?.startsWith("chrome-error:")) {
+      navigationSerial++;
+      pendingAddress.value = "";
+    }
     syncFromWebview();
   };
+
+  const handleFind = (event: Event) => {
+    finder.receive((event as Event & { result?: Parameters<typeof finder.receive>[0] }).result);
+  };
+
+  const handleStartLoading = () => { loadingPage.value = true; };
 
   const handleDidFinishLoad = () => {
     console.info("[browser-webview] did-finish-load", {
@@ -3708,14 +3874,21 @@ function attachWebviewListeners() {
   };
 
   const handleDomReady = () => {
+    syncZoom();
     applyBackgroundHostMediaPolicy(webview);
     void syncPageThemeToGuest(webview);
     void installDiagnosticsHooks();
   };
 
   const handleDidStartNavigation = (event: Event) => {
-    const payload = event as Event & { isMainFrame?: boolean };
+    const payload = event as Event & { isMainFrame?: boolean; isInPlace?: boolean; url?: string };
     if (payload.isMainFrame === false) return;
+    if (!props.hideBar && !payload.isInPlace && !payload.url?.startsWith("chrome-error:")) {
+      failedPage.value = null;
+      pendingAddress.value = (payload.url && normalizeWebUrlInput(payload.url)) || pendingAddress.value;
+      closeTool();
+      syncAddressInput();
+    }
     diagnosticsNavigationId += 1;
     consoleBuffer.length = 0;
     pageErrorBuffer.length = 0;
@@ -3767,6 +3940,8 @@ function attachWebviewListeners() {
 
     if (payload.isMainFrame === false) return;
     if (Number(payload.errorCode) === -3) return;
+    const attempted = payload.validatedURL && normalizeWebUrlInput(payload.validatedURL);
+    showLoadFailure(attempted || pendingAddress.value || currentUrl.value, payload.errorDescription);
     pageErrorBuffer.push({
       kind: "load",
       message: String(payload.errorDescription || `Page load failed (${payload.errorCode ?? "unknown"})`).slice(0, 4000),
@@ -3780,6 +3955,7 @@ function attachWebviewListeners() {
 
   const handleRenderProcessGone = (event: Event) => {
     const payload = event as Event & { details?: { reason?: string; exitCode?: number } };
+    showLoadFailure(pendingAddress.value || currentUrl.value, null, true);
     pageErrorBuffer.push({
       kind: "crash",
       message: `Renderer process exited (${payload.details?.reason || "unknown"}, code ${payload.details?.exitCode ?? "?"})`,
@@ -3790,6 +3966,9 @@ function attachWebviewListeners() {
     }
   };
 
+  webview.addEventListener("did-start-loading", handleStartLoading);
+  webview.addEventListener("found-in-page", handleFind);
+  webview.addEventListener("focus", syncZoom);
   webview.addEventListener(
     "page-title-updated",
     handleTitleUpdated as EventListener,
@@ -3821,6 +4000,9 @@ function attachWebviewListeners() {
   webview.addEventListener("render-process-gone", handleRenderProcessGone as EventListener);
 
   return () => {
+    webview.removeEventListener("did-start-loading", handleStartLoading);
+    webview.removeEventListener("found-in-page", handleFind);
+    webview.removeEventListener("focus", syncZoom);
     webview.removeEventListener(
       "page-title-updated",
       handleTitleUpdated as EventListener,
@@ -3866,6 +4048,7 @@ let stopSystemThemeWatcher: (() => void) | null = null;
 watch(
   () => props.url,
   async (nextUrl) => {
+    if (nextUrl === currentUrl.value || nextUrl === pendingAddress.value) return;
     currentUrl.value = nextUrl;
     syncAddressInput(nextUrl);
     await nextTick();
@@ -3925,6 +4108,9 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  clearTimeout(noticeTimeout);
+  finder.clear();
+  navigationSerial++;
   document.removeEventListener("click", hideAllContextMenus);
   window.removeEventListener("blur", hideAllContextMenus);
   browserPageContextMenuCleanup?.();
@@ -3942,6 +4128,7 @@ onUnmounted(() => {
 <template>
   <div
     class="browser-view-shell"
+    @keydown="toolbarShortcut"
     @contextmenu.prevent="emitShellContextMenu($event)"
   >
     <div
@@ -3953,44 +4140,97 @@ onUnmounted(() => {
         <UiButton v-if="props.closable" variant="ghost" size="icon-sm" class="browser-view-close" :title="t('appShell.browserClose')" :aria-label="t('appShell.browserClose')" @click="emit('close')"><UiIcon name="x" /></UiButton>
         <UiButton variant="ghost" size="icon-sm" class="browser-view-back" :disabled="!navigationBackAvailable" :title="t('appShell.browserBack')" :aria-label="t('appShell.browserBack')" @click="navigateHistory('back')"><UiIcon name="arrow-left" /></UiButton>
         <UiButton variant="ghost" size="icon-sm" class="browser-view-forward" :disabled="!navigationForwardAvailable" :title="t('appShell.browserForward')" :aria-label="t('appShell.browserForward')" @click="navigateHistory('forward')"><UiIcon name="arrow-right" /></UiButton>
-        <UiButton variant="ghost" size="icon-sm" class="browser-view-reload" :title="t('appShell.browserReload')" :aria-label="t('appShell.browserReload')" @click="reloadPage"><UiIcon name="refresh" /></UiButton>
+        <UiButton v-if="loadingPage" variant="ghost" size="icon-sm" class="browser-view-stop" :title="t('chatUi.browserUiStop')" :aria-label="t('chatUi.browserUiStop')" @click="stopLoading"><X /></UiButton>
+        <UiButton v-else variant="ghost" size="icon-sm" class="browser-view-reload" :title="t('appShell.browserReload')" :aria-label="t('appShell.browserReload')" @click="reloadPage"><UiIcon name="refresh" /></UiButton>
       </div>
-      <span class="browser-view-icon-wrap">
-        <img
-          v-if="resolvedIcon.kind === 'image'"
-          :src="resolvedIcon.value"
-          alt=""
-          class="browser-view-icon-img"
-        />
-        <span v-else class="browser-view-icon-text"><UiIconText :text="resolvedIcon.value" /></span>
-      </span>
-      <div class="browser-view-meta">
-        <span class="browser-view-title">{{ currentTitle }}</span>
-        <form class="browser-view-address-form" @submit.prevent="submitAddress">
-          <UiInput as-child><input
-            ref="addressInputRef"
-            v-model="addressInput"
-            class="browser-view-url-input"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            autocapitalize="off"
-            :title="addressInput"
-            aria-label="URL"
-            @focus="handleAddressFocus"
-            @blur="handleAddressBlur"
-            @keydown.esc.prevent="cancelAddressEdit"
-            @contextmenu.prevent.stop="openAddressContextMenu"
-          /></UiInput>
-        </form>
+      <span v-if="currentTitle" class="browser-view-title" :title="currentTitle">{{ currentTitle }}</span>
+      <form class="browser-view-address-form" @submit.prevent="submitAddress">
+        <span class="browser-view-icon-wrap" aria-hidden="true">
+          <CircleAlert v-if="invalidAddress || failedPage" class="browser-view-warning" />
+          <img v-else-if="resolvedIcon.kind === 'image'" :src="resolvedIcon.value" alt="" class="browser-view-icon-img" />
+          <UiIconText v-else-if="resolvedIcon.value.startsWith('svg:') || resolvedIcon.value.length <= 2" :text="resolvedIcon.value" />
+          <Globe v-else />
+        </span>
+        <UiInput as-child><input
+          ref="addressInputRef" v-model="addressInput"
+          class="browser-view-url-input"
+          type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
+          :title="addressInput" :placeholder="t('chatUi.browserUiAddress')"
+          :aria-label="t('chatUi.browserUiAddress')" :aria-invalid="invalidAddress"
+          @input="invalidAddress = false" @focus="handleAddressFocus" @blur="handleAddressBlur"
+          @keydown.esc.prevent.stop="cancelAddressEdit" @contextmenu.prevent.stop="openAddressContextMenu"
+        /></UiInput>
+        <UiButton
+          v-if="isAddressInputFocused" type="submit" variant="ghost" size="icon-xs" class="address-action"
+          :title="t('chatUi.browserUiGo')" :aria-label="t('chatUi.browserUiGo')" @mousedown.prevent
+        ><ArrowRight /></UiButton>
+        <UiButton
+          v-else type="button" variant="ghost" size="icon-xs" class="address-action"
+          :disabled="!addressInput" :title="t('chatUi.copyLink')" :aria-label="t('chatUi.copyLink')" @click="copyUrl"
+        ><Check v-if="notice === t('chatUi.copied')" /><Copy v-else /></UiButton>
+      </form>
+      <div class="browser-view-tools">
+        <UiButton
+          ref="findButton" variant="ghost" size="icon-xs" class="browser-find-toggle"
+          :aria-expanded="activeTool === 'find'" :title="t('chatUi.browserUiFind')" :aria-label="t('chatUi.browserUiFind')"
+          :disabled="!!failedPage" @click="toggleTool('find')"
+        ><Search /></UiButton>
+        <UiButton
+          variant="ghost" size="xs" class="browser-zoom-toggle"
+          :aria-expanded="activeTool === 'zoom'" :title="t('chatUi.browserUiZoom')" :aria-label="t('chatUi.browserUiZoom') + ' ' + zoomPercent + '%'"
+          :disabled="!!failedPage" @click="toggleTool('zoom')"
+        >{{ zoomPercent }}% <ChevronDown /></UiButton>
+        <UiButton
+          v-if="chatContextActions" variant="ghost" size="icon-xs" class="browser-ai"
+          :title="t('chatUi.letAiOperatePage')" :aria-label="t('chatUi.letAiOperatePage')" @click="requestAiOperate"
+        ><UiIcon name="sparkles" /></UiButton>
       </div>
+      <div v-if="loadingPage" class="browser-load-track" role="progressbar" :aria-label="t('common.loading')"></div>
     </div>
-    <div class="browser-view-stage">
+    <div v-if="!hideBar && invalidAddress" class="browser-address-warning" role="alert">{{ t('chatUi.browserUiInvalid') }}</div>
+    <div v-if="!hideBar && activeTool" class="browser-tool-row">
+      <template v-if="activeTool === 'find'">
+        <UiInput as-child class="browser-find-field">
+          <input
+            ref="findInput" v-model="findQuery" :placeholder="t('chatUi.browserUiFind')" :aria-label="t('chatUi.browserUiFind')"
+            spellcheck="false" autocomplete="off"
+            @keydown.enter="findOnEnter"
+          />
+        </UiInput>
+        <span role="status" class="browser-find-total">
+          <template v-if="finder.state.failed">{{ t('chatUi.browserUiUnavailable') }}</template>
+          <template v-else-if="finder.state.text">{{ finder.state.pending ? '…' : finder.state.active + ' / ' + finder.state.total }}</template>
+        </span>
+        <UiButton variant="ghost" size="icon-xs" class="browser-find-prev" :title="t('chatUi.browserUiPrevious')" :aria-label="t('chatUi.browserUiPrevious')" :disabled="!finder.state.total" @click="finder.search(false)"><ChevronUp /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" class="browser-find-next" :title="t('chatUi.browserUiNext')" :aria-label="t('chatUi.browserUiNext')" :disabled="!finder.state.total" @click="finder.search()"><ChevronDown /></UiButton>
+      </template>
+      <template v-else>
+        <span class="browser-zoom-label">{{ t('chatUi.browserUiZoom') }}</span>
+        <UiButton variant="ghost" size="icon-xs" class="browser-zoom-out" :disabled="zoomPercent <= 50" :title="t('chatUi.browserUiZoomOut')" :aria-label="t('chatUi.browserUiZoomOut')" @click="changeZoom(-1)"><Minus /></UiButton>
+        <span class="browser-zoom-value" role="status">{{ zoomPercent }}%</span>
+        <UiButton variant="ghost" size="icon-xs" class="browser-zoom-in" :disabled="zoomPercent >= 300" :title="t('chatUi.browserUiZoomIn')" :aria-label="t('chatUi.browserUiZoomIn')" @click="changeZoom(1)"><Plus /></UiButton>
+        <UiButton variant="secondary" size="xs" class="browser-zoom-reset" :disabled="zoomPercent === 100" @click="changeZoom(0)">{{ t('chatUi.browserUiReset') }}</UiButton>
+      </template>
+      <UiButton variant="ghost" size="icon-xs" class="browser-tool-close" :title="t('common.close')" :aria-label="t('common.close')" @click="closeTool"><X /></UiButton>
+    </div>
+    <div v-if="!hideBar && notice" class="browser-notice" role="status">{{ notice }}</div>
+    <div class="browser-view-stage" :aria-busy="loadingPage">
+      <div v-if="!hideBar && failedPage" class="browser-failure" role="alert">
+        <CircleAlert aria-hidden="true" />
+        <strong>{{ t(failedPage.crashed ? 'chatUi.browserUiCrashed' : 'chatUi.browserUiLoadFailed') }}</strong>
+        <span v-if="!failedPage.crashed">{{ t('chatUi.browserUiRetryHint') }}</span>
+        <code v-if="failedPage.code">{{ failedPage.code }}</code>
+        <div class="browser-recovery">
+          <UiButton variant="secondary" size="sm" @click="focusAddress">{{ t('chatUi.browserUiAddress') }}</UiButton>
+          <UiButton variant="default" size="sm" class="browser-retry" @click="reloadPage"><UiIcon name="refresh" />{{ t('common.retry') }}</UiButton>
+        </div>
+      </div>
       <webview
         ref="webviewRef"
         class="browser-view-webview"
+        :inert="!!failedPage"
         :style="agentViewport ? { width: `${agentViewport.width}px`, height: `${agentViewport.height}px`, flex: '0 0 auto' } : undefined"
-        :src="currentUrl"
+        :src="initialSrc"
         partition="persist:the-world-browser"
         :allowpopups="props.allowPopups === false ? undefined : ''"
         webpreferences="backgroundThrottling=no"
@@ -4068,97 +4308,120 @@ onUnmounted(() => {
 @reference '../../../tailwind.css';
 
 .browser-view-shell {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  @apply [background:var(--app-main-surface)];
+  @apply relative flex flex-col min-h-0 min-w-0 h-full w-full;
+  container: browser-host / inline-size;
+  background: var(--app-main-surface);
 }
 
-.browser-view-bar {
-  height: 46px;
-  padding: 0 14px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
+.browser-view-bar, .browser-tool-row {
+  @apply relative flex items-center shrink-0;
+  padding: 7px 10px;
+  gap: 7px;
   border-bottom: 1px solid var(--app-border);
-  background: var(--ui-surface);
+  background: var(--app-panel);
+  -webkit-app-region: no-drag;
 }
 
-.browser-view-icon-wrap {
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-input-bg)];
-  overflow: hidden;
-  flex-shrink: 0;
+.browser-view-navigation, .browser-view-tools { @apply flex items-center shrink-0 gap-0.5; }
+.browser-view-navigation button { width: 28px; height: 28px; padding: 0; }
+.browser-view-navigation button:disabled { opacity: .35; }
+.browser-view-navigation .browser-view-close { margin-right: 4px; }
+.browser-view-navigation :deep(svg), .browser-view-tools :deep(svg), .browser-tool-row :deep(svg) {
+  width: 15px;
+  height: 15px;
 }
-
-.browser-view-icon-img {
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
-}
-
-.browser-view-icon-text {
-  @apply text-[length:1rem];
-  line-height: 1;
-}
-.browser-view-navigation { display:flex; align-items:center; gap:2px; flex-shrink:0; -webkit-app-region:no-drag; }
-.browser-view-navigation button { width:28px; height:28px; min-height:28px; padding:0; }
-.browser-view-navigation button:disabled { opacity:.3; }
-.browser-view-navigation .browser-view-close { margin-right:5px; }
-
-.browser-view-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-}
-
 .browser-view-title {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
+  @apply min-w-0 truncate text-ui-caption font-semibold;
+  max-width: 16%;
+  color: var(--app-text-strong);
 }
+.browser-view-tools [aria-expanded="true"] { background: var(--app-panel-subtle); color: var(--app-text); }
+.browser-zoom-toggle { @apply tabular-nums; padding-inline: 6px; gap: 2px; }
+.browser-zoom-toggle :deep(svg) { width: 12px; height: 12px; }
+.browser-ai { color: var(--ui-accent-ink); }
 
-.browser-view-title {
-  flex: 0 1 auto;
-  max-width: 34%;
-  @apply text-(--app-text-strong) text-ui-caption font-semibold;
-}
-
-.browser-view-address-form {
-  min-width: 0;
-  flex: 1 1 auto;
-  margin: 0;
-}
-
+.browser-view-address-form { @apply relative flex flex-1 items-center m-0 min-w-0; }
 .browser-view-url-input {
-  width: 100%;
-  min-width: 0;
+  @apply min-w-0 w-full text-ui-caption;
+  height: 32px;
+  padding: 6px 32px;
+  border-radius: var(--ui-radius-sm);
 }
-
-@container compact-workspace (max-width: 400px) {
-  .browser-view-bar {
-    padding-inline: 10px;
-    gap: 6px;
-  }
-
-  .browser-view-title {
-    display: none;
-  }
+.browser-view-url-input:focus { outline: 1px solid color-mix(in srgb, var(--app-accent) 70%, transparent); outline-offset: 0; }
+.browser-view-icon-wrap {
+  @apply inline-flex items-center justify-center overflow-hidden absolute pointer-events-none;
+  left: 10px;
+  width: 15px;
+  height: 15px;
+  color: var(--app-text-muted);
 }
+.browser-view-icon-img { width: 100%; height: 100%; object-fit: contain; }
+.browser-view-icon-wrap :deep(svg), .address-action :deep(svg) { width: 14px; height: 14px; }
+.address-action { position: absolute; right: 2px; }
+.browser-view-warning, .browser-address-warning { color: var(--app-danger); }
+.browser-address-warning { @apply text-ui-caption px-3 py-1.5; background: var(--app-panel); }
+.browser-load-track {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  overflow: hidden;
+  z-index: 1;
+}
+.browser-load-track::after {
+  content: "";
+  display: block;
+  width: 45%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--app-accent) 72%, transparent);
+  animation: loading-page 1.1s ease-in-out infinite;
+}
+@keyframes loading-page { from { transform: translateX(-100%); } to { transform: translateX(225%); } }
+@media (prefers-reduced-motion: reduce) { .browser-load-track::after { animation: none; width: 100%; } }
 
-@container compact-workspace (max-width: 320px) {
-  .browser-view-icon-wrap {
-    display: none;
-  }
+.browser-tool-row {
+  @apply text-ui-caption text-muted-foreground justify-end tabular-nums;
+  gap: 4px;
+}
+.browser-find-field { height: 28px; min-width: 60px; max-width: 330px; flex: 1; }
+.browser-find-total { @apply px-1; min-width: 38px; text-align: center; }
+.browser-zoom-value { min-width: 43px; text-align: center; color: var(--app-text); }
+.browser-zoom-label { margin-right: 6px; }
+.browser-tool-close { margin-left: 4px; }
+.browser-notice {
+  @apply absolute text-ui-caption text-foreground rounded-[var(--ui-radius-control)] px-3 py-1.5;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--app-panel-strong);
+  box-shadow: var(--ui-shadow-floating);
+  pointer-events: none;
+  z-index: 3;
+}
+.browser-failure {
+  @apply absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-ui-body text-muted-foreground text-center;
+  z-index: 1;
+  overflow: auto;
+  background: var(--app-main-surface);
+}
+.browser-failure > svg { width: 32px; height: 32px; margin-bottom: 4px; }
+.browser-failure > strong { @apply text-ui-section text-foreground; }
+.browser-failure > code { @apply text-ui-caption; overflow-wrap: anywhere; }
+.browser-recovery { @apply flex flex-wrap justify-center gap-2 mt-2; }
+
+@container browser-host (max-width: 760px) {
+  .browser-view-title { display: none; }
+}
+@container browser-host (max-width: 540px) {
+  .browser-view-bar { padding-inline: 6px; gap: 4px; }
+  .browser-view-tools, .browser-view-navigation { gap: 0; }
+  .browser-zoom-toggle :deep(svg) { display: none; }
+}
+@container browser-host (max-width: 405px) {
+  .browser-view-bar { flex-wrap: wrap; padding: 5px 8px 7px; }
+  .browser-view-tools { margin-left: auto; }
+  .browser-view-address-form { order: 3; flex-basis: 100%; }
+  .browser-tool-row { gap: 1px; padding-inline: 6px; }
+  .browser-zoom-label { display: none; }
 }
 
 .browser-address-context-menu {
@@ -4191,6 +4454,7 @@ onUnmounted(() => {
 }
 
 .browser-view-stage {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

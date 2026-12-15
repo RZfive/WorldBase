@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import UiButton from '../ui/button/Button.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import UiInput from '../ui/input/Input.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
-import { DEFAULT_WORKSPACE_WIDTH, workspaceBrowserSurfaces, workspaceBrowserSurfacesKey, type WorkspaceBrowserSurface } from './workspace-store'
+import { workspaceWidths } from './workspace-width'
+import {
+  DEFAULT_WORKSPACE_WIDTH, getDocumentTabFilePath, hasDirtyWorkspaceTabs, isWorkspaceTabDirty, normalizeDocumentFileKey,
+  workspaceBrowserSurfaces, workspaceBrowserSurfacesKey, type WorkspaceBrowserSurface
+} from './workspace-store'
 import {
   getWorkspaceTabDefinition,
   listUserAddableWorkspaceTabDefinitions,
@@ -29,7 +34,7 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'closeTab', tabId: string): void
   (e: 'activateTab', tabId: string): void
-  (e: 'addTab', kind: string): void
+  (e: 'addTab', kind: string, payload?: Record<string, unknown>): void
   (e: 'updateWidth', width: number): void
   (e: 'insertSelectionTag', tag: string): void
   (e: 'updateTabState', tab: WorkspaceTabInstance, state: unknown): void
@@ -41,6 +46,13 @@ provide(workspaceBrowserSurfacesKey, props.browserSurfaces ?? workspaceBrowserSu
 const panelRoot = ref<HTMLElement | null>(null)
 const showAddMenu = ref(false)
 const showTabActions = ref(false)
+const showSwitcher = ref(false)
+const switcherInput = ref<HTMLInputElement | null>(null)
+const switcherList = ref<HTMLElement | null>(null)
+const switcherListId = useId()
+const switcherQuery = ref('')
+const switcherIndex = ref(0)
+const recentDocuments = ref<ConversationDocumentReference[]>([])
 /** Live instance of the active tab body; action ids map to its exposed methods. */
 const tabBodyRef = ref<{ [key: string]: () => unknown } | null>(null)
 const tabContextMenu = ref<{ tab: WorkspaceTabInstance; x: number; y: number } | null>(null)
@@ -50,6 +62,7 @@ const tabContextMenu = ref<{ tab: WorkspaceTabInstance; x: number; y: number } |
 let tabActionsCloseTimer = 0
 
 function openTabActions (): void {
+  if (showSwitcher.value || showAddMenu.value) return
   window.clearTimeout(tabActionsCloseTimer)
   if (activeTabActions.value.length > 0) showTabActions.value = true
 }
@@ -66,19 +79,13 @@ function hideTabActionsNow (): void {
   showTabActions.value = false
 }
 
-const CONVERSATION_SIDEBAR_WIDTH = 252
-const MIN_CHAT_MAIN_WIDTH = 640
-const MIN_COMPACT_MAIN_WIDTH = 360
-const MIN_COMPACT_WORKSPACE_WIDTH = 260
+const hostWidth = ref(0)
 const DEFAULT_COMPACT_WORKSPACE_WIDTH = 360
-const FALLBACK_MIN_WIDTH = 720
-const FALLBACK_MAX_WIDTH = 1320
-
-const workspaceWidth = computed(() => props.workspaceWidth ?? (props.compact ? DEFAULT_COMPACT_WORKSPACE_WIDTH : DEFAULT_WORKSPACE_WIDTH))
-
+let previousCursor = ''
+let previousUserSelect = ''
 let resizeStartX = 0
 let resizeStartWidth = 0
-let resizing = false
+const resizing = ref(false)
 let layoutObserver: ResizeObserver | null = null
 let tabsScrollObserver: ResizeObserver | null = null
 
@@ -90,6 +97,11 @@ const activeDefinition = computed(() => {
   return activeTab.value ? getWorkspaceTabDefinition(activeTab.value.kind) : null
 })
 
+const bounds = computed(() => workspaceWidths(
+  props.workspaceWidth ?? (props.compact ? DEFAULT_COMPACT_WORKSPACE_WIDTH : DEFAULT_WORKSPACE_WIDTH),
+  hostWidth.value, activeDefinition.value, props.compact
+))
+const workspaceWidth = computed(() => bounds.value.width)
 const activeTabComponent = computed(() => activeDefinition.value?.component || null)
 
 /** Reactive prop bag resolved by the active tab kind (folder/document read the workspace store). */
@@ -108,6 +120,7 @@ const activeTabProps = computed<Record<string, unknown>>(() => {
   }
   return {
     ...activeDefinition.value?.resolveProps?.(tab),
+    ...(tab.kind === 'folder' ? { onOpenDocument: openDocument } : {}),
     ...(props.isolated && ['browser', 'project', 'terminal'].includes(tab.kind) ? { trackChatContext: false } : {}),
     onUpdateWorkspace
   }
@@ -137,29 +150,144 @@ function getTabLabel (tab: WorkspaceTabInstance): string {
   return tab.title || t(getTabDefinition(tab)?.titleKey || 'chatUi.workspaceTabUnknown')
 }
 
-function getChatLayoutWidth (): number {
-  return panelRoot.value?.parentElement?.clientWidth || Math.max(0, window.innerWidth - CONVERSATION_SIDEBAR_WIDTH)
+function getTabDetail (tab: WorkspaceTabInstance): string {
+  const path = tab.state?.filePath || tab.state?.rootPath || tab.state?.cwd
+  if (typeof path === 'string') return path
+  const url = tab.state?.url
+  if (typeof url === 'string') {
+    try { return new URL(url).hostname } catch { /* Empty address bar. */ }
+  }
+  return t(getTabDefinition(tab)?.titleKey || 'chatUi.workspaceTabUnknown')
 }
 
-function getMaxWorkspaceWidth (): number {
-  const maxByParent = getChatLayoutWidth() - (props.compact ? MIN_COMPACT_MAIN_WIDTH : MIN_CHAT_MAIN_WIDTH)
-  const kindMax = activeDefinition.value?.maxWidth ?? FALLBACK_MAX_WIDTH
-  return Math.max(props.compact ? MIN_COMPACT_WORKSPACE_WIDTH : 320, Math.min(kindMax, Math.round(maxByParent)))
+function openDocument (document: ConversationDocumentReference): void {
+  if (props.isolated) return
+  emit('addTab', 'document', { filePath: document.filePath, fileName: document.fileName })
+}
+
+// Keep only explicitly closed local document references in memory. Never
+// persist edit buffers, browser state or terminal sessions in the switcher.
+function closeTabs (tabs: WorkspaceTabInstance[]): void {
+  const dirty = tabs.filter(tab => isWorkspaceTabDirty(tab.id))
+  if (dirty.length && !window.confirm(t('chatUi.sidebarWorkDiscard', { names: dirty.map(getTabLabel).join('\n') }))) return
+  for (const tab of tabs) {
+    rememberClosedDocument(tab)
+    emit('closeTab', tab.id)
+  }
+}
+
+function rememberClosedDocument (tab: WorkspaceTabInstance): void {
+  const path = getDocumentTabFilePath(tab)
+  if (!props.isolated && tab.kind === 'document' && !tab.state?.ephemeral && path) {
+    const fileName = typeof tab.state?.fileName === 'string' ? tab.state.fileName : getTabLabel(tab)
+    recentDocuments.value = [
+      { filePath: path, fileName },
+      ...recentDocuments.value.filter(doc => normalizeDocumentFileKey(doc.filePath) !== normalizeDocumentFileKey(path))
+    ].slice(0, 8)
+  }
+}
+
+function dismissMenus (): void {
+  hideTabActionsNow()
+  showAddMenu.value = false
+  showSwitcher.value = false
+  switcherQuery.value = ''
+  tabContextMenu.value = null
+}
+
+watch(() => props.conversationId, () => {
+  dismissMenus()
+  recentDocuments.value = []
+})
+
+const switcherItems = computed(() => {
+  const query = switcherQuery.value.trim().toLowerCase()
+  const openPaths = new Set(props.tabs.filter(tab => tab.kind === 'document').map(tab => normalizeDocumentFileKey(getDocumentTabFilePath(tab))))
+  const open = props.tabs.map(tab => ({
+    id: tab.id, kind: tab.kind, title: getTabLabel(tab), detail: getTabDetail(tab), recent: false
+  }))
+  const closed = recentDocuments.value
+    .filter(doc => !openPaths.has(normalizeDocumentFileKey(doc.filePath)))
+    .map(doc => ({ id: 'closed-' + doc.filePath, kind: 'document', title: doc.fileName, detail: doc.filePath, recent: true }))
+  return [...open, ...closed].filter(item => !query || [item.title, item.detail, item.kind].join(' ').toLowerCase().includes(query))
+})
+
+function openSwitcher (): void {
+  dismissMenus()
+  showSwitcher.value = true
+  switcherIndex.value = Math.max(0, props.tabs.findIndex(tab => tab.id === props.activeTabId))
+  void nextTick(() => {
+    switcherInput.value?.focus()
+    scrollSwitcherOption()
+  })
+}
+
+function scrollSwitcherOption (): void {
+  switcherList.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+}
+
+watch([switcherIndex, switcherQuery], scrollSwitcherOption, { flush: 'post' })
+watch(switcherQuery, () => { switcherIndex.value = 0 })
+
+function selectSwitcherItem (index: number): void {
+  const item = switcherItems.value[index]
+  if (!item) return
+  dismissMenus()
+  if (item.recent) openDocument({ fileName: item.title, filePath: item.detail })
+  else emit('activateTab', item.id)
+  void nextTick(focusActiveTab)
+}
+
+function onSwitcherKeydown (event: KeyboardEvent): void {
+  if (event.isComposing) return
+  const count = switcherItems.value.length
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    selectSwitcherItem(switcherIndex.value)
+  } else if (count && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault()
+    switcherIndex.value = (switcherIndex.value + (event.key === 'ArrowDown' ? 1 : -1) + count) % count
+  } else if (event.key === 'Tab') dismissMenus()
+}
+
+function onMenuEscape (event: KeyboardEvent): void {
+  if (event.isComposing || !(showSwitcher.value || showAddMenu.value || showTabActions.value)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const trigger = showSwitcher.value ? '.workspace-switch-btn' : showAddMenu.value ? '.workspace-add-btn' : '.workspace-actions-btn'
+  dismissMenus()
+  panelRoot.value?.querySelector<HTMLElement>(trigger)?.focus()
+}
+
+function focusActiveTab (): void {
+  tabsScrollRef.value?.querySelector<HTMLElement>('.workspace-tab.active [role=tab]')?.focus({ preventScroll: true })
+}
+
+function onTabKeydown (event: KeyboardEvent, index: number): void {
+  const count = props.tabs.length
+  if (!count || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
+  const target = { ArrowLeft: (index - 1 + count) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1 }[event.key]
+  if (target === undefined) return
+  event.preventDefault()
+  emit('activateTab', props.tabs[target].id)
+  void nextTick(focusActiveTab)
 }
 
 function clampWidth (value: number): number {
-  const kindMin = props.compact ? MIN_COMPACT_WORKSPACE_WIDTH : (activeDefinition.value?.minWidth ?? FALLBACK_MIN_WIDTH)
-  const maxWorkspaceWidth = getMaxWorkspaceWidth()
-  const minWorkspaceWidth = Math.min(kindMin, maxWorkspaceWidth)
-  return Math.min(maxWorkspaceWidth, Math.max(minWorkspaceWidth, Math.round(value)))
+  const { min, max } = bounds.value
+  return Math.min(max, Math.max(min, Math.round(value)))
 }
 
 function startResize (event: MouseEvent): void {
+  if (resizing.value || event.button !== 0) return
   resizeStartX = event.clientX
-  resizeStartWidth = clampWidth(workspaceWidth.value)
-  resizing = true
+  resizeStartWidth = workspaceWidth.value
+  resizing.value = true
   document.addEventListener('mousemove', onResizeMove)
   document.addEventListener('mouseup', stopResize)
+  window.addEventListener('blur', stopResize)
+  previousCursor = document.body.style.cursor
+  previousUserSelect = document.body.style.userSelect
   document.body.style.cursor = 'ew-resize'
   document.body.style.userSelect = 'none'
 }
@@ -177,38 +305,35 @@ function onResizeMove (event: MouseEvent): void {
 }
 
 function stopResize (): void {
+  if (!resizing.value) return
+  window.removeEventListener('blur', stopResize)
   document.removeEventListener('mousemove', onResizeMove)
   document.removeEventListener('mouseup', stopResize)
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-  resizing = false
+  document.body.style.cursor = previousCursor
+  document.body.style.userSelect = previousUserSelect
+  resizing.value = false
 }
 
 function bindLayoutObserver (): void {
-  if (typeof ResizeObserver === 'undefined') return
   const parent = panelRoot.value?.parentElement
   if (!parent) return
-
+  const measure = () => {
+    if (props.visible && parent.clientWidth) hostWidth.value = parent.clientWidth
+  }
+  measure()
+  if (typeof ResizeObserver === 'undefined') return
   layoutObserver?.disconnect()
-  layoutObserver = new ResizeObserver(() => {
-    if (resizing || !props.visible) return
-    const next = clampWidth(workspaceWidth.value)
-    if (next !== workspaceWidth.value) emit('updateWidth', next)
-  })
+  layoutObserver = new ResizeObserver(measure)
   layoutObserver.observe(parent)
 }
 
-// Activating a tab with different bounds re-clamps the shared panel width.
+// A tab can restrict the visible width without changing the saved split.
 watch(
   () => props.activeTabId,
   async () => {
-    showAddMenu.value = false
-    showTabActions.value = false
-    tabContextMenu.value = null
+    dismissMenus()
     if (!props.visible) return
     await nextTick()
-    const next = clampWidth(workspaceWidth.value)
-    if (next !== workspaceWidth.value) emit('updateWidth', next)
     void scrollActiveTabIntoView()
   }
 )
@@ -218,8 +343,7 @@ watch(
   async (visible) => {
     if (!visible) {
       stopResize()
-      showAddMenu.value = false
-      tabContextMenu.value = null
+      dismissMenus()
       layoutObserver?.disconnect()
       layoutObserver = null
       unbindTabsScrollObserver()
@@ -266,10 +390,10 @@ function runTabAction (actionId: string): void {
 // --- Tab quick close: middle click + right-click context menu ---
 
 /** Middle-click closes the tab, matching the common browser/editor convention. */
-function onTabMouseDown (event: MouseEvent, tabId: string): void {
+function onTabMouseDown (event: MouseEvent, tab: WorkspaceTabInstance): void {
   if (event.button !== 1) return
   event.preventDefault()
-  emit('closeTab', tabId)
+  closeTabs([tab])
 }
 
 const CONTEXT_MENU_MIN_WIDTH = 176
@@ -306,7 +430,7 @@ const contextTabCountToRight = computed(() => {
 function handleContextCloseTab (): void {
   const tab = tabContextMenu.value?.tab
   closeTabContextMenu()
-  if (tab) emit('closeTab', tab.id)
+  if (tab) closeTabs([tab])
 }
 
 /** Closes every other tab through the same closeTab pipeline; the anchor stays. */
@@ -314,9 +438,7 @@ function handleContextCloseOtherTabs (): void {
   const keepTabId = tabContextMenu.value?.tab.id
   closeTabContextMenu()
   if (!keepTabId) return
-  for (const tab of props.tabs) {
-    if (tab.id !== keepTabId) emit('closeTab', tab.id)
-  }
+  closeTabs(props.tabs.filter(tab => tab.id !== keepTabId))
 }
 
 function handleContextCloseTabsToRight (): void {
@@ -325,7 +447,7 @@ function handleContextCloseTabsToRight (): void {
   if (!menu) return
   const index = props.tabs.findIndex(tab => tab.id === menu.tab.id)
   if (index < 0) return
-  for (const tab of props.tabs.slice(index + 1)) emit('closeTab', tab.id)
+  closeTabs(props.tabs.slice(index + 1))
 }
 
 // --- Tab strip overflow: edge fade hints + keep active tab in view ---
@@ -393,57 +515,125 @@ watch(
 <template>
   <Transition name="workspace-drawer" appear>
   <aside
-    v-if="visible"
+    v-if="visible || (!isolated && hasDirtyWorkspaceTabs())"
+    v-show="visible"
     ref="panelRoot"
     class="workspace-panel"
-    :class="{ 'workspace-panel-compact': compact }"
+    :class="{ 'workspace-panel-compact': compact, 'workspace-panel-resizing': resizing }"
     :style="{ width: `${workspaceWidth}px`, flexBasis: `${workspaceWidth}px`, maxWidth: `${workspaceWidth}px`, '--workspace-content-width': `${workspaceWidth}px` }"
   >
     <div
       class="workspace-resize-handle"
+      tabindex="0"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('chatUi.sidebarWorkResize')"
+      :aria-valuenow="workspaceWidth"
+      :aria-valuemin="bounds.min"
+      :aria-valuemax="bounds.max"
+      @keydown.home.prevent="emit('updateWidth', bounds.min)"
+      @keydown.end.prevent="emit('updateWidth', bounds.max)"
+      @keydown.left.prevent="emit('updateWidth', clampWidth(workspaceWidth + 32))"
+      @keydown.right.prevent="emit('updateWidth', clampWidth(workspaceWidth - 32))"
+      @keydown.enter.prevent="resetToDefaultWidth"
       @mousedown.prevent="startResize"
       @dblclick.prevent="resetToDefaultWidth"
     ></div>
 
     <div class="workspace-panel-shell">
-      <header class="workspace-tab-strip">
+      <header class="workspace-tab-strip" @keydown.esc="onMenuEscape">
         <div
           ref="tabsScrollRef"
           class="workspace-tabs-scroll"
+          role="tablist"
+          :aria-label="t('chatUi.sidebarWorkTabs')"
           :style="tabsScrollStyle"
           @scroll.passive="updateTabsScrollState"
         >
           <div
-            v-for="tab in tabs"
+            v-for="(tab, index) in tabs"
             :key="tab.id"
             :class="['workspace-tab', { active: tab.id === activeTabId }]"
-            role="button"
-            tabindex="0"
-            :title="getTabLabel(tab)"
-            @click="emit('activateTab', tab.id)"
-            @keydown.enter.prevent="emit('activateTab', tab.id)"
-            @mousedown="onTabMouseDown($event, tab.id)"
+            role="presentation"
+            :title="getTabDetail(tab) === getTabLabel(tab) ? getTabLabel(tab) : getTabLabel(tab) + '\n' + getTabDetail(tab)"
+            @mousedown="onTabMouseDown($event, tab)"
             @contextmenu.prevent="openTabContextMenu(tab, $event)"
           >
-            <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
-            <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
-            <UiButton variant="ghost" size="icon-sm"
+            <UiButton variant="ghost" size="inline" type="button" class="workspace-tab-trigger"
+              role="tab"
+              :tabindex="tab.id === activeTabId || (!activeTabId && !index) ? 0 : -1"
+              :aria-selected="tab.id === activeTabId"
+              @click="emit('activateTab', tab.id)"
+              @keydown="onTabKeydown($event, index)"
+            >
+              <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
+              <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
+              <span v-if="isWorkspaceTabDirty(tab.id)" class="workspace-unsaved" :title="t('chatUi.sidebarWorkUnsaved')"><span class="sr-only">{{ t('chatUi.sidebarWorkUnsaved') }}</span></span>
+            </UiButton>
+            <UiButton variant="ghost" size="icon-xs"
               class="workspace-tab-close"
               type="button"
               :title="t('common.close')"
-              @click.stop="emit('closeTab', tab.id)"
+              :tabindex="tab.id === activeTabId ? 0 : -1"
+              :aria-label="t('chatUi.sidebarWorkClose', { name: getTabLabel(tab) })"
+              @click.stop="closeTabs([tab])"
             >×</UiButton>
           </div>
         </div>
 
         <div class="workspace-tab-strip-actions">
+          <UiButton v-if="tabs.length > 1 || recentDocuments.length" variant="ghost" size="icon-sm"
+            class="workspace-switch-btn"
+            type="button"
+            :aria-label="t('chatUi.sidebarWorkTabs')"
+            :title="t('chatUi.sidebarWorkTabs')"
+            :aria-expanded="showSwitcher"
+            @click="openSwitcher"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6"/>
+            </svg>
+          </UiButton>
+          <template v-if="showSwitcher">
+            <div class="workspace-add-backdrop" @click="dismissMenus"></div>
+            <div class="workspace-switcher">
+              <UiInput variant="search" as-child>
+                <input ref="switcherInput" v-model="switcherQuery" type="search" role="combobox"
+                  :placeholder="t('chatUi.sidebarWorkFind')" :aria-label="t('chatUi.sidebarWorkFind')"
+                  :aria-controls="switcherListId" aria-expanded="true"
+                  :aria-activedescendant="switcherItems[switcherIndex] ? switcherListId + '-' + switcherIndex : undefined"
+                  @keydown="onSwitcherKeydown"
+                >
+              </UiInput>
+              <div ref="switcherList" :id="switcherListId" class="workspace-switch-list" role="listbox" :aria-label="t('chatUi.sidebarWorkTabs')">
+                <template v-for="(item, index) in switcherItems" :key="item.id">
+                  <div v-if="item.recent && !switcherItems[index - 1]?.recent" class="workspace-switch-caption">{{ t('chatUi.sidebarWorkRecent') }}</div>
+                  <div :id="switcherListId + '-' + index" role="option" class="workspace-switch-option"
+                    :aria-selected="index === switcherIndex" :aria-current="item.id === activeTabId || undefined"
+                    :title="item.detail" @mousedown.prevent @click="selectSwitcherItem(index)"
+                  >
+                    <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getWorkspaceTabDefinition(item.kind)?.icon || ''"></svg>
+                    <span class="workspace-switch-copy">
+                      <span>{{ item.title }}</span>
+                      <small v-if="item.detail !== item.title">{{ item.detail }}</small>
+                    </span>
+                    <span v-if="!item.recent && isWorkspaceTabDirty(item.id)" class="workspace-unsaved" :title="t('chatUi.sidebarWorkUnsaved')"><span class="sr-only">{{ t('chatUi.sidebarWorkUnsaved') }}</span></span>
+                    <svg v-if="item.id === activeTabId" class="workspace-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg>
+                  </div>
+                </template>
+                <div v-if="!switcherItems.length" class="workspace-switch-caption" role="status">{{ t('chatUi.sidebarWorkNoMatch') }}</div>
+              </div>
+            </div>
+          </template>
           <div class="workspace-add-wrap">
             <UiButton variant="secondary" size="sm"
               class="workspace-add-btn"
               type="button"
               :title="t('chatUi.addWorkspaceTab')"
+              :aria-label="t('chatUi.addWorkspaceTab')"
+              :aria-expanded="showAddMenu"
               :disabled="addableDefinitions.length === 0"
-              @click="showAddMenu = !showAddMenu"
+              @click="hideTabActionsNow(); showAddMenu = !showAddMenu"
             >+</UiButton>
             <div v-if="showAddMenu" class="workspace-add-backdrop" @click="showAddMenu = false"></div>
             <div v-if="showAddMenu" class="workspace-add-menu">
@@ -469,8 +659,10 @@ watch(
               class="workspace-actions-btn"
               type="button"
               :title="t('chatUi.workspaceTabActions')"
+              :aria-label="t('chatUi.workspaceTabActions')"
+              :aria-expanded="showTabActions"
               :disabled="activeTabActions.length === 0"
-              @click="showTabActions = !showTabActions"
+              @click="showTabActions = $event.detail > 0 || !showTabActions"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>
@@ -493,15 +685,15 @@ watch(
             </div>
           </div>
 
-          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" @click="emit('close')">×</UiButton>
+          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" :aria-label="t('chatUi.closeWorkspace')" @click="emit('close')">×</UiButton>
         </div>
       </header>
 
-      <div class="workspace-panel-content">
+      <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
         <KeepAlive :max="isolated ? 1 : undefined">
           <component
             :is="activeTabComponent"
-            v-if="activeTab && activeTabComponent"
+            v-if="visible && activeTab && activeTabComponent"
             ref="tabBodyRef"
             :key="activeTab.id"
             :tab="activeTab"
@@ -622,10 +814,14 @@ watch(
 }
 
 .workspace-resize-handle:hover::before,
+.workspace-resize-handle:focus-visible::before,
 .workspace-resize-handle:active::before {
   width: 2px;
   background: color-mix(in srgb, var(--app-accent-strong, #3b82f6) 62%, transparent);
 }
+
+/* An embedded page must not swallow the release when dragging to the right. */
+.workspace-panel-resizing .workspace-panel-shell { pointer-events: none; }
 
 .workspace-panel-shell {
   width: var(--workspace-content-width);
@@ -634,13 +830,12 @@ watch(
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.workspace-panel-compact .workspace-panel-shell {
   container: compact-workspace / inline-size;
 }
 
 .workspace-tab-strip {
+  position: relative;
+  z-index: 10;
   flex: 0 0 auto;
   /* Mirrors ChatHeader's 49px so both top bars and their hairlines align
      across the divider when the workspace is open. */
@@ -648,10 +843,10 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   padding: 6px 8px 6px 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
-  background: linear-gradient(180deg, var(--app-panel-subtle), var(--app-panel));
+  background: var(--app-panel-subtle);
 }
 
 .workspace-tabs-scroll {
@@ -677,20 +872,31 @@ watch(
 
 .workspace-tab {
   flex: 0 0 auto;
-  max-width: 180px;
+  max-width: min(206px, 100%);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 6px 0 10px;
+  gap: 2px;
+  height: 33px;
+  padding-right: 4px;
   @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
+  border: 1px solid transparent;
   @apply text-muted-foreground cursor-pointer;
   user-select: none;
 }
 
-.workspace-panel-compact .workspace-tab {
-  max-width: min(180px, 100%);
+.workspace-tab .workspace-tab-trigger {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 3px 0 9px;
+  height: 100%;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .workspace-tab:hover {
@@ -699,9 +905,22 @@ watch(
 }
 
 .workspace-tab.active {
-  border-color: color-mix(in srgb, var(--app-accent) 46%, transparent);
-  background: color-mix(in srgb, var(--app-accent-soft) 46%, var(--app-panel));
+  border-color: color-mix(in srgb, var(--app-border) 84%, transparent);
+  background: var(--app-panel);
+  box-shadow: 0 1px 2px #00000008;
   @apply text-(--app-text-strong);
+}
+
+.workspace-tab:focus-within {
+  border-color: var(--app-accent);
+}
+
+.workspace-unsaved {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--app-accent);
 }
 
 .workspace-tab-icon {
@@ -713,17 +932,19 @@ watch(
 .workspace-tab-label {
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption font-bold;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-medium;
 }
 
 .workspace-tab-close {
   flex: 0 0 auto;
-  width: 18px;
+  width: 21px;
+  height: 21px;
   opacity: 0;
   @apply cursor-pointer;
 }
 
 .workspace-tab:hover .workspace-tab-close,
+.workspace-tab:focus-within .workspace-tab-close,
 .workspace-tab.active .workspace-tab-close {
   opacity: 0.75;
 }
@@ -737,7 +958,79 @@ watch(
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
+}
+
+.workspace-switch-btn {
+  width: 26px;
+}
+
+.workspace-switcher {
+  position: absolute;
+  z-index: 21;
+  top: calc(100% - 3px);
+  right: 8px;
+  width: min(360px, calc(100% - 16px));
+  padding: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--app-panel);
+  box-shadow: 0 8px 24px #00000014, 0 2px 5px #00000008;
+  @apply rounded-md text-foreground;
+}
+
+.workspace-switch-list {
+  margin-top: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(48vh, 364px);
+  scrollbar-width: thin;
+}
+
+.workspace-switch-caption {
+  padding: 9px 8px 6px;
+  @apply text-ui-caption text-muted-foreground;
+}
+
+.workspace-switch-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  @apply rounded-sm text-ui-body cursor-pointer;
+}
+
+.workspace-switch-option:hover {
+  background: var(--app-panel-muted);
+}
+
+.workspace-switch-option[aria-selected="true"] {
+  background: var(--app-accent-soft);
+}
+
+.workspace-switch-option[aria-current="true"] .workspace-tab-icon:last-child {
+  color: var(--app-accent);
+}
+
+.workspace-switch-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.workspace-switch-copy > * {
+  overflow: hidden;
+  @apply text-ellipsis whitespace-nowrap;
+}
+
+.workspace-switch-copy small {
+  @apply text-muted-foreground text-ui-caption;
+}
+
+@container compact-workspace (max-width: 340px) {
+  .workspace-tab-strip { padding-right: 4px; gap: 1px }
+  .workspace-tab-strip-actions { gap: 0 }
+  .workspace-tab .workspace-tab-trigger { padding-left: 5px; gap: 4px }
 }
 
 .workspace-add-wrap,
@@ -825,6 +1118,7 @@ watch(
 
 .workspace-add-btn {
   width: 26px;
+  padding: 0;
   @apply cursor-pointer;
 }
 
@@ -875,6 +1169,15 @@ watch(
 .workspace-panel-close {
   width: 28px;
   @apply cursor-pointer;
+}
+
+.workspace-actions-menu,
+.workspace-add-menu,
+.workspace-tab-context-menu {
+  max-height: calc(100vh - 70px);
+  overflow-y: auto;
+  background: var(--app-panel);
+  box-shadow: 0 6px 18px #00000012;
 }
 
 .workspace-panel-close:hover {

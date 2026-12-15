@@ -1,17 +1,27 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import {
   applyWorkspaceControlToSnapshot,
+  applyWorkspaceState,
+  assertWorkspaceTabCanAutoClose,
+  buildCurrentWorkspaceState,
   buildWorkspaceTabSummaries,
   buildWorkspaceTabSummary,
   findWorkspaceTabs,
+  folderDocumentReference,
+  hasDirtyWorkspaceTabs,
   hydrateWorkspaceSnapshot,
+  isWorkspaceTabDirty,
   openWorkspaceTabInSnapshot,
+  removeWorkspaceTab,
   resetWorkspaceState,
+  setWorkspaceTabDirty,
   workspaceBrowserSurfaces,
   workspaceStore
 } from '../src/renderer/components/workspace/workspace-store.ts'
+import { openOfficeSession } from '../src/renderer/components/workspace/tabs/office-session.ts'
 import {
   listUserAddableWorkspaceTabDefinitions,
   registerWorkspaceTab
@@ -88,18 +98,6 @@ registerWorkspaceTab({
   titleKey: 'test.project',
   icon: 'project',
   singleton: false,
-  minWidth: 0,
-  maxWidth: 0,
-  defaultWidth: 0,
-  component: null
-})
-
-registerWorkspaceTab({
-  kind: 'coding',
-  titleKey: 'test.coding',
-  icon: 'coding',
-  singleton: false,
-  userAddable: false,
   minWidth: 0,
   maxWidth: 0,
   defaultWidth: 0,
@@ -334,15 +332,151 @@ test('system-managed coding tabs are excluded from the add-tab menu', () => {
   }
 })
 
-test('built-in coding tab registrations opt out of the add-tab menu', () => {
-  for (const kind of ['coding', 'coding-diff']) {
-    const block = builtinDefinitionBlock(kind)
-    assert.ok(block, `missing built-in ${kind} registration`)
-    assert.match(block, /userAddable:\s*false/)
-  }
+test('coding status stays in the header and coding diffs stay system-managed', () => {
+  assert.equal(builtinDefinitionBlock('coding'), '')
+  assert.match(builtinDefinitionBlock('coding-diff'), /userAddable:\s*false/)
   for (const kind of ['folder', 'document', 'browser', 'terminal', 'project']) {
     const block = builtinDefinitionBlock(kind)
     assert.ok(block, `missing built-in ${kind} registration`)
     assert.doesNotMatch(block, /userAddable:\s*false/)
+  }
+})
+
+test('folder documents map only listed Office and PDF files to local paths', () => {
+  for (const ext of ['docx', 'XLSX', 'PptX', 'doc', 'xls', 'ppt', 'PDF']) {
+    const name = '预算 Q2.' + ext
+    const entry = { type: 'file', kind: 'binary', name, path: '方案/' + name }
+    assert.deepEqual(folderDocumentReference('/users/me/', entry), { fileName: name, filePath: '/users/me/方案/' + name })
+    assert.equal(folderDocumentReference('D:\\My Files', entry).filePath, 'D:\\My Files\\方案\\' + name)
+    assert.equal(folderDocumentReference('\\\\server\\share', entry).filePath, '\\\\server\\share\\方案\\' + name)
+    for (const path of ['../' + name, '/' + name, 'a\\..\\' + name, 'C:/' + name, 'other.' + ext]) {
+      assert.equal(folderDocumentReference('/root', { ...entry, path }), null)
+    }
+    assert.equal(folderDocumentReference('/root', { ...entry, type: 'directory' }), null)
+  }
+  for (const name of ['archive.zip', '~$budget.xlsx', 'image.png', 'test.md']) {
+    assert.equal(folderDocumentReference('/root', { name, path: name, type: 'file', kind: 'binary' }), null)
+  }
+})
+
+test('folder workbench opens a document only on request, keeping automatic and isolated views local', async t => {
+  const environment = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const opened = []
+  const file = { name: 'plan.docx', path: 'plan.docx', type: 'file', kind: 'binary' }
+  environment.window.electronAPI = {
+    listFolderWorkspaceFiles: async () => ({ rootPath: '/home/dev/doc', rootName: 'doc', entries: [file] }),
+    readFolderWorkspaceFile: () => assert.fail('Binary files should never reach the code reader')
+  }
+  const props = { rootPath: '~/doc', tab: { id: 'files', kind: 'folder' }, onOpenDocument: doc => opened.push(doc) }
+  const { state } = environment.mount(component, props)
+  await state.loadWorkspaceTree()
+  assert.equal(state.isTreeExpanded, true)
+  await state.loadWorkspaceTree(file.path)
+  assert.equal(opened.length, 0)
+  assert.equal(state.fileError, '')
+  assert.equal(state.suggestedDocument.path, file.path)
+  await state.openSearchResult(file)
+  assert.deepEqual(opened, [{ filePath: '/home/dev/doc/plan.docx', fileName: file.name }])
+  const isolated = environment.mount(component, { ...props, trackChatContext: false })
+  await isolated.state.loadWorkspaceTree()
+  await isolated.state.openFile(file)
+  assert.equal(opened.length, 1)
+})
+
+test('restoring a conversation preserves the folder tab, active file, strip order and selected tab', t => {
+  rendererFixture(t)
+  t.after(resetWorkspaceState)
+  const folder = { id: 'files', kind: 'folder', state: { rootPath: '/repo', rootName: 'repo', activeFilePath: 'src/demo.ts' } }
+  const tabs = [browserTabA, folder, { id: 'sheet', kind: 'document', state: { filePath: '/repo/data.xlsx' } }]
+  applyWorkspaceState({ tabs, activeTabId: folder.id })
+  const snapshot = buildCurrentWorkspaceState()
+  resetWorkspaceState()
+  applyWorkspaceState(snapshot)
+  assert.deepEqual(workspaceStore.tabs.value.map(tab => tab.id), tabs.map(tab => tab.id))
+  assert.equal(workspaceStore.activeTabId.value, folder.id)
+  assert.equal(workspaceStore.tabs.value[1].title, 'demo.ts')
+  assert.deepEqual(buildCurrentWorkspaceState().tabs[1], folder)
+})
+
+test('dirty markers survive a conversation switch and guard both foreground and background automation', t => {
+  const first = { id: 'doc-1', kind: 'document', state: { filePath: '/one.docx' } }
+  const second = { ...first, id: 'doc-2' }
+  t.after(() => {
+    setWorkspaceTabDirty(first.id, false)
+    setWorkspaceTabDirty(second.id, false)
+    resetWorkspaceState()
+  })
+  setWorkspaceTabDirty(first.id, true)
+  assert.throws(() => assertWorkspaceTabCanAutoClose(first.id), /unsaved changes/)
+  resetWorkspaceState()
+  const snapshot = { tabs: [first], activeTabId: first.id }
+  const request = { action: 'close', kind: 'document', filePath: first.state.filePath }
+  assert.throws(() => applyWorkspaceControlToSnapshot(snapshot, request), /unsaved changes/)
+  assert.deepEqual(snapshot.tabs, [first])
+  resetStore([second])
+  const editor = openOfficeSession(second.id, 'file-sha')
+  setWorkspaceTabDirty(second.id, true)
+  removeWorkspaceTab(second.id)
+  editor.suspend(new Map([['B3', { text: 'discarded' }]]))
+  assert.equal(openOfficeSession(second.id, 'file-sha').initial.size, 0)
+  assert.equal(isWorkspaceTabDirty(second.id), false)
+  assert.equal(isWorkspaceTabDirty(first.id), true)
+  setWorkspaceTabDirty(first.id, false)
+  assert.equal(hasDirtyWorkspaceTabs(), false)
+  assert.equal(applyWorkspaceControlToSnapshot(snapshot, request).state, undefined)
+})
+
+test('workspace switcher filters paths, cancels a whole batch and reopens only local documents in the same conversation', async t => {
+  const environment = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/WorkspacePanel.vue', import.meta.url))
+  const tabs = ['a', 'b', 'c'].map(id => ({ id, kind: 'document', title: 'report.docx', state: { fileName: 'report.docx', filePath: '/' + id + '/report.docx' } }))
+  tabs.push({ id: 'memo', kind: 'document', state: { ephemeral: true, documentId: 'memo' } }, browserTabA)
+  const closed = []
+  const activated = []
+  const opened = []
+  const { state, props } = environment.mount(component, {
+    tabs, activeTabId: 'a', visible: false, conversationId: 'first',
+    onCloseTab: id => closed.push(id), onActivateTab: id => activated.push(id),
+    onAddTab: (kind, doc) => opened.push([kind, doc])
+  })
+  setWorkspaceTabDirty('b', true)
+  setWorkspaceTabDirty('c', true)
+  t.after(() => { setWorkspaceTabDirty('b', false); setWorkspaceTabDirty('c', false) })
+  state.openSwitcher()
+  state.switcherQuery = '/C/'
+  await flush()
+  assert.deepEqual(state.switcherItems.map(item => item.id), ['c'])
+  state.onSwitcherKeydown({ key: 'Enter', isComposing: true })
+  assert.deepEqual(activated, [])
+  state.onSwitcherKeydown({ key: 'Enter', preventDefault () {} })
+  assert.deepEqual(activated, ['c'])
+  let prompts = 0
+  environment.window.confirm = () => { prompts++; return false }
+  state.tabContextMenu = { tab: tabs[0] }
+  state.handleContextCloseOtherTabs()
+  assert.equal(prompts, 1)
+  assert.deepEqual(closed, [])
+  assert.equal(state.recentDocuments.length, 0)
+  environment.window.confirm = () => { prompts++; return true }
+  state.tabContextMenu = { tab: tabs[0] }
+  state.handleContextCloseTabsToRight()
+  assert.equal(prompts, 2)
+  assert.deepEqual(closed, ['b', 'c', 'memo', browserTabA.id])
+  props.tabs = tabs.slice(0, 1)
+  assert.deepEqual(state.switcherItems.map(item => item.detail), ['/a/report.docx', '/c/report.docx', '/b/report.docx'])
+  state.selectSwitcherItem(1)
+  assert.deepEqual(opened, [['document', tabs[2].state]])
+  props.conversationId = 'other'
+  await flush()
+  assert.deepEqual(state.recentDocuments, [])
+})
+
+test('conversation workspace restores the preferred split independent of the current viewport', t => {
+  t.after(resetWorkspaceState)
+  const tabs = [{ id: 'split', kind: 'browser', state: { url: 'https://example.test/' } }]
+  for (const [saved, expected] of [[732.3, 732], [1800, 1800], [216, 300], [Infinity, 980], [-5, 980]]) {
+    applyWorkspaceState({ tabs, activeTabId: 'split', width: saved })
+    assert.equal(buildCurrentWorkspaceState().width, expected)
   }
 })

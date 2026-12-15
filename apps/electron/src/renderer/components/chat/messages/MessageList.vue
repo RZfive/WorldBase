@@ -979,6 +979,7 @@ onUnmounted(() => {
   /* This inset belongs to the scrolling content, not the viewport: messages
      start below the header, then pass behind it as the user scrolls. */
   padding: calc(var(--chat-header-inset, 0px) + 17px) var(--chat-message-gutter, 27px) calc(var(--chat-input-card-inset, 100px) + 12px);
+  padding-inline-start: var(--chat-message-start-gutter, var(--chat-message-gutter, 27px));
   scroll-padding-top: calc(var(--chat-header-inset, 0px) + 24px);
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;

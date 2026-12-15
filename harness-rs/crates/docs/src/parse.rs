@@ -10,34 +10,126 @@ pub fn xlsx(path: &std::path::Path) -> Result<Value> {
         .with_context(|| format!("open xlsx {}", path.display()))?;
     let mut sheets = Vec::new();
     for name in workbook.sheet_names() {
-        let Ok(range) = workbook.worksheet_range(&name) else {
-            continue;
-        };
-        let rows: Vec<Value> = range
-            .rows()
-            .map(|row: &[calamine::Data]| {
-                Value::Array(
-                    row.iter()
-                        .map(|cell| match cell {
-                            calamine::Data::Empty => Value::Null,
-                            calamine::Data::Float(f) => {
-                                if f.fract() == 0.0 {
-                                    json!(*f as i64)
-                                } else {
-                                    json!(f)
-                                }
-                            }
-                            calamine::Data::Int(i) => json!(i),
-                            calamine::Data::String(s) => json!(s),
-                            other => json!(other.to_string()),
-                        })
-                        .collect(),
-                )
-            })
-            .collect();
-        sheets.push(json!({ "name": name, "rows": rows }));
+        if let calamine::Sheets::Xlsx(book) = &mut workbook {
+            let mut cells = std::collections::BTreeMap::new();
+            let mut formulas = serde_json::Map::new();
+            let mut reader = match book.worksheet_cells_reader(&name) {
+                Ok(reader) => reader,
+                Err(calamine::XlsxError::NotAWorksheet(_)) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            while let Some(cell) = reader.next_cell()? {
+                if cell.get_value() != &calamine::DataRef::Empty {
+                    cells.insert(
+                        cell.get_position(),
+                        excel_json(&cell.get_value().clone().into()),
+                    );
+                }
+            }
+            drop(reader);
+            // An uncalculated formula has no cached value. Keep it visible to
+            // doc_parse/read_document and expose formulas even when cached.
+            let mut reader = book.worksheet_cells_reader(&name)?;
+            while let Some(cell) = reader.next_formula()? {
+                let expression = cell.get_value();
+                if !expression.is_empty() {
+                    let pos = cell.get_position();
+                    formulas.insert(excel_address(pos)?, json!(expression));
+                    cells
+                        .entry(pos)
+                        .or_insert_with(|| json!(format!("={expression}")));
+                }
+            }
+            let first_row = cells.keys().next().map_or(0, |pos| pos.0);
+            let first_col = cells.keys().map(|pos| pos.1).min().unwrap_or(0);
+            let height = cells
+                .keys()
+                .last()
+                .map_or(0, |pos| (pos.0 - first_row) as usize + 1);
+            let width = cells
+                .keys()
+                .map(|pos| (pos.1 - first_col) as usize + 1)
+                .max()
+                .unwrap_or(0);
+            // A1 and XFD1048576 are both legal. Never allocate the full 17B
+            // cell rectangle for sparse data; retain explicit A1 coordinates.
+            let sparse =
+                height.saturating_mul(width) > cells.len().saturating_mul(16).max(1_000_000);
+            let rows = if sparse {
+                let mut rows = Vec::new();
+                for (pos, value) in cells {
+                    rows.push(json!([excel_address(pos)?, value]));
+                }
+                rows
+            } else {
+                let mut rows = vec![vec![Value::Null; width]; height];
+                for ((r, c), value) in cells {
+                    rows[(r - first_row) as usize][(c - first_col) as usize] = value;
+                }
+                rows.into_iter().map(Value::Array).collect()
+            };
+            let mut sheet = json!({ "name": name, "startRow": first_row+1, "startColumn": first_col+1, "sparse": sparse });
+            sheet["rows"] = Value::Array(rows);
+            sheet["formulas"] = Value::Object(formulas);
+            sheets.push(sheet);
+        } else if let Ok(range) = workbook.worksheet_range(&name) {
+            let (r, c) = range.start().unwrap_or_default();
+            let rows: Vec<Value> = range
+                .rows()
+                .map(|row| Value::Array(row.iter().map(excel_json).collect()))
+                .collect();
+            sheets.push(json!({ "name": name, "rows": rows, "startRow": r+1, "startColumn": c+1 }));
+        }
     }
     Ok(json!({ "kind": "xlsx", "sheets": sheets, "text": sheets_text(&sheets) }))
+}
+
+fn excel_json(cell: &calamine::Data) -> Value {
+    match cell {
+        calamine::Data::Empty => Value::Null,
+        calamine::Data::Float(f) if f.fract() == 0.0 && f.abs() <= (1u64 << 53) as f64 => {
+            json!(*f as i64)
+        }
+        calamine::Data::Float(f) => json!(f),
+        calamine::Data::Int(i) => json!(i),
+        calamine::Data::Bool(b) => json!(b),
+        calamine::Data::DateTime(date)
+            if date.is_datetime() && (0.0..2_958_466.0).contains(&date.as_f64()) =>
+        {
+            match date.as_datetime() {
+                Some(dt) if date.as_f64() < 1.0 => json!(dt.time().to_string()),
+                Some(dt) if date.as_f64().fract() == 0.0 => json!(dt.date().to_string()),
+                Some(dt) => json!(dt.to_string()),
+                None => json!(date.to_string()),
+            }
+        }
+        calamine::Data::String(s) => json!(s),
+        other => json!(other.to_string()),
+    }
+}
+
+fn excel_address((row, col): (u32, u32)) -> Result<String> {
+    Ok(format!(
+        "{}{}",
+        crate::edit::column_name(col as usize)?,
+        row + 1
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn xlsx_dates_use_the_workbook_epoch_and_preserve_times() {
+    use calamine::{Data, ExcelDateTime, ExcelDateTimeType};
+    let read = |value, mac_epoch| {
+        excel_json(&Data::DateTime(ExcelDateTime::new(
+            value,
+            ExcelDateTimeType::DateTime,
+            mac_epoch,
+        )))
+    };
+    assert_eq!(read(46357.0, false), "2026-12-01");
+    assert_eq!(read(44895.5, true), "2026-12-01 12:00:00");
+    assert_eq!(read(0.25, false), "06:00:00");
 }
 
 fn sheets_text(sheets: &[Value]) -> String {
@@ -165,40 +257,17 @@ struct DocxParagraph {
 /// each matching closing tag before extracting its text runs.
 fn extract_docx_paragraph_details(xml: &str) -> Vec<DocxParagraph> {
     let mut paragraphs = Vec::new();
-    let mut cursor = 0;
-    let mut source_index = 0;
-
-    while let Some(relative_start) = xml[cursor..].find("<w:p") {
-        let start = cursor + relative_start;
-        let after_name = xml.as_bytes().get(start + 4).copied();
-        // Do not treat `<w:pPr>` (or another similarly prefixed element) as
-        // a paragraph.  Attributes and self-closing tags are valid here.
-        if !matches!(
-            after_name,
-            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
-        ) {
-            cursor = start + 3;
+    let spans = scan_ooxml_elements(xml, "<w:p", "</w:p>");
+    for (source_index, &(start, end)) in spans.iter().enumerate() {
+        // A text box can contain paragraphs nested inside a drawing run.
+        // Count its parent for stable indices, but never duplicate the box text.
+        if spans
+            .get(source_index + 1)
+            .is_some_and(|(next, _)| *next < end)
+        {
             continue;
         }
-
-        let Some(open_end) = find_xml_tag_end(xml, start) else {
-            break;
-        };
-        let opening_tag = &xml[start..=open_end];
-        let content_start = open_end + 1;
-        let self_closing = opening_tag.trim_end().ends_with("/>");
-        let (content_end, next_cursor) = if self_closing {
-            (content_start, content_start)
-        } else {
-            let Some(relative_close) = xml[content_start..].find("</w:p>") else {
-                // Malformed/truncated XML: do not fabricate a paragraph from
-                // the rest of the document.
-                break;
-            };
-            let content_end = content_start + relative_close;
-            (content_end, content_end + "</w:p>".len())
-        };
-        let paragraph_xml = &xml[content_start..content_end];
+        let paragraph_xml = &xml[start..end];
         let text = extract_xml_tag_text(paragraph_xml, "w:t");
         let style = find_xml_tag_fragment(paragraph_xml, "w:pStyle")
             .and_then(|tag| extract_xml_attribute(tag, &["w:val", "val"]));
@@ -223,8 +292,6 @@ fn extract_docx_paragraph_details(xml: &str) -> Vec<DocxParagraph> {
                 level,
             });
         }
-        source_index += 1;
-        cursor = next_cursor;
     }
 
     paragraphs
@@ -313,30 +380,21 @@ pub(crate) fn extract_xml_attribute(tag: &str, names: &[&str]) -> Option<String>
 
 pub(crate) fn extract_xml_tag_text(xml: &str, tag_name: &str) -> String {
     let mut text = String::new();
-    let mut cursor = 0;
-    while let Some(relative_start) = xml[cursor..].find(&format!("<{tag_name}")) {
-        let start = cursor + relative_start;
-        let after_name = xml.as_bytes().get(start + tag_name.len() + 1).copied();
-        if !matches!(
-            after_name,
-            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
-        ) {
-            cursor = start + tag_name.len() + 1;
-            continue;
-        }
-        let Some(tag_end) = find_xml_tag_end(xml, start) else {
-            break;
-        };
-        let body_start = tag_end + 1;
-        let close_tag = format!("</{tag_name}>");
-        let Some(relative_end) = xml[body_start..].find(&close_tag) else {
-            break;
-        };
-        let body_end = body_start + relative_end;
-        text.push_str(&decode_xml_text(&xml[body_start..body_end]));
-        cursor = body_end + close_tag.len();
+    for (start, end) in scan_ooxml_elements(xml, &format!("<{tag_name}"), &format!("</{tag_name}>"))
+    {
+        text.push_str(&text_element_value(&xml[start..end]));
     }
     text
+}
+
+pub(crate) fn text_element_value(element: &str) -> String {
+    if element.ends_with("/>") {
+        return String::new();
+    }
+    let (Some(start), Some(end)) = (find_xml_tag_end(element, 0), element.rfind("</")) else {
+        return String::new();
+    };
+    decode_xml_text(&element[start + 1..end])
 }
 
 fn docx_heading_level(style: &str) -> Option<u8> {
@@ -363,16 +421,9 @@ pub fn pptx(path: &std::path::Path) -> Result<Value> {
     let file =
         std::fs::File::open(path).with_context(|| format!("open pptx {}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)?;
-    let mut slide_names: Vec<String> = archive
-        .file_names()
-        .filter(|name| {
-            name.starts_with("ppt/slides/slide")
-                && name.ends_with(".xml")
-                && slide_number(name).is_some()
-        })
-        .map(ToOwned::to_owned)
-        .collect();
-    slide_names.sort_by_key(|name| slide_number(name).unwrap_or(u32::MAX));
+    let presentation = read_zip_entry(&mut archive, "ppt/presentation.xml").unwrap_or_default();
+    let rels = read_zip_entry(&mut archive, "ppt/_rels/presentation.xml.rels").unwrap_or_default();
+    let slide_names = ordered_slide_parts(&presentation, &rels, archive.file_names());
 
     let mut slides = Vec::new();
     let mut text = String::new();
@@ -382,8 +433,9 @@ pub fn pptx(path: &std::path::Path) -> Result<Value> {
             .with_context(|| format!("read slide part {name}"))?;
         let rels_name = slide_rels_name(name);
         let rels_xml = read_zip_entry(&mut archive, &rels_name).unwrap_or_default();
-        let paragraphs = extract_pptx_paragraphs(&xml);
-        let paragraph_items = extract_pptx_paragraph_items(&xml)
+        let items = extract_pptx_paragraph_items(&xml);
+        let paragraphs: Vec<&str> = items.iter().map(|(_, text)| text.as_str()).collect();
+        let paragraph_items = items.iter()
             .into_iter()
             .map(|(paragraph_index, item_text)| {
                 json!({ "paragraphIndex": paragraph_index, "text": item_text })
@@ -511,11 +563,77 @@ fn read_zip_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> O
     Some(value)
 }
 
-fn slide_number(name: &str) -> Option<u32> {
-    name.strip_prefix("ppt/slides/slide")?
-        .strip_suffix(".xml")?
-        .parse()
-        .ok()
+/// Both parsing and editing follow the file's presentation order. Looking at
+/// slideN.xml alone targets a different page after a user reorders slides.
+pub(crate) fn ordered_slide_parts<'a>(
+    presentation: &str,
+    rels: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Vec<String> {
+    if let (Ok(doc), Ok(links)) = (
+        roxmltree::Document::parse(presentation),
+        roxmltree::Document::parse(rels),
+    ) {
+        let mut targets = std::collections::HashMap::new();
+        for rel in links
+            .root_element()
+            .children()
+            .filter(|n| n.has_tag_name("Relationship"))
+        {
+            if rel.attribute("TargetMode") == Some("External") {
+                continue;
+            }
+            let (Some(id), Some(target)) = (rel.attribute("Id"), rel.attribute("Target")) else {
+                continue;
+            };
+            let mut path = if target.starts_with('/') {
+                vec![]
+            } else {
+                vec!["ppt"]
+            };
+            for segment in target.split('/') {
+                match segment {
+                    "." | "" => {}
+                    ".." => {
+                        path.pop();
+                    }
+                    segment => path.push(segment),
+                }
+            }
+            targets.insert(id, path.join("/"));
+        }
+        if let Some(list) = doc
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name("sldIdLst"))
+        {
+            let ordered: Vec<String> = list
+                .children()
+                .filter(|n| n.has_tag_name("sldId"))
+                .filter_map(|n| {
+                    n.attributes()
+                        .find(|a| a.name() == "id" && a.namespace().is_some())
+                })
+                .filter_map(|rid| targets.get(rid.value()).cloned())
+                .collect();
+            if !ordered.is_empty() {
+                return ordered;
+            }
+        }
+    }
+    // Nonstandard generators sometimes omit presentation relationships.
+    let mut fallback: Vec<_> = names
+        .filter_map(|name| {
+            let number = name
+                .strip_prefix("ppt/slides/slide")?
+                .strip_suffix(".xml")?
+                .parse::<u32>()
+                .ok()?;
+            Some((number, name.to_owned()))
+        })
+        .collect();
+    fallback.sort_by_key(|(number, _)| *number);
+    fallback.into_iter().map(|(_, name)| name).collect()
 }
 
 /// Byte spans (start, end-exclusive) of every `<prefix>…</close>` element in
@@ -527,35 +645,48 @@ pub(crate) fn scan_ooxml_elements(
     close_tag: &str,
 ) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
+    let mut pending = Vec::new();
     let mut cursor = 0;
-    while let Some(relative_start) = xml[cursor..].find(open_prefix) {
-        let start = cursor + relative_start;
-        let after_name = xml.as_bytes().get(start + open_prefix.len()).copied();
-        if !matches!(
-            after_name,
-            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
-        ) {
-            cursor = start + 1;
+    while let Some(relative) = xml[cursor..].find('<') {
+        let start = cursor + relative;
+        let rest = &xml[start..];
+        // Skip markup-like text in comments and CDATA, including fake end tags.
+        if rest.starts_with("<!--") || rest.starts_with("<![CDATA[") {
+            let terminator = if rest.starts_with("<!--") {
+                "-->"
+            } else {
+                "]]>"
+            };
+            let Some(offset) = rest.find(terminator) else {
+                break;
+            };
+            cursor = start + offset + terminator.len();
             continue;
         }
-
-        let Some(open_end) = find_xml_tag_end(xml, start) else {
+        let Some(end) = find_xml_tag_end(xml, start) else {
             break;
         };
-        let opening_tag = &xml[start..=open_end];
-        let content_start = open_end + 1;
-        if opening_tag.trim_end().ends_with("/>") {
-            spans.push((start, content_start));
-            cursor = content_start;
-            continue;
+        cursor = end + 1;
+        if rest.starts_with(close_tag) {
+            if let Some(index) = pending.pop() {
+                let span: &mut (usize, usize) = &mut spans[index];
+                span.1 = cursor;
+            }
+        } else if rest.starts_with(open_prefix)
+            && matches!(
+                rest.as_bytes().get(open_prefix.len()),
+                Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
+            )
+        {
+            if xml[start..cursor].ends_with("/>") {
+                spans.push((start, cursor));
+            } else {
+                pending.push(spans.len());
+                spans.push((start, 0));
+            }
         }
-        let Some(relative_close) = xml[content_start..].find(close_tag) else {
-            break;
-        };
-        let end = content_start + relative_close + close_tag.len();
-        spans.push((start, end));
-        cursor = end;
     }
+    spans.retain(|(_, end)| *end != 0);
     spans
 }
 
@@ -568,7 +699,7 @@ pub fn extract_pptx_paragraph_items(xml: &str) -> Vec<(usize, String)> {
         .into_iter()
         .enumerate()
     {
-        let text = extract_xml_tag_text_trimmed_parts(&xml[start..end], "a:t");
+        let text = extract_xml_tag_text(&xml[start..end], "a:t");
         if !text.trim().is_empty() {
             items.push((index, text.trim().to_string()));
         }
@@ -581,37 +712,6 @@ pub fn extract_pptx_paragraphs(xml: &str) -> Vec<String> {
         .into_iter()
         .map(|(_, text)| text)
         .collect()
-}
-
-/// Extract text from repeated XML tags while applying the same per-run
-/// trimming as Electron's PPTX parser.  Word text runs intentionally use the
-/// raw helper above because `xml:space="preserve"` is meaningful there.
-pub(crate) fn extract_xml_tag_text_trimmed_parts(xml: &str, tag_name: &str) -> String {
-    let mut text = String::new();
-    let mut cursor = 0;
-    while let Some(relative_start) = xml[cursor..].find(&format!("<{tag_name}")) {
-        let start = cursor + relative_start;
-        let after_name = xml.as_bytes().get(start + tag_name.len() + 1).copied();
-        if !matches!(
-            after_name,
-            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
-        ) {
-            cursor = start + tag_name.len() + 1;
-            continue;
-        }
-        let Some(tag_end) = find_xml_tag_end(xml, start) else {
-            break;
-        };
-        let body_start = tag_end + 1;
-        let close_tag = format!("</{tag_name}>");
-        let Some(relative_end) = xml[body_start..].find(&close_tag) else {
-            break;
-        };
-        let body_end = body_start + relative_end;
-        text.push_str(decode_xml_text(&xml[body_start..body_end]).trim());
-        cursor = body_end + close_tag.len();
-    }
-    text
 }
 
 fn decode_xml_text(value: &str) -> String {

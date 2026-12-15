@@ -3,6 +3,7 @@ import { createWriteStream } from 'node:fs'
 import path from 'node:path'
 import ExcelJS from 'exceljs'
 import mammoth from 'mammoth'
+import { parseExcelToNodes } from './document-parser-excel.js'
 
 export type OfficeFileType = 'xlsx' | 'docx' | 'pptx' | 'unknown'
 
@@ -39,38 +40,26 @@ export function isOfficeFile (filePath: string): boolean {
  * Read an Excel file and return a structured text summary.
  */
 export async function readExcelFile (filePath: string): Promise<string> {
-  const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.readFile(filePath)
-
-  const result: string[] = []
-  result.push(`📊 Excel 文件: ${path.basename(filePath)}`)
-  result.push(`工作表数量: ${workbook.worksheets.length}\n`)
-
-  for (const worksheet of workbook.worksheets) {
-    result.push(`--- 工作表: ${worksheet.name} ---`)
-    result.push(`行数: ${worksheet.rowCount}, 列数: ${worksheet.columnCount}`)
-
-    if (worksheet.rowCount === 0) {
+  const sheets = await parseExcelToNodes(filePath)
+  const result = [`📊 Excel 文件: ${path.basename(filePath)}`, `工作表数量: ${sheets.length}\n`]
+  for (const sheet of sheets) {
+    const count = Number(sheet.meta?.rowCount || 0)
+    const maxRows = Math.min(count, MAX_EXCEL_PREVIEW_ROWS)
+    result.push(`--- 工作表: ${sheet.text} ---`, `行数: ${count}, 列数: ${sheet.meta?.columnCount || 0}`)
+    if (!count) {
       result.push('(空工作表)\n')
       continue
     }
-
-    // Limit to first MAX_EXCEL_PREVIEW_ROWS rows for preview
-    const maxRows = Math.min(worksheet.rowCount, MAX_EXCEL_PREVIEW_ROWS)
     const rows: string[][] = []
     const colWidths: number[] = []
-
-    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      if (rowNumber > maxRows) return
-
-      const cells: string[] = []
-      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-        const value = formatCellValue(cell)
-        cells[colNumber - 1] = value
-        colWidths[colNumber - 1] = Math.max(colWidths[colNumber - 1] || 0, Math.min(value.length, 30))
+    for (const row of sheet.children ?? []) {
+      if (Number(row.meta?.rowNumber) > maxRows) break
+      const cells = (row.meta?.cells ?? []) as string[]
+      cells.forEach((value, index) => {
+        colWidths[index] = Math.max(colWidths[index] || 0, Math.min(value.length, 30))
       })
       rows.push(cells)
-    })
+    }
 
     // Format as table
     if (rows.length > 0) {
@@ -96,30 +85,13 @@ export async function readExcelFile (filePath: string): Promise<string> {
       }
     }
 
-    if (worksheet.rowCount > maxRows) {
-      result.push(`\n... 已省略 ${worksheet.rowCount - maxRows} 行`)
+    if (count > rows.length) {
+      result.push(`\n... 已省略 ${count - rows.length} 行`)
     }
     result.push('')
   }
 
   return result.join('\n')
-}
-
-function formatCellValue (cell: ExcelJS.Cell): string {
-  if (cell.value === null || cell.value === undefined) return ''
-  if (typeof cell.value === 'object') {
-    if ('result' in cell.value) {
-      return String((cell.value as { result?: unknown }).result ?? '')
-    }
-    if ('text' in cell.value) {
-      return String((cell.value as { text?: string }).text ?? '')
-    }
-    if (cell.value instanceof Date) {
-      return cell.value.toISOString().split('T')[0]
-    }
-    return JSON.stringify(cell.value)
-  }
-  return String(cell.value)
 }
 
 /**
@@ -164,37 +136,19 @@ export async function readPptxFile (filePath: string): Promise<string> {
   lines.push('')
 
   try {
-    // pptx is a zip file with slides in ppt/slides/slide*.xml
-    const JSZip = (await import('jszip')).default
-    const zip = await JSZip.loadAsync(buffer)
-
-    // Find slide files sorted by number
-    const slideFiles = Object.keys(zip.files)
-      .filter(name => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-      .sort((a, b) => {
-        const numA = parseInt(a.match(/slide(\d+)/)?.[1] || '0', 10)
-        const numB = parseInt(b.match(/slide(\d+)/)?.[1] || '0', 10)
-        return numA - numB
-      })
-
-    if (slideFiles.length === 0) {
+    const { parsePptxToNodes } = await import('./document-parser-pptx.js')
+    const slides = await parsePptxToNodes(buffer)
+    if (slides.length === 0) {
       lines.push(`文件大小: ${(buffer.length / 1024).toFixed(1)} KB`)
       lines.push('(未找到幻灯片内容)')
       return lines.join('\n')
     }
 
-    lines.push(`幻灯片数量: ${slideFiles.length}\n`)
-
-    for (let i = 0; i < slideFiles.length; i++) {
-      const xmlContent = await zip.files[slideFiles[i]].async('text')
-      const slideTexts = extractTextFromXml(xmlContent)
-      lines.push(`--- 幻灯片 ${i + 1} ---`)
-      if (slideTexts.length > 0) {
-        for (const text of slideTexts) {
-          lines.push(text)
-        }
-      } else {
-        lines.push('(无文本内容)')
+    lines.push(`幻灯片数量: ${slides.length}\n`)
+    for (const slide of slides) {
+      lines.push(`--- ${slide.text} ---`)
+      for (const node of slide.children ?? []) {
+        if (node.type === 'paragraph') lines.push(node.text)
       }
       lines.push('')
     }
@@ -204,38 +158,6 @@ export async function readPptxFile (filePath: string): Promise<string> {
   }
 
   return lines.join('\n')
-}
-
-/**
- * Extract text content from XML by finding all <a:t> tags (used in OOXML).
- */
-function extractTextFromXml (xml: string): string[] {
-  const texts: string[] = []
-  // Match <a:t>...</a:t> tags which contain text in OOXML slides
-  const regex = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-  let match: RegExpExecArray | null
-  let currentParagraph = ''
-
-  // Also track paragraph boundaries via <a:p> tags
-  const paragraphs: string[] = []
-  const pRegex = /<a:p[\s>][\s\S]*?<\/a:p>/g
-  let pMatch: RegExpExecArray | null
-
-  while ((pMatch = pRegex.exec(xml)) !== null) {
-    const pContent = pMatch[0]
-    const textParts: string[] = []
-    const tRegex = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-    let tMatch: RegExpExecArray | null
-    while ((tMatch = tRegex.exec(pContent)) !== null) {
-      textParts.push(tMatch[1].trim())
-    }
-    const line = textParts.join('')
-    if (line.trim()) {
-      paragraphs.push(line.trim())
-    }
-  }
-
-  return paragraphs
 }
 
 /**

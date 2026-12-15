@@ -559,7 +559,10 @@ test('BrowserWebView keeps hidden chrome and bounded screenshot waits', async ()
 
 test('BrowserWebView keeps a live page after screenshot failure and bounds the fallback', async () => {
   const source = await readText(BROWSER_WEBVIEW_PATH)
-  assert.match(source, /:src="currentUrl"/, 'the live host must retain the current page URL')
+  assert.match(source, /const initialSrc = props.url;/, 'only the initial URL should initialize the live guest')
+  assert.match(source, /:src="initialSrc"/, 'current page updates must not trigger a second navigation via src')
+  assert.match(source, /currentUrl.value = nextUrl;\s+syncAddressInput\(\);/, 'read the current page URL from the live guest')
+  assert.match(source, /webview.loadURL\(nextUrl\)/, 'new address-bar navigations still reach the live guest')
 
   const capture = sliceBetween(source, 'async function captureScreenshot', 'interface WebviewLoadWaiter')
   assert.doesNotMatch(source, /webviewGeneration|recoverPageHostAfterScreenshotTimeout|rebuilding page host/, 'screenshot failure must not destroy the live webview or reload its page state')

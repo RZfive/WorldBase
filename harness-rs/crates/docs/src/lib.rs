@@ -185,7 +185,7 @@ mod tests {
   <a:pPr/>
   <a:p><a:pPr/><a:r><a:t> Hello </a:t></a:r><a:r><a:t> world </a:t></a:r></a:p>
 </p:txBody>"#;
-        assert_eq!(parse::extract_pptx_paragraphs(xml), vec!["Helloworld"]);
+        assert_eq!(parse::extract_pptx_paragraphs(xml), vec!["Hello  world"]);
     }
 
     #[test]

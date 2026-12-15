@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import UiIconText from '../ui/icon/UiIconText.vue'
+import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import UiInput from '../ui/input/Input.vue'
 import type { LaunchFolder, LaunchpadDropTarget, LaunchpadGridItem, Project } from './types'
-import { resolveProjectIcon } from '../../utils/project-icon'
+import { computed } from 'vue'
 
 const props = defineProps<{
   gridItems: LaunchpadGridItem[]
@@ -43,9 +43,7 @@ function dropClass (item: LaunchpadGridItem): string | null {
   return `drop-${props.dropTarget.action}`
 }
 
-function resolveIcon (type?: string, icon?: string) {
-  return resolveProjectIcon(type, icon)
-}
+const projectsById = computed(() => new Map(props.projects.map(project => [project.id, project])))
 </script>
 
 <template>
@@ -69,19 +67,16 @@ function resolveIcon (type?: string, icon?: string) {
     >
       <template v-if="item.kind === 'folder'">
         <div class="lp-folder-icon">
-          <div class="folder-mini-grid">
+          <div class="folder-mini-grid" :class="{ dense: asFolder(item).projectIds.length > 4 }">
             <span
               v-for="projectId in asFolder(item).projectIds.slice(0, 9)"
               :key="projectId"
               class="folder-mini"
             >
-              <img
-                v-if="resolveIcon(props.projects.find(project => project.id === projectId)?.type, props.projects.find(project => project.id === projectId)?.icon as string | undefined).kind === 'image'"
-                :src="resolveIcon(props.projects.find(project => project.id === projectId)?.type, props.projects.find(project => project.id === projectId)?.icon as string | undefined).value"
-                alt=""
-                class="folder-mini-img"
+              <ApplicationMark
+                :app-id="projectId" :type="projectsById.get(projectId)?.type" :icon="projectsById.get(projectId)?.icon"
+                :size="asFolder(item).projectIds.length > 4 ? 14 : 21"
               />
-              <template v-else><UiIconText :text="resolveIcon(props.projects.find(project => project.id === projectId)?.type, props.projects.find(project => project.id === projectId)?.icon as string | undefined).value" /></template>
             </span>
             <span
               v-for="n in Math.max(0, 4 - Math.min(asFolder(item).projectIds.length, 9))"
@@ -111,8 +106,7 @@ function resolveIcon (type?: string, icon?: string) {
             ? $t('launchpad.aiUpgradeHint')
             : asProject(item).aiReady ? $t('launchpad.aiReadyHint') : undefined"
         >
-          <img v-if="resolveIcon(asProject(item).type, asProject(item).icon).kind === 'image'" :src="resolveIcon(asProject(item).type, asProject(item).icon).value" alt="" class="lp-app-image" />
-          <span v-else class="lp-app-emoji"><UiIconText :text="resolveIcon(asProject(item).type, asProject(item).icon).value" /></span>
+          <ApplicationMark :app-id="asProject(item).id" :type="asProject(item).type" :icon="asProject(item).icon" />
           <span v-if="asProject(item).runtime?.status === 'running'" class="lp-running-badge"></span>
           <span
             v-if="asProject(item).aiUpgradeAvailable"
@@ -130,8 +124,7 @@ function resolveIcon (type?: string, icon?: string) {
 <style scoped>
 @reference '../../../tailwind.css';
 
-.lp-app-image,
-.folder-mini-img {
-  @apply size-full object-contain rounded-[inherit];
+.folder-mini-grid.dense {
+  @apply grid-cols-3 grid-rows-3;
 }
 </style>

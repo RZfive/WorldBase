@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+type UploadedAttachmentResult = import('./shared/chat-attachments.js').UploadedAttachmentResult
 
 type RelayConfig = import('./shared/relay-types.js').RelayConfig
 type RelayStatus = import('./shared/relay-types.js').RelayStatus
@@ -127,6 +128,8 @@ type DocumentEditExportRequest = import('./shared/document-edit-types.js').Docum
 type DocumentEditExportResult = import('./shared/document-edit-types.js').DocumentEditExportResult
 type DocumentEditImagePickResult = import('./shared/document-edit-types.js').DocumentEditImagePickResult
 type DocumentEditSourceState = import('./shared/document-edit-types.js').DocumentEditSourceState
+type DocumentRewriteRequest = import('./main/document-edit/document-writing-service.js').DocumentRewriteRequest
+type DocumentRewriteResult = import('./main/document-edit/document-writing-service.js').DocumentRewriteResult
 type LongTermGoalDefinition = import('./shared/long-term-goal-types.js').LongTermGoalDefinition
 type LongTermGoalSaveInput = import('./shared/long-term-goal-types.js').LongTermGoalSaveInput
 type LongTermGoalSnapshot = import('./shared/long-term-goal-types.js').LongTermGoalSnapshot
@@ -1184,10 +1187,11 @@ interface ScheduledTaskRunReport {
 }
 
 // Document types (renderer-side DTOs)
-type DocumentFileType = 'pdf' | 'xlsx' | 'docx' | 'pptx' | 'md' | 'image' | 'unknown'
+type DocumentFileType = 'pdf' | 'xlsx' | 'docx' | 'pptx' | 'md' | 'txt' | 'csv' | 'tsv' | 'image' | 'unknown'
 
 interface DocumentRenderPreviewDTO {
-  kind: 'pdf' | 'html' | 'markdown' | 'image' | 'structured'
+  kind: 'pdf' | 'html' | 'markdown' | 'image' | 'structured' | 'workbook'
+  sheets?: import('./shared/workbook-page.js').WorkbookSheet[]
   source: 'original' | 'generated' | 'fallback'
   status: 'ready' | 'unavailable'
   mimeType?: string
@@ -1214,6 +1218,8 @@ interface DocumentArtifactDTO {
   fileSize: number
   fileType: DocumentFileType
   plainText: string
+  excerptOnly?: boolean
+  sourceSha256?: string
   nodes: DocumentNodeDTO[]
   render?: DocumentRenderPreviewDTO
   importedAt: string
@@ -1242,6 +1248,8 @@ interface DocumentSummaryDTO {
 }
 
 interface DocumentDraftChangeDTO {
+  sheet?: string
+  address?: string
   kind: 'insert' | 'delete' | 'modify'
   pageIndex?: number
   /** 变更处摘要（≤60 字符），列表展示与定位用 */
@@ -1261,6 +1269,7 @@ interface DocumentDraftChangesDTO {
 }
 
 interface DocumentDraftPayloadDTO {
+  manual?: boolean
   artifactId: string
   filePath: string
   draftPath: string
@@ -1419,7 +1428,7 @@ interface ElectronAPI {
   getMemoryCompactionStatus: () => Promise<MemoryCompactionStatus>
   onMemoryCompactionStatusChanged: (callback: (status: MemoryCompactionStatus) => void) => () => void
   saveImageToFile: (imageUrl: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
-  saveMarkdownToFile: (markdown: string, defaultName?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
+  saveMarkdownToFile: (markdown: string, defaultName?: string, artifactId?: string) => Promise<{ success?: boolean; canceled?: boolean; filePath?: string }>
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
@@ -1450,9 +1459,12 @@ interface ElectronAPI {
   getUsageSummary: (from?: string, to?: string) => Promise<UsageSummary[]>
   clearUsage: (beforeDate?: string) => Promise<{ removed: number }>
   onStudioImageTasksAdded: (callback: (payload: { count: number }) => void) => () => void
-  readUploadedAttachmentFile: (filePath: string) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
-  readUploadedAttachmentBuffer: (payload: { fileName: string; fileType?: string; bytes: Uint8Array }) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
-  readUploadedOfficeFile: (filePath: string) => Promise<{ filePath: string; fileName: string; size: number; fileType: string; content: string }>
+  getPathForFile: (file: File) => string
+  stageChatAttachment: (file: File) => Promise<UploadedAttachmentResult>
+  discardStagedChatAttachment: (id: string) => Promise<void>
+  readUploadedAttachmentFile: (filePath: string) => Promise<UploadedAttachmentResult>
+  readUploadedAttachmentBuffer: (payload: { fileName: string; fileType?: string; bytes: Uint8Array }) => Promise<UploadedAttachmentResult>
+  readUploadedOfficeFile: (filePath: string) => Promise<UploadedAttachmentResult>
 
   // Projects
   listProjects: () => Promise<Array<Record<string, unknown>>>
@@ -1612,13 +1624,16 @@ interface ElectronAPI {
   listDocuments: () => Promise<DocumentSummaryDTO[]>
   getDocument: (artifactId: string) => Promise<DocumentArtifactDTO | null>
   ensureDocumentRenderPreview: (artifactId: string) => Promise<DocumentArtifactDTO | null>
+  loadWorkbookPage: (artifactId: string, sheetIndex: number, rowStart: number, columnStart: number) => Promise<import('./shared/workbook-page.js').WorkbookPage>
   getDocumentRenderData: (artifactId: string) => Promise<{ mimeType: string; bytes: Uint8Array } | null>
   openDocumentOriginal: (artifactId: string) => Promise<{ success: boolean; supported?: boolean; error?: string }>
   removeDocument: (artifactId: string) => Promise<boolean>
   // AI draft lifecycle (state owned by the Rust harness)
-  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string }) => Promise<{ artifact: unknown; backupPath?: string }>
-  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string }) => Promise<{ canceled: boolean; filePath?: string; artifact?: unknown }>
-  discardDocumentDraft: (artifactId: string) => Promise<{ discarded: boolean }>
+  stageOfficeEdits: (request: import('./shared/document-edit-types.js').OfficeEditRequest) => Promise<DocumentDraftPayloadDTO>
+  rewriteDocumentText: (request: DocumentRewriteRequest) => Promise<DocumentRewriteResult>
+  applyDocumentDraft: (payload: { artifactId: string; sourceSha256?: string; draftPath?: string }) => Promise<{ artifact: unknown; backupPath?: string }>
+  saveDocumentDraftAs: (payload: { artifactId: string; defaultName?: string; draftPath?: string }) => Promise<{ canceled: boolean; filePath?: string; artifact?: unknown }>
+  discardDocumentDraft: (artifactId: string, draftPath?: string) => Promise<{ discarded: boolean }>
   getDocumentDraft: (filePath: string) => Promise<DocumentDraftPayloadDTO | null>
   refreshDocumentFromDisk: (filePath: string) => Promise<{ artifact: DocumentArtifactDTO }>
   buildDocumentFileContextPrompt: (artifactIds: string[]) => Promise<string>

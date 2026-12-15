@@ -14,8 +14,9 @@ import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
 import type { ProgressEvent } from '../../src/main/ai-harness/types.js'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
-import { isOfficeFile, readOfficeFile, detectOfficeType } from '../../src/main/document-workbench/office-utils.js'
+import { isOfficeFile } from '../../src/main/document-workbench/office-utils.js'
 import { probeEmbeddingModel } from '../../src/main/settings/embedding-probe.js'
+import { loadWorkbookPage } from '../../src/main/document-workbench/workbook-client.js'
 import { parseDocument, isSupportedDocument } from '../../src/main/document-workbench/document-parser.js'
 import type { CreateSelectionPayload } from '../../src/main/document-workbench/document-types.js'
 import { readDocumentRenderAsset } from '../../src/main/document-preview/document-render-service.js'
@@ -45,12 +46,17 @@ import type { RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.
 import { resolveRoomLocalWorkspace } from '../../src/main/local-agents/room-workspace.js'
 import type { ActiveCodeViewContext, FolderWorkspacePickResult } from '../../src/shared/folder-workspace-types.js'
 import { IMAGE_MIME_BY_EXTENSION } from '../../src/shared/image-file-types.js'
-import type { DocumentEditExportRequest } from '../../src/shared/document-edit-types.js'
+import { TEXT_DOCUMENT_EXTENSIONS } from '../../src/shared/text-document.js'
+import { textDocumentCopyOptions, writeTextDocumentCopy } from '../../src/main/document-workbench/text-document-copy.js'
+import type { DocumentEditExportRequest, OfficeEditRequest } from '../../src/shared/document-edit-types.js'
 import { assertFolderWorkspaceRoot, getFolderWorkspaceRootName, listFolderWorkspaceFiles, readFolderWorkspaceFile } from '../../src/main/folder-workspace/folder-workspace-fs.js'
 import { calculateDocumentSha256, exportDocumentCopy, readDocumentEditImage } from '../../src/main/document-edit/document-edit-service.js'
+import { rewriteDocumentText } from '../../src/main/document-edit/document-writing-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { mainState, activeChatSessions, pendingPageAutomationRequests, pendingWorkspaceTabControlRequests, projectWindows, type EnsureWindowWidthOptions } from './state.js'
-import { MAX_CHAT_UPLOADED_OFFICE_FILE_SIZE_BYTES, MAX_DOCUMENT_WORKBENCH_FILE_SIZE_BYTES, MAX_UPLOADED_OFFICE_CONTENT_LENGTH, PAGE_SCREENSHOT_MAX_DIMENSION } from './constants.js'
+import { MAX_DOCUMENT_WORKBENCH_FILE_SIZE_BYTES, PAGE_SCREENSHOT_MAX_DIMENSION } from './constants.js'
+import { ChatAttachmentStaging } from './media/chat-attachment-staging.js'
+import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../src/shared/chat-attachments.js'
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
@@ -3273,8 +3279,18 @@ export function setupIPC (): void {
     }
   })
 
-  ipcMain.handle('media:saveMarkdown', async (event: IpcMainInvokeEvent, markdown: string, defaultName?: string) => {
+  ipcMain.handle('media:saveMarkdown', async (event: IpcMainInvokeEvent, markdown: string, defaultName?: string, artifactId?: string) => {
     const senderWindow = getSenderWindow(event) || getMainWindow()
+    if (artifactId !== undefined) {
+      const source = documentStore.getArtifact(artifactId)
+      if (!source) throw new Error(t('mainDialog.documentNotFound', { id: artifactId }))
+      const options = textDocumentCopyOptions(source)
+      const choice = senderWindow
+        ? await dialog.showSaveDialog(senderWindow, options)
+        : await dialog.showSaveDialog(options)
+      if (choice.canceled || !choice.filePath) return { canceled: true }
+      return { success: true, filePath: await writeTextDocumentCopy(source, choice.filePath, markdown) }
+    }
     const safeDefaultName = (defaultName && defaultName.trim()) || 'worldbase-ai-response.md'
     const finalDefaultName = safeDefaultName.toLowerCase().endsWith('.md') ? safeDefaultName : `${safeDefaultName}.md`
 
@@ -3301,31 +3317,24 @@ export function setupIPC (): void {
     return { success: true, filePath: result.filePath }
   })
 
+  const stagedChatFiles = new ChatAttachmentStaging(app.getPath('userData'))
+  const attachmentOwners = new WeakSet<Electron.WebContents>()
+  ipcMain.handle('chat:stageAttachment', (event: IpcMainInvokeEvent, request: StageChatAttachmentRequest) => {
+    const sender = event.sender
+    if (event.senderFrame !== sender.mainFrame) throw new Error(t('mainDialog.attachmentUseLocalFile'))
+    const owner = sender.id
+    if (!attachmentOwners.has(sender)) {
+      attachmentOwners.add(sender)
+      sender.once('destroyed', () => { void stagedChatFiles.releaseOwner(owner) })
+    }
+    return stagedChatFiles.receive(owner, request)
+  })
+
   ipcMain.handle('chat:readUploadedOfficeFile', async (_event: IpcMainInvokeEvent, filePath: string) => {
-    const resolvedPath = path.resolve(filePath)
-    const stat = await fs.stat(resolvedPath)
-
-    if (!stat.isFile()) {
-      throw new Error(t('mainDialog.notAFile', { path: resolvedPath }))
+    if (!isOfficeFile(filePath)) {
+      throw new Error(t('mainDialog.unsupportedOfficeFormat', { extension: path.extname(filePath) || 'unknown' }))
     }
-
-    if (stat.size > MAX_CHAT_UPLOADED_OFFICE_FILE_SIZE_BYTES) {
-      throw new Error(t('mainDialog.fileTooLargeAttachment', { size: (stat.size / 1024 / 1024).toFixed(1) }))
-    }
-
-    if (!isOfficeFile(resolvedPath)) {
-      throw new Error(t('mainDialog.unsupportedOfficeFormat', { extension: path.extname(resolvedPath) || 'unknown' }))
-    }
-
-    const result = await readOfficeFile(resolvedPath)
-
-    return {
-      filePath: resolvedPath,
-      fileName: path.basename(resolvedPath),
-      size: stat.size,
-      fileType: detectOfficeType(resolvedPath) || result.type,
-      content: result.content.substring(0, MAX_UPLOADED_OFFICE_CONTENT_LENGTH)
-    }
+    return readUploadedAttachmentFromPath(filePath)
   })
 
   ipcMain.handle('chat:readUploadedAttachmentFile', async (_event: IpcMainInvokeEvent, filePath: string) => {
@@ -3334,7 +3343,8 @@ export function setupIPC (): void {
 
   ipcMain.handle('chat:readUploadedAttachmentBuffer', async (_event: IpcMainInvokeEvent, payload: UploadedAttachmentBufferPayload) => {
     const bytes = payload?.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array()
-    return readUploadedAttachmentFromBuffer(Buffer.from(bytes), {
+    if (bytes.byteLength > INLINE_CHAT_FILE_BYTES) throw new Error(t('mainDialog.attachmentUseLocalFile'))
+    return readUploadedAttachmentFromBuffer(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), {
       fileName: payload?.fileName || '',
       fileType: payload?.fileType
     })
@@ -3342,11 +3352,10 @@ export function setupIPC (): void {
 
   // ─── Document import / preview / selection ───────────────────────────
 
-  ipcMain.handle('document:import', async (_event: IpcMainInvokeEvent, filePath: string) => {
-    const resolvedPath = path.resolve(filePath)
+  async function importDocument (resolvedPath: string) {
     const stat = await fs.stat(resolvedPath)
     if (!stat.isFile()) throw new Error(t('mainDialog.notAFile', { path: resolvedPath }))
-    if (stat.size > MAX_DOCUMENT_WORKBENCH_FILE_SIZE_BYTES) {
+    if (stat.size > MAX_DOCUMENT_WORKBENCH_FILE_SIZE_BYTES && path.extname(resolvedPath).toLowerCase() !== '.xlsx') {
       throw new Error(t('mainDialog.fileTooLargeDocumentWorkbench', { size: (stat.size / 1024 / 1024).toFixed(1) }))
     }
     if (!isSupportedDocument(resolvedPath)) {
@@ -3356,6 +3365,21 @@ export function setupIPC (): void {
     documentStore!.addArtifact(artifact)
     mirrorDocumentArtifact(artifact as unknown as { id: string } & Record<string, unknown>)
     return { artifact }
+  }
+
+  const importingBooks = new Map<string, ReturnType<typeof importDocument>>()
+  ipcMain.handle('document:import', (_event: IpcMainInvokeEvent, filePath: string) => {
+    const resolvedPath = path.resolve(filePath)
+    if (path.extname(resolvedPath).toLowerCase() !== '.xlsx') return importDocument(resolvedPath)
+    const active = importingBooks.get(resolvedPath)
+    if (active) return active
+    const task = importDocument(resolvedPath).finally(() => importingBooks.delete(resolvedPath))
+    importingBooks.set(resolvedPath, task)
+    return task
+  })
+
+  ipcMain.handle('document:workbookPage', (_event: IpcMainInvokeEvent, artifactId: string, sheet: number, row: number, column: number) => {
+    return loadWorkbookPage(documentStore!.getArtifact(artifactId)?.render, sheet, row, column)
   })
 
   ipcMain.handle('document:createInMemory', async (_event: IpcMainInvokeEvent, payload: { title?: unknown; markdown?: unknown }) => {
@@ -3379,7 +3403,7 @@ export function setupIPC (): void {
         {
           name: t('mainDialog.documentFilterName'),
           extensions: [
-            'pdf', 'xlsx', 'xls', 'docx', 'doc', 'pptx', 'ppt', 'md', 'markdown',
+            'pdf', 'xlsx', 'xls', 'docx', 'doc', 'pptx', 'ppt', ...TEXT_DOCUMENT_EXTENSIONS,
             ...Object.keys(IMAGE_MIME_BY_EXTENSION).map(extension => extension.slice(1))
           ]
         }
@@ -3470,15 +3494,50 @@ export function setupIPC (): void {
     return client
   }
 
-  ipcMain.handle('document:applyDraft', async (_event: IpcMainInvokeEvent, payload: { artifactId: string; sourceSha256?: string }) => {
+  ipcMain.handle('document:rewriteText', (_event: IpcMainInvokeEvent, request: unknown) => {
+    return rewriteDocumentText(request, {
+      translate: t,
+      resolveProvider: () => resolveProviderConfig(),
+      complete: async input => {
+        const client = await requireRustDocumentClient()
+        await client.syncProviders()
+        return client.call<{ text?: string; error?: string }>('doc.rewrite', input)
+      }
+    })
+  })
+
+  ipcMain.handle('document:stageOfficeEdits', async (_event: IpcMainInvokeEvent, request: OfficeEditRequest) => {
+    const artifact = documentStore.getArtifact(request.artifactId)
+    if (!artifact) throw new Error(t('mainDialog.documentNotFound', { id: request.artifactId }))
+    if (!artifact.sourceSha256 || request.sourceSha256 !== artifact.sourceSha256) {
+      throw new Error(t('mainDialog.documentSourceChanged'))
+    }
+    if (!Array.isArray(request.ops) || !request.ops.length || request.ops.length > 2000 ||
+        request.ops.some(item => !item.op.startsWith(artifact.fileType + '_'))) {
+      throw new Error(t('mainDialog.documentEditingUnsupportedFormat', { fileType: artifact.fileType }))
+    }
+    // Resolve the path in the main process. Rust rechecks the digest against
+    // the file both before and after creating the draft.
+    const client = await requireRustDocumentClient()
+    const staged = await client.call<Record<string, unknown>>('doc.draft.stageEdits', {
+      filePath: artifact.filePath,
+      sourceSha256: artifact.sourceSha256,
+      previousDraftPath: request.previousDraftPath,
+      ops: request.ops
+    })
+    return { ...staged, filePath: artifact.filePath }
+  })
+
+  ipcMain.handle('document:applyDraft', async (_event: IpcMainInvokeEvent, payload: { artifactId: string; sourceSha256?: string; draftPath?: string }) => {
     const client = await requireRustDocumentClient()
     return client.call<Record<string, unknown>>('doc.draft.apply', {
       artifactId: payload.artifactId,
+      draftPath: payload.draftPath,
       ...(payload.sourceSha256 ? { sourceSha256: payload.sourceSha256 } : {})
     })
   })
 
-  ipcMain.handle('document:saveDraftAs', async (event: IpcMainInvokeEvent, payload: { artifactId: string; defaultName?: string }) => {
+  ipcMain.handle('document:saveDraftAs', async (event: IpcMainInvokeEvent, payload: { artifactId: string; defaultName?: string; draftPath?: string }) => {
     const parsedDefault = path.parse(payload.defaultName || 'document')
     const extension = parsedDefault.ext || ''
     const senderWindow = getSenderWindow(event) || getMainWindow()
@@ -3492,19 +3551,25 @@ export function setupIPC (): void {
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { canceled: true }
 
+    const targetPath = extension && !path.extname(result.filePath) ? result.filePath + extension : result.filePath
+    if (extension && path.extname(targetPath).toLowerCase() !== extension.toLowerCase()) {
+      throw new Error(t('mainDialog.unsupportedDocumentFormat', { extension: path.extname(targetPath) }))
+    }
     const client = await requireRustDocumentClient()
     const saved = await client.call<Record<string, unknown>>('doc.draft.saveAs', {
       artifactId: payload.artifactId,
-      targetPath: result.filePath
+      draftPath: payload.draftPath,
+      noClobber: targetPath !== result.filePath,
+      targetPath
     })
     // Echo the absolute path the user chose — the Rust DTO only carries the
     // workspace-relative public form, but the renderer needs it to open a tab.
-    return { canceled: false, filePath: result.filePath, artifact: saved.artifact }
+    return { canceled: false, filePath: targetPath, artifact: saved.artifact }
   })
 
-  ipcMain.handle('document:discardDraft', async (_event: IpcMainInvokeEvent, artifactId: string) => {
+  ipcMain.handle('document:discardDraft', async (_event: IpcMainInvokeEvent, artifactId: string, draftPath?: string) => {
     const client = await requireRustDocumentClient()
-    return client.call<Record<string, unknown>>('doc.draft.discard', { artifactId })
+    return client.call<Record<string, unknown>>('doc.draft.discard', { artifactId, draftPath })
   })
 
   ipcMain.handle('document:getDraft', async (_event: IpcMainInvokeEvent, filePath: string) => {
@@ -3516,13 +3581,14 @@ export function setupIPC (): void {
   // same-path artifact, re-import the saved file, and prewarm its preview.
   ipcMain.handle('document:refreshFromDisk', async (_event: IpcMainInvokeEvent, filePath: string) => {
     const resolvedPath = path.resolve(filePath)
+    const artifact = await parseDocument(resolvedPath)
     for (const summary of documentStore!.listSummaries()) {
       if (path.resolve(summary.filePath) === resolvedPath) {
         documentStore!.removeArtifact(summary.id)
       }
     }
-    const artifact = await parseDocument(resolvedPath)
     documentStore!.addArtifact(artifact)
+    mirrorDocumentArtifact(artifact as unknown as { id: string } & Record<string, unknown>)
     await ensureDocumentRenderPreview(artifact.id)
     return { artifact }
   })
@@ -3589,10 +3655,14 @@ export function setupIPC (): void {
     const outputPath = path.extname(result.filePath).toLowerCase() === extension
       ? result.filePath
       : `${result.filePath}${extension}`
-    await exportDocumentCopy(artifact.filePath, outputPath, artifact.fileType, request.operations)
+    await exportDocumentCopy(artifact.filePath, outputPath, artifact.fileType, request.operations, {
+      sourceSha256: request.sourceSha256,
+      exclusive: outputPath !== result.filePath
+    })
 
     const exportedArtifact = await parseDocument(outputPath)
     documentStore.addArtifact(exportedArtifact)
+    mirrorDocumentArtifact(exportedArtifact as unknown as { id: string } & Record<string, unknown>)
     const hydratedArtifact = await ensureDocumentRenderPreview(exportedArtifact.id)
     return {
       canceled: false,

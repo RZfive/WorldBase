@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import UiIconText from '../ui/icon/UiIconText.vue'
+import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import UiDialogFrame from '../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../ui/dialog/DialogSurface.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import { UI_ICON_CHOICES, normalizeUiIcon } from '../../lib/ui-icons'
-import { resolveProjectIcon, isImageIconSource } from '../../utils/project-icon'
 import type { Project } from './types'
 
 const props = defineProps<{
@@ -32,10 +31,6 @@ watch(
   { immediate: true }
 )
 
-const previewIcon = computed(() => {
-  return resolveProjectIcon(props.project?.type, draftIcon.value)
-})
-
 function save () {
   if (!props.project) return
   emit('save', {
@@ -56,14 +51,11 @@ function save () {
               <div class="appearance-kicker">{{ $t('launchpad.appAppearance') }}</div>
               <h3>{{ $t('launchpad.editNameIcon') }}</h3>
             </div>
-            <UiButton variant="ghost" size="icon-sm" class="appearance-close" @click="emit('cancel')" :title="$t('common.close')">✕</UiButton>
+            <UiButton variant="ghost" size="icon-sm" class="appearance-close" @click="emit('cancel')" :title="$t('common.close')" :aria-label="$t('common.close')"><UiIcon name="x" /></UiButton>
           </div>
 
           <div class="appearance-preview">
-            <div class="appearance-preview-icon">
-              <img v-if="previewIcon.kind === 'image'" :src="previewIcon.value" alt="" class="appearance-preview-image" />
-              <span v-else><UiIconText :text="previewIcon.value" /></span>
-            </div>
+            <ApplicationMark class="appearance-preview-icon" :app-id="project.id" :type="project.type" :icon="draftIcon" />
             <div class="appearance-preview-meta">
               <div class="appearance-preview-name">{{ draftName || project.id }}</div>
               <div class="appearance-preview-type">{{ project.type || $t('launchpad.app') }}</div>
@@ -85,7 +77,7 @@ function save () {
             <span>{{ $t('launchpad.icon') }}</span>
             <div class="appearance-icon-row">
               <UiInput as-child><input
-                :model-value="isImageIconSource(draftIcon) ? draftIcon : ''" @update:model-value="(value: string | number) => draftIcon = String(value)"
+                :value="draftIcon.startsWith('svg:') ? '' : draftIcon" @input="draftIcon = ($event.target as HTMLInputElement).value"
                 type="text"
                 class="appearance-input appearance-input-icon"
                 :placeholder="$t('launchpad.iconPlaceholder')"
@@ -97,7 +89,11 @@ function save () {
 
           <div class="appearance-picker-shell">
             <div class="appearance-icon-grid">
-              <UiButton v-for="name in UI_ICON_CHOICES" :key="name" variant="ghost" size="icon-sm" type="button" :aria-label="name" :aria-pressed="draftIcon === `svg:${name}`" :class="{ selected: draftIcon === `svg:${name}` }" @click="draftIcon = `svg:${name}`"><UiIcon :name="name" /></UiButton>
+              <UiButton
+                v-for="name in UI_ICON_CHOICES" :key="name" variant="ghost" size="icon-sm" type="button"
+                :aria-label="name" :aria-pressed="draftIcon === `svg:${name}`"
+                :class="{ selected: draftIcon === `svg:${name}` }" @click="draftIcon = `svg:${name}`"
+              ><ApplicationMark :icon="`svg:${name}`" :size="26" /></UiButton>
             </div>
           </div>
 
@@ -173,24 +169,6 @@ function save () {
   padding: 18px;
   @apply rounded-xl [background:var(--app-panel-muted)];
   border: 1px solid var(--app-border);
-}
-
-.appearance-preview-icon {
-  width: 76px;
-  height: 76px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  @apply rounded-[var(--ui-radius-large)] text-[length:2.3em];
-  background: linear-gradient(135deg, var(--app-accent-soft), var(--app-panel-subtle));
-  box-shadow: none;
-}
-
-.appearance-preview-image {
-  width: 58px;
-  height: 58px;
-  object-fit: contain;
-  @apply rounded-lg;
 }
 
 .appearance-preview-name {

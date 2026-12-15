@@ -1,27 +1,22 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { parseDocument, parseDocumentBuffer, isSupportedDocument } from '../../../src/main/document-workbench/document-parser.js'
+import { detectDocumentType, parseDocument, parseDocumentBuffer, isSupportedDocument } from '../../../src/main/document-workbench/document-parser.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
 import {
-  MAX_CHAT_UPLOADED_OFFICE_FILE_SIZE_BYTES,
-  MAX_UPLOADED_OFFICE_CONTENT_LENGTH,
+  INLINE_CHAT_FILE_BYTES, INLINE_CHAT_TEXT_CHARS, type UploadedAttachmentResult
+} from '../../../src/shared/chat-attachments.js'
+import {
   TEXT_ATTACHMENT_EXTENSIONS,
   TEXT_ATTACHMENT_FILE_NAMES,
   TEXT_ATTACHMENT_MIME_PATTERN
 } from '../constants.js'
 
+export type { UploadedAttachmentResult } from '../../../src/shared/chat-attachments.js'
+
 export interface UploadedAttachmentBufferPayload {
   fileName: string
   fileType?: string
   bytes: Uint8Array
-}
-
-export interface UploadedAttachmentResult {
-  filePath: string
-  fileName: string
-  size: number
-  fileType: string
-  content: string
 }
 
 export function isSupportedTextAttachment (fileName: string): boolean {
@@ -64,8 +59,16 @@ export function detectTextAttachmentType (fileName: string, fileType?: string): 
   return 'text'
 }
 
-export function trimAttachmentContent (content: string): string {
-  return content.replace(/^\uFEFF/, '').substring(0, MAX_UPLOADED_OFFICE_CONTENT_LENGTH)
+export function attachmentReference (filePath: string, size: number, fileName = path.basename(filePath)): UploadedAttachmentResult {
+  const type = detectDocumentType(fileName)
+  const fileType = type === 'unknown' ? path.extname(fileName).slice(1).toLowerCase() || 'file' : type
+  return { filePath, fileName, size, fileType, content: '', mode: 'reference' }
+}
+
+function inlineContent (text: string, partial = false): Pick<UploadedAttachmentResult, 'content' | 'mode'> {
+  const source = text.replace(/^\uFEFF/, '')
+  const content = source.slice(0, INLINE_CHAT_TEXT_CHARS).replace(/[\uD800-\uDBFF]$/, '')
+  return partial || content.length < source.length ? { content, mode: 'excerpt' } : { content }
 }
 
 export async function readUploadedAttachmentFromBuffer (
@@ -73,67 +76,40 @@ export async function readUploadedAttachmentFromBuffer (
   options: { fileName: string; fileType?: string; filePath?: string }
 ): Promise<UploadedAttachmentResult> {
   const fileName = path.basename(options.fileName || '').trim()
-  if (!fileName) {
-    throw new Error(t('mainDialog.attachmentMissingFileName'))
-  }
+  if (!fileName) throw new Error(t('mainDialog.attachmentMissingFileName'))
+  if (buffer.byteLength > INLINE_CHAT_FILE_BYTES) throw new Error(t('mainDialog.attachmentUseLocalFile'))
 
-  if (buffer.byteLength > MAX_CHAT_UPLOADED_OFFICE_FILE_SIZE_BYTES) {
-    throw new Error(t('mainDialog.fileTooLargeAttachment', { size: (buffer.byteLength / 1024 / 1024).toFixed(1) }))
-  }
-
+  const meta = { filePath: options.filePath || '', fileName, size: buffer.byteLength }
   if (isSupportedDocument(fileName)) {
-    const artifact = options.filePath
-      ? await parseDocument(options.filePath)
-      : await parseDocumentBuffer(buffer, { fileName, fileSize: buffer.byteLength })
-
-    return {
-      filePath: options.filePath || '',
-      fileName,
-      size: buffer.byteLength,
-      fileType: artifact.fileType,
-      content: trimAttachmentContent(artifact.plainText)
-    }
+    const artifact = await parseDocumentBuffer(buffer, { fileName, fileSize: buffer.byteLength })
+    return { ...meta, fileType: artifact.fileType, ...inlineContent(artifact.plainText, artifact.excerptOnly) }
   }
 
   if (!isSupportedTextAttachment(fileName) && !isLikelyTextAttachmentMimeType(options.fileType) && !looksLikeTextBuffer(buffer)) {
     throw new Error(t('mainDialog.unsupportedAttachmentFormat', { extension: path.extname(fileName) || 'unknown' }))
   }
 
-  return {
-    filePath: options.filePath || '',
-    fileName,
-    size: buffer.byteLength,
-    fileType: detectTextAttachmentType(fileName, options.fileType),
-    content: trimAttachmentContent(buffer.toString('utf8'))
-  }
+  return { ...meta, fileType: detectTextAttachmentType(fileName, options.fileType), ...inlineContent(buffer.toString('utf8')) }
 }
 
 export async function readUploadedAttachmentFromPath (filePath: string): Promise<UploadedAttachmentResult> {
   const resolvedPath = path.resolve(filePath)
   const stat = await fs.stat(resolvedPath)
-
-  if (!stat.isFile()) {
-    throw new Error(t('mainDialog.notAFile', { path: resolvedPath }))
-  }
-
-  if (stat.size > MAX_CHAT_UPLOADED_OFFICE_FILE_SIZE_BYTES) {
-    throw new Error(t('mainDialog.fileTooLargeAttachment', { size: (stat.size / 1024 / 1024).toFixed(1) }))
-  }
+  if (!stat.isFile()) throw new Error(t('mainDialog.notAFile', { path: resolvedPath }))
+  if (stat.size > INLINE_CHAT_FILE_BYTES) return attachmentReference(resolvedPath, stat.size)
 
   if (isSupportedDocument(resolvedPath)) {
-    const artifact = await parseDocument(resolvedPath)
+    const artifact = await parseDocument(resolvedPath, { excerpt: true })
     return {
       filePath: resolvedPath,
       fileName: path.basename(resolvedPath),
       size: stat.size,
       fileType: artifact.fileType,
-      content: trimAttachmentContent(artifact.plainText)
+      ...inlineContent(artifact.plainText, artifact.excerptOnly)
     }
   }
 
-  const buffer = await fs.readFile(resolvedPath)
-  return readUploadedAttachmentFromBuffer(buffer, {
-    fileName: path.basename(resolvedPath),
-    filePath: resolvedPath
+  return readUploadedAttachmentFromBuffer(await fs.readFile(resolvedPath), {
+    fileName: path.basename(resolvedPath), filePath: resolvedPath
   })
 }

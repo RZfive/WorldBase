@@ -3,6 +3,7 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { createComputerUsePermissionState } from '../src/renderer/utils/computer-use-permissions.ts'
 import { createStartupPermissionSnapshot } from '../electron/main-process/permissions/startup-snapshot.ts'
+import { workspaceWidths } from '../src/renderer/components/workspace/workspace-width.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const granted = { platform: 'darwin', screen: 'granted', accessibility: true, granted: true }
@@ -91,6 +92,43 @@ test('workspace panel setup can run its immediate visibility watcher without TDZ
   assert.equal(mounted.state.tabsCanScrollLeft, false)
   assert.equal(mounted.state.tabsCanScrollRight, false)
   assert.equal(mounted.state.tabContextMenu, null)
+})
+
+test('workspace split fits narrow screens and wide displays without losing the preferred size', () => {
+  assert.deepEqual(workspaceWidths(900, 1124), { width: 764, min: 300, max: 764, preferred: 900 })
+  assert.equal(workspaceWidths(900, 660).width, 300)
+  assert.equal(workspaceWidths(900, 620).width, 260)
+  assert.equal(workspaceWidths(1800, 2200).width, 1800)
+  assert.equal(workspaceWidths(240, 1124, null, true).width, 260)
+  const custom = { minWidth: 420, maxWidth: 920, defaultWidth: 660 }
+  assert.deepEqual(workspaceWidths(NaN, 1440, custom), { width: 660, min: 420, max: 920, preferred: 660 })
+})
+
+test('workspace resizing starts at the visible divider, restores the split on grow and releases drag on blur', async t => {
+  const fixture = rendererFixture(t)
+  const widths = []
+  const { state } = fixture.mount(WorkspacePanel, {
+    visible: true, tabs: [], workspaceWidth: 732, onUpdateWidth: width => widths.push(width)
+  })
+  await flush()
+  state.panelRoot = { parentElement: { clientWidth: 784 } }
+  state.bindLayoutObserver()
+  assert.equal(state.workspaceWidth, 424)
+  state.panelRoot.parentElement.clientWidth = 1124
+  state.bindLayoutObserver()
+  assert.equal(state.workspaceWidth, 732)
+  assert.deepEqual(widths, [])
+
+  state.hostWidth = 784
+  fixture.document.body.style.cursor = 'crosshair'
+  state.startResize({ clientX: 360, button: 0 })
+  fixture.document.dispatchEvent({ type: 'mousemove', clientX: 392 })
+  fixture.document.dispatchEvent({ type: 'mousemove', clientX: 995 })
+  fixture.document.dispatchEvent({ type: 'mousemove', clientX: 0 })
+  fixture.window.dispatchEvent({ type: 'blur' })
+  fixture.document.dispatchEvent({ type: 'mousemove', clientX: 500 })
+  assert.deepEqual(widths, [392, 300, 424])
+  assert.equal(fixture.document.body.style.cursor, 'crosshair')
 })
 
 test('message list renders the complete selected conversation without virtual row ranges', async t => {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { FileText, Quote, X } from '@lucide/vue'
 import { useComposerCaret } from './useComposerCaret'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -17,15 +18,11 @@ import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
 import type { GroupMentionHint } from '../panel/types'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import type { GalleryImage } from '../types'
-
-interface PendingAttachment {
-  id: string
-  name: string
-  fileType: string
-  fileSizeLabel: string
-}
+import type { PendingAttachment } from '../panel/types'
+import { boundedAttachments } from '../panel/attachment-utils'
 
 interface DocumentTagChip {
+  whole: boolean
   regionId: string
   label: string
   raw: string
@@ -113,7 +110,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const DOCUMENT_TAG_PATTERN = /\[\[doc:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
+const DOCUMENT_TAG_PATTERN = /\[\[doc(?:file)?:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
 const PROJECT_TAG_PATTERN = /\[\[project:([^\]|]+)(?:\|([^\]]*))?\]\]/g
 const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?\]\]/g
 
@@ -137,6 +134,7 @@ function insertEmoji(emoji: string) {
 }
 const composerFocused = ref(false)
 const composerRootRef = ref<HTMLElement | null>(null)
+const displayedFiles = computed(() => boundedAttachments(props.pendingFiles))
 const composerMeasureRef = ref<HTMLElement | null>(null)
 const expandedComposerWidth = ref(0)
 const composerTextareaHeight = ref(44)
@@ -189,7 +187,7 @@ function measureComposer() {
 
 function scheduleComposerMeasure() {
   if (composerMeasureFrame) return
-  composerMeasureFrame = requestAnimationFrame(() => {
+  composerMeasureFrame = window.requestAnimationFrame(() => {
     composerMeasureFrame = 0
     measureComposer()
   })
@@ -234,6 +232,13 @@ const injectFeedback = ref<'idle' | 'sent' | 'failed'>('idle')
 const isInjecting = ref(false)
 let injectFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const canInject = computed(() => Boolean(props.isGroupConversation && props.selectedGroupId && props.activeGroupSessionId && props.isLoading))
+const messagePlaceholder = computed(() => {
+  if (canInject.value) return t('chatUi.groupInjectPlaceholder')
+  if (props.onlineGroupMode) return t('onlineGroups.messagePlaceholder')
+  if (props.isGroupConversation) return t('chatUi.roomMessagePlaceholder')
+  const narrow = expandedComposerWidth.value > 0 && expandedComposerWidth.value < 480
+  return t(narrow ? 'chatUi.compactMessagePlaceholder' : 'chatUi.messagePlaceholder')
+})
 const canCompose = computed(() => (!props.isLoading || canInject.value) && !props.isUploadingFiles && !props.isSending)
 const inputContextMenu = reactive({
   visible: false,
@@ -268,11 +273,13 @@ const documentTags = computed<DocumentTagChip[]>(() => {
   const tags: DocumentTagChip[] = []
 
   for (const match of props.modelValue.matchAll(DOCUMENT_TAG_PATTERN)) {
-    const regionId = match[1]
+    const whole = match[0].startsWith('[[docfile:')
+    const regionId = whole ? 'file:' + match[1] : match[1]
     if (seenRegionIds.has(regionId)) continue
     seenRegionIds.add(regionId)
     tags.push({
       regionId,
+      whole,
       label: match[2]?.trim() || t('chatUi.documentTagFallback'),
       raw: match[0]
     })
@@ -575,7 +582,7 @@ function refreshMentionState (text?: string) {
 
 function scheduleMentionRefresh () {
   if (mentionRefreshFrame) return
-  mentionRefreshFrame = requestAnimationFrame(() => {
+  mentionRefreshFrame = window.requestAnimationFrame(() => {
     mentionRefreshFrame = 0
     refreshMentionState()
   })
@@ -988,8 +995,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', scheduleMentionRefresh)
   window.removeEventListener('resize', scheduleComposerMeasure)
   composerResizeObserver?.disconnect()
-  if (composerMeasureFrame) cancelAnimationFrame(composerMeasureFrame)
-  if (mentionRefreshFrame) cancelAnimationFrame(mentionRefreshFrame)
+  if (composerMeasureFrame) window.cancelAnimationFrame(composerMeasureFrame)
+  if (mentionRefreshFrame) window.cancelAnimationFrame(mentionRefreshFrame)
   window.removeEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
   hideInputContextMenu()
   clearInjectFeedbackTimer()
@@ -1020,11 +1027,16 @@ onUnmounted(() => {
       <span class="input-ring" aria-hidden="true"></span>
       <!-- Image preview inside input -->
       <div v-if="props.pendingFiles.length > 0" class="file-preview-bar">
-        <div v-for="file in props.pendingFiles" :key="file.id" class="file-preview-item">
+        <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
           <div class="file-preview-icon"><UiIcon name="paperclip" /></div>
           <div class="file-preview-meta">
             <div class="file-preview-name">{{ file.name }}</div>
-            <div class="file-preview-detail">{{ file.fileType.toUpperCase() }} · {{ file.fileSizeLabel }}</div>
+            <div class="file-preview-detail">
+              {{ file.fileType.toUpperCase() }} · {{ file.fileSizeLabel }}
+              <span v-if="file.temporaryId" :title="$t('chatUi.attachmentTemporaryHint')"> · {{ $t('chatUi.attachmentTemporary') }}</span>
+              <span v-else-if="file.mode === 'reference'" :title="$t('chatUi.attachmentReferenceHint')"> · {{ $t('chatUi.attachmentReference') }}</span>
+              <span v-else-if="file.mode === 'excerpt'" :title="$t('chatUi.attachmentExcerptHint')"> · {{ $t('chatUi.attachmentExcerpt') }}</span>
+            </div>
           </div>
           <UiButton variant="ghost" size="icon-sm" class="file-remove" @click="emit('removeFile', file.id)">×</UiButton>
         </div>
@@ -1050,44 +1062,38 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="row" class="project-tag-chip-remove" @click="removeProjectTag(tag.projectId)" :title="$t('chatUi.removeProjectTag')">×</UiButton>
         </div>
       </div>
-      <div v-if="documentTags.length > 0" class="document-tag-bar">
-        <div v-for="tag in documentTags" :key="tag.regionId" class="document-tag-chip">
-          <span class="document-tag-chip-prefix">#</span>
-          <span class="document-tag-chip-label">{{ tag.label }}</span>
-          <UiButton variant="ghost" size="row" class="document-tag-chip-remove" @click="removeDocumentTag(tag.regionId)" :title="$t('chatUi.removeDocumentTag')">×</UiButton>
+      <div v-if="documentTags.length || codeTags.length || quoteTags.length || webQuoteTags.length" class="composer-quotes">
+        <div v-for="tag in documentTags" :key="'documentTags-' + tag.regionId" class="document-tag-chip">
+          <span class="document-tag-chip-prefix"><FileText v-if="tag.whole" /><Quote v-else />{{ t(tag.whole ? 'chatUi.docQuoteWhole' : 'chatUi.docQuoteSelection') }}</span>
+          <span class="document-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
+          <UiButton variant="ghost" size="icon-xs" class="document-tag-chip-remove" :aria-label="t('chatUi.removeDocumentTag')" @click="removeDocumentTag(tag.regionId)" :title="$t('chatUi.removeDocumentTag')"><X /></UiButton>
         </div>
-      </div>
-      <div v-if="codeTags.length > 0" class="code-tag-bar">
-        <div v-for="tag in codeTags" :key="tag.id" class="code-tag-chip">
+        <div v-for="tag in codeTags" :key="'codeTags-' + tag.id" class="code-tag-chip">
           <span class="code-tag-chip-prefix">&lt;/&gt;</span>
-          <span class="code-tag-chip-label">{{ tag.label }}</span>
-          <UiButton variant="ghost" size="row" class="code-tag-chip-remove" @click="removeCodeTag(tag.id)" :title="$t('chatUi.removeCodeTag')">×</UiButton>
+          <span class="code-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
+          <UiButton variant="ghost" size="icon-xs" class="code-tag-chip-remove" @click="removeCodeTag(tag.id)" :aria-label="t('chatUi.removeCodeTag')" :title="t('chatUi.removeCodeTag')"><X /></UiButton>
         </div>
-      </div>
-      <div v-if="quoteTags.length > 0" class="quote-tag-bar">
-        <div v-for="tag in quoteTags" :key="tag.id" class="quote-tag-chip">
+        <div v-for="tag in quoteTags" :key="'quoteTags-' + tag.id" class="quote-tag-chip">
           <span class="quote-tag-chip-prefix"><UiIcon name="message" /></span>
-          <span class="quote-tag-chip-label">{{ tag.label }}</span>
-          <UiButton variant="ghost" size="row" class="quote-tag-chip-remove" @click="removeQuoteTag(tag.id)" :title="$t('chatUi.removeSelectionQuote')">×</UiButton>
+          <span class="quote-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
+          <UiButton variant="ghost" size="icon-xs" class="quote-tag-chip-remove" @click="removeQuoteTag(tag.id)" :aria-label="t('chatUi.removeSelectionQuote')" :title="t('chatUi.removeSelectionQuote')"><X /></UiButton>
         </div>
-      </div>
-      <div v-if="webQuoteTags.length > 0" class="quote-tag-bar">
-        <div v-for="tag in webQuoteTags" :key="tag.id" class="quote-tag-chip">
+        <div v-for="tag in webQuoteTags" :key="'webQuoteTags-' + tag.id" class="quote-tag-chip">
           <span class="quote-tag-chip-prefix"><UiIcon name="globe" /></span>
-          <span class="quote-tag-chip-label">{{ tag.label }}</span>
-          <UiButton variant="ghost" size="row" class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :title="$t('chatUi.removeWebQuote')">×</UiButton>
+          <span class="quote-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
+          <UiButton variant="ghost" size="icon-xs" class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :aria-label="t('chatUi.removeWebQuote')" :title="t('chatUi.removeWebQuote')"><X /></UiButton>
         </div>
       </div>
       <div v-if="replyPreview" class="composer-reply-preview">
         <div><strong>{{ $t('onlineGroups.replyingTo', {name:replyPreview.author}) }}</strong><span>{{ replyPreview.text }}</span></div>
-        <UiButton variant="ghost" size="icon-sm" :aria-label="$t('onlineGroups.cancelReply')" @click="emit('cancelReply')">×</UiButton>
+        <UiButton variant="ghost" size="icon-sm" :aria-label="$t('onlineGroups.cancelReply')" @click="emit('cancelReply')"><X class="size-3.5" /></UiButton>
       </div>
       <div class="textarea-shell" :class="{ 'has-custom-caret': composerCaret }">
         <UiTextarea as-child><textarea
           ref="textareaRef"
           :value="plainDraftText"
           :class="{ busy: props.isLoading && !canInject }"
-          :placeholder="$t(canInject ? 'chatUi.groupInjectPlaceholder' : props.onlineGroupMode ? 'onlineGroups.messagePlaceholder' : props.isGroupConversation ? 'chatUi.roomMessagePlaceholder' : 'chatUi.messagePlaceholder')"
+          :placeholder="messagePlaceholder"
           :aria-busy="props.isLoading ? 'true' : 'false'"
           :aria-autocomplete="props.isGroupConversation ? 'list' : undefined"
           :aria-controls="showMentionDropdown ? mentionListId : undefined"
@@ -1152,12 +1158,13 @@ onUnmounted(() => {
         <div v-if="!props.onlineGroupMode && props.availableSkills && props.availableSkills.length > 0" ref="composerSkillSelectorRef" class="composer-skill-selector">
             <UiButton variant="destructive" size="row"
               class="action-btn state-pill skills-pill"
+              :title="$t('chatUi.skillsLabel')"
               :class="{ active: (props.activeSkillIds?.size || 0) > 0 }"
               type="button"
               @click="emit('toggleSkillPicker')"
             >
               <span class="skills-pill-spark" aria-hidden="true">✦</span>
-              {{ $t('chatUi.skillsLabel') }}{{ (props.activeSkillIds?.size || 0) > 0 ? ` (${props.activeSkillIds?.size})` : '' }}
+              <span class="composer-action-label">{{ $t('chatUi.skillsLabel') }}</span>{{ (props.activeSkillIds?.size || 0) > 0 ? ` (${props.activeSkillIds?.size})` : '' }}
             </UiButton>
             <Teleport to="body">
               <UiFloatingSurface v-if="props.showSkillPicker"><div  class="composer-skill-dropdown" :style="composerSkillDropdownStyle" @mousedown.stop.prevent @click.stop @contextmenu.prevent>
@@ -1191,7 +1198,7 @@ onUnmounted(() => {
                 <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
                 <polyline points="3 6 4 7 6 5"/><polyline points="3 12 4 13 6 11"/><polyline points="3 18 4 19 6 17"/>
               </svg>
-              {{ $t('chatUi.planModeLabel') }}
+              <span class="composer-action-label">{{ $t('chatUi.planModeLabel') }}</span>
             </UiButton>
             <span class="tooltip-text">{{ props.planModeActive ? $t('chatUi.exitPlanMode') : $t('chatUi.enterPlanMode') }}</span>
           </div>
@@ -1206,7 +1213,7 @@ onUnmounted(() => {
             >
               <span v-if="props.computerUseEnabled" class="pill-dot live" aria-hidden="true"></span>
               <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path  d="M5.0000 4.0000L19.0000 4.0000L19.0000 4.0000L19.4740 4.0121L19.7691 4.0484L20.0140 4.1089L20.2251 4.1934L20.4080 4.3020L20.5653 4.4347L20.6980 4.5920L20.8066 4.7749L20.8911 4.9860L20.9516 5.2309L20.9879 5.5260L21.0000 6.0000L21.0000 15.0000L20.9879 15.4740L20.9516 15.7691L20.8911 16.0140L20.8066 16.2251L20.6980 16.4080L20.5653 16.5653L20.4080 16.6980L20.2251 16.8066L20.0140 16.8911L19.7691 16.9516L19.4740 16.9879L19.0000 17.0000L5.0000 17.0000L4.5260 16.9879L4.2309 16.9516L3.9860 16.8911L3.7749 16.8066L3.5920 16.6980L3.4347 16.5653L3.3020 16.4080L3.1934 16.2251L3.1089 16.0140L3.0484 15.7691L3.0121 15.4740L3.0000 15.0000L3.0000 6.0000L3.0121 5.5260L3.0484 5.2309L3.1089 4.9860L3.1934 4.7749L3.3020 4.5920L3.4347 4.4347L3.5920 4.3020L3.7749 4.1934L3.9860 4.1089L4.2309 4.0484L4.5260 4.0121L5.0000 4.0000Z" /><path d="M8 21h8M12 17v4"/><path d="m9 10 2 2 4-4"/></svg>
-              {{ props.computerUseEnabled ? $t('chatUi.computerUseActiveLabel') : $t('chatUi.computerUseLabel') }}
+              <span class="composer-action-label">{{ props.computerUseEnabled ? $t('chatUi.computerUseActiveLabel') : $t('chatUi.computerUseLabel') }}</span>
             </UiButton>
             <span class="tooltip-text">{{ props.computerUsePermissionGranted === false
               ? $t('chatUi.computerUsePermissionNeeded')
@@ -1654,128 +1661,52 @@ onUnmounted(() => {
   @apply text-(--app-danger);
 }
 
-.document-tag-bar {
+.composer-quotes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 8px 8px 1px;
+  max-height: 128px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.composer-quotes > div, .composer-reply-preview {
+  --reference-surface: color-mix(in srgb, var(--ui-composer) 93%, white);
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px 0;
-}
-
-.code-tag-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 10px 12px 0;
-}
-
-.document-tag-chip {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 1px solid var(--app-accent-glow);
-  @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
+  min-width: 0;
+  gap: 9px;
+  padding: 5px 6px 5px 11px;
+  border-radius: 11px;
+  background: var(--reference-surface);
+  color: var(--app-text-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-text) 6%, transparent);
+  transition: background 150ms ease;
 }
-
-.document-tag-chip-prefix {
-  @apply text-ui-accent font-bold;
+:root[data-theme=light] .composer-quotes > div, :root[data-theme=light] .composer-reply-preview {
+  --reference-surface: color-mix(in srgb, var(--ui-composer) 28%, white);
 }
-
-.document-tag-chip-label {
-  max-width: 220px;
-  @apply whitespace-nowrap;
-  overflow: hidden;
-  @apply text-ellipsis text-ui-caption font-semibold;
+.composer-quotes > div:hover, .composer-reply-preview:hover {
+  background: color-mix(in srgb, var(--reference-surface) 96%, var(--app-text));
 }
-
-.document-tag-chip-remove {
-  width: 18px;
-  height: 18px;
-  @apply cursor-pointer;
+.document-tag-chip-prefix, .quote-tag-chip-prefix, .code-tag-chip-prefix {
+  @apply inline-flex items-center gap-1.5 text-ui-caption font-medium shrink-0;
+  color: var(--app-text-muted);
+}
+.document-tag-chip-prefix svg, .composer-quotes :deep(button svg) { width: 14px; height: 14px; }
+.document-tag-chip-label, .code-tag-chip-label, .quote-tag-chip-label { @apply text-ui-caption flex-1 truncate; line-height: 19px; }
+.code-tag-chip-label { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.composer-quotes :deep(button), .composer-reply-preview :deep(button) {
+  width: 23px;
+  height: 23px;
+  flex: none;
   padding: 0;
+  border-radius: 7px;
+  color: var(--app-text-muted);
 }
-
-.document-tag-chip-remove:hover {
-  @apply text-(--app-danger);
-}
-
-.code-tag-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 1px solid color-mix(in srgb, var(--app-success) 38%, transparent);
-  @apply [background:var(--app-success-soft)] text-(--app-text-soft);
-}
-
-.code-tag-chip-prefix {
-  @apply text-(--app-success);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  @apply text-ui-caption;
-  font-weight: 900;
-}
-
-.code-tag-chip-label {
-  max-width: 320px;
-  @apply whitespace-nowrap;
-  overflow: hidden;
-  @apply text-ellipsis;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  @apply text-ui-caption font-bold;
-}
-
-.code-tag-chip-remove {
-  width: 18px;
-  height: 18px;
-  @apply cursor-pointer;
-  padding: 0;
-}
-
-.code-tag-chip-remove:hover {
-  @apply text-(--app-danger);
-}
-
-.quote-tag-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 12px 0;
-}
-
-.quote-tag-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  padding: 6px 10px;
-  @apply rounded-[999px]; corner-shape: round;
-  border: 1px solid color-mix(in srgb, var(--app-accent) 32%, transparent);
-  @apply [background:var(--app-accent-soft)] text-(--app-text-soft);
-}
-
-.quote-tag-chip-prefix {
-  @apply text-ui-caption;
-  line-height: 1;
-}
-
-.quote-tag-chip-label {
-  max-width: 320px;
-  @apply whitespace-nowrap;
-  overflow: hidden;
-  @apply text-ellipsis text-ui-caption font-bold;
-}
-
-.quote-tag-chip-remove {
-  width: 18px;
-  height: 18px;
-  @apply cursor-pointer;
-  padding: 0;
-}
-
-.quote-tag-chip-remove:hover {
-  @apply text-(--app-danger);
+.composer-quotes :deep(button:hover), .composer-reply-preview :deep(button:hover) {
+  color: var(--app-text);
+  background: var(--chat-input-chip-remove-hover);
 }
 
 .input-container textarea {
@@ -2103,10 +2034,11 @@ onUnmounted(() => {
 
 
 /* Compact -> focused -> multiline; dimensions ease without moving the dock. */
-.composer-reply-preview {height:52px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:6px 14px;background:var(--ui-field);border-radius:var(--ui-radius-card) var(--ui-radius-card) 0 0;}
+.composer-reply-preview { height: 44px; margin: 8px 8px 0; box-sizing: border-box; }
 .composer-reply-preview > div {display:flex;flex:1;min-width:0;flex-direction:column;font-size:12px;}
 .composer-reply-preview span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ui-muted);}
 .chat-input .composer-stage {
+  container: composer / inline-size;
   position: relative;
   width: min(100%, 560px);
   max-width: var(--composer-expanded-width, var(--chat-message-track-max, 1480px));
@@ -2146,6 +2078,15 @@ onUnmounted(() => {
   height: 44px;
   padding: 4px 54px;
   transition: height 560ms cubic-bezier(.16, 1, .3, 1), padding-block 560ms cubic-bezier(.16, 1, .3, 1);
+}
+/* The composer can be narrow on a wide monitor when a preview is open. */
+@container composer (max-width: 550px) {
+  .chat-input .input-actions { gap: 3px; padding-inline: 45px; }
+  .chat-input .state-pill { min-width: 30px; padding-inline: 6px; gap: 4px; }
+}
+@container composer (max-width: 455px) {
+  .chat-input .composer-action-label { @apply sr-only; }
+  .chat-input .state-pill svg { width: 16px; height: 16px; }
 }
 .chat-input .input-actions > :not(.composer-attachment):not(.send-btn) {
   transition: opacity 240ms ease;

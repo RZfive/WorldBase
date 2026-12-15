@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import UiIconText from '../ui/icon/UiIconText.vue'
+import ApplicationMark from '../ui/icon/ApplicationMark.vue'
 import UiInput from '../ui/input/Input.vue'
 import type { LaunchFolder, LaunchpadDropTarget, Project } from './types'
-import { resolveProjectIcon } from '../../utils/project-icon'
 
 const props = defineProps<{
   openFolderData: LaunchFolder | null
@@ -40,9 +39,6 @@ function dropClass (projectId: string): string | null {
   return `drop-${props.dropTarget.action}`
 }
 
-function resolveIcon (project: Project) {
-  return resolveProjectIcon(project.type, project.icon)
-}
 </script>
 
 <template>
@@ -105,8 +101,7 @@ function resolveIcon (project: Project) {
                     ? $t('launchpad.aiUpgradeHint')
                     : project.aiReady ? $t('launchpad.aiReadyHint') : undefined"
                 >
-                  <img v-if="resolveIcon(project).kind === 'image'" :src="resolveIcon(project).value" alt="" class="lp-app-image" />
-                  <span v-else class="lp-app-emoji"><UiIconText :text="resolveIcon(project).value" /></span>
+                  <ApplicationMark :app-id="project.id" :type="project.type" :icon="project.icon" />
                   <span v-if="project.runtime?.status === 'running'" class="lp-running-badge"></span>
                   <span
                     v-if="project.aiUpgradeAvailable"
@@ -124,11 +119,3 @@ function resolveIcon (project: Project) {
     </Transition>
   </Teleport>
 </template>
-
-<style scoped>
-@reference '../../../tailwind.css';
-
-.lp-app-image {
-  @apply size-full object-contain rounded-[inherit];
-}
-</style>

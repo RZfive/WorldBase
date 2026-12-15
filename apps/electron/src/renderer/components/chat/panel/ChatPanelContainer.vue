@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import UiIconText from '../../ui/icon/UiIconText.vue'
+import ApplicationMark from '../../ui/icon/ApplicationMark.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
@@ -48,6 +48,7 @@ import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-ty
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
 import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
+import { TEXT_DOCUMENT_EXTENSIONS } from '../../../../shared/text-document.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
 import type { ChatMessage, AnnotationAnchor, MessageAnnotationLocator, QuickAskMode, QuickAskPopoverState } from '../types'
@@ -55,6 +56,7 @@ import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import {
   activateWorkspaceTab,
   applyWorkspaceControlToSnapshot,
+  assertWorkspaceTabCanAutoClose,
   buildCurrentFolderWorkspaceState,
   buildSnapshotTabSummary,
   buildWorkspaceTabSummaries,
@@ -73,6 +75,7 @@ import {
   workspaceStore,
   workspaceTerminalSurfaces
 } from '../../workspace/workspace-store'
+import { MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths } from '../../workspace/workspace-width'
 import { createWorkspaceTabId, getWorkspaceTabDefinition, type WorkspaceTabInstance } from '../../workspace/tab-registry'
 import { resolveWorkRunContext } from './work-run-context'
 import { onlineGroupCatalog, onlineGroupConversationId } from './online-group-catalog'
@@ -105,10 +108,6 @@ let groupSettingsRequest = 0
 const DEFAULT_APP_WINDOW_MIN_WIDTH = 800
 const CONVERSATION_SIDEBAR_WIDTH = 260
 const CONVERSATION_SIDEBAR_COLLAPSED_WIDTH = 0
-const MIN_CHAT_MAIN_WIDTH = 640
-/** Fallbacks when the active tab kind defines no explicit bounds. */
-const MIN_WORKSPACE_WIDTH_FALLBACK = 792
-const MAX_WORKSPACE_WIDTH_FALLBACK = 1320
 const WORKSPACE_OPEN_ANIMATION_DURATION_MS = 240
 
 const {
@@ -696,17 +695,34 @@ const CONVERSATION_SIDEBAR_COLLAPSE_STORAGE_KEY = 'chat-conversation-sidebar-col
 const messageListRef = ref<{ $el?: HTMLElement; scrollToBottom?: () => void } | null>(null)
 const chatPanelRef = ref<HTMLElement | null>(null)
 const chatPanelWidth = ref(0)
+const shellWidth = ref(0)
+const workspaceDefinition = computed(() => {
+  const kind = getActiveWorkspaceTab()?.kind
+  return kind ? getWorkspaceTabDefinition(kind) : null
+})
+const workspaceLayout = computed(() => workspaceWidths(
+  workspaceStore.width.value, chatPanelWidth.value, workspaceDefinition.value
+))
 let chatPanelObserver: ResizeObserver | null = null
 watch(chatPanelRef, (element) => {
   chatPanelObserver?.disconnect()
   if (!element) return
-  chatPanelWidth.value = element.clientWidth
-  chatPanelObserver = new ResizeObserver(() => { chatPanelWidth.value = element.clientWidth })
+  const layout = element.parentElement
+  const measure = () => {
+    if (!element.clientWidth) return
+    chatPanelWidth.value = element.clientWidth
+    // The dock sits outside the sidebar and chat grid. Its width can change
+    // with the shell, so measure it separately from the animated sidebar.
+    if (layout?.clientWidth) shellWidth.value = Math.max(0, window.innerWidth - layout.clientWidth)
+  }
+  measure()
+  chatPanelObserver = new ResizeObserver(measure)
   chatPanelObserver.observe(element)
+  if (layout) chatPanelObserver.observe(layout)
 }, { flush: 'post' })
-const messageWorkspaceWidth = ref(workspaceStore.visible.value ? workspaceStore.width.value : 0)
+const messageWorkspaceWidth = ref(workspaceStore.visible.value ? workspaceLayout.value.width : 0)
 let messageWidthRestoreTimer: ReturnType<typeof setTimeout> | null = null
-watch([() => workspaceStore.visible.value, () => workspaceStore.width.value], ([visible, width]) => {
+watch([() => workspaceStore.visible.value, () => workspaceLayout.value.width], ([visible, width]) => {
   if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
   messageWidthRestoreTimer = null
   if (visible) messageWorkspaceWidth.value = width
@@ -1260,24 +1276,12 @@ function deleteLongTermGoalById (goalId: string): void {
   void deleteLongTermGoal(goal || goalId)
 }
 
-function getActiveWorkspaceTabKind (): string | null {
-  return getActiveWorkspaceTab()?.kind ?? null
-}
-
-function getPreferredWorkspaceWidth (): number {
-  const kind = getActiveWorkspaceTabKind()
-  const definition = kind ? getWorkspaceTabDefinition(kind) : null
-  const minWidth = definition?.minWidth ?? MIN_WORKSPACE_WIDTH_FALLBACK
-  const maxWidth = definition?.maxWidth ?? MAX_WORKSPACE_WIDTH_FALLBACK
-  return Math.max(
-    minWidth,
-    Math.min(maxWidth, Math.round(workspaceStore.width.value || minWidth))
-  )
-}
-
-function getRequiredWindowWidthForWorkspace (): number {
-  return conversationSidebarWidth.value + MIN_CHAT_MAIN_WIDTH + getPreferredWorkspaceWidth()
-}
+// The initial expansion may request the whole preferred preview. Keeping
+// that as the native window's minimum would prevent later resizing.
+const chatWindowBaseWidth = computed(() => shellWidth.value + conversationSidebarWidth.value + MIN_CHAT_MAIN_WIDTH)
+const minimumWindowWidth = computed(() => workspaceStore.visible.value
+  ? Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, chatWindowBaseWidth.value + (workspaceDefinition.value?.minWidth ?? MIN_WORKSPACE_WIDTH))
+  : DEFAULT_APP_WINDOW_MIN_WIDTH)
 
 async function setWindowMinimumWidth (width: number): Promise<void> {
   if (!window.electronAPI?.setMinimumWindowWidth) return
@@ -1304,7 +1308,7 @@ async function ensureWindowFitsWorkspace (options?: { animate?: boolean }): Prom
 
   try {
     await window.electronAPI.ensureWindowWidth(
-      getRequiredWindowWidthForWorkspace(),
+      chatWindowBaseWidth.value + workspaceLayout.value.preferred,
       options?.animate
         ? { animate: true, durationMs: WORKSPACE_OPEN_ANIMATION_DURATION_MS }
         : undefined
@@ -1321,7 +1325,7 @@ function resolveWorkspaceCloseTargetWidth (currentWidth: number | null): number 
   }
 
   if (typeof currentWidth === 'number' && Number.isFinite(currentWidth)) {
-    return Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, Math.round(currentWidth - getPreferredWorkspaceWidth()))
+    return Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, Math.round(currentWidth - workspaceLayout.value.width))
   }
 
   return DEFAULT_APP_WINDOW_MIN_WIDTH
@@ -1349,9 +1353,9 @@ async function openWorkspace (): Promise<void> {
   try {
     chatWindowWidthBeforeWorkspace.value = await getCurrentWindowWidth()
     await ensureWindowFitsWorkspace({ animate: true })
-    await setWindowMinimumWidth(getRequiredWindowWidthForWorkspace())
   } finally {
     workspaceStore.visible.value = true
+    await nextTick()
     isOpeningWorkspace.value = false
   }
 }
@@ -1390,10 +1394,10 @@ function getFileNameFromPath (filePath: string): string {
   return segments[segments.length - 1] || filePath
 }
 
-/** Applies the kind's default width to a newly created tab, then reveals the panel. */
+/** Only the first tab sets the default. Additional tabs share the user's split. */
 async function revealWorkspaceTab (result: ReturnType<typeof ensureWorkspaceTab>): Promise<void> {
   if (!result) return
-  if (result.created) {
+  if (result.created && workspaceStore.tabs.value.length === 1 && !workspaceStore.visible.value) {
     const definition = getWorkspaceTabDefinition(result.tab.kind)
     const defaultWidth = definition?.defaultWidth
     if (typeof defaultWidth === 'number') {
@@ -1461,13 +1465,13 @@ function ensureCodingDiffTab (conversationId: string): void {
   ]
 }
 
-function handleWorkspaceAddTab (kind: string): void {
+function handleWorkspaceAddTab (kind: string, payload?: Record<string, unknown>): void {
   if (kind === 'coding-diff') {
     void openWorkspaceTab(kind, { conversationId: currentConversationId.value })
     return
   }
 
-  void openWorkspaceTab(kind)
+  void openWorkspaceTab(kind, payload)
 }
 
 async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>): Promise<void> {
@@ -1602,7 +1606,8 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
 
 /** Extensions the document workbench renders as a rich document tab. */
 const DOCUMENT_TAB_EXTENSIONS = new Set([
-  '.md', '.markdown', '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt',
+  ...TEXT_DOCUMENT_EXTENSIONS.map(extension => `.${extension}`),
+  '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt',
   ...Object.keys(IMAGE_MIME_BY_EXTENSION)
 ])
 
@@ -1662,6 +1667,7 @@ async function openChatDocument (rawPath: string): Promise<void> {
 interface ProjectPickerEntry {
   id: string
   name: string
+  type?: string
   icon?: string
 }
 
@@ -1692,6 +1698,7 @@ async function openProjectPicker (purpose: 'open' | 'coding' = 'open'): Promise<
       .map(project => ({
         id: String(project.id),
         name: typeof project.name === 'string' && project.name.trim() ? project.name : String(project.id),
+        type: typeof project.type === 'string' ? project.type : undefined,
         icon: typeof project.icon === 'string' ? project.icon : undefined
       }))
     if (projectPicker.entries.length === 0) {
@@ -2039,6 +2046,7 @@ async function applyWorkspaceTabControl (request: WorkspaceTabControlRequest) {
     }
     await openWorkspace()
   } else {
+    assertWorkspaceTabCanAutoClose(target.id)
     removeWorkspaceTab(target.id)
     if (workspaceStore.tabs.value.length === 0) await closeWorkspace()
   }
@@ -2130,7 +2138,7 @@ watch(isLoading, async (loading, previous) => {
     try {
       const record = await window.electronAPI?.getDocumentDraft?.(filePath)
       if (record && !getWorkspaceDocumentDraft(filePath)) {
-        stageWorkspaceDocumentDraft(record)
+        stageWorkspaceDocumentDraft({ ...record, filePath })
       }
     } catch {
       // Harness unavailable or no draft for this path: leave the tab as is.
@@ -2138,26 +2146,14 @@ watch(isLoading, async (loading, previous) => {
   }
 })
 
-// Window sizing follows the panel: the minimum width tracks the active tab
-// kind's bounds, and an opening (or activating) tab re-expands the window.
-watch(
-  [
-    () => workspaceStore.visible.value,
-    () => workspaceStore.activeTabId.value,
-    () => workspaceStore.width.value,
-    conversationSidebarCollapsed
-  ],
-  ([visible], previous) => {
-    const wasVisible = Boolean(previous?.[0])
-    const previousActiveTabId = previous?.[1]
-    const activeTabId = workspaceStore.activeTabId.value
-    void setWindowMinimumWidth(visible ? getRequiredWindowWidthForWorkspace() : DEFAULT_APP_WINDOW_MIN_WIDTH)
-    if (visible && (!wasVisible || activeTabId !== previousActiveTabId) && !isOpeningWorkspace.value) {
-      void ensureWindowFitsWorkspace()
-    }
-  },
-  { immediate: true }
-)
+// Resizing a divider or switching tabs must not resize the whole window.
+watch(minimumWindowWidth, width => {
+  if (!isClosingWorkspace.value) void setWindowMinimumWidth(width)
+}, { immediate: true })
+
+watch(() => workspaceStore.visible.value, visible => {
+  if (visible && !isOpeningWorkspace.value) void ensureWindowFitsWorkspace()
+}, { immediate: true })
 
 watch(
   conversationSidebarCollapsed,
@@ -2281,7 +2277,12 @@ watch(
     <div
       ref="chatPanelRef"
       :class="['chat-panel', { 'chat-panel-with-workspace': workspaceStore.visible.value }]"
-      :style="{ '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px`, '--chat-final-track-width': !groupMembersPanelVisible && chatPanelWidth > 0 ? `calc(${finalMessageViewportWidth}px - 2 * var(--chat-message-gutter, 27px) - 15px)` : undefined }"
+      :style="{
+        '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px`,
+        '--chat-message-gutter': messageWorkspaceWidth ? `clamp(12px, ${finalMessageViewportWidth * 0.04}px, 64px)` : undefined,
+        '--chat-final-track-width': !groupMembersPanelVisible && chatPanelWidth > 0
+          ? `calc(${finalMessageViewportWidth}px - var(--chat-message-start-gutter, var(--chat-message-gutter)) - var(--chat-message-gutter) - 15px)` : undefined
+      }"
     >
       <!--
         The title overlays the conversation's scroll viewport. The first grid
@@ -2535,7 +2536,7 @@ watch(
                     type="button"
                     @click="pickProject(entry)"
                   >
-                    <span class="project-picker-icon"><UiIconText :text="entry.icon || 'svg:puzzle'" /></span>
+                    <ApplicationMark :app-id="entry.id" :type="entry.type" :icon="entry.icon" :size="26" />
                     <span class="project-picker-name">{{ entry.name }}</span>
                   </UiButton>
                 </div>
@@ -2624,7 +2625,7 @@ watch(
         @activate-tab="handleWorkspaceTabActivate"
         @add-tab="handleWorkspaceAddTab"
         @update-width="handleWorkspaceWidthUpdate"
-        @insert-selection-tag="insertDocumentTag"
+        @insert-selection-tag="tag => { insertDocumentTag(tag); nextTick(focusComposer) }"
         @update-tab-state="handleWorkspaceTabStateUpdate"
       />
       <OnlineGroupProfileDialog
@@ -3050,8 +3051,14 @@ watch(
    * keeps its protected minimum width.
    */
   display: grid;
-  grid-template-columns: minmax(var(--chat-main-protected-min-width, 640px), 1fr) minmax(0, auto);
+  grid-template-columns: minmax(var(--chat-main-protected-min-width, 360px), 1fr) minmax(0, auto);
   grid-template-rows: auto minmax(0, 1fr);
+}
+
+/* Leave the collapsed list's 36px floating switch clear of message text.
+   Only its own side needs the extra space in a narrow conversation. */
+.conversation-sidebar-shell.collapsed + .chat-panel-with-workspace {
+  --chat-message-start-gutter: max(54px, var(--chat-message-gutter));
 }
 
 /* Title row. With no workspace in column 2 it spans the full width, over the
@@ -3195,7 +3202,7 @@ watch(
 }
 
 .chat-main {
-  min-width: var(--chat-main-protected-min-width, 640px);
+  min-width: var(--chat-main-protected-min-width, 360px);
   flex-shrink: 0;
 }
 
@@ -3250,10 +3257,6 @@ watch(
   gap: 10px;
   padding: 9px 10px;
   @apply cursor-pointer;
-}
-
-.project-picker-icon {
-  flex-shrink: 0;
 }
 
 .project-picker-name {

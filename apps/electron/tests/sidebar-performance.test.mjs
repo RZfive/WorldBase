@@ -122,5 +122,39 @@ test('folder layout observes ids only, not active flags or large search strings'
   assert.equal(folders.conversationEntries.value.length, 4999)
 })
 
+test('sidebar search navigates visible results, ignores IME enter and clears with Escape', async t => {
+  const environment = rendererFixture(t)
+  environment.window.localStorage = { getItem: () => null, setItem: () => {} }
+  const component = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
+  const { state } = environment.mount(component, {
+    conversationListLoaded: true,
+    agentItems: [], groupItems: [], longTermGoalItems: [],
+    conversationItems: sidebarFixture(2).state.conversationSidebarItems.value
+  })
+  let selected = null
+  const results = [0, 1].map(index => ({
+    setAttribute () {}, removeAttribute () {}, scrollIntoView () {},
+    querySelector: () => ({ textContent: 'Chat ' + index }),
+    click: () => { selected = index }
+  }))
+  state.listEl = { querySelectorAll: () => results }
+  state.searchQuery = 'Chat'
+  await flush()
+  const keydown = (key, isComposing = false) => state.handleSearchKeydown({ key, isComposing, preventDefault () {}, stopPropagation () {} })
+  keydown('ArrowUp')
+  assert.ok(state.searchAnnouncement.includes('Chat 1'))
+  keydown('Enter', true)
+  assert.equal(selected, null)
+  keydown('Enter')
+  assert.equal(selected, 1)
+  keydown('ArrowDown')
+  keydown('Enter')
+  assert.equal(selected, 0)
+  keydown('Escape')
+  await flush()
+  assert.equal(state.searchQuery, '')
+  assert.equal(state.searchAnnouncement, '')
+})
+
 
 

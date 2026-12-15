@@ -1361,6 +1361,7 @@ onUnmounted(() => {
 }
 
 .lp-search-bar {
+  max-width: 100%;
   flex-shrink: 0;
   margin-bottom: 20px;
 }
@@ -1372,6 +1373,7 @@ onUnmounted(() => {
 }
 
 .lp-search-box {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1393,6 +1395,7 @@ onUnmounted(() => {
 }
 .lp-search-input {
   flex: 1;
+  min-width: 0;
 }
 
 .lp-import-btn {
@@ -1517,20 +1520,8 @@ onUnmounted(() => {
   position: relative;
   width: 64px;
   height: 64px;
-  background: linear-gradient(135deg, var(--app-panel) 0%, var(--app-panel-subtle) 100%);
-  border: 1px solid var(--app-border);
-  @apply rounded-lg;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: none;
-  transition: all 0.18s;
+  @apply inline-flex items-center justify-center;
 }
-.lp-cell:hover .lp-app-icon {
-  border-color: var(--app-accent-glow);
-  box-shadow: none;
-}
-.lp-app-emoji { @apply text-[length:1.8em]; }
 .lp-running-badge {
   position: absolute;
   bottom: -2px;
@@ -1577,12 +1568,12 @@ onUnmounted(() => {
   height: 64px;
   background: linear-gradient(135deg, rgba(245, 158, 11, 0.18) 0%, var(--app-panel-subtle) 100%);
   border: 1px solid var(--lp-folder-border);
-  @apply rounded-lg;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 8px;
-  box-shadow: none;
+  border-radius: 25%;
+  corner-shape: superellipse(1.3);
   transition: all 0.18s;
 }
 .lp-cell:hover .lp-folder-icon {
@@ -1651,7 +1642,7 @@ onUnmounted(() => {
   @apply [background:var(--app-panel-strong)];
   border: 1px solid var(--app-border-strong);
   @apply rounded-[var(--ui-radius-large)];
-  width: 420px;
+  width: min(420px, calc(100vw - 24px));
   max-height: 50vh;
   display: flex;
   flex-direction: column;
@@ -1712,7 +1703,7 @@ onUnmounted(() => {
 }
 .folder-bubble-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
   gap: 16px;
   justify-items: center;
 }

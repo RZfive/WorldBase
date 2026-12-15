@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
 import { EMOJI_ICON_NAMES, UI_ICONS, normalizeUiIcon, plainUiText, uiTextParts } from '../src/renderer/lib/ui-icons.ts'
-import { resolveProjectIcon } from '../src/renderer/utils/project-icon.ts'
+import { applicationMark, resolveProjectIcon } from '../src/renderer/utils/project-icon.ts'
 
 test('all translated UI emoji have a semantic SVG mapping', () => {
   const segmenter = new Intl.Segmenter('en', {granularity:'grapheme'})
@@ -30,4 +30,26 @@ test('project SVG defaults and existing custom images resolve without losing sou
   assert.deepEqual(resolveProjectIcon('browser'),{kind:'text',value:'svg:globe'})
   assert.deepEqual(resolveProjectIcon('frontend','🎨'),{kind:'text',value:'🎨'})
   assert.deepEqual(resolveProjectIcon('frontend','https://example.test/icon.svg'),{kind:'image',value:'https://example.test/icon.svg'})
+})
+
+test('workbench glyphs distinguish plugins, apps and the application catalog without changing user icons', () => {
+  assert.deepEqual(applicationMark('creative-canvas', 'plugin'), { image: '', glyph: 'studio' })
+  assert.deepEqual(applicationMark('custom.app', 'plugin'), { image: '', glyph: 'modules' })
+  assert.deepEqual(applicationMark('custom.app', 'plugin', 'svg:rocket'), { image: '', glyph: 'svg:rocket' })
+  assert.deepEqual(applicationMark('creative-canvas', 'plugin', '🎨'), { image: '', glyph: '🎨' })
+  assert.equal(applicationMark('worldbase.documents').glyph, 'svg:document')
+  assert.equal(applicationMark('worldbase.projects').glyph, 'svg:folder')
+  assert.equal(applicationMark('worldbase.data').glyph, 'svg:database')
+  assert.equal(applicationMark('worldbase.host').glyph, 'svg:laptop')
+  assert.equal(applicationMark(undefined, 'mcp_server').glyph, 'svg:plug')
+  assert.equal(applicationMark('site', 'browser').glyph, 'svg:globe')
+  assert.equal(applicationMark('site', 'web').glyph, 'svg:globe')
+})
+
+test('branded image sources stay intact with a separate vector fallback', () => {
+  for (const image of ['https://example.test/path/logo.svg', 'data:image/svg+xml,example', 'file:///tmp/brand.png', 'blob:local-id']) {
+    assert.deepEqual(applicationMark('my.plugin', 'plugin', ' ' + image + ' '), { image, glyph: 'modules' })
+  }
+  assert.equal(applicationMark('local', 'frontend', '').glyph, 'svg:palette')
+  assert.equal(applicationMark('local', 'backend', '  ').glyph, 'svg:settings')
 })

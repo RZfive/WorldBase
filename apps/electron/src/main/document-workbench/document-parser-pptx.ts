@@ -3,71 +3,24 @@
  * Extracts slide text from XML via JSZip.
  */
 import type { DocumentNode } from './document-types.js'
-
-let nodeCounter = 0
-function nextId (): string {
-  return `ppt_${++nodeCounter}`
-}
+import { loadPresentation, loadRels, zipXml } from './pptx-package.js'
 
 export async function parsePptxToNodes (buffer: Buffer): Promise<DocumentNode[]> {
-  nodeCounter = 0
+  let nodeCounter = 0
+  const nextId = () => `ppt_${++nodeCounter}`
   const JSZip = (await import('jszip')).default
   const zip = await JSZip.loadAsync(buffer)
-
-  const slideFiles = Object.keys(zip.files)
-    .filter(name => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
-    .sort((a, b) => {
-      const numA = parseInt(a.match(/slide(\d+)/)?.[1] || '0', 10)
-      const numB = parseInt(b.match(/slide(\d+)/)?.[1] || '0', 10)
-      return numA - numB
-    })
-
+  const { slidePaths: slideFiles } = await loadPresentation(zip)
   const nodes: DocumentNode[] = []
 
   for (let i = 0; i < slideFiles.length; i++) {
-    const xmlContent = await zip.files[slideFiles[i]].async('text')
-
-    // 段落索引：页内 document 序 `<a:p>` 序号（含空段落），与 Rust 端
-    // paragraphItems 对齐，doc_draft ops 用它做手术定位。
-    let paragraphCursor = 0
-    const paragraphIndexes: number[] = []
-    const pRegex = /<a:p[\s>][\s\S]*?<\/a:p>|<a:p\/>/g
-    let pMatch: RegExpExecArray | null
-    const paragraphTexts: string[] = []
-    while ((pMatch = pRegex.exec(xmlContent)) !== null) {
-      const element = pMatch[0]
-      const textParts: string[] = []
-      const tRegex = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-      let tMatch: RegExpExecArray | null
-      while ((tMatch = tRegex.exec(element)) !== null) {
-        textParts.push(tMatch[1].trim())
-      }
-      const line = textParts.join('')
-      if (line.trim()) {
-        paragraphIndexes.push(paragraphCursor)
-        paragraphTexts.push(line.trim())
-      }
-      paragraphCursor += 1
-    }
-
-    // 图片占位：经 slide rels 解析 r:embed 引用的 media 部件。
-    const relsName = slideFiles[i].replace('ppt/slides/', 'ppt/slides/_rels/') + '.rels'
-    const relsXml = await zip.file(relsName)?.async('text') || ''
-    const mediaByRid = new Map<string, string>()
-    const relRegex = /<Relationship [^>]*>/g
-    let relMatch: RegExpExecArray | null
-    while ((relMatch = relRegex.exec(relsXml)) !== null) {
-      const id = /Id="([^"]+)"/.exec(relMatch[0])?.[1]
-      const target = /Target="([^"]+)"/.exec(relMatch[0])?.[1]
-      if (id && target) {
-        mediaByRid.set(id, target.replace(/^\.\.\//, 'ppt/').replace(/^\//, ''))
-      }
-    }
+    const doc = await zipXml(zip, slideFiles[i])
+    if (!doc) continue
+    const mediaByRid = await loadRels(zip, slideFiles[i])
     const slideMedia = new Set<string>()
-    const blipRegex = /r:(?:embed|link)="([^"]+)"/g
-    let blipMatch: RegExpExecArray | null
-    while ((blipMatch = blipRegex.exec(xmlContent)) !== null) {
-      const target = mediaByRid.get(blipMatch[1])
+    for (const blip of Array.from(doc.getElementsByTagName('a:blip'))) {
+      const rid = blip.getAttribute('r:embed') || blip.getAttribute('r:link')
+      const target = rid && mediaByRid.get(rid)
       if (target && /\/media\//i.test(target)) slideMedia.add(target)
     }
 
@@ -80,14 +33,17 @@ export async function parsePptxToNodes (buffer: Buffer): Promise<DocumentNode[]>
       children: []
     }
 
-    for (const [paragraphIndex, para] of paragraphTexts.entries()) {
+    // Count all paragraphs, including empty ones, just as the editor does.
+    for (const [paragraphIndex, paragraph] of Array.from(doc.getElementsByTagName('a:p')).entries()) {
+      const para = Array.from(paragraph.getElementsByTagName('a:t')).map(t => t.textContent).join('').trim()
+      if (!para) continue
       slideNode.children!.push({
         id: nextId(),
         type: 'paragraph',
         text: para,
         level: 1,
         pageIndex: i + 1,
-        meta: { pptxSlideParagraphIndex: paragraphIndexes[paragraphIndex] }
+        meta: { pptxSlideParagraphIndex: paragraphIndex }
       })
     }
 

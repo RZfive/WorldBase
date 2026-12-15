@@ -4,6 +4,7 @@ pub mod agent;
 pub mod application;
 pub mod context;
 pub mod dispatcher;
+mod document_rewrite;
 pub mod hub;
 pub mod lan;
 pub mod permissions;

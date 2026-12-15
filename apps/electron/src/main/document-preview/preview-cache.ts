@@ -18,11 +18,12 @@ export function getRenderCacheRoot (): string {
 
 export function buildCacheKey (filePath: string, size: number, mtimeMs: number): string {
   return createHash('sha1')
+    .update('office-html-v4:')
     .update(filePath)
     .update(':')
     .update(String(size))
     .update(':')
-    .update(String(Math.floor(mtimeMs)))
+    .update(String(mtimeMs))
     .digest('hex')
 }
 
@@ -51,31 +52,4 @@ export async function writeHtmlPreviewCache (outputPath: string, html: string): 
   await fs.writeFile(outputPath, html, 'utf8')
 }
 
-export function escapeHtml (value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
-
-/**
- * Wraps preview content into a standalone HTML document. Styles live inside
- * <body> so they survive the renderer's body-innerHTML extraction.
- */
-export function wrapHtmlPreviewDocument (title: string, bodyHtml: string, styleCss: string): string {
-  return [
-    '<!doctype html>',
-    '<html lang="zh-CN">',
-    '<head>',
-    '  <meta charset="utf-8">',
-    `  <title>${escapeHtml(title)}</title>`,
-    '</head>',
-    '<body>',
-    `<style>${styleCss}</style>`,
-    bodyHtml,
-    '</body>',
-    '</html>'
-  ].join('\n')
-}
+export { escapeHtml, wrapHtmlPreviewDocument } from './html-utils.js'

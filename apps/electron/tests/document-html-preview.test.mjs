@@ -369,6 +369,88 @@ test('pptx preview resolves placeholder inheritance, theme colours, groups, imag
   assert.ok(!/<script/i.test(html), 'no scripts in preview output')
 })
 
+test('pptx edits follow presentation order and retain paragraph slots across fields, table cells and empty runs', async () => {
+  const { default: JSZip } = await import('jszip')
+  const { parsePptxToNodes } = await import('../src/main/document-workbench/document-parser-pptx.ts')
+  const { readPptxFile } = await import('../src/main/document-workbench/office-utils.ts')
+  const zip = await JSZip.loadAsync(await buildRealisticPptx())
+  const read = name => zip.file(name).async('string')
+  const presentation = 'ppt/presentation.xml'
+  const relationships = 'ppt/_rels/presentation.xml.rels'
+  zip.file(presentation, (await read(presentation)).replace('<p:sldIdLst>', '<p:sldIdLst><p:sldId id="257" r:id="rId9"/>'))
+  zip.file(relationships, (await read(relationships)).replace('</Relationships>',
+    '<Relationship Id="rId9" Target="/ppt/slides/slide9.xml"/></Relationships>'))
+  zip.file('ppt/slides/slide9.xml', xmlDeclaration(`<p:sld xmlns:p="urn:p" xmlns:a="urn:a">
+<p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9000000" cy="4000000"/></a:xfrm></p:spPr>
+<p:txBody><a:p/><a:p><a:fld><a:t>2026</a:t></a:fld></a:p><a:p><a:r><a:t>Sales </a:t></a:r><a:r><a:t>&amp; Costs</a:t></a:r></a:p>
+<a:p><a:r><a:t>Line 1</a:t></a:r><a:br/><a:r><a:t>Line 2</a:t></a:r></a:p></p:txBody>
+</p:sp></p:spTree></p:cSld></p:sld>`))
+  const filePath = path.join(makeTempDir(), 'reordered.pptx')
+  const bytes = await zip.generateAsync({ type: 'nodebuffer' })
+  writeFileSync(filePath, bytes)
+  const html = readFileSync(await buildPptxHtmlPreview(filePath), 'utf8')
+  const pages = html.split('<section class="wb-pptx-slide"')
+  assert.match(pages[1], /data-office-slide="1"/)
+  assert.match(pages[1], /Sales [\s\S]*?&amp; Costs/)
+  assert.deepEqual([...pages[1].matchAll(/data-office-paragraph="(\d+)"/g)].map(match => match[1]), ['0', '2'])
+  assert.match(pages[2], /data-office-slide="2"/)
+  assert.match(pages[2], /data-office-paragraph="1" data-office-text="第一条要点"/)
+  assert.match(pages[2], /data-office-paragraph="4"[^>]*><span[^>]*>合并表头/)
+  const nodes = await parsePptxToNodes(bytes)
+  assert.equal(nodes[0].children[1].text, 'Sales & Costs')
+  assert.equal(nodes[0].children[1].meta.pptxSlideParagraphIndex, 2)
+  assert.equal(nodes[1].children[3].meta.pptxSlideParagraphIndex, 4)
+  const extracted = await readPptxFile(filePath)
+  assert.match(extracted, /Sales & Costs[\s\S]*真实标题/)
+})
+
+test('pptx preview keeps template art separate from editable slide text and embeds reused images once', async () => {
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(await buildRealisticPptx())
+  const master = 'ppt/slideMasters/slideMaster1.xml'
+  const rels = 'ppt/slideMasters/_rels/slideMaster1.xml.rels'
+  const read = name => zip.file(name).async('string')
+  zip.file(master, (await read(master))
+    .replace('<p:cSld>', `<p:cSld><p:bg><p:bgPr><a:gradFill><a:gsLst>
+     <a:gs pos="0"><a:schemeClr val="accent1"/></a:gs><a:gs pos="100000"><a:srgbClr val="F7F7FF"/></a:gs>
+    </a:gsLst><a:lin ang="5400000"/></a:gradFill></p:bgPr></p:bg>`)
+    .replace('</p:spTree>', `<p:sp><p:spPr><a:xfrm><a:off x="100" y="200"/><a:ext cx="250000" cy="200000"/></a:xfrm></p:spPr>
+    <p:txBody><a:p><a:r><a:t>Template brand</a:t></a:r></a:p></p:txBody></p:sp>
+    <p:pic><p:blipFill><a:blip r:embed="logo"/><a:srcRect l="25000" r="25000"/></p:blipFill>
+    <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="250000" cy="200000"/></a:xfrm></p:spPr></p:pic></p:spTree>`))
+  zip.file(rels, (await read(rels)).replace('</Relationships>', '<Relationship Id="logo" Target="../media/image1.png"/></Relationships>'))
+  const filePath = path.join(makeTempDir(), 'brand.pptx')
+  writeFileSync(filePath, await zip.generateAsync({ type: 'nodebuffer' }))
+  const html = readFileSync(await buildPptxHtmlPreview(filePath), 'utf8')
+  assert.match(html, /linear-gradient\(180deg,#4472C4 0.000%,#F7F7FF 100.000%\)/)
+  assert.match(html, /width:200\.000%/)
+  assert.equal(html.match(/data:image\/png;base64,/g)?.length, 1)
+  assert.equal(html.match(/role="img"/g)?.length, 2)
+  assert.ok(html.indexOf('Template brand') > 0 && html.indexOf('Template brand') < html.indexOf('data-office-paragraph='))
+  assert.equal(html.match(/data-office-paragraph="0"/g)?.length, 1)
+})
+
+test('pptx preview renders cached bars and lines with escaped labels and no external data', async () => {
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(await buildRealisticPptx())
+  const chart = 'ppt/charts/chart1.xml'
+  const template = await zip.file(chart).async('string')
+  const dir = makeTempDir()
+  for (const kind of ['barChart', 'lineChart']) {
+    zip.file(chart, template.replace('<c:plotArea/>', `<c:plotArea><c:${kind}>
+<c:ser><c:tx><c:v>Profit &amp; Loss</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>&lt;script&gt;</c:v></c:pt></c:strLit></c:cat>
+<c:val><c:numRef><c:f>external.xlsx!$A$1:$A$2</c:f><c:numCache><c:pt idx="0"><c:v>100</c:v></c:pt><c:pt idx="1"><c:v>-20</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser></c:${kind}></c:plotArea>`))
+    const filePath = path.join(dir, `${kind}.pptx`)
+    writeFileSync(filePath, await zip.generateAsync({ type: 'nodebuffer' }))
+    const html = readFileSync(await buildPptxHtmlPreview(filePath), 'utf8')
+    assert.match(html, /<svg class="wb-pptx-chart" role="img" aria-label="Sales"/)
+    assert.match(html, /Profit &amp; Loss · &lt;script&gt; · -20/)
+    assert.ok(html.includes(kind === 'barChart' ? '<rect x=' : '<circle cx='))
+    assert.doesNotMatch(html, /<script|external\.xlsx|NaN|Infinity/i)
+  }
+})
+
 // ---------------------------------------------------------------------------
 // render service wiring
 // ---------------------------------------------------------------------------

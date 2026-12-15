@@ -2,6 +2,7 @@ import type { Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { RoomMemberMessage } from '../../../../shared/agent-workspace-types.js'
 import {
+  boundedAttachments,
   buildUploadedFilesPrompt,
   extractCodeTagRefs,
   extractDocumentTagRefs,
@@ -320,7 +321,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const composerText = inputText.value.trim()
       if (!composerText && pendingImages.value.length === 0 && pendingFiles.value.length === 0) return
 
-      const filePrompt = buildUploadedFilesPrompt(pendingFiles.value)
+      const attachments = boundedAttachments(pendingFiles.value, t('chatUi.attachmentExcerpt'))
+      const filePrompt = buildUploadedFilesPrompt(attachments)
       const { projectId: taggedProjectId, normalizedText: textAfterProject } = extractProjectTagRefs(composerText, PROJECT_TAG_PATTERN)
       if (taggedProjectId && !targetProjectId.value) {
         targetProjectId.value = taggedProjectId
@@ -358,7 +360,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       if (normalizedText) {
         userBlocks.push(createContentBlock(normalizedText))
       }
-      for (const file of pendingFiles.value) {
+      for (const file of attachments) {
         userBlocks.push(createAttachmentBlock(file))
       }
 

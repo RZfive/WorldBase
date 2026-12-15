@@ -71,6 +71,18 @@ await build({
   legalComments: 'none'
 })
 
+// Workers run in Node without Electron. Ship the same entry for ESM and bytecode.
+await build({
+  entryPoints: [path.join(workspaceRoot, 'src/main/document-workbench/workbook-worker.ts')],
+  outfile: path.join(outputDir, 'workbook-worker.cjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: ['node22'],
+  minify: true,
+  legalComments: 'none'
+})
+
 if (isBytecodeBuild) {
   const bytecodeSource = await readFile(mainBytecodeSourcePath, 'utf8')
   if (/\bimport\s*\(/.test(bytecodeSource)) {

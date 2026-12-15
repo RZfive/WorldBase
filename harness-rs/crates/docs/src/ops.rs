@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use crate::edit::{text_shape, xml_escape};
 use crate::parse;
 
+mod xlsx;
+pub use xlsx::{coordinate as cell_position, CellValue};
+
 const EMU_PER_INCH: f64 = 914400.0;
 const RELATIONSHIP_NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const IMAGE_RELATIONSHIP_TYPE: &str =
@@ -73,6 +76,11 @@ pub enum OfficeOp {
     PptxDeleteSlide {
         index: u32,
     },
+    XlsxSetCell {
+        sheet: String,
+        address: String,
+        value: CellValue,
+    },
 }
 
 impl OfficeOp {
@@ -86,6 +94,7 @@ impl OfficeOp {
             | Self::PptxInsertImage { .. }
             | Self::PptxInsertSlideAfter { .. }
             | Self::PptxDeleteSlide { .. } => "pptx",
+            Self::XlsxSetCell { .. } => "xlsx",
         }
     }
 
@@ -99,6 +108,7 @@ impl OfficeOp {
             Self::PptxInsertImage { .. } => "pptx_insert_image",
             Self::PptxInsertSlideAfter { .. } => "pptx_insert_slide_after",
             Self::PptxDeleteSlide { .. } => "pptx_delete_slide",
+            Self::XlsxSetCell { .. } => "xlsx_set_cell",
         }
     }
 }
@@ -109,13 +119,33 @@ pub fn apply_ops(source: &Path, output: &Path, ops: &[OfficeOp]) -> Result<()> {
     let family = ops[0].family();
     anyhow::ensure!(
         ops.iter().all(|op| op.family() == family),
-        "一次编辑只能包含同一种文档格式的操作（docx 或 pptx）"
+        "一次编辑只能包含同一种文档格式的操作（docx、pptx 或 xlsx）"
     );
 
+    // Reject XML 1.0 control characters before touching the output. These can
+    // arrive in pasted text and otherwise make the saved Office package invalid.
+    let valid_text = |text: &str| {
+        text.chars().all(|ch| {
+            matches!(ch, '\t' | '\n' | '\r') || (ch >= ' ' && ch != '\u{fffe}' && ch != '\u{ffff}')
+        })
+    };
+    for op in ops {
+        let valid = match op {
+            OfficeOp::DocxReplaceText { after_text, .. }
+            | OfficeOp::PptxReplaceText { after_text, .. } => valid_text(after_text),
+            OfficeOp::DocxInsertParagraphAfter { text, .. } => valid_text(text),
+            OfficeOp::PptxInsertSlideAfter { title, content, .. } => {
+                valid_text(title) && content.iter().all(|t| valid_text(t))
+            }
+            _ => true,
+        };
+        anyhow::ensure!(valid, "文本包含 Office 不支持的控制字符");
+    }
     let mut package = ZipPackage::load(source)?;
     match family {
         "docx" => apply_docx_ops(&mut package, ops)?,
         "pptx" => apply_pptx_ops(&mut package, ops)?,
+        "xlsx" => xlsx::apply(&mut package, ops)?,
         other => bail!("不支持的手术式编辑格式: {other}"),
     }
     package.save(output)?;
@@ -238,6 +268,7 @@ impl ZipPackage {
 fn verify_package(output: &Path, family: &str) -> Result<()> {
     let package = ZipPackage::load(output)?;
     match family {
+        "xlsx" => xlsx::verify(&package)?,
         "docx" => {
             let document = package
                 .get_string("word/document.xml")
@@ -255,7 +286,7 @@ fn verify_package(output: &Path, family: &str) -> Result<()> {
                 presentation.contains("</p:presentation>"),
                 "校验失败：presentation.xml 结构不完整"
             );
-            let declared = presentation.match_indices("<p:sldId ").count();
+            let declared = slide_id_spans(&presentation)?.len();
             let resolved = resolve_slide_parts(&package)?.len();
             anyhow::ensure!(
                 declared == resolved,
@@ -287,6 +318,12 @@ fn apply_docx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
             } => {
                 let spans = parse::scan_ooxml_elements(&xml, "<w:p", "</w:p>");
                 let (start, end) = paragraph_span(&spans, *paragraph_index)?;
+                anyhow::ensure!(
+                    !spans
+                        .get(*paragraph_index + 1)
+                        .is_some_and(|(next, _)| *next < end),
+                    "此段落包含嵌套文本框，请改为编辑框内段落"
+                );
                 let paragraph = xml[start..end].to_string();
                 let current = parse::extract_xml_tag_text(&paragraph, "w:t");
                 ensure_expect_before(expect_before, &current)?;
@@ -340,38 +377,84 @@ fn paragraph_span(spans: &[(usize, usize)], index: usize) -> Result<(usize, usiz
     })
 }
 
-/// 段内文本替换：首 `<w:t>` 写入新文本，其余 `<w:t>` 清空（保留 run 结构）。
 fn replace_docx_paragraph_text(paragraph: &str, after_text: &str) -> String {
-    let mut updated = paragraph.to_string();
-    let spans = parse::scan_ooxml_elements(paragraph, "<w:t", "</w:t>");
+    replace_paragraph_text(paragraph, after_text, "w")
+}
+
+/// Keep the common prefix and suffix in their original runs. Only the edited
+/// span inherits the first affected run's formatting. In particular, untouched
+/// runs keep their exact attributes, entity encoding, links and character style.
+fn replace_paragraph_text(paragraph: &str, after_text: &str, ns: &str) -> String {
+    let spans = parse::scan_ooxml_elements(paragraph, &format!("<{ns}:t"), &format!("</{ns}:t>"));
+    let mut updated = paragraph.to_owned();
     if spans.is_empty() {
         let run = format!(
-            "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+            r#"<{ns}:r><{ns}:t xml:space="preserve">{}</{ns}:t></{ns}:r>"#,
             xml_escape(after_text)
         );
-        if let Some(position) = updated.rfind("</w:p>") {
+        let close = format!("</{ns}:p>");
+        if paragraph.ends_with("/>") {
+            updated.truncate(paragraph.len() - 2);
+            updated.push('>');
+            updated.push_str(&run);
+            updated.push_str(&close);
+        } else if let Some(position) = paragraph
+            .find("<a:endParaRPr")
+            .or_else(|| paragraph.rfind(&close))
+        {
             updated.insert_str(position, &run);
-        } else {
-            // 自闭合段落 `<w:p/>`：展开为完整元素
-            if let Some(position) = updated.rfind("/>") {
-                updated.replace_range(position..position + 2, ">");
-                updated.push_str(&run);
-                updated.push_str("</w:p>");
-            }
         }
         return updated;
     }
 
-    for (start, end) in spans.iter().rev() {
-        let replacement = if *start == spans[0].0 {
-            format!(
-                "<w:t xml:space=\"preserve\">{}</w:t>",
-                xml_escape(after_text)
-            )
-        } else {
-            "<w:t xml:space=\"preserve\"/>".to_string()
-        };
-        updated.replace_range(*start..*end, &replacement);
+    let mut before = String::new();
+    let mut offsets = vec![0];
+    for &(start, end) in &spans {
+        before.push_str(&parse::text_element_value(&paragraph[start..end]));
+        offsets.push(before.len());
+    }
+    if before == after_text {
+        return updated;
+    }
+    // Compare Unicode scalars so the byte offsets always fall on UTF-8 boundaries.
+    let prefix: usize = before
+        .chars()
+        .zip(after_text.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = before[prefix..]
+        .chars()
+        .rev()
+        .zip(after_text[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let old_end = before.len() - suffix;
+    let inserted = &after_text[prefix..after_text.len() - suffix];
+    let first = offsets
+        .windows(2)
+        .position(|run| run[1] > prefix)
+        .or_else(|| offsets.windows(2).rposition(|run| run[0] != run[1]))
+        .unwrap_or(0);
+    for (i, &(start, end)) in spans.iter().enumerate().skip(first).rev() {
+        let (left, right) = (offsets[i], offsets[i + 1]);
+        if i != first && (left >= old_end || left == right) {
+            continue;
+        }
+        let mut text = String::new();
+        if i == first {
+            text.push_str(&before[left..prefix]);
+            text.push_str(inserted);
+        }
+        text.push_str(&before[old_end.clamp(left, right)..right]);
+        updated.replace_range(
+            start..end,
+            &format!(
+                r#"<{ns}:t xml:space="preserve">{}</{ns}:t>"#,
+                xml_escape(&text)
+            ),
+        );
     }
     updated
 }
@@ -411,10 +494,26 @@ fn insert_after_docx_paragraph(
         "段落索引 {paragraph_index} 越界：文档共有 {} 个段落",
         spans.len()
     );
-    match xml.rfind("</w:body>") {
-        Some(position) => xml.insert_str(position, element),
-        None => xml.push_str(element),
+    // The body's final section properties must remain its last child. A
+    // paragraph's own pPr/sectPr is a section break, not the insertion point.
+    let document = roxmltree::Document::parse(xml)?;
+    let body = document
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("body"))
+        .context("docx missing w:body")?;
+    if xml[body.range()].ends_with("/>") {
+        let end = body.range().end;
+        xml.replace_range(end - 2..end, &format!(">{element}</w:body>"));
+        return Ok(());
     }
+    let position = body
+        .children()
+        .find(|n| n.has_tag_name("sectPr"))
+        .map(|n| n.range().start)
+        .or_else(|| xml.rfind("</w:body>"))
+        .context("docx missing closing w:body")?;
+    xml.insert_str(position, element);
     Ok(())
 }
 
@@ -586,19 +685,11 @@ fn insert_docx_image(
 }
 
 fn next_relationship_id(rels_xml: &str) -> String {
-    let mut used = std::collections::HashSet::new();
-    let mut cursor = 0;
-    while let Some(relative_start) = rels_xml[cursor..].find("<Relationship ") {
-        let start = cursor + relative_start;
-        let Some(end) = rels_xml[start..].find('>') else {
-            break;
-        };
-        let element = &rels_xml[start..=start + end];
-        if let Some(id) = attribute_value(element, "Id") {
-            used.insert(id);
-        }
-        cursor = start + 1;
-    }
+    let used: std::collections::HashSet<String> =
+        parse::scan_ooxml_elements(rels_xml, "<Relationship", "</Relationship>")
+            .into_iter()
+            .filter_map(|(start, end)| parse::extract_xml_attribute(&rels_xml[start..end], &["Id"]))
+            .collect();
     let mut index = 1;
     while used.contains(&format!("rId{index}")) {
         index += 1;
@@ -631,56 +722,11 @@ fn resolve_slide_parts(package: &ZipPackage) -> Result<Vec<String>> {
         .get_string("ppt/_rels/presentation.xml.rels")
         .unwrap_or_default();
 
-    let mut target_by_rid = std::collections::HashMap::new();
-    let mut cursor = 0;
-    while let Some(relative_start) = rels_xml[cursor..].find("<Relationship ") {
-        let start = cursor + relative_start;
-        let Some(end) = rels_xml[start..].find('>') else {
-            break;
-        };
-        let element = &rels_xml[start..=start + end];
-        if let (Some(id), Some(target)) = (
-            attribute_value(element, "Id"),
-            attribute_value(element, "Target"),
-        ) {
-            target_by_rid.insert(id, target);
-        }
-        cursor = start + 1;
-    }
-
-    let mut ordered = Vec::new();
-    if let Some((list_start, list_end)) =
-        section_bounds(&presentation, "<p:sldIdLst>", "</p:sldIdLst>")
-    {
-        let list = &presentation[list_start..list_end];
-        let mut tag_cursor = 0;
-        while let Some(relative_start) = list[tag_cursor..].find("<p:sldId ") {
-            let start = tag_cursor + relative_start;
-            let Some(tag_end) = list[start..].find('>') else {
-                break;
-            };
-            let element = &list[start..=start + tag_end];
-            let rid = attribute_value(element, "r:id").or_else(|| attribute_value(element, "id"));
-            if let Some(rid) = rid {
-                if let Some(target) = target_by_rid.get(&rid) {
-                    ordered.push(normalize_part_target("ppt", target));
-                }
-            }
-            tag_cursor = start + 1;
-        }
-    }
-
-    if ordered.is_empty() {
-        // 兜底：文件序号顺序（生成器产物或 sldIdLst 缺失的非标准包）
-        let mut names: Vec<(u32, String)> = package
-            .names()
-            .into_iter()
-            .filter_map(|name| parse_slide_number(&name).map(|number| (number, name)))
-            .collect();
-        names.sort_by_key(|(number, _)| *number);
-        ordered = names.into_iter().map(|(_, name)| name).collect();
-    }
-    Ok(ordered)
+    Ok(parse::ordered_slide_parts(
+        &presentation,
+        &rels_xml,
+        package.entries.iter().map(|(name, _)| name.as_str()),
+    ))
 }
 
 fn parse_slide_number(name: &str) -> Option<u32> {
@@ -689,28 +735,18 @@ fn parse_slide_number(name: &str) -> Option<u32> {
     number.parse().ok()
 }
 
-fn normalize_part_target(base: &str, target: &str) -> String {
-    let trimmed = target.trim();
-    if let Some(rest) = trimmed.strip_prefix('/') {
-        return rest.to_string();
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    for segment in trimmed.split('/') {
-        match segment {
-            "." => {}
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
-        }
-    }
-    format!("{base}/{}", parts.join("/"))
-}
-
-fn section_bounds(xml: &str, open: &str, close: &str) -> Option<(usize, usize)> {
-    let start = xml.find(open)? + open.len();
-    let end = xml[start..].find(close)? + start;
-    Some((start, end))
+fn slide_id_spans(presentation: &str) -> Result<Vec<(usize, usize)>> {
+    let doc = roxmltree::Document::parse(presentation)?;
+    let list = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("sldIdLst"))
+        .context("presentation.xml 缺少 sldIdLst")?;
+    Ok(list
+        .children()
+        .filter(|n| n.has_tag_name("sldId"))
+        .map(|n| (n.range().start, n.range().end))
+        .collect())
 }
 
 fn slide_rels_part(slide_part: &str) -> String {
@@ -739,7 +775,7 @@ fn apply_pptx_ops(package: &mut ZipPackage, ops: &[OfficeOp]) -> Result<()> {
                 let spans = parse::scan_ooxml_elements(&xml, "<a:p", "</a:p>");
                 let (start, end) = paragraph_span(&spans, *paragraph_index)?;
                 let paragraph = xml[start..end].to_string();
-                let current = parse::extract_xml_tag_text_trimmed_parts(&paragraph, "a:t");
+                let current = parse::extract_xml_tag_text(&paragraph, "a:t");
                 ensure_expect_before(expect_before, &current)?;
                 xml.replace_range(
                     start..end,
@@ -791,53 +827,8 @@ fn slide_part_at(slide_parts: &[String], slide: u32) -> Result<String> {
         })
 }
 
-/// 首个 `<a:r>` 写入新文本，其余 run 删除（保留 endParaRPr / 段属性）。
 fn replace_pptx_paragraph_text(paragraph: &str, after_text: &str) -> String {
-    let mut updated = paragraph.to_string();
-    let run_spans = parse::scan_ooxml_elements(paragraph, "<a:r", "</a:r>");
-    if run_spans.is_empty() {
-        let run = format!(
-            "<a:r><a:t xml:space=\"preserve\">{}</a:t></a:r>",
-            xml_escape(after_text)
-        );
-        if let Some(position) = updated.rfind("</a:p>") {
-            updated.insert_str(position, &run);
-        } else if let Some(position) = updated.rfind("/>") {
-            updated.replace_range(position..position + 2, ">");
-            updated.push_str(&run);
-            updated.push_str("</a:p>");
-        }
-        return updated;
-    }
-
-    // 先删后面的 run（降序），再改首 run 的文本。
-    for (start, end) in run_spans.iter().skip(1).rev() {
-        updated.replace_range(*start..*end, "");
-    }
-    if let Some((start, end)) = run_spans.first() {
-        let first_run = &paragraph[*start..*end];
-        let text_spans = parse::scan_ooxml_elements(first_run, "<a:t", "</a:t>");
-        let mut replaced = first_run.to_string();
-        if let Some((text_start, text_end)) = text_spans.first() {
-            replaced.replace_range(
-                *text_start..*text_end,
-                &format!(
-                    "<a:t xml:space=\"preserve\">{}</a:t>",
-                    xml_escape(after_text)
-                ),
-            );
-        } else if let Some(position) = replaced.rfind("</a:r>") {
-            replaced.insert_str(
-                position,
-                &format!(
-                    "<a:t xml:space=\"preserve\">{}</a:t>",
-                    xml_escape(after_text)
-                ),
-            );
-        }
-        updated.replace_range(*start..*end, &replaced);
-    }
-    updated
+    replace_paragraph_text(paragraph, after_text, "a")
 }
 
 fn insert_pptx_image(
@@ -938,26 +929,19 @@ fn insert_pptx_slide(
         .filter_map(|name| parse_slide_number(name))
         .max()
         .unwrap_or(0)
-        + 1;
+        .checked_add(1)
+        .context("幻灯片文件序号越界")?;
     let new_part = format!("ppt/slides/slide{new_number}.xml");
 
-    // Slide 正文复用生成器的最小模板。
-    let slide = crate::edit::Slide {
-        title: title.to_string(),
-        content: content.to_vec(),
-    };
+    // Preserve the source aspect ratio. The original template was sized
+    // for 16:9 and put text outside the bounds of standard 4:3 slides.
+    let (width, height) = slide_dimensions(package);
+    let x = |pct: u64| (width.saturating_mul(pct) / 100).min(u32::MAX as u64) as u32;
+    let y = |pct: u64| (height.saturating_mul(pct) / 100).min(u32::MAX as u64) as u32;
     let body = format!(
         "{}{}",
-        text_shape(2, 457200, 274638, 11287200, 914400, &slide.title, 2800),
-        text_shape(
-            3,
-            457200,
-            1371600,
-            11287200,
-            4800600,
-            &slide.content.join("\n"),
-            1800
-        )
+        text_shape(2, x(4), y(4), x(92), y(14), title, 2800),
+        text_shape(3, x(4), y(20), x(92), y(74), &content.join("\n"), 1800)
     );
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
@@ -974,9 +958,9 @@ fn insert_pptx_slide(
         .iter()
         .find(|name| {
             let lower = name.to_ascii_lowercase();
-            lower.starts_with("ppt/slideLayouts/slideLayout") && lower.ends_with(".xml")
+            lower.starts_with("ppt/slidelayouts/slidelayout") && lower.ends_with(".xml")
         })
-        .map(|layout| layout.trim_start_matches("ppt/").to_string())
+        .map(|layout| xml_escape(layout.trim_start_matches("ppt/")))
         .unwrap_or_else(|| "slideLayouts/slideLayout1.xml".to_string());
     let new_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
@@ -1022,13 +1006,11 @@ fn insert_pptx_slide(
     let mut presentation = package
         .get_string(presentation_part)
         .context("pptx missing ppt/presentation.xml")?;
-    let (list_start, list_end) = section_bounds(&presentation, "<p:sldIdLst>", "</p:sldIdLst>")
-        .context("presentation.xml 缺少 sldIdLst")?;
-    let max_sld_id = presentation
-        .match_indices("<p:sldId ")
-        .filter_map(|(position, _)| {
-            let element_end = presentation[position..].find('>')? + position;
-            attribute_value(&presentation[position..=element_end], "id")?
+    let spans = slide_id_spans(&presentation)?;
+    let max_sld_id = spans
+        .iter()
+        .filter_map(|&(start, end)| {
+            parse::extract_xml_attribute(&presentation[start..end], &["id"])?
                 .parse::<u64>()
                 .ok()
         })
@@ -1036,52 +1018,16 @@ fn insert_pptx_slide(
         .unwrap_or(255);
     let new_sld_id = format!(
         "<p:sldId id=\"{}\" r:id=\"{relationship_id}\"/>",
-        max_sld_id + 1
+        max_sld_id.checked_add(1).context("幻灯片 ID 越界")?
     );
-
-    let list = presentation[list_start..list_end].to_string();
-    let tag_spans = scan_tag_elements(&list, "<p:sldId ");
     let insert_at = if index == 0 {
-        0
+        spans.first().context("演示中没有可用于定位的幻灯片")?.0
     } else {
-        tag_spans
-            .get(index as usize - 1)
-            .map(|(_, end)| *end)
-            .unwrap_or(list.len())
+        spans.get(index as usize - 1).context("找不到指定幻灯片")?.1
     };
-    let mut new_list = String::with_capacity(list.len() + new_sld_id.len());
-    new_list.push_str(&list[..insert_at]);
-    new_list.push_str(&new_sld_id);
-    new_list.push_str(&list[insert_at..]);
-    presentation.replace_range(list_start..list_end, &new_list);
+    presentation.insert_str(insert_at, &new_sld_id);
     package.set(presentation_part, presentation.into_bytes());
     Ok(())
-}
-
-/// 自闭合/带属性标签（如 `<p:sldId id="256" r:id="rId2"/>`）的跨度扫描。
-fn scan_tag_elements(xml: &str, prefix: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let mut cursor = 0;
-    while let Some(relative_start) = xml[cursor..].find(prefix) {
-        let start = cursor + relative_start;
-        let after_name = xml.as_bytes().get(start + prefix.len()).copied();
-        if !matches!(
-            after_name,
-            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n')
-        ) {
-            cursor = start + 1;
-            continue;
-        }
-        match xml[start..].find('>') {
-            Some(tag_end) => {
-                let end = start + tag_end + 1;
-                spans.push((start, end));
-                cursor = end;
-            }
-            None => break,
-        }
-    }
-    spans
 }
 
 fn delete_pptx_slide(package: &mut ZipPackage, index: u32) -> Result<()> {
@@ -1097,17 +1043,9 @@ fn delete_pptx_slide(package: &mut ZipPackage, index: u32) -> Result<()> {
     let mut presentation = package
         .get_string(presentation_part)
         .context("pptx missing ppt/presentation.xml")?;
-    let (list_start, list_end) = section_bounds(&presentation, "<p:sldIdLst>", "</p:sldIdLst>")
-        .context("presentation.xml 缺少 sldIdLst")?;
-    let list = presentation[list_start..list_end].to_string();
-    let tag_spans = scan_tag_elements(&list, "<p:sldId");
-    let target_index = index as usize - 1;
-    anyhow::ensure!(target_index < tag_spans.len(), "幻灯片序号 {index} 越界");
-    let (tag_start, tag_end) = tag_spans[target_index];
-    let mut new_list = String::with_capacity(list.len());
-    new_list.push_str(&list[..tag_start]);
-    new_list.push_str(&list[tag_end..]);
-    presentation.replace_range(list_start..list_end, &new_list);
+    let spans = slide_id_spans(&presentation)?;
+    let &(start, end) = spans.get(index as usize - 1).context("找不到指定幻灯片")?;
+    presentation.replace_range(start..end, "");
     package.set(presentation_part, presentation.into_bytes());
 
     // presentation.xml.rels：移除指向该 slide 的关系
@@ -1420,6 +1358,188 @@ mod tests {
             }],
         );
         assert!(rejected.is_err());
+    }
+
+    #[test]
+    fn edits_preserve_word_and_slide_runs_around_the_changed_text() {
+        let word = r#"<w:p><w:r><w:t/><w:t>首 &#x26; </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>旧🙂</w:t></w:r><w:hyperlink r:id="r1"><w:r><w:t>尾</w:t></w:r></w:hyperlink></w:p>"#;
+        let updated = replace_docx_paragraph_text(word, "首 & 新<🙂尾");
+        assert_eq!(
+            updated,
+            word.replace("<w:t>旧🙂", r#"<w:t xml:space="preserve">新&lt;🙂"#)
+        );
+        assert_eq!(parse::extract_xml_tag_text(&updated, "w:t"), "首 & 新<🙂尾");
+
+        let slide = r#"<a:p><a:r><a:t>Sales </a:t></a:r><a:r><a:rPr b="1"/><a:t>Q2</a:t></a:r><a:r><a:rPr i="1"/><a:t>全球</a:t></a:r><a:endParaRPr/></a:p>"#;
+        let updated = replace_pptx_paragraph_text(slide, "Sales Q3全球");
+        assert_eq!(
+            updated,
+            slide.replace("<a:t>Q2", r#"<a:t xml:space="preserve">Q3"#)
+        );
+        for text in [
+            "",
+            "新开头 Sales Q2全球",
+            "Sales Q2全球!",
+            "Sales 全球",
+            "Sales 单位 Q2全球",
+            "💵🎯",
+        ] {
+            let changed = replace_pptx_paragraph_text(slide, text);
+            assert_eq!(parse::extract_xml_tag_text(&changed, "a:t"), text);
+            assert!(changed.contains(r#"<a:rPr i="1"/>"#));
+        }
+        let blank = replace_pptx_paragraph_text("<a:p><a:pPr/><a:endParaRPr/></a:p>", "Title");
+        assert!(blank.ends_with("</a:r><a:endParaRPr/></a:p>"));
+        let blank = replace_docx_paragraph_text("<w:p/>", "空段落");
+        assert_eq!(parse::extract_docx_paragraphs(&blank), vec!["空段落"]);
+    }
+
+    #[test]
+    fn docx_nested_textboxes_keep_indices_and_append_precedes_section_properties() {
+        let dir = temp_dir("docx-nested");
+        let source = dir.path().join("nested.docx");
+        let output = dir.path().join("draft.docx");
+        write_docx_fixture(&source);
+        let mut package = ZipPackage::load(&source).unwrap();
+        let xml = r#"<w:document xmlns:w="urn:word"><w:body>
+            <!-- <w:p/> --><w:p/><w:p><w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r></w:p>
+            <w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t/><w:t>Next</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz/></w:sectPr></w:body></w:document>"#;
+        package.set("word/document.xml", xml.as_bytes().to_vec());
+        package.save(&source).unwrap();
+        let parsed = crate::parse_file(&source).unwrap();
+        assert_eq!(parsed["paragraphs"], json!(["Box", "Next"]));
+        assert_eq!(parsed["paragraphMetadata"][1]["docxParagraphIndex"], 3);
+        apply_ops(
+            &source,
+            &output,
+            &[
+                OfficeOp::DocxReplaceText {
+                    paragraph_index: 3,
+                    after_text: "改写".into(),
+                    expect_before: Some("Next".into()),
+                },
+                OfficeOp::DocxInsertParagraphAfter {
+                    paragraph_index: usize::MAX,
+                    text: "末尾".into(),
+                    style: ParagraphStyle::Plain,
+                },
+            ],
+        )
+        .unwrap();
+        let document = ZipPackage::load(&output)
+            .unwrap()
+            .get_string("word/document.xml")
+            .unwrap();
+        assert_eq!(
+            parse::extract_docx_paragraphs(&document),
+            vec!["Box", "改写", "末尾"]
+        );
+        assert!(document.contains("末尾</w:t></w:r></w:p><w:sectPr><w:pgSz/>"));
+        assert!(apply_ops(
+            &source,
+            &output,
+            &[OfficeOp::DocxReplaceText {
+                paragraph_index: 1,
+                after_text: "Outer".into(),
+                expect_before: None,
+            }]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn pptx_parse_and_save_use_the_same_reordered_slide_indices() {
+        let dir = temp_dir("pptx-order");
+        let source = dir.path().join("reordered.pptx");
+        let output = dir.path().join("draft.pptx");
+        write_pptx_fixture(&source);
+        let mut package = ZipPackage::load(&source).unwrap();
+        let xml = r#"<p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId
+            id="257" r:id="rId3"/><p:sldId id="256" r:id="rId2"/></p:sldIdLst></p:presentation>"#;
+        package.set("ppt/presentation.xml", xml.as_bytes().to_vec());
+        package.save(&source).unwrap();
+        let parsed = crate::parse_file(&source).unwrap();
+        assert_eq!(parsed["items"][0]["paragraphs"][0], "第二页 原文");
+        apply_ops(
+            &source,
+            &output,
+            &[OfficeOp::PptxReplaceText {
+                slide: 1,
+                paragraph_index: 0,
+                after_text: "第二页 修改".into(),
+                expect_before: Some("第二页 原文".into()),
+            }],
+        )
+        .unwrap();
+        let edited = crate::parse_file(&output).unwrap();
+        assert_eq!(edited["items"][0]["paragraphs"][0], "第二页 修改");
+        assert_eq!(edited["items"][1]["paragraphs"][0], "封面");
+    }
+
+    #[test]
+    fn text_inputs_keep_blank_body_paragraphs_and_reject_invalid_xml() {
+        let shape = text_shape(2, 0, 0, 100, 100, "", 1800);
+        assert_eq!(
+            parse::scan_ooxml_elements(&shape, "<a:p", "</a:p>").len(),
+            1
+        );
+        let mut blank = r#"<w:document xmlns:w="urn:w"><w:body/></w:document>"#.to_owned();
+        insert_after_docx_paragraph(&mut blank, usize::MAX, "<w:p/>").unwrap();
+        assert!(blank.contains("<w:body><w:p/></w:body>"));
+
+        let dir = temp_dir("invalid-xml");
+        let source = dir.path().join("source.docx");
+        let target = dir.path().join("draft.docx");
+        write_docx_fixture(&source);
+        let result = apply_ops(
+            &source,
+            &target,
+            &[OfficeOp::DocxReplaceText {
+                paragraph_index: 0,
+                after_text: "bad\0text".into(),
+                expect_before: None,
+            }],
+        );
+        assert!(result.is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn pptx_inserts_after_selected_slide_within_source_dimensions() {
+        let dir = temp_dir("pptx-insert");
+        let source = dir.path().join("source.pptx");
+        let output = dir.path().join("draft.pptx");
+        write_pptx_fixture(&source);
+        let mut package = ZipPackage::load(&source).unwrap();
+        let xml = package
+            .get_string("ppt/presentation.xml")
+            .unwrap()
+            .replace("12192000", "9144000");
+        package.set("ppt/presentation.xml", xml.into_bytes());
+        package.save(&source).unwrap();
+        apply_ops(
+            &source,
+            &output,
+            &[OfficeOp::PptxInsertSlideAfter {
+                index: 1,
+                title: "新页".into(),
+                content: vec!["条目 1".into(), "条目 2".into()],
+            }],
+        )
+        .unwrap();
+        let edited = crate::parse_file(&output).unwrap();
+        assert_eq!(edited["items"][0]["paragraphs"][0], "封面");
+        assert_eq!(
+            edited["items"][1]["paragraphs"],
+            json!(["新页", "条目 1", "条目 2"])
+        );
+        assert_eq!(edited["items"][2]["paragraphs"][0], "第二页 原文");
+        let inserted = ZipPackage::load(&output)
+            .unwrap()
+            .get_string("ppt/slides/slide3.xml")
+            .unwrap();
+        assert!(inserted.contains(r#"cx="8412480""#));
     }
 
     #[test]

@@ -1,52 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DocumentImagePreview from './DocumentImagePreview.vue'
 import DocumentHtmlPreview from './DocumentHtmlPreview.vue'
 import DocumentMarkdownPreview from './DocumentMarkdownPreview.vue'
 import DocumentPdfPreview from './DocumentPdfPreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
-
-interface DocumentNode {
-  id: string
-  type: 'heading' | 'paragraph' | 'table' | 'table_row' | 'slide' | 'page' | 'sheet' | 'image_placeholder' | 'list_item'
-  text: string
-  level: number
-  pageIndex: number
-  children?: DocumentNode[]
-  meta?: Record<string, unknown>
-}
-
-interface DocumentRenderPreview {
-  kind: 'pdf' | 'html' | 'markdown' | 'image' | 'structured'
-  source: 'original' | 'generated' | 'fallback'
-  status: 'ready' | 'unavailable'
-  mimeType?: string
-  assetPath?: string
-  error?: string
-  generatedAt: string
-}
-
-interface DocumentArtifact {
-  id: string
-  filePath: string
-  fileName: string
-  fileSize: number
-  fileType: string
-  plainText: string
-  nodes: DocumentNode[]
-  render?: DocumentRenderPreview
-  importedAt: string
-}
-
-interface SelectionRegion {
-  id: string
-  artifactId: string
-  nodeIds: string[]
-  label: string
-  color: string
-  excerpt?: string
-  createdAt: string
-}
+import DocumentWorkbookPreview from './DocumentWorkbookPreview.vue'
 
 interface RenderAssetPayload {
   mimeType: string
@@ -54,14 +14,21 @@ interface RenderAssetPayload {
 }
 
 const props = defineProps<{
-  artifact: DocumentArtifact
-  selections: SelectionRegion[]
+  artifact: DocumentArtifactDTO
+  tabId: string
+  selections: DocumentSelectionDTO[]
 }>()
 
 const emit = defineEmits<{
+  (e: 'dirty', value: boolean): void
+  (e: 'openCopy', path: string): void
+  (e: 'openOriginal'): void
+  (e: 'surface', root: HTMLElement | null): void
   (e: 'highlightSelection', payload: { nodeIds?: string[]; text: string; pageIndex?: number }): void
 }>()
 
+const textPreview = ref<InstanceType<typeof DocumentMarkdownPreview>>()
+defineExpose({ editSelection: (text: string) => textPreview.value?.editSelection(text) })
 const renderAsset = ref<RenderAssetPayload | null>(null)
 const htmlContent = ref('')
 const markdownSource = ref('')
@@ -91,7 +58,7 @@ async function loadRenderAsset () {
   renderLoading.value = false
   clearImageObjectUrl()
 
-  if (!render || render.kind === 'structured' || render.status !== 'ready' || !window.electronAPI?.getDocumentRenderData) {
+  if (!render || render.kind === 'workbook' || render.kind === 'structured' || render.status !== 'ready' || !window.electronAPI?.getDocumentRenderData) {
     renderError.value = render?.status === 'unavailable' ? (render.error || '') : ''
     return
   }
@@ -102,22 +69,26 @@ async function loadRenderAsset () {
   try {
     const asset = await window.electronAPI.getDocumentRenderData(props.artifact.id) as RenderAssetPayload | null
     if (token !== renderLoadToken) return
-    renderAsset.value = asset
     if (!asset) {
       renderError.value = render.error || t('chatUi.documentRenderUnavailableFallback')
       return
     }
 
-    if (render.kind === 'image') {
+    if (render.kind === 'pdf') {
+      renderAsset.value = asset
+    } else if (render.kind === 'image') {
       const imageBytes = new Uint8Array(asset.bytes)
       imageObjectUrl.value = URL.createObjectURL(new Blob([imageBytes], {
         type: asset.mimeType || render.mimeType || 'application/octet-stream'
       }))
     } else if (render.kind === 'html' || render.kind === 'markdown') {
-      const decoded = new TextDecoder().decode(asset.bytes)
+      const decoded = new TextDecoder('utf-8', {
+        ignoreBOM: render.kind === 'markdown', fatal: render.kind === 'markdown'
+      }).decode(asset.bytes)
       if (render.kind === 'html') {
         htmlContent.value = decoded
       } else {
+        renderAsset.value = asset
         markdownSource.value = decoded
       }
     }
@@ -140,14 +111,24 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
 
 <template>
   <div class="document-render-host">
-    <div v-if="renderLoading" class="render-state">{{ $t('chatUi.preparingRealFilePreview') }}</div>
-    <div v-else-if="imageObjectUrl && props.artifact.render?.kind === 'image'" class="render-surface image-render-surface">
-      <img :src="imageObjectUrl" :alt="props.artifact.fileName" draggable="false">
+    <DocumentWorkbookPreview
+      v-if="artifact.render?.kind === 'workbook' && artifact.render.status === 'ready'"
+      :key="`${artifact.id}:${artifact.render.generatedAt}`"
+      :artifact-id="artifact.id"
+      :sheets="artifact.render.sheets ?? []"
+      @open-original="emit('openOriginal')"
+    />
+    <div v-else-if="renderLoading" class="render-state">{{ $t('chatUi.preparingRealFilePreview') }}</div>
+    <div v-else-if="imageObjectUrl && props.artifact.render?.kind === 'image'" class="render-surface">
+      <DocumentImagePreview :src="imageObjectUrl" :file-name="props.artifact.fileName" :file-size="props.artifact.fileSize" />
     </div>
     <div v-else-if="renderAsset && props.artifact.render?.kind === 'pdf'" class="render-surface">
       <DocumentPdfPreview
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:pdf`"
         :pdf-bytes="renderAsset.bytes"
+        :artifact-id="props.artifact.id"
+        @dirty="emit('dirty', $event)"
+        @open-copy="emit('openCopy', $event)"
         :selections="props.selections"
         @highlight-selection="emit('highlightSelection', $event)"
       />
@@ -156,16 +137,20 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
       <DocumentHtmlPreview
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:html`"
         :html-content="htmlContent"
+        @surface="emit('surface', $event)"
         :selections="props.selections"
-        @highlight-selection="emit('highlightSelection', $event)"
       />
     </div>
-    <div v-else-if="markdownSource && props.artifact.render?.kind === 'markdown'" class="render-surface">
+    <div v-else-if="renderAsset && props.artifact.render?.kind === 'markdown'" class="render-surface">
       <DocumentMarkdownPreview
+        ref="textPreview"
+        :tab-id="props.tabId"
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:markdown`"
         :markdown-source="markdownSource"
+        :artifact-id="props.artifact.id"
+        :file-name="props.artifact.fileName"
+        @dirty="emit('dirty', $event)"
         :selections="props.selections"
-        @highlight-selection="emit('highlightSelection', $event)"
       />
     </div>
     <div v-else class="render-surface">
@@ -173,7 +158,6 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
       <DocumentPreview
         :nodes="props.artifact.nodes"
         :selections="props.selections"
-        @highlight-selection="emit('highlightSelection', $event)"
       />
     </div>
   </div>
@@ -217,28 +201,5 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
   @apply text-ui-caption;
 }
 
-.image-render-surface {
-  align-items: center;
-  justify-content: center;
-  overflow: auto;
-  padding: 18px;
-  @apply bg-muted;
-  background-image:
-    linear-gradient(45deg, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 25%, transparent 25%),
-    linear-gradient(-45deg, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 75%),
-    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--app-text-muted) 8%, transparent) 75%);
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-  background-size: 16px 16px;
-}
-
-.image-render-surface img {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  @apply rounded-sm;
-  box-shadow: none;
-  user-select: none;
-}
+.render-surface:has(> .render-warning) { overflow: auto; }
 </style>

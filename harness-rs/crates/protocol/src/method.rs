@@ -101,6 +101,8 @@ pub const MCP_DISCONNECT: &str = "mcp.disconnect";
 
 pub const DOC_PARSE: &str = "doc.parse";
 pub const DOC_WRITE: &str = "doc.write";
+/// A one-shot, tool-free rewrite of a user-selected text fragment.
+pub const DOC_REWRITE: &str = "doc.rewrite";
 /// Document workbench APIs shared by Electron and Flutter.  `doc.parse` is
 /// retained as the legacy parser endpoint used by chat attachments; these
 /// methods operate on durable imported artifacts and therefore mirror the
@@ -113,6 +115,8 @@ pub const DOC_PREVIEW_READ: &str = "doc.preview.read";
 pub const DOC_OPEN_ORIGINAL: &str = "doc.openOriginal";
 pub const DOC_REMOVE: &str = "doc.remove";
 pub const DOC_EDIT_SOURCE: &str = "doc.editSource";
+/// Stage edits from an open desktop document, bound to the displayed revision.
+pub const DOC_DRAFT_STAGE_EDITS: &str = "doc.draft.stageEdits";
 /// AI draft lifecycle for the desktop document workbench.  Staging happens
 /// through the `doc_draft` Agent tool; these methods let the desktop host
 /// apply / export / discard the pending draft after the user decides.
@@ -402,6 +406,7 @@ pub const ALL_METHODS: &[&str] = &[
     MCP_DISCONNECT,
     DOC_PARSE,
     DOC_WRITE,
+    DOC_REWRITE,
     DOC_IMPORT,
     DOC_LIST,
     DOC_GET,
@@ -410,6 +415,11 @@ pub const ALL_METHODS: &[&str] = &[
     DOC_OPEN_ORIGINAL,
     DOC_REMOVE,
     DOC_EDIT_SOURCE,
+    DOC_DRAFT_STAGE_EDITS,
+    DOC_DRAFT_APPLY,
+    DOC_DRAFT_SAVE_AS,
+    DOC_DRAFT_DISCARD,
+    DOC_DRAFT_GET,
     DOC_SELECTION_LIST,
     DOC_SELECTION_CREATE,
     DOC_SELECTION_UPDATE,

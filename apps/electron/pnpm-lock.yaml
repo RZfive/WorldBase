@@ -119,6 +119,9 @@ importers:
       reka-ui:
         specifier: ^2.12.0
         version: 2.12.0(vue@3.5.31(typescript@6.0.2))
+      saxes:
+        specifier: ^5.0.1
+        version: 5.0.1
       sharp:
         specifier: ^0.34.4
         version: 0.34.5
@@ -134,6 +137,9 @@ importers:
       vue-i18n:
         specifier: ^9.14.5
         version: 9.14.5(vue@3.5.31(typescript@6.0.2))
+      yauzl:
+        specifier: ^2.10.0
+        version: 2.10.0
     devDependencies:
       '@tailwindcss/postcss':
         specifier: ^4.3.5
@@ -153,6 +159,9 @@ importers:
       '@types/three':
         specifier: ^0.183.1
         version: 0.183.1
+      '@types/yauzl':
+        specifier: ^2.10.3
+        version: 2.10.3
       '@vitejs/plugin-vue':
         specifier: ^4.0.0
         version: 4.6.2(vite@4.5.14(@types/node@25.5.0)(lightningcss@1.33.0)(stylus@0.57.0))(vue@3.5.31(typescript@6.0.2))

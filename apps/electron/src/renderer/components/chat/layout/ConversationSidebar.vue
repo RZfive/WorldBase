@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n'
 import ConversationSidebarFolder from './ConversationSidebarFolder.vue'
 import ConversationSidebarItemCard from './ConversationSidebarItemCard.vue'
 import SidebarIcon from './SidebarIcon.vue'
+import { isMacPlatform } from './online-group-discovery'
 import {
   type AgentSidebarItem,
   type ConversationGroupingMode,
@@ -56,6 +57,10 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const searchQuery = ref('')
 const searchInputEl = ref<HTMLInputElement | null>(null)
+const listEl = ref<HTMLElement | null>(null)
+const searchShortcut = isMacPlatform(navigator.platform) ? '⌘K' : 'Ctrl+K'
+const searchAnnouncement = ref('')
+let currentResult: HTMLElement | null = null
 const renamingConversationId = ref<string | null>(null)
 const conversationRenameInput = ref('')
 const defaultFolderName = computed(() => t('launchpad.newFolder'))
@@ -63,9 +68,16 @@ const defaultFolderName = computed(() => t('launchpad.newFolder'))
 // ⌘K / Ctrl+K focuses the list search — the hint is rendered in the search
 // shell, so the shortcut must exist wherever the hint shows.
 function onSearchShortcut (event: KeyboardEvent): void {
-  if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
+  if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey) return
+  if (event.key === 'Escape' && contextMenuState.value) {
     event.preventDefault()
-    void nextTick(() => searchInputEl.value?.focus())
+    closeConversationMenu()
+    return
+  }
+  if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
+    if (searchInputEl.value?.checkVisibility?.() === false) return
+    event.preventDefault()
+    void nextTick(focusSearch)
   }
 }
 
@@ -79,6 +91,47 @@ onBeforeUnmount(() => {
 
 function focusSearch (): void {
   searchInputEl.value?.focus()
+  searchInputEl.value?.select()
+}
+
+function clearSearch (): void {
+  searchQuery.value = ''
+  focusSearch()
+}
+
+function resetResult (): void {
+  currentResult?.removeAttribute('data-search-current')
+  currentResult = null
+  searchAnnouncement.value = ''
+}
+
+watch(searchQuery, resetResult)
+
+// Navigate only mounted results in their visual order. Nested conversation
+// cards share the same selection path as a click, including folder results.
+function handleSearchKeydown (event: KeyboardEvent): void {
+  if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === 'Escape' && searchQuery.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    clearSearch()
+    return
+  }
+  if (!isSearching.value || !listEl.value || !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return
+  const items = Array.from(listEl.value.querySelectorAll<HTMLElement>('.conv-section-body:not(.collapsed) .conv-item'))
+  if (!items.length) return
+  event.preventDefault()
+  const index = currentResult ? items.indexOf(currentResult) : -1
+  if (event.key === 'Enter') {
+    items[Math.max(0, index)].click()
+    return
+  }
+  const next = event.key === 'ArrowDown' ? (index + 1) % items.length : (index <= 0 ? items.length : index) - 1
+  resetResult()
+  currentResult = items[next]
+  currentResult.setAttribute('data-search-current', '')
+  currentResult.scrollIntoView({ block: 'nearest' })
+  searchAnnouncement.value = `${next + 1} / ${items.length}  ${currentResult.querySelector('.conv-title')?.textContent || ''}`
 }
 
 const SECTION_COLLAPSE_STORAGE_KEY = 'conversation-sidebar-sections'
@@ -342,6 +395,7 @@ const hasVisibleItems = computed(() => {
 })
 
 function toggleSection (key: ConversationSidebarSectionKey) {
+  if (isSearching.value) return
   collapsedSections[key] = !collapsedSections[key]
 }
 
@@ -395,7 +449,13 @@ function cancelRenameConversation () {
             v-model="searchQuery"
             class="conv-search-input"
             type="search"
-            :placeholder="$t('chatUi.searchConversationsPlaceholder')"
+            :placeholder="$t('chatUi.sidebarWorkSearch')"
+            :title="$t('chatUi.searchConversationsPlaceholder')"
+            :aria-label="$t('chatUi.searchConversationsPlaceholder')"
+            :aria-description="$t('chatUi.sidebarWorkSearchHint')"
+            aria-keyshortcuts="Meta+K Control+K"
+            @keydown="handleSearchKeydown"
+            @blur="resetResult"
           >
           <template #trailing>
           <UiButton variant="ghost" size="icon-sm"
@@ -403,11 +463,12 @@ function cancelRenameConversation () {
             class="conv-search-clear"
             type="button"
             :title="$t('chatUi.clearSearch')"
-            @click.prevent.stop="searchQuery = ''"
+            :aria-label="$t('chatUi.clearSearch')"
+            @click.prevent.stop="clearSearch"
           >
             <SidebarIcon name="close" :size="10" />
           </UiButton>
-          <kbd v-else class="conv-search-kbd">⌘K</kbd>
+          <kbd v-else class="conv-search-kbd">{{ searchShortcut }}</kbd>
           </template>
         </UiInput>
         <UiButton variant="secondary" size="sm"
@@ -421,11 +482,14 @@ function cancelRenameConversation () {
         </UiButton>
       </div>
     </div>
-    <div class="conv-list">
-      <section v-if="props.agentItems.length > 0" class="conv-section">
+    <span class="sr-only" role="status">{{ searchAnnouncement }}</span>
+    <div ref="listEl" class="conv-list" :class="{ searching: isSearching }">
+      <section v-if="filteredAgentItems.length > 0" class="conv-section">
         <UiButton variant="ghost" size="row"
           class="conv-section-toggle"
           :class="{ collapsed: !isSectionExpanded('agents', filteredAgentItems.length) }"
+          :aria-expanded="isSectionExpanded('agents', filteredAgentItems.length)"
+          :aria-disabled="isSearching"
           type="button"
           @click="toggleSection('agents')"
         >
@@ -442,6 +506,7 @@ function cancelRenameConversation () {
         <div
           class="conv-section-body"
           :class="{ collapsed: !isSectionExpanded('agents', filteredAgentItems.length) }"
+          :inert="!isSectionExpanded('agents', filteredAgentItems.length)"
         >
           <div class="conv-section-body-inner">
             <ConversationSidebarItemCard
@@ -458,11 +523,13 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="props.groupItems.length > 0 || props.showOnlineGroups !== false" class="conv-section">
+      <section v-if="filteredGroupItems.length > 0 || (!isSearching && props.showOnlineGroups !== false)" class="conv-section">
         <div class="conv-section-toggle-shell">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
             :class="{ collapsed: !isSectionExpanded('groups', filteredGroupItems.length) }"
+            :aria-expanded="isSectionExpanded('groups', filteredGroupItems.length)"
+            :aria-disabled="isSearching"
             type="button"
             @click="toggleSection('groups')"
           >
@@ -500,6 +567,7 @@ function cancelRenameConversation () {
         <div
           class="conv-section-body"
           :class="{ collapsed: !isSectionExpanded('groups', filteredGroupItems.length) }"
+          :inert="!isSectionExpanded('groups', filteredGroupItems.length)"
         >
           <div class="conv-section-body-inner">
             <ConversationSidebarItemCard
@@ -516,11 +584,13 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section class="conv-section">
+      <section v-if="!isSearching || filteredLongTermGoalItems.length" class="conv-section">
         <div class="conv-section-toggle-shell">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
             :class="{ collapsed: !isSectionExpanded('longTermGoals', filteredLongTermGoalItems.length) }"
+            :aria-expanded="isSectionExpanded('longTermGoals', filteredLongTermGoalItems.length)"
+            :aria-disabled="isSearching"
             type="button"
             @click="toggleSection('longTermGoals')"
           >
@@ -551,6 +621,7 @@ function cancelRenameConversation () {
         <div
           class="conv-section-body"
           :class="{ collapsed: !isSectionExpanded('longTermGoals', filteredLongTermGoalItems.length) }"
+          :inert="!isSectionExpanded('longTermGoals', filteredLongTermGoalItems.length)"
         >
           <div class="conv-section-body-inner">
             <ConversationSidebarItemCard
@@ -576,11 +647,13 @@ function cancelRenameConversation () {
         </div>
       </section>
 
-      <section v-if="props.conversationItems.length > 0 || groupedEntries.length > 0" class="conv-section">
+      <section v-if="(!isSearching && props.conversationItems.length > 0) || groupedEntries.length > 0" class="conv-section">
         <div class="conv-section-toggle-shell conv-grouping-header">
           <UiButton variant="ghost" size="row"
             class="conv-section-toggle conv-section-toggle-embedded"
             :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
+            :aria-expanded="isSectionExpanded('conversations', groupedEntries.length)"
+            :aria-disabled="isSearching"
             type="button"
             @click="toggleSection('conversations')"
           >
@@ -653,6 +726,7 @@ function cancelRenameConversation () {
         <div
           class="conv-section-body"
           :class="{ collapsed: !isSectionExpanded('conversations', groupedEntries.length) }"
+          :inert="!isSectionExpanded('conversations', groupedEntries.length)"
         >
           <div
             :class="['conv-section-body-inner', 'conv-section-body-conversations', conversationSectionDropClass()]"
@@ -951,6 +1025,21 @@ function cancelRenameConversation () {
 
 .conv-search-input::-webkit-search-cancel-button {
   display: none;
+}
+
+.conv-list.searching .conv-section-toggle {
+  cursor: default;
+}
+
+.conv-list.searching :is(.conv-section-caret-shell, .conv-section-caret-btn),
+.conv-search-shell:focus-within .conv-search-kbd {
+  display: none;
+}
+
+.conv-list :deep(.conv-item[data-search-current]) {
+  background: color-mix(in srgb, var(--app-accent-soft) 68%, var(--app-panel));
+  outline: 1px solid color-mix(in srgb, var(--app-accent) 66%, transparent);
+  outline-offset: -1px;
 }
 
 .conv-search-kbd {

@@ -3,6 +3,11 @@ import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { INLINE_CHAT_FILE_BYTES } from '../../../../shared/chat-attachments.js'
+import { discardTemporary, prepareChatAttachment } from '../panel/attachment-state'
+import { buildUploadedFilesPrompt, formatFileSize, getElectronFilePath } from '../panel/attachment-utils'
+import type { PendingAttachment } from '../panel/types'
 import MessageList from '../messages/MessageList.vue'
 import ChatInput from './ChatInput.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
@@ -49,10 +54,12 @@ const emit = defineEmits<{
   (e: 'update:selected-agent-id', id: string): void
 }>()
 
+const { t } = useI18n()
 const inputText = ref('')
-const pendingFiles = ref<Array<{ id: string; name: string; fileType: string; fileSizeLabel: string }>>([])
+const uploading = ref(false)
+const uploadFeedback = ref('')
+const pendingFiles = ref<PendingAttachment[]>([])
 const pendingImages = ref<Array<{ base64: string; mimeType: string }>>([])
-const pendingAttachmentContents = ref<Array<{ id: string; name: string; fileType: string; content: string }>>([])
 const filePreview = computed<FilePreviewState>(() => ({
   active: false,
   filePath: '',
@@ -70,12 +77,12 @@ watch(
 
 function send (): void {
   const text = inputText.value.trim()
-  if (!text && pendingAttachmentContents.value.length === 0) return
-  const attachmentText = buildAttachmentPrompt()
+  if (uploading.value || (!text && pendingFiles.value.length === 0)) return
+  const attachmentText = buildUploadedFilesPrompt(pendingFiles.value)
   emit('send', [text, attachmentText].filter(Boolean).join('\n\n'))
   inputText.value = ''
   pendingFiles.value = []
-  pendingAttachmentContents.value = []
+  uploadFeedback.value = ''
 }
 
 function noop (): void {}
@@ -85,14 +92,10 @@ function removeImage (index: number): void {
 }
 
 function removeFile (id: string): void {
-  pendingFiles.value = pendingFiles.value.filter(file => file.id !== id)
-  pendingAttachmentContents.value = pendingAttachmentContents.value.filter(file => file.id !== id)
-}
-
-function formatFileSize (size: number): string {
-  if (size < 1024) return `${size} B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
-  return `${(size / 1024 / 1024).toFixed(1)} MB`
+  const index = pendingFiles.value.findIndex(file => file.id === id)
+  if (index < 0) return
+  const [removed] = pendingFiles.value.splice(index, 1)
+  if (removed.temporaryId) void discardTemporary(removed.temporaryId)
 }
 
 function isTextFile (file: File): boolean {
@@ -101,46 +104,33 @@ function isTextFile (file: File): boolean {
 }
 
 async function handleAddAttachments (files: File[]): Promise<void> {
-  const additions = await Promise.all(files.map(async (file) => {
-    const id = `goal_attachment_${Math.random().toString(36).slice(2)}`
-    let content = ''
-    if (isTextFile(file) && file.size <= 1024 * 1024) {
+  if (uploading.value) return
+  uploading.value = true
+  uploadFeedback.value = ''
+  try {
+    for (const file of files) {
       try {
-        content = await file.text()
-      } catch {
-        content = ''
+        if (file.size > INLINE_CHAT_FILE_BYTES || (file.size > 1024 * 1024 && isTextFile(file))) {
+          pendingFiles.value.push(await prepareChatAttachment(file, t))
+          continue
+        }
+        // Goal messages are plain text. Preserve the previous lightweight file
+        // description for non-text items without converting media to base64.
+        const content = isTextFile(file) ? await file.text() : ''
+        pendingFiles.value.push({
+          id: crypto.randomUUID(), name: file.name, filePath: getElectronFilePath(file) || '',
+          fileType: file.type || 'file', fileSizeLabel: formatFileSize(file.size),
+          promptContent: content.slice(0, 20000), previewText: '',
+          mode: content.length > 20000 ? 'excerpt' : undefined
+        })
+      } catch (error) {
+        uploadFeedback.value = t('chatUi.uploadAddFailed', { name: file.name, message: (error as Error).message })
       }
     }
-    return {
-      preview: {
-        id,
-        name: file.name,
-        fileType: file.type || 'file',
-        fileSizeLabel: formatFileSize(file.size)
-      },
-      content: {
-        id,
-        name: file.name,
-        fileType: file.type || 'file',
-        content
-      }
-    }
-  }))
-  pendingFiles.value = [...pendingFiles.value, ...additions.map(item => item.preview)]
-  pendingAttachmentContents.value = [...pendingAttachmentContents.value, ...additions.map(item => item.content)]
-  emit('addAttachments', files)
-}
-
-function buildAttachmentPrompt (): string {
-  if (pendingAttachmentContents.value.length === 0) return ''
-  const sections = pendingAttachmentContents.value.map((file) => {
-    if (!file.content.trim()) {
-      return `- ${file.name} (${file.fileType})`
-    }
-    const content = file.content.length > 20000 ? `${file.content.slice(0, 20000)}\n\n[truncated]` : file.content
-    return `### ${file.name}\n\n\`\`\`\n${content}\n\`\`\``
-  })
-  return `## Attachments\n\n${sections.join('\n\n')}`
+    emit('addAttachments', files)
+  } finally {
+    uploading.value = false
+  }
 }
 </script>
 
@@ -191,8 +181,8 @@ function buildAttachmentPrompt (): string {
           :pending-auth-count="0"
           :pending-images="pendingImages"
           :pending-files="pendingFiles"
-          :is-uploading-files="false"
-          upload-feedback=""
+          :is-uploading-files="uploading"
+          :upload-feedback="uploadFeedback"
           :workspace-visible="false"
           auth-mode="strict"
           :plan-mode-active="false"

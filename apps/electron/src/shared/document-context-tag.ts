@@ -35,6 +35,7 @@ export interface DocfileContextEntry {
   fileName: string
   fileType?: string
   plainText: string
+  excerptOnly?: boolean
 }
 
 export function buildDocfileContextPrompt (entries: DocfileContextEntry[]): string {
@@ -44,6 +45,6 @@ export function buildDocfileContextPrompt (entries: DocfileContextEntry[]): stri
     const bounded = text.length > MAX_DOCFILE_CONTEXT_CHARS
       ? `${text.slice(0, MAX_DOCFILE_CONTEXT_CHARS)}\n…[内容过长，已截断 ${text.length - MAX_DOCFILE_CONTEXT_CHARS} 字符]`
       : text
-    return `【文档全文：${entry.fileName}${typeSuffix}】\n${bounded || '（空文档）'}\n【文档结束】`
+    return `【${entry.excerptOnly ? '文档节选' : '文档全文'}：${entry.fileName}${typeSuffix}】\n${bounded || '（空文档）'}\n【文档结束】`
   }).join('\n\n')
 }

@@ -11,6 +11,7 @@ import type {
   CreateSelectionPayload
 } from './document-types.js'
 import { buildDocfileContextPrompt } from '../../shared/document-context-tag.js'
+import { releaseWorkbookIndex } from './workbook-client.js'
 import { parseMarkdownToNodes } from './document-parser-markdown.js'
 
 interface DocumentChunkEntry {
@@ -86,6 +87,7 @@ export class DocumentStore {
 
   /** Remove an artifact and all its associated selections. */
   removeArtifact (id: string): boolean {
+    releaseWorkbookIndex(this.artifacts.get(id)?.render)
     const deleted = this.artifacts.delete(id)
     if (deleted) {
       for (const [selId, sel] of this.selections) {
@@ -220,7 +222,8 @@ export class DocumentStore {
       .map(artifact => ({
         fileName: artifact.fileName,
         fileType: artifact.fileType,
-        plainText: artifact.plainText
+        plainText: artifact.plainText,
+        excerptOnly: artifact.excerptOnly
       }))
     return buildDocfileContextPrompt(entries)
   }

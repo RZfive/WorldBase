@@ -310,6 +310,8 @@ export interface PendingAttachment {
   filePath: string
   fileType: string
   fileSizeLabel: string
+  mode?: 'reference' | 'excerpt'
+  temporaryId?: string
   promptContent: string
   previewText: string
 }
@@ -336,13 +338,7 @@ export interface BackgroundStreamState {
   workspace?: ConversationWorkspaceState
 }
 
-export interface UploadedAttachmentResult {
-  filePath: string
-  fileName: string
-  size: number
-  fileType: string
-  content: string
-}
+export type { UploadedAttachmentResult } from '../../../../shared/chat-attachments.js'
 
 export type { AuthRequestPayload } from '../../../../shared/agent-workspace-types.js'
 
