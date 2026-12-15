@@ -7,8 +7,10 @@
 
 **简体中文** · [English](README.en.md)
 
-**开源的个人 AI 工作台。自选模型，项目保存在本机。**<br>
-用一句话做出能运行的应用，也能核对表格、定时写周报、剪一部短片。
+**电脑和手机上的开源 AI 工作台。自选模型，个人对话保存在本机。**<br>
+在电脑上做应用、排分镜、剪短片，在手机上随时问文档、核对开销、找助手讨论。
+
+[下载桌面版](https://worldbase.world/downloads) · [下载 Android APK（ARM64）](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk) · iOS 即将推出 · [自行编译 iOS](#ios)
 
 [![许可证 Apache-2.0](https://img.shields.io/github/license/RZfive/WorldBase)](LICENSE)
 [![最新版本](https://img.shields.io/github/v/release/RZfive/WorldBase)](https://github.com/RZfive/WorldBase/releases)
@@ -21,7 +23,7 @@
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
 [![Flutter 移动端](https://img.shields.io/badge/Flutter-移动端-02569B?logo=flutter&logoColor=white)](apps/mobile/)
 
-[快速开始](#快速开始) · [交互演示](https://worldbase.world/#features) · [创作案例](#用-worldbase-做一部短片) · [源码运行](#从源码运行) · [贡献](#参与-worldbase)
+[快速开始](#快速开始) · [移动端](#移动端) · [交互演示](https://worldbase.world/#features) · [创作案例](#用-worldbase-做一部短片) · [源码运行](#从源码运行) · [贡献](#参与-worldbase)
 
 ![WorldBase 桌面端。左侧提出周末徒步需求，右侧运行生成的旅行清单，已打包 4 件，共 9 件。](docs/assets/readme/zh-workspace.webp)
 
@@ -31,7 +33,7 @@
 
 ## 快速开始
 
-在 [GitHub Releases](https://github.com/RZfive/WorldBase/releases) 的 **Assets** 中选择对应的安装包，支持 Windows、macOS（Apple 芯片）、Linux 和 Android ARM64。
+下面的示例使用桌面版。前往[官网](https://worldbase.world/downloads)或 [GitHub Releases](https://github.com/RZfive/WorldBase/releases/latest) 下载 Windows、macOS（Apple 芯片）或 Linux 安装包。用手机的朋友可以直接从[移动端示例](#移动端)开始。
 
 > **还没有 API 密钥？** 点左侧「绘制」，打开「项目库 → 月下旅人 → 使用模板」。把「回望」拖到最前面，看看同一个故事换个开头会怎样。模板自带首帧和 3 个镜头的草稿，这一步不调用模型。
 
@@ -55,6 +57,26 @@
 先检查模型是否支持工具调用、对话中有没有待确认的操作。然后在原对话里说「请把清单保存为本地项目，启动并打开预览。如果启动失败，检查运行日志。」
 
 </details>
+
+## 移动端
+
+| 本机对话 · 追问预算 | 在线群聊 · 安排补拍 | 电脑任务 · 查看进度 |
+| :---: | :---: | :---: |
+| [![手机对话核对拍摄预算](docs/assets/readme/zh-mobile-chat.webp)](docs/assets/readme/zh-mobile-chat.webp) | [![导演与制片助手在群里讨论补拍](docs/assets/readme/zh-mobile-room.webp)](docs/assets/readme/zh-mobile-room.webp) | [![查看已授权电脑的任务状态](docs/assets/readme/zh-mobile-tasks.webp)](docs/assets/readme/zh-mobile-tasks.webp) |
+
+<sub>移动端源码版 · 示例数据 · 点击截图可放大。GitHub 安装包的界面和协作功能可能随版本有所不同。</sub>
+
+拍摄现场临时要加一笔停车费，预算还够吗？在手机上打开 WorldBase，在「模型供应商」接入自己的模型。新建对话，附上[拍摄预算样表](docs/assets/readme/film-budget.xlsx?raw=true)，试试这个问题。
+
+> 哪两项超支了？再花 40 元停车，预算还剩多少？请列出计算过程。
+
+镜头和灯光各超支 150 元。全片预算 6,000 元，已花 5,460 元，加上停车费还剩 **500 元**。[在官网试算](https://worldbase.world/mobile)
+
+手机可以独立对话、阅读 PDF、调用助手和打开轻应用，无需连接电脑。个人会话与模型配置保存在手机上，在线模型会收到请求和相关内容。
+
+- **Android** · [从 GitHub 下载 ARM64 APK](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk)，也可在 [Releases](https://github.com/RZfive/WorldBase/releases/latest) 的 **Assets** 中选择 `app-arm64-v8a-release.apk`。
+- **iOS** · 官方安装版即将推出。现在可以在 Mac 上[自行编译](#ios)，用模拟器运行，或给应用签名后装到 iPhone。
+- **跨端协作（源码版）** · 用当前 `main` 构建两端，按[协作指南](docs/mobile-workbench-plan.md)连接同一中继。电脑授权后，可在手机上查看电脑任务。获得操作权限后，还可以补充要求或停止对话。
 
 ## 用 WorldBase 做一部短片
 
@@ -121,14 +143,25 @@ CLI 优先读取已保存的供应商配置。没有配置时，依次检查 `AN
 
 </details>
 
-<details>
-<summary><strong>Flutter 移动端与测试</strong></summary>
+### iOS
 
-移动端开发使用 Flutter 3.41 系列。Android 需要 Android Studio、SDK / NDK 和 `rustup target add aarch64-linux-android`。Apple 芯片上的 iOS 模拟器需要 Xcode、模拟器运行时和 `rustup target add aarch64-apple-ios-sim`。
+官方安装版即将推出。自行编译需要 macOS、Xcode、CocoaPods、Flutter 3.41.x、Python 3、pnpm 和 Rust（rustup）。克隆仓库后在根目录运行以下命令，无需安装桌面端。
+
+```bash
+(cd apps/mobile && flutter pub get)
+rustup target add aarch64-apple-ios-sim
+pnpm run dev:ios
+```
+
+以上命令适用于已安装 iOS 模拟器运行时的 Apple 芯片 Mac。要在 **iPhone 真机**上运行，改用 `rustup target add aarch64-apple-ios`，在 `apps/mobile/ios` 下运行 `pod install`。用 Xcode 打开 `Runner.xcworkspace`，在 Runner 的 Signing & Capabilities 中选择开发团队并设置唯一的 Bundle Identifier，选中已连接的 iPhone 后运行。[移动端开发说明](apps/mobile/README.md)
+
+<details>
+<summary><strong>Android、Flutter 预览与测试</strong></summary>
+
+移动端开发使用 Flutter 3.41 系列。Android 需要 Android Studio、SDK / NDK 和 `rustup target add aarch64-linux-android`。
 
 ```bash
 pnpm run dev:android    # Android 设备或模拟器
-pnpm run dev:ios        # iOS 模拟器
 pnpm run dev:macos      # 在 macOS 上预览 Flutter 客户端
 ```
 

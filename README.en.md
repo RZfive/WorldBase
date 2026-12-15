@@ -7,8 +7,10 @@
 
 [简体中文](README.md) · **English**
 
-**An open-source AI workspace. Choose your model and keep your projects local.**<br>
-Build a working app from a prompt, check a spreadsheet, schedule a weekly report or cut a short film.
+**An open-source AI workspace for desktop and mobile. Choose your model and keep personal chats on your device.**<br>
+Build apps and edit films on your computer. Ask about a document, check expenses or consult an agent on your phone.
+
+[Download for desktop](https://worldbase.world/en/downloads) · [Android APK (ARM64)](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk) · iOS coming soon · [Build for iOS](#ios)
 
 [![Apache-2.0 license](https://img.shields.io/github/license/RZfive/WorldBase)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/RZfive/WorldBase)](https://github.com/RZfive/WorldBase/releases)
@@ -21,7 +23,7 @@ Build a working app from a prompt, check a spreadsheet, schedule a weekly report
 [![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
 [![Flutter mobile](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)](apps/mobile/)
 
-[Quick start](#getting-started) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Build](#run-from-source) · [Contribute](#get-involved)
+[Quick start](#getting-started) · [Mobile](#mobile) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Build](#run-from-source) · [Contribute](#get-involved)
 
 ![WorldBase running a packing list beside the chat that requested it. Four of nine items are packed.](docs/assets/readme/en-workspace.webp)
 
@@ -31,7 +33,7 @@ Build a working app from a prompt, check a spreadsheet, schedule a weekly report
 
 ## Getting Started
 
-Under **Assets** on [GitHub Releases](https://github.com/RZfive/WorldBase/releases), choose the installer for Windows, macOS (Apple silicon), Linux or Android ARM64.
+The walkthrough below uses the desktop app. Download it for Windows, macOS (Apple silicon) or Linux from the [website](https://worldbase.world/en/downloads) or [GitHub Releases](https://github.com/RZfive/WorldBase/releases/latest). On a phone, start with the [mobile example](#mobile).
 
 > **No API key yet?** Open **Studio → Projects → Moonlit Passage → Use template**. Drag *Looking back* to the front to see how a different opening changes the story. The template includes a first frame and three editable shot drafts. Opening it makes no model calls.
 
@@ -57,6 +59,26 @@ Check off two items and refresh the preview to see if they stay checked. Then as
 Check that your model supports tool calls and look for pending approvals in the chat. Then ask in the same conversation, “Save the list as a local project, start it and open the preview. If it fails to start, check the logs.”
 
 </details>
+
+## Mobile
+
+| Check a budget | Plan pickups with agents | Track desktop tasks |
+| :---: | :---: | :---: |
+| [![Discussing the shoot budget on a phone](docs/assets/readme/en-mobile-chat.webp)](docs/assets/readme/en-mobile-chat.webp) | [![Director and producer agents planning a shoot](docs/assets/readme/en-mobile-room.webp)](docs/assets/readme/en-mobile-room.webp) | [![Viewing tasks on an authorized computer](docs/assets/readme/en-mobile-tasks.webp)](docs/assets/readme/en-mobile-tasks.webp) |
+
+<sub>Source build · Chinese interface with sample data · Select an image to enlarge it. The published APK may have a different interface and collaboration features.</sub>
+
+You’re on set and the crew needs to pay for parking. Is there room in the budget? Open WorldBase on your phone, connect your model under Model Providers (模型供应商) and attach the [sample film budget](docs/assets/readme/film-budget.xlsx?raw=true). Try asking this in a new chat.
+
+> Which two items went over budget? How much will we have left after spending another ¥40 on parking? Show the math.
+
+Lens rental and lighting each ran ¥150 over budget. With ¥5,460 spent out of ¥6,000, you’ll have **¥500 left** after parking. [Try the example in your browser](https://worldbase.world/en/mobile).
+
+Chat, ask about PDFs, consult agents and open mini apps without connecting to a computer. Personal chats and model settings stay on your phone. Online providers receive requests and relevant context.
+
+- **Android** · [Download the ARM64 APK from GitHub](https://github.com/RZfive/WorldBase/releases/latest/download/app-arm64-v8a-release.apk) or choose `app-arm64-v8a-release.apk` under **Assets** in [Releases](https://github.com/RZfive/WorldBase/releases/latest).
+- **iOS** · Official release coming soon. [Build from source on a Mac](#ios) to run in the simulator or sign the app for your iPhone.
+- **Desktop collaboration (source builds)** · Build both apps from `main` and connect them to the same relay using the [collaboration guide (中文)](docs/mobile-workbench-plan.md). Authorize your phone on the computer to view tasks. With control permission you can also send follow-up instructions or stop a conversation.
 
 ## Make a short film with WorldBase
 
@@ -123,14 +145,25 @@ The CLI uses the saved provider configuration first. Otherwise it checks `ANTHRO
 
 </details>
 
-<details>
-<summary><strong>Flutter client and tests</strong></summary>
+### iOS
 
-Use Flutter 3.41.x for mobile development. Android requires Android Studio, the SDK and NDK, and `rustup target add aarch64-linux-android`. For an iOS simulator on Apple silicon, install Xcode and a simulator runtime, then run `rustup target add aarch64-apple-ios-sim`.
+The official iOS release is coming soon. To build it yourself, install Xcode, CocoaPods, Flutter 3.41.x, Python 3, pnpm and Rust via rustup on macOS. Clone the repo and run these commands from the root. You can skip the desktop setup.
+
+```bash
+(cd apps/mobile && flutter pub get)
+rustup target add aarch64-apple-ios-sim
+pnpm run dev:ios
+```
+
+These commands use an iOS simulator on an Apple silicon Mac with a simulator runtime installed. For a **physical iPhone**, install the device target with `rustup target add aarch64-apple-ios` instead, then run `pod install` in `apps/mobile/ios`. Open `Runner.xcworkspace` in Xcode. Under Runner → Signing & Capabilities, select your team and a unique bundle identifier. Select your connected iPhone and run. [Mobile development notes (中文)](apps/mobile/README.md)
+
+<details>
+<summary><strong>Android, Flutter preview and tests</strong></summary>
+
+Use Flutter 3.41.x for mobile development. Android requires Android Studio, the SDK and NDK, and `rustup target add aarch64-linux-android`.
 
 ```bash
 pnpm run dev:android    # Android device or emulator
-pnpm run dev:ios        # iOS simulator
 pnpm run dev:macos      # Preview the Flutter client on macOS
 ```
 
