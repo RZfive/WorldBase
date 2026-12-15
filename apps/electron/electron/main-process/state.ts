@@ -61,6 +61,7 @@ export type ActiveWindowWidthAnimation = {
 }
 
 export interface ActiveChatSession {
+  conversationId?: string
   senderId: number
   abortController: AbortController
   authMode: { current: AIExecutionAuthMode }

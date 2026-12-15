@@ -2,13 +2,15 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { vPoster } from './shot-poster'
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, ChevronRight, Maximize2, Minimize2, LayoutGrid, PanelLeft, PencilLine, ListVideo, SlidersHorizontal, ArrowDown, ArrowUp, Clapperboard, Copy, Crosshair, FileText, Film, GripVertical, Layers, Plus, Redo2, Undo2, Upload, Video, X } from '@lucide/vue'
-import type { CanvasNode, ShotCut } from '../document'
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2, LayoutGrid, PanelLeft, PencilLine, ListVideo, SlidersHorizontal, ArrowDown, ArrowUp, Clapperboard, Copy, Crosshair, Sparkles, ImagePlus, Film, GripVertical, Layers, Plus, Redo2, Undo2, Upload, Video, X } from '@lucide/vue'
+import type { CanvasNode } from '../document'
 import type { CanvasRuntimeStep, CanvasWorkflowRun } from '../workflow'
 import type { StoryboardItem } from '../storyboard'
-import { splitScript } from '../storyboard'
+import { canDrawFrame, planShots } from '../storyboard-ai'
+import type { AskCanvasAI, ShotDraft } from '../storyboard-ai'
+import type { StudioModelOption } from './image-studio-utils'
 import { useCanvasHost } from '../host-ui'
-import CreativeCanvasCut from './CreativeCanvasCut.vue'
+import StoryboardComposer from './StoryboardComposer.vue'
 
 const props = defineProps<{
   sequence: CanvasNode
@@ -16,7 +18,10 @@ const props = defineProps<{
   connectedImages: string[]
   scriptDraft?: string
   nodes: CanvasNode[]
-  mode: 'board' | 'cut'
+  askAI: AskCanvasAI
+  languageModel?: string
+  fixedDurations: boolean
+  imageModels: StudioModelOption[]
   shotId: string
   canUndo: boolean
   canRedo: boolean
@@ -36,25 +41,24 @@ const emit = defineEmits<{
   focus: [id: string]
   add: [ids: string[]]
   import: []
-  create: [lines?: string[]]
+  create: [lines?: (string | ShotDraft)[]]
   move: [edgeId: string, offset: number]
   remove: [edgeId: string]
   copy: [edgeId: string, splitAt?: number]
   update: [id: string, fields: Partial<CanvasNode>]
-  trim: [id: string, cut: ShotCut]
+  'generate-frames': [ids: string[], model: string]
   edit: [nodeId: string]
   director: [nodeId: string]
   generate: []
   stop: []
-  exporting: [active: boolean]
-  render: [blob: Blob]
 }>()
 const { locale } = useI18n()
 const { ui: { UiButton, UiInput, UiNativeSelect, UiTextarea } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
-const sequences = computed(() => props.nodes.filter(node => node.kind === 'sequence'))
+const sequences = computed(() => props.nodes.filter(node => node.kind === 'sequence' && !node.timeline))
 const selected = computed(() => props.items.find(item => item.node.id === props.shotId) ?? props.items[0])
 const index = computed(() => props.items.indexOf(selected.value))
+const framesReady = computed(() => props.items.filter(item => item.first?.src).length)
 const ready = computed(() => props.items.filter(item => item.node.src).length)
 const planned = computed(() => props.items.every(item => (item.node.video?.duration ?? 0) > 0)
   ? props.items.reduce((sum, item) => sum + (item.node.video?.duration ?? 0), 0) : 0)
@@ -63,23 +67,79 @@ const available = computed(() => {
   return props.nodes.filter(node => !included.has(node.id) && (node.kind === 'video' || node.kind === 'image'))
 })
 const notes = computed(() => props.nodes.filter(node => node.kind === 'note' && node.text))
-const panel = ref<'script' | 'assets' | 'generate' | 'grid' | ''>('')
+const panel = ref<'script' | 'assets' | 'generate' | 'frames' | 'grid' | ''>('')
 const script = ref(props.scriptDraft ?? props.sequence.text ?? '')
 watch(script, text => emit('script', text))
-const lines = computed(() => splitScript(script.value))
+const drawIds = ref<string[]>([])
+const drawable = computed(() => props.items.filter(canDrawFrame))
+const toDraw = computed(() => drawable.value.filter(item => drawIds.value.includes(item.node.id)))
+const imageModel = ref('')
+const chosenModel = computed(() => props.imageModels.find(model => model.value === imageModel.value) ?? props.imageModels[0])
+const shotPrompt = ref('')
+watch([() => selected.value?.node.id, () => selected.value?.node.prompt], ([, prompt]) => {
+  shotPrompt.value = prompt ?? ''
+}, { immediate: true })
+// Reflect typing immediately without turning every keystroke into a history entry.
+const canDrawSelected = computed(() => {
+  const item = selected.value
+  return item && canDrawFrame({ ...item, node: { ...item.node, prompt: shotPrompt.value } })
+})
+const refining = ref(false)
+const refineError = ref('')
+const suggestion = ref<ShotDraft>()
+let revision = 0
+watch([() => selected.value?.node.id, shotPrompt, () => selected.value?.node.video?.motion, () => selected.value?.node.video?.duration], () => {
+  revision++
+  refining.value = false
+  suggestion.value = undefined
+  refineError.value = ''
+})
+async function refine () {
+  if (!selected.value || refining.value) return
+  const token = ++revision
+  const context = (i: number) => props.items[i]?.node.prompt?.slice(0, 2000)
+  const input = JSON.stringify({ current: context(index.value) || selected.value.node.title,
+    motion: selected.value.node.video?.motion, duration: selected.value.node.video?.duration,
+    previous: context(index.value - 1), next: context(index.value + 1) })
+  refining.value = true
+  refineError.value = ''
+  try {
+    const [draft] = await planShots(props.askAI, input, locale.value.startsWith('zh'), { fixedDurations: props.fixedDurations, refine: true })
+    if (revision === token) suggestion.value = draft
+  } catch (reason) {
+    if (revision === token) refineError.value = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    if (revision === token) refining.value = false
+  }
+}
+function useSuggestion () {
+  const draft = suggestion.value
+  if (!selected.value || !draft) return
+  const node = selected.value.node
+  emit('update', node.id, { prompt: draft.prompt, video: { ...(node.video ?? { mode: 'text' }), motion: draft.motion, duration: draft.duration } })
+  suggestion.value = undefined
+}
+function reviewFrames (id?: string) {
+  drawIds.value = id ? [id] : drawable.value.map(item => item.node.id)
+  switchPanel('frames')
+}
+function drawFrames () {
+  if (!chosenModel.value || !toDraw.value.length || workflowBusy.value) return
+  emit('generate-frames', toDraw.value.map(item => item.node.id), chosenModel.value.value)
+  panel.value = ''
+}
 const chosen = ref<string[]>([])
 const story = ref<HTMLElement>()
 const rail = ref<HTMLElement>()
 const monitor = ref<HTMLElement>()
 const dragged = ref('')
 const dropId = ref('')
-const exporting = ref(false)
 const expanded = ref(false)
 const frameIndex = ref(-1)
 const motions = computed(() => [
   say('固定', 'Static'), say('推近', 'Push in'), say('拉远', 'Pull out'), say('跟拍', 'Track'), say('环绕', 'Orbit'),
 ])
-const locked = computed(() => props.busy || exporting.value)
+const locked = computed(() => props.busy)
 const workflowBusy = computed(() => ['planning', 'running', 'review'].includes(props.workflow?.state ?? ''))
 const inProgress = computed(() => ['queued', 'running'].includes(selected.value?.node.status ?? ''))
 const frameInputs = computed(() => {
@@ -95,7 +155,7 @@ function navigate (event: KeyboardEvent) {
     panel.value = ''
     return
   }
-  if (props.mode !== 'board' || props.settingsOpen || panel.value || (event.target as HTMLElement).closest('input,textarea,select,video,[contenteditable=true]')) return
+  if (props.settingsOpen || panel.value || (event.target as HTMLElement).closest('input,textarea,select,video,[contenteditable=true]')) return
   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     const item = props.items[index.value + (event.key === 'ArrowLeft' ? -1 : 1)]
     if (item) select(item.node.id)
@@ -117,9 +177,8 @@ function dragTo (to: number) {
   if (from >= 0 && from !== to) emit('move', dragged.value, to - from)
   dragged.value = dropId.value = ''
 }
-function batchCreate () {
-  if (!lines.value.length) return
-  emit('create', lines.value)
+function batchCreate (drafts: (string | ShotDraft)[]) {
+  emit('create', drafts)
   panel.value = ''
   script.value = ''
 }
@@ -154,10 +213,17 @@ function status (node: CanvasNode) {
   if (node.status === 'error') return say('生成失败', 'Failed')
   return node.src ? say('就绪', 'Ready') : say('草稿', 'Draft')
 }
+function shotStatus ({ node, first }: StoryboardItem) {
+  if (node.src) return say('视频已就绪', 'Video ready')
+  if (node.status) return status(node)
+  if (first?.status === 'error') return say('生图失败', 'Image failed')
+  if (first?.status === 'running' || first?.status === 'queued') return say('首帧 · ', 'Image · ') + status(first)
+  if (first?.src) return say('首帧已就绪', 'Image ready')
+  return say('文字草稿', 'Text draft')
+}
 function focusEditor () {
   if (props.suspended || !story.value) return
-  const editor = story.value.querySelector<HTMLElement>('.cut-room') ?? story.value
-  editor.focus({ preventScroll: true })
+  story.value.focus({ preventScroll: true })
 }
 function showSelectedShot () {
   rail.value?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -165,11 +231,6 @@ function showSelectedShot () {
 onMounted(() => {
   focusEditor()
   showSelectedShot()
-})
-watch(() => props.mode, () => {
-  panel.value = ''
-  expanded.value = false
-  void nextTick(focusEditor)
 })
 watch(() => props.items.length, value => { if (!value) panel.value = '' })
 watch(() => props.shotId, () => {
@@ -191,17 +252,22 @@ watch(() => props.suspended, value => {
       </select></UiNativeSelect>
       <UiButton v-if="!items.length || panel === 'grid'" variant="ghost" size="icon-xs" :aria-label="say('重命名分镜', 'Rename storyboard')" @click="startRename"><PencilLine /></UiButton>
       <UiButton variant="ghost" size="icon-xs" :aria-label="say('新建分镜序列', 'New storyboard')" :title="say('新建分镜序列', 'New storyboard')" @click="emit('new-sequence')"><Plus /></UiButton>
-      <UiButton variant="ghost" size="icon-xs" :aria-label="say('复制分镜序列', 'Duplicate storyboard')" :title="say('复制分镜序列，共用镜头，独立剪辑', 'Duplicate storyboard with shared shots and independent edits')" @click="emit('copy-sequence')"><Copy /></UiButton>
-      <span v-if="items.length" class="progress-text"><i :style="{ '--ready': (ready / items.length * 100) + '%' }" />{{ say(`${ready} / ${items.length} 镜就绪`, `${ready} / ${items.length} ready`) }}<template v-if="planned && mode === 'board'"> · {{ say(`计划 ${planned} 秒`, `${planned}s planned`) }}</template></span>
+      <UiButton variant="ghost" size="icon-xs" :aria-label="say('复制分镜序列', 'Duplicate storyboard')" :title="say('复制分镜，共用镜头，独立排序', 'Duplicate storyboard with shared shots and independent order')" @click="emit('copy-sequence')"><Copy /></UiButton>
+      <span v-if="items.length" class="progress-text">
+        {{ say(`${framesReady} 张首帧 · ${ready} 段视频`, `${framesReady} stills · ${ready} videos`) }}<template v-if="planned"> · {{ planned }}s</template>
+      </span>
       <span class="grow" />
       <UiButton variant="ghost" size="icon-xs" :aria-label="say('撤销', 'Undo')" :disabled="!canUndo || workflowBusy" @click="emit('history', 'undo')"><Undo2 /></UiButton>
       <UiButton variant="ghost" size="icon-xs" :aria-label="say('重做', 'Redo')" :disabled="!canRedo || workflowBusy" @click="emit('history', 'redo')"><Redo2 /></UiButton>
-      <span class="divider" />
-      <UiButton v-if="mode === 'board'" variant="ghost" size="xs" :disabled="!items.length" :aria-pressed="panel === 'grid'" @click="switchPanel('grid')"><LayoutGrid />{{ say('总览', 'Overview') }}</UiButton>
-      <UiButton variant="ghost" size="xs" :aria-pressed="panel === 'script'" @click="switchPanel('script')"><FileText />{{ say('剧本拆镜', 'Script') }}</UiButton>
-      <UiButton variant="ghost" size="xs" :aria-pressed="panel === 'assets'" @click="switchPanel('assets')"><Layers />{{ say('从画布添加', 'From canvas') }}</UiButton>
-      <UiButton variant="secondary" size="xs" :title="say('视频加入分镜，图片作为首帧，音频作为配乐', 'Add videos, images as first frames, or audio as music')" @click="panel = ''; emit('import')"><Upload />{{ say('导入素材', 'Import') }}</UiButton>
-      <UiButton variant="default" size="xs" @click="panel = ''; emit('create')"><Plus />{{ say('新建镜头', 'New shot') }}</UiButton>
+      <template v-if="items.length">
+        <span class="divider" />
+        <UiButton variant="ghost" size="xs" :aria-pressed="panel === 'grid'" @click="switchPanel('grid')"><LayoutGrid />{{ say('总览', 'Overview') }}</UiButton>
+        <UiButton variant="ghost" size="xs" :aria-pressed="panel === 'assets'" @click="switchPanel('assets')"><Layers />{{ say('画布素材', 'Canvas media') }}</UiButton>
+        <UiButton variant="ghost" size="xs" @click="panel = ''; emit('import')"><Upload />{{ say('导入', 'Import') }}</UiButton>
+        <UiButton variant="secondary" size="xs" @click="panel = ''; emit('create')"><Plus />{{ say('新建镜头', 'New shot') }}</UiButton>
+        <UiButton variant="default" size="xs" :aria-pressed="panel === 'script'" @click="switchPanel('script')"><Sparkles />{{ say('AI 拆镜', 'AI breakdown') }}</UiButton>
+      </template>
+      <UiButton v-else variant="ghost" size="xs" @click="panel = ''; emit('create')"><Plus />{{ say('新建空白镜头', 'Blank shot') }}</UiButton>
     </header>
     <div class="story-body" :class="{ solo: expanded || panel === 'grid' || (!items.length && !connectedImages.length) }">
       <aside v-if="!expanded && panel !== 'grid' && (items.length || connectedImages.length)" class="story-rail" :inert="locked">
@@ -216,7 +282,7 @@ watch(() => props.suspended, value => {
             @dragstart="dragged = item.edge.id; $event.dataTransfer?.setData('text/plain', dragged)" @dragend="dragged = dropId = ''"
             @dragover.prevent="dropId = item.edge.id" @dragleave="dropId = ''" @drop.prevent="dragTo(i)">
             <UiButton variant="custom" class="shot-card" :aria-current="selected === item"
-              @click="select(item.node.id); if (mode === 'cut' && $event.detail) nextTick(focusEditor)">
+              @click="select(item.node.id)">
               <GripVertical class="grip" :size="14" />
               <span class="thumb">
                 <video v-if="item.node.src" v-poster="item.node.src" preload="metadata" muted playsinline />
@@ -226,7 +292,7 @@ watch(() => props.suspended, value => {
               </span>
               <span class="shot-info">
                 <strong>{{ item.node.title }}</strong>
-                <small :class="{ ready: item.node.src, failed: item.node.status === 'error' }">{{ item.edge.cut?.skipped ? say('已跳过', 'Skipped') : status(item.node) }}<template v-if="item.node.video && item.node.video.duration > 0"> · {{ item.node.video.duration }}s</template></small>
+                <small :class="{ ready: item.node.src || item.first?.src, failed: item.node.status === 'error' || item.first?.status === 'error' }">{{ shotStatus(item) }}<template v-if="item.node.video && item.node.video.duration > 0"> · {{ item.node.video.duration }}s</template></small>
               </span>
             </UiButton>
           </li>
@@ -238,9 +304,10 @@ watch(() => props.suspended, value => {
           <UiButton variant="ghost" size="icon-xs" :aria-label="say('在画布定位', 'Find on canvas')" :title="say('在画布定位', 'Find on canvas')" @click="emit('focus', selected.node.id)"><Crosshair /></UiButton>
           <UiButton variant="ghost" size="xs" :title="say('从分镜移除，保留画布节点', 'Keep the node on the canvas')" @click="emit('remove', selected.edge.id)">{{ say('移除', 'Remove') }}</UiButton>
         </div>
-        <div v-if="mode === 'board'" class="batch-bar">
+        <div class="batch-bar">
+          <UiButton variant="secondary" size="sm" :disabled="workflowBusy || !drawable.length" @click="reviewFrames()"><ImagePlus />{{ say('批量生成首帧', 'Generate stills') }} · {{ drawable.length }}</UiButton>
           <UiButton v-if="workflow?.state === 'running'" variant="secondary" size="sm" @click="emit('stop')">{{ say('停止后续生成', 'Stop remaining') }} · {{ workflow.completed + workflow.failed }}/{{ workflow.steps.length }}</UiButton>
-          <UiButton v-else variant="secondary" size="sm" :disabled="workflowBusy || !items.length" @click="switchPanel('generate')"><Video />{{ say('批量生成', 'Batch generate') }} · {{ steps.length }}</UiButton>
+          <UiButton v-else variant="secondary" size="sm" :disabled="workflowBusy || !items.length" @click="switchPanel('generate')"><Video />{{ say('批量生成视频', 'Generate videos') }} · {{ steps.length }}</UiButton>
         </div>
       </aside>
 
@@ -263,10 +330,11 @@ watch(() => props.suspended, value => {
                 <b>{{ String(i + 1).padStart(2, '0') }}</b>
                 <span v-if="item.node.video && item.node.video.duration > 0" class="plan-time">{{ item.node.video.duration }}s</span>
               </span>
-              <span class="take-title"><strong>{{ item.node.title }}</strong> <small :class="{ ready: item.node.src, failed: item.node.error }">{{ status(item.node) }}</small></span>
+              <span class="take-title"><strong>{{ item.node.title }}</strong> <small :class="{ ready: item.node.src, failed: item.node.error }">{{ shotStatus(item) }}</small></span>
               <span class="take-desc">{{ item.node.prompt || item.node.text || say('添加镜头描述…', 'Describe this shot…') }}</span>
             </UiButton>
             <div class="take-links">
+              <UiButton v-if="canDrawFrame(item)" variant="ghost" size="xs" :disabled="workflowBusy" @click="emit('select', item.node.id); reviewFrames(item.node.id)"><ImagePlus />{{ say('生图', 'Image') }}</UiButton>
               <UiButton variant="ghost" size="xs" @click="emit('select', item.node.id); emit('director', item.node.id)"><Clapperboard />{{ say('导演台', 'Stage') }}</UiButton>
               <UiButton variant="ghost" size="xs" @click="emit('focus', item.node.id)"><Crosshair />{{ say('定位', 'Locate') }}</UiButton>
               <span class="grow" />
@@ -278,11 +346,13 @@ watch(() => props.suspended, value => {
       </div>
       <div v-else-if="panel || !items.length" class="setup">
         <div class="setup-inner">
-          <div class="row">
-            <component :is="panel === 'assets' ? Layers : panel === 'generate' ? Video : FileText" class="setup-icon" :size="20" />
-            <h2>{{ panel === 'assets' ? say('从画布添加', 'Add from canvas') : panel === 'generate' ? say('确认视频生成', 'Review generation') : say('剧本拆镜', 'Script to shots') }}</h2>
+          <StoryboardComposer v-if="!panel || panel === 'script'" v-model="script" :notes="notes" :ask-a-i="askAI"
+            :language-model="languageModel" :fixed-durations="fixedDurations" @add="batchCreate" @assets="switchPanel('assets')" @import="emit('import')" />
+          <div v-else class="row">
+            <component :is="panel === 'assets' ? Layers : panel === 'generate' ? Video : ImagePlus" class="setup-icon" :size="20" />
+            <h2>{{ panel === 'assets' ? say('从画布添加', 'From canvas') : panel === 'generate' ? say('确认视频生成', 'Review videos') : say('生成分镜首帧', 'Generate opening images') }}</h2>
             <span class="grow" />
-            <UiButton v-if="items.length || panel" variant="ghost" size="icon-sm" :aria-label="say('关闭', 'Close')" @click="panel = ''"><X /></UiButton>
+            <UiButton variant="ghost" size="icon-sm" :aria-label="say('关闭', 'Close')" @click="panel = ''"><X /></UiButton>
           </div>
           <template v-if="panel === 'assets'">
             <p>{{ say('按勾选顺序添加。图片会成为新镜头的首帧。', 'Add in selection order. Images become the first frame of a new shot.') }}</p>
@@ -293,7 +363,10 @@ watch(() => props.suspended, value => {
               <video v-else-if="node.src" v-poster="node.src" muted playsinline preload="metadata" />
               <span>{{ node.title }}</span><small>{{ node.kind === 'image' ? say('首帧', 'First frame') : status(node) }}</small>
             </label>
-            <UiButton variant="default" size="sm" :disabled="!chosen.length" @click="emit('add', chosen); panel = ''">{{ say('加入分镜', 'Add shots') }} · {{ chosen.length }}</UiButton>
+            <div class="row">
+              <UiButton variant="default" size="sm" :disabled="!chosen.length" @click="emit('add', chosen); panel = ''">{{ say('加入分镜', 'Add shots') }} · {{ chosen.length }}</UiButton>
+              <UiButton variant="ghost" size="sm" @click="emit('import')"><Upload />{{ say('导入素材', 'Import media') }}</UiButton>
+            </div>
           </template>
           <template v-else-if="panel === 'generate'">
             <p>{{ say('只提交下列未生成的草稿，使用已配置的模型，可能产生费用。其余镜头请检查提示词、输入素材和模型设置。', 'Only the drafts below will run. Provider charges may apply. Check prompts, inputs and models for other shots.') }}</p>
@@ -303,30 +376,25 @@ watch(() => props.suspended, value => {
             </div>
             <UiButton variant="default" size="sm" :disabled="!steps.length || workflowBusy" @click="panel = ''; emit('generate')">{{ say(`确认生成 ${steps.length} 镜`, `Generate ${steps.length} shots`) }}</UiButton>
           </template>
-          <template v-else>
-            <p>{{ say('每行写一个镜头，空行会跳过。拆镜只创建草稿。', 'One shot per line. Blank lines are skipped. This creates drafts only.') }}</p>
-            <UiNativeSelect v-if="notes.length" as-child><select :aria-label="say('从画布便签读取', 'Read from a canvas note')" @change="script = ($event.target as HTMLSelectElement).value">
-              <option value="" disabled selected>{{ say('从画布便签读取', 'Read from a canvas note') }}</option>
-              <option v-for="note in notes" :key="note.id" :value="note.text">{{ note.title }}</option>
+          <template v-else-if="panel === 'frames'">
+            <p>{{ say('每个镜头生成一张图片，完成后自动放回画布并设为首帧。视频需要另行生成，模型服务可能收费。', 'Each image will appear on the canvas as the shot’s first frame. Videos are generated separately. Provider charges may apply.') }}</p>
+            <UiNativeSelect v-if="imageModels.length" as-child><select :value="chosenModel?.value" :aria-label="say('生图模型', 'Image model')" @change="imageModel = ($event.target as HTMLSelectElement).value">
+              <option v-for="model in imageModels" :key="model.value" :value="model.value">{{ model.label }}</option>
             </select></UiNativeSelect>
-            <UiTextarea as-child><textarea v-model="script" class="script" rows="8" maxlength="20000" :aria-label="say('分镜脚本', 'Shot script')"
-              :placeholder="say('远景，清晨的海岸线，镜头缓慢推近。\n特写，手指拂过潮湿的礁石。\n跟拍，主角沿着海边奔跑。', 'Wide shot, slowly push in on the coast at dawn.\nClose-up, fingers brush the wet rocks.\nTrack the lead running along the shore.')" /></UiTextarea>
-            <div class="row script-actions">
-              <UiButton variant="default" size="sm" :disabled="!lines.length" @click="batchCreate">{{ say(`添加 ${lines.length} 个镜头`, `Add ${lines.length} shots`) }}</UiButton>
-              <UiButton variant="ghost" size="sm" @click="switchPanel('assets')"><Layers />{{ say('从画布选择', 'Choose from canvas') }}</UiButton>
-              <span class="grow" /><UiButton variant="ghost" size="sm" @click="emit('import')"><Upload />{{ say('导入素材', 'Import') }}</UiButton>
+            <p v-else class="failed" role="alert">{{ say('请在「设置 → 供应商 → 生成模型」启用图片生成。', 'Enable image generation in provider settings.') }}</p>
+            <div v-for="item in toDraw" :key="item.node.id" class="review"><strong>{{ item.node.title }}</strong><p>{{ item.node.prompt }}</p></div>
+            <div class="row">
+              <UiButton variant="default" size="sm" class="confirm-frames" :disabled="!toDraw.length || !chosenModel || workflowBusy" @click="drawFrames">{{ say(`确认生成 ${toDraw.length} 张图`, `Generate ${toDraw.length} images`) }}</UiButton>
+              <UiButton variant="ghost" size="sm" @click="panel = ''">{{ say('取消', 'Cancel') }}</UiButton>
             </div>
           </template>
         </div>
       </div>
-      <CreativeCanvasCut v-else-if="mode === 'cut'" :sequence="sequence" :items="items" :selected="selected" :nodes="nodes" :suspended="suspended"
-        @move="(id, offset) => emit('move', id, offset)" @select="select" @trim="(id, cut) => emit('trim', id, cut)" @mix="emit('update', sequence.id, { mix: $event })"
-        @split="(id, time) => emit('copy', id, time)" @exporting="exporting = $event; emit('exporting', $event)" @render="emit('render', $event)" />
       <div v-else-if="selected" ref="monitor" class="detail" :class="{ expanded }">
         <div class="viewer">
           <div class="row shot-caption">
             <strong>{{ String(index + 1).padStart(2, '0') }}</strong><span>{{ selected.node.title }}</span><span class="grow" />
-            <small :class="{ ready: selected.node.src, failed: selected.node.error }">{{ status(selected.node) }}</small>
+            <small :class="{ ready: selected.node.src, failed: selected.node.error }">{{ shotStatus(selected) }}</small>
             <span class="divider" />
             <UiButton variant="ghost" size="icon-xs" :aria-label="say('上一镜', 'Previous shot')" :disabled="index === 0" @click="select(items[index-1].node.id)"><ChevronLeft /></UiButton>
             <UiButton variant="ghost" size="icon-xs" :aria-label="say('下一镜', 'Next shot')" :disabled="index === items.length-1" @click="select(items[index+1].node.id)"><ChevronRight /></UiButton>
@@ -337,9 +405,11 @@ watch(() => props.suspended, value => {
             <video v-else-if="selected.node.src" :key="selected.node.src" controls playsinline :src="selected.node.src" />
             <img v-else-if="frameInputs[0]?.node.src" :src="frameInputs[0].node.src" :alt="frameInputs[0].label">
             <div v-else class="placeholder">
-              <Clapperboard :size="34" :stroke-width="1.35" />
-              <span>{{ say('暂无画面', 'No preview yet') }}</span>
-              <UiButton variant="secondary" size="sm" @click="emit('director', selected.node.id)">{{ say('进入导演台构图', 'Stage this shot') }}</UiButton>
+              <ImagePlus :size="30" :stroke-width="1.35" />
+              <strong>{{ selected.first?.status ? shotStatus(selected) : say('还没有生成首帧', 'No opening image yet') }}</strong>
+              <span>{{ !shotPrompt.trim() ? say('在镜头设计中写下想法，也可以让 AI 帮你完善。', 'Describe the shot or refine it with AI.') : say('首帧图可以用作视频的起始画面。', 'Use an opening image to guide your video.') }}</span>
+              <UiButton v-if="canDrawSelected" class="draw-frame" variant="default" size="sm" :disabled="workflowBusy" @click="reviewFrames(selected.node.id)"><Sparkles />{{ selected.first?.status === 'error' ? say('重新生成首帧', 'Retry image') : say('生成首帧图', 'Generate first frame') }}</UiButton>
+              <p v-if="selected.first?.error" class="failed">{{ selected.first.error }}</p>
             </div>
           </div>
           <div v-if="frameInputs.length" class="frames">
@@ -359,7 +429,18 @@ watch(() => props.suspended, value => {
           <div v-else :key="selected.node.id" class="shot-form">
             <h2 class="row"><SlidersHorizontal :size="15" />{{ say('镜头设计', 'Shot design') }}</h2>
             <label>{{ say('镜头名称', 'Shot name') }}<UiInput as-child><input maxlength="160" :value="selected.node.title" @change="updateTitle(selected.node, $event)"></UiInput></label>
-            <label>{{ say('画面与动作', 'Scene and action') }}<UiTextarea as-child><textarea :value="selected.node.prompt" :disabled="inProgress" rows="5" maxlength="2000" :placeholder="say('景别、角色、动作、场景与光线…', 'Framing, characters, action, location and light…')" @change="emit('update', selected.node.id, { prompt: ($event.target as HTMLTextAreaElement).value.trim() })" /></UiTextarea></label>
+            <label>{{ say('画面与动作', 'Scene and action') }}<UiTextarea as-child><textarea v-model="shotPrompt" :disabled="inProgress" rows="5" maxlength="2000" :placeholder="say('景别、角色、动作、场景与光线…', 'Framing, characters, action, location and light…')" @change="emit('update', selected.node.id, { prompt: shotPrompt.trim() })" /></UiTextarea></label>
+            <div class="row assist">
+              <UiButton class="refine" variant="secondary" size="xs" :disabled="inProgress || refining || !shotPrompt.trim()" :title="languageModel" @click="refine"><Sparkles />{{ refining ? say('润色中…', 'Refining…') : say('AI 润色画面与运镜', 'Refine with AI') }}</UiButton>
+            </div>
+            <p v-if="refineError" role="alert" class="failed">{{ refineError }}</p>
+            <div v-if="suggestion" class="suggestion">
+              <p>{{ suggestion.prompt }}</p><small>{{ suggestion.motion }} · {{ suggestion.duration }}s</small>
+              <div class="row">
+                <UiButton variant="default" size="xs" :disabled="inProgress || refining" @click="useSuggestion">{{ say('应用建议', 'Apply') }}</UiButton>
+                <UiButton variant="ghost" size="xs" @click="suggestion = undefined">{{ say('保留原稿', 'Keep original') }}</UiButton>
+              </div>
+            </div>
             <label>{{ say('运镜', 'Camera movement') }}<UiInput as-child><input :disabled="inProgress" :value="selected.node.video?.motion" maxlength="300" :placeholder="say('例如，平稳推近', 'e.g. Slow dolly in')" @change="updateCamera(selected.node, { motion: ($event.target as HTMLInputElement).value })"></UiInput></label>
             <div class="motion-options"><UiButton v-for="motion in motions" :key="motion" variant="ghost" size="xs" :disabled="inProgress" :aria-pressed="selected.node.video?.motion === motion" @click="updateCamera(selected.node, { motion })">{{ motion }}</UiButton></div>
             <label v-if="selected.node.video?.duration !== -1" class="length-field">{{ say('生成时长（秒）', 'Generation length (s)') }}<UiInput as-child><input type="number" min="4" max="30" step="1" :disabled="inProgress" :value="selected.node.video?.duration ?? 5" @change="changeDuration(selected.node, $event)"></UiInput></label>
@@ -368,7 +449,7 @@ watch(() => props.suspended, value => {
             <p v-if="selected.references.length || selected.videoReferences.length">{{ say('用导演台设置首尾帧会替换当前参考输入，原素材保留在画布。', 'Assigning a director frame replaces reference inputs. Source assets stay on the canvas.') }}</p>
             <div class="shot-commands">
             <UiButton variant="secondary" size="sm" :disabled="inProgress" @click="emit('director', selected.node.id)"><Clapperboard />{{ say('导演台构图', 'Stage shot') }}</UiButton>
-            <UiButton variant="default" size="sm" @click="emit('edit', selected.node.id)"><Video />{{ say('参数与生成', 'Settings & generation') }}</UiButton>
+            <UiButton variant="default" size="sm" @click="emit('edit', selected.node.id)"><Video />{{ say('生成视频', 'Generate video') }}</UiButton>
             </div>
           </div>
         </aside>
@@ -409,7 +490,7 @@ watch(() => props.suspended, value => {
 .shot-info .ready { color: var(--ui-accent-ink); }
 .story .failed { color: var(--app-danger); }
 .rail-buttons { border-top: 1px solid var(--ui-stroke); padding: 8px 4px; justify-content: center; }
-.batch-bar { display: grid; padding: 0 12px 12px; }
+.batch-bar { display: grid; gap: 6px; padding: 0 12px 12px; }
 .setup-inner, .shot-form { display: grid; gap: 14px; }
 .check-row, .review { padding: 12px; background: var(--ui-surface); border-radius: 8px; overflow-wrap: anywhere; }
 .check-row { cursor: pointer; }
@@ -425,7 +506,7 @@ watch(() => props.suspended, value => {
 .monitor :is(img,video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .shot-caption { overflow-wrap: anywhere; color: var(--ui-muted); }
 .shot-caption strong { font: 14px ui-monospace, monospace; color: var(--ui-ink); }
-.placeholder { display: grid; justify-items: center; gap: 12px; color: var(--ui-muted); }
+.placeholder { display: grid; padding: 24px; text-align: center; justify-items: center; gap: 12px; color: var(--ui-muted); }
 .frames { display: flex; gap: 8px; overflow: auto; flex: none; }
 .frames img { width: 100%; height: 66px; border-radius: 6px; object-fit: cover; }
 .reference video { width: 100%; max-height: 200px; }
@@ -449,7 +530,6 @@ watch(() => props.suspended, value => {
 .story-tools :deep(.sequence-pick) { height: 30px; font-weight: 550; background: transparent; padding-left: 6px; width: clamp(98px, 13cqi, 215px); }
 .story-tools :deep(.sequence-pick:hover) { background: var(--ui-field); }
 .progress-text { display: flex; align-items: center; gap: 8px; margin-left: 8px; font-variant-numeric: tabular-nums; }
-.progress-text i { height: 4px; width: 48px; background: linear-gradient(90deg, var(--ui-accent-ink) var(--ready), var(--ui-stroke) var(--ready)); border-radius: 3px; }
 .rail-heading { display: flex; align-items: center; gap: 5px; color: var(--ui-muted); padding: 9px 16px 4px; }
 .rail-heading svg { flex: none; }
 .story .ready { color: var(--ui-accent-ink); }
@@ -460,11 +540,12 @@ watch(() => props.suspended, value => {
 .shot-card[aria-current=true] { background: var(--studio-selection); border-color: var(--studio-accent-border); }
 .shot-card[aria-current=true] .grip { color: var(--ui-accent-ink); }
 .shot-info { display: grid; gap: 3px; }
-.setup { overflow: auto; display: flex; align-items: safe center; justify-content: center; padding: 30px; }
-.setup-inner { width: min(100%, 685px); margin: auto; gap: 15px; }
+.setup { overflow: auto; display: flex; align-items: safe center; justify-content: center; padding: clamp(14px, 3cqi, 30px); }
+.setup-inner { width: min(100%, 740px); min-width: 0; margin: auto; gap: 15px; }
 .setup-inner h2 { font-size: 19px; letter-spacing: .01em; }
-.setup-inner .script { background: var(--ui-surface); color: var(--ui-ink); border: 1px solid var(--ui-stroke); border-radius: 10px; min-height: clamp(150px, 32vh, 340px); padding: 18px 20px; font-size: 14px; line-height: 2; }
-.script-actions { flex-wrap: wrap; }
+.assist { margin-top: -6px; }
+.suggestion { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: var(--studio-selection); }
+.suggestion p { color: var(--ui-ink); }
 .check-row { gap: 12px; }
 .check-row:has(:checked) { background: var(--app-accent-soft); }
 .check-row img, .check-row video { width: 72px; height: 44px; object-fit: cover; border-radius: 4px; }

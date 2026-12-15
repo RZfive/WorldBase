@@ -130,6 +130,7 @@ type DocumentEditImagePickResult = import('./shared/document-edit-types.js').Doc
 type DocumentEditSourceState = import('./shared/document-edit-types.js').DocumentEditSourceState
 type DocumentRewriteRequest = import('./main/document-edit/document-writing-service.js').DocumentRewriteRequest
 type DocumentRewriteResult = import('./main/document-edit/document-writing-service.js').DocumentRewriteResult
+type BotCreationOptions = import('./shared/long-term-goal-types.js').BotCreationOptions
 type LongTermGoalDefinition = import('./shared/long-term-goal-types.js').LongTermGoalDefinition
 type LongTermGoalSaveInput = import('./shared/long-term-goal-types.js').LongTermGoalSaveInput
 type LongTermGoalSnapshot = import('./shared/long-term-goal-types.js').LongTermGoalSnapshot
@@ -1334,7 +1335,7 @@ interface ElectronAPI {
   saveConversation: (conversation: ConversationData) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
   renameConversation: (id: string, title: string) => Promise<{ success: boolean }>
-  deleteConversation: (id: string) => Promise<boolean>
+  deleteConversation: (id: string, source?: 'storage') => Promise<boolean>
   listAgents: () => Promise<AgentDefinition[]>
   listAgentToolDefinitions: () => Promise<Array<{ name: string; description: string }>>
   applications: {
@@ -1451,6 +1452,7 @@ interface ElectronAPI {
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
   quickAsk: (req: import('./shared/quick-ask.js').QuickAskRequest) => Promise<import('./shared/quick-ask.js').QuickAskResult>
+  requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['runCreativeCanvasAgent']
   stopCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['stopCreativeCanvasAgent']
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
@@ -1478,7 +1480,7 @@ interface ElectronAPI {
   importProjectPackage: () => Promise<{ success: boolean; canceled?: boolean; filePaths?: string[]; importedProjects?: Array<{ projectId: string; name: string; filePath: string }> }>
   importProjectPackageFromFile: (filePath: string) => Promise<{ success: boolean; filePath?: string; importedProject?: { projectId: string; name: string } }>
   openProjectFolder: (projectId: string) => Promise<{ success: boolean }>
-  deleteProject: (projectId: string) => Promise<{ success: boolean }>
+  deleteProject: (projectId: string, source?: 'storage') => Promise<{ success: boolean }>
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => () => void
 
   // Runtime
@@ -1495,6 +1497,10 @@ interface ElectronAPI {
   onWorkspaceTabControl: (callback: (payload: WorkspaceTabControlRequestEnvelope) => void) => () => void
   resolveWorkspaceTabControl: (payload: WorkspaceTabControlResponseEnvelope) => void
   getSystemStatus: () => Promise<SystemStatusSnapshot>
+  getStorageUsage: () => Promise<import('./shared/storage-management').StorageUsage>
+  getStorageConversationDetails: (id: string) => Promise<import('./shared/storage-management').ConversationStorageDetails | null>
+  cleanStorage: (targets: import('./shared/storage-management').CleanupTarget[]) => Promise<import('./shared/storage-management').StorageCleanupResult>
+  openStorageFolder: (folder?: string) => Promise<void>
   getComputerUsePermissions: () => Promise<import('./shared/computer-use-permissions').ComputerUsePermissionStatus>
   requestComputerUsePermissions: (target?: import('./shared/computer-use-permissions').ComputerUsePermissionTarget) => Promise<{ granted: boolean }>
 
@@ -1541,7 +1547,7 @@ interface ElectronAPI {
   onMcpStateChanged: (callback: (state: MCPStateSnapshot) => void) => () => void
   listAILogConversations: () => Promise<AILogConversationSummary[]>
   getAILogConversation: (conversationId: string) => Promise<AILogConversation | null>
-  deleteAILogConversation: (conversationId: string) => Promise<boolean>
+  deleteAILogConversation: (conversationId: string, source?: 'storage') => Promise<boolean>
   getCostSettings: () => Promise<CostSettings>
   saveCostSettings: (settings: CostSettings) => Promise<{ success: boolean }>
   exportAppConfig: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string }>
@@ -1576,7 +1582,7 @@ interface ElectronAPI {
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => Promise<LongTermGoalSnapshot>
   sendLongTermGoalMessage: (goalId: string, content: string) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string) => Promise<LongTermGoalMessageResult>
-  streamLongTermGoalCreate: (content: string, options: { providerId?: string | null; modelId?: string | null; selectedMcpServerIds?: string[] } | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
+  streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
   applyLongTermGoalCreation: (changeSetId: string) => Promise<LongTermGoalDefinition>

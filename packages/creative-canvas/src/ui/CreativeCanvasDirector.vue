@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { useI18n } from 'vue-i18n'
 import {
   Aperture, ArrowDown, ArrowDownRight, ArrowUpRight, Box, Camera, Check, ChevronRight, Clapperboard,
-  Diamond, DiamondPlus, Film, Grid2X2, Mouse, Move3D, Pause, Play, Ratio, RotateCcw, Scan, SkipBack, SkipForward,
-  Store, Sun, Trash2, Undo2, UserRound, UsersRound, Video, X,
+  Diamond, DiamondPlus, Film, Grid2X2, LoaderCircle, Mouse, Move3D, Pause, Play, Ratio, RotateCcw, Scan, SkipBack, SkipForward,
+  Sparkles, Store, Sun, Trash2, Undo2, UserRound, UsersRound, Video, X,
 } from '@lucide/vue'
 import {
   Box3, Group, Mesh, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer,
@@ -19,12 +19,21 @@ import {
 } from '../director-scene'
 import type { DirectorFrame, DirectorKeyframe, DirectorLighting, DirectorObject, DirectorPose, DirectorState, Primitive, XYZ } from '../director-scene'
 import { DIRECTOR_ASSETS, directorAssetFloorOffset } from '../director-assets'
+import { DIRECTOR_AI_INSTRUCTION, parseDirectorProposal } from '../director-ai'
 import { applyDirectorLighting, applyDirectorTransform, createDirectorScene, disposeDirectorScene, makeDirectorMesh, renderDirectorAnimation, renderDirectorFrame } from '../director-render'
 import { directorCameraMove, frameDirectorSubject } from '../director-camera'
 import type { DirectorFraming, DirectorMotion } from '../director-camera'
 import { useCanvasHost } from '../host-ui'
 
-const props = defineProps<{ initialState?: string; title?: string; shotTitle?: string; shotAspect?: string }>()
+const props = defineProps<{
+  initialState?: string
+  title?: string
+  shotTitle?: string
+  shotAspect?: string
+  shotPrompt?: string
+  languageModel?: string
+  askAI?: (instruction: string, input: string) => Promise<string>
+}>()
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'save', state: string): void
@@ -34,7 +43,7 @@ const emit = defineEmits<{
 }>()
 
 const { locale } = useI18n()
-const { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect } } = useCanvasHost()
+const { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect, UiTextarea } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const heading = computed(() => props.title?.trim() || say('导演构图', 'Director shot'))
 const panels = [
@@ -42,7 +51,17 @@ const panels = [
   { key: 'scene', icon: Box, zh: '布景', en: 'Set' },
   { key: 'light', icon: Sun, zh: '灯光', en: 'Light' },
 ] as const
-const panel = ref<typeof panels[number]['key']>('camera')
+const panel = ref<typeof panels[number]['key'] | 'ai'>(props.askAI ? 'ai' : 'camera')
+const direction = ref(props.shotPrompt?.trim() ?? '')
+const directing = ref(false)
+const directionError = ref('')
+const proposal = shallowRef<{ scene: DirectorState; url: string }>()
+const beforeAI = shallowRef<DirectorState>()
+const directionIdeas = computed(() => [
+  { label: say('跟拍', 'Follow'), text: say('跟拍主角从画面左侧走向右侧，保持中景。', 'Track the lead walking left to right in a medium shot.') },
+  { label: say('环绕', 'Orbit'), text: say('镜头围绕主体缓慢转过 60 度，始终对准主体。', 'Arc 60 degrees around the subject, keeping it in frame.') },
+  { label: say('逆光特写', 'Rim light'), text: say('从全景缓慢推近至特写，逆光勾勒主体轮廓。', 'Dolly in from a wide shot to a close-up with soft rim lighting.') },
+])
 const shotScales = { wide: .32, full: .58, medium: .95, close: 1.85 } as const
 const angles = { high: ArrowDownRight, low: ArrowUpRight, overhead: ArrowDown } as const
 const lightPresets = [
@@ -176,8 +195,16 @@ watch(() => props.initialState, value => {
   sceneRevision += 1
   exportController?.abort()
   stopPlayback()
+  clearProposal()
+  beforeAI.value = undefined
+  directionError.value = ''
+  loadScene(readDirectorScene(value))
+})
+
+function loadScene (next: DirectorState) {
   finishDrag()
-  const next = readDirectorScene(value)
+  hidePreview()
+  actionError.value = ''
   aspect.value = next.aspect ?? directorAspect(props.shotAspect)
   grid.value = next.grid !== false
   previousMove.value = undefined
@@ -191,7 +218,64 @@ watch(() => props.initialState, value => {
   if (!canCapture(captureFrame.value)) captureFrame.value = 'current'
   if (!selectedObject.value) activeObject.value = ''
   resetView()
+}
+
+function clearProposal () {
+  if (proposal.value) URL.revokeObjectURL(proposal.value.url)
+  proposal.value = undefined
+}
+
+watch(direction, () => {
+  directionError.value = ''
+  clearProposal()
 })
+
+async function requestDirection () {
+  if (!props.askAI || !direction.value.trim() || directing.value || cameraBusy.value) return
+  const current = snapshot()
+  if (!serializeState(current)) return showInvalidScene()
+  const revision = sceneRevision
+  const live = () => !closing && !!renderer && revision === sceneRevision
+  clearProposal()
+  directionError.value = ''
+  directing.value = true
+  try {
+    const response = await props.askAI(DIRECTOR_AI_INSTRUCTION, JSON.stringify({
+      request: direction.value.trim(), scene: current,
+    }))
+    if (!live()) return
+    const result = parseDirectorProposal(response, current)
+    const serialized = result && serializeState(result)
+    if (!result || !serialized) {
+      directionError.value = say('AI 返回的场景无法使用。请简化描述后重试。', 'Invalid scene from AI. Simplify your request and try again.')
+      return
+    }
+    const frame = await renderDirectorFrame(serialized, 'current')
+    if (live()) proposal.value = { scene: result, url: URL.createObjectURL(frame) }
+  } catch (error) {
+    if (live()) directionError.value = error instanceof Error && error.message
+      ? error.message : say('无法生成布景预览，请重试。', 'Could not preview this scene. Try again.')
+  } finally {
+    directing.value = false
+  }
+}
+
+function applyDirection () {
+  if (!proposal.value || cameraBusy.value) return
+  const previous = parseDirectorScene(snapshot())
+  if (!previous) return showInvalidScene()
+  beforeAI.value = previous
+  activeObject.value = ''
+  loadScene({ ...proposal.value.scene, aspect: aspect.value, grid: grid.value })
+  clearProposal()
+}
+
+function undoDirection () {
+  if (!beforeAI.value || cameraBusy.value || directing.value) return
+  clearProposal()
+  loadScene(beforeAI.value)
+  beforeAI.value = undefined
+}
 
 watch(lighting, value => {
   applyDirectorLighting(scene, value)
@@ -851,6 +935,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   closing = true
+  clearProposal()
   disposeViewport()
   if (previewVideoUrl.value) URL.revokeObjectURL(previewVideoUrl.value)
 })
@@ -955,11 +1040,51 @@ onBeforeUnmount(() => {
         </section>
         <aside v-if="!viewportError" class="director-sidebar" :aria-label="say('场景与镜头设置', 'Scene and camera settings')">
           <nav class="director-tabs">
+            <UiButton v-if="askAI" variant="custom" :aria-pressed="panel === 'ai'" @click="panel = 'ai'">
+              <Sparkles />AI
+            </UiButton>
             <UiButton v-for="tab in panels" :key="tab.key" variant="custom" :aria-pressed="panel === tab.key" @click="panel = tab.key">
               <component :is="tab.icon" />{{ say(tab.zh, tab.en) }}
             </UiButton>
           </nav>
           <div :key="panel" class="director-inspector">
+          <section v-if="panel === 'ai'" class="director-panel director-ai" :aria-label="say('AI 导演', 'AI director')">
+            <div class="director-panel-heading">
+              <strong>{{ say('描述想要的镜头', 'Describe your shot') }}</strong>
+              <UiButton v-if="shotPrompt && direction !== shotPrompt.trim()" variant="ghost" size="xs" :disabled="directing"
+                @click="direction = shotPrompt.trim()">{{ say('用分镜描述', 'Use shot brief') }}</UiButton>
+            </div>
+            <UiTextarea as-child><textarea v-model="direction" rows="5" maxlength="4000" :disabled="directing"
+              :aria-label="say('导演指令', 'Direction')"
+              :placeholder="say('两人在街角的店铺前相遇。镜头缓缓靠近，树影里透出柔光。', 'Two people meet outside a corner store. Slowly push in under soft light.')"
+              @keydown.enter.meta.exact.prevent="!$event.isComposing && requestDirection()" @keydown.enter.ctrl.exact.prevent="!$event.isComposing && requestDirection()" /></UiTextarea>
+            <div class="director-ai-ideas">
+              <UiButton v-for="idea in directionIdeas" :key="idea.label" variant="secondary" size="xs"
+                :disabled="directing || direction.length + idea.text.length + 1 > 4000" :title="idea.text"
+                @click="direction = [direction.trim(), idea.text].filter(Boolean).join('\n')">{{ idea.label }}</UiButton>
+            </div>
+            <p class="director-ai-hint">{{ say('AI 会参考当前场景，设计白模、机位、灯光和关键帧。先预览，再应用。', 'AI uses your current scene to plan clay models, camera, lighting and keyframes. Preview before applying.') }}</p>
+            <span class="director-ai-model" :title="languageModel">{{ languageModel || say('需配置语言模型', 'Language model required') }}</span>
+            <UiButton class="director-ai-generate" :variant="proposal ? 'secondary' : 'default'" size="sm"
+              :disabled="!direction.trim() || directing || cameraBusy" :aria-busy="directing" @click="requestDirection">
+              <LoaderCircle v-if="directing" class="director-loading" /><Sparkles v-else />{{ directing ? say('正在设计镜头…', 'Designing shot…') : proposal ? say('重新设计', 'Try again') : say('AI 生成布景预览', 'Preview AI staging') }}
+            </UiButton>
+            <p v-if="directionError" role="alert" class="director-error">{{ directionError }}</p>
+            <template v-if="proposal">
+              <img :src="proposal.url" :alt="say('AI 布景预览', 'AI staging preview')">
+              <p class="director-ai-details" role="status">{{ proposal.scene.objects.length }} {{ say('个物件', 'assets') }} · {{ proposal.scene.duration }} s · {{ proposal.scene.keyframes?.length }} {{ say('个关键帧', 'keyframes') }}</p>
+              <div class="director-ai-actions">
+                <UiButton variant="ghost" size="sm" @click="clearProposal">{{ say('放弃', 'Discard') }}</UiButton>
+                <UiButton class="director-ai-apply" variant="default" size="sm" :disabled="cameraBusy" @click="applyDirection">
+                  <Check />{{ say('应用到场景', 'Apply to scene') }}
+                </UiButton>
+              </div>
+            </template>
+            <template v-else-if="beforeAI && !directing">
+              <p class="director-ai-hint" role="status">{{ say('已应用。可继续调整或保存场景。', 'Applied. Refine the scene or save your changes.') }}</p>
+              <UiButton class="director-ai-undo" variant="ghost" size="sm" :disabled="cameraBusy" @click="undoDirection"><Undo2 />{{ say('恢复应用前的场景', 'Restore previous scene') }}</UiButton>
+            </template>
+          </section>
           <section v-show="panel === 'camera'" class="director-panel director-camera" :aria-label="say('相机控制', 'Camera controls')">
             <div class="director-panel-heading">
               <strong><Aperture />{{ say('景别与机位', 'Framing') }}</strong>
@@ -1159,12 +1284,24 @@ onBeforeUnmount(() => {
 .director-key-count { margin-right:auto; border-left:1px solid var(--line); padding-left:10px }
 .director-record-hint { font-size:11px }
 .director-export-progress progress { width:90px; accent-color:var(--ui-accent-ink) }
-.director-tabs { display:grid; grid-template-columns:repeat(3,1fr); padding:0 12px; border-bottom:1px solid var(--line) }
-.director-tabs button { display:flex; justify-content:center; align-items:center; gap:7px; height:48px; border:0; border-bottom:2px solid transparent; background:none; font-weight:500; color:var(--muted) }
+.director-tabs { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); padding:0 12px; border-bottom:1px solid var(--line) }
+.director-tabs button { display:flex; justify-content:center; align-items:center; gap:5px; min-width:0; padding-inline:2px; height:48px; border:0; border-bottom:2px solid transparent; background:none; font-weight:500; color:var(--muted) }
 .director-tabs button:hover { color:var(--ui-ink) }
 .director-tabs button[aria-pressed=true] { border-color:var(--ui-accent-ink); color:var(--ui-accent-ink) }
 .director-inspector { overflow:auto; scrollbar-width:thin }
 .director-panel { display:grid; gap:14px; padding:20px 16px }
+.director-ai { grid-template-columns:minmax(0,1fr); gap:10px }
+.director-ai textarea { box-sizing:border-box; width:100%; min-height:112px; max-height:32vh; padding:10px; resize:vertical; font-size:13px; line-height:1.65; border-radius:9px; background:var(--field) }
+.director-ai-ideas, .director-ai-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px }
+.director-ai-ideas button { padding-inline:9px }
+.director-ai-actions .director-ai-apply { flex:1 }
+.director-ai p { margin:0; padding:0; font-size:12px; line-height:1.65; overflow-wrap:anywhere }
+.director-ai-hint, .director-ai-details { color:var(--muted) }
+.director-ai-model { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; color:var(--muted); font-size:11px }
+@media (prefers-reduced-motion:no-preference) { .director-loading { animation:director-spin .9s linear infinite } }
+@keyframes director-spin { to { transform:rotate(360deg) } }
+.director-ai-details { text-align:center; font-variant-numeric:tabular-nums }
+.director-ai img { width:100%; max-height:220px; object-fit:contain; background:var(--studio-matte); border-radius:8px }
 .director-panel + .director-panel { border-top:1px solid var(--line) }
 .director-panel.director-object-panel, .director-panel.director-lighting { border-top:0 }
 .director-panel-heading { justify-content:space-between }

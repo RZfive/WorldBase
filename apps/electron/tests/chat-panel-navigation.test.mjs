@@ -1,0 +1,385 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
+import { cleanupSharedChatPanelResources, sharedChatPanelState } from '../src/renderer/components/chat/panel/shared-state.ts'
+import { registerWorkspaceTab } from '../src/renderer/components/workspace/tab-registry.ts'
+import { workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+
+const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
+for (const kind of ['folder', 'document', 'project']) {
+  registerWorkspaceTab({ kind, singleton: kind === 'folder' })
+}
+
+const records = [
+  { id: 'chat', folderWorkspace: { rootPath: '/personal' } },
+  { id: 'room', groupId: 'team', targetProjectId: 'team-project', agentId: 'planner', channelBindingId: 'channel' },
+  { id: 'online', groupId: 'online:network' }
+].map(item => ({ ...item, title: item.id, messages: [], updatedAt: '2026-01-01T00:00:00Z' }))
+
+async function mountChat (t, overrides = {}) {
+  t.after(() => {
+    cleanupSharedChatPanelResources()
+    sharedChatPanelState.streamingConversationIds.clear()
+    sharedChatPanelState.backgroundStreamMessages.clear()
+  })
+  const view = rendererFixture(t)
+  const viewed = []
+  const api = view.window.electronAPI = {
+    listConversations: async () => records,
+    getConversation: async id => records.find(row => row.id === id),
+    listAgents: async () => [],
+    listChannelBindings: async () => [],
+    listAgentGroups: async () => [{ id: 'team', name: 'Team', memberAgentIds: [] }],
+    listLongTermGoals: async () => [{ id: 'goal', title: 'Goal', openInterventions: [] }],
+    getOnlineGroupState: async () => ({
+      identity: { instanceId: 'self' }, discovery: { peers: [] },
+      groups: [{ id: 'network', name: 'Online', members: [], messages: [], delegations: [], joinRequests: [] }]
+    }),
+    setOnlineGroupViewed: id => viewed.push(id),
+    ...overrides
+  }
+  const { state, props } = view.mount(panel, { visible: true })
+  state.newConversation()
+  await flush()
+  return { state, props, api, viewed }
+}
+
+function checkPanels (state, expected) {
+  assert.equal(state.workspaceVisible, expected === 'workspace')
+  assert.equal(state.groupMembersPanelVisible, expected === 'members')
+  assert.equal(state.goalMode, expected === 'goal')
+}
+
+test('an early group click waits only for the local index and never duplicates the saved chat', async t => {
+  const catalog = Promise.withResolvers()
+  const writes = []
+  sharedChatPanelState.conversationsLoaded.value = false
+  sharedChatPanelState.conversations.value = []
+  const { state } = await mountChat(t, {
+    listConversations: () => catalog.promise,
+    saveConversation: async record => { writes.push(record); return { summary: record } }
+  })
+  const first = state.openGroupWorkspaceConversation('online:network')
+  const last = state.openGroupWorkspaceConversation('team')
+  catalog.resolve(records)
+  await Promise.all([first, last])
+  assert.equal(state.currentConversationId, 'room')
+  assert.deepEqual(writes, [])
+})
+
+test('a slow online catalog does not block local room selection or warm history', async t => {
+  const online = Promise.withResolvers()
+  const history = Promise.withResolvers()
+  let snapshots = 0
+  const reads = []
+  const { state } = await mountChat(t, {
+    getOnlineGroupState () { snapshots++; return online.promise },
+    getConversation (id) { reads.push(id); return history.promise }
+  })
+  assert.equal(snapshots, 1)
+  assert.ok(state.groupSidebarItems.some(row => row.id === 'team'))
+  const opening = state.openGroupWorkspaceConversation('team')
+  checkPanels(state, 'members')
+  assert.equal(state.conversationReady, false)
+  assert.deepEqual(state.messages, [])
+  history.resolve({ ...records[1], messages: [{ role: 'assistant', content: 'local' }] })
+  await opening
+  const original = state.messages
+  state.inputText = 'draft'
+  state.newConversation()
+  const reopening = state.openGroupWorkspaceConversation('team')
+  assert.equal(state.conversationDetailState, 'ready')
+  assert.equal(state.messages, original)
+  assert.equal(state.messages[0].content, 'local')
+  assert.equal(state.inputText, 'draft')
+  assert.equal(state.targetProjectId, 'team-project')
+  assert.deepEqual(reads, ['room'])
+  online.resolve(onlineSnapshot('joined'))
+  await reopening
+  await flush()
+  assert.equal(state.messages, original)
+  assert.equal(snapshots, 1)
+})
+
+test('a newer catalog row and clearing an inactive room both invalidate its history', async t => {
+  let notify
+  let reads = 0
+  const { state } = await mountChat(t, {
+    onAgentWorkspaceChanged (callback) { notify = callback },
+    getConversation: async () => ({
+      ...records[1], messages: ++reads < 3 ? [{ id: 'answer', role: 'assistant', content: String(reads) }] : []
+    })
+  })
+  await state.loadConversation('room')
+  state.newConversation()
+  sharedChatPanelState.conversations.value = records.map(row => ({ ...row, updatedAt: '2026-01-02T00:00:00Z' }))
+  await state.loadConversation('room')
+  assert.equal(state.messages[0].content, '2')
+  state.newConversation()
+  notify({ entity: 'group', action: 'cleared', id: 'team' })
+  await state.loadConversation('room')
+  assert.equal(reads, 3)
+  assert.deepEqual(state.messages, [])
+})
+
+function onlineSnapshot (text) {
+  return {
+    identity: { instanceId: 'self' }, discovery: { peers: [] },
+    groups: ['network', 'other'].map(id => ({
+      id, name: id, members: [], delegations: [], joinRequests: [],
+      messages: [{
+        id: id + '-post', groupId: id, senderPeerId: 'peer', senderName: 'Peer',
+        kind: 'human', content: id + '-' + text, attachments: [], createdAt: '2026-01-01T00:00:00Z'
+      }]
+    }))
+  }
+}
+
+test('online rooms show the cached timeline before refresh and ignore a late previous room snapshot', async t => {
+  const refreshes = []
+  const reads = []
+  let probes = 0
+  const { state, api } = await mountChat(t, {
+    listConversations: async () => [...records, { ...records[2], id: 'second', groupId: 'online:other' }],
+    getConversation: async id => { reads.push(id); return null },
+    getOnlineGroupState: async () => onlineSnapshot('cached'),
+    discoverLocalAgents: async () => { probes++; return [] }
+  })
+  api.getOnlineGroupState = () => {
+    const refresh = Promise.withResolvers()
+    refreshes.push(refresh)
+    return refresh.promise
+  }
+  const opening = state.openOnlineGroupConversation('network')
+  assert.equal(state.activeOnlineGroupId, 'network')
+  await opening
+  assert.equal(state.messages[0].content, 'network-cached')
+  state.inputText = 'network draft'
+  await state.openGroupWorkspaceConversation('online:other')
+  assert.equal(state.messages[0].content, 'other-cached')
+  assert.equal(state.inputText, '')
+  assert.equal(refreshes.length, 2)
+  refreshes[1].resolve(onlineSnapshot('latest'))
+  await flush()
+  refreshes[0].resolve(onlineSnapshot('late'))
+  await flush()
+  assert.equal(state.messages[0].content, 'other-latest')
+  await state.loadConversation('online')
+  refreshes[2].reject(new Error('offline'))
+  await flush()
+  assert.equal(state.inputText, 'network draft')
+  assert.equal(state.messages[0].content, 'network-latest')
+  assert.deepEqual(reads, [])
+  assert.equal(probes, 1)
+  state.newConversation()
+  await state.openGroupWorkspaceConversation('online:network')
+  assert.equal(state.messages[0]?.content, 'network-latest')
+})
+
+test('a group opened from the join dialog uses its snapshot before the catalog refresh', async t => {
+  const refresh = Promise.withResolvers()
+  const { state, api } = await mountChat(t, {
+    getOnlineGroupState: async () => ({ ...onlineSnapshot('before'), groups: [] }),
+    saveConversation: async record => ({ summary: record })
+  })
+  api.getOnlineGroupState = () => refresh.promise
+  const opening = state.openOnlineGroupConversation('other', 'partial delivery', onlineSnapshot('joined'))
+  await flush()
+  assert.equal(state.activeOnlineGroupId, 'other')
+  assert.equal(state.messages[0]?.content, 'other-joined')
+  refresh.resolve(onlineSnapshot('synced'))
+  await opening
+  await flush()
+  assert.equal(state.uploadFeedback, 'partial delivery')
+  assert.equal(state.messages[0]?.content, 'other-synced')
+})
+
+test('personal tabs and drafts, local room controls and online presence stay with their conversation', async t => {
+  const { state, viewed } = await mountChat(t)
+  await state.loadConversation('chat')
+  state.inputText = 'personal draft'
+  await state.openWorkspaceTab('document', { filePath: '/personal/note.md' })
+  const documentId = workspaceStore.activeTabId.value
+  checkPanels(state, 'workspace')
+
+  await state.openGroupWorkspaceConversation('team')
+  checkPanels(state, 'members')
+  assert.equal(state.inputText, '')
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  await state.openGroupSettings()
+  assert.equal(state.groupSettingsDrawerOpen, true)
+  await state.openLongTermGoal('goal')
+  checkPanels(state, 'goal')
+  assert.equal(state.groupSettingsDrawerOpen, false)
+  assert.equal(state.selectedGroupId, '')
+  assert.equal(state.selectedChannelBindingId, '')
+  assert.equal(state.agentSelectorValue, '')
+  assert.equal(state.targetProjectId, null)
+
+  await state.loadConversation('chat')
+  checkPanels(state, 'workspace')
+  assert.equal(workspaceStore.activeTabId.value, documentId)
+  assert.equal(workspaceStore.folderRootPath.value, '/personal')
+  assert.equal(state.inputText, 'personal draft')
+  await state.openGroupWorkspaceConversation('online:network')
+  checkPanels(state, 'members')
+  assert.equal(viewed.at(-1), 'network')
+  state.startLongTermGoalCreation()
+  await flush()
+  checkPanels(state, 'goal')
+  assert.equal(state.currentLongTermGoal, null)
+  assert.equal(state.activeOnlineGroupId, '')
+  assert.equal(viewed.at(-1), null)
+  await state.openWorkspace()
+  checkPanels(state, 'goal')
+
+  await state.loadConversation('room')
+  await state.openWorkspace()
+  checkPanels(state, 'workspace')
+  await state.loadConversation('online')
+  checkPanels(state, 'members')
+  await state.loadConversation('room')
+  checkPanels(state, 'workspace')
+  await state.closeWorkspace()
+  checkPanels(state, 'members')
+})
+
+test('a pending or failed read never shows the last room, and clicking twice does not cancel a read', async t => {
+  const read = Promise.withResolvers()
+  const { state, api } = await mountChat(t)
+  await state.loadConversation('room')
+  const normalRead = api.getConversation
+  api.getConversation = () => read.promise
+  const first = state.loadConversation('chat')
+  await state.loadConversation('chat')
+  checkPanels(state, 'none')
+  assert.equal(state.selectedGroupId, '')
+  assert.equal(state.targetProjectId, null)
+  read.reject(new Error('offline'))
+  await first
+  assert.equal(state.conversationDetailState, 'error')
+  checkPanels(state, 'none')
+  api.getConversation = normalRead
+  await state.loadConversation('chat')
+  assert.equal(state.conversationDetailState, 'ready')
+  assert.equal(workspaceStore.folderRootPath.value, '/personal')
+})
+
+test('late workspace opens, closes, tab updates and document pickers cannot affect another view', async t => {
+  const { state, api } = await mountChat(t)
+  await state.loadConversation('chat')
+  const oldFolder = workspaceStore.tabs.value[0]
+  const resize = Promise.withResolvers()
+  const picker = Promise.withResolvers()
+  api.ensureWindowWidth = () => resize.promise
+  api.pickDocumentFiles = () => picker.promise
+  const opening = state.openWorkspace()
+  const picking = state.openWorkspaceTab('document')
+  await flush()
+  await state.loadConversation('room')
+  resize.resolve()
+  picker.resolve({ filePaths: ['/personal/late.md'] })
+  await Promise.all([opening, picking])
+  state.handleWorkspaceTabStateUpdate(oldFolder, { rootPath: '/wrong' })
+  checkPanels(state, 'members')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  assert.equal(workspaceStore.folderRootPath.value, null)
+
+  await state.openWorkspace()
+  const bounds = Promise.withResolvers()
+  api.getWindowBounds = () => bounds.promise
+  const closing = state.closeWorkspace()
+  await state.loadConversation('chat')
+  api.getWindowBounds = async () => ({ width: 900 })
+  await state.openWorkspace()
+  bounds.resolve({ width: 1300 })
+  await closing
+  checkPanels(state, 'workspace')
+})
+
+test('background document drafts update the streaming conversation without taking over a room or goal', async t => {
+  const { state, props } = await mountChat(t)
+  await state.loadConversation('chat')
+  await state.openWorkspace()
+  sharedChatPanelState.streamingConversationIds.add('chat')
+  await state.loadConversation('room')
+  props.workspaceDraftRequest = { seq: 1, payload: { conversationId: 'chat', filePath: '/personal/draft.md' } }
+  await flush()
+  checkPanels(state, 'members')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  state.startLongTermGoalCreation()
+  props.workspaceTabRequest = { seq: 2, kind: 'document', payload: { filePath: '/no-owner.md' } }
+  await flush()
+  checkPanels(state, 'goal')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  await state.loadConversation('chat')
+  checkPanels(state, 'workspace')
+  assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/draft.md')
+})
+
+test('a delayed project save binds the folder only to the new project conversation', async t => {
+  const saved = Promise.withResolvers()
+  const writes = []
+  const { state } = await mountChat(t, { saveConversation: data => { writes.push(data); return saved.promise } })
+  const creating = state.startProjectConversation('project', 'My project', { rootPath: '/project' })
+  await state.loadConversation('room')
+  saved.resolve({ summary: writes[0] })
+  await creating
+  assert.equal(writes.length, 1)
+  assert.equal(writes[0].folderWorkspace.rootPath, '/project')
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  checkPanels(state, 'members')
+})
+
+test('revisiting a running group does not auto-open the previous diff over its members', async t => {
+  const { state } = await mountChat(t)
+  const { streamingConversationIds, codingDiffByConversation } = sharedChatPanelState
+  t.after(() => codingDiffByConversation.delete('room'))
+  await state.loadConversation('room')
+  streamingConversationIds.add('room')
+  await state.loadConversation('chat')
+  codingDiffByConversation.set('room', { files: [{ filePath: 'a.ts' }], updatedAt: 1 })
+  await state.loadConversation('room')
+  await flush()
+  checkPanels(state, 'members')
+  codingDiffByConversation.set('room', { files: [{ filePath: 'b.ts' }], updatedAt: 2 })
+  await flush()
+  checkPanels(state, 'workspace')
+})
+
+test('closing the last tab keeps its old folder detached across a group switch', async t => {
+  const { state } = await mountChat(t)
+  await state.loadConversation('chat')
+  await state.openWorkspace()
+  state.closeWorkspaceTab(workspaceStore.activeTabId.value)
+  await state.loadConversation('room')
+  await state.loadConversation('chat')
+  checkPanels(state, 'none')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  assert.equal(workspaceStore.folderRootPath.value, null)
+})
+
+test('Bot approvals are visible only on the matching Bot and stay actionable across navigation', async t => {
+  let auth, ask
+  const decisions = []
+  const { state } = await mountChat(t, {
+    onAuthRequest (cb) { auth = cb },
+    onAskUserRequest (cb) { ask = cb },
+    respondAuth: (...args) => decisions.push(args),
+    respondAskUser: (...args) => decisions.push(args)
+  })
+  await state.loadConversation('chat')
+  auth({ conversationId: 'bot:goal', requestId: 'bot-auth' })
+  ask({ conversationId: 'bot:goal', requestId: 'bot-ask', questions: [] })
+  assert.equal(state.currentPendingAuthRequest, null)
+  assert.equal(state.currentAskUserRequests.length, 0)
+  assert.equal(state.longTermGoalSidebarItems[0].pendingAuthCount, 2)
+  await state.openLongTermGoal('goal')
+  assert.equal(state.currentPendingAuthRequest.requestId, 'bot-auth')
+  assert.equal(state.currentAskUserRequests[0].requestId, 'bot-ask')
+  state.respondToAuthRequest('bot-auth', false)
+  state.respondToAskUserRequest('bot-ask', null)
+  assert.deepEqual(decisions, [['bot-auth', false], ['bot-ask', null]])
+  assert.equal(state.longTermGoalSidebarItems[0].pendingAuthCount, 0)
+})

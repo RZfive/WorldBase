@@ -1,6 +1,17 @@
-/** A half-open interval in seconds on the original, unmodified video. */
+/** A half-open interval in seconds on the original media. */
 export interface ExportClip {
   src: string
+  /** Timeline seconds. Omit to append after the preceding clips. */
+  offset?: number
+  track?: number
+  audioOnly?: boolean
+  volume?: number
+  scale?: number
+  x?: number
+  y?: number
+  opacity?: number
+  still?: boolean
+  assetId?: string
   start: number
   end: number
   muted: boolean
@@ -12,6 +23,7 @@ interface ExportOptions {
   onProgress: (fraction: number) => void
   aspect: '16:9' | '9:16' | '1:1'
   music?: { src: string; volume: number }
+  loadStill?: (clip: ExportClip) => Promise<string>
 }
 
 const SIZES = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [720, 720] } as const
@@ -19,8 +31,8 @@ const FRAME_MS = 1000 / 30
 const TIMEOUT_MS = 15_000
 
 /** Bound calls that can hang, including play() when playback is blocked. */
-function waitFor (task: Promise<unknown>, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
+function waitFor<T> (task: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer)
       signal.removeEventListener('abort', abort)
@@ -30,7 +42,7 @@ function waitFor (task: Promise<unknown>, signal: AbortSignal): Promise<void> {
     const timer = setTimeout(() => fail(new Error('Timed out preparing the video export.')), TIMEOUT_MS)
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
-    task.then(() => { cleanup(); resolve() }, fail)
+    task.then(value => { cleanup(); resolve(value) }, fail)
   })
 }
 
@@ -46,42 +58,108 @@ async function prepare (media: HTMLMediaElement, src: string, start: number, sig
   if (media.ended || Math.abs(media.currentTime - start) > .1) throw new Error('Could not seek to the video in point.')
 }
 
-function recordClip (
-  video: HTMLVideoElement, clip: ExportClip, context: CanvasRenderingContext2D,
+interface Cue {
+  clip: ExportClip
+  offset: number
+  until: number
+}
+
+interface Decoder {
+  image?: HTMLImageElement
+  player?: HTMLMediaElement
+  gain?: GainNode
+}
+
+interface Track {
+  cues: Cue[]
+  index: number
+  decoders: Decoder[]
+  loading?: Promise<void>
+  active?: { cue: Cue; decoder: Decoder }
+}
+
+function unit (value: number | undefined, fallback = 1) {
+  return value !== undefined && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback
+}
+
+function audible (clip: ExportClip) {
+  return !clip.still && !clip.muted && unit(clip.volume) > 0
+}
+
+function schedule (clips: ExportClip[]) {
+  let duration = 0
+  const boundaries = new Set([0])
+  const lanes = new Map<string, Cue[]>()
+  for (const clip of clips) {
+    const offset = clip.offset ?? duration
+    const track = clip.track ?? 0
+    const until = offset + (clip.end - clip.start)
+    if (!clip.src || !Number.isFinite(clip.start) || !Number.isFinite(clip.end) || clip.start < 0 ||
+        !Number.isFinite(offset) || offset < 0 || !Number.isFinite(until) || until <= offset ||
+        !Number.isInteger(track) || track < 0 || (clip.audioOnly && clip.still)) {
+      throw new Error(`Invalid clip: ${clip.title}`)
+    }
+    // Disabled tracks still occupy time, but need no decoder.
+    duration = Math.max(duration, until)
+    if ((clip.audioOnly || unit(clip.opacity) === 0) && !audible(clip)) continue
+    const key = (clip.audioOnly ? 'audio:' : 'video:') + track
+    const cues = lanes.get(key) ?? []
+    cues.push({ clip, offset, until })
+    lanes.set(key, cues)
+    boundaries.add(offset)
+    boundaries.add(until)
+  }
+  boundaries.add(duration)
+  const tracks: Track[] = [...lanes.values()].map(cues => ({
+    cues: cues.sort((a, b) => a.offset - b.offset), index: 0, decoders: [{}, {}],
+  }))
+  tracks.sort((a, b) => (a.cues[0]!.clip.track ?? 0) - (b.cues[0]!.clip.track ?? 0))
+  return { tracks, boundaries: [...boundaries].sort((a, b) => a - b), duration }
+}
+
+function drawLayer (context: CanvasRenderingContext2D, clip: ExportClip, decoder: Decoder) {
+  if (clip.audioOnly) return
+  const source = clip.still ? decoder.image : decoder.player
+  if (!source || !(source instanceof HTMLImageElement || source instanceof HTMLVideoElement)) return
+  const w = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth
+  const h = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight
+  if (!w || !h) throw new Error(`Missing frames: ${clip.title}`)
+  const { width, height } = context.canvas
+  const scale = clip.scale !== undefined && Number.isFinite(clip.scale) ? Math.min(3, Math.max(.1, clip.scale)) : 1
+  const factor = Math.min(width / w, height / h) * scale
+  const left = (1 - scale) * width * unit(clip.x, .5) + (width * scale - w * factor) / 2
+  const top = (1 - scale) * height * unit(clip.y, .5) + (height * scale - h * factor) / 2
+  context.globalAlpha = unit(clip.opacity)
+  context.drawImage(source, left, top, w * factor, h * factor)
+}
+
+/** Draw continuously, including black gaps. All layers share one playback clock. */
+function recordInterval (
+  context: CanvasRenderingContext2D, tracks: Track[], origin: number, until: number,
   signal: AbortSignal, progress: (seconds: number) => void,
 ) {
-  const { width, height } = context.canvas
-  if (!video.videoWidth || !video.videoHeight) throw new Error(`Missing video frames: ${clip.title}`)
-  const scale = Math.min(width / video.videoWidth, height / video.videoHeight)
-  const w = video.videoWidth * scale
-  const h = video.videoHeight * scale
   return new Promise<void>((resolve, reject) => {
-    let lastTime = video.currentTime
-    let lastAdvance = performance.now()
     let timer: ReturnType<typeof setTimeout>
     const cleanup = () => {
       clearTimeout(timer)
-      video.pause()
       signal.removeEventListener('abort', abort)
     }
     const abort = () => { cleanup(); reject(signal.reason) }
     const draw = () => {
       try {
         signal.throwIfAborted()
-        const time = video.currentTime
-        if (video.ended || time >= clip.end) {
+        const time = (performance.now() - origin) / 1000
+        if (time >= until) {
           cleanup()
           return resolve()
         }
-        if (time > lastTime) {
-          lastAdvance = performance.now()
-          lastTime = time
+        context.globalAlpha = 1
+        context.fillRect(0, 0, context.canvas.width, context.canvas.height)
+        for (const { active } of tracks) {
+          if (active) drawLayer(context, active.cue.clip, active.decoder)
         }
-        if (performance.now() - lastAdvance > TIMEOUT_MS) throw new Error(`Video playback stalled: ${clip.title}`)
-        context.fillRect(0, 0, width, height)
-        context.drawImage(video, (width - w) / 2, (height - h) / 2, w, h)
-        progress(Math.max(0, time - clip.start))
-        if (!signal.aborted) timer = setTimeout(draw, Math.min(FRAME_MS, (clip.end - time) * 1000))
+        progress(time)
+        if (!signal.aborted) timer = setTimeout(draw, Math.min(FRAME_MS, (until - time) * 1000))
       } catch (error) {
         cleanup()
         reject(error)
@@ -92,19 +170,12 @@ function recordClip (
   })
 }
 
-/** Render at playback speed. Two alternating decoders keep memory bounded and
- * allow the next clip to seek while the current clip is being recorded. */
 export async function exportRoughCut (clips: ExportClip[], options: ExportOptions): Promise<Blob> {
   options.signal.throwIfAborted()
   if (!clips.length) throw new Error('No clips to export.')
-  for (const clip of clips) {
-    if (!clip.src || !Number.isFinite(clip.start) || !Number.isFinite(clip.end) || clip.start < 0 || clip.end <= clip.start) {
-      throw new Error(`Invalid clip: ${clip.title}`)
-    }
-  }
-  const duration = clips.reduce((total, clip) => total + clip.end - clip.start, 0)
+  const { tracks, boundaries, duration } = schedule(clips)
   const { music, onProgress } = options
-  const withAudio = Boolean(music) || clips.some(clip => !clip.muted)
+  const withAudio = Boolean(music) || clips.some(audible)
   const mimeType = typeof MediaRecorder !== 'undefined' && [
     withAudio ? 'video/webm;codecs=vp8,opus' : 'video/webm;codecs=vp8', 'video/webm',
   ].find(type => MediaRecorder.isTypeSupported(type))
@@ -130,60 +201,93 @@ export async function exportRoughCut (clips: ExportClip[], options: ExportOption
       stream.addTrack(mix.stream.getAudioTracks()[0]!)
       await waitFor(audio.resume(), signal)
     }
-    function createPlayer<T extends HTMLMediaElement> (element: T, volume: number) {
+    function createPlayer (decoder: Decoder, audioOnly: boolean) {
+      const element = document.createElement(audioOnly ? 'audio' : 'video')
       elements.push(element)
       element.crossOrigin = 'anonymous'
       element.preload = 'auto'
       element.onerror = () => controller.abort(new Error(`Cannot decode media: ${element.title}`))
       if (audio && mix) {
-        // Route only to the recording track, never to the device speakers.
-        const gain = audio.createGain()
-        gain.gain.value = volume
-        audio.createMediaElementSource(element).connect(gain).connect(mix)
+        // A gain per player keeps simultaneous placements independent.
+        decoder.gain = audio.createGain()
+        audio.createMediaElementSource(element).connect(decoder.gain).connect(mix)
       } else element.muted = true
+      decoder.player = element
       return element
     }
-    const musicPlayer = music && createPlayer(document.createElement('audio'), Math.min(1, Math.max(0, music.volume)))
-    if (musicPlayer && music) {
-      musicPlayer.title = 'Background music'
-      musicPlayer.loop = true
-      await prepare(musicPlayer, music.src, 0, signal)
+    const backing: Decoder = {}
+    if (music) {
+      const player = createPlayer(backing, true)
+      player.title = 'Background music'
+      player.loop = true
+      if (backing.gain) backing.gain.gain.value = unit(music.volume)
+      await prepare(player, music.src, 0, signal)
     }
-    const players = clips.slice(0, 2).map(() => createPlayer(document.createElement('video'), 1))
-    const preload = async (index: number) => {
-      const player = players[index % 2]!
-      const clip = clips[index]!
-      player.title = clip.title
-      player.muted = clip.muted
-      await prepare(player, clip.src, clip.start, signal)
+    async function load (decoder: Decoder, clip: ExportClip) {
+      if (clip.still) {
+        const image = decoder.image ??= new Image()
+        image.crossOrigin = 'anonymous'
+        image.src = options.loadStill ? await waitFor(options.loadStill(clip), signal) : clip.src
+        await waitFor(image.decode(), signal)
+      } else {
+        const player = decoder.player ?? createPlayer(decoder, !!clip.audioOnly)
+        player.title = clip.title
+        if (decoder.gain) decoder.gain.gain.value = clip.muted ? 0 : unit(clip.volume)
+        await prepare(player, clip.src, clip.start, signal)
+      }
     }
-    await preload(0)
+    // Each track keeps only its active and next decoder, even for long edits.
+    function preload (track: Track) {
+      const next = track.cues[track.index]
+      if (!next) return
+      track.loading = load(track.decoders[track.index % 2]!, next.clip).then(
+        () => { track.loading = undefined },
+        error => controller.abort(error),
+      )
+    }
+    for (const track of tracks) preload(track)
     const chunks: Blob[] = []
     recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000 })
     recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data) }
     recorder.onerror = () => controller.abort(new Error('WebM recording failed.'))
     const stopped = new Promise<void>(resolve => { recorder!.onstop = () => resolve() })
 
-    let elapsed = 0
-    for (let index = 0; index < clips.length; index++) {
+    let origin = 0
+    for (let index = 0; index < boundaries.length - 1; index++) {
       signal.throwIfAborted()
-      const clip = clips[index]!
-      const video = players[index % 2]!
-      let ready = index + 1 === clips.length
-      const next = ready ? undefined : preload(index + 1).then(
-        () => { ready = true },
-        error => controller.abort(error),
-      )
-      await waitFor(Promise.all([video.play(), musicPlayer?.paused && musicPlayer.play()]), signal)
-      if (index === 0) recorder.start(1000)
-      else if (recorder.state === 'paused') recorder.resume()
-      await recordClip(video, clip, context, signal, offset => onProgress((elapsed + offset) / duration))
-      elapsed += clip.end - clip.start
-      if (!ready) {
-        recorder.pause()
-        musicPlayer?.pause()
-        await next
+      const from = boundaries[index]!
+      const until = boundaries[index + 1]!
+      for (const track of tracks) {
+        // The same cut can be expressed as 0.3 or as 0.1 + 0.2.
+        if (track.active && track.active.cue.until <= from + 1e-7) {
+          track.active.decoder.player?.pause()
+          track.active = undefined
+        }
       }
+      const entering = tracks.filter(track => track.cues[track.index]?.offset === from)
+      const loading = entering.flatMap(track => track.loading ?? [])
+      // Pause every source together if a slow seek crosses a cut. Other tracks
+      // (including looping music) must not advance during buffering.
+      if (loading.length) {
+        if (recorder.state === 'recording') recorder.pause()
+        for (const player of elements) player.pause()
+        await waitFor(Promise.all(loading), signal)
+      }
+      for (const track of entering) {
+        track.active = { cue: track.cues[track.index]!, decoder: track.decoders[track.index % 2]! }
+        track.index++
+        preload(track)
+      }
+      const players = tracks.flatMap(({ active }) =>
+        active && !active.cue.clip.still && active.decoder.player ? [active.decoder.player] : [])
+      if (backing.player) players.push(backing.player)
+      await waitFor(Promise.all(players.filter(player => player.paused && !player.ended).map(player => player.play())), signal)
+      if (recorder.state !== 'recording') {
+        origin = performance.now() - from * 1000
+        if (!index) recorder.start(1000)
+        else recorder.resume()
+      }
+      await recordInterval(context, tracks, origin, until, signal, time => onProgress(time / duration))
     }
     recorder.stop()
     await waitFor(stopped, signal)
@@ -195,6 +299,7 @@ export async function exportRoughCut (clips: ExportClip[], options: ExportOption
     controller.abort()
     if (recorder && recorder.state !== 'inactive') recorder.stop()
     stream.getTracks().forEach(track => track.stop())
+    for (const track of tracks) for (const decoder of track.decoders) decoder.image?.removeAttribute('src')
     for (const player of elements) {
       player.oncanplay = player.onseeked = player.onerror = null
       player.pause()

@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ArrowDown, ArrowUp, ChevronRight, Clapperboard, Film, FolderPlus, GalleryHorizontalEnd, Scissors, ScrollText, Trash2, Upload, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronRight, Clapperboard, Film, FolderPlus, GalleryHorizontalEnd, Scissors, Trash2, Upload, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useCanvasHost } from '../host-ui'
 import { nextProjectTitle, projectTitleFromMedia, visibleProjects } from '../project-library'
 import type { ProjectSummary, StudioAction, StudioProjectRequest } from '../project-library'
-import { splitScript } from '../storyboard'
 
 const props = defineProps<{ action: StudioAction; projects: ProjectSummary[]; busy: boolean; error: string }>()
 const emit = defineEmits<{ close: []; confirm: [request: StudioProjectRequest] }>()
 const { locale } = useI18n()
-const { ui: { UiDialogFrame, UiDialogSurface, UiButton, UiInput, UiTextarea } } = useCanvasHost()
+const { ui: { UiDialogFrame, UiDialogSurface, UiButton, UiInput } } = useCanvasHost()
 const say = (cn: string, en: string) => locale.value.startsWith('zh') ? cn : en
 const action = props.action
 const sample = action.kind === 'template' ? action.starter : undefined
@@ -24,12 +23,9 @@ const heading = computed(() => ({
   rename: say('重命名项目', 'Rename project'),
   delete: say('删除项目', 'Delete project'),
 })[action.kind])
-const script = ref('')
-const lines = computed(() => splitScript(script.value))
 const projectName = ref<HTMLInputElement>()
 const fileInput = ref<HTMLInputElement>()
 const dragOver = ref(false)
-const scriptField = ref<HTMLTextAreaElement>()
 const files = ref<File[]>([])
 const fileError = ref('')
 const query = ref('')
@@ -37,15 +33,15 @@ const targetId = ref('')
 const targets = computed(() => visibleProjects(props.projects, query.value, 'updated', [], locale.value))
 const suggested = computed(() => {
   if (action.kind === 'rename' || action.kind === 'delete') return action.project.title
-  const source = sample?.title || projectTitleFromMedia(files.value[0]?.name ?? '') || lines.value[0] ||
+  const source = sample?.title || projectTitleFromMedia(files.value[0]?.name ?? '') ||
     (action.kind === 'assets' && projectTitleFromMedia(action.assets[0]?.title ?? '')) || say('未命名项目', 'Untitled project')
-  const limit = action.kind === 'script' ? 28 : action.kind === 'assets' ? 36 : 148
+  const limit = action.kind === 'assets' ? 36 : 148
   const base = Array.from(source).slice(0, limit).join('').trim()
   return nextProjectTitle(base, props.projects)
 })
 const name = ref(action.kind === 'rename' ? action.project.title : '')
 const disabled = computed(() => props.busy || (action.kind === 'rename' && !name.value.trim()) ||
-  (action.kind === 'script' && !lines.value.length) || (action.kind === 'edit' && !files.value.length))
+  (action.kind === 'edit' && !files.value.length))
 const submitText = computed(() => {
   if (props.busy) return say('正在准备…', 'Preparing…')
   if (action.kind === 'delete') return say('确认删除', 'Delete project')
@@ -72,15 +68,14 @@ function move (index: number, delta: number) {
 function submit () {
   if (disabled.value) return
   emit('confirm', { title: name.value.trim() || suggested.value, targetId: targetId.value || undefined,
-    lines: action.kind === 'script' ? lines.value : undefined, files: action.kind === 'edit' ? files.value : undefined })
+    files: action.kind === 'edit' ? files.value : undefined })
 }
 function close () {
   if (!props.busy) emit('close')
 }
 onMounted(() => {
   void nextTick(() => {
-    if (scriptField.value) scriptField.value.focus()
-    else if (action.kind === 'rename') projectName.value?.select()
+    if (action.kind === 'rename') projectName.value?.select()
   })
 })
 </script>
@@ -93,7 +88,7 @@ onMounted(() => {
         <UiDialogSurface>
           <form class="studio-home-portal project-dialog" :class="{ 'with-sample': sample }" @submit.prevent="submit">
             <header>
-              <ScrollText v-if="action.kind === 'script'" /><Scissors v-else-if="action.kind === 'edit'" />
+              <Scissors v-if="action.kind === 'edit'" />
               <Clapperboard v-else-if="sample" /><Trash2 v-else-if="action.kind === 'delete'" /><FolderPlus v-else />
               <h2>{{ heading }}</h2>
               <UiButton type="button" variant="ghost" size="icon-sm" :disabled="busy" :aria-label="say('关闭', 'Close')" @click="close"><X /></UiButton>
@@ -111,10 +106,6 @@ onMounted(() => {
                     <div><strong>{{ shot.title }}</strong><small>{{ shot.motion }} · {{ shot.seconds }}s</small><p>{{ shot.action }}</p></div>
                   </li>
                 </ol>
-              </div>
-              <div v-if="action.kind === 'script'" class="project-field">
-                <label for="start-script">{{ say('每行一个镜头', 'One shot per line') }}<span>{{ lines.length }} {{ say('镜', 'shots') }}</span></label>
-                <UiTextarea as-child><textarea id="start-script" ref="scriptField" v-model="script" maxlength="20000" rows="7" :placeholder="say('远景，清晨的海岸线，列车从山后驶出。\n近景，阳光掠过车厢里的木质座椅。', 'A train emerges from the hills at dawn.\nSunlight crosses a wooden seat inside the carriage.')" /></UiTextarea>
               </div>
               <template v-if="action.kind === 'edit'">
                 <UiInput as-child><input ref="fileInput" type="file" hidden multiple accept="video/mp4,video/webm,video/quicktime" @change="addFiles(fileInput?.files)"></UiInput>
@@ -152,7 +143,7 @@ onMounted(() => {
               <p v-if="error" role="alert">{{ error }}</p>
             </fieldset>
             <footer>
-              <small v-if="sample || action.kind === 'script'">{{ say('仅创建草稿，不提交生成任务', 'Creates drafts without running generation') }}</small>
+              <small v-if="sample">{{ say('仅创建草稿，不提交生成任务', 'Creates drafts without running generation') }}</small>
               <UiButton type="button" size="sm" variant="ghost" :disabled="busy" @click="close">{{ say('取消', 'Cancel') }}</UiButton>
               <UiButton class="confirm-project" type="submit" size="sm" :variant="action.kind === 'delete' ? 'destructive' : 'default'" :disabled="disabled">{{ submitText }}</UiButton>
             </footer>

@@ -14,9 +14,10 @@ import GeneralSettingsPanel from './GeneralSettingsPanel.vue'
 import LogCenterPanel from './LogCenterPanel.vue'
 import MCPSettingsPanel from './MCPSettingsPanel.vue'
 import ProcessManagerPanel from './ProcessManagerPanel.vue'
+import StoragePanel from './StoragePanel.vue'
 import UsagePanel from './UsagePanel.vue'
 
-type CategoryId = 'general' | 'about' | 'providers' | 'mcp' | 'skills' | 'memory' | 'agent-workspace' | 'applications' | 'daily-suggestions' | 'logs' | 'database' | 'processes' | 'usage'
+type CategoryId = 'general' | 'about' | 'providers' | 'mcp' | 'skills' | 'memory' | 'agent-workspace' | 'applications' | 'daily-suggestions' | 'logs' | 'database' | 'processes' | 'usage' | 'storage'
 
 const props = defineProps<{
   /** Category to open on mount / when it changes; unknown ids are ignored. */
@@ -39,6 +40,7 @@ const categories: Category[] = [
   { id: 'memory', labelKey: 'settings.nav.memory' },
   { id: 'general', labelKey: 'settings.nav.general' },
   { id: 'usage', labelKey: 'settings.nav.usage' },
+  { id: 'storage', labelKey: 'settings.nav.storage' },
   { id: 'mcp', labelKey: 'settings.nav.mcp' },
   { id: 'skills', labelKey: 'settings.nav.skills' },
   { id: 'agent-workspace', labelKey: 'settings.nav.agentWorkspace' },
@@ -60,6 +62,7 @@ const NAV_ICONS: Record<CategoryId, string> = {
   general: navIcon('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>'),
   providers: navIcon('<path d="M12 8V4H8"/><path  d="M6.0000 8.0000L18.0000 8.0000L18.0000 8.0000L18.4740 8.0121L18.7691 8.0484L19.0140 8.1089L19.2251 8.1934L19.4080 8.3020L19.5653 8.4347L19.6980 8.5920L19.8066 8.7749L19.8911 8.9860L19.9516 9.2309L19.9879 9.5260L20.0000 10.0000L20.0000 18.0000L19.9879 18.4740L19.9516 18.7691L19.8911 19.0140L19.8066 19.2251L19.6980 19.4080L19.5653 19.5653L19.4080 19.6980L19.2251 19.8066L19.0140 19.8911L18.7691 19.9516L18.4740 19.9879L18.0000 20.0000L6.0000 20.0000L5.5260 19.9879L5.2309 19.9516L4.9860 19.8911L4.7749 19.8066L4.5920 19.6980L4.4347 19.5653L4.3020 19.4080L4.1934 19.2251L4.1089 19.0140L4.0484 18.7691L4.0121 18.4740L4.0000 18.0000L4.0000 10.0000L4.0121 9.5260L4.0484 9.2309L4.1089 8.9860L4.1934 8.7749L4.3020 8.5920L4.4347 8.4347L4.5920 8.3020L4.7749 8.1934L4.9860 8.1089L5.2309 8.0484L5.5260 8.0121L6.0000 8.0000Z" /><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>'),
   usage: navIcon('<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/>'),
+  storage: navIcon('<path d="m3 13 3-8h12l3 8"/><rect x="3" y="12" width="18" height="7" rx="2"/><path d="M7 15.5h.01M11 15.5h.01"/>'),
   mcp: navIcon('<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>'),
   skills: navIcon('<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>'),
   'agent-workspace': navIcon('<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/>'),
@@ -113,6 +116,7 @@ watch(() => props.initialCategory, (category) => {
         @template-consumed="emit('providerTemplateConsumed')"
       />
       <UsagePanel v-else-if="activeCategoryId === 'usage'" />
+      <StoragePanel v-else-if="activeCategoryId === 'storage'" />
       <MCPSettingsPanel v-else-if="activeCategoryId === 'mcp'" />
       <SkillManager v-else-if="activeCategoryId === 'skills'" />
       <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" />

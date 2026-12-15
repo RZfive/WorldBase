@@ -8,6 +8,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
+import { CANVAS_TEXT_CHANNEL, type CanvasTextRequest, type CanvasTextResult } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
 import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from './creative-canvas-agent.js'
 import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
@@ -16,6 +17,8 @@ import type { ProgressEvent } from '../../src/main/ai-harness/types.js'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { isOfficeFile } from '../../src/main/document-workbench/office-utils.js'
 import { probeEmbeddingModel } from '../../src/main/settings/embedding-probe.js'
+import { getHotRoot } from '../../src/main/app-update/hot-payload-store.js'
+import { StorageManager } from '../../src/main/settings/storage-management.js'
 import { loadWorkbookPage } from '../../src/main/document-workbench/workbook-client.js'
 import { parseDocument, isSupportedDocument } from '../../src/main/document-workbench/document-parser.js'
 import type { CreateSelectionPayload } from '../../src/main/document-workbench/document-types.js'
@@ -27,14 +30,14 @@ import { isAllowedExternalUrl } from '../../src/shared/provider-templates.js'
 import type { AIExecutionAuthMode, AIExecutionPreferences, AIProvidersConfig, ChatFontPreferences, LanguagePreference, LaunchpadLayout, PinnedDockApp, PortableSettingsConfig, WebAppShortcut } from '../../src/main/settings/settings-store.js'
 import { setMainLocale, t } from '../../src/main/i18n/main-i18n.js'
 import type { Conversation } from '../../src/main/settings/chat-history.js'
-import { restoreLostHarnessMessages } from '../../src/main/settings/chat-history-reconcile.js'
+import { getHarnessRecoveryAnchor, restoreLostHarnessMessages } from '../../src/main/settings/chat-history-reconcile.js'
 import { buildStudioImageUrl } from '../../src/main/settings/image-library-store.js'
 import type { ImageLibraryData, ImageLibraryEntry, ImageLibraryFolderCard, ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery } from '../../src/main/settings/image-library-store.js'
 import type { ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../../src/shared/image-studio-types.js'
 import type { Skill } from '../../src/main/settings/skill-store.js'
 import type { ScheduledTaskDefinition } from '../../src/main/settings/scheduled-task-store.js'
 import type { UsageRecord, UsageSummary } from '../../src/main/settings/usage-store.js'
-import type { LongTermGoalSaveInput, LongTermGoalStreamEvent } from '../../src/shared/long-term-goal-types.js'
+import type { BotCreationOptions, LongTermGoalSaveInput, LongTermGoalStreamEvent } from '../../src/shared/long-term-goal-types.js'
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AppUpdateChannel, AppUpdateConfig, AppUpdateWebsiteKind } from '../../src/shared/app-update-types.js'
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationResponseEnvelope } from '../../src/shared/page-automation-types.js'
@@ -1847,6 +1850,7 @@ export function setupIPC (): void {
     // Register before any asynchronous context resolution so a stop request
     // arriving immediately after invocation can always find this stream.
     const activeSession = {
+      conversationId,
       senderId: sender.id,
       abortController,
       authMode: authModeRef
@@ -2276,16 +2280,17 @@ export function setupIPC (): void {
   // Conversation history
   /**
    * Repair passes for history lost to an abnormal stream end: the harness
-   * SQLite store keeps rows the renderer JSON never persisted. Runs only when
-   * the harness process is already up - opening a conversation must not boot
-   * the Rust side by itself.
+   * SQLite store keeps rows the renderer JSON never persisted. Empty rooms
+   * and completed turns can open without waiting for a harness RPC.
    */
   const reconcileConversationWithHarness = async (conversation: Conversation): Promise<Conversation> => {
     try {
       const harness = mainState.rustHarness
       if (!harness) return conversation
+      const recovery = getHarnessRecoveryAnchor(conversation)
+      if (!recovery) return conversation
       const rows = await harness.listConversationMessages(conversation.id)
-      const { conversation: merged, restoredCount } = restoreLostHarnessMessages(conversation, rows)
+      const { conversation: merged, restoredCount } = restoreLostHarnessMessages(conversation, rows, recovery)
       if (restoredCount > 0) {
         console.info(`[conversations:get] restored ${restoredCount} lost message(s) from harness store for ${conversation.id}`)
         await chatHistory.save(merged)
@@ -2325,8 +2330,20 @@ export function setupIPC (): void {
     .filter(conversation => conversation.groupId === groupId)
     .map(conversation => conversation.id)
 
-  ipcMain.handle('conversations:delete', async (_event: IpcMainInvokeEvent, id: string) => {
+  ipcMain.handle('conversations:delete', async (event: IpcMainInvokeEvent, id: string, source?: 'storage') => {
+    if (source === 'storage') {
+      checkStorageSender(event)
+      await storage.assertManaged('conversations', id)
+    }
     const conversation = await chatHistory.get(id)
+    if (source === 'storage') {
+      // Deleting a room clears every participant's context. Only ordinary chats
+      // may be removed here, even if the sidebar changed since confirmation.
+      if (conversation?.id !== id || conversation.groupId || conversation.channelBindingId) return false
+      const client = await selectedRustProjectClient()
+      if ([...activeChatSessions.values()].some(session => session.conversationId === id)) return false
+      await client.call('conversation.delete', { id })
+    }
     if (!conversation?.groupId) {
       terminal()?.killConversationSessions(id)
       return await chatHistory.delete(id)
@@ -3195,6 +3212,32 @@ export function setupIPC (): void {
     })
   })
 
+  // Storyboard and director suggestions are data-only proposals. Applying one
+  // to the project (or submitting a media job) is a separate renderer action.
+  ipcMain.handle(CANVAS_TEXT_CHANNEL, async (_event, request: CanvasTextRequest): Promise<CanvasTextResult> => {
+    try {
+      if (typeof request?.instruction !== 'string' || !request.instruction.trim() || request.instruction.length > 8000 ||
+          typeof request.input !== 'string' || !request.input.trim() || request.input.length > 120_000) {
+        throw new Error(t('mainDialog.aiNoValidResult'))
+      }
+      const providerConfig = resolveProviderConfig(request.providerId, request.model)
+      if (!providerConfig || providerConfig.providerId !== request.providerId) throw new Error(t('mainDialog.providerNotFound'))
+      if (providerConfig.model !== request.model) throw new Error(t('mainDialog.providerNoModels'))
+      if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
+      const harness = await startSelectedRustHarness()
+      const reply = await harness.chat([{ role: 'user', content: request.input }], {
+        providerConfig,
+        systemPromptSections: [request.instruction],
+        allowedToolNames: ['__canvas_text_no_tools__'],
+      })
+      const text = getMessageText(reply.content).trim()
+      if (!text) throw new Error(t('mainDialog.aiNoValidResult'))
+      return { ok: true, text }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : t('mainDialog.aiNoValidResult') }
+    }
+  })
+
   // One-shot Q&A over a text selection from the conversation (快速问答).
   // Resolves the active provider when the caller does not pin one; the mode
   // only shapes the system prompt - it never grants tools.
@@ -3473,7 +3516,7 @@ export function setupIPC (): void {
   })
 
   ipcMain.handle('document:getRenderData', async (_event: IpcMainInvokeEvent, artifactId: string) => {
-    const artifact = documentStore!.getArtifact(artifactId)
+    const artifact = await ensureDocumentRenderPreview(artifactId)
     if (!artifact) return null
     return readDocumentRenderAsset(artifact.render)
   })
@@ -3823,12 +3866,18 @@ export function setupIPC (): void {
     return meta
   })
 
-  ipcMain.handle('projects:delete', async (_event: IpcMainInvokeEvent, projectId: string) => {
+  ipcMain.handle('projects:delete', async (event: IpcMainInvokeEvent, projectId: string, source?: 'storage') => {
     if (!projectId || typeof projectId !== 'string') {
       throw new TypeError(`Invalid project ID: ${String(projectId)}`)
     }
     const rustClient = await selectedRustProjectClient()
+    if (source === 'storage') {
+      checkStorageSender(event)
+      await storage.assertManaged('projects', projectId)
+    }
     await rustClient.call<Record<string, unknown>>('project.delete', { projectId })
+    const win = projectWindows.get(projectId)
+    if (win && !win.isDestroyed()) win.close()
     broadcastToAppWindows('projects:changed', { action: 'deleted', projectId })
     return { success: true }
   })
@@ -3984,6 +4033,42 @@ export function setupIPC (): void {
 
   ipcMain.handle('system:getStatus', async () => {
     return systemService!.getStatus()
+  })
+
+  const dataPath = app.getPath('userData')
+  const storage = new StorageManager({
+    dataPath,
+    hotPath: getHotRoot(),
+    hotUpdateBusy: () => updateService.getState().status === 'applying',
+    sessions: [session.defaultSession, session.fromPartition('persist:the-world-browser')],
+    isObsoleteDownload: file => updateService.isObsoleteDownload(file)
+  })
+  function checkStorageSender (event: IpcMainInvokeEvent) {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Storage management is only available in the main window')
+    }
+  }
+  ipcMain.handle('storage:getUsage', event => {
+    checkStorageSender(event)
+    return storage.getUsage()
+  })
+  ipcMain.handle('storage:conversationDetails', async (event, id: string) => {
+    checkStorageSender(event)
+    await storage.assertManaged('conversations', id)
+    return chatHistory.storageDetails(id)
+  })
+  ipcMain.handle('storage:clean', (event, targets: unknown) => {
+    checkStorageSender(event)
+    return storage.clean(targets)
+  })
+  ipcMain.handle('storage:openFolder', async (event, folder?: unknown) => {
+    checkStorageSender(event)
+    if (folder !== undefined) {
+      shell.showItemInFolder(await storage.resolveFolder(folder))
+      return
+    }
+    const error = await shell.openPath(dataPath)
+    if (error) throw new Error(error)
   })
 
   // All windows read the same startup snapshot; this IPC never probes TCC.
@@ -4317,7 +4402,11 @@ export function setupIPC (): void {
     return aiLogStore!.getConversation(conversationId)
   })
 
-  ipcMain.handle('settings:deleteAILogConversation', async (_event: IpcMainInvokeEvent, conversationId: string) => {
+  ipcMain.handle('settings:deleteAILogConversation', async (event: IpcMainInvokeEvent, conversationId: string, source?: 'storage') => {
+    if (source === 'storage') {
+      checkStorageSender(event)
+      await storage.assertManaged('ai-logs', conversationId)
+    }
     return aiLogStore!.deleteConversation(conversationId)
   })
 
@@ -4831,7 +4920,7 @@ export function setupIPC (): void {
     return await longTermGoalService!.appendGoalMessage(goalId, content, onEvent)
   })
 
-  ipcMain.handle('longTermGoals:streamCreate', async (event: IpcMainInvokeEvent, content: string, options: { providerId?: string | null; modelId?: string | null; selectedMcpServerIds?: string[] } | undefined, streamId: string) => {
+  ipcMain.handle('longTermGoals:streamCreate', async (event: IpcMainInvokeEvent, content: string, options: BotCreationOptions | undefined, streamId: string) => {
     const sender = event.sender
     const channel = `longTermGoals:stream-event:${streamId}`
     const onEvent = (goalStreamEvent: LongTermGoalStreamEvent) => {

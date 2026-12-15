@@ -1,3 +1,4 @@
+import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import { Worker } from 'node:worker_threads'
 import type { ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 import { t } from '../i18n/main-i18n.js'
@@ -247,6 +248,7 @@ export class ChatHistoryStore {
 
   list (): Promise<ConversationListEntry[]> { return this.call('list') }
   get (id: string): Promise<Conversation | null> { return this.call('get', id) }
+  storageDetails (id: string): Promise<ConversationStorageDetails | null> { return this.call('storageDetails', id) }
   save (conversation: Conversation): Promise<ConversationListEntry> { return this.call('save', conversation) }
   updateMetadata (id: string, patch: ConversationMetadataPatch): Promise<ConversationListEntry | null> {
     return this.call('updateMetadata', id, patch)

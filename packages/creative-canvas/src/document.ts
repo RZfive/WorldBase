@@ -30,6 +30,7 @@ export interface CanvasNode {
   directorFrame?: DirectorFrame
   directorMotion?: true
   video?: CanvasVideoSettings
+  timeline?: true
   mix?: SequenceMix
   groupId?: string
   voice?: string
@@ -49,12 +50,25 @@ export interface ShotCut {
   end?: number
   muted?: boolean
   skipped?: boolean
+  /** Zero-based within video or audio. Absent offset follows the previous clip on that track. */
+  track?: number
+  offset?: number
+  volume?: number
+  scale?: number
+  x?: number
+  y?: number
+  opacity?: number
 }
 
+export const MAX_EDIT_TRACKS = 8
+export const MAX_CLIP_SCALE = 3
 export interface SequenceMix {
   aspect: '16:9' | '9:16' | '1:1'
   musicId?: string
   volume: number
+  videoTracks?: number
+  audioTracks?: number
+  disabledTracks?: string[]
 }
 
 export interface CanvasProject {
@@ -284,6 +298,15 @@ function normalizedEdge(value: unknown): CanvasEdge | null {
     if (typeof end === 'number' && Number.isFinite(end) && end > (cut.start ?? 0)) cut.end = end
     if (muted === true) cut.muted = true
     if (skipped === true) cut.skipped = true
+    const { track, offset } = value.cut
+    if (typeof track === 'number' && Number.isInteger(track) && track >= 0 && track < MAX_EDIT_TRACKS) cut.track = track
+    if (typeof offset === 'number' && Number.isFinite(offset) && offset >= 0) cut.offset = offset
+    for (const key of ['volume', 'scale', 'x', 'y', 'opacity'] as const) {
+      const field = value.cut[key]
+      if (typeof field === 'number' && Number.isFinite(field)) {
+        cut[key] = key === 'scale' ? Math.max(.1, Math.min(MAX_CLIP_SCALE, field)) : Math.max(0, Math.min(1, field))
+      }
+    }
     if (Object.keys(cut).length) edge.cut = cut
   }
   return edge
@@ -351,12 +374,22 @@ function normalizedNode(value: unknown): CanvasNode | null {
 }
 
 function applyMediaSettings (node: CanvasNode, value: UnknownRecord | Partial<CanvasNode>) {
+  if (node.kind === 'sequence' && value.timeline === true) node.timeline = true
   if (node.kind === 'sequence' && isRecord(value.mix)) {
     const { aspect, musicId, volume } = value.mix
     node.mix = {
       aspect: aspect === '9:16' || aspect === '1:1' ? aspect : '16:9',
       musicId: requiredId(musicId),
       volume: typeof volume === 'number' && Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : .35,
+    }
+    if (node.timeline) {
+      for (const key of ['videoTracks', 'audioTracks'] as const) {
+        const count = value.mix[key]
+        if (typeof count === 'number' && Number.isInteger(count)) node.mix[key] = Math.max(1, Math.min(MAX_EDIT_TRACKS, count))
+      }
+      const disabled = value.mix.disabledTracks
+      if (Array.isArray(disabled)) node.mix.disabledTracks = [...new Set(disabled.filter((key): key is string =>
+        typeof key === 'string' && /^[VA][1-8]$/.test(key)))]
     }
   }
   if (node.kind === 'video') {
@@ -387,6 +420,7 @@ function normalizedProject(value: unknown): CanvasProject | null {
 
   const edges: CanvasEdge[] = []
   const edgeIds = new Set<string>()
+  const timelines = new Set(nodes.filter(node => node.timeline).map(node => node.id))
   const relations = new Set<string>()
   for (const candidate of value.edges) {
     const edge = normalizedEdge(candidate)
@@ -401,7 +435,8 @@ function normalizedProject(value: unknown): CanvasProject | null {
     }
 
     const relation = JSON.stringify([edge.from, edge.to, edge.role])
-    if (relations.has(relation)) continue
+    // Repeated placements of a clip have distinct edge IDs and independent trim ranges.
+    if (relations.has(relation) && !(edge.role === 'sequence' && timelines.has(edge.to))) continue
 
     edgeIds.add(edge.id)
     relations.add(relation)

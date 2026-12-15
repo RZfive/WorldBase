@@ -89,6 +89,8 @@ import ScheduledTasksPanel from '../../src/renderer/components/settings/Schedule
 import OnlineGroupsDialog from '../../src/renderer/components/chat/layout/OnlineGroupsDialog.vue';
 import Input from '../../src/renderer/components/ui/input/Input.vue';
 import UiIconText from '../../src/renderer/components/ui/icon/UiIconText.vue';
+import UiIcon from '../../src/renderer/components/ui/icon/UiIcon.vue';
+import UiButton from '../../src/renderer/components/ui/button/Button.vue';
 import ProjectAppearanceDialog from '../../src/renderer/components/launchpad/ProjectAppearanceDialog.vue';
 import UiIconPicker from '../../src/renderer/components/ui/icon/UiIconPicker.vue';
 import OnlineGroupSettingsDialog from '../../src/renderer/components/chat/layout/OnlineGroupSettingsDialog.vue';
@@ -132,6 +134,8 @@ const longIslandTitle = ref(false);
 const groupingMode = ref<'time'|'project'|'folders'>('time');
 const workspaceOpen = ref(false);
 const drawerOpen = ref(false);
+const studioWorkspaceOpen = ref(false);
+const studioWorkspaceWidth = ref(360);
 const tuningLevel = ref<'none'|'minimal'|'low'|'medium'|'high'|'xhigh'|'max'|'ultra'>('max');
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
@@ -347,7 +351,17 @@ onMounted(() => {
   </div>
   <div v-else-if="polishPage === 'sidebar-group'" class="polish-sidebar" style="width:280px"><ConversationSidebarItemCard :item="{...sidebarItem,id:'fixture-group',title:'来聊天了',groupType:'online',humanCount:5,agentCount:4,subtitle:'5 位真人 · 4 个 Agent'}" variant="group" /></div>
   <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
-  <PluginWorkbench v-else-if="polishPage === 'studio'" :plugin-id="creativeCanvasManifest.id" />
+  <PluginWorkbench v-else-if="polishPage === 'studio'" :plugin-id="creativeCanvasManifest.id">
+    <template #workspace-tools>
+      <UiButton variant="secondary" size="sm" class="test-canvas-workspace" :aria-expanded="studioWorkspaceOpen" @click="studioWorkspaceOpen = !studioWorkspaceOpen">
+        <UiIcon name="globe" /> 工作区
+      </UiButton>
+    </template>
+    <template #workspace>
+      <WorkspacePanel compact isolated :visible="studioWorkspaceOpen" :tabs="[]" :workspace-width="studioWorkspaceWidth"
+        @close="studioWorkspaceOpen = false" @update-width="studioWorkspaceWidth = $event" />
+    </template>
+  </PluginWorkbench>
   <ScheduledTasksPanel v-else-if="polishPage === 'scheduled'" />
   <OnlineGroupsDialog v-else-if="polishPage === 'online'" :open="modalOpen" @close="modalOpen=false" />
   <div v-else-if="suggestions" class="suggestion-regression">

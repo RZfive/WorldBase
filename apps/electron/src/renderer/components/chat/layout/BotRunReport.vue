@@ -1,0 +1,343 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { LongTermGoalDailyReview, LongTermGoalRun } from '../../../../shared/long-term-goal-types'
+import UiButton from '../../ui/button/Button.vue'
+import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
+import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
+import MarkdownBody from '../blocks/MarkdownBody.vue'
+import MermaidDiagram from '../media/MermaidDiagram.vue'
+import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
+import { splitMarkdownWithMermaid } from '../mermaid'
+import { formatElapsedDuration } from '../message-utils'
+import { copyTextToClipboard, downloadDataUrlFile, downloadMarkdownFile, renderElementToPngDataUrl } from '../export-utils'
+import { botAgentName, useBotActionLabel } from '../panel/bot-display'
+import { layoutReportText, reportContent } from '../panel/bot-report'
+
+const props = defineProps<{ run: LongTermGoalRun; botTitle: string; review?: LongTermGoalDailyReview }>()
+const emit = defineEmits<{ close: []; openLink: [url: string]; openFilePath: [path: string] }>()
+const { t, locale } = useI18n()
+const actionLabel = useBotActionLabel()
+const capture = ref<HTMLElement>()
+const trace = ref<HTMLElement>()
+const scroller = ref<HTMLElement>()
+let priorScroll = 0
+const diagram = ref<{ code: string } | null>(null)
+const traceId = useId()
+const live = computed(() => ['running', 'reviewing'].includes(props.run.status))
+const failed = computed(() => props.run.status === 'failed')
+const title = computed(() => t(props.review || props.run.status === 'reviewing' ? 'chatUi.botReport.review' : 'chatUi.botReport.title'))
+const state = computed(() => t(live.value ? 'chatUi.toolStageRunning' : failed.value ? 'chatUi.botReport.failure' : 'chatUi.longTermGoalCompleted'))
+const startTime = computed(() => {
+  const date = new Date(props.run.startedAt)
+  if (!Number.isFinite(+date)) return ''
+  return date.toLocaleString(locale.value, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  })
+})
+const duration = computed(() => {
+  const ms = Date.parse(props.run.finishedAt || '') - Date.parse(props.run.startedAt)
+  return ms > 0 ? formatElapsedDuration(Math.max(1, Math.round(ms / 1000)), t) : ''
+})
+const content = computed(() => reportContent(props.run))
+const prose = computed(() => layoutReportText(content.value))
+const segments = computed(() => splitMarkdownWithMermaid(prose.value.body))
+const tools = computed(() => props.run.toolRuns || [])
+const progress = computed(() => (props.run.progress || []).filter(item =>
+  item.kind !== 'thinking' && (!tools.value.length || !['tool_start', 'tool_end'].includes(item.kind || ''))))
+const hasTrace = computed(() => tools.value.length || progress.value.length || props.run.thinkingText?.trim())
+const expanded = ref(live.value)
+
+// Use this run's historical snapshot only. A Bot's current plan or evidence
+// may refer to a completely different run by the time this report is opened.
+const notes = computed(() => {
+  const { run, review } = props
+  const seen = new Set<string>()
+  const groups = [
+    { key: 'evidence', icon: 'clipboard', values: run.evidence },
+    { key: 'gap', icon: 'flag', values: [review?.gapAnalysis || run.gapToGoal] },
+    { key: 'blockers', icon: 'alert', values: review?.blockers },
+    { key: 'next', icon: 'calendar', values: review?.nextPlan }
+  ]
+  return groups.map(group => ({
+    ...group,
+    values: (group.values || []).map(value => value?.trim()).filter(value => {
+      if (!value || content.value.includes(value) || seen.has(value)) return false
+      seen.add(value)
+      return true
+    })
+  })).filter(group => group.values.length)
+})
+
+async function toggleTrace () {
+  if (!expanded.value) priorScroll = scroller.value?.scrollTop || 0
+  expanded.value = !expanded.value
+  await nextTick()
+  if (expanded.value) trace.value?.scrollIntoView({ block: 'nearest' })
+  else scroller.value?.scrollTo({ top: priorScroll })
+}
+
+function followLink (event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const anchor = target.closest('a[href], [data-file-path]')
+  if (!anchor) return
+  event.preventDefault()
+  const path = anchor.getAttribute('data-file-path')
+  const href = anchor.getAttribute('href')?.trim() || ''
+  if (path) emit('openFilePath', path)
+  else if (/^https?:\/\//i.test(href)) {
+    const url = URL.parse(href)
+    if (!url) return
+    emit('openLink', url.href)
+  } else if (href.startsWith('#')) {
+    if (href.length > 1) capture.value?.querySelector('#' + CSS.escape(href.slice(1)))?.scrollIntoView({ block: 'nearest' })
+    return
+  } else if (/^(?:file:\/\/|\/|[a-z]:[\\/])/i.test(href)) {
+    try {
+      emit('openFilePath', decodeURIComponent(/^file:/i.test(href) ? new URL(href).pathname : href))
+    } catch { return }
+  } else return
+  emit('close')
+}
+
+const actions = [
+  { id: 'copy', icon: 'copy', label: 'chatUi.copy', hint: 'chatUi.copy' },
+  { id: 'md', icon: 'document', label: 'chatUi.botReport.md', hint: 'chatUi.exportMarkdown' },
+  { id: 'image', icon: 'image', label: 'chatUi.botReport.image', hint: 'chatUi.exportLongImage' }
+] as const
+type Action = typeof actions[number]['id']
+const feedback = ref<{ id: Action; state: 'busy' | 'done' | 'failed' }>()
+const feedbackText = computed(() => {
+  if (!feedback.value) return ''
+  if (feedback.value.state === 'failed') return t('chatUi.exportFailed')
+  const copy = feedback.value.id === 'copy'
+  if (feedback.value.state === 'busy') return t(copy ? 'chatUi.copying' : 'chatUi.exporting')
+  return t(copy ? 'chatUi.copied' : 'chatUi.exportSaved')
+})
+let reset: ReturnType<typeof setTimeout> | undefined
+let closed = false
+onBeforeUnmount(() => { closed = true; clearTimeout(reset) })
+
+async function exportResult (id: Action) {
+  if (live.value || !capture.value || !content.value || feedback.value?.state === 'busy') return
+  clearTimeout(reset)
+  feedback.value = { id, state: 'busy' }
+  const file = 'bot-report-' + (props.run.startedAt || props.run.createdAt || '').replace(/[^0-9]/g, '').slice(0, 14)
+  try {
+    const api = window.electronAPI
+    let canceled = false
+    if (id === 'copy') await copyTextToClipboard(content.value)
+    else if (id === 'md') {
+      if (api?.saveMarkdownToFile) canceled = !!(await api.saveMarkdownToFile(content.value, file + '.md'))?.canceled
+      else downloadMarkdownFile(content.value, file + '.md')
+    } else {
+      const data = await renderElementToPngDataUrl(capture.value)
+      if (closed) return
+      if (api?.saveImageToFile) canceled = !!(await api.saveImageToFile(data, file + '.png'))?.canceled
+      else downloadDataUrlFile(data, file + '.png')
+    }
+    feedback.value = canceled ? undefined : { id, state: 'done' }
+  } catch {
+    feedback.value = { id, state: 'failed' }
+  }
+  if (!closed && feedback.value) reset = setTimeout(() => { feedback.value = undefined }, 1800)
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <UiDialogFrame open @close="emit('close')">
+      <template #title>{{ title }} · {{ botTitle }}</template>
+      <div class="report-backdrop" @click.self="emit('close')">
+        <UiDialogSurface>
+          <section class="bot-report" :class="{ live, failed }">
+            <header>
+              <div class="heading">
+                <h2>{{ title }}</h2>
+                <span class="status" role="status">
+                  <UiIcon :name="live ? 'refresh' : failed ? 'alert' : 'check'" />{{ state }}
+                </span>
+                <UiButton type="button" variant="ghost" size="icon-sm" class="report-close"
+                  :aria-label="t('common.close')" :title="t('common.close')" @click="emit('close')"><UiIcon name="x" /></UiButton>
+              </div>
+              <div class="meta">
+                <span v-if="botTitle" class="name" :title="botTitle">{{ botTitle }}</span>
+                <time v-if="startTime" :datetime="run.startedAt" :title="t('chatUi.botReport.started') + ' · ' + new Date(run.startedAt).toLocaleString(locale)">
+                  <UiIcon name="calendar" />{{ startTime }}
+                </time>
+                <span v-if="duration" :title="t('chatUi.botReport.duration')"><UiIcon name="timer" />{{ duration }}</span>
+              </div>
+            </header>
+            <div ref="scroller" class="scroll">
+              <article ref="capture" @click="followLink">
+                <p v-if="prose.lead" class="lead">{{ prose.lead }}</p>
+                <template v-for="(segment, index) in segments" :key="index">
+                  <MermaidDiagram v-if="segment.type === 'mermaid'" :code="segment.text" previewable @open-preview="diagram = { code: segment.text }" />
+                  <MarkdownBody v-else :text="segment.text" />
+                </template>
+                <p v-if="!content" class="empty">{{ live ? t('chatUi.longTermGoalRunningNow') : t('chatUi.botReport.empty') }}</p>
+                <p v-if="prose.next" class="upcoming"><UiIcon name="clock" /><span>{{ prose.next }}</span></p>
+                <div v-for="note in notes" :key="note.key" class="note">
+                  <h3><UiIcon :name="note.icon" />{{ t('chatUi.botReport.' + note.key) }}</h3>
+                  <p v-for="line in note.values" :key="line">{{ line }}</p>
+                </div>
+              </article>
+              <section v-if="hasTrace" v-show="expanded" :id="traceId" ref="trace" class="trace">
+                <div v-if="expanded" class="steps">
+                  <details v-for="tool in tools" :key="tool.id">
+                    <summary :class="tool.status">
+                      <UiIcon :name="tool.status === 'failed' ? 'error' : tool.status === 'running' ? 'refresh' : 'check'" />
+                      <span>{{ actionLabel(tool.name) }}</span>
+                      <small>{{ t(tool.status === 'failed' ? 'chatUi.botReport.failure' : tool.status === 'running' ? 'chatUi.toolStageRunning' : 'chatUi.longTermGoalCompleted') }}</small>
+                      <UiIcon name="chevron-right" class="arrow" />
+                    </summary>
+                    <div class="step-info">
+                      <code v-if="!tool.progress?.length || actionLabel(tool.name) !== tool.name">{{ tool.name }}</code>
+                      <p v-for="(step, index) in tool.progress" :key="index">{{ [botAgentName(step.stage), step.detail !== tool.name && step.detail].filter(Boolean).join(' · ') }}</p>
+                    </div>
+                  </details>
+                  <details v-if="progress.length">
+                    <summary><UiIcon name="clipboard" />{{ t('chatUi.botReport.details') }}<UiIcon name="chevron-right" class="arrow" /></summary>
+                    <div class="step-info">
+                      <p v-for="(step, i) in progress" :key="i">{{ [step.stage, step.detail].filter(Boolean).join(' · ') }}</p>
+                    </div>
+                  </details>
+                  <details v-if="run.thinkingText?.trim()">
+                    <summary><UiIcon name="brain" />{{ t('chatUi.thinkingProcess') }}<UiIcon name="chevron-right" class="arrow" /></summary>
+                    <div class="step-info">{{ run.thinkingText }}</div>
+                  </details>
+                </div>
+              </section>
+            </div>
+            <slot />
+            <footer v-if="hasTrace || (content && !live)">
+              <UiButton v-if="hasTrace" class="trace-toggle" size="row" variant="ghost" type="button"
+                :title="t('chatUi.botReport.control')"
+                :aria-controls="traceId" :aria-expanded="expanded" @click="toggleTrace">
+                <UiIcon name="list-tree" />{{ t('chatUi.botReport.trace') }}
+                <span v-if="tools.length" class="count">{{ tools.length }}</span>
+                <span v-if="live && tools.length" class="latest">{{ actionLabel(tools.at(-1)!.name) }}</span>
+                <UiIcon name="chevron-right" class="arrow" />
+              </UiButton>
+              <div v-if="content && !live" class="exports">
+                <span role="status" class="feedback" :class="{ failure: feedback?.state === 'failed' }">{{ feedbackText }}</span>
+                <UiButton v-for="action in actions" :key="action.id" type="button" variant="ghost" size="xs"
+                  :data-export="action.id" :title="t(action.hint)" :aria-label="t(action.hint)"
+                  :disabled="feedback?.state === 'busy'" @click="exportResult(action.id)">
+                  <UiIcon :name="feedback?.id === action.id && feedback.state === 'done' ? 'check' : action.icon" /><span>{{ t(action.label) }}</span>
+                </UiButton>
+              </div>
+            </footer>
+          </section>
+        </UiDialogSurface>
+      </div>
+    </UiDialogFrame>
+  </Teleport>
+  <MermaidPreviewDialog v-if="diagram" :diagram="diagram" @close="diagram = null" />
+</template>
+
+<style scoped>
+@reference '../../../../tailwind.css';
+
+.report-backdrop {
+  position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center;
+  padding: clamp(12px, 3vw, 32px); background: rgb(14 19 34 / 28%); backdrop-filter: blur(4px);
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  -webkit-app-region: no-drag;
+}
+.bot-report {
+  @apply text-ui-body;
+  --inset: clamp(18px, 4vw, 28px);
+  --state-ink: var(--app-success);
+  --state-fill: var(--app-success-soft);
+  container: report / inline-size;
+  width: min(668px, 100%); max-height: min(86dvh, 100%);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.bot-report.live { --state-ink: var(--app-accent-strong); --state-fill: var(--app-accent-soft); }
+.bot-report.failed { --state-ink: var(--app-danger); --state-fill: color-mix(in srgb, var(--app-danger) 10%, transparent); }
+header { padding: 19px var(--inset) 17px; border-bottom: 1px solid var(--app-border); }
+.heading, .meta, .meta > *, .status, footer, summary, .note h3, .upcoming {
+  display: flex; align-items: center; gap: 8px;
+}
+.heading h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 640; letter-spacing: -.01em; color: var(--app-text-strong); }
+.status {
+  gap: 4px; font-weight: 500; font-size: 12px; line-height: 21px;
+  color: var(--state-ink); background: var(--state-fill); padding: 0 8px 0 6px; border-radius: 12px;
+}
+.status svg { stroke-width: 2.4; }
+.report-close { margin: 0 -9px 0 auto; }
+.meta { flex-wrap: wrap; margin-top: 5px; gap: 3px 16px; font-size: 12px; color: var(--app-text-muted); }
+.meta > * { gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.meta .name { display: block; max-width: 50%; overflow: hidden; text-overflow: ellipsis; color: var(--app-text-soft); }
+.meta svg { font-size: 14px; }
+.scroll { overflow-y: auto; min-height: 0; overscroll-behavior: contain; padding: 0 var(--inset); }
+article { text-autospace: normal; padding-block: 22px; text-wrap: pretty; overflow-wrap: anywhere; color: var(--app-text); user-select: text; }
+article > * { margin: 0; }
+article > * + * { margin-top: 14px; }
+article .markdown-body, .empty { font-family: var(--font-ui); font-weight: 400; font-size: 14px; line-height: 1.78; }
+article :deep(.markdown-body > :first-child) { margin-top: 0; }
+article :deep(.markdown-body > :last-child) { margin-bottom: 0; }
+article :deep(.markdown-body :is(h1,h2,h3)), .lead { font-size: 16px; line-height: 1.55; font-weight: 600; color: var(--app-text-strong); }
+article .lead + .markdown-body { margin-top: 8px; }
+.upcoming { border-radius: 10px; background: color-mix(in srgb, var(--app-accent-soft) 64%, transparent); padding: 11px 14px; gap: 10px; font-size: 13px; line-height: 1.65; align-items: flex-start; }
+.upcoming svg { margin-top: 3px; font-size: 15px; color: var(--app-accent-strong); }
+.note { font-size: 13px; line-height: 1.65; }
+.note h3 { gap: 7px; margin: 0 0 5px; font-size: 13px; font-weight: 550; color: var(--app-text-strong); }
+.note h3 svg { font-size: 14px; color: var(--app-text-muted); }
+.note p { margin-left: 21px; color: var(--app-text-soft); white-space: pre-wrap; }
+.note p + p { margin-top: 5px; }
+.trace { border-top: 1px solid var(--app-border); padding-block: 7px; }
+.trace-toggle { gap: 8px; flex-shrink: 1; min-width: 0; padding: 7px 8px; white-space: nowrap; font-size: 13px; color: var(--app-text-soft); font-weight: 500; }
+.count { flex: none; border-radius: 6px; min-width: 20px; padding: 0 5px; font-size: 11px; text-align: center; color: var(--app-text-muted); background: var(--app-panel-muted); }
+.latest { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--app-text-muted); }
+.arrow { margin-left: auto; color: var(--app-text-muted); }
+.trace-toggle[aria-expanded=true] .arrow { transform: rotate(-90deg); }
+details[open] .arrow { transform: rotate(90deg); }
+.steps { margin-block: 3px; }
+summary { list-style: none; cursor: pointer; padding: 7px 0 7px 2px; font-size: 13px; color: var(--app-text-soft); gap: 10px; }
+summary:hover { color: var(--app-text-strong); }
+summary span { overflow-wrap: anywhere; }
+summary small { font-size: 12px; color: var(--app-text-muted); white-space: nowrap; margin-left: auto; }
+summary small + .arrow { margin-left: 0; }
+.completed svg:first-child { color: var(--app-success); }
+.running svg:first-child { color: var(--app-accent-strong); }
+summary.failed > :first-child, summary.failed small, .failure { color: var(--app-danger); }
+.step-info { background: var(--app-panel-subtle); white-space: pre-wrap; margin: 1px 0 7px 24px; padding: 10px; max-height: 32vh; overflow: auto; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; color: var(--app-text-soft); border-radius: 8px; user-select: text; }
+.step-info code { color: var(--app-text-muted); font-size: 11px; }
+.step-info p { margin: 3px 0; }
+footer { flex: none; padding: 9px calc(var(--inset) - 8px); gap: 4px; border-top: 1px solid var(--app-border); }
+.exports { display: flex; align-items: center; margin-left: auto; gap: 3px; position: relative; }
+.feedback { font-size: 12px; color: var(--app-text-muted); }
+.feedback:not(:empty) { position: absolute; bottom: calc(100% + 8px); right: 0; padding: 5px 10px; border-radius: 8px; background: var(--ui-floating); box-shadow: var(--ui-shadow-floating); white-space: nowrap; pointer-events: none; }
+.feedback.failure { color: var(--app-danger); }
+.exports button { font-weight: 450; padding-inline: 8px; gap: 6px; }
+footer button :deep(svg.ui-icon) { width: 14px; height: 14px; }
+@container report (max-width: 475px) {
+  header { padding-block: 13px; }
+  .meta { column-gap: 12px; }
+  .meta .name { flex: 0 0 100%; max-width: none; }
+  article { padding-block: 16px; }
+  .exports button span { display: none; }
+  .exports button { height: 32px; width: 32px; }
+}
+@container report (max-width: 290px) {
+  .trace-toggle .count, .trace-toggle > :first-child { display: none; }
+}
+@media (max-height: 460px) {
+  header { padding-block: 7px; }
+  .meta { margin-top: 0; }
+  footer { padding-block: 5px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .report-backdrop { animation: unveil .14s ease-out; }
+  .bot-report { animation: enter .18s ease-out; }
+  .arrow { transition: transform .15s; }
+  .live .status svg { animation: spin 2s linear infinite; }
+}
+@keyframes unveil { from { opacity: 0; } }
+@keyframes enter { from { transform: translateY(5px) scale(.99); } }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>

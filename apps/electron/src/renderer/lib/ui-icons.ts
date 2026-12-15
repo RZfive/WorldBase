@@ -1,6 +1,7 @@
 import { superellipseIcon } from './superellipse-icon'
 import type { FunctionalComponent } from 'vue'
 import {
+  Ellipsis, PanelRight, Pause, ArrowUp, ListTree,
   ArrowDownToLine, ArrowUpFromLine, ArrowUpRight, ArrowLeft, ArrowRight, X, Bell, BookOpen, Bot, Box,
   Brain, Brush, CalendarClock, Cat, Check, ChevronRight, CircleAlert,
   CircleCheck, CircleHelp, CircleUserRound, CircleX, ClipboardList, Clock,
@@ -13,6 +14,7 @@ import {
 } from '@lucide/vue'
 
 const BASE_UI_ICONS = {
+  more: Ellipsis, 'panel-right': PanelRight, pause: Pause, 'arrow-up': ArrowUp, 'list-tree': ListTree,
   'arrow-down-to-line': ArrowDownToLine, 'arrow-up-from-line': ArrowUpFromLine,
   'arrow-up-right': ArrowUpRight, bell: Bell, book: BookOpen, bot: Bot, box: Box,
   'arrow-left': ArrowLeft, 'arrow-right': ArrowRight, x: X,

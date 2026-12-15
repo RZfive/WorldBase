@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, Clapperboard, Film, LayoutGrid, Plus, Scissors } from '@lucide/vue'
+import { ChevronDown, Clapperboard, Film, LayoutGrid, Plus } from '@lucide/vue'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasNode, CanvasEdge } from '../document'
 import { vPoster } from './shot-poster'
@@ -17,7 +17,7 @@ const emit = defineEmits<{
   select: [id: string]
   sequence: [id: string]
   move: [id: string, offset: number]
-  open: [mode: 'board' | 'cut', shot?: string]
+  open: [shot?: string]
   stage: [id: string]
   add: []
   close: []
@@ -49,14 +49,14 @@ watch([activeItem, () => props.items.length], reveal, { immediate: true })
       <UiNativeSelect as-child><select :value="sequence.id" :aria-label="say('分镜序列', 'Storyboard')" @change="emit('sequence', ($event.target as HTMLSelectElement).value)">
         <option v-for="item in sequences" :key="item.id" :value="item.id">{{ item.title }}</option>
       </select></UiNativeSelect>
-      <UiButton size="xs" variant="ghost" @click="emit('open', 'board', activeItem?.node.id)"><LayoutGrid />{{ say('管理分镜', 'Storyboard') }} · {{ items.length }}</UiButton>
+      <UiButton size="xs" variant="ghost" @click="emit('open', activeItem?.node.id)"><LayoutGrid />{{ say('管理分镜', 'Storyboard') }} · {{ items.length }}</UiButton>
     </div>
     <div ref="strip" class="strip" @wheel.prevent="scroll">
       <UiButton v-for="(item, i) in items" :key="item.edge.id" variant="custom" class="still" :class="{ over: over === item.edge.id }"
         :aria-label="item.node.title" :aria-current="activeItem === item" draggable="true" :title="item.node.title + say(' · 双击编辑', ' · Double-click to edit')"
         @dragstart="dragged = item.edge.id; $event.dataTransfer?.setData('text/plain', dragged)" @dragend="dragged = over = ''"
         @dragover.prevent="over = item.edge.id" @dragleave="over = ''" @drop.prevent="drop(i)"
-        @click="emit('select', item.node.id)" @dblclick="emit('open', 'board', item.node.id)">
+        @click="emit('select', item.node.id)" @dblclick="emit('open', item.node.id)">
         <video v-if="item.node.src" v-poster="item.node.src" muted preload="metadata" playsinline />
         <img v-else-if="item.poster" :src="item.poster" alt="" draggable="false">
         <Film v-else :size="18" />
@@ -66,7 +66,6 @@ watch([activeItem, () => props.items.length], reveal, { immediate: true })
     </div>
     <div class="reel-actions">
       <UiButton v-if="activeItem" size="xs" variant="secondary" @click="emit('stage', activeItem.node.id)"><Clapperboard />{{ say('导演台', 'Stage') }}</UiButton>
-      <UiButton size="xs" variant="default" @click="emit('open', 'cut', activeItem?.node.id)"><Scissors />{{ say('剪辑', 'Edit') }}</UiButton>
     </div>
     <UiButton size="icon-xs" variant="ghost" :aria-label="say('收起分镜带', 'Hide shot strip')" @click="emit('close')"><ChevronDown /></UiButton>
   </section>

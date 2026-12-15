@@ -52,14 +52,27 @@ export function appendShot (project: CanvasProject, sequence: CanvasNode, title:
 // Move only the slots that represent shots. Other edges (including image inputs)
 // retain their positions and relative order, even for a long-distance drag.
 export function reorderShots (project: CanvasProject, sequenceId: string, id: string, offset: number) {
-  const videos = new Set(project.nodes.filter(node => node.kind === 'video').map(node => node.id))
+  const timeline = project.nodes.find(node => node.id === sequenceId)?.timeline
+  const source = project.edges.find(edge => edge.id === id)
+  const kind = project.nodes.find(node => node.id === source?.from)?.kind
+  const members = new Set(project.nodes.filter(node => timeline && kind === 'audio'
+    ? node.kind === 'audio' : node.kind === 'video' || (timeline && node.kind === 'image')).map(node => node.id))
   const slots = project.edges.flatMap((edge, index) =>
-    edge.to === sequenceId && edge.role === 'sequence' && videos.has(edge.from) ? [index] : [])
+    edge.to === sequenceId && edge.role === 'sequence' && members.has(edge.from) &&
+    (!timeline || (edge.cut?.track ?? 0) === (source?.cut?.track ?? 0)) ? [index] : [])
   const ordered = slots.map(index => project.edges[index])
   const from = ordered.findIndex(edge => edge.id === id)
   const to = from + offset
   if (from < 0 || !ordered[to]) return
-  ordered.splice(to, 0, ...ordered.splice(from, 1))
+  if (timeline) {
+    // A deliberate reorder closes gaps between the moved clips, preserving
+    // the start of this range and the timings of the other tracks.
+    const first = Math.min(from, to)
+    const anchor = ordered[first].cut?.offset
+    for (const edge of ordered.slice(first, Math.max(from, to) + 1)) if (edge.cut) delete edge.cut.offset
+    ordered.splice(to, 0, ...ordered.splice(from, 1))
+    if (anchor != null) ordered[first].cut = { ...ordered[first].cut, offset: anchor }
+  } else ordered.splice(to, 0, ...ordered.splice(from, 1))
   slots.forEach((slot, index) => { project.edges[slot] = ordered[index] })
 }
 

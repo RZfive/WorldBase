@@ -11,7 +11,7 @@ export interface ProjectSummary {
   shots: number
   sequences: number
   cover?: ProjectCover
-  lead: CanvasKind | 'empty'
+  lead: CanvasKind | 'timeline' | 'empty'
   excerpt?: string
 }
 
@@ -24,7 +24,6 @@ export type StudioAction =
 export interface StudioProjectRequest {
   title: string
   targetId?: string
-  lines?: string[]
   files?: File[]
 }
 
@@ -32,10 +31,10 @@ export function summarizeProjects (projects: CanvasProject[], resources: { id: s
   const sources = new Map(resources.map(item => [item.id, item.src]))
   return projects.map(({ id, title, updatedAt, nodes, edges }) => {
     let cover: ProjectCover | undefined
-    let sequences = 0
+    const boards = new Set<string>()
     let excerpt: string | undefined
     for (const node of nodes) {
-      if (node.kind === 'sequence') sequences++
+      if (node.kind === 'sequence' && !node.timeline) boards.add(node.id)
       excerpt ||= (node.prompt || node.text)?.trim().slice(0, 140)
       if (cover?.kind === 'image' || (node.kind !== 'image' && node.kind !== 'video')) continue
       const src = node.src || (node.assetId && sources.get(node.assetId))
@@ -43,9 +42,10 @@ export function summarizeProjects (projects: CanvasProject[], resources: { id: s
       if (node.kind === 'image') cover = { kind: 'image', src: src.replace(/^(studio-img:.*)\/full$/, '$1/thumb') }
       else if (!cover) cover = { kind: 'video', src }
     }
-    const shots = new Set(edges.filter(edge => edge.role === 'sequence').map(edge => edge.from)).size
+    const sequences = boards.size
+    const shots = new Set(edges.filter(edge => edge.role === 'sequence' && boards.has(edge.to)).map(edge => edge.from)).size
     return { id, title, updatedAt: Date.parse(updatedAt), nodeCount: nodes.length, shots, sequences,
-      cover, lead: sequences ? 'sequence' : nodes[0]?.kind ?? 'empty', excerpt }
+      cover, lead: sequences ? 'sequence' : nodes[0]?.timeline ? 'timeline' : nodes[0]?.kind ?? 'empty', excerpt }
   })
 }
 

@@ -37,6 +37,7 @@ function nodeSummary (project: CanvasProject, node: CanvasNode, focused: boolean
   const scene = node.kind === 'director' ? readDirectorScene(node.directorState) : undefined
   return {
     id: node.id, kind: node.kind, title: modelText(node.title, 120),
+    ...(node.timeline ? { timeline: true } : {}),
     ...(node.text ? { text: modelText(node.text, 360, true) } : {}),
     ...(node.prompt ? { prompt: modelText(node.prompt, 480, true) } : {}),
     ...(node.kind === 'video' ? { video: { ...canvasVideoSettings(project, node), motion: node.video?.motion ? modelText(node.video.motion, 300) : undefined } } : {}),
@@ -153,7 +154,9 @@ export async function executeCanvasTool (call: CanvasAgentToolCall, env: CanvasT
       const role = field('role')
       if (source.id === target.id) throw new Error('A node cannot connect to itself.')
       if (target.status === 'queued' || target.status === 'running') throw new Error('Cannot change a node that is currently generating.')
-      if (role === 'sequence' && (source.kind !== 'video' || target.kind !== 'sequence')) throw new Error('A sequence link goes from a video shot to a sequence node.')
+      if (role === 'sequence' && target.timeline) {
+        if (!['video', 'image', 'audio'].includes(source.kind) || !(source.assetId || source.src)) throw new Error('An edit needs an available video, image or audio source.')
+      } else if (role === 'sequence' && (source.kind !== 'video' || target.kind !== 'sequence')) throw new Error('A sequence link goes from a video shot to a sequence node.')
       if ((role === 'first-frame' || role === 'last-frame') && (source.kind !== 'image' || target.kind !== 'video')) {
         throw new Error('A keyframe must go from an image to a video.')
       }

@@ -53,8 +53,8 @@ const COPY: Record<'zh' | 'en', ActionCopy> = {
       image: '生成、编辑或添加图片',
       video: '添加或生成视频镜头',
       audio: '根据文本生成配音或添加音频',
-      director: '规划构图、镜头与调度',
-      sequence: '组织连续分镜和后续画面'
+      director: '用 AI 布景，调整机位和灯光',
+      sequence: '用 AI 拆解故事，规划镜头和首帧'
     },
     selectedActions: '所选节点操作',
     duplicate: '复制',
@@ -81,8 +81,8 @@ const COPY: Record<'zh' | 'en', ActionCopy> = {
       image: 'Generate, edit, or add an image',
       video: 'Add or generate a video shot',
       audio: 'Generate narration from text or add audio',
-      director: 'Plan composition, shots, and staging',
-      sequence: 'Arrange a continuous storyboard'
+      director: 'Stage a scene with AI, adjust camera and lights',
+      sequence: 'Plan shots and opening frames with AI'
     },
     selectedActions: 'Selected node actions',
     duplicate: 'Duplicate',
@@ -113,6 +113,7 @@ const stage = computed(() => zh.value ? '导演台' : 'Director')
 const newBoard = computed(() => zh.value ? '新建分镜' : 'New storyboard')
 const editLabel = computed(() => {
   if (props.selected?.kind === 'director') return zh.value ? '进入导演台' : 'Open director'
+  if (props.selected?.timeline) return zh.value ? '打开剪辑' : 'Open editor'
   if (props.selected?.kind === 'sequence') return zh.value ? '管理分镜' : 'Edit storyboard'
   return zh.value ? '参数' : 'Properties'
 })

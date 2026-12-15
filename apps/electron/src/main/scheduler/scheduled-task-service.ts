@@ -1,8 +1,7 @@
 import crypto from 'node:crypto'
 import { type BrowserWindow } from 'electron'
-import type { AIConfigInput, CustomToolRegistration } from '../ai-host/engine-contracts.js'
-import type { ProgressEvent } from '../ai-harness/types.js'
-import type { AIExecutionEngine } from '../ai-harness/types.js'
+import type { AIConfigInput, AIExecutionEngine, AIRequestOptions, ProgressEvent } from '../ai-harness/types.js'
+import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { t } from '../i18n/main-i18n.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../notifications.js'
 import type { SkillStore } from '../settings/skill-store.js'
@@ -12,7 +11,6 @@ import {
   type ScheduledTaskProgressEntry,
   type ScheduledTaskRunReport,
   type ScheduledTaskRunStatus,
-  type ScheduledTaskStatus,
   type ScheduledTaskTrigger
 } from '../settings/scheduled-task-store.js'
 
@@ -25,9 +23,10 @@ interface ScheduledTaskServiceOptions {
   resolveProviderConfig?: (task?: ScheduledTaskDefinition) => AIConfigInput | undefined
   getNotificationPreference?: () => boolean
   resolveTaskPrompt?: (task: ScheduledTaskDefinition) => string | undefined
-  /** Resolve target project / workspace for the task's AI run (e.g. the bound
-      project of a long-term goal), so write_project_file etc. target it. */
-  resolveTaskOptions?: (task: ScheduledTaskDefinition) => { targetProjectId?: string | null; workspaceRoot?: string | null; customTools?: CustomToolRegistration[]; systemPromptSections?: string[] } | undefined
+  resolveTaskOptions?: (task: ScheduledTaskDefinition, signal: AbortSignal) => AIRequestOptions | undefined
+  /** The execution and review of a Bot must serialize even though their schedule IDs differ. */
+  resolveTaskGroup?: (task: ScheduledTaskDefinition) => string | undefined
+  resolveBotForNotification?: (groupId: string) => LongTermGoalDefinition | null | undefined
   shouldNotifyReport?: (report: ScheduledTaskRunReport) => boolean | undefined
   onTasksChanged?: (tasks: ScheduledTaskDefinition[]) => void
   onReportsChanged?: (reports: ScheduledTaskRunReport[]) => void
@@ -47,6 +46,17 @@ interface ScheduledTaskListOptions {
 
 const MAX_REPORT_HISTORY = 200
 const REPORT_SUMMARY_MAX_LENGTH = 180
+export const BOT_RUN_CANCELLED = 'Bot run cancelled'
+export const BOT_RUN_INTERRUPTED = 'Bot run interrupted'
+
+/** Keep in sync with worldbase_scheduler::is_bot_task, including older migrated titles. */
+export function isBotTask (task: Pick<ScheduledTaskDefinition, 'id' | 'title' | 'createdBy'>): boolean {
+  return task.id.startsWith('task_goal_') || (task.createdBy === 'ai' && /^\[LongTermGoal(Review)?\]/.test(task.title))
+}
+
+function isBotReport (report: ScheduledTaskRunReport): boolean {
+  return report.taskId.startsWith('task_goal_') || /^\[LongTermGoal(Review)?\]/.test(report.taskTitle)
+}
 
 function clone<T> (value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
@@ -81,6 +91,31 @@ function buildSummary (resultText: string, fallback: string): string {
   const source = resultText || fallback
   if (source.length <= REPORT_SUMMARY_MAX_LENGTH) return source
   return `${source.slice(0, REPORT_SUMMARY_MAX_LENGTH)}...`
+}
+
+/** Use the reconciled goal, since even a successful model call can be blocked. */
+export function botNotification (goal: LongTermGoalDefinition, report: ScheduledTaskRunReport): { title: string; body: string } {
+  const intervention = goal.openInterventions.find(item => item.status === 'open')
+  const reviewing = goal.reviewScheduleTaskId === report.taskId
+  const title = { title: goal.title }
+  if (intervention) {
+    return {
+      title: t('mainDialog.botWaitingNotificationTitle', title),
+      body: buildSummary(intervention.summary, intervention.title)
+    }
+  }
+  if (report.status === 'failed') {
+    return {
+      title: t('mainDialog.botFailedNotificationTitle', title),
+      body: t('mainDialog.scheduledTaskViewFailure')
+    }
+  }
+  const key = goal.status === 'completed' ? 'mainDialog.botCompletedNotificationTitle'
+    : reviewing ? 'mainDialog.botReviewNotificationTitle' : 'mainDialog.botProgressNotificationTitle'
+  return {
+    title: t(key, title),
+    body: buildSummary((!reviewing && goal.progressSummary) || report.summary, t('mainDialog.scheduledTaskViewReport'))
+  }
 }
 
 function sortTasks (tasks: ScheduledTaskDefinition[]): ScheduledTaskDefinition[] {
@@ -174,9 +209,10 @@ export class ScheduledTaskService {
   private rustTasks: ScheduledTaskDefinition[] = []
   private reports: ScheduledTaskRunReport[] = []
   private readonly timers = new Map<string, NodeJS.Timeout>()
-  /** True after the JSON → Rust migration; no further Node timer arming. */
+  /** Ordinary automations belong to Rust. Bot jobs always run through this service. */
   private nodeLoopRetired = false
-  private readonly runningTaskIds = new Set<string>()
+  private readonly runningTasks = new Map<string, { controller: AbortController; group: string; reportId: string }>()
+  private readonly waitingForGroup = new Map<string, string>()
   private readonly deferredTaskSaves = new Map<string, ScheduledTaskDefinition>()
 
   constructor (options: ScheduledTaskServiceOptions) {
@@ -189,27 +225,48 @@ export class ScheduledTaskService {
 
   start (): void {
     this.tasks = sortTasks(this.options.store.getTasks()).map(task => this.resolvePersistedTask(task))
-    this.reports = sortReports(this.options.store.getReports()).slice(0, MAX_REPORT_HISTORY)
+    this.reloadReports()
+    for (const task of this.tasks) {
+      if (!isBotTask(task) || this.runningTasks.has(task.id)) continue
+      task.hidden = true
+      if (task.lastStatus === 'running' || task.lastStatus === 'retrying') {
+        task.lastStatus = 'failed'
+        task.retryScheduledAt = null
+      }
+      this.scheduleTask(task)
+    }
     this.persistTasks()
-    this.persistReports()
     this.emitTasksChanged()
-    this.emitReportsChanged()
-
-    // Execution moved to the Rust scheduler run_loop; the Node timers are
-    // only armed for as long as `nodeLoopRetired` is false (legacy sessions).
   }
 
-  /**
-   * Stop arming Node timers. Called once the JSON → Rust migration has
-   * finished: the Rust run_loop is then the single execution authority and
-   * the Node loop must never double-run a task.
-   */
+  /** Reload imported history without disturbing existing timers or live runs. */
+  reloadReports (): void {
+    const now = new Date().toISOString()
+    this.reports = this.recentReports(this.options.store.getReports()).map(report => {
+      if (!isBotReport(report) || this.runningTasks.get(report.taskId)?.reportId === report.id ||
+          (report.status !== 'running' && report.status !== 'retrying')) return report
+      return {
+        ...report, status: 'failed', error: BOT_RUN_INTERRUPTED, summary: BOT_RUN_INTERRUPTED,
+        retryScheduledAt: null, finishedAt: report.finishedAt || now, updatedAt: now
+      }
+    })
+    this.persistReports()
+    this.emitReportsChanged()
+  }
+
+  private recentReports (reports: ScheduledTaskRunReport[]): ScheduledTaskRunReport[] {
+    // A long run may outlive more than 200 other completions. Its report
+    // must remain addressable until cancellation or final reconciliation.
+    return sortReports(reports).filter((report, index) =>
+      index < MAX_REPORT_HISTORY || this.runningTasks.get(report.taskId)?.reportId === report.id)
+  }
+
+  /** Stop the legacy loop without cancelling Bot timers during migration. */
   retireNodeLoop (): void {
     this.nodeLoopRetired = true
-    for (const timer of this.timers.values()) {
-      clearTimeout(timer)
+    for (const task of this.tasks) {
+      if (!isBotTask(task)) this.clearTaskTimer(task.id)
     }
-    this.timers.clear()
   }
 
   dispose (): void {
@@ -217,7 +274,9 @@ export class ScheduledTaskService {
       clearTimeout(timer)
     }
     this.timers.clear()
-    this.runningTaskIds.clear()
+    for (const { controller } of this.runningTasks.values()) controller.abort()
+    this.runningTasks.clear()
+    this.waitingForGroup.clear()
     this.deferredTaskSaves.clear()
   }
 
@@ -266,7 +325,9 @@ export class ScheduledTaskService {
     }
 
     const resolvedTask = this.resolveSavedTask(savedTask, existing, scheduleChanged || enabledChanged)
-    this.tasks = sortTasks(this.options.store.getTasks().map(task => task.id === id ? resolvedTask : this.resolvePersistedTask(task)))
+    // Missed-deadline recovery only belongs to start(). Saving one Bot should
+    // never discard another Bot's already-due timer while it waits its turn.
+    this.tasks = sortTasks(this.options.store.getTasks().map(task => task.id === id ? resolvedTask : task))
     this.persistTasks()
     this.emitTasksChanged()
     this.scheduleTask(resolvedTask)
@@ -275,7 +336,7 @@ export class ScheduledTaskService {
 
   saveTaskWhenIdle (input: ScheduledTaskDefinition): ScheduledTaskDefinition {
     const existing = this.tasks.find(task => task.id === input.id)
-    if (existing && this.runningTaskIds.has(existing.id)) {
+    if (existing && this.runningTasks.has(existing.id)) {
       const { candidate, scheduleChanged, enabledChanged } = this.buildTaskSaveCandidate(input, existing)
       const previewTask = this.resolveSavedTask(candidate, existing, scheduleChanged || enabledChanged)
       this.deferredTaskSaves.set(existing.id, clone(input))
@@ -296,7 +357,7 @@ export class ScheduledTaskService {
       id,
       title: normalizeString(input.title),
       enabled: input.enabled !== false,
-      hidden: input.hidden === true,
+      hidden: input.hidden === true || isBotTask({ ...input, id }),
       createdBy: input.createdBy === 'ai' ? 'ai' : 'manual',
       prompt: normalizeString(input.prompt),
       schedule: input.schedule,
@@ -317,14 +378,37 @@ export class ScheduledTaskService {
     return { id, candidate, scheduleChanged, enabledChanged }
   }
 
+  /** Cancel both a live run and its future schedule. Late stream events are ignored. */
+  cancelTask (taskId: string): boolean {
+    const task = this.tasks.find(item => item.id === taskId)
+    if (!task) return false
+    this.clearTaskTimer(taskId)
+    this.deferredTaskSaves.delete(taskId)
+    const run = this.runningTasks.get(taskId)
+    run?.controller.abort()
+    this.updateTask(taskId, current => ({
+      ...current, enabled: false, nextRunAt: null, retryScheduledAt: null,
+      lastStatus: run || current.lastStatus === 'retrying' ? 'idle' : current.lastStatus
+    }))
+    if (run) {
+      this.updateReport(run.reportId, report => {
+        if (report.status !== 'running' && report.status !== 'retrying') return
+        report.status = 'failed'
+        report.finishedAt = new Date().toISOString()
+        report.retryScheduledAt = null
+        report.error = BOT_RUN_CANCELLED
+        report.summary = BOT_RUN_CANCELLED
+      })
+    }
+    return true
+  }
+
   deleteTask (taskId: string): boolean {
     const task = this.tasks.find(item => item.id === taskId)
     if (!task) return false
-    // A running task is allowed to be removed. The in-flight execution keeps
-    // its captured prompt/context, while its task record and future scheduling
-    // are removed immediately. Its completion handlers no longer assume that
-    // the task still exists.
     this.clearTaskTimer(taskId)
+    this.deferredTaskSaves.delete(taskId)
+    this.runningTasks.get(taskId)?.controller.abort()
     this.tasks = this.tasks.filter(item => item.id !== taskId)
     this.reports = this.reports.filter(report => report.taskId !== taskId)
     this.persistTasks()
@@ -334,25 +418,23 @@ export class ScheduledTaskService {
     return true
   }
 
+  private taskGroup (task: ScheduledTaskDefinition): string {
+    return this.options.resolveTaskGroup?.(task) || task.id
+  }
+
+  private isGroupBusy (group: string): boolean {
+    return Array.from(this.runningTasks.values()).some(run => run.group === group)
+  }
+
   runNow (taskId: string): ScheduledTaskRunReport {
     const task = this.getTaskOrThrow(taskId)
-    if (this.runningTaskIds.has(taskId)) {
+    if (this.runningTasks.has(taskId) || this.isGroupBusy(this.taskGroup(task))) {
       throw new Error(t('mainDialog.scheduledTaskRunningRetryLater'))
     }
 
-    const report = this.createReport(task, {
-      trigger: 'manual',
-      consumeSchedule: false,
-      attempt: 1,
-      scheduledFor: null
-    })
-
-    void this.executeTask(task.id, {
-      trigger: 'manual',
-      consumeSchedule: false,
-      attempt: 1,
-      scheduledFor: null
-    }, report.id)
+    const context = { trigger: 'manual', consumeSchedule: false, attempt: 1, scheduledFor: null } as const
+    const report = this.createReport(task, context)
+    void this.executeTask(task.id, context, report.id)
 
     return clone(report)
   }
@@ -366,7 +448,8 @@ export class ScheduledTaskService {
   }
 
   private resolvePersistedTask (task: ScheduledTaskDefinition): ScheduledTaskDefinition {
-    if (this.runningTaskIds.has(task.id)) return task
+    if (this.runningTasks.has(task.id)) return task
+    if (!task.enabled && isBotTask(task)) return { ...task, nextRunAt: null, retryScheduledAt: null }
     let nextRunAt = task.nextRunAt || this.computeInitialNextRun(task)
     if (nextRunAt && isFixedLocalTimeSchedule(task.schedule.kind) && Date.parse(nextRunAt) <= Date.now()) {
       nextRunAt = this.computeInitialNextRun(task)
@@ -377,8 +460,7 @@ export class ScheduledTaskService {
     if (
       nextRunAt &&
       task.schedule.kind === 'once' &&
-      task.hidden === true &&
-      task.createdBy === 'ai' &&
+      isBotTask(task) &&
       Date.parse(nextRunAt) <= Date.now()
     ) {
       nextRunAt = null
@@ -406,8 +488,8 @@ export class ScheduledTaskService {
 
     return {
       ...task,
-      nextRunAt,
-      retryScheduledAt: shouldRecomputeNextRun ? null : (task.retryScheduledAt || existing?.retryScheduledAt || null),
+      nextRunAt: !task.enabled && isBotTask(task) ? null : nextRunAt,
+      retryScheduledAt: shouldRecomputeNextRun || isBotTask(task) ? null : (task.retryScheduledAt || existing?.retryScheduledAt || null),
       lastRunAt: existing?.lastRunAt || task.lastRunAt || null,
       lastStatus: existing?.lastStatus || task.lastStatus || 'idle',
       lastReportId: existing?.lastReportId || task.lastReportId || null
@@ -470,6 +552,7 @@ export class ScheduledTaskService {
   }
 
   private clearTaskTimer (taskId: string): void {
+    this.waitingForGroup.delete(taskId)
     const timer = this.timers.get(taskId)
     if (timer) {
       clearTimeout(timer)
@@ -478,9 +561,9 @@ export class ScheduledTaskService {
   }
 
   private scheduleTask (task: ScheduledTaskDefinition): void {
-    if (this.nodeLoopRetired) return
     this.clearTaskTimer(task.id)
-    if (!task.enabled || this.runningTaskIds.has(task.id) || task.retryScheduledAt) {
+    if (this.nodeLoopRetired && !isBotTask(task)) return
+    if (!task.enabled || this.runningTasks.has(task.id) || task.retryScheduledAt) {
       return
     }
 
@@ -493,20 +576,20 @@ export class ScheduledTaskService {
     const timer = setTimeout(() => {
       this.timers.delete(task.id)
       const latestTask = this.tasks.find(item => item.id === task.id)
-      if (!latestTask || this.runningTaskIds.has(task.id)) return
-      const report = this.createReport(latestTask, {
-        trigger: 'schedule',
-        consumeSchedule: true,
-        attempt: 1,
-        scheduledFor
-      })
-      void this.executeTask(task.id, {
-        trigger: 'schedule',
-        consumeSchedule: true,
-        attempt: 1,
-        scheduledFor
-      }, report.id)
-    }, delay)
+      if (!latestTask?.enabled || this.runningTasks.has(task.id)) return
+      if (latestTask.nextRunAt !== scheduledFor || Date.parse(scheduledFor) > Date.now()) {
+        this.scheduleTask(latestTask)
+        return
+      }
+      const group = this.taskGroup(latestTask)
+      if (this.isGroupBusy(group)) {
+        this.waitingForGroup.set(task.id, group)
+        return
+      }
+      const context = { trigger: 'schedule', consumeSchedule: true, attempt: 1, scheduledFor } as const
+      const report = this.createReport(latestTask, context)
+      void this.executeTask(task.id, context, report.id)
+    }, Math.min(delay, 60_000)) // Recheck wall time after sleep, and avoid Node's 32-bit timer overflow.
 
     this.timers.set(task.id, timer)
   }
@@ -550,36 +633,28 @@ export class ScheduledTaskService {
       updatedAt: now
     }
 
-    this.reports = sortReports([report, ...this.reports]).slice(0, MAX_REPORT_HISTORY)
+    this.reports = this.recentReports([report, ...this.reports])
     this.persistReports()
-    this.emitReportsChanged()
+    // executeTask publishes the report after acquiring the Bot's group lock.
     return report
   }
 
-  /**
-   * Ingest a run report from the Rust scheduler loop (host bridge
-   * `scheduler.report`). Rust executes AI-created tasks stored in SQLite;
-   * Electron persists the report so the UI and long-term-goal reconcile see
-   * the same history as Node-executed tasks.
-   */
   /**
    * Replace the Rust-scheduled overlay from the authoritative Rust catalog
    * (`schedule.list`). Called on startup, after native create/list, and when
    * reports arrive.
    */
   upsertRustTasks (tasks: ScheduledTaskDefinition[]): void {
-    this.rustTasks = tasks.map(task => ({ ...task, hidden: task.hidden === true }))
+    this.rustTasks = tasks.filter(task => !isBotTask(task)).map(task => ({ ...task, hidden: task.hidden === true }))
     this.emitTasksChanged()
   }
 
-  /**
-   * Drop the local (JSON store) task list after a successful JSON → Rust
-   * migration. Tasks live in the Rust store from then on; the JSON file
-   * remains the run-report history store only.
-   */
-  clearLocalTasks (): void {
-    if (this.tasks.length === 0) return
-    this.tasks = []
+  /** Drop only successfully migrated automations, preserving concurrent Bot edits. */
+  clearMigratedTasks (migratedIds: Set<string>): void {
+    const keep = this.tasks.filter(task => isBotTask(task) || !migratedIds.has(task.id))
+    if (keep.length === this.tasks.length) return
+    for (const id of migratedIds) this.clearTaskTimer(id)
+    this.tasks = keep
     this.persistTasks()
     this.emitTasksChanged()
   }
@@ -599,6 +674,7 @@ export class ScheduledTaskService {
     error?: string
     trigger?: ScheduledTaskTrigger
   }): void {
+    if (payload.scheduleId.startsWith('task_goal_')) return
     const task = this.findTask(payload.scheduleId)
     const now = new Date().toISOString()
     const resultText = String(payload.resultText || '')
@@ -650,7 +726,7 @@ export class ScheduledTaskService {
         createdAt: now,
         updatedAt: now
       }
-      this.reports = sortReports([report, ...this.reports]).slice(0, MAX_REPORT_HISTORY)
+      this.reports = this.recentReports([report, ...this.reports])
       this.persistReports()
     }
     const rustTask = this.rustTasks.find(item => item.id === payload.scheduleId)
@@ -670,6 +746,7 @@ export class ScheduledTaskService {
    * reports list) sees live tool activity exactly like Node-executed tasks.
    */
   ingestRustProgress (payload: { scheduleId: string; stage: string; toolName?: string }): void {
+    if (payload.scheduleId.startsWith('task_goal_')) return
     if (payload.stage !== 'tool_start' && payload.stage !== 'tool_end' && payload.stage !== 'tool_error') return
     const task = this.findTask(payload.scheduleId)
     const toolName = payload.toolName || 'tool'
@@ -700,7 +777,7 @@ export class ScheduledTaskService {
         createdAt: now,
         updatedAt: now
       }
-      this.reports = sortReports([report, ...this.reports]).slice(0, MAX_REPORT_HISTORY)
+      this.reports = this.recentReports([report, ...this.reports])
       runningReport = report
     }
 
@@ -715,7 +792,8 @@ export class ScheduledTaskService {
       stage: stageText,
       detail: toolName,
       kind: payload.stage === 'tool_start' ? 'tool_start' : 'tool_end',
-      toolName
+      toolName,
+      toolFailed: payload.stage === 'tool_error' || undefined
     }]
     updated.updatedAt = new Date().toISOString()
     this.persistReports()
@@ -730,7 +808,7 @@ export class ScheduledTaskService {
       nextReport.updatedAt = new Date().toISOString()
       return nextReport
     })
-    this.reports = sortReports(nextReports).slice(0, MAX_REPORT_HISTORY)
+    this.reports = this.recentReports(nextReports)
     this.persistReports()
     this.emitReportsChanged()
     return this.reports.find(report => report.id === reportId)!
@@ -746,18 +824,19 @@ export class ScheduledTaskService {
 
   private async executeTask (taskId: string, context: ScheduledTaskExecutionContext, reportId: string): Promise<void> {
     const task = this.getTaskOrThrow(taskId)
-    if (this.runningTaskIds.has(taskId)) {
-      return
-    }
-
+    const group = this.taskGroup(task)
+    const controller = new AbortController()
+    const { signal } = controller
+    const isBot = isBotTask(task)
     this.clearTaskTimer(taskId)
-    this.runningTaskIds.add(taskId)
+    this.runningTasks.set(taskId, { controller, group, reportId })
     this.updateTask(taskId, (currentTask) => ({
       ...currentTask,
       lastStatus: context.attempt > 1 ? 'retrying' : 'running',
       retryScheduledAt: null,
       lastReportId: reportId
     }))
+    this.emitReportsChanged()
 
     const progress: ScheduledTaskProgressEntry[] = []
     const activeToolNames: string[] = []
@@ -765,14 +844,17 @@ export class ScheduledTaskService {
       stage: string,
       detail?: string,
       kind: ScheduledTaskProgressEntry['kind'] = 'progress',
-      toolName?: string
+      toolName?: string,
+      toolFailed?: boolean
     ) => {
+      if (signal.aborted || this.runningTasks.get(taskId)?.reportId !== reportId) return
       const entry: ScheduledTaskProgressEntry = {
         at: new Date().toISOString(),
         stage,
         detail: detail || undefined,
         kind,
-        toolName: toolName || undefined
+        toolName: toolName || undefined,
+        toolFailed: toolFailed || undefined
       }
       progress.push(entry)
       this.updateReport(reportId, (report) => {
@@ -822,37 +904,86 @@ export class ScheduledTaskService {
 
     let resultText = ''
     let thinkingText = ''
-    let hasThinkingProgress = false
-    let finalTaskStatus: ScheduledTaskStatus = 'completed'
+    let lastThinkingUpdate: number | undefined
+    const finish = (status: 'completed' | 'failed', error?: string) => {
+      const finishedAt = new Date().toISOString()
+      // Consume the occurrence before publishing the terminal report. Any
+      // plan supplied by reconciliation then supersedes this default.
+      this.updateTask(taskId, current => {
+        const nextRunAt = context.consumeSchedule
+          ? this.computeNextRunAfterExecution(current, context.scheduledFor || finishedAt)
+          : current.nextRunAt || this.computeInitialNextRun(current)
+        return {
+          ...current,
+          enabled: current.enabled && (!context.consumeSchedule || keepsEnabledAfterRun(current.schedule.kind) || Boolean(nextRunAt)),
+          nextRunAt,
+          retryScheduledAt: null,
+          lastRunAt: finishedAt,
+          lastStatus: status,
+          lastReportId: reportId
+        }
+      })
+      if (signal.aborted) return
+      const report = this.updateReport(reportId, current => {
+        current.status = status
+        current.finishedAt = finishedAt
+        current.error = error
+        current.retryScheduledAt = null
+        current.summary = buildSummary(error || resultText, t('mainDialog.scheduledTaskCompletedSummary'))
+        current.resultText = resultText
+        current.thinkingText = thinkingText || undefined
+      })
+      if (signal.aborted || !report) return
+      try {
+        this.notifyCompletion(clone(report), isBot ? group : undefined)
+      } catch (error) {
+        // Notification errors cannot undo completed work or trigger a retry.
+        console.warn('[scheduled-task-service] Completion notification failed:', error)
+      }
+    }
 
     try {
+      signal.throwIfAborted()
       const activeSkillContents = task.selectedSkillIds
         .map(skillId => this.options.skillStore?.get(skillId)?.content || '')
         .filter(Boolean)
 
-      const executionPrompt = this.options.resolveTaskPrompt?.(task) || task.prompt
-      const taskOptions = this.options.resolveTaskOptions?.(task)
+      const resolvedPrompt = this.options.resolveTaskPrompt?.(task)
+      const taskOptions = this.options.resolveTaskOptions?.(task, signal)
+      // Never replay a saved Bot prompt if its owner disappeared. It may
+      // describe an outdated objective and would lack the Bot's tool policy.
+      if (isBot && ((this.options.resolveTaskPrompt && !resolvedPrompt) ||
+          (this.options.resolveTaskOptions && !taskOptions))) {
+        throw new Error('Bot context unavailable')
+      }
       const aiEngine = await this.getAiEngine()
+      signal.throwIfAborted()
       for await (const event of aiEngine.chatStream([
-        { role: 'user', content: executionPrompt }
+        { role: 'user', content: resolvedPrompt || task.prompt }
       ], onProgress, {
         providerConfig: this.options.resolveProviderConfig?.(task),
-        authMode: 'auto',
+        targetProjectId: null,
+        workspaceRoot: null,
         activeSkillContents,
+        inheritActiveSkills: false,
         allowedMcpServerIds: task.selectedMcpServerIds,
-        // 任务保存的工具权限授权：无人值守运行自动批准 ask 类工具（含 shell）。
-        autoApprovePermissions: task.toolPolicy === 'autoApprove',
-        targetProjectId: taskOptions?.targetProjectId ?? null,
-        workspaceRoot: taskOptions?.workspaceRoot ?? null,
-        customTools: taskOptions?.customTools,
-        systemPromptSections: taskOptions?.systemPromptSections
+        ...taskOptions,
+        authMode: isBot ? 'strict' : taskOptions?.authMode || 'auto',
+        getAuthMode: isBot ? undefined : taskOptions?.getAuthMode,
+        abortSignal: signal,
+        autoApprovePermissions: !isBot && task.toolPolicy === 'autoApprove'
       })) {
+        signal.throwIfAborted()
+        if (event.type === 'error') throw new Error(event.error || t('mainDialog.scheduledTaskFailedSummary'))
         if (event.type === 'thinking' && event.content) {
           thinkingText += event.content
-          if (!hasThinkingProgress) {
-            hasThinkingProgress = true
+          // A report update serializes the entire history and notifies the
+          // goal service. Bound partial updates while preserving final text.
+          if (lastThinkingUpdate === undefined) {
             appendProgress(t('mainDialog.scheduledTaskThinkingStage'), undefined, 'thinking')
           }
+          if (lastThinkingUpdate !== undefined && Date.now() - lastThinkingUpdate < 1000) continue
+          lastThinkingUpdate = Date.now()
           this.updateReport(reportId, (report) => {
             report.thinkingText = thinkingText
           })
@@ -866,7 +997,10 @@ export class ScheduledTaskService {
           if (activeIndex >= 0) {
             activeToolNames.splice(activeIndex, 1)
           }
-          appendProgress(t('mainDialog.scheduledTaskToolEndStage'), event.name, 'tool_end', event.name)
+          appendProgress(
+            t(event.error !== undefined ? 'mainDialog.scheduledTaskFailedSummary' : 'mainDialog.scheduledTaskToolEndStage'),
+            event.error || event.name, 'tool_end', event.name, event.error !== undefined
+          )
         }
         if (event.type === 'done') {
           resultText = toPlainText(event.message?.content)
@@ -875,44 +1009,20 @@ export class ScheduledTaskService {
           }
         }
       }
+      signal.throwIfAborted()
+      if (!resultText) throw new Error(t('mainDialog.scheduledTaskFailedSummary'))
 
-      const finishedAt = new Date().toISOString()
-      const summary = buildSummary(resultText, t('mainDialog.scheduledTaskCompletedSummary'))
-      this.updateReport(reportId, (report) => {
-        report.status = 'completed'
-        report.finishedAt = finishedAt
-        report.retryScheduledAt = null
-        report.summary = summary
-        report.resultText = resultText
-        report.thinkingText = thinkingText || undefined
-      })
-
-      const updatedTask = this.updateTask(taskId, (currentTask) => {
-        const nextRunAt = context.consumeSchedule
-          ? this.computeNextRunAfterExecution(currentTask, context.scheduledFor || finishedAt)
-          : (currentTask.nextRunAt || this.computeInitialNextRun(currentTask))
-
-        return {
-          ...currentTask,
-          enabled: keepsEnabledAfterRun(currentTask.schedule.kind) ? currentTask.enabled : (context.consumeSchedule ? Boolean(nextRunAt) : currentTask.enabled),
-          nextRunAt,
-          retryScheduledAt: null,
-          lastRunAt: finishedAt,
-          lastStatus: 'completed',
-          lastReportId: reportId
-        }
-      })
-
-      this.notifyCompletion(this.getReport(reportId)!)
-      this.scheduleTask(updatedTask)
+      finish('completed')
     } catch (error) {
-      const errorMessage = (error as Error).message || t('mainDialog.scheduledTaskFailedSummary')
+      if (signal.aborted) return
+      const errorMessage = (error instanceof Error ? error.message : String(error)) || t('mainDialog.scheduledTaskFailedSummary')
       const taskForRetry = this.tasks.find(item => item.id === taskId)
       if (!taskForRetry) return
-      const shouldRetry = context.attempt <= taskForRetry.retryPolicy.maxRetries
-      const finishedAt = new Date().toISOString()
-
+      // The Bot reconciler owns backoff and intervention limits, including
+      // legacy jobs that still carry a nonzero ordinary-task retry policy.
+      const shouldRetry = !isBot && context.attempt <= taskForRetry.retryPolicy.maxRetries
       if (shouldRetry) {
+        const finishedAt = new Date().toISOString()
         const retryAt = new Date(Date.now() + taskForRetry.retryPolicy.retryDelayMinutes * 60 * 1000).toISOString()
         this.updateReport(reportId, (report) => {
           report.status = 'retrying'
@@ -935,53 +1045,22 @@ export class ScheduledTaskService {
           attempt: context.attempt + 1
         })
       } else {
-        finalTaskStatus = 'failed'
-        const summary = buildSummary('', errorMessage)
-        this.updateReport(reportId, (report) => {
-          report.status = 'failed'
-          report.finishedAt = finishedAt
-          report.error = errorMessage
-          report.retryScheduledAt = null
-          report.summary = summary
-          report.resultText = resultText
-          report.thinkingText = thinkingText || undefined
-        })
-
-        const updatedTask = this.updateTask(taskId, (currentTask) => {
-          const nextRunAt = context.consumeSchedule
-            ? this.computeNextRunAfterExecution(currentTask, context.scheduledFor || finishedAt)
-            : (currentTask.nextRunAt || this.computeInitialNextRun(currentTask))
-
-          return {
-            ...currentTask,
-            enabled: keepsEnabledAfterRun(currentTask.schedule.kind) ? currentTask.enabled : (context.consumeSchedule ? Boolean(nextRunAt) : currentTask.enabled),
-            nextRunAt,
-            retryScheduledAt: null,
-            lastRunAt: finishedAt,
-            lastStatus: 'failed',
-            lastReportId: reportId
-          }
-        })
-
-        this.notifyCompletion(this.getReport(reportId)!)
-        this.scheduleTask(updatedTask)
+        finish('failed', errorMessage)
       }
     } finally {
-      this.runningTaskIds.delete(taskId)
-      const latestTask = this.tasks.find(item => item.id === taskId)
-      if (!latestTask) {
-        this.deferredTaskSaves.delete(taskId)
-        return
-      }
-      if (latestTask.retryScheduledAt) {
-        this.deferredTaskSaves.delete(taskId)
-        return
-      }
-      const deferredTask = this.flushDeferredTaskSave(taskId)
-      if (deferredTask) return
-      if (finalTaskStatus === 'completed' || finalTaskStatus === 'failed') {
-        if (latestTask && !latestTask.retryScheduledAt) {
+      if (this.runningTasks.get(taskId)?.reportId === reportId) {
+        this.runningTasks.delete(taskId)
+        const latestTask = this.tasks.find(item => item.id === taskId)
+        if (!latestTask || latestTask.retryScheduledAt) {
+          this.deferredTaskSaves.delete(taskId)
+        } else if (!this.flushDeferredTaskSave(taskId) && !signal.aborted) {
           this.scheduleTask(latestTask)
+        }
+        for (const [id, waitingGroup] of this.waitingForGroup) {
+          if (group !== waitingGroup) continue
+          this.waitingForGroup.delete(id)
+          const waitingTask = this.tasks.find(item => item.id === id)
+          if (waitingTask) this.scheduleTask(waitingTask)
         }
       }
     }
@@ -999,7 +1078,7 @@ export class ScheduledTaskService {
     }
   }
 
-  private notifyCompletion (report: ScheduledTaskRunReport): void {
+  private notifyCompletion (report: ScheduledTaskRunReport, botId?: string): void {
     const shouldNotify = this.options.shouldNotifyReport?.(report)
     if (shouldNotify === false) {
       return
@@ -1008,6 +1087,21 @@ export class ScheduledTaskService {
       return
     }
 
+    if (botId && this.options.resolveBotForNotification) {
+      // onReportsChanged queued reconciliation first. Read its decision before
+      // choosing the title, and avoid reviving a paused or deleted Bot.
+      queueMicrotask(() => {
+        try {
+          const goal = this.options.resolveBotForNotification?.(botId)
+          if (!goal || goal.status === 'paused' || goal.status === 'archived') return
+          const { title, body } = botNotification(goal, report)
+          this.showNotification(report, title, body)
+        } catch (error) {
+          console.warn('[scheduled-task-service] Bot notification failed:', error)
+        }
+      })
+      return
+    }
     const title = report.status === 'completed'
       ? t('mainDialog.scheduledTaskCompletedNotificationTitle', { title: report.taskTitle })
       : t('mainDialog.scheduledTaskFailedNotificationTitle', { title: report.taskTitle })
@@ -1015,7 +1109,12 @@ export class ScheduledTaskService {
       ? buildSummary(report.summary, t('mainDialog.scheduledTaskViewReport'))
       : buildSummary(report.error || report.summary, t('mainDialog.scheduledTaskViewFailure'))
 
+    this.showNotification(report, title, body)
+  }
+
+  private showNotification (report: ScheduledTaskRunReport, title: string, body: string): void {
     showAppNotification(title, body, () => {
+      if (isBotReport(report) && !this.findTask(report.taskId)) return
       focusMainWindow(this.options.getMainWindow?.())
       this.options.onReportNotificationClick?.(clone(report))
     })
@@ -1026,7 +1125,7 @@ export class ScheduledTaskService {
   }
 
   private persistReports (): void {
-    this.options.store.saveReports(this.reports.slice(0, MAX_REPORT_HISTORY))
+    this.options.store.saveReports(this.reports)
   }
 
   private emitTasksChanged (): void {

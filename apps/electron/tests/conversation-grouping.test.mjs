@@ -52,7 +52,8 @@ function groupingFixture (items, projects = [], pinnedIds = []) {
   return { ...composable, searchQuery }
 }
 
-test('time mode buckets non-empty groups in calendar order', () => {
+test('time mode buckets non-empty groups in calendar order', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const { groupedEntries } = groupingFixture([
     item('a', { updatedAt: '2026-10-15T08:00:00' }),
     item('b', { updatedAt: '2026-10-14T08:00:00' }),
@@ -159,7 +160,8 @@ test('registered folder projects capture conversations by workspace root path', 
   assert.deepEqual(proj.items.map(item => item.id), ['assigned', 'attached'])
 })
 
-test('mode persists and folder mode passes entries through', () => {
+test('mode persists and folder mode passes entries through', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW })
   const folderEntry = { kind: 'folder', folder: { id: 'f1', name: 'F', conversationIds: ['a'], collapsed: false }, isPinned: false, items: [], visibleItems: [], previewItems: [] }
   const searchQuery = ref('')
   const composable = useConversationSidebarGrouping({

@@ -1,3 +1,4 @@
+import type { CanvasTextRequest, CanvasTextResult } from './contracts/creative-canvas-text'
 import { inject } from 'vue'
 import type { Component, InjectionKey } from 'vue'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from './contracts/creative-canvas-agent'
@@ -24,6 +25,7 @@ type ExportResult = FileOperationResult & { count?: number; failed?: number; err
 
 export interface CanvasServices {
   getProviders: () => Promise<CanvasProvidersConfig>
+  requestCanvasText: (request: CanvasTextRequest) => Promise<CanvasTextResult>
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
   generateStudioImage: (request: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>

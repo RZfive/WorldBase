@@ -106,7 +106,7 @@ export interface ChatPanelProps {
   /** Latest AI workspace tab list/activate/close request; answered via workspaceTabControlResult. */
   workspaceTabControlRequest?: { seq: number; envelope: WorkspaceTabControlRequestEnvelope } | null
   /** Latest AI-staged document draft; consumed on first watch. */
-  workspaceDraftRequest?: { payload: DocumentDraftPayloadDTO; seq: number } | null
+  workspaceDraftRequest?: { payload: DocumentDraftPayloadDTO & { conversationId?: string }; seq: number } | null
   onlineGroupOpenRequest?: { groupId: string } | null
 }
 

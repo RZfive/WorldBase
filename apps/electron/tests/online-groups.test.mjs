@@ -400,6 +400,42 @@ test('the shared chat timeline nests humans, owned agents, attachments, and curr
   assert.equal(merged[1].online.members.filter(member => member.kind === 'agent').length, 1)
 })
 
+test('online history matches the first member and quoted message, including replies before their originals', () => {
+  const group = rosterGroup()
+  const agent = { ...ownAgentMember('first', '', 'worldbase-b'), role: 'Helper', agentIcon: '🐼' }
+  group.members.push(
+    { ...group.members[1], id: 'later-human', peerName: 'Later B' },
+    ownAgentMember('elsewhere', 'Helper', 'worldbase-c'),
+    agent,
+    ownAgentMember('second', 'Helper', 'worldbase-b'),
+    { ...agent, agentName: 'Later', agentIcon: '💻' }
+  )
+  const image = { name: 'chart.png', mimeType: 'image/png', id: 'chart' }
+  const original = {
+    id: 'original', senderPeerId: 'worldbase-b', senderName: 'Helper', kind: 'agent',
+    content: '', attachments: [image], createdAt: '1'
+  }
+  group.messages = [
+    {
+      id: 'reply', senderPeerId: 'worldbase-self', senderName: 'Mac A', kind: 'human', content: 'OK',
+      replyTo: original.id, attachments: [], createdAt: '2', reactions: [{ peerId: 'worldbase-b', active: true }],
+      receipts: [{ peerId: 'worldbase-b' }, { peerId: 'unknown' }]
+    },
+    original,
+    { ...original, content: 'Later message', createdAt: '3', replyTo: 'missing' }
+  ]
+  group.delegations = [{ id: 'task', toAgentMemberId: agent.id, toOwnerPeerId: agent.peerId, createdAt: '4' }]
+  const [first, reply, later, task] = mapOnlineMessages(group, { identity: selfIdentity() }, key => key)
+  assert.equal(first.online.senderMemberId, agent.id)
+  assert.equal(first.speakerIcon, agent.agentIcon)
+  assert.deepEqual(reply.online.reply, { messageId: 'original', author: 'Helper', text: 'chart.png', image })
+  assert.equal(reply.online.reactions[0].name, 'Mac B')
+  assert.deepEqual(reply.online.receipts.map(receipt => receipt.name), ['Mac B', 'unknown'])
+  assert.equal(later.online.reply.text, 'onlineGroups.replyUnavailable')
+  assert.equal(task.speakerIcon, agent.agentIcon)
+  assert.equal(task.blocks[0].ownerName, 'Mac B')
+})
+
 // ---- Discovery that the OS blocks -------------------------------------------------
 
 const REFUSED_SEND = 'send LAN discovery packet: No route to host (os error 65)'

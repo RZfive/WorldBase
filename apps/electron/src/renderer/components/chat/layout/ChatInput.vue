@@ -1204,6 +1204,7 @@ onUnmounted(() => {
             </div></UiFloatingSurface>
             </Teleport>
           </div>
+          <slot name="execution-controls">
           <!-- Plan mode: readable text pill (design v1.7) -->
           <div v-if="!props.isGroupConversation" class="tooltip-container">
             <UiButton variant="ghost" size="row"
@@ -1251,6 +1252,7 @@ onUnmounted(() => {
             </UiButton>
             <span class="tooltip-text">{{ props.authMode === 'strict' ? $t('chatUi.strictAuthTooltip') : $t('chatUi.autoAuthTooltip') }}</span>
           </div>
+          </slot>
           <!-- In an online group this also names people: whoever is @-named
                sees it in the chat list. -->
           <template v-if="props.isGroupConversation && props.selectedGroupId">

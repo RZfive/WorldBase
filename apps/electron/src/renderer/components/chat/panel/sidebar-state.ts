@@ -2,6 +2,8 @@ import { computed, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 import { resolveRoomAddress, ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
+import { botWorkspaceId } from '../../../../shared/bot-workspace.js'
+import { isBotRunning } from './bot-settings'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import { ONLINE_GROUP_EVERYONE_TOKENS, onlineGroupAgentNamings } from '../../../../shared/online-group-mentions'
 import {
@@ -200,10 +202,13 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
 
   function formatGoalSubtitle (goal: LongTermGoalDefinition): string {
     if (goal.status === 'paused') return t('chatUi.longTermGoalPaused')
+    if (goal.status === 'completed') return t('chatUi.longTermGoalCompleted')
+    if (goal.status === 'archived') return t('chatUi.longTermGoalArchived')
     if (goal.openInterventions.length > 0) {
       return t('chatUi.goalSidebarNeedsInput', { count: goal.openInterventions.length })
     }
-    if (goal.lastRunStatus === 'running') {
+    if (goal.lastRunStatus === 'failed') return t('chatUi.executionFailed')
+    if (isBotRunning(goal)) {
       return goal.currentPhase || t('chatUi.longTermGoalRunning')
     }
     const nextRun = goal.nextRunAt
@@ -221,9 +226,9 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   })
   const longTermGoalSidebarItems = computed<SidebarLongTermGoalItem[]>(() => {
     return longTermGoals.value.map((goal) => {
-      const needsUserInput = goal.openInterventions.some(item => item.status === 'open')
-      const isPausedGoal = goal.status === 'paused'
-      const isRunningGoal = !isPausedGoal && goal.lastRunStatus === 'running'
+      const pendingAuthCount = getPendingAuthCount(botWorkspaceId(goal.id)) + goal.openInterventions.filter(item => item.status === 'open').length
+      const needsUserInput = pendingAuthCount > 0
+      const isRunningGoal = isBotRunning(goal)
       return {
         id: goal.id,
         title: goal.title,
@@ -235,12 +240,12 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
           goal.gapSummary,
           goal.currentPhase
         ]),
-        icon: isPausedGoal ? 'Ⅱ' : needsUserInput ? '▲' : isRunningGoal ? '⏳' : '◎',
+        icon: 'svg:bot',
         status: goal.status,
         isRunning: isRunningGoal,
         needsUserInput,
         isStreaming: isRunningGoal,
-        pendingAuthCount: needsUserInput ? goal.openInterventions.length : 0,
+        pendingAuthCount,
         unreadCount: needsUserInput ? 1 : 0,
         isActive: selectedLongTermGoalId.value === goal.id
       }
@@ -310,13 +315,13 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   })
 
   const currentContextLabel = computed(() => {
-    if (currentLongTermGoal.value) return `◎ ${currentLongTermGoal.value.title}`
+    if (currentLongTermGoal.value) return currentLongTermGoal.value.title
     if (currentGroupDefinition.value) return `${getGroupIcon(currentGroupDefinition.value)} ${currentGroupDefinition.value.name}`
     if (currentAgentDefinition.value) return `${getAgentIcon(currentAgentDefinition.value)} ${currentAgentDefinition.value.name}`
     return `💬 ${t('chatUi.newConversation')}`
   })
   const currentAssistantIcon = computed(() => {
-    if (currentLongTermGoal.value) return '◎'
+    if (currentLongTermGoal.value) return 'svg:bot'
     if (currentGroupDefinition.value) return getGroupIcon(currentGroupDefinition.value)
     if (currentAgentDefinition.value) return getAgentIcon(currentAgentDefinition.value)
     return '🤖'
@@ -348,8 +353,10 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
   const currentContextDetail = computed(() => {
     if (currentLongTermGoal.value) {
       if (currentLongTermGoal.value.status === 'paused') return t('chatUi.longTermGoalPaused')
+      if (currentLongTermGoal.value.status === 'completed') return t('chatUi.longTermGoalCompleted')
+      if (currentLongTermGoal.value.status === 'archived') return t('chatUi.longTermGoalArchived')
       if (currentLongTermGoal.value.openInterventions.length > 0) return t('chatUi.longTermGoalNeedsInput')
-      if (currentLongTermGoal.value.lastRunStatus === 'running') return t('chatUi.longTermGoalRunning')
+      if (isBotRunning(currentLongTermGoal.value)) return t('chatUi.longTermGoalRunning')
       return currentLongTermGoal.value.nextRunAt
         ? t('chatUi.longTermGoalReady')
         : (currentLongTermGoal.value.progressSummary || t('chatUi.longTermGoalAutoAdvancing'))

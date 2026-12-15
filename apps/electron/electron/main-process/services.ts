@@ -29,7 +29,9 @@ import { ChannelBindingStore } from '../../src/main/im/channel-binding-store.js'
 import { ImGatewayService } from '../../src/main/im/im-gateway-service.js'
 import { DocumentStore } from '../../src/main/document-workbench/document-store.js'
 import { MCPService, type MCPServerSnapshot, type MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
-import { ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-service.js'
+import { isBotTask, ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-service.js'
+import { createBotCapabilities } from '../../src/main/long-term-goals/bot-capabilities.js'
+import { botWorkspaceId, isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
 import { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-store.js'
 import { DailySuggestionService, type SuggestionProjectContext } from '../../src/main/suggestions/daily-suggestion-service.js'
@@ -55,7 +57,7 @@ import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selec
 
 import { generateImGatewayReply } from './ai/im-replies.js'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './ai/rust-ask-user-contract.js'
-import { broadcastToAppWindows, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
+import { broadcastToAppWindows, buildWebCapabilityPolicySection, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
 import { migrateUserDataForRename } from './user-data-migration.js'
 import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
 import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
@@ -938,8 +940,10 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
     const projectId = typeof request.payload.projectId === 'string' ? request.payload.projectId : ''
     if (!projectId) throw new Error('open_project_app requires projectId')
     const mode = request.payload.mode === 'window' ? 'window' : 'embed'
-    if (win.isMinimized()) win.restore()
-    win.focus()
+    if (!isBotWorkspaceId(request.conversationId)) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
     win.webContents.send('project:openInShell', {
       projectId,
       mode,
@@ -1012,8 +1016,10 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
       payload.conversationId = ownerConversationId
       if (terminalSession.cwd) payload.cwd = terminalSession.cwd
     }
-    if (win.isMinimized()) win.restore()
-    win.focus()
+    if (!isBotWorkspaceId(request.conversationId)) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
     win.webContents.send('workspace:openTab', {
       kind,
       ...(Object.keys(payload).length > 0 ? { payload } : {}),
@@ -1054,9 +1060,10 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
       if (!controlRequest.tabId && !controlRequest.kind) {
         throw new Error(`manage_workspace_tabs ${action} requires tabId or kind`)
       }
-      // Switching/closing is user-visible; bring the shell up like open_workspace_tab.
-      if (win.isMinimized()) win.restore()
-      win.focus()
+      if (!isBotWorkspaceId(request.conversationId)) {
+        if (win.isMinimized()) win.restore()
+        win.focus()
+      }
     }
     return await requestWorkspaceTabControlFromRenderer(controlRequest) as unknown as JsonRpcResult
   }
@@ -1081,7 +1088,7 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
     if (!artifactId || !filePath || !draftPath) {
       throw new Error('document.draftStaged requires artifactId, filePath and draftPath')
     }
-    if (win.isMinimized()) win.restore()
+    if (!isBotWorkspaceId(request.conversationId) && win.isMinimized()) win.restore()
     win.webContents.send('workspace:documentDraft', { ...request.payload, conversationId: request.conversationId })
     return { success: true }
   }
@@ -1199,9 +1206,7 @@ export function mirrorDocumentArtifact (artifact: { id: string } & Record<string
 
 
 /**
- * Refresh the scheduler overlay from the Rust store. All scheduled tasks now
- * execute on the Rust run_loop; the Electron service only mirrors them for
- * listing and report history.
+ * Mirror ordinary Rust automations for listing and report history.
  */
 export async function refreshRustScheduledTasks (): Promise<void> {
   const client = mainState.rustHarness
@@ -1217,20 +1222,16 @@ export async function refreshRustScheduledTasks (): Promise<void> {
 }
 
 /**
- * One-shot migration: push every task from the legacy JSON store into the
- * Rust scheduler store, preserving IDs, hidden flags, provider/model pinning
- * and next-run deadlines. The JSON file stays in place as the run-report
- * (执行日志) store — only tasks move to Rust — and its task list is emptied
- * after a fully successful push so the migration is one-shot and a partial
- * failure can be retried.
+ * Migrate only ordinary automations. The JSON store retains Bot jobs and
+ * report history. The Rust scheduler retires older Bot copies on first tick.
  */
 export async function migrateScheduledTasksToRust (): Promise<void> {
   const client = mainState.rustHarness
   const store = mainState.scheduledTaskStore
   if (!client || !store) return
-  const legacyTasks = store.getTasks()
+  const legacyTasks = store.getTasks().filter(task => !isBotTask(task))
   if (legacyTasks.length === 0) return
-  let migrated = 0
+  const migrated = new Set<string>()
   for (const task of legacyTasks) {
     try {
       await client.call('schedule.create', {
@@ -1251,23 +1252,20 @@ export async function migrateScheduledTasksToRust (): Promise<void> {
         retryPolicy: task.retryPolicy,
         nextRunAt: task.nextRunAt || null
       })
-      migrated += 1
+      migrated.add(task.id)
     } catch (error) {
       console.warn(`[main:scheduler] Migration failed for task ${task.id}:`, (error as Error).message)
     }
   }
-  if (migrated === legacyTasks.length) {
-    await refreshRustScheduledTasks()
-    // Keep the report history (执行日志) in this file; only the task list
-    // moves to Rust. Emptying the task list makes re-migration a no-op.
+  if (migrated.size) {
     try {
-      store.saveTasks([])
-      mainState.scheduledTaskService?.clearLocalTasks()
+      mainState.scheduledTaskService?.clearMigratedTasks(migrated)
     } catch (error) {
       console.warn('[main:scheduler] Failed to retire legacy task list:', error)
     }
-  } else {
-    console.warn(`[main:scheduler] Schedule migration incomplete: ${migrated}/${legacyTasks.length}`)
+  }
+  if (migrated.size !== legacyTasks.length) {
+    console.warn(`[main:scheduler] Schedule migration incomplete: ${migrated.size}/${legacyTasks.length}`)
   }
 }
 
@@ -1326,7 +1324,7 @@ export async function recoverMigratedScheduledTaskReports (): Promise<void> {
   try {
     const added = store.mergeReports(recovered)
     if (added > 0) {
-      service.start()
+      service.reloadReports()
       console.log(`[main:scheduler] Recovered ${added} run reports from migration backups`)
     }
   } catch (error) {
@@ -1341,7 +1339,6 @@ const LONG_TERM_GOAL_TITLE_MARKER_PATTERN = /^\[LongTermGoal(Review)?\]/
 
 function normalizeRustScheduleTask (task: Record<string, unknown>): ScheduledTaskDefinition {
   const schedule = (task.schedule && typeof task.schedule === 'object' ? task.schedule : {}) as Record<string, unknown>
-  const scheduleKind = String(schedule.kind || 'cron')
   const title = String(task.title || '')
   return {
     id: String(task.id || ''),
@@ -1368,21 +1365,6 @@ function normalizeRustScheduleTask (task: Record<string, unknown>): ScheduledTas
     lastReportId: typeof task.lastReportId === 'string' ? task.lastReportId : null
   }
 }
-
-
-
-/**
- * Retire the Node scheduler timers. After the JSON → Rust migration every
- * task executes on the Rust run_loop; keeping Node timers would double-run.
- * The service instance stays alive for report persistence and UI reads.
- */
-function scheduledTaskServiceRetireNodeLoop (): void {
-  const service = mainState.scheduledTaskService as unknown as {
-    retireNodeLoop?: () => void
-  } | null
-  service?.retireNodeLoop?.()
-}
-
 
 async function handleRustPermissionRequest (request: RustPermissionRequest): Promise<boolean> {
   const win = getActiveAiRequestWindow()
@@ -1431,11 +1413,30 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
       })
     } catch {
       finish(false)
+      return
+    }
+    if (isBotWorkspaceId(request.conversationId) && !win.isFocused() &&
+      mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
+      const bot = mainState.longTermGoalService?.getGoal(request.conversationId.slice('bot:'.length))
+      if (bot?.scheduleTaskId) {
+        // Keep arguments on the in-app approval card, off the lock screen.
+        try {
+          showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), request.toolName, () => {
+            if (settled) return
+            focusMainWindow(win)
+            const report = mainState.scheduledTaskService?.listAllReports()
+              .find(item => item.taskId === bot.scheduleTaskId && item.status === 'running')
+            if (report) win.webContents.send('scheduler:reportRequested', report)
+          })
+        } catch (error) {
+          console.warn('[bot] Could not display permission notification:', error)
+        }
+      }
     }
   })
 }
 
-export async function initializeServices (): Promise<void> {
+export async function initializeServices (rendererReady?: Promise<void>): Promise<void> {
   await migrateUserDataForRename()
 
   const projectsDir = getProjectsDir()
@@ -1701,39 +1702,51 @@ export async function initializeServices (): Promise<void> {
     }
   })
 
+  let reconcileQueued = false
   mainState.scheduledTaskService = new ScheduledTaskService({
     store: mainState.scheduledTaskStore,
     aiEngine: mainState.rustHarnessEngine!,
-    resolveAiEngine: getSelectedExecutionEngine,
+    // Missed Bot occurrences are restored during bootstrap. The window must
+    // have loaded its approval and page listeners before tools can run.
+    resolveAiEngine: async () => {
+      await rendererReady
+      return getSelectedExecutionEngine()
+    },
     skillStore: mainState.skillStore!,
     getMainWindow: () => mainState.mainWindow,
     resolveProviderConfig: (task) => resolveProviderConfig(task?.providerId || undefined, task?.modelId || undefined),
     getNotificationPreference: () => mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete ?? true,
     resolveTaskPrompt: (task) => mainState.longTermGoalService?.resolveScheduledTaskPrompt(task),
-    resolveTaskOptions: (task) => mainState.longTermGoalService?.resolveScheduledTaskOptions(task),
+    resolveTaskOptions: (task, signal) => mainState.longTermGoalService?.resolveScheduledTaskOptions(task, signal),
+    resolveTaskGroup: task => mainState.longTermGoalService?.listGoals()
+      .find(goal => goal.scheduleTaskId === task.id || goal.reviewScheduleTaskId === task.id)?.id,
+    resolveBotForNotification: goalId => mainState.longTermGoalService?.getGoal(goalId),
     shouldNotifyReport: (report) => mainState.longTermGoalService?.shouldNotifyScheduledReport(report),
     onTasksChanged: (tasks: ScheduledTaskDefinition[]) => {
       broadcastToAppWindows('scheduler:tasksChanged', JSON.parse(JSON.stringify(tasks)))
     },
     onReportsChanged: (reports: ScheduledTaskRunReport[]) => {
       broadcastToAppWindows('scheduler:reportsChanged', JSON.parse(JSON.stringify(reports)))
-      setTimeout(() => {
+      // Reconcile after terminal state is persisted and before another due
+      // timer can start a run against the previous goal plan.
+      if (reconcileQueued) return
+      reconcileQueued = true
+      queueMicrotask(() => {
+        reconcileQueued = false
         mainState.longTermGoalService?.reconcileScheduledReports(mainState.scheduledTaskService?.listAllReports() || [])
-      }, 0)
+      })
     },
     onReportNotificationClick: (report: ScheduledTaskRunReport) => {
       broadcastToAppWindows('scheduler:reportRequested', JSON.parse(JSON.stringify(report)))
     }
   })
   aiEngineServices.scheduledTaskService = mainState.scheduledTaskService
+  mainState.scheduledTaskService.retireNodeLoop()
   mainState.scheduledTaskService.start()
   void (async () => {
-    // One-shot JSON → Rust migration, then overlay refresh. The Node timers
-    // are retired afterwards: Rust's run_loop is the only executor.
     try {
       await migrateScheduledTasksToRust()
     } finally {
-      scheduledTaskServiceRetireNodeLoop()
       await refreshRustScheduledTasks()
       // Restore run reports discarded by the earlier rename-based migration.
       await recoverMigratedScheduledTaskReports()
@@ -1742,6 +1755,12 @@ export async function initializeServices (): Promise<void> {
 
   mainState.longTermGoalService = new LongTermGoalService({
     store: mainState.longTermGoalStore,
+    buildBotCapabilities: createBotCapabilities({
+      registry: mainState.localAgentRegistry,
+      userDataPath,
+      webPolicy: buildWebCapabilityPolicySection()
+    }),
+    releaseBotSessions: id => mainState.localAgentRegistry?.releaseRoomSessionsWhenIdle(botWorkspaceId(id)),
     scheduledTaskService: mainState.scheduledTaskService,
     aiEngine: mainState.rustHarnessEngine!,
     resolveAiEngine: getSelectedExecutionEngine,
@@ -1818,6 +1837,7 @@ export async function initializeServices (): Promise<void> {
   // Rust owns project process state; there is no TS gateway fallback.
   try {
     await startSelectedRustHarness()
+    await refreshRustScheduledTasks()
     console.log('[main] Rust project gateway health checks started')
   } catch (error) {
     console.error('[main] Rust harness is unavailable; project recovery is disabled:', error)

@@ -3,7 +3,7 @@ import { ChatHistoryStorage } from './chat-history-storage.js'
 
 const port = parentPort!
 const store = new ChatHistoryStorage(workerData.userDataPath)
-const methods = new Set(['list', 'get', 'save', 'updateMetadata', 'rename', 'delete'])
+const methods = new Set(['list', 'get', 'storageDetails', 'save', 'updateMetadata', 'rename', 'delete'])
 port.on('message', ({ id, method, args }) => {
   try {
     if (method === 'close') {

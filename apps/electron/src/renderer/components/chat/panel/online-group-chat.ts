@@ -10,11 +10,11 @@ import type {
   OnlineGroupMessage,
   OnlineGroupState
 } from '../../../../shared/online-group-types.js'
-import { createContentBlock } from './message-blocks'
 import { getMessageReplyText } from '../message-utils'
 import {
   applyOnlineGroupCatalogState,
   onlineGroupCatalog,
+  readOnlineGroupCatalog,
   rawOnlineGroupId
 } from './online-group-catalog'
 import type {
@@ -33,6 +33,7 @@ interface OnlineGroupChatOptions {
   pendingFiles: Ref<PendingAttachment[]>
   uploadFeedback: Ref<string>
   currentConversationId: Ref<string | null>
+  navigationVersion?: Ref<number>
   selectedGroupId: Ref<string>
   currentGroupDefinition: ComputedRef<AgentGroupDefinition | null>
   availableAgents: Ref<AgentDefinition[]>
@@ -96,21 +97,43 @@ function mapOnlineMessages (
   t: ComposerTranslation
 ): ChatMessage[] {
   const selfPeerId = state.identity.instanceId
-  const representedDelegations = new Set(group.messages.flatMap(message => (
-    message.delegationId ? [message.delegationId] : []
-  )))
+  // Index the snapshot once. Preserve the first match when peers share an
+  // agent name or a sync temporarily supplies duplicate rows.
+  type Member = OnlineGroup['members'][number]
+  const membersById = new Map<string, Member>()
+  const humansByPeer = new Map<string, Member>()
+  const agentsByPeer = new Map<string, Map<string, Member>>()
+  for (const member of group.members) {
+    if (!membersById.has(member.id)) membersById.set(member.id, member)
+    if (member.kind === 'human') {
+      if (!humansByPeer.has(member.peerId)) humansByPeer.set(member.peerId, member)
+    } else if (member.kind === 'agent') {
+      let agents = agentsByPeer.get(member.peerId)
+      if (!agents) {
+        agents = new Map()
+        agentsByPeer.set(member.peerId, agents)
+      }
+      const name = member.agentName || member.role
+      if (!agents.has(name)) agents.set(name, member)
+    }
+  }
+  const messagesById = new Map<string, OnlineGroupMessage>()
+  const representedDelegations = new Set<string>()
+  for (const message of group.messages) {
+    if (!messagesById.has(message.id)) messagesById.set(message.id, message)
+    if (message.delegationId) representedDelegations.add(message.delegationId)
+  }
   const messageEntries = group.messages.map(message => {
-    const human = group.members.find(member => member.kind === 'human' && member.peerId === message.senderPeerId)
+    const human = humansByPeer.get(message.senderPeerId)
     const agent = message.kind === 'agent'
-      ? group.members.find(member => (
-          member.kind === 'agent'
-          && member.peerId === message.senderPeerId
-          && (member.agentName || member.role) === message.senderName
-        ))
+      ? agentsByPeer.get(message.senderPeerId)?.get(message.senderName)
       : undefined
+    const original = message.replyTo ? messagesById.get(message.replyTo) : undefined
     const isSelfHuman = message.kind === 'human' && message.senderPeerId === selfPeerId
     const blocks = []
-    if (message.content.trim()) blocks.push({...createContentBlock(message.content), id: `online-content:${message.id}`})
+    if (message.content.trim()) {
+      blocks.push({ id: `online-content:${message.id}`, kind: 'content' as const, content: message.content })
+    }
     for (const attachment of message.attachments) {
       blocks.push({
         id: `online-attachment:${message.id}:${attachment.id}`,
@@ -128,13 +151,18 @@ function mapOnlineMessages (
           groupId: group.id, messageId: message.id, senderPeerId: message.senderPeerId,
           senderMemberId: agent?.id || human?.id,
           selfPeerId,
-          reactions: (message.reactions || []).filter(r => r.active).map(r => ({...r,
-            name: group.members.find(member => member.kind === 'human' && member.peerId === r.peerId)?.peerName || r.peerId})),
-          receipts: isSelfHuman ? (message.receipts || []).map(receipt => ({...receipt,
-            name: group.members.find(member => member.kind === 'human' && member.peerId === receipt.peerId)?.peerName || receipt.peerId})) : [],
-          reply: message.replyTo ? (() => {const original = group.messages.find(item => item.id === message.replyTo);return {
-            messageId: message.replyTo!, author: original?.senderName || '', image: original?.attachments.find(file => /^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml)$/i.test(file.mimeType)), text: original?.content || original?.attachments.map(file=>file.name).join(', ') || t('onlineGroups.replyUnavailable')
-          }})() : undefined,
+          reactions: (message.reactions || []).filter(r => r.active).map(r => ({
+            ...r, name: humansByPeer.get(r.peerId)?.peerName || r.peerId
+          })),
+          receipts: isSelfHuman ? (message.receipts || []).map(receipt => ({
+            ...receipt, name: humansByPeer.get(receipt.peerId)?.peerName || receipt.peerId
+          })) : [],
+          reply: message.replyTo ? {
+            messageId: message.replyTo,
+            author: original?.senderName || '',
+            image: original?.attachments.find(file => /^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml)$/i.test(file.mimeType)),
+            text: original?.content || original?.attachments.map(file => file.name).join(', ') || t('onlineGroups.replyUnavailable')
+          } : undefined,
         },
         id: `online:${message.id}`,
         content: message.content,
@@ -153,10 +181,8 @@ function mapOnlineMessages (
   })
   const delegationEntries = group.delegations.flatMap(delegation => {
     if (delegation.status === 'completed' && representedDelegations.has(delegation.id)) return []
-    const target = group.members.find(member => member.id === delegation.toAgentMemberId)
-    const owner = group.members.find(member => (
-      member.kind === 'human' && member.peerId === delegation.toOwnerPeerId
-    ))
+    const target = membersById.get(delegation.toAgentMemberId)
+    const owner = humansByPeer.get(delegation.toOwnerPeerId)
     return [{
       at: delegation.createdAt,
       message: {
@@ -202,7 +228,7 @@ function messageSignature (messages: ChatMessage[]): string {
       ? message.content
       : message.content.map(part => part.text || '').join('')
     const blockKinds = (message.blocks || []).map(blockSignature).join(',')
-    return `${message.id || ''}:${text.length}:${blockKinds}:${message.modelLabel || ''}:${message.speakerName || ''}:${message.speakerIcon || ''}:${JSON.stringify(message.online || {})}`
+    return `${message.id || ''}:${text}:${blockKinds}:${message.modelLabel || ''}:${message.speakerName || ''}:${message.speakerIcon || ''}:${JSON.stringify(message.online || {})}`
   }).join('|')
 }
 
@@ -228,12 +254,11 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   const onlineReply = ref<{messageId: string; author: string; text: string} | null>(null)
   const sending = ref(false)
   const busy = ref(false)
-  const refreshing = ref(false)
+  let activeRefresh: Promise<void> | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let changeCleanup: (() => void) | null = null
   let refreshScheduled: ReturnType<typeof setTimeout> | null = null
   let lastMessageSignature = ''
-  let lastAppliedGroupId = ''
 
   const activeOnlineGroupId = computed(() => (
     currentGroupDefinition.value?.online?.groupId
@@ -262,18 +287,22 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     ))
   })
 
-  // Installed CLI platforms (Codex, Claude Code, OpenCode), read when an
-  // online group opens and again whenever the "add agent" dialog opens:
-  // whether one is installed changes while the app runs.
+  // Installed platforms belong to this machine. Probe once across rooms and
+  // check again when opening the "add agent" dialog.
   const localCliProfiles = ref<LocalAgentProfile[]>([])
   const localCliChecked = ref(false)
+  let checkingCli = false
 
   async function refreshLocalCliProfiles (): Promise<void> {
+    if (checkingCli) return
+    checkingCli = true
     try {
       localCliProfiles.value = await api.discoverLocalAgents()
       localCliChecked.value = true
     } catch {
       // The dialog offers no CLI platforms until the next check.
+    } finally {
+      checkingCli = false
     }
   }
 
@@ -315,13 +344,17 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
       }
     }
     const entries = Object.values(outbox.value).filter(entry => entry.groupId === group.id)
-    const persisted=group.messages.map(message=>{
-      const local=entries.find(entry=>entry.message.id===message.id)
-      return message.receipts || !local ? message : {...message,receipts:local.message.receipts}
-    })
-    const combined = {...group, messages:[...persisted, ...entries.filter(entry => !group.messages.some(m=>m.id===entry.message.id)).map(entry=>entry.message)]}
+    let combined = group
+    if (entries.length) {
+      const persisted = group.messages.map(message => {
+        const local = entries.find(entry => entry.message.id === message.id)
+        return message.receipts || !local ? message : { ...message, receipts: local.message.receipts }
+      })
+      const unsaved = entries.filter(entry => !group.messages.some(message => message.id === entry.message.id))
+      combined = { ...group, messages: [...persisted, ...unsaved.map(entry => entry.message)] }
+    }
     const mapped = mapOnlineMessages(combined, state, t)
-    for (const message of mapped) {
+    for (const message of entries.length ? mapped : []) {
       const local = message.online && entries.find(entry=>entry.message.id===message.online!.messageId)
       if (!local || !message.online) continue
       message.online.error = local.error
@@ -330,8 +363,9 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
       }
     }
     const signature = `${group.id}:${messageSignature(mapped)}`
-    if (signature !== lastMessageSignature || lastAppliedGroupId !== group.id) {
-      messages.value = mapped; lastMessageSignature = signature; lastAppliedGroupId = group.id
+    if (signature !== lastMessageSignature) {
+      messages.value = mapped
+      lastMessageSignature = signature
     }
   }
 
@@ -358,7 +392,6 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
       const result = await api.setOnlineGroupMessageReaction(online.groupId, online.messageId, payload.emoji, payload.active)
       if (!result.ok) throw new Error('Reaction was not saved')
       await refreshCatalog()
-      renderActive()
     } catch (error) {
       uploadFeedback.value = t('onlineGroups.reactionFailed')
     } finally { reactionInFlight.delete(key) }
@@ -374,25 +407,13 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
   }
 
   async function refreshActiveOnlineGroup (): Promise<void> {
-    if (refreshing.value || !isOnlineGroupConversation.value) return
-    const conversationId = currentConversationId.value
-    const groupId = activeOnlineGroupId.value
-    if (!conversationId || !groupId) return
-    refreshing.value = true
-    try {
-      // Refresh the whole LAN snapshot so member presence and discovery state
-      // stay live together with the active group timeline.
-      const state = await api.getOnlineGroupState()
-      applyState(state)
-      const group = state.groups.find(item => item.id === groupId)
-      if (currentConversationId.value !== conversationId || activeOnlineGroupId.value !== groupId) return
-      if (!group) return
-      renderGroup(group, state)
-    } catch {
-      // Keep the last rendered group snapshot while the harness reconnects.
-    } finally {
-      refreshing.value = false
-    }
+    if (!currentConversationId.value || !activeOnlineGroupId.value) return
+    // Only polling waits for a pending read. Switching rooms or committing a
+    // change always starts a fresh read, even while the old room is slow.
+    const request = refreshCatalog()
+    activeRefresh = request
+    await request
+    if (activeRefresh === request) activeRefresh = null
   }
 
   function scheduleRefresh (): void {
@@ -403,53 +424,58 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
     }, 120)
   }
 
-  async function refreshCatalog (): Promise<void> {
-    try {
-      const state = await api.getOnlineGroupState()
-      applyState(state)
-    } catch {
-      /* retain the last known catalog */
-    }
+  function refreshCatalog (): Promise<void> {
+    return readOnlineGroupCatalog(availableAgentGroups)
   }
 
   function stopPolling (): void {
     if (pollTimer) clearInterval(pollTimer)
     pollTimer = null
+    if (refreshScheduled) clearTimeout(refreshScheduled)
+    refreshScheduled = null
   }
 
   function startPolling (): void {
     stopPolling()
     if (!isOnlineGroupConversation.value) return
     pollTimer = setInterval(() => {
-      void refreshActiveOnlineGroup()
+      if (!activeRefresh) void refreshActiveOnlineGroup()
     }, 3500)
   }
 
   watch(
-    [activeOnlineGroupId, currentConversationId],
-    ([groupId, conversationId], [previousGroupId]) => {
+    [activeOnlineGroupId, currentConversationId, activeOnlineGroup, () => options.navigationVersion?.value],
+    ([groupId, conversationId, group, version], [previousGroupId, previousConversationId, , previousVersion]) => {
       if (!groupId || !conversationId) {
         stopPolling()
-        lastMessageSignature = ''
-        lastAppliedGroupId = ''
         return
       }
-      if (groupId !== previousGroupId) {
-        // Whether a CLI platform is installed changes while the app runs.
-        void refreshLocalCliProfiles()
+      // Navigation can leave and return to the same room in one Vue tick.
+      const opening = groupId !== previousGroupId || conversationId !== previousConversationId || version !== previousVersion
+      if (opening) {
         lastMessageSignature = ''
-        lastAppliedGroupId = ''
-        messages.value = []
         onlineReply.value = null
       }
+      // Paint the catalog snapshot in the same Vue update as navigation.
+      // Subsequent snapshots always render the currently selected group.
+      if (group) renderActive()
+      else {
+        messages.value = []
+        lastMessageSignature = ''
+      }
+      if (!opening) return
       void refreshActiveOnlineGroup()
+      if (!localCliChecked.value) void refreshLocalCliProfiles()
       startPolling()
     },
     { immediate: true }
   )
 
   changeCleanup = api.onOnlineGroupsChanged?.((event) => {
-    if (ONLINE_GROUP_CATALOG_ACTIONS.has(event.action)) void refreshCatalog()
+    if (ONLINE_GROUP_CATALOG_ACTIONS.has(event.action)) {
+      void refreshCatalog()
+      return
+    }
     if (!isOnlineGroupConversation.value) return
     if (!event.groupId || event.groupId === activeOnlineGroupId.value) scheduleRefresh()
   }) || null
@@ -479,7 +505,6 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
 
   onBeforeUnmount(() => {
     stopPolling()
-    if (refreshScheduled) clearTimeout(refreshScheduled)
     changeCleanup?.()
     changeCleanup = null
     window.removeEventListener('focus', syncWindowFocus)
@@ -671,6 +696,7 @@ export function createOnlineGroupChatState (options: OnlineGroupChatOptions) {
 
   return {
     onlineReply,
+    applyOnlineGroupSnapshot: applyState,
     replyToOnlineMessage,
     reactToOnlineMessage,
     markOnlineMessagesRead,

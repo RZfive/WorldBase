@@ -1,3 +1,4 @@
+import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
@@ -51,6 +52,41 @@ function buildConversationIndex (messages: ChatMessage[]): Pick<ConversationList
   // Only used to create/update the catalog entry. It is intentionally bounded
   // and never includes screenshots or the full conversation payload.
   return { previewText }
+}
+
+function measureAttachments (messages: ChatMessage[]): ConversationStorageDetails {
+  const details = { messageCount: messages.length, attachmentCount: 0, attachmentBytes: 0 }
+  function include (value: object) {
+    details.attachmentCount++
+    details.attachmentBytes += Buffer.byteLength(JSON.stringify(value))
+  }
+  for (const message of messages) {
+    if (message?.role !== 'user') continue
+    // The composer mirrors images from content into display blocks. Match each
+    // copy once so two intentional uploads of the same image still count twice.
+    const images = new Map<string, number>()
+    function inspect (content: ChatMessage['content'], fromBlock: boolean) {
+      if (!Array.isArray(content)) return
+      for (const part of content) {
+        const url = part?.image_url?.url
+        if (part?.type !== 'image_url' || typeof url !== 'string' || !/^data:image\/[^,]+,./i.test(url)) continue
+        const copies = images.get(url) ?? 0
+        if (!fromBlock) images.set(url, copies + 1)
+        else if (copies) {
+          images.set(url, copies - 1)
+          continue
+        }
+        include(part)
+      }
+    }
+    inspect(message.content, false)
+    if (!Array.isArray(message.blocks)) continue
+    for (const block of message.blocks) {
+      if (block?.kind === 'attachment') include(block)
+      if (block?.kind === 'content') inspect(block.content, true)
+    }
+  }
+  return details
 }
 
 // Legacy rows only carry targetProjectId (the optimization lock). The sidebar's
@@ -312,6 +348,18 @@ export class ChatHistoryStorage {
     if (!fs.existsSync(fp)) return null
     try {
       return this.applyMetadata(JSON.parse(fs.readFileSync(fp, 'utf-8')) as Conversation, this.readMetadata(id))
+    } catch { return null }
+  }
+
+  /** Read only the selected history file, without catalog migration or metadata reconciliation. */
+  storageDetails (id: string): ConversationStorageDetails | null {
+    const file = this.filePath(id)
+    if (file === this.catalogPath) return null
+    try {
+      if (!fs.lstatSync(this.dir).isDirectory() || !fs.lstatSync(file).isFile()) return null
+      const conversation = JSON.parse(fs.readFileSync(file, 'utf8')) as Conversation
+      if (conversation?.id !== id || !Array.isArray(conversation.messages)) return null
+      return measureAttachments(conversation.messages)
     } catch { return null }
   }
 

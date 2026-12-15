@@ -25,8 +25,8 @@ const say = (cn: string, en: string) => zh.value ? cn : en
 const starters = computed(() => studioStarters(zh.value))
 const startModes = computed(() => [
   { id: 'canvas', title: say('新建画布', 'New canvas'), icon: Plus },
-  { id: 'script', title: say('剧本拆镜', 'From script'), icon: ScrollText },
-  { id: 'director', title: say('导演布景', 'Stage a scene'), icon: Clapperboard },
+  { id: 'script', title: say('AI 分镜', 'AI storyboard'), icon: ScrollText },
+  { id: 'director', title: say('AI 导演', 'AI director'), icon: Clapperboard },
   { id: 'edit', title: say('导入剪辑', 'Edit clips'), icon: Scissors },
 ] as const)
 const quickModes = computed(() => [
@@ -39,9 +39,9 @@ const orders = computed(() => ({
 }))
 const kindLabels = computed(() => ({
   empty: say('空白画布', 'Blank canvas'), note: say('创作笔记', 'Notes'), director: say('导演布景', 'Staging'),
-  sequence: say('分镜', 'Storyboard'), image: say('图片', 'Image'), video: say('视频', 'Video'), audio: say('音频', 'Audio'),
+  sequence: say('分镜', 'Storyboard'), timeline: say('剪辑', 'Edit'), image: say('图片', 'Image'), video: say('视频', 'Video'), audio: say('音频', 'Audio'),
 }))
-const icons = { empty: PanelsTopLeft, note: FilePenLine, director: Clapperboard, sequence: GalleryHorizontalEnd, video: Film, audio: AudioLines, image: Image }
+const icons = { empty: PanelsTopLeft, note: FilePenLine, director: Clapperboard, sequence: GalleryHorizontalEnd, timeline: Scissors, video: Film, audio: AudioLines, image: Image }
 
 const prefKey = 'creative-canvas:project-library'
 function readPreferences () {
@@ -90,7 +90,7 @@ function pin (id: string) {
 }
 function launch (action: StudioAction) {
   menu.value = ''
-  if (action.kind === 'canvas' || action.kind === 'director') {
+  if (action.kind === 'canvas' || action.kind === 'director' || action.kind === 'script' || action.kind === 'edit' || action.kind === 'template') {
     samples.value = false
     search.value = ''
     if (root.value) root.value.scrollTop = 0
@@ -141,12 +141,13 @@ const failed = ref<Record<string, string>>({})
 
 <template>
   <section ref="root" class="canvas-libraries" :aria-label="say('项目库', 'Projects')" @scroll="scrolled = ($event.target as HTMLElement).scrollTop > 190">
-    <div class="project-home">
+    <div class="project-home" :class="{ 'has-projects': projects.length }">
       <section class="launchpad">
         <div class="launch-art">
           <img :src="starters[0].image" alt="" draggable="false" fetchpriority="high">
           <div class="launch-content">
             <h1>{{ say('开始创作', 'Start creating') }}</h1>
+            <p v-if="!projects.length">{{ say('给 AI 一个想法，让它帮你拆镜、布景。已有素材可以直接剪辑。', 'Plan shots with AI or bring your own footage straight into the editor.') }}</p>
             <div class="launch-actions">
               <UiButton v-for="mode in startModes" :key="mode.id" variant="custom" :data-start="mode.id" @click="launch({ kind: mode.id })">
                 <component :is="mode.icon" />{{ mode.title }}
@@ -232,16 +233,17 @@ const failed = ref<Record<string, string>>({})
               <time :title="new Date(project.updatedAt).toLocaleString(locale)"><Clock3 />{{ edited(project.updatedAt) }}</time>
             </span>
           </UiButton>
+          <div class="project-shortcuts">
+            <UiButton v-if="project.sequences" variant="ghost" size="xs" :title="say('管理分镜', 'Storyboard')" :aria-label="say('管理分镜', 'Storyboard') + ' · ' + project.title"
+              @click="editProject(project.id, 'board')"><GalleryHorizontalEnd /><span>{{ say('分镜', 'Storyboard') }}</span></UiButton>
+            <UiButton variant="ghost" size="xs" :title="say('打开剪辑', 'Open editor')" :aria-label="say('打开剪辑', 'Open editor') + ' · ' + project.title"
+              @click="editProject(project.id, 'cut')"><Scissors /><span>{{ say('剪辑', 'Edit') }}</span></UiButton>
+          </div>
           <UiPopover :open="menu === project.id" @update:open="menu = $event ? project.id : ''">
             <UiPopoverTrigger as-child>
               <UiButton variant="ghost" size="icon-xs" class="project-more" :aria-label="say('项目操作', 'Project actions') + ' · ' + project.title"><Ellipsis /></UiButton>
             </UiPopoverTrigger>
             <UiPopoverContent align="end" class="studio-home-portal project-menu" :collision-padding="12">
-              <template v-if="project.sequences">
-                <UiButton size="row" variant="ghost" @click="editProject(project.id, 'board')"><GalleryHorizontalEnd />{{ say('管理分镜', 'Storyboard') }}</UiButton>
-                <UiButton size="row" variant="ghost" @click="editProject(project.id, 'cut')"><Scissors />{{ say('进入剪辑', 'Edit sequence') }}</UiButton>
-                <hr>
-              </template>
               <UiButton size="row" variant="ghost" @click="pin(project.id)">
                 <template v-if="prefs.pins.includes(project.id)"><PinOff />{{ say('取消置顶', 'Unpin') }}</template>
                 <template v-else><Pin />{{ say('置顶项目', 'Pin project') }}</template>
@@ -267,6 +269,13 @@ const failed = ref<Record<string, string>>({})
 .launch-art::after { content: ''; background: linear-gradient(95deg, #060d22a6, #10193914 62%, transparent); }
 .launch-content { padding-inline: clamp(26px, 3.6cqw, 58px); }
 .launch-content h1 { font-size: clamp(28px, 2.8cqw, 40px); font-weight: 600; letter-spacing: -.025em; line-height: 1.3; margin: 0 0 clamp(20px, 2.2cqw, 32px); }
+.launch-content p { font-size: 13px; line-height: 1.6; color: #edf1fc; margin: -12px 0 22px; text-shadow: 0 1px 5px #020612a8; }
+@container library (min-width: 701px) {
+  .has-projects .launch-art { height: clamp(144px, 13cqw, 190px); }
+  .has-projects .launch-content h1 { font-size: 25px; margin-bottom: 16px; }
+  .has-projects .quick-launch { padding-block: 4px; }
+  .has-projects .project-toolbar { padding-block: 22px 14px; }
+}
 .launch-actions { display: flex; align-items: center; gap: 10px; }
 .launch-actions button, .featured-sample, .starter-overlay { display: flex; align-items: center; justify-content: center; gap: 8px; height: 39px; padding: 0 clamp(12px, 1.4cqw, 22px); border-radius: 9px; color: #fff; font-size: 13px; font-weight: 550; background: #ffffff17; box-shadow: inset 0 0 0 1px #fff3; backdrop-filter: blur(12px); white-space: nowrap; transition: background .15s, transform .15s; }
 .launch-actions button:first-child { color: #151723; background: #fff; font-weight: 650; }
@@ -330,18 +339,22 @@ const failed = ref<Record<string, string>>({})
   .project-placeholder small { display: none; }
   .shot-total { bottom: 6px; left: 6px; }
 }
-.project-name { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 570; font-size: 14px; margin: 12px 32px 3px 0; }
+.project-name { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 570; font-size: 14px; margin: 12px 88px 3px 0; }
 .project-name svg { display: inline; vertical-align: -2px; width: 14px; height: 14px; margin-right: 5px; color: var(--ui-accent-ink); }
 .project-meta, .project-meta time { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ui-muted); }
 .project-meta time { gap: 5px; }
 .project-meta > span:after { display: inline-block; margin-left: 8px; content: '·'; }
 .project-meta svg { display: none; }
-.project-more { position: absolute; bottom: 16px; right: -3px; }
+.project-shortcuts { display: flex; gap: 2px; position: absolute; bottom: 18px; right: 26px; }
+.project-shortcuts button { width: 28px; height: 28px; padding: 0; color: var(--ui-muted); }
+.project-shortcuts button:hover { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
+.project-shortcuts span { display: none; }
+.project-more { position: absolute; bottom: 18px; right: -3px; }
 .project-more svg { width: 18px; height: 18px; }
 .project-list.rows { display: block; }
 .rows .project-item { border-radius: 9px; }
 .rows .project-item:hover { background: var(--ui-surface); }
-.rows .project-open { display: grid; grid-template-columns: 88px minmax(0,1fr) auto; align-items: center; gap: 18px; padding: 10px 58px 10px 10px; border-bottom: 1px solid var(--ui-stroke); }
+.rows .project-open { display: grid; grid-template-columns: 88px minmax(0,1fr) auto; align-items: center; gap: 18px; padding: 10px 114px 10px 10px; border-bottom: 1px solid var(--ui-stroke); }
 .rows .project-name { margin: 0; }
 .rows .project-cover { border-radius: 6px; }
 .rows .project-meta { gap: 26px; }
@@ -350,6 +363,12 @@ const failed = ref<Record<string, string>>({})
 .rows .shot-total, .rows .project-meta > span:after, .rows .project-placeholder small { display: none; }
 .rows .project-placeholder svg { width: 21px; height: 21px; }
 .rows .project-more { top: calc(50% - 14px); right: 8px; }
+.rows .project-shortcuts { top: calc(50% - 14px); bottom: auto; right: 40px; }
+@container library (min-width: 850px) {
+  .rows .project-open { padding-right: 250px; }
+  .rows .project-shortcuts button { width: auto; padding-inline: 8px; }
+  .rows .project-shortcuts span { display: inline; }
+}
 .no-match { display: grid; justify-items: center; align-content: center; gap: 14px; padding-block: 64px; color: var(--ui-muted); }
 @media (prefers-reduced-motion: no-preference) {
   .starter:hover img, .project-open:hover img { transform: scale(1.035); }
@@ -364,6 +383,7 @@ const failed = ref<Record<string, string>>({})
   .quick-launch button { gap: 9px; padding-inline: 12px; }
 }
 @container library (max-width: 700px) {
+  .launch-content p { display: none; }
   .launch-art { height: 208px; }
   .launch-actions { display: grid; grid-template-columns: repeat(2,auto); }
   .launch-content h1 { margin-bottom: 13px; font-size: 24px; }
@@ -389,7 +409,14 @@ const failed = ref<Record<string, string>>({})
   .starter-grid { grid-template-columns: 1fr; }
   .project-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .project-meta { gap: 4px; font-size: 11px; flex-wrap: wrap; }
-  .rows .project-open { grid-template-columns: 72px minmax(0,1fr); gap: 10px; padding-right: 40px; }
+  .rows .project-open { grid-template-columns: 60px minmax(0,1fr); gap: 10px; padding-right: 102px; }
   .rows .project-meta { display: none; }
+}
+@container library (max-width: 475px) {
+  .project-list:not(.rows) { grid-template-columns: 1fr; }
+  .project-tools { flex-wrap: nowrap; }
+  .studio-search { min-width: 0; }
+  .project-toolbar { padding-block: 12px; }
+  .quick-launch strong { white-space: normal; font-size: 12px; }
 }
 </style>

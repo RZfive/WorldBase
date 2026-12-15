@@ -1,4 +1,5 @@
 <script lang="ts">
+import type { Renderer } from 'pixi.js'
 import type {
   CanvasEdge,
   CanvasKind,
@@ -20,6 +21,21 @@ export interface Point {
 interface MediaSize {
   width: number
   height: number
+}
+
+// The host can expand while Pixi initializes asynchronously. Check the
+// actual drawing buffer against the current layout on the first frame too.
+export function syncCanvasRendererSize (
+  renderer: Pick<Renderer, 'canvas' | 'resolution' | 'resize'>,
+  { width, height }: MediaSize,
+  dpr: number,
+): void {
+  if (width < 1 || height < 1) return
+  if (renderer.canvas.width !== Math.round(width * dpr) ||
+      renderer.canvas.height !== Math.round(height * dpr) ||
+      renderer.resolution !== dpr) {
+    renderer.resize(width, height, dpr)
+  }
 }
 
 export interface NodeRect extends MediaSize {
@@ -542,7 +558,7 @@ export function imageSourceForNode (node: CanvasNode, fullResolution = false): s
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js'
-import { Hand, Keyboard, Minus, MousePointer2, Plus, Scan, X } from '@lucide/vue'
+import { GripVertical, Hand, Keyboard, Minus, MousePointer2, Plus, Scan, X } from '@lucide/vue'
 import { useCanvasHost } from '../host-ui'
 import { productionCaption, productionPreviews } from '../production-preview'
 import type { DraftPreview, ProductionPreview } from '../production-preview'
@@ -553,6 +569,7 @@ const props = defineProps<{
   edges: CanvasEdge[]
   selectedId: string | null
   selectedIds: string[]
+  dragToEditor?: (event: PointerEvent | null, drop?: boolean) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -598,11 +615,14 @@ const relationNames: Record<string, string> = {
 }
 function relationLabel (edge: CanvasEdge) {
   const shot = edge.role === 'sequence' && production.value.shotNumbers.get(edge.id)
+  const target = shot && production.value.cards.get(edge.to)
+  if (target && target.kind === 'sequence' && target.timeline) return (isZh.value ? '剪辑 ' : 'Clip ') + String(shot).padStart(2, '0')
   if (shot) return (isZh.value ? '分镜 ' : 'Shot ') + String(shot).padStart(2, '0')
   return (isZh.value && relationNames[edge.role]) || edge.role.replace(/[-_]+/g, ' ')
 }
 
-function openHint (kind: CanvasKind) {
+function openHint ({ kind, timeline }: CanvasNode) {
+  if (timeline) return isZh.value ? '双击打开剪辑' : 'Double-click to edit'
   if (kind === 'director') return isZh.value ? '双击布景' : 'Double-click to stage'
   if (kind === 'sequence') return isZh.value ? '双击管理分镜' : 'Double-click to edit'
   return ''
@@ -759,7 +779,6 @@ let pixiSelection: Graphics | null = null
 let pixiActive = false
 let pixiStarting = false
 let pixiFailed = false
-let pixiSize = { width: 0, height: 0, dpr: 0 }
 const pixiNodeViews = new Map<string, PixiNodeView>()
 const pixiEdgeViews = new Map<string, PixiEdgeView>()
 const pixiTextures = new Map<string, Texture>()
@@ -986,6 +1005,9 @@ function syncSize (render = true): boolean {
   const rect = host.getBoundingClientRect()
   const width = Math.max(0, rect.width)
   const height = Math.max(0, rect.height)
+  // v-show temporarily hides the canvas during editing. Keep the last visible
+  // size so restoring it preserves the same world point under the center.
+  if (width < 2 || height < 2) return false
   const nextDpr = Math.min(MAX_RENDER_DPR, Math.max(1, window.devicePixelRatio || 1))
   const backingWidth = Math.max(1, Math.round(width * nextDpr))
   const backingHeight = Math.max(1, Math.round(height * nextDpr))
@@ -995,6 +1017,9 @@ function syncSize (render = true): boolean {
     canvas.width !== backingWidth ||
     canvas.height !== backingHeight
   if (!changed) return false
+  if (viewport.width >= 2 && viewport.height >= 2) {
+    camera = { ...camera, x: camera.x + (width - viewport.width) / 2, y: camera.y + (height - viewport.height) / 2 }
+  }
   viewport = { width, height }
   renderDpr = nextDpr
   canvas.width = backingWidth
@@ -1846,7 +1871,7 @@ function drawNode (
   drawKindIcon(context, node.kind, tileX + 5, tileY + 5, 16, accent, zoom)
 
   const status = node.status ? { label: statusText(node.status), color: STATUS_META[node.status].color } : card && width >= 200
-    ? { label: openHint(node.kind), color: accent } : null
+    ? { label: openHint(node), color: accent } : null
   let chipWidth = 0
   if (status && screenWidth >= 150) {
     setFont(context, 600, 8)
@@ -2364,7 +2389,7 @@ function drawPixiNode (
   drawPixiNodeIcon(view.icon, node.kind, accent)
 
   view.title.visible = width * zoom >= 75
-  const statusLabel = node.status ? statusText(node.status) : width >= 200 ? openHint(node.kind) : ''
+  const statusLabel = node.status ? statusText(node.status) : width >= 200 ? openHint(node) : ''
   let titleSpace = 0
   if (statusLabel && context2d) {
     setFont(context2d, 600, 8)
@@ -2529,15 +2554,7 @@ function renderPixiFrame (time: number): boolean {
   const height = viewport.height
   if (width < 1 || height < 1) return true
   try {
-    if (
-      pixiSize.width !== width ||
-      pixiSize.height !== height ||
-      Math.abs(pixiSize.dpr - renderDpr) > 0.001
-    ) {
-      app.renderer.resolution = renderDpr
-      app.renderer.resize(width, height)
-      pixiSize = { width, height, dpr: renderDpr }
-    }
+    syncCanvasRendererSize(app.renderer, viewport, renderDpr)
     world.position.set(camera.x, camera.y)
     world.scale.set(camera.zoom)
     const cullRect = visibleWorldRect(camera, width, height, CULL_PADDING)
@@ -2587,7 +2604,6 @@ function destroyPixi (): void {
   pixiEdgeLayer = null
   pixiNodeLayer = null
   pixiSelection = null
-  pixiSize = { width: 0, height: 0, dpr: 0 }
   for (const view of pixiNodeViews.values()) {
     try {
       view.root.destroy({ children: true })
@@ -2656,7 +2672,8 @@ async function initPixi (): Promise<void> {
       backgroundAlpha: 0,
       antialias: true,
       resolution: renderDpr,
-      autoDensity: true,
+      // CSS keeps the WebGL and pointer canvases on the same 100% bounds.
+      autoDensity: false,
       preference: 'webgl',
       autoStart: false,
       powerPreference: 'high-performance',
@@ -2665,6 +2682,7 @@ async function initPixi (): Promise<void> {
       app.destroy(true, { children: true })
       return
     }
+    syncSize(false)
     const canvas = app.canvas as HTMLCanvasElement
     canvas.className = 'cc-pixi-canvas'
     canvas.setAttribute('aria-hidden', 'true')
@@ -2681,11 +2699,6 @@ async function initPixi (): Promise<void> {
     pixiWorld = world
     pixiEdgeLayer = edgeLayer
     pixiNodeLayer = nodeLayer
-    pixiSize = {
-      width: Math.max(1, viewport.width),
-      height: Math.max(1, viewport.height),
-      dpr: renderDpr,
-    }
     pixiActive = true
     if (canvasRef.value) canvasRef.value.style.opacity = '0'
     const rendererGl = (app.renderer as unknown as { gl?: WebGLRenderingContext }).gl
@@ -2712,6 +2725,8 @@ async function initPixi (): Promise<void> {
 function renderFrame (time: number): void {
   rafId = 0
   if (!mounted) return
+  const liveDpr = Math.min(MAX_RENDER_DPR, Math.max(1, window.devicePixelRatio || 1))
+  if (Math.abs(liveDpr - renderDpr) > 0.001) syncSize(false)
   for (const [id, started] of nodeEntries) {
     if (time - started >= NODE_ENTRY_DURATION) nodeEntries.delete(id)
   }
@@ -2733,8 +2748,6 @@ function renderFrame (time: number): void {
   const canvas = canvasRef.value
   const context = context2d
   if (!canvas || !context) return
-  const liveDpr = Math.min(MAX_RENDER_DPR, Math.max(1, window.devicePixelRatio || 1))
-  if (Math.abs(liveDpr - renderDpr) > 0.001) syncSize(false)
   const width = viewport.width
   const height = viewport.height
   if (width < 1 || height < 1) return
@@ -2860,7 +2873,13 @@ function detach (): void {
   reducedMotionQuery = null
 }
 
-function eventPoint (event: { offsetX: number, offsetY: number }): Point {
+function eventPoint (event: MouseEvent): Point {
+  // Playback controls and the drag handle have their own local coordinates.
+  const canvas = canvasRef.value
+  if (canvas && event.target !== canvas) {
+    const rect = canvas.getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  }
   return { x: finite(event.offsetX, 0), y: finite(event.offsetY, 0) }
 }
 
@@ -3021,6 +3040,7 @@ function cancelPointer (pointerId?: number): void {
   if (!pointer) return
   if (pointerId !== undefined && pointer.pointerId !== pointerId) return
   const activeId = pointer.pointerId
+  if (dragPreview) props.dragToEditor?.(null)
   pointer = null
   dragPreview = null
   marquee.value = null
@@ -3029,7 +3049,7 @@ function cancelPointer (pointerId?: number): void {
   schedule()
 }
 
-function onPointerDown (event: PointerEvent): void {
+function onPointerDown (event: PointerEvent, playback?: CanvasNode): void {
   if (!mounted || pointer) return
   shortcutsOpen.value = false
   if (event.button !== 0 && event.button !== 1) return
@@ -3040,12 +3060,13 @@ function onPointerDown (event: PointerEvent): void {
   const world = screenToWorld(camera, point.x, point.y)
   const spacePan = spaceHeld
   const panMode = event.button === 1 || spacePan || canvasTool.value === 'pan'
-  const node = panMode ? null : hitTestNodes(props.nodes, world.x, world.y, mediaNodeRect)
+  const node = panMode ? null : playback ?? hitTestNodes(props.nodes, world.x, world.y, mediaNodeRect)
   const group = !panMode && !node ? [...groupHitBoxes].reverse().find(({ box }) => world.x >= box.left && world.x <= box.right && world.y >= box.top && world.y <= box.bottom) : null
   const edge = !panMode && !node && !group ? hitTestCanvasEdges(props.edges, props.nodes, world.x, world.y, 8 / camera.zoom, mediaNodeRect) : null
   if (panMode) event.preventDefault()
   if (edge) {
     selectedEdgeId = edge.id
+    if (props.selectedIds.length) emit('select', null)
     emit('dismiss-node-chat')
     pointer = {
       pointerId: event.pointerId, button: event.button, mode: 'edge', nodeId: null,
@@ -3058,7 +3079,7 @@ function onPointerDown (event: PointerEvent): void {
     schedule()
     return
   }
-  if (!node) selectedEdgeId = null
+  selectedEdgeId = null
   const initialSelection = [...props.selectedIds]
   const boxSelection = !node && !group && !panMode
   let movingIds: string[] = []
@@ -3113,6 +3134,7 @@ function onPointerMove (event: PointerEvent): void {
   if (session.mode === 'edge') return
   if (session.mode === 'node' || session.mode === 'group') {
     if (!session.movingIds.length || (session.nodeId && !session.movingIds.includes(session.nodeId))) return
+    props.dragToEditor?.(event)
     dragPreview = { ids: dragPreview?.ids ?? new Set(session.movingIds), dx: deltaX / camera.zoom, dy: deltaY / camera.zoom }
     schedule()
     return
@@ -3136,13 +3158,15 @@ function onPointerUp (event: PointerEvent): void {
   releaseCapture(event.pointerId)
   if ((session.mode === 'node' || session.mode === 'group') && session.moved && dragPreview) {
     const preview = dragPreview
-    emit('move-many', props.nodes.filter(node => preview.ids.has(node.id)).map(node => ({
-      id: node.id, x: Math.round((node.x + preview.dx) * 100) / 100, y: Math.round((node.y + preview.dy) * 100) / 100
-    })))
+    if (!props.dragToEditor?.(event, true)) {
+      emit('move-many', props.nodes.filter(node => preview.ids.has(node.id)).map(node => ({
+        id: node.id, x: Math.round((node.x + preview.dx) * 100) / 100, y: Math.round((node.y + preview.dy) * 100) / 100
+      })))
+    }
   } else if (session.mode === 'marquee' && marquee.value) {
     emit('select-many', marqueeIds({ x: session.startX, y: session.startY }, eventPoint(event), session))
   } else if (session.mode === 'node' && session.nodeId && !session.moved && !session.shift) {
-    emit('node-click', session.nodeId)
+    if (session.nodeId !== playingVideoId.value) emit('node-click', session.nodeId)
   } else if (
     session.mode !== 'node' && session.mode !== 'group' && session.mode !== 'edge' &&
     !session.moved &&
@@ -3199,7 +3223,7 @@ function onWheel (event: WheelEvent): void {
 
 function keyIsBlocked (active: Element | null): boolean {
   return active instanceof HTMLElement && Boolean(active.closest(
-    'input, textarea, select, button, a, [contenteditable="true"], [role="textbox"]',
+    'input, textarea, select, button, video, a, [contenteditable="true"], [role="textbox"]',
   ))
 }
 
@@ -3216,9 +3240,10 @@ function onKeyDown (event: KeyboardEvent): void {
       event.preventDefault()
       return
     }
-    if ((insideHost || bodyActive) && props.selectedId !== null) {
+    if ((insideHost || bodyActive) && (selectedEdgeId || props.selectedId !== null)) {
       selectedEdgeId = null
-      emit('select', null)
+      if (props.selectedId !== null) emit('select', null)
+      schedule()
       event.preventDefault()
     }
     return
@@ -3405,6 +3430,7 @@ watch(
 watch(
   [() => props.nodes, () => props.edges, () => props.selectedId, () => props.selectedIds],
   () => {
+    if (props.selectedId !== null) selectedEdgeId = null
     if (hoverId && !props.nodes.some(node => node.id === hoverId)) hoverId = null
     schedule()
   },
@@ -3450,10 +3476,14 @@ defineExpose({
     <div ref="pixiHostRef" class="cc-pixi-host" aria-hidden="true" />
     <div v-if="playingVideoNode" class="cc-video-playback" :style="videoPlaybackStyle" role="group"
       :aria-label="isZh ? `正在画布中播放：${playingVideoNode.title}` : `Playing on canvas: ${playingVideoNode.title}`"
-      @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @wheel.stop
+      @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @wheel.stop="onWheel"
       @keydown.esc.stop.prevent="stopVideoPlayback">
       <video :key="playingVideoNode.id" :src="safeImageUrl(playingVideoNode.src) || undefined" controls autoplay playsinline preload="auto"
         :aria-label="playingVideoNode.title" @error="emit('video-playback-error', playingVideoNode.id)" />
+      <span class="cc-video-drag" :title="isZh ? '拖动视频或拖到剪辑' : 'Move video or drag to Edit'"
+        @pointerdown.stop.prevent="onPointerDown($event, playingVideoNode)">
+        <GripVertical :size="15" /><span>{{ playingVideoNode.title }}</span>
+      </span>
       <UiButton as-child variant="custom"><button type="button" class="cc-video-playback-close" :aria-label="isZh ? '停止并关闭视频播放' : 'Stop and close video playback'"
         @pointerdown.stop @click.stop="stopVideoPlayback">×</button></UiButton>
     </div>
@@ -3477,46 +3507,50 @@ defineExpose({
       @pointerdown.stop @dblclick.stop @click.stop="selectedEdgeId && emit('remove-edge', selectedEdgeId); selectedEdgeId = null; schedule()">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3h6M6 3V2h4v1m-6 2 .6 8.2h4.8L10 5M7 7v4m2-4v4" /></svg>
     </button></UiButton>
-    <div class="cc-hud" role="group" :aria-label="isZh ? '画布工具' : 'Canvas tools'" @pointerdown.stop @dblclick.stop>
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'"
-        :aria-label="isZh ? '选择工具' : 'Select tool'" :data-tip="isZh ? '选择 · V' : 'Select · V'" @click="setCanvasTool('select')">
-        <MousePointer2 aria-hidden="true" />
-      </button></UiButton>
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'pan'"
-        :aria-label="isZh ? '平移工具' : 'Pan tool'" :data-tip="isZh ? '平移 · H' : 'Pan · H'" @click="setCanvasTool('pan')">
-        <Hand aria-hidden="true" />
-      </button></UiButton>
-      <span class="cc-hud-divider" aria-hidden="true" />
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom out"
-        :data-tip="isZh ? '缩小 · −' : 'Zoom out · −'" @click="zoomAtCenter(1 / 1.25)">
-        <Minus aria-hidden="true" />
-      </button></UiButton>
-      <UiButton as-child variant="custom"><button type="button" class="cc-zoom-value"
-        :aria-label="isZh ? '实际大小 ' + zoomLabel : 'Actual size ' + zoomLabel" :data-tip="isZh ? '恢复 100% · 1' : 'Actual size · 1'"
-        @click="zoomAtCenter(1 / camera.zoom)">{{ zoomLabel }}</button></UiButton>
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom in"
-        :data-tip="isZh ? '放大 · +' : 'Zoom in · +'" @click="zoomAtCenter(1.25)">
-        <Plus aria-hidden="true" />
-      </button></UiButton>
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button cc-fit-button" aria-label="Fit canvas to content"
-        :data-tip="isZh ? '适应画布 · 0' : 'Fit all · 0'" @click="fit()">
-        <Scan aria-hidden="true" />
-      </button></UiButton>
-      <span class="cc-hud-divider" aria-hidden="true" />
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-expanded="shortcutsOpen" :aria-label="isZh ? '快捷键' : 'Keyboard shortcuts'"
-        :data-tip="isZh ? '快捷键 · ?' : 'Shortcuts · ?'" @click="shortcutsOpen = !shortcutsOpen">
-        <Keyboard aria-hidden="true" />
-      </button></UiButton>
-      <section v-if="shortcutsOpen" class="cc-shortcut-menu">
-        <header><strong>{{ isZh ? '画布快捷键' : 'Canvas shortcuts' }}</strong>
-          <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-label="isZh ? '关闭' : 'Close'" @click="shortcutsOpen = false"><X aria-hidden="true" /></button></UiButton>
-        </header>
-        <dl class="cc-shortcuts">
-          <div v-for="shortcut in shortcutRows" :key="shortcut.keys">
-            <dt>{{ shortcut.label }}</dt><dd><kbd>{{ shortcut.keys }}</kbd></dd>
-          </div>
-        </dl>
-      </section>
+    <slot name="empty" />
+    <div class="cc-dock">
+      <div class="cc-hud" role="group" :aria-label="isZh ? '画布工具' : 'Canvas tools'" @pointerdown.stop @dblclick.stop>
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'"
+          :aria-label="isZh ? '选择工具' : 'Select tool'" :data-tip="isZh ? '选择 · V' : 'Select · V'" @click="setCanvasTool('select')">
+          <MousePointer2 aria-hidden="true" />
+        </button></UiButton>
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'pan'"
+          :aria-label="isZh ? '平移工具' : 'Pan tool'" :data-tip="isZh ? '平移 · H' : 'Pan · H'" @click="setCanvasTool('pan')">
+          <Hand aria-hidden="true" />
+        </button></UiButton>
+        <span class="cc-hud-divider" aria-hidden="true" />
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom out"
+          :data-tip="isZh ? '缩小 · −' : 'Zoom out · −'" @click="zoomAtCenter(1 / 1.25)">
+          <Minus aria-hidden="true" />
+        </button></UiButton>
+        <UiButton as-child variant="custom"><button type="button" class="cc-zoom-value"
+          :aria-label="isZh ? '实际大小 ' + zoomLabel : 'Actual size ' + zoomLabel" :data-tip="isZh ? '恢复 100% · 1' : 'Actual size · 1'"
+          @click="zoomAtCenter(1 / camera.zoom)">{{ zoomLabel }}</button></UiButton>
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom in"
+          :data-tip="isZh ? '放大 · +' : 'Zoom in · +'" @click="zoomAtCenter(1.25)">
+          <Plus aria-hidden="true" />
+        </button></UiButton>
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button cc-fit-button" aria-label="Fit canvas to content"
+          :data-tip="isZh ? '适应画布 · 0' : 'Fit all · 0'" @click="fit()">
+          <Scan aria-hidden="true" />
+        </button></UiButton>
+        <span class="cc-hud-divider" aria-hidden="true" />
+        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-expanded="shortcutsOpen" :aria-label="isZh ? '快捷键' : 'Keyboard shortcuts'"
+          :data-tip="isZh ? '快捷键 · ?' : 'Shortcuts · ?'" @click="shortcutsOpen = !shortcutsOpen">
+          <Keyboard aria-hidden="true" />
+        </button></UiButton>
+        <section v-if="shortcutsOpen" class="cc-shortcut-menu">
+          <header><strong>{{ isZh ? '画布快捷键' : 'Canvas shortcuts' }}</strong>
+            <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-label="isZh ? '关闭' : 'Close'" @click="shortcutsOpen = false"><X aria-hidden="true" /></button></UiButton>
+          </header>
+          <dl class="cc-shortcuts">
+            <div v-for="shortcut in shortcutRows" :key="shortcut.keys">
+              <dt>{{ shortcut.label }}</dt><dd><kbd>{{ shortcut.keys }}</kbd></dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+      <slot name="composer" />
     </div>
     <p class="cc-sr-only">
       Creative canvas. V selects nodes by default; H enables the optional continuous pan fallback.
@@ -3616,6 +3650,26 @@ defineExpose({
   box-shadow: var(--ui-shadow-floating);
 }
 .cc-video-playback video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.cc-video-drag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 44px);
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border-radius: 6px;
+  background: #080b10bf;
+  color: white;
+  cursor: grab;
+  touch-action: none;
+  overflow: hidden;
+  font-size: 12px;
+}
+.cc-video-drag svg { flex: none; }
+.cc-video-drag span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cc-video-playback-close {
   position: absolute;
   top: 6px;
@@ -3633,11 +3687,24 @@ defineExpose({
   cursor: pointer;
 }
 
-.cc-hud {
+/* The two controls share a wrapping row. On a wide stage the trailing
+   space balances the toolbar so the prompt stays centered. */
+.cc-dock {
   position: absolute;
-  left: 16px;
-  bottom: 16px;
+  inset: auto 16px 16px;
   z-index: 2;
+  display: flex;
+  flex-wrap: wrap-reverse;
+  /* wrap-reverse makes cross-start the bottom, even with history open. */
+  align-items: flex-start;
+  gap: 10px 14px;
+  padding-inline-end: clamp(0px, 100% - 844px, 252px);
+  pointer-events: none;
+}
+.cc-hud {
+  position: relative;
+  flex: none;
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -3712,10 +3779,10 @@ defineExpose({
   border: 0;
 }
 
-@media (max-width: 520px) {
-  .cc-hud {
-    left: 12px;
-    bottom: 12px;
-  }
+@container (max-width: 520px) {
+  .cc-dock { inset: auto 10px 10px; gap: 8px; }
+  .cc-hud { margin-inline: auto; }
+  .cc-zoom-value { max-width: 76px; overflow: clip; text-overflow: ellipsis; }
 }
+.cc-dock:has(.cc-shortcut-menu) .cc-hud { z-index: 1; }
 </style>

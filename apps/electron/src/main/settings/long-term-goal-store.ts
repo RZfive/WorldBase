@@ -83,7 +83,7 @@ function normalizeNumber (value: unknown, fallback: number, min: number, max: nu
   return Math.max(min, Math.min(max, next))
 }
 
-function normalizeSchedule (value: unknown): LongTermGoalSchedule | null {
+export function normalizeSchedule (value: unknown): LongTermGoalSchedule | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
   const kind = normalizeString(record.kind)
@@ -112,6 +112,7 @@ function normalizeSchedule (value: unknown): LongTermGoalSchedule | null {
     return timeOfDay && weekdays.length > 0 ? { kind: 'weekly', weekdays, timeOfDay } : null
   }
 
+  if (kind !== 'interval') return null
   const everyMinutes = Number(record.everyMinutes)
   const startAt = normalizeIsoDate(record.startAt)
   return {
@@ -230,6 +231,15 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     scheduleTaskId: normalizeString(record.scheduleTaskId) || null,
     reviewScheduleTaskId: normalizeString(record.reviewScheduleTaskId) || null,
     dailyReviewTimeOfDay: normalizeTimeOfDay(record.dailyReviewTimeOfDay) || '21:30',
+    selectedLocalAgentIds: normalizeStringArray(record.selectedLocalAgentIds),
+    keepAppOpen: record.keepAppOpen === true,
+    browserUseEnabled: record.browserUseEnabled !== false,
+    computerUseEnabled: record.computerUseEnabled === true,
+    completionPolicy: record.completionPolicy === 'until_verified' ? 'until_verified' : 'continuous',
+    successCriteria: normalizeString(record.successCriteria) || undefined,
+    lastEvidence: normalizeStringArray(record.lastEvidence).slice(0, 8),
+    stalledRuns: Math.floor(normalizeNumber(record.stalledRuns, 0, 0, 1000)),
+    consecutiveFailures: Math.floor(normalizeNumber(record.consecutiveFailures, 0, 0, 1000)),
     selectedSkillIds: normalizeStringArray(record.selectedSkillIds),
     selectedMcpServerIds: normalizeStringArray(record.selectedMcpServerIds),
     targetProjectIds: normalizeStringArray(record.targetProjectIds),
@@ -253,6 +263,7 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
       ? record.openInterventions.map(normalizeIntervention).filter((item): item is LongTermGoalIntervention => Boolean(item)).filter(item => item.status === 'open')
       : [],
     memorySummary: normalizeString(record.memorySummary) || undefined,
+    targetChangedAt: normalizeIsoDate(record.targetChangedAt) || undefined,
     createdAt,
     updatedAt: normalizeIsoDate(record.updatedAt) || createdAt
   }
@@ -280,7 +291,7 @@ function normalizeActivity (value: unknown): LongTermGoalActivityEvent | null {
   if (!id || !goalId || !title || !summary) return null
   const actor = record.actor === 'user' || record.actor === 'system' || record.actor === 'tool' ? record.actor : 'ai'
   const type = normalizeString(record.type) as LongTermGoalActivityEvent['type']
-  const allowedTypes: LongTermGoalActivityEvent['type'][] = ['goal_created', 'goal_changed', 'run_started', 'task_completed', 'gap_found', 'plan_updated', 'memory_written', 'memory_compacted', 'user_decision', 'blocked', 'milestone_completed', 'review_completed']
+  const allowedTypes: LongTermGoalActivityEvent['type'][] = ['goal_created', 'goal_changed', 'run_started', 'task_completed', 'gap_found', 'plan_updated', 'memory_written', 'memory_compacted', 'user_decision', 'blocked', 'milestone_completed', 'review_completed', 'project_bound', 'replan']
   return {
     id,
     goalId,
@@ -364,7 +375,8 @@ function normalizeRunProgressEntry (value: unknown): LongTermGoalRunProgressEntr
     stage,
     detail: normalizeString(record.detail) || undefined,
     kind,
-    toolName: normalizeString(record.toolName) || undefined
+    toolName: normalizeString(record.toolName) || undefined,
+    toolFailed: record.toolFailed === true || undefined
   }
 }
 
@@ -408,6 +420,8 @@ function normalizeRun (value: unknown): LongTermGoalRun | null {
     id,
     goalId,
     scheduledReportId: normalizeString(record.scheduledReportId) || null,
+    evidence: normalizeStringArray(record.evidence).slice(0, 8),
+    verificationTool: normalizeString(record.verificationTool) || undefined,
     status: normalizeRunStatus(record.status),
     startedAt,
     finishedAt: normalizeIsoDate(record.finishedAt),
@@ -513,8 +527,12 @@ export class LongTermGoalStore {
 
   private writeSnapshot (snapshot: LongTermGoalSnapshot): void {
     try {
-      fs.writeFileSync(this.filePath, JSON.stringify(normalizeSnapshot(snapshot), null, 2), 'utf-8')
-      this.cache = normalizeSnapshot(snapshot)
+      // A crash during a progress flush must leave the last committed Bot snapshot intact.
+      const normalized = normalizeSnapshot(snapshot)
+      const temporary = this.filePath + '.tmp'
+      fs.writeFileSync(temporary, JSON.stringify(normalized), { encoding: 'utf-8', mode: 0o600 })
+      fs.renameSync(temporary, this.filePath)
+      this.cache = normalized
     } catch (error) {
       console.error('[long-term-goal-store] Failed to write snapshot:', (error as Error).message)
       throw error

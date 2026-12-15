@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
-import { restoreLostHarnessMessages } from '../src/main/settings/chat-history-reconcile.ts'
+import { getHarnessRecoveryAnchor, restoreLostHarnessMessages } from '../src/main/settings/chat-history-reconcile.ts'
 
 const conversation = (messages, updatedAt = '2026-10-14T12:51:00.581Z') => ({
   id: 'conv-1',
@@ -14,6 +14,35 @@ const conversation = (messages, updatedAt = '2026-10-14T12:51:00.581Z') => ({
 const userMessage = text => ({ id: `u-${text}`, role: 'user', content: text })
 const assistantMessage = text => ({ id: `a-${text}`, role: 'assistant', content: text })
 const harnessRow = (role, content, createdAt) => ({ role, content, created_at: createdAt })
+
+test('empty and completed rooms need no harness history read on open', () => {
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }
+  for (const state of [
+    { ...conversation([]), groupId: 'online:room' },
+    { ...conversation([userMessage('问题'), assistantMessage('已完成')]), groupId: 'room' },
+    conversation([userMessage('  \n  ')]),
+    conversation([userMessage([image])]),
+    conversation([userMessage('问题')], 'invalid')
+  ]) {
+    assert.equal(getHarnessRecoveryAnchor(state), null)
+  }
+})
+
+test('a group ending in a multipart user request can still recover its missing turn', () => {
+  const state = {
+    ...conversation([userMessage([{ type: 'text', text: '总结' }, { type: 'text', text: '  本周进展' }])]),
+    groupId: 'room'
+  }
+  const recovery = getHarnessRecoveryAnchor(state)
+  assert.deepEqual(recovery, { lastText: '总结 本周进展', cutoffMs: Date.parse(state.updatedAt) })
+  const rows = [
+    harnessRow('user', '总结 本周进展', '2026-10-14T12:51:00Z'),
+    harnessRow('assistant', '本周总结', '2026-10-14T12:52:00Z')
+  ]
+  const result = restoreLostHarnessMessages(state, rows, recovery)
+  assert.equal(result.restoredCount, 1)
+  assert.equal(result.conversation.messages[1].content, '本周总结')
+})
 
 test('restores the assistant turn lost to an abnormal stream end', () => {
   const request = '给我新建日报应用让定时任务吧日报插入到日报应用里统一管理'

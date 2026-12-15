@@ -112,6 +112,7 @@ export interface AgentResponseV1 {
 }
 
 export interface AgentContextNode {
+  timeline?: true
   id: string
   kind: CanvasKind
   title: string
@@ -227,6 +228,7 @@ function contextNode(node: CanvasNode): AgentContextNode {
     result.prompt = sanitizeCanvasText(node.prompt, MAX_CONTEXT_PROMPT_CHARS, true)
   }
   if (node.status) result.status = node.status
+  if (node.timeline) result.timeline = true
   return result
 }
 

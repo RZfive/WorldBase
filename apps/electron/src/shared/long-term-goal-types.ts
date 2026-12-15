@@ -96,7 +96,28 @@ export interface LongTermGoalIntervention {
   resolvedAt?: string | null
 }
 
-export interface LongTermGoalDefinition {
+export interface BotSettings {
+  keepAppOpen?: boolean
+  selectedLocalAgentIds?: string[]
+  browserUseEnabled?: boolean
+  computerUseEnabled?: boolean
+  successCriteria?: string
+  completionPolicy?: 'continuous' | 'until_verified'
+}
+
+export interface BotCreationOptions extends BotSettings {
+  draftGoalId?: string
+  providerId?: string | null
+  modelId?: string | null
+  selectedMcpServerIds?: string[]
+  selectedSkillIds?: string[]
+  targetProjectIds?: string[]
+}
+
+export interface LongTermGoalDefinition extends BotSettings {
+  lastEvidence?: string[]
+  stalledRuns?: number
+  consecutiveFailures?: number
   id: string
   title: string
   objective: string
@@ -125,6 +146,8 @@ export interface LongTermGoalDefinition {
   upcomingSchedule: LongTermGoalScheduleSlot[]
   openInterventions: LongTermGoalIntervention[]
   memorySummary?: string
+  /** Earlier reports remain viewable but are no longer evidence for this target. */
+  targetChangedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -181,6 +204,7 @@ export interface LongTermGoalRunProgressEntry {
   detail?: string
   kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
   toolName?: string
+  toolFailed?: boolean
 }
 
 export interface LongTermGoalRunToolRun {
@@ -197,6 +221,8 @@ export interface LongTermGoalRun {
   id: string
   goalId: string
   scheduledReportId?: string | null
+  evidence?: string[]
+  verificationTool?: string
   status: LongTermGoalRunStatus
   startedAt: string
   finishedAt?: string | null
@@ -236,7 +262,19 @@ export interface LongTermGoalChangeSet {
   appliedAt?: string | null
 }
 
+export interface BotMemoryStats {
+  entryCount: number
+  entryLimit: number
+  storedBytes: number
+  storageLimitBytes: number
+  contextBytes: number
+  contextLimitBytes: number
+  selectedIds: string[]
+}
+
 export interface LongTermGoalSnapshot {
+  /** Derived on read. Byte counts use UTF-8, including the serialized entry metadata. */
+  memoryStats?: Record<string, BotMemoryStats>
   goals: LongTermGoalDefinition[]
   runs: LongTermGoalRun[]
   reviews: LongTermGoalDailyReview[]

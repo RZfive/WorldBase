@@ -7,6 +7,7 @@ import { mainState } from './main-process/state.js'
 import { initializeServices } from './main-process/services.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
+import { focusMainWindow } from '../src/main/notifications.js'
 import { setMainLocale } from '../src/main/i18n/main-i18n.js'
 import { createWindow, setupEmbeddedAppCorsWorkaround } from './main-process/windows.js'
 import { reportStartup } from '../src/main/app-start-report/startup-report-service.js'
@@ -56,10 +57,7 @@ if (!gotTheLock) {
 } else {
   // When a second instance is launched, focus the existing window
   app.on('second-instance', () => {
-    if (mainState.mainWindow) {
-      if (mainState.mainWindow.isMinimized()) mainState.mainWindow.restore()
-      mainState.mainWindow.focus()
-    }
+    focusMainWindow(mainState.mainWindow)
   })
 }
 
@@ -68,7 +66,9 @@ app.whenReady().then(async () => {
   // so MCP stdio servers (npx / uvx), the Rust app-server, and project runtimes
   // spawned below can resolve user-installed toolchains.
   await ensureLoginShellPath()
-  await initializeServices()
+  let markRendererReady!: () => void
+  const rendererReady = new Promise<void>(resolve => { markRendererReady = resolve })
+  await initializeServices(rendererReady)
   setupEmbeddedAppCorsWorkaround()
   // Bootstrap main-process locale from the persisted preference so IPC errors,
   // OS notifications, and dialog titles render in the user's language from the
@@ -119,6 +119,7 @@ app.whenReady().then(async () => {
   }
 
   createWindow()
+  mainState.mainWindow!.webContents.once('did-finish-load', markRendererReady)
 
   // Hot payload boot health (design 5.6): the new version only counts as good
   // once the window is ready AND the hot-payload Rust harness handshake
@@ -153,6 +154,8 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow()
+    } else {
+      focusMainWindow(mainState.mainWindow)
     }
   })
 }).catch((error: unknown) => {
@@ -220,6 +223,8 @@ app.on('before-quit', (event) => {
 
   void (async () => {
     try {
+      // Abort browser and CLI work before disposing their backing services.
+      mainState.scheduledTaskService?.dispose()
       mainState.terminalManager?.disposeAll()
       if (mainState.mcpService) {
         await mainState.mcpService.dispose()
@@ -239,9 +244,6 @@ app.on('before-quit', (event) => {
       }
       if (mainState.updateService) {
         mainState.updateService.dispose()
-      }
-      if (mainState.scheduledTaskService) {
-        mainState.scheduledTaskService.dispose()
       }
       if (mainState.dailySuggestionService) {
         mainState.dailySuggestionService.dispose()

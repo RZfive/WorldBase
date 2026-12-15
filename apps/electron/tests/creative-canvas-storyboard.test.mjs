@@ -20,7 +20,8 @@ function studioHome (t, services = {}) {
   const data = new Map()
   installGlobal(t, 'localStorage', { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) })
   const fixture = rendererFixture(t)
-  const provider = { id: 'ark', name: 'Ark', models: ['doubao-seedance-2-0'], activeModel: 'doubao-seedance-2-0' }
+  const provider = { id: 'ark', name: 'Ark', models: ['doubao-seedance-2-0', 'text-test', 'image-test'], activeModel: 'text-test',
+    modelCapabilities: { 'image-test': { imageGeneration: true } } }
   const { state } = fixture.mount(Workbench, {
     providers: { providers: [provider], activeProviderId: provider.id, enabledProviderIds: [provider.id] },
     tasks: [], tasksLoaded: true, imageSettingsOpen: false,
@@ -52,7 +53,9 @@ test('starting a storyboard from a canvas selection respects layout order and do
   assert.equal(state.selectedId, right.id)
   state.showStoryboard('cut')
   assert.equal(state.storyboardMode, 'cut')
-  assert.equal(state.storyboardNode.id, board)
+  assert.notEqual(state.storyboardNode.id, board)
+  assert.equal(state.storyboardNode.timeline, true)
+  assert.equal(state.storyboardItems.length, 0)
   assert.equal(state.shotId, right.id)
   assert.equal(state.sequences.length, 1)
 })
@@ -80,6 +83,8 @@ test('script import is one history entry and video settings save in place across
   assert.equal(state.videoForm, null)
   state.showStoryboard('cut')
   assert.equal(state.shotId, ids[1])
+  assert.deepEqual(state.storyboardItems, [])
+  state.showStoryboard('board')
   assert.equal(state.storyboardItems[1].node.video.duration, 7)
   assert.equal(state.storyboardItems[1].node.prompt, 'Low tracking shot')
   state.showStoryboard('board')
@@ -123,7 +128,7 @@ test('cutting and splitting a shared source keeps independent ranges and mix per
   const clip = state.addNode('video', { title: 'Opening', src: 'creative-video://v/opening', mime: 'video/mp4' })
   const song = state.addNode('audio', { title: 'Score', assetId: 'music' })
   state.showStoryboard('cut')
-  state.addStoryboardClips([clip.id])
+  state.addTimelineMedia([clip.id])
   const first = state.storyboardNode.id
   const edgeId = state.storyboardItems[0].edge.id
   const mix = { aspect: '9:16', musicId: song.id, volume: .25 }
@@ -135,14 +140,14 @@ test('cutting and splitting a shared source keeps independent ranges and mix per
   assert.equal(state.storyboardItems[1].node.src, clip.src)
   state.restoreHistory('undo')
   assert.deepEqual(state.storyboardItems.map(({ edge }) => edge.cut), [{ start: .5, end: 6, muted: true }])
-  assert.equal(state.shotId, clip.id)
+  assert.equal(state.clip.node.id, clip.id)
   state.restoreHistory('redo')
   state.newSequence()
   const second = state.storyboardNode.id
   assert.notEqual(first, second)
   assert.equal(state.storyboardMode, 'cut')
-  assert.equal(state.shotId, '')
-  state.addStoryboardClips([clip.id])
+  assert.equal(state.clip, undefined)
+  state.addTimelineMedia([clip.id])
   assert.equal(state.storyboardItems[0].edge.cut, undefined)
   state.trimStoryboardClip(state.storyboardItems[0].edge.id, { skipped: true })
   state.showStoryboard('cut', first)
@@ -248,7 +253,7 @@ function memoryResources (t, failOnTitle) {
 test('storyboard import treats images as opening frames, videos as shots and audio as score in a single edit', async t => {
   memoryResources(t)
   const state = workbench(t)
-  state.showStoryboard('cut')
+  state.showStoryboard('board')
   state.storyboardImport = { value: 'local', files: [
     new File(['frame'], 'Frame.png', { type: 'image/png' }),
     new File(['footage'], 'Footage.webm', { type: 'video/webm' }),
@@ -289,11 +294,14 @@ test('assigning both director frames and saving a rough cut writes linked canvas
   assert.notEqual(first.id, last.id)
   assert.equal(await resources.get(first.assetId).blob.text(), 'start')
   assert.equal(await resources.get(last.assetId).blob.text(), 'end')
+  const board = state.storyboardNode
   state.showStoryboard('cut')
+  state.appendBoard(board.id)
   const blob = new Blob(['cut'], { type: 'video/webm' })
   await state.saveRoughCut(blob)
   const [saved] = readProjects()
-  assert.deepEqual(shotIds(state), [shot])
+  assert.deepEqual(shotIds(state), [first.id])
+  assert.deepEqual(saved.edges.filter(edge => edge.to === board.id).map(edge => edge.from), [shot])
   const render = saved.edges.find(edge => edge.role === 'render' && edge.from === state.storyboardNode.id)
   const output = saved.nodes.find(candidate => candidate.id === render.to)
   assert.equal(output.kind, 'video')
@@ -317,7 +325,7 @@ test('copying a sequence retains the shot order and mix but permits independent 
   assert.deepEqual(shotIds(state), ids)
   assert.deepEqual(state.storyboardItems[0].edge.cut, first.cut)
   state.trimStoryboardClip(state.storyboardItems[0].edge.id, { end: 1 })
-  state.showStoryboard('cut', original)
+  state.showStoryboard('board', original)
   assert.deepEqual(state.storyboardItems[0].edge.cut, { start: .5, end: 4, muted: true })
 })
 
@@ -333,7 +341,7 @@ test('selected images can be staged as first frames and are not submitted until 
   assert.equal(state.batchSteps.length, 0)
 })
 
-test('the canvas reel can stage, add and order shots, jump straight to the edit, then return to the selected shot', t => {
+test('the canvas reel can stage, add and order shots and return directly to the canvas', t => {
   const state = workbench(t)
   state.showStoryboard('board')
   state.createStoryboardClips(['A', 'B'])
@@ -352,10 +360,8 @@ test('the canvas reel can stage, add and order shots, jump straight to the edit,
   const inserted = state.addNode('video', { title: 'Take C', src: 'creative-video://v/take' })
   state.addToReel()
   assert.deepEqual(state.reelItems.map(item => item.node.id), [last, first, inserted.id])
-  state.openFromReel('cut', first)
+  state.openFromReel(first)
   assert.equal(state.shotId, first)
-  assert.equal(state.storyboardMode, 'cut')
-  state.leaveProduction()
   assert.equal(state.storyboardMode, 'board')
   assert.deepEqual(shotIds(state), [last, first, inserted.id])
   state.leaveProduction()
@@ -414,20 +420,18 @@ test('starting a script opens the shots in order without a generation request, a
     generateStudioImage: () => assert.fail('opening a storyboard must not generate'),
   })
   state.launchStudio({ kind: 'script' })
-  await state.confirmStudio({ title: '', lines: [] })
   assert.deepEqual(readProjects(), [])
-  await state.confirmStudio({ title: 'Daybreak', lines: ['Wide shot', 'Slow pan'] })
+  assert.equal(state.storyboardItems.length, 0)
+  state.createStoryboardClips(['Wide shot', 'Slow pan'])
   assert.equal(state.storyboardMode, 'board')
   assert.deepEqual(state.storyboardItems.map(shot => shot.node.prompt), ['Wide shot', 'Slow pan'])
   const [project] = readProjects()
-  assert.equal(project.title, 'Daybreak')
+  assert.equal(project.title, 'Wide shot')
   assert.equal(project.nodes.some(node => node.jobId), false)
   state.closeProject()
   state.openProject(project.id, 'cut')
   assert.equal(state.storyboardMode, 'cut')
-  assert.equal(state.shotId, state.storyboardItems[0].node.id)
-  state.leaveProduction()
-  assert.equal(state.storyboardMode, 'board')
+  assert.equal(state.storyboardItems.length, 0)
   state.leaveProduction()
   assert.equal(state.storyboard, null)
   assert.equal(state.sequences.length, 1)
@@ -521,4 +525,88 @@ test('quick generation is a subpage of its launching library and keeps the local
     assert.equal(state.quickPickerOpen, false)
   }
   assert.deepEqual(readProjects(), [])
+})
+
+test('canvas drop opens an independent edit with stills, repeatable media, independent audio and non-destructive splits', t => {
+  const state = workbench(t)
+  const still = state.addNode('image', { title: 'Cover', src: 'studio-img://i/cover/full' })
+  const video = state.addNode('video', { title: 'Movie', src: 'creative-video://v/intro' })
+  const audio = state.addNode('audio', { title: 'Music', src: 'creative-audio://asset/song' })
+  const draft = state.addNode('video', { title: 'Not generated' })
+  state.selectMany([still.id, video.id, draft.id], video.id)
+  const pos = [still.x, still.y]
+  state.editorDrop = { getBoundingClientRect: () => ({ left: 100, right: 160, top: 0, bottom: 60 }) }
+  assert.equal(state.dragToEditor({ clientX: 30, clientY: 40 }), false)
+  assert.equal(state.dragToEditor({ clientX: 120, clientY: 30 }, true), true)
+  assert.equal(state.storyboardNode.timeline, true)
+  assert.equal(state.sequences.length, 0)
+  assert.deepEqual([still.x, still.y], pos)
+  assert.deepEqual(shotIds(state), [still.id, video.id])
+  assert.equal(state.storyboardItems[0].edge.cut.end, 5)
+  state.addTimelineMedia([video.id], state.storyboardItems[0].edge.id)
+  state.addTimelineMedia([audio.id])
+  assert.deepEqual(shotIds(state), [video.id, still.id, video.id, audio.id])
+  assert.equal(state.storyboardNode.mix?.musicId, undefined)
+  state.copyStoryboardClip(state.storyboardItems[1].edge.id, 2)
+  state.editStoryboardClip(state.storyboardItems[0].edge.id, 2)
+  assert.deepEqual(shotIds(state), [still.id, still.id, video.id, video.id, audio.id])
+  const saved = readProjects()[0]
+  assert.equal(saved.nodes.filter(node => node.timeline).length, 1)
+  assert.equal(saved.nodes.length, 5)
+  assert.deepEqual(saved.edges.map(edge => edge.cut), [{end: 2}, {start: 2, end: 5}, undefined, undefined, undefined])
+  state.leaveProduction()
+  assert.equal(state.storyboard, null)
+  assert.equal(state.reelSequence, undefined)
+  state.previewNode(state.timelines[0].id)
+  assert.equal(state.storyboardMode, 'cut')
+  assert.equal(state.storyboardItems.length, 5)
+})
+
+test('moving, splitting and replacing an edit keep the board, original media and undo history intact', t => {
+  const state = workbench(t)
+  const image = state.addNode('image', { title: 'Cover', src: 'studio-img://i/cover/full' })
+  const video = state.addNode('video', { title: 'Movie', src: 'creative-video://v/intro' })
+  const sound = state.addNode('audio', { title: 'Voice', src: 'creative-audio://asset/song' })
+  state.showStoryboard('board')
+  state.addStoryboardClips([video.id])
+  const board = state.storyboardNode.id
+  state.showStoryboard('cut')
+  const timeline = state.storyboardNode.id
+  state.addTimelineMedia([image.id, video.id, sound.id])
+  state.updateStoryboardNode(timeline, { mix: { aspect: '9:16', volume: .35, videoTracks: 3, audioTracks: 2, disabledTracks: ['V2'] } })
+  const id = state.storyboardItems[0].edge.id
+  state.moveTimelineClip(id, { track: 1, offset: 2 })
+  state.copyStoryboardClip(id, 1)
+  const cuts = () => readProjects()[0].edges.filter(e => e.to === timeline).map(e => e.cut)
+  const previous = cuts()
+  assert.deepEqual(previous.slice(-2), [
+    { track: 1, offset: 2, end: 1 }, { track: 1, offset: 3, start: 1, end: 5 },
+  ])
+  state.applyTimelinePlan([{ node: video, cut: { end: 2, scale: 2.4 } }, { node: sound, cut: { track: 1, offset: .2, volume: .4 } }])
+  assert.deepEqual(shotIds(state), [video.id, sound.id])
+  assert.deepEqual(cuts(), [{ end: 2, scale: 2.4 }, { track: 1, offset: .2, volume: .4 }])
+  assert.deepEqual(state.storyboardNode.mix.disabledTracks, [])
+  assert.equal(state.storyboardNode.mix.aspect, '9:16')
+  assert.ok(readProjects()[0].edges.some(e => e.to === board && e.from === video.id))
+  state.restoreHistory('undo')
+  assert.deepEqual(cuts(), previous)
+  assert.equal(state.storyboardNode.mix.videoTracks, 3)
+  assert.deepEqual(state.storyboardNode.mix.disabledTracks, ['V2'])
+  assert.equal(state.storyboardItems.find(i => i.edge.id === id).node.src, image.src)
+})
+
+test('AI drafts are editable and the same language model and shot brief carry into director staging', async t => {
+  const calls = []
+  const state = workbench(t, { requestCanvasText: async request => { calls.push(request); return { ok: true, text: 'draft' } } })
+  assert.equal(await state.askAI('plan', 'brief'), 'draft')
+  assert.deepEqual(calls, [{ providerId: 'ark', model: 'text-test', instruction: 'plan', input: 'brief' }])
+  state.showStoryboard('board')
+  state.createStoryboardClips([{title: 'Opening', prompt: 'Morning fog', motion: 'Track', duration: 8}])
+  state.openDirector(state.shotId)
+  assert.equal(state.directorPrompt, 'Morning fog · Track · 8s')
+  state.closeDirector()
+  assert.equal(state.storyboardItems[0].node.title, 'Opening')
+  state.restoreHistory('undo')
+  state.restoreHistory('undo')
+  assert.equal(state.storyboardItems.length, 0)
 })

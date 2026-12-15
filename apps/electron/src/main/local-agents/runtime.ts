@@ -15,6 +15,9 @@ export interface LocalAgentRunRequest extends LocalCliRunOptions {
   prompt: string
   workspaceRoot: string
   contextDirectory?: string
+  /** Omit to continue a room's persisted conversation. A scoped caller may
+   * only resume this exact binding, or pass null to start fresh. */
+  resumeOnlySessionId?: string | null
   allowWorkspaceWrites: boolean
   abortSignal?: AbortSignal
   onEvent?: (event: { kind: 'progress' | 'tool' | 'thinking'; detail: string; sessionId?: string }) => void
@@ -88,9 +91,15 @@ export async function runLocalAgent (request: LocalAgentRunRequest, registry: Lo
   }
   const workspaceRoot = await realpath(request.workspaceRoot)
   request.abortSignal?.throwIfAborted()
+  // Check the binding after all async preparation and immediately before the
+  // synchronous reservation. Never use a caller-supplied ID to select a session.
+  let previous = registry.getSession(request.groupId, request.agentId, workspaceRoot)
+  if (previous && request.resumeOnlySessionId !== undefined && previous.sessionId !== request.resumeOnlySessionId) {
+    registry.forgetSession(request.groupId, request.agentId, workspaceRoot)
+    previous = null
+  }
   const release = registry.reserveRun(request.groupId, request.agentId, workspaceRoot)
   try {
-    const previous = registry.getSession(request.groupId, request.agentId, workspaceRoot)
     return await executeLocalAgent(request, profile, workspaceRoot, previous?.sessionId, sessionId => {
       registry.saveSession(request.groupId, request.agentId, workspaceRoot, sessionId)
     })

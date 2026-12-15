@@ -164,6 +164,21 @@ impl Scheduler {
     pub fn list(&self) -> Result<Vec<ScheduleEntry>> {
         let mut entries = self.store.list_schedules()?;
         for e in &mut entries {
+            // Older desktops copied Bot jobs to SQLite. The first tick runs
+            // before Electron connects, so retire those copies here, keeping
+            // their metadata for upgrades. Only Electron can supply live Bot
+            // context, tools, approvals and cancellation for each run.
+            if is_bot_task(e) {
+                if e.enabled || !e.hidden || e.retry_scheduled_at.is_some() {
+                    e.enabled = false;
+                    e.hidden = true;
+                    e.retry_scheduled_at = None;
+                    e.retry_attempt = 0;
+                    e.updated_at = Utc::now().to_rfc3339();
+                    self.store.update_schedule(e)?;
+                }
+                continue;
+            }
             if e.created_by.is_empty() {
                 e.created_by = "manual".into();
             }
@@ -377,6 +392,13 @@ impl Drop for RunningGuard {
     fn drop(&mut self) {
         self.running.lock().unwrap().remove(&self.id);
     }
+}
+
+pub fn is_bot_task(entry: &ScheduleEntry) -> bool {
+    entry.id.starts_with("task_goal_")
+        || (entry.created_by == "ai"
+            && (entry.name.starts_with("[LongTermGoal]")
+                || entry.name.starts_with("[LongTermGoalReview]")))
 }
 
 fn normalized_ids(values: Vec<String>) -> Vec<String> {
@@ -860,6 +882,36 @@ mod tests {
         // overlay keeps long-term-goal backing tasks out of the scheduler UI.
         let view = electron_task_value(&listed);
         assert_eq!(view["hidden"], serde_json::Value::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn first_tick_disables_legacy_bot_copies_but_runs_other_schedules() {
+        let dir = std::env::temp_dir().join(format!("ws-sched-bot-{}", uuid::Uuid::new_v4()));
+        let store = Arc::new(Store::open(&dir.join("db.sqlite")).unwrap());
+        let scheduler = Scheduler::new(store.clone());
+        let now = Utc::now();
+        for id in ["task_goal_abc", "task_goal_review_xyz", "ordinary"] {
+            let mut task = scheduler
+                .create_with_id(id, "Work", "* * * * *", "Run")
+                .unwrap();
+            task.next_run_at = Some(now.to_rfc3339());
+            task.retry_scheduled_at = Some(now.to_rfc3339());
+            scheduler.update(task).unwrap();
+        }
+        let invoked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = invoked.clone();
+        let on_due: OnDue = Arc::new(move |entry| {
+            captured.lock().unwrap().push(entry.id);
+            Box::pin(async { Ok(()) })
+        });
+        scheduler.tick_at(now, &on_due).await.unwrap();
+        assert_eq!(*invoked.lock().unwrap(), ["ordinary"]);
+        let tasks = store.list_schedules().unwrap();
+        assert_eq!(tasks.len(), 3);
+        for task in tasks.iter().filter(|task| is_bot_task(task)) {
+            assert!(!task.enabled && task.hidden && task.retry_scheduled_at.is_none());
+            assert!(task.last_run_at.is_none());
+        }
     }
 
     #[tokio::test]

@@ -67,7 +67,7 @@ function connectCdp (page) {
   return { open, websocket, call, evaluate }
 }
 
-test('Electron exports, decodes, previews, and cleans up a director WebM', { timeout: 120_000 }, async () => {
+test('Electron previews and restores AI staging, then exports and decodes a director WebM', { timeout: 120_000 }, async () => {
   const vite = await createServer({
     root,
     logLevel: 'error',
@@ -106,6 +106,39 @@ test('Electron exports, decodes, previews, and cleans up a director WebM', { tim
     }
 
     await waitFor('Boolean(window.__directorMediaTestReady && document.querySelector(".director-viewport canvas"))', 'mounting the director renderer')
+    const clickButton = selector => cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+    const keyCount = "document.querySelectorAll('.director-keyframe-marker').length"
+    assert.equal(await cdp.evaluate("document.querySelector('.director-ai textarea').value"), 'Follow the lead across the street.')
+    assert.match(await cdp.evaluate("document.querySelector('.director-ai-model').textContent"), /Test model/)
+    await clickButton('.director-ai-generate')
+    await waitFor("document.querySelector('.director-ai [role=alert]')?.textContent.includes('Invalid scene')", 'rejecting an unusable AI proposal')
+    const direction = await cdp.evaluate('JSON.parse(window.__directorMediaTest.directions[0])')
+    assert.equal(direction.request, 'Follow the lead across the street.')
+    assert.equal(direction.scene.objects[0].id, 'preview_asset')
+    assert.equal(await cdp.evaluate(keyCount), 2)
+    const proposal = {
+      objects: [{ id: 'lead', kind: 'person', position: [0, 0, 0] }],
+      pose: direction.scene.pose, duration: 4, lighting: { ambient: .4, key: 1, halo: .9 },
+      keyframes: [0, 2, 4].map(time => ({ time, pose: direction.scene.pose, objects: { lead: [time, 0, 0] } })),
+    }
+    await cdp.evaluate(`window.__directorMediaTest.suggestion = ${JSON.stringify(JSON.stringify(proposal))}`)
+    await clickButton('.director-ai-generate')
+    await waitFor("document.querySelector('.director-ai img')?.naturalWidth === 1280", 'rendering a local AI staging preview')
+    const preview = await cdp.evaluate("document.querySelector('.director-ai img').src")
+    assert.equal(await cdp.evaluate(keyCount), 2, 'preview leaves the original scene intact')
+    await clickButton('.director-ai-apply')
+    await waitFor(`${keyCount} === 3`, 'applying AI motion keys')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-object-tools select').options[1].value"), 'lead')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-lighting input').value"), '0.4')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-duration input').value"), '4')
+    assert.equal(await cdp.evaluate(`window.__directorMediaTest.revokedUrls.includes(${JSON.stringify(preview)})`), true)
+    await clickButton('.director-ai-undo')
+    await waitFor(`${keyCount} === 2`, 'restoring manual edits')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-object-tools select').options[1].value"), 'preview_asset')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-lighting input').value"), '1')
+    assert.equal(await cdp.evaluate("document.querySelector('.director-duration input').value"), '0.5')
+    assert.equal(await cdp.evaluate("window.__directorMediaTest.captureCount"), 0, 'AI staging never submits video exports')
+    await clickButton('.director-tabs button:nth-child(2)')
     assert.equal(await cdp.evaluate("MediaRecorder.isTypeSupported('video/webm')"), true, 'Electron must support WebM recording for this regression test')
     await cdp.evaluate("[...document.querySelectorAll('.director-dialog button')].find(button => button.textContent.trim() === 'Export animation video to canvas').click()")
     await waitFor('window.__directorMediaTest.captureCount === 1 && Boolean(document.querySelector(".director-video-preview"))', 'exporting and previewing the director WebM')

@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n'
 import type { LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
 
 const props = defineProps<{
+  busy?: boolean
+  settings?: Partial<LongTermGoalDefinition>
   proposal: NonNullable<LongTermGoalMessageResult['proposal']>
 }>()
 
@@ -46,15 +48,17 @@ const objective = computed(() => props.proposal.objective || '')
             <div class="goal-confirm-summary">
               <p v-if="title" class="goal-confirm-title">{{ title }}</p>
               <p v-if="objective" class="goal-confirm-objective">{{ objective }}</p>
+              <p v-if="settings?.successCriteria || proposal.after.successCriteria" class="goal-confirm-objective">{{ t('chatUi.bot.criteria') }} · {{ settings?.successCriteria || proposal.after.successCriteria }}</p>
               <p v-if="scheduleText" class="goal-confirm-schedule">{{ scheduleText }}</p>
+              <p v-if="settings?.keepAppOpen" class="goal-confirm-schedule">{{ t('chatUi.bot.runningInTray') }}</p>
             </div>
           </div>
         </div>
 
         <div class="ask-actions">
-          <UiButton variant="secondary" size="sm" class="ask-cancel-btn" type="button" @click="emit('cancel')">{{ $t('chatUi.cancelCreation') }}</UiButton>
-          <UiButton variant="ghost" size="sm" class="ask-ghost-btn" type="button" @click="emit('adjust')">{{ $t('chatUi.adjustInstead') }}</UiButton>
-          <UiButton variant="default" size="sm" class="ask-submit-btn" type="button" @click="emit('confirm')">{{ $t('chatUi.confirmCreateGoal') }}</UiButton>
+          <UiButton variant="secondary" size="sm" class="ask-cancel-btn" type="button" :disabled="busy" @click="emit('cancel')">{{ $t('chatUi.cancelCreation') }}</UiButton>
+          <UiButton variant="ghost" size="sm" class="ask-ghost-btn" type="button" :disabled="busy" @click="emit('adjust')">{{ $t('chatUi.adjustInstead') }}</UiButton>
+          <UiButton variant="default" size="sm" class="ask-submit-btn" type="button" :disabled="busy" @click="emit('confirm')">{{ $t('chatUi.confirmCreateGoal') }}</UiButton>
         </div>
       </div>
     </div>
@@ -75,6 +79,7 @@ const objective = computed(() => props.proposal.objective || '')
 }
 
 .goal-create-confirm-float .ask-detail {
+  padding: 12px 14px;
   border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
   @apply rounded-[var(--ui-radius-control)];
   background: color-mix(in srgb, var(--app-panel) 96%, transparent);
@@ -83,7 +88,10 @@ const objective = computed(() => props.proposal.objective || '')
   -webkit-backdrop-filter: none;
 }
 
+.ask-detail-head { display: flex; gap: 10px; @apply text-ui-caption text-muted-foreground; }
+.ask-scroll { max-height: 23vh; overflow: auto; overflow-wrap: anywhere; }
 .goal-create-confirm-float .ask-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 8px;
   justify-content: flex-end;

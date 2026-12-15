@@ -165,7 +165,7 @@ export function orderStoryboardSteps (project: CanvasProject, steps: CanvasRunti
   const ordered = [...steps]
   const byId = new Map(steps.map(step => [step.nodeId, step]))
   const sequences = new Map<string, CanvasRuntimeStep[]>()
-  const sequenceIds = new Set(project.nodes.filter(node => node.kind === 'sequence').map(node => node.id))
+  const sequenceIds = new Set(project.nodes.filter(node => node.kind === 'sequence' && !node.timeline).map(node => node.id))
   for (const edge of project.edges) {
     const step = byId.get(edge.from)
     if (edge.role !== 'sequence' || step?.kind !== 'video' || !sequenceIds.has(edge.to)) continue

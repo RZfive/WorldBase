@@ -13,7 +13,7 @@ import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   LanDiscoveredPeer,
@@ -39,7 +39,7 @@ import type { OnlineIdentityDraft } from './online-group-profile'
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'openGroup', groupId: string, warning?: string): void
+  (e: 'openGroup', groupId: string, warning: string, snapshot: OnlineGroupState | null): void
 }>()
 
 const { t } = useI18n()
@@ -325,7 +325,7 @@ function togglePeer (peerId: string): void {
 }
 
 function openGroup (group: OnlineGroup, warning = ''): void {
-  emit('openGroup', group.id, warning)
+  emit('openGroup', group.id, warning, toRaw(state.value))
   emit('close')
 }
 

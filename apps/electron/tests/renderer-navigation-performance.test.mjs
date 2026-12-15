@@ -80,6 +80,21 @@ const history = (prefix = 'chat', count = 40) => Array.from({ length: count }, (
 const props = (messages = history()) => ({ messages, isLoading: false, filePreview: { active: false } })
 const viewport = () => ({ clientHeight: 600, clientWidth: 1000, scrollTop: 0, scrollHeight: 100_000 })
 
+function runCallbacks (queue) {
+  for (const [id, callback] of [...queue]) {
+    if (queue.delete(id)) callback()
+  }
+}
+
+function mockMessageStyles (t) {
+  const previous = globalThis.getComputedStyle
+  globalThis.getComputedStyle = () => ({ scrollPaddingTop: '48px', getPropertyValue: () => '44px' })
+  t.after(() => {
+    if (previous) globalThis.getComputedStyle = previous
+    else delete globalThis.getComputedStyle
+  })
+}
+
 test('workspace panel setup can run its immediate visibility watcher without TDZ failures', async t => {
   const fixture = rendererFixture(t)
   const mounted = fixture.mount(WorkspacePanel, {
@@ -136,6 +151,7 @@ test('message list renders the complete selected conversation without virtual ro
   const messages = history('complete', 1200)
   const mounted = fixture.mount(MessageList, props(messages))
   assert.equal(mounted.props.messages.length, 1200)
+  assert.equal(mounted.state.renderedMessages.length, 1200)
   assert.equal(mounted.state.virtualRows, undefined)
   assert.equal(mounted.state.messageOffsets, undefined)
   assert.equal(mounted.state.minimapRows, undefined)
@@ -145,6 +161,120 @@ test('message list renders the complete selected conversation without virtual ro
   mounted.state.handleScroll()
   assert.equal(mounted.state.scrollTop, 5000)
   await flush()
+})
+
+test('long group histories mount the latest rows first and restore all older rows in idle batches', async t => {
+  const fixture = rendererFixture(t)
+  const messages = history('room', 100)
+  const mounted = fixture.mount(MessageList, { ...props(messages), groupMode: true })
+  const { state } = mounted
+  assert.equal(state.renderedMessages.length, 36)
+  assert.equal(state.renderedMessages[0].index, 64)
+  assert.equal(state.renderedMessages.at(-1).msg.id, 'room-99')
+  assert.equal(fixture.idleCallbacks.size, 0)
+  runCallbacks(fixture.frames)
+  assert.equal(state.renderedMessages.length, 36)
+  runCallbacks(fixture.idleCallbacks)
+  await flush()
+  assert.equal(state.renderedMessages.length, 72)
+
+  mounted.props.messages = history('room', 101)
+  await flush()
+  assert.equal(state.renderedMessages[0].index, 28)
+  assert.equal(state.renderedMessages.at(-1).index, 100)
+  runCallbacks(fixture.frames)
+  runCallbacks(fixture.idleCallbacks)
+  await flush()
+  assert.deepEqual(state.renderedMessages.map(row => row.index), Array.from({ length: 101 }, (_, i) => i))
+  assert.equal(fixture.frames.size, 0)
+})
+
+test('a late room snapshot preserves the reading position while older rows mount', async t => {
+  const fixture = rendererFixture(t)
+  const mounted = fixture.mount(MessageList, { ...props([]), groupMode: true })
+  const { state } = mounted
+  mounted.props.messages = history('room', 80)
+  await flush()
+  assert.equal(state.renderedMessages.length, 36)
+  state.messagesContainer = { ...viewport(), scrollTop: 172 }
+  state.handleWheel({ deltaY: -20 })
+  state.messageStream = {
+    querySelector: () => ({
+      isConnected: true,
+      getBoundingClientRect: () => ({ top: state.renderedMessages.length === 36 ? 23 : 1459 })
+    })
+  }
+  runCallbacks(fixture.frames)
+  runCallbacks(fixture.idleCallbacks)
+  await flush()
+  assert.equal(state.messagesContainer.scrollTop, 172 + 1459 - 23)
+  assert.equal(state.autoStickEnabled, false)
+  assert.equal(state.newMessageCount, 0)
+  runCallbacks(fixture.frames)
+  assert.equal(fixture.idleCallbacks.size, 1)
+  mounted.app.unmount()
+  assert.equal(fixture.idleCallbacks.size, 0)
+})
+
+test('visible online receipts use absolute message indices while older rows are pending', async t => {
+  const fixture = rendererFixture(t)
+  mockMessageStyles(t)
+  const reads = []
+  const messages = history('online', 100).map(message => ({ ...message, online: { messageId: message.id } }))
+  const { state } = fixture.mount(MessageList, {
+    ...props(messages), groupMode: true, onReadOnlineMessages: ids => reads.push(ids)
+  })
+  await flush()
+  state.messagesContainer = {
+    ...viewport(),
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top: 0, bottom: 200 }),
+    closest: () => null,
+    querySelectorAll: () => state.renderedMessages.map(({ index }) => ({
+      dataset: { messageIndex: String(index) },
+      getBoundingClientRect: () => ({ top: (index - 98) * 100, bottom: (index - 97) * 100 })
+    }))
+  }
+  state.reportVisibleOnlineMessages()
+  assert.deepEqual(reads, [['online-99']])
+})
+
+test('jumping to a quoted message mounts its original index before the next idle batch', async t => {
+  const fixture = rendererFixture(t)
+  mockMessageStyles(t)
+  const { state } = fixture.mount(MessageList, { ...props(history('room', 120)), groupMode: true })
+  await flush()
+  state.messagesContainer = {
+    ...viewport(),
+    querySelector: selector => selector === '[data-message-index="7"]' && state.renderedMessages[0].index === 7
+      ? { offsetTop: 160 }
+      : null
+  }
+  state.jumpToMessageIndex({ messageIndex: 7 })
+  await flush()
+  assert.equal(state.highlightedMessageKey, 'room-7')
+  assert.equal(state.messagesContainer.scrollTop, 112)
+  assert.equal(state.autoStickEnabled, false)
+})
+
+test('clearing a group cancels the pending batch even without idle callbacks', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t, { idle: false })
+  const mounted = fixture.mount(MessageList, { ...props(history('room', 120)), groupMode: true })
+  runCallbacks(fixture.frames)
+  t.mock.timers.tick(20)
+  await flush()
+  assert.equal(mounted.state.renderedMessages.length, 72)
+  runCallbacks(fixture.frames)
+  mounted.props.messages = []
+  await flush()
+  mounted.props.messages = history('new', 100)
+  await flush()
+  t.mock.timers.tick(1000)
+  assert.equal(mounted.state.renderedMessages.length, 36)
+  assert.equal(mounted.state.renderedMessages[0].msg.id, 'new-64')
+  mounted.app.unmount()
+  assert.equal(fixture.frames.size, 0)
 })
 
 test('switching the selected history clears gallery state and keeps the new full message array', async t => {

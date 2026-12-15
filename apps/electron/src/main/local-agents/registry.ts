@@ -69,6 +69,7 @@ export class LocalAgentRegistry {
   private readonly sessionTaskFile: string
   private discoveryPromise?: Promise<LocalAgentProfile[]>
   private readonly activeRuns = new Set<string>()
+  private readonly pendingSessionReleases = new Set<string>()
 
   constructor (userDataPath: string) {
     const dir = path.join(userDataPath, 'local-agents')
@@ -78,7 +79,10 @@ export class LocalAgentRegistry {
     this.sessionTaskFile = path.join(dir, 'session-tasks.json')
   }
 
-  async discover (): Promise<LocalAgentProfile[]> {
+  async discover (selectedIds?: ReadonlySet<string>): Promise<LocalAgentProfile[]> {
+    // Probing launches a CLI with --version. A scoped run must not run
+    // executables outside its selection, even during discovery.
+    if (selectedIds) return await this.probe(CATALOG.filter(profile => selectedIds.has(profile.agentId)))
     this.discoveryPromise ||= this.probe()
     try {
       return await this.discoveryPromise
@@ -87,9 +91,9 @@ export class LocalAgentRegistry {
     }
   }
 
-  private async probe (): Promise<LocalAgentProfile[]> {
+  private async probe (catalog = CATALOG): Promise<LocalAgentProfile[]> {
     const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(entry => path.isAbsolute(entry))
-    return await Promise.all(CATALOG.map(async profile => {
+    return await Promise.all(catalog.map(async profile => {
       let executablePath = ''
       for (const entry of pathEntries) {
         const candidate = path.join(entry, process.platform === 'win32' ? `${profile.kind}.exe` : profile.kind)
@@ -113,7 +117,7 @@ export class LocalAgentRegistry {
 
   async get (agentId: string): Promise<LocalAgentProfile | null> {
     const kind = localSessionKind(agentId)
-    return kind ? (await this.discover()).find(profile => profile.kind === kind) || null : null
+    return kind ? (await this.discover(new Set([localAgentId(kind)]))).find(profile => profile.kind === kind) || null : null
   }
 
   async discoverSessions (agentId: string, workspaceRoot: string): Promise<LocalAgentSessionSummary[]> {
@@ -213,6 +217,18 @@ export class LocalAgentRegistry {
     this.releaseSessions([groupId], true)
   }
 
+  /** Cancelling a Bot signals its child processes before they have exited.
+   * Block reuse until the last process has released its session. */
+  releaseRoomSessionsWhenIdle (groupId: string): void {
+    const prefix = `${JSON.stringify([groupId]).slice(0, -1)},`
+    if ([...this.activeRuns].some(key => key.startsWith(prefix))) {
+      this.pendingSessionReleases.add(groupId)
+      return
+    }
+    this.releaseRoomSessions(groupId)
+    this.pendingSessionReleases.delete(groupId)
+  }
+
   isSessionRetired (sessionId: string): boolean {
     return this.readRetiredSessions().includes(sessionId.trim())
   }
@@ -239,10 +255,14 @@ export class LocalAgentRegistry {
   }
 
   reserveRun (groupId: string, agentId: string, cwd: string): () => void {
+    if (this.pendingSessionReleases.has(groupId)) throw new Error('This workspace is releasing its local Agent sessions.')
     const key = this.sessionKey(groupId, agentId, cwd)
     if (this.activeRuns.has(key)) throw new Error('This local Agent is already working in the room.')
     this.activeRuns.add(key)
-    return () => { this.activeRuns.delete(key) }
+    return () => {
+      this.activeRuns.delete(key)
+      if (this.pendingSessionReleases.has(groupId)) this.releaseRoomSessionsWhenIdle(groupId)
+    }
   }
 
   bindSession (groupId: string, agentId: string, cwd: string, sessionId: string): void {

@@ -79,6 +79,7 @@ import { MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths } from '../..
 import { createWorkspaceTabId, getWorkspaceTabDefinition, type WorkspaceTabInstance } from '../../workspace/tab-registry'
 import { resolveWorkRunContext } from './work-run-context'
 import { onlineGroupCatalog, onlineGroupConversationId } from './online-group-catalog'
+import type { OnlineGroupState } from '../../../../shared/online-group-types'
 import type {
   WorkspaceTabControlRequest,
   WorkspaceTabControlRequestEnvelope,
@@ -115,6 +116,7 @@ const {
   activeGroupSessionId,
   activeOnlineGroup,
   activeOnlineGroupId,
+  applyOnlineGroupSnapshot,
   activeProviderId,
   activeSkillIds,
   activeTodoItems,
@@ -167,6 +169,7 @@ const {
   loadConversation,
   openLongTermGoal,
   messages,
+  navigationVersion,
   newConversation,
   nonDefaultAgents,
   openAgentWorkspaceConversation,
@@ -237,6 +240,11 @@ const {
   cancelLongTermGoalCreation,
   resetLongTermGoalCreation,
   pendingCreationConfirm,
+  startingBotIds,
+  botError,
+  confirmingCreation,
+  reviseBotCreation,
+  setLongTermGoalStatus,
   answerLongTermGoalIntervention,
   streamingAdjust,
   streamingCreate,
@@ -305,10 +313,14 @@ const onlineGroupUserIds = computed<string[]>(() => {
     ...state.discovery.peers.filter(peer => peer.online).map(peer => peer.instanceId)
   ]
 })
+// The goal view owns both columns. Online rooms only have a member list;
+// local rooms can explicitly open their own workspace in its place.
+const goalMode = computed(() => longTermGoalWorkspaceActive.value || Boolean(currentLongTermGoal.value))
+const conversationReady = computed(() => conversationDetailState.value !== 'loading' && conversationDetailState.value !== 'error')
+const workspaceAvailable = computed(() => !goalMode.value && conversationReady.value && !isOnlineGroupConversation.value)
+const workspaceVisible = computed(() => workspaceAvailable.value && workspaceStore.visible.value)
 const groupMembersPanelVisible = computed(() => (
-  isGroupConversation.value
-  && Boolean(currentGroupDefinition.value)
-  && !workspaceStore.visible.value
+  !goalMode.value && isGroupConversation.value && Boolean(currentGroupDefinition.value) && !workspaceVisible.value
 ))
 // Whether the member list is folded is a remembered preference, not a
 // per-conversation one: the title row's toggle flips it for every group.
@@ -334,7 +346,12 @@ const groupMemberCount = computed(() => {
 })
 
 function toggleGroupMembers (): void {
-  groupMembersCollapsed.value = !groupMembersCollapsed.value
+  if (workspaceVisible.value) {
+    void closeWorkspace()
+    groupMembersCollapsed.value = false
+  } else {
+    groupMembersCollapsed.value = !groupMembersCollapsed.value
+  }
   try {
     window.localStorage.setItem(GROUP_MEMBERS_COLLAPSED_STORAGE_KEY, String(groupMembersCollapsed.value))
   } catch {
@@ -411,23 +428,8 @@ async function openGroupSettings (): Promise<void> {
   }
 }
 
-watch(selectedGroupId, (next) => {
-  if (!next) return
-  if (groupSettingsOpen.value) {
-    groupSettingsRequest += 1
-    groupSettingsOpen.value = false
-    return
-  }
-  if (!localGroupSettingsOpen.value || next === groupSettingsGroup.value?.id) return
-  groupSettingsRequest += 1
-  localGroupSettingsOpen.value = false
-  groupSettingsGroup.value = null
-  groupSettingsError.value = ''
-  groupSettingsLoading.value = false
-})
-
-watch(currentConversationId, (next, previous) => {
-  if (next === previous) return
+watch([navigationVersion, selectedGroupId], () => {
+  groupMembersHovered.value = false
   groupSettingsRequest += 1
   groupProfileOpen.value = false
   addAgentDialogOpen.value = false
@@ -454,12 +456,23 @@ function handleLocalGroupSettingsChanged (group: AgentGroupDefinition): void {
     : [...localGroups, group]
 }
 
-async function openOnlineGroupConversation (rawGroupId: string, warning = ''): Promise<void> {
+async function openOnlineGroupConversation (rawGroupId: string, warning = '', snapshot?: OnlineGroupState | null): Promise<void> {
   const groupId = onlineGroupConversationId(rawGroupId)
   onlineGroupsOpen.value = false
-  await refreshOnlineGroupCatalog()
+  if (!onlineGroupCatalog.state.value?.groups.some(group => group.id === rawGroupId)) {
+    if (snapshot?.groups.some(group => group.id === rawGroupId)) {
+      applyOnlineGroupSnapshot(snapshot)
+    } else {
+      // Notifications can point to a newly joined group we haven't seen yet.
+      const version = navigationVersion.value
+      await refreshOnlineGroupCatalog()
+      if (version !== navigationVersion.value) return
+    }
+  } else if (activeOnlineGroupId.value === rawGroupId) {
+    void refreshActiveOnlineGroup()
+  }
   await openGroupWorkspaceConversation(groupId)
-  if (warning) uploadFeedback.value = warning
+  if (warning && selectedGroupId.value === groupId) uploadFeedback.value = warning
 }
 
 watch([() => props.onlineGroupOpenRequest, conversationsLoaded], ([request, loaded]) => {
@@ -523,7 +536,7 @@ async function leaveCurrentOnlineGroup (): Promise<void> {
   groupSettingsOpen.value = false
   await leaveOnlineGroup(groupId)
   if (conversationId) await deleteConversation(conversationId)
-  newConversation()
+  if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
 async function deleteCurrentOnlineGroup (): Promise<void> {
@@ -534,7 +547,7 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   groupSettingsOpen.value = false
   await deleteOnlineGroup(groupId)
   if (conversationId) await deleteConversation(conversationId)
-  newConversation()
+  if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
 // The strength control renders the shared resolver's view of the active
@@ -721,12 +734,13 @@ watch(chatPanelRef, (element) => {
   chatPanelObserver.observe(element)
   if (layout) chatPanelObserver.observe(layout)
 }, { flush: 'post' })
-const messageWorkspaceWidth = ref(workspaceStore.visible.value ? workspaceLayout.value.width : 0)
+const messageWorkspaceWidth = ref(workspaceVisible.value ? workspaceLayout.value.width : 0)
 let messageWidthRestoreTimer: ReturnType<typeof setTimeout> | null = null
-watch([() => workspaceStore.visible.value, () => workspaceLayout.value.width], ([visible, width]) => {
+watch([workspaceVisible, () => workspaceLayout.value.width, navigationVersion], ([visible, width]) => {
   if (messageWidthRestoreTimer) clearTimeout(messageWidthRestoreTimer)
   messageWidthRestoreTimer = null
   if (visible) messageWorkspaceWidth.value = width
+  else if (!isClosingWorkspace.value || groupMembersPanelVisible.value) messageWorkspaceWidth.value = 0
   else messageWidthRestoreTimer = setTimeout(() => {
     messageWorkspaceWidth.value = 0
     messageWidthRestoreTimer = null
@@ -811,7 +825,7 @@ const conversationSidebarWidth = computed(() => conversationSidebarCollapsed.val
 const collapsedCapsuleIcon = computed(() => {
   if (agentSidebarItems.value.some(item => item.isActive)) return 'robot'
   if (groupSidebarItems.value.some(item => item.isActive)) return 'people'
-  if (longTermGoalSidebarItems.value.some(item => item.isActive)) return 'target'
+  if (longTermGoalSidebarItems.value.some(item => item.isActive)) return 'robot'
   return 'bubble'
 })
 
@@ -993,6 +1007,8 @@ async function handleAddProjectFolder (): Promise<void> {
 }
 
 function handleOpenProject (projectId: string): void {
+  // The sidebar's project shortcut is also available outside regular chat.
+  if (!workspaceAvailable.value || isGroupConversation.value) newConversation()
   const name = projectIndex.value.find(project => project.id === projectId)?.name
   void openWorkspaceTab('project', { projectId, ...(name ? { name } : {}) })
 }
@@ -1280,7 +1296,7 @@ function deleteLongTermGoalById (goalId: string): void {
 // The initial expansion may request the whole preferred preview. Keeping
 // that as the native window's minimum would prevent later resizing.
 const chatWindowBaseWidth = computed(() => shellWidth.value + conversationSidebarWidth.value + MIN_CHAT_MAIN_WIDTH)
-const minimumWindowWidth = computed(() => workspaceStore.visible.value
+const minimumWindowWidth = computed(() => workspaceVisible.value
   ? Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, chatWindowBaseWidth.value + (workspaceDefinition.value?.minWidth ?? MIN_WORKSPACE_WIDTH))
   : DEFAULT_APP_WINDOW_MIN_WIDTH)
 
@@ -1346,43 +1362,57 @@ async function animateWindowWidthRecovery (targetWidth: number): Promise<void> {
   }
 }
 
+// A window resize or file picker can finish after navigation, including a
+// round trip back to the original id. Release the new view immediately.
+watch(navigationVersion, () => {
+  isOpeningWorkspace.value = false
+  isClosingWorkspace.value = false
+  chatWindowWidthBeforeWorkspace.value = null
+  closeProjectPicker()
+}, { flush: 'sync' })
+
 async function openWorkspace (): Promise<void> {
-  if (workspaceStore.visible.value || isOpeningWorkspace.value || isClosingWorkspace.value) return
+  if (!workspaceAvailable.value || workspaceVisible.value || isOpeningWorkspace.value || isClosingWorkspace.value) return
 
+  const version = navigationVersion.value
   isOpeningWorkspace.value = true
-
   try {
-    chatWindowWidthBeforeWorkspace.value = await getCurrentWindowWidth()
+    const width = await getCurrentWindowWidth()
+    if (version !== navigationVersion.value) return
+    chatWindowWidthBeforeWorkspace.value = width
     await ensureWindowFitsWorkspace({ animate: true })
-  } finally {
+    if (version !== navigationVersion.value || !workspaceAvailable.value) return
     workspaceStore.visible.value = true
     await nextTick()
-    isOpeningWorkspace.value = false
+  } finally {
+    if (version === navigationVersion.value) isOpeningWorkspace.value = false
   }
 }
 
 async function closeWorkspace (): Promise<void> {
-  if (!workspaceStore.visible.value || isClosingWorkspace.value) return
+  if (!workspaceVisible.value || isClosingWorkspace.value) return
 
+  const version = navigationVersion.value
   isClosingWorkspace.value = true
-  const currentWindowWidth = await getCurrentWindowWidth()
-  const targetWindowWidth = resolveWorkspaceCloseTargetWidth(currentWindowWidth)
-
-  workspaceStore.visible.value = false
-
   try {
+    workspaceStore.visible.value = false
+    const currentWindowWidth = await getCurrentWindowWidth()
+    if (version !== navigationVersion.value) return
+    const targetWindowWidth = resolveWorkspaceCloseTargetWidth(currentWindowWidth)
     await setWindowMinimumWidth(DEFAULT_APP_WINDOW_MIN_WIDTH)
-    await animateWindowWidthRecovery(targetWindowWidth)
+    if (version === navigationVersion.value) await animateWindowWidthRecovery(targetWindowWidth)
   } finally {
-    chatWindowWidthBeforeWorkspace.value = null
-    isClosingWorkspace.value = false
+    if (version === navigationVersion.value) {
+      chatWindowWidthBeforeWorkspace.value = null
+      isClosingWorkspace.value = false
+    }
   }
 }
 
 async function toggleWorkspace (): Promise<void> {
   if (isOpeningWorkspace.value || isClosingWorkspace.value) return
 
-  if (workspaceStore.visible.value) {
+  if (workspaceVisible.value) {
     await closeWorkspace()
     return
   }
@@ -1398,7 +1428,7 @@ function getFileNameFromPath (filePath: string): string {
 /** Only the first tab sets the default. Additional tabs share the user's split. */
 async function revealWorkspaceTab (result: ReturnType<typeof ensureWorkspaceTab>): Promise<void> {
   if (!result) return
-  if (result.created && workspaceStore.tabs.value.length === 1 && !workspaceStore.visible.value) {
+  if (result.created && workspaceStore.tabs.value.length === 1 && !workspaceVisible.value) {
     const definition = getWorkspaceTabDefinition(result.tab.kind)
     const defaultWidth = definition?.defaultWidth
     if (typeof defaultWidth === 'number') {
@@ -1422,7 +1452,7 @@ function openCodingDiff (): void {
 }
 
 async function openCodingWorkspaceTab (conversationId: string): Promise<void> {
-  if (!conversationId) return
+  if (!workspaceAvailable.value || !conversationId || conversationId !== currentConversationId.value) return
 
   const existingTab = findWorkspaceTabs('coding-diff', { conversationId })[0]
   const emptyTab = existingTab
@@ -1476,6 +1506,8 @@ function handleWorkspaceAddTab (kind: string, payload?: Record<string, unknown>)
 }
 
 async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>): Promise<void> {
+  if (!workspaceAvailable.value) return
+  const version = navigationVersion.value
   if (kind === 'coding-diff') {
     const payloadConversationId = typeof payload?.conversationId === 'string'
       ? payload.conversationId.trim()
@@ -1517,7 +1549,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
       } catch (error) {
         console.error('[workspace] failed to create in-memory document:', error)
       }
-      if (!created) return
+      if (!created || version !== navigationVersion.value) return
       payloadDocumentId = created.artifactId
       documentFileName = created.fileName
     }
@@ -1548,7 +1580,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
     }
     if (!window.electronAPI?.pickDocumentFiles) return
     const { canceled, filePaths } = await window.electronAPI.pickDocumentFiles()
-    if (canceled || filePaths.length === 0) return
+    if (canceled || filePaths.length === 0 || version !== navigationVersion.value) return
     let lastResult: ReturnType<typeof ensureWorkspaceTab> = null
     for (const pickedPath of filePaths) {
       const result = ensureWorkspaceTab('document', {
@@ -1588,11 +1620,11 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
       const name = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : ''
       const result = ensureWorkspaceTab('project', { projectId, ...(name ? { name } : {}) })
       if (result && name) result.tab.title = name
+      const activeId = currentConversationId.value
       await revealWorkspaceTab(result)
       // Auto-ownership (R3b): an unassigned conversation that opens a project
       // tab joins that project's sidebar group. Assigned ones stay put.
-      const activeId = currentConversationId.value
-      if (activeId && !getConversationProject(activeId)) {
+      if (activeId && version === navigationVersion.value && !isGroupConversation.value && !getConversationProject(activeId)) {
         void assignConversationProject(activeId, projectId)
       }
       return
@@ -1761,7 +1793,7 @@ const roomTaskDirectory = computed(() => isGroupConversation.value
   : null)
 
 function handleChatSend (): void {
-  if (isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
+  if (!conversationReady.value || isLoading.value || isUploadingFiles.value || onlineGroupSending.value) return
   if (isOnlineGroupConversation.value) {
     void sendOnlineGroupMessage().then(sent => { if(sent) void nextTick(()=>{ messageListRef.value?.scrollToBottom?.() }) })
     return
@@ -1786,6 +1818,7 @@ function closeWorkspaceTab (tabId: string): void {
 }
 
 function handleWorkspaceTabStateUpdate (tab: WorkspaceTabInstance, state: unknown): void {
+  if (!workspaceAvailable.value || !workspaceStore.tabs.value.includes(tab)) return
   if (tab.kind === 'folder') {
     updateFolderWorkspaceState((state || null) as ConversationFolderWorkspaceState | null)
     return
@@ -1806,7 +1839,7 @@ function handleWorkspaceTabActivate (tabId: string): void {
 // surface is forwarded to the app shell, which prefers embedded app pages
 // over it. Project tabs share the same webview automation surface.
 const workspaceBrowserSurface = computed(() => {
-  if (!workspaceStore.visible.value) return null
+  if (!workspaceVisible.value) return null
   const tab = getActiveWorkspaceTab()
   if (!tab || (tab.kind !== 'browser' && tab.kind !== 'project')) return null
   return workspaceBrowserSurfaces.get(tab.id) || null
@@ -1831,7 +1864,7 @@ watch(workspaceBrowserSurface, (surface) => {
 // The active terminal tab doubles as the AI's "current terminal": its session
 // is forwarded to the app shell for the read/write_active_terminal tools.
 const workspaceTerminalSurface = computed(() => {
-  if (!workspaceStore.visible.value) return null
+  if (!workspaceVisible.value) return null
   const tab = getActiveWorkspaceTab()
   if (!tab || tab.kind !== 'terminal') return null
   return workspaceTerminalSurfaces.get(tab.id) || null
@@ -2020,6 +2053,7 @@ function resolveWorkspaceTabControlTarget (request: WorkspaceTabControlRequest):
 }
 
 async function applyWorkspaceTabControl (request: WorkspaceTabControlRequest) {
+  const version = navigationVersion.value
   if (request.action === 'list') {
     return { ok: true, action: request.action, tabs: buildWorkspaceTabSummaries() }
   }
@@ -2052,6 +2086,7 @@ async function applyWorkspaceTabControl (request: WorkspaceTabControlRequest) {
     if (workspaceStore.tabs.value.length === 0) await closeWorkspace()
   }
 
+  if (version !== navigationVersion.value) throw new Error('The active conversation changed during the workspace action.')
   return {
     ok: true,
     action: request.action,
@@ -2095,18 +2130,14 @@ watch(currentConversationId, (conversationId) => {
   emit('currentConversationChange', conversationId)
 }, { immediate: true })
 
-watch(isLoading, (loading, previous) => {
-  if (!loading || previous) return
-  const conversationId = currentConversationId.value
-  if (!conversationId) return
-  autoFocusedCodingDiffAt.delete(conversationId)
+// Entering a room with a running task must not replay the stored diff as a
+// new event. Only a new diff arriving while viewing that run may take focus.
+watch([currentConversationId, isLoading], ([id, loading], [previousId]) => {
+  if (id && id === previousId && loading) autoFocusedCodingDiffAt.delete(id)
 })
 
-// The first diff of a run opens and focuses the bound diff tab; later diffs
-// keep the user's current tab.
-watch(currentCodingDiff, (diff) => {
-  const conversationId = currentConversationId.value
-  if (!isLoading.value || !conversationId || !diff?.files.length) return
+watch([currentConversationId, currentCodingDiff], ([conversationId, diff], [previousId]) => {
+  if (conversationId !== previousId || !workspaceAvailable.value || !isLoading.value || !conversationId || !diff?.files.length) return
   if (autoFocusedCodingDiffAt.has(conversationId)) return
   autoFocusedCodingDiffAt.set(conversationId, diff.updatedAt)
   ensureCodingDiffTab(conversationId)
@@ -2119,10 +2150,15 @@ watch(currentCodingDiff, (diff) => {
 // into live draft preview via the workspace store mirror.
 watch(
   () => props.workspaceDraftRequest,
-  async (request) => {
+  (request) => {
     if (!request?.payload) return
+    const { conversationId, filePath } = request.payload
     stageWorkspaceDocumentDraft(request.payload)
-    await openWorkspaceTab('document', { filePath: request.payload.filePath })
+    if (conversationId && conversationId !== currentConversationId.value) {
+      handleBackgroundWorkspaceTabRequest(conversationId, 'document', { filePath })
+    } else {
+      void openWorkspaceTab('document', { filePath })
+    }
     emit('workspaceDraftRequestConsumed')
   },
   { immediate: true }
@@ -2152,7 +2188,7 @@ watch(minimumWindowWidth, width => {
   if (!isClosingWorkspace.value) void setWindowMinimumWidth(width)
 }, { immediate: true })
 
-watch(() => workspaceStore.visible.value, visible => {
+watch(workspaceVisible, visible => {
   if (visible && !isOpeningWorkspace.value) void ensureWindowFitsWorkspace()
 }, { immediate: true })
 
@@ -2277,7 +2313,7 @@ watch(
 
     <div
       ref="chatPanelRef"
-      :class="['chat-panel', { 'chat-panel-with-workspace': workspaceStore.visible.value }]"
+      :class="['chat-panel', { 'chat-panel-with-workspace': workspaceVisible || (isClosingWorkspace && !groupMembersPanelVisible) }]"
       :style="{
         '--chat-main-protected-min-width': `${MIN_CHAT_MAIN_WIDTH}px`,
         '--chat-message-gutter': messageWorkspaceWidth ? `clamp(12px, ${finalMessageViewportWidth * 0.04}px, 64px)` : undefined,
@@ -2291,9 +2327,10 @@ watch(
         rows so they can scroll behind the entire transparent header.
       -->
       <ChatHeader
-        v-if="!(currentLongTermGoal || longTermGoalWorkspaceActive)"
+        v-if="!goalMode"
         class="chat-panel-title"
-        :workspace-visible="workspaceStore.visible.value"
+        :inert="!conversationReady"
+        :workspace-visible="workspaceVisible"
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
@@ -2313,7 +2350,7 @@ watch(
         :online-group-mode="isOnlineGroupConversation"
         :pending-approval-count="groupPendingApprovalCount"
         :group-member-count="groupMemberCount"
-        :group-members-collapsed="groupMembersCollapsed"
+        :group-members-collapsed="groupMembersCollapsed || workspaceVisible"
         :group-members-hovered="groupMembersHovered"
         :group-settings-open="groupSettingsDrawerOpen"
         :show-agent-selector="!currentConversationId"
@@ -2336,15 +2373,17 @@ watch(
 
       <div class="chat-main">
         <LongTermGoalPanel
-          v-if="currentLongTermGoal || longTermGoalWorkspaceActive"
+          v-if="goalMode"
           :goal="currentLongTermGoal"
           :auto-open-create="longTermGoalWorkspaceActive && !currentLongTermGoal"
           :snapshot="longTermGoalSnapshot"
           :providers="providers"
           :active-provider-id="activeProviderId"
           :selected-model="selectedModel"
-          :available-agents="nonDefaultAgents"
-          :selected-agent-id="agentSelectorValue"
+          :loading="!!currentLongTermGoal && startingBotIds.has(currentLongTermGoal.id)"
+          :save-settings="saveLongTermGoalPatch"
+          :error="botError"
+          :confirming-creation="confirmingCreation"
           :streaming-adjust="streamingAdjust"
           :streaming-create="streamingCreate"
           :streaming-run="streamingRun"
@@ -2369,12 +2408,44 @@ watch(
           @cancel-creation="cancelLongTermGoalCreation"
           @reset-creation="resetLongTermGoalCreation"
           @answer-intervention="answerLongTermGoalIntervention"
-          @update:selected-agent-id="handleAgentSelectionChange"
+          @complete="setLongTermGoalStatus($event, 'completed')"
+          @revise-creation="reviseBotCreation"
           @clear-auto-open-run="clearGoalAutoOpenRunId"
-        />
+          @open-link="url => emit('openWebLink', url)"
+          @open-file-path="openChatDocument"
+        >
+          <template #attention>
+            <div v-if="currentPendingAuthRequest || currentSudoPasswordRequest || currentAskUserRequests.length" class="chat-attention-zone" aria-live="polite">
+              <AuthPermissionPanel
+                v-if="currentPendingAuthRequest"
+                :request="currentPendingAuthRequest"
+                :pending-count="currentPendingAuthCount"
+                :expanded="expandedAttentionPanel === 'auth'"
+                @toggle="toggleAttentionPanel('auth')"
+                @respond="respondToAuthRequest"
+              />
+              <SudoPasswordPanel
+                v-if="currentSudoPasswordRequest"
+                :request="currentSudoPasswordRequest"
+                :pending-count="currentPendingSudoPasswordCount"
+                :expanded="expandedAttentionPanel === 'sudo'"
+                @toggle="toggleAttentionPanel('sudo')"
+                @respond="respondToSudoPasswordRequest"
+              />
+              <AskUserPanel
+                v-if="currentAskUserRequests.length"
+                :requests="currentAskUserRequests"
+                :expanded="expandedAttentionPanel === 'ask'"
+                @toggle="toggleAttentionPanel('ask')"
+                @submit="respondToAskUserRequest"
+                @cancel="(requestId) => respondToAskUserRequest(requestId, null)"
+              />
+            </div>
+          </template>
+        </LongTermGoalPanel>
 
         <template v-else>
-          <div v-if="conversationDetailState === 'loading'" class="conversation-detail-state">
+          <div v-if="conversationDetailState === 'loading'" class="conversation-detail-state" :class="{ 'room-loading': isGroupConversation }">
             <div class="conversation-detail-spinner" aria-hidden="true" />
             <span>{{ $t('chatUi.loadingConversation') }}</span>
           </div>
@@ -2431,7 +2502,7 @@ watch(
             </template>
           </MessageList>
 
-          <div class="chat-bottom-dock">
+          <div class="chat-bottom-dock" :inert="!conversationReady">
             <div class="chat-attention-zone" aria-live="polite">
             <!-- design v1.7 stacking priority: auth > ask > todo (auth on top). -->
             <AuthPermissionPanel
@@ -2482,7 +2553,7 @@ watch(
             :pending-files="pendingFiles"
             :is-uploading-files="isUploadingFiles"
             :upload-feedback="uploadFeedback"
-            :workspace-visible="workspaceStore.visible.value"
+            :workspace-visible="workspaceVisible"
             :auth-mode="currentAuthMode"
             :plan-mode-active="planModeActive"
             :computer-use-enabled="computerUseEnabled"
@@ -2554,6 +2625,7 @@ watch(
 
       <GroupMembersPanel
         v-if="groupMembersPanelVisible && currentGroupDefinition"
+        :inert="!conversationReady"
         class="chat-panel-members"
         :collapsed="groupMembersCollapsed"
         :group="currentGroupDefinition"
@@ -2587,7 +2659,7 @@ watch(
         never over the title row. It is click-through: the chat beside the
         drawer stays usable, and the drawer itself switches clicks back on.
       -->
-      <div class="chat-panel-drawer-slot">
+      <div v-if="!goalMode && isGroupConversation" class="chat-panel-drawer-slot">
       <OnlineGroupSettingsDialog
         :key="activeOnlineGroup?.id"
         :open="groupSettingsOpen"
@@ -2618,7 +2690,7 @@ watch(
 
       <WorkspacePanel
         class="chat-panel-workspace"
-        :visible="workspaceStore.visible.value"
+        :visible="workspaceVisible"
         :tabs="workspaceStore.tabs.value"
         :active-tab-id="workspaceStore.activeTabId.value"
         :workspace-width="workspaceStore.width.value"
@@ -3076,7 +3148,11 @@ watch(
   grid-column: 1;
 }
 
-.chat-panel:has(.workspace-panel) .chat-panel-title { grid-column: 1; }
+/* Navigation swaps columns immediately, even during a drawer leave
+   transition. Dirty editors may stay mounted in the hidden workspace. */
+.chat-panel:not(.chat-panel-with-workspace) .chat-panel-workspace {
+  display: none;
+}
 
 .chat-panel-title + .chat-main {
   --chat-header-inset: 44px;
@@ -3176,6 +3252,15 @@ watch(
 
 .conversation-detail-state.error {
   @apply text-(--app-danger);
+}
+
+/* Short local reads should not flash the loading indicator between rooms. */
+.conversation-detail-state.room-loading {
+  animation: show-room-loading 1ms 150ms backwards;
+}
+
+@keyframes show-room-loading {
+  from { opacity: 0; }
 }
 
 .conversation-detail-spinner {

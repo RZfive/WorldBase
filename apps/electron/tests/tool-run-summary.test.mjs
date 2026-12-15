@@ -85,10 +85,14 @@ test('call_project_api shows method and path', () => {
   )
 })
 
+test('browser reads identify the default or requested mode and tab', () => {
+  assert.equal(buildToolRunSummary('read_current_page', { max_chars: 1000 }), 'interactive')
+  assert.equal(buildToolRunSummary('read_current_page', { mode: 'article', tab_id: 'tab-2' }), 'article · tab-2')
+})
+
 test('tools without displayable arguments stay bare', () => {
   assert.equal(buildToolRunSummary('mcp__mcp_chrome_dev__evaluate_script__4tz2u5', { script: 'x' }), '')
   assert.equal(buildToolRunSummary('rebuild_project', { project_id: 'p' }), '')
-  assert.equal(buildToolRunSummary('read_current_page', { max_chars: 1000 }), '')
   assert.equal(buildToolRunSummary('manage_todo_list', { items: [] }), '')
   assert.equal(buildToolRunSummary('some_future_tool', { anything: 1 }), '')
   assert.equal(buildToolRunSummary('read_workspace_file', null), '')
@@ -100,7 +104,7 @@ test('mcp display names drop the random suffix but keep real names', () => {
   // No digit in the trailing segment → treat it as the real tool name.
   assert.equal(getToolRunDisplayName('mcp__myserver__tool'), 'myserver · tool')
   assert.equal(getToolRunDisplayName('read_workspace_file'), 'read_workspace_file')
-  assert.equal(getToolRunDisplayName('long_term_goal_get_context'), '读取长期目标状态')
+  assert.equal(getToolRunDisplayName('long_term_goal_get_context'), '读取 Bot 状态')
 })
 
 test('file tools expose the full target path for click-to-open', () => {

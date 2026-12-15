@@ -135,11 +135,14 @@ export function ensureSharedChatPanelLifecycleBindings (options: ChatLifecycleBi
               runs: snapshot.runs.filter(run => run.goalId === selectedLongTermGoalId.value),
               reviews: snapshot.reviews.filter(review => review.goalId === selectedLongTermGoalId.value),
               activities: snapshot.activities.filter(activity => activity.goalId === selectedLongTermGoalId.value),
+              memoryStats: snapshot.memoryStats && Object.fromEntries(
+                Object.entries(snapshot.memoryStats).filter(([id]) => id === selectedLongTermGoalId.value)
+              ),
               memories: snapshot.memories.filter(memory => memory.goalId === selectedLongTermGoalId.value),
               conversations: snapshot.conversations.filter(turn => turn.goalId === selectedLongTermGoalId.value),
               changeSets: snapshot.changeSets.filter(change => change.goalId === selectedLongTermGoalId.value)
             }
-          : snapshot
+          : null
       })
     }
 
@@ -157,8 +160,9 @@ export function ensureSharedChatPanelLifecycleBindings (options: ChatLifecycleBi
         if (selectedLongTermGoalId.value !== goalId) return
         streamingRun.value = { goalId, run }
         if (run.status === 'completed' || run.status === 'failed') {
+          const finished = streamingRun.value
           void loadLongTermGoalSnapshot(goalId).then(() => {
-            streamingRun.value = null
+            if (streamingRun.value === finished) streamingRun.value = null
           })
         }
       })

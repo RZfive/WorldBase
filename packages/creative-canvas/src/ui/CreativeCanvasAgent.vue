@@ -909,7 +909,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="mention-node-copy">
             <strong>{{ nodeTitle(match.node) }}</strong>
-            <small>{{ kindLabel(match.node.kind) }}</small>
+            <small>{{ match.node.timeline ? (isZh ? '剪辑' : 'Timeline') : kindLabel(match.node.kind) }}</small>
           </span>
           <span class="mention-relation" :data-relation="match.relation">
             {{ relationLabel(match) }}

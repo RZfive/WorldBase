@@ -629,7 +629,6 @@ function cancelRenameConversation () {
               :key="`goal-${item.id}`"
               :item="item"
               variant="conversation"
-              compact
               show-delete
               :delete-title="$t('chatUi.deleteLongTermGoal')"
               @click="emit('openLongTermGoal', item.id)"

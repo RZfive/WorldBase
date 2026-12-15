@@ -33,6 +33,18 @@ test('covers prefer lightweight library images or resolved local assets and fall
   assert.equal(image.src, 'studio-img://i/a/full')
 })
 
+test('an edit with repeated clips is not counted or labelled as a storyboard', () => {
+  const project = createProject('Edit')
+  const edit = createNode('sequence', 'Edit 1', { x: 0, y: 0 }, { timeline: true })
+  project.nodes.push(edit)
+  const [clip] = addProjectAssets(project, [{ kind: 'video', title: 'Shore', src: 'creative-video://v/coast' }])
+  project.edges.push(link(clip.id, edit.id, 'sequence'), link(clip.id, edit.id, 'sequence'))
+  const [summary] = summarizeProjects([project], [])
+  assert.equal(summary.lead, 'timeline')
+  assert.equal(summary.sequences, 0)
+  assert.equal(summary.shots, 0)
+})
+
 test('pinning, numeric sorting and filtered project lists preserve source order', () => {
   const projects = ['Shot 10', 'Shot 9', 'A', 'Shot 2'].map(createProject)
   const summaries = summarizeProjects(projects, [])

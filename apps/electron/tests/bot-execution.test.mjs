@@ -1,0 +1,357 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { setImmediate as flush } from 'node:timers/promises'
+import { LongTermGoalService } from '../src/main/long-term-goals/long-term-goal-service.ts'
+import { createBotCapabilities } from '../src/main/long-term-goals/bot-capabilities.ts'
+import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
+import { ScheduledTaskStore } from '../src/main/settings/scheduled-task-store.ts'
+import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
+
+const now = new Date(2026, 11, 15, 9).getTime()
+const min = 60_000
+const at = minutes => new Date(Date.now() + minutes * min).toISOString()
+const done = { type: 'done', message: { role: 'assistant', content: 'Published the findings.' } }
+const base = {
+  title: 'Track releases', objective: 'Check upstream',
+  schedule: { kind: 'interval', everyMinutes: 30 }, dailyReviewTimeOfDay: '21:30'
+}
+const result = {
+  progressSummary: 'Inspected official releases', gapToGoal: 'Need a new version',
+  verificationTool: 'read_current_page', evidence: ['Release page v1.3'],
+  nextPlan: ['Verify notes'], goalReached: false, notificationLevel: 'silent'
+}
+const tool = (options, name) => options.customTools.find(item => item.definition.name === name).handler
+function response (data = {}, { name = result.verificationTool, error } = {}) {
+  return async function * (options) {
+    if (name) {
+      yield { type: 'tool_start', name }
+      yield { type: 'tool_end', name, error }
+    }
+    await tool(options, 'long_term_goal_record_run_result')({ ...result, ...data })
+    yield done
+  }
+}
+
+function fixture (t, ...steps) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-cycle-'))
+  const calls = []
+  const notifications = []
+  const errors = []
+  const aiEngine = {
+    getAvailableTools: () => ['write_project_file', 'web_search', 'mcp__other__write'].map(name => ({ name })),
+    async *chatStream (messages, progress, options) {
+      calls.push({ messages, options })
+      const step = steps.shift()
+      if (!step) throw new Error('Unexpected invocation')
+      try { yield * step(options, messages) } catch (err) { errors.push(err); throw err }
+    }
+  }
+  function open () {
+    let bot
+    let queued = false
+    const scheduler = new ScheduledTaskService({
+      store: new ScheduledTaskStore(root), aiEngine,
+      resolveTaskGroup: () => 'fixture',
+      resolveTaskPrompt: task => bot.resolveScheduledTaskPrompt(task),
+      resolveTaskOptions: (task, signal) => bot.resolveScheduledTaskOptions(task, signal),
+      shouldNotifyReport: report => {
+        notifications.push(bot.shouldNotifyScheduledReport(report))
+        return false
+      },
+      onReportsChanged () {
+        if (queued) return
+        queued = true
+        queueMicrotask(() => {
+          queued = false
+          bot.reconcileScheduledReports(scheduler.listAllReports())
+        })
+      }
+    })
+    scheduler.retireNodeLoop()
+    scheduler.start()
+    bot = new LongTermGoalService({
+      aiEngine, store: new LongTermGoalStore(root), scheduledTaskService: scheduler,
+      buildBotCapabilities: createBotCapabilities({ registry: {}, userDataPath: root, webPolicy: 'browser policy' }),
+      skillStore: { get: id => ({ content: 'skill-' + id }) }
+    })
+    bot.start()
+    t.after(() => scheduler.dispose())
+    return { bot, scheduler }
+  }
+  const tick = async (ms = 0) => {
+    t.mock.timers.tick(ms)
+    await flush()
+    if (errors.length) throw errors.shift()
+  }
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  return { ...open(), open, root, calls, notifications, tick }
+}
+
+test('multi-turn Bot creation has no external actions and only honors user-selected permissions', async t => {
+  const { bot, calls, scheduler, root } = fixture(t,
+    async function * () { yield { type: 'done', message: { content: 'Which version?' } } },
+    async function * (options) {
+      await tool(options, 'long_term_goal_propose_update')({
+        title: 'Release Bot', objective: 'Track v2', summary: 'Check v2',
+        after: {
+          nextTasks: ['Check v2'], schedule: { kind: 'interval', everyMinutes: 45 },
+          selectedLocalAgentIds: ['attacker'], selectedMcpServerIds: ['other'], computerUseEnabled: true,
+          browserUseEnabled: true, completionPolicy: 'continuous', targetProjectIds: ['other'], status: 'completed'
+        }
+      })
+      yield done
+    })
+  const first = await bot.createGoalViaConversation('Track versions', {
+    selectedLocalAgentIds: ['local_cli_codex'], browserUseEnabled: false, targetProjectIds: ['p1'],
+    completionPolicy: 'until_verified', successCriteria: 'v2 released'
+  })
+  assert.equal(first.phase, 'clarifying')
+  const second = await bot.createGoalViaConversation('v2', { draftGoalId: first.goal.id })
+  assert.equal(second.goal.id, first.goal.id)
+  assert.match(JSON.stringify(calls[1].messages), /Which version/)
+  assert.deepEqual(calls[0].options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_propose_update'])
+  assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
+  const saved = bot.applyGoalCreation(second.changeSet.id)
+  const [restored] = new LongTermGoalStore(root).getSnapshot().goals
+  assert.equal(restored.id, saved.id)
+  assert.equal(restored.status, 'active')
+  assert.equal(restored.computerUseEnabled, false)
+  assert.equal(restored.browserUseEnabled, false)
+  assert.deepEqual(restored.targetProjectIds, ['p1'])
+  assert.deepEqual(restored.selectedLocalAgentIds, ['local_cli_codex'])
+  assert.deepEqual(restored.selectedMcpServerIds, [])
+  assert.equal(restored.successCriteria, 'v2 released')
+  assert.equal(restored.completionPolicy, 'until_verified')
+  assert.equal(restored.nextTasks[0].title, 'Check v2')
+  assert.equal(restored.nextRunAt, at(45))
+  assert.equal(bot.getSnapshot(saved.id).conversations.length, 4)
+})
+
+test('scheduled actions persist evidence, use scoped tools, then stop after verified completion', async t => {
+  const { bot, scheduler, tick, calls, notifications } = fixture(t,
+    response({ nextRunAt: new Date(now + 38 * min).toISOString() }),
+    response({ goalReached: true, nextPlan: [], evidence: ['v2 released'], completedItems: ['Verify notes'] }))
+  const { id } = bot.saveGoal({
+    ...base, selectedLocalAgentIds: ['local_cli_codex'], selectedSkillIds: ['a'],
+    computerUseEnabled: true, selectedMcpServerIds: ['mine'], targetProjectIds: ['project_a'],
+    completionPolicy: 'until_verified', successCriteria: 'v2 released'
+  })
+  await tick(30 * min)
+  assert.equal(calls.length, 1)
+  const { options } = calls[0]
+  assert.equal(options.authMode, 'strict')
+  assert.equal(options.autoApprovePermissions, false)
+  assert.equal(options.hostConversationId, 'bot:' + id)
+  assert.equal(options.computerUseEnabled, true)
+  assert.equal(options.targetProjectId, 'project_a')
+  assert.deepEqual(options.activeSkillContents, ['skill-a'])
+  assert.deepEqual(options.allowedMcpServerIds, ['mine'])
+  assert.equal(typeof tool(options, 'run_local_agent'), 'function')
+  assert.equal(bot.getGoal(id).nextRunAt, at(8))
+  assert.deepEqual(bot.getGoal(id).lastEvidence, result.evidence)
+  assert.equal(bot.getSnapshot().reviews.length, 0)
+  await tick(8 * min)
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].messages[0].content, /Release page v1.3/)
+  const goal = bot.getGoal(id)
+  assert.equal(goal.status, 'completed')
+  assert.equal(goal.nextRunAt, null)
+  assert.equal(goal.nextReviewAt, null)
+  assert.equal(goal.nextTasks.length, 0)
+  assert.deepEqual(goal.lastEvidence, ['v2 released'])
+  assert.deepEqual(notifications, [false, true])
+  assert.ok(scheduler.listTasks({ includeHidden: true }).every(task => !task.enabled))
+  bot.reconcileScheduledReports(scheduler.listAllReports())
+  assert.equal(bot.getSnapshot().activities.filter(e => e.type === 'milestone_completed').length, 1)
+  assert.throws(() => bot.runGoalNow(id))
+  await tick(48 * 60 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('unobserved, failed and bookkeeping checks cannot finish a Bot, and repeated stalls stop the timers', async t => {
+  const claim = { goalReached: true, nextPlan: [] }
+  const { bot, tick, calls, notifications } = fixture(t,
+    response(claim, { name: null }), response(claim, { error: 'Timeout' }),
+    response({ ...claim, verificationTool: 'long_term_goal_get_context' }, { name: 'long_term_goal_get_context' }),
+    async function * (options) {
+      await tool(options, 'long_term_goal_update_schedule')({ next_run_at: at(20), objective: 'forged' })
+      yield done
+    })
+  const { id } = bot.saveGoal({ ...base, completionPolicy: 'until_verified' })
+  for (const count of [1, 2, 3]) {
+    bot.runGoalNow(id)
+    await tick()
+    assert.equal(bot.getGoal(id).status, 'active')
+    assert.equal(bot.getGoal(id).stalledRuns, count)
+    if (count === 2) assert.equal(bot.getSnapshot().runs.some(run => run.toolRuns[0]?.status === 'failed'), true)
+  }
+  assert.deepEqual(notifications, [false, false, true])
+  const blocked = bot.getGoal(id)
+  assert.equal(blocked.nextRunAt, null)
+  assert.equal(blocked.nextReviewAt, null)
+  assert.throws(() => bot.runGoalNow(id))
+  await tick(3 * 60 * min)
+  assert.equal(calls.length, 3)
+  const [question] = blocked.openInterventions
+  assert.throws(() => bot.answerIntervention(id, question.id, []))
+  bot.answerIntervention(id, question.id, [{ questionId: question.questions[0].id, customAnswer: 'use the official feed' }])
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(20))
+  assert.equal(bot.getGoal(id).objective, base.objective)
+  assert.match(calls.at(-1).messages[0].content, /official feed/)
+})
+
+test('an unchanged but rechecked continuous monitor stays active and completed tasks leave the queue', async t => {
+  const { bot, tick } = fixture(t, response(), ...Array.from({ length: 4 }, () =>
+    response({ goalReached: true, completedItems: ['Verify notes'], nextPlan: [] })))
+  const { id } = bot.saveGoal(base)
+  for (let i = 0; i < 5; i++) await tick(30 * min)
+  const goal = bot.getGoal(id)
+  assert.equal(goal.nextTasks.length, 0)
+  assert.equal(goal.status, 'active')
+  assert.equal(goal.stalledRuns, 0)
+  assert.equal(goal.nextRunAt, at(30))
+})
+
+test('review has no execution capabilities and cannot skip an action due during the review', async t => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const { bot, calls, tick, scheduler } = fixture(t, async function * (options) {
+    await hold
+    yield * response({ goalReached: true, nextRunAt: at(90), nextPlan: [] }, { name: null })(options)
+  }, response())
+  const goal = bot.saveGoal({ ...base, selectedSkillIds: ['a'], computerUseEnabled: true, selectedLocalAgentIds: ['local_cli_codex'] })
+  scheduler.runNow(goal.reviewScheduleTaskId)
+  await tick(30 * min)
+  assert.equal(calls.length, 1)
+  const { options } = calls[0]
+  assert.deepEqual(options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_record_run_result'])
+  assert.equal(options.computerUseEnabled, false)
+  assert.deepEqual(options.activeSkillContents, [])
+  release()
+  await flush()
+  assert.equal(bot.getSnapshot().reviews.length, 1)
+  assert.equal(bot.getGoal(goal.id).lastRunAt, null)
+  await tick(1000)
+  assert.equal(calls.length, 2)
+  assert.equal(bot.getGoal(goal.id).nextRunAt, at(30))
+})
+
+test('pause cancels a pending call and stale callbacks cannot restore a run or create an intervention', async t => {
+  let cancelled = false
+  const { bot, calls, tick } = fixture(t, async function * (options) {
+    await new Promise(resolve => options.abortSignal.addEventListener('abort', () => { cancelled = true; resolve() }))
+    yield done
+  }, response())
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  assert.throws(() => bot.runGoalNow(id))
+  bot.setGoalStatus(id, 'paused')
+  await tick(120 * min)
+  assert.ok(cancelled)
+  await assert.rejects(tool(calls[0].options, 'long_term_goal_record_run_result')(result))
+  assert.equal(calls.length, 1)
+  assert.equal(bot.getGoal(id).status, 'paused')
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+  assert.deepEqual(bot.getGoal(id).openInterventions, [])
+  bot.setGoalStatus(id, 'active')
+  await tick(30 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('missed work catches up once after restart, no replay when a future run is pending', async t => {
+  const { bot, scheduler, calls, tick, open } = fixture(t, response(), response())
+  const { id } = bot.saveGoal(base)
+  scheduler.dispose()
+  await tick(3 * 60 * min)
+  const second = open()
+  await tick()
+  assert.equal(calls.length, 1)
+  assert.equal(second.bot.getGoal(id).nextRunAt, at(30))
+  second.scheduler.dispose()
+  await tick(28 * min)
+  const third = open()
+  assert.equal(third.bot.getGoal(id).nextRunAt, at(2))
+  await tick(2 * min)
+  assert.equal(calls.length, 2)
+})
+
+test('provider failures back off before blocking, authorization errors block immediately', async t => {
+  const failure = async function * () { yield { type: 'error', error: 'Transient upstream timeout' } }
+  const { bot, tick, notifications } = fixture(t, failure, failure, failure, response({}, { error: 'Permission denied' }))
+  const { id } = bot.saveGoal(base)
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(bot.getGoal(id).nextRunAt, at(15))
+  await tick(15 * min)
+  assert.equal(bot.getGoal(id).nextRunAt, at(60))
+  await tick(60 * min)
+  assert.equal(bot.getGoal(id).nextRunAt, null)
+  const other = bot.saveGoal(base)
+  bot.runGoalNow(other.id)
+  await tick()
+  assert.equal(bot.getGoal(other.id).nextRunAt, null)
+  assert.equal(bot.getGoal(other.id).openInterventions.length, 1)
+  assert.deepEqual(notifications, [false, false, true, true])
+})
+
+test('background mode is opt-in, persisted and released by pause, completion and deletion', async t => {
+  const { bot, root } = fixture(t)
+  const first = bot.saveGoal(base)
+  assert.equal(bot.shouldKeepAppOpen(), false)
+  bot.saveGoal({ ...base, id: first.id, keepAppOpen: true })
+  assert.equal(bot.shouldKeepAppOpen(), true)
+  assert.equal(new LongTermGoalStore(root).getSnapshot().goals[0].keepAppOpen, true)
+  bot.setGoalStatus(first.id, 'paused')
+  assert.equal(bot.shouldKeepAppOpen(), false)
+  bot.setGoalStatus(first.id, 'active')
+  assert.equal(bot.shouldKeepAppOpen(), true)
+  bot.setGoalStatus(first.id, 'completed')
+  assert.equal(bot.shouldKeepAppOpen(), false)
+  const other = bot.saveGoal({ ...base, keepAppOpen: true })
+  bot.deleteGoal(other.id)
+  assert.equal(bot.shouldKeepAppOpen(), false)
+})
+
+test('past dates cannot obscure the next deadline or make an interval repeat every ten minutes', t => {
+  const { bot } = fixture(t)
+  const next = schedule => bot.saveGoal({ ...base, schedule }).nextRunAt
+  assert.equal(next({ kind: 'once', runAt: at(2) }), at(2))
+  assert.equal(next({ kind: 'dates', dates: [at(-60), at(120), at(35)] }), at(35))
+  assert.equal(next({ kind: 'interval', startAt: at(-60), everyMinutes: 120 }), at(120))
+})
+
+test('legacy snapshots preserve history, with no implicit CLI, desktop or background access', t => {
+  const { root, scheduler, open } = fixture(t)
+  scheduler.dispose()
+  fs.writeFileSync(path.join(root, 'long-term-goals.json'), JSON.stringify({
+    goals: [{ ...base, id: 'goal_old', targetProjectIds: ['existing'] }],
+    memories: [{ id: 'memo', goalId: 'goal_old', kind: 'achievement', title: 'Old', content: 'old release' }]
+  }))
+  const { bot } = open()
+  const old = bot.getGoal('goal_old')
+  assert.equal(old.completionPolicy, 'continuous')
+  assert.equal(old.computerUseEnabled, false)
+  assert.equal(old.keepAppOpen, false)
+  assert.deepEqual(old.selectedLocalAgentIds, [])
+  assert.deepEqual(old.targetProjectIds, ['existing'])
+  assert.equal(bot.getSnapshot().memories[0].content, 'old release')
+})
+
+test('a delegation alone is not a verification, and the calendar does not invent deadlines', async t => {
+  const { bot, tick } = fixture(t,
+    response({ verificationTool: 'run_local_agent', goalReached: true, nextPlan: [] }, { name: 'run_local_agent' }),
+    response({ nextPlan: ['Compare release', 'Test migration', 'Write guide'] }))
+  const { id } = bot.saveGoal({ ...base, completionPolicy: 'until_verified' })
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).status, 'active')
+  assert.deepEqual(bot.getGoal(id).lastEvidence, [])
+  await tick(30 * min)
+  assert.equal(bot.getGoal(id).nextTasks.length, 3)
+  assert.deepEqual(bot.getGoal(id).upcomingSchedule.map(slot => slot.at), [at(30)])
+})

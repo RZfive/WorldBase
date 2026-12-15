@@ -1,5 +1,6 @@
 const ELECTRON_STUB_URL = 'data:text/javascript,' + encodeURIComponent([
-  'export const app = { getLocale: () => "en-US", getPath: () => "/tmp", getAppPath: () => process.cwd() }',
+  'export const app = { getLocale: () => "en-US", getPath: () => "/tmp", getAppPath: () => process.cwd(), getVersion: () => "1.0.0" }',
+  'export const shell = {}',
   'export const dialog = {}',
   'export const BrowserWindow = class {}',
   'export const ipcMain = { handle: () => {} }',

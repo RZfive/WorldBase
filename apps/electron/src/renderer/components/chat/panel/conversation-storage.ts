@@ -374,12 +374,12 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     return Boolean(conversationId && deletingConversations.has(conversationId))
   }
 
-  async function deleteSavedConversation (conversationId: string): Promise<boolean> {
+  async function deleteSavedConversation (conversationId: string, source?: 'storage'): Promise<boolean> {
     if (!window.electronAPI || isDeletingConversation(conversationId)) return false
     deletingConversations.add(conversationId)
     try {
       await saveQueues.get(conversationId)?.catch(() => {})
-      const deleted = await window.electronAPI.deleteConversation(conversationId)
+      const deleted = await window.electronAPI.deleteConversation(conversationId, source)
       if (deleted) pendingSummaries.delete(conversationId)
       return deleted
     } finally {

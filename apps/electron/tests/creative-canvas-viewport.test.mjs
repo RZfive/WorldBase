@@ -13,6 +13,36 @@ const { outputText } = ts.transpileModule(descriptor.script.content, {
 })
 const camera = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 
+test('the first Pixi frame uses the expanded viewport even when initialization started at half width', () => {
+  const sizes = []
+  const renderer = {
+    canvas: { width: 1144, height: 1316 },
+    resolution: 2,
+    resize (width, height, resolution) {
+      sizes.push([width, height, resolution])
+      this.canvas.width = Math.round(width * resolution)
+      this.canvas.height = Math.round(height * resolution)
+      this.resolution = resolution
+    }
+  }
+  const full = { width: 1144, height: 658 }
+  camera.syncCanvasRendererSize(renderer, full, 2)
+  assert.deepEqual(renderer.canvas, { width: 2288, height: 1316 })
+  camera.syncCanvasRendererSize(renderer, full, 2)
+  camera.syncCanvasRendererSize(renderer, { width: 0, height: 0 }, 2)
+  assert.deepEqual(sizes, [[1144, 658, 2]])
+
+  // Moving displays while resizing can leave the same pixel dimensions
+  // but change the logical coordinates used by the HTML node controls.
+  camera.syncCanvasRendererSize(renderer, { width: 2288, height: 1316 }, 1)
+  assert.equal(renderer.resolution, 1)
+  const split = { width: 746.25, height: 658 }
+  camera.syncCanvasRendererSize(renderer, split, 1.5)
+  camera.syncCanvasRendererSize(renderer, split, 1.5)
+  assert.deepEqual(renderer.canvas, { width: 1119, height: 987 })
+  assert.equal(sizes.length, 3)
+})
+
 test('only node IDs added after the initial project load start an entry animation', () => {
   const entries = new Map()
 

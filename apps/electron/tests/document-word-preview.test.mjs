@@ -4,7 +4,11 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import JSZip from 'jszip'
-import { buildDocumentRenderPreview } from '../src/main/document-preview/document-render-service.ts'
+import { app } from 'electron'
+import { ensureDocumentRenderPreview } from '../electron/main-process/media/document-preview.ts'
+import { mainState } from '../electron/main-process/state.ts'
+import { DocumentStore } from '../src/main/document-workbench/document-store.ts'
+import { buildDocumentRenderPreview, readDocumentRenderAsset } from '../src/main/document-preview/document-render-service.ts'
 import { buildWordHtmlPreview } from '../src/main/document-preview/word-html-preview.ts'
 import { writeWordFile } from '../src/main/document-workbench/office-utils.ts'
 
@@ -26,6 +30,27 @@ async function tempFile (t) {
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
   return path.join(dir, 'notes & plan.docx')
 }
+
+test('an open document regenerates its cleared HTML preview without changing the original', async t => {
+  const filePath = await tempFile(t)
+  t.mock.method(app, 'getPath', () => path.dirname(filePath))
+  const previous = mainState.documentStore
+  t.after(() => { mainState.documentStore = previous })
+  const store = new DocumentStore()
+  mainState.documentStore = store
+  await writeWordFile(filePath, [{ text: 'Cached content' }])
+  const original = await fs.readFile(filePath)
+  const id = store.addArtifact({ id: 'open-doc', filePath, fileType: 'docx' })
+  const { render } = await ensureDocumentRenderPreview(id)
+  assert.equal(render.kind, 'html')
+  assert.equal((await ensureDocumentRenderPreview(id)).render, render)
+
+  await fs.unlink(render.assetPath)
+  const restored = await ensureDocumentRenderPreview(id)
+  const asset = await readDocumentRenderAsset(restored.render)
+  assert.match(Buffer.from(asset.bytes).toString(), /Cached content/)
+  assert.deepEqual(await fs.readFile(filePath), original)
+})
 
 test('Word officegen preview keeps physical page dimensions, styled runs and blank paragraphs', async t => {
   const file = await tempFile(t)

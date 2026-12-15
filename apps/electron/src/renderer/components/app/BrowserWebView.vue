@@ -302,7 +302,8 @@ let pageContextMenuResetTimer: number | null = null;
 let browserPageContextMenuCleanup: (() => void) | null = null;
 
 const resolvedIcon = computed(() =>
-  resolveProjectIcon("browser", currentIcon.value),
+  // Viewing a background guest must not fetch its favicon in the shell's session.
+  resolveProjectIcon("browser", props.backgroundHost ? undefined : currentIcon.value),
 );
 
 const ADDRESS_CONTEXT_MENU_WIDTH = 128;

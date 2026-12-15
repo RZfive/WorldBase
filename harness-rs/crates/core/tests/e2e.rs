@@ -4090,6 +4090,30 @@ async fn memory_settings_and_skills_via_dispatcher() {
 }
 
 #[tokio::test]
+async fn migrated_bot_job_cannot_be_run_as_a_plain_schedule() {
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let id = "task_goal_review_legacy";
+    dispatch(
+        &hub,
+        &ctx,
+        method::SCHEDULE_CREATE,
+        serde_json::json!({"id": id, "name": "Review", "cron": "0 9 * * *", "task": "Legacy"}),
+    )
+    .await
+    .unwrap();
+    let error = dispatch(
+        &hub,
+        &ctx,
+        method::SCHEDULE_RUN,
+        serde_json::json!({"id": id}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("desktop Bot"));
+}
+
+#[tokio::test]
 async fn workspace_memory_catalog_crud_and_compaction_via_dispatcher() {
     let hub = test_hub(vec![]).await;
     let ctx = ConnectionContext::new(Capabilities::desktop());

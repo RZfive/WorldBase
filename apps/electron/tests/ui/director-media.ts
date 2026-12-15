@@ -21,6 +21,8 @@ const testState = window.__directorMediaTest = {
   capturedState: '',
   captureTracks: [] as MediaStreamTrack[],
   revokedUrls: [] as string[],
+  directions: [] as string[],
+  suggestion: 'invalid',
   assignments: [] as Array<{ frame: 'start' | 'end'; state: string; image: Blob }>,
 }
 const originalCaptureStream = HTMLCanvasElement.prototype.captureStream
@@ -48,7 +50,7 @@ const UiDialogFrame = defineComponent({ setup (_props, { slots }) { return () =>
 const UiDialogSurface = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
 const UiInput = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
 const UiNativeSelect = defineComponent({ setup (_props, { slots }) { return () => slots.default?.() } })
-const host = { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect }, services: {} }
+const host = { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiTextarea: UiInput, UiNativeSelect }, services: {} }
 const visible = ref(true)
 const app = createApp({
   setup () {
@@ -56,6 +58,12 @@ const app = createApp({
       ? h(CreativeCanvasDirector, {
         initialState,
         shotTitle: 'Opening shot',
+        shotPrompt: 'Follow the lead across the street.',
+        languageModel: 'Test model',
+        askAI: async (_instruction: string, input: string) => {
+          testState.directions.push(input)
+          return testState.suggestion
+        },
         onAssignFrame: (image: Blob, state: string, frame: 'start' | 'end') => {
           testState.assignments.push({ image, state, frame })
         },

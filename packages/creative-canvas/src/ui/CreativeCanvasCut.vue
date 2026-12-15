@@ -1,23 +1,48 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Download, Magnet, Minus, Plus, Film, Music2, Pause, Play, RotateCcw, Scissors, SkipBack, SkipForward, Volume2, VolumeX } from '@lucide/vue'
-import type { CanvasNode, SequenceMix, ShotCut } from '../document'
-import { cutBounds, DEFAULT_MIX, MIN_CUT } from '../storyboard'
+import { Copy, Download, Film, Image as ImageIcon, Music2, Pause, PencilLine, Play, Plus, Redo2, RotateCcw, SkipBack, SkipForward, Sparkles, Undo2, Upload, Volume2, VolumeX } from '@lucide/vue'
+import { MAX_CLIP_SCALE, type CanvasNode, type SequenceMix, type ShotCut } from '../document'
+import { DEFAULT_MIX, MIN_CUT } from '../storyboard'
 import type { StoryboardItem } from '../storyboard'
+import { buildTimeline, clipRange, DEFAULT_STILL_SECONDS, MAX_STILL_SECONDS, playableMedia, trackCount, trackKey, trackTarget } from '../timeline'
+import type { Placement, TimelineClip as Clip, TrackTarget } from '../timeline'
 import { exportRoughCut } from '../rough-cut-export'
 import { useCanvasHost } from '../host-ui'
-import { useTimelineThumbnails } from './use-timeline-thumbnails'
+import { vPoster } from './shot-poster'
+import type { AskCanvasAI } from '../storyboard-ai'
+import CutMonitor from './CutMonitor.vue'
+import CutTimeline from './CutTimeline.vue'
+import CutAiPanel from './CutAiPanel.vue'
+import { formatTime as fmt, useCutPlayback } from './use-cut-playback'
 import { useClipDurations } from './use-clip-durations'
 
 const props = defineProps<{
   sequence: CanvasNode
+  sequences: CanvasNode[]
+  boards: CanvasNode[]
   items: StoryboardItem[]
-  selected: StoryboardItem
+  selected?: StoryboardItem
   nodes: CanvasNode[]
   suspended: boolean
+  busy: boolean
+  askAI: AskCanvasAI
+  languageModel?: string
+  canUndo: boolean
+  canRedo: boolean
 }>()
 const emit = defineEmits<{
+  sequence: [id: string]
+  'new-sequence': []
+  'copy-sequence': []
+  rename: [title: string]
+  history: [direction: 'undo' | 'redo']
+  import: []
+  add: [ids: string[], beforeEdgeId?: string, target?: TrackTarget]
+  place: [id: string, target: TrackTarget]
+  'apply-plan': [placements: Placement[]]
+  'add-board': [boardId: string]
+  remove: [edgeId: string]
   select: [id: string]
   trim: [id: string, cut: ShotCut]
   mix: [mix: SequenceMix]
@@ -27,275 +52,198 @@ const emit = defineEmits<{
   render: [blob: Blob]
 }>()
 const { locale } = useI18n()
-const { ui: { UiButton, UiInput, UiNativeSelect } } = useCanvasHost()
+const { ui: { UiButton, UiCollapsible, UiCollapsibleContent, UiCollapsibleTrigger, UiInput, UiNativeSelect }, services } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const mix = computed(() => props.sequence.mix ?? DEFAULT_MIX)
-const sounds = computed(() => props.nodes.filter(node => node.kind === 'audio' && node.src))
+const assets = computed(() => props.nodes.filter(playableMedia))
+const sounds = computed(() => assets.value.filter(node => node.kind === 'audio'))
 const music = computed(() => sounds.value.find(node => node.id === mix.value.musicId))
-const video = ref<HTMLVideoElement>()
-const audio = ref<HTMLAudioElement>()
-const durations = useClipDurations(() => props.items.flatMap(item => item.node.src ?? []))
-const playing = ref(false)
-const sourceTime = ref(0)
+const soundtrack = computed(() => music.value?.src ? { src: music.value.src, volume: mix.value.volume } : undefined)
+const room = ref<HTMLElement>()
+const nameInput = ref<HTMLInputElement>()
+const renaming = ref(false)
+const tracks = ref<InstanceType<typeof CutTimeline>>()
+const asset = ref<CanvasNode>()
+const aiOpen = ref(false)
+const durations = useClipDurations(() => {
+  const sources = aiOpen.value ? assets.value : props.items.map(item => item.node)
+  return sources.flatMap(node => node.kind !== 'image' && node.src ? [node.src] : [])
+})
 const error = ref('')
-const dragged = ref<Clip>()
-const drop = ref('')
 const progress = ref(0)
 const exporting = ref(false)
+const locked = computed(() => exporting.value || props.suspended || props.busy || aiOpen.value)
 const download = ref('')
 let controller: AbortController | undefined
-let frame = 0
-let pending: { id: string; time: number; play: boolean } | undefined
-const duration = computed(() => durations.get(props.selected.node.src ?? ''))
-const bounds = computed(() => cutBounds(duration.value ?? 0, props.selected.edge.cut))
-const timeline = computed(() => {
-  let total = 0
-  const clips = props.items.flatMap(({ edge, node }, index) => {
-    if (!node.src || edge.cut?.skipped) return []
-    const range = cutBounds(durations.get(node.src) ?? 0, edge.cut)
-    if (!range) return []
-    const clip = { ...range, offset: total, index, id: node.id, title: node.title, src: node.src, muted: !!edge.cut?.muted }
-    total += range.length
-    return [clip]
-  })
-  const missing = props.items.filter(item => !item.edge.cut?.skipped).length - clips.length
-  return { clips, total, missing }
+const still = computed(() => props.selected?.node.kind === 'image')
+const duration = computed(() => still.value ? MAX_STILL_SECONDS : durations.get(props.selected?.node.src ?? ''))
+const bounds = computed(() => props.selected && clipRange(props.selected, durations))
+const timeline = computed(() => buildTimeline(props.items, durations, mix.value))
+const { position, playing, pause, seek, toggle: togglePlayback } = useCutPlayback(() => timeline.value.total)
+const current = computed(() => timeline.value.clips.find(clip => clip.id === props.selected?.edge.id))
+const sourceTime = computed(() => {
+  const clip = current.value
+  return clip ? clip.start + Math.max(0, Math.min(position.value - clip.offset, clip.length)) : 0
 })
-type Clip = typeof timeline.value.clips[number]
-const current = computed(() => timeline.value.clips.find(clip => clip.id === props.selected.node.id))
-const position = computed(() => current.value
-  ? current.value.offset + Math.max(0, Math.min(sourceTime.value - current.value.start, current.value.length)) : 0)
-const canSplit = computed(() => bounds.value && sourceTime.value - bounds.value.start >= MIN_CUT && bounds.value.end - sourceTime.value >= MIN_CUT)
-const enabled = computed(() => timeline.value.total > 0 && !timeline.value.missing && (!mix.value.musicId || music.value))
+const insideClip = computed(() => current.value && position.value >= current.value.offset && position.value <= current.value.offset + current.value.length)
+const canSplit = computed(() => !!current.value && sourceTime.value - current.value.start >= MIN_CUT - 1e-9 && current.value.end - sourceTime.value >= MIN_CUT - 1e-9)
+const hasPicture = computed(() => timeline.value.clips.some(c => !c.audioOnly && !c.disabled && c.opacity))
+const enabled = computed(() => !locked.value && hasPicture.value && !timeline.value.missing && (!mix.value.musicId || music.value))
 const track = computed(() => JSON.stringify([timeline.value.clips, mix.value, music.value?.src]))
-function fmt (seconds: number) {
-  const tenths = Math.round(seconds * 10)
-  return `${Math.floor(tenths / 600).toString().padStart(2, '0')}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`
+const starts = computed(() => [...new Set([0, ...timeline.value.clips.map(c => c.offset)])].sort((a, b) => a - b))
+const transformFields = computed(() => ({
+  scale: say('画面缩放', 'Scale'), opacity: say('不透明度', 'Opacity'), x: say('水平位置', 'Horizontal'), y: say('垂直位置', 'Vertical'),
+}))
+// A slider previews continuously but creates only one history entry on release.
+type Slider = keyof typeof transformFields.value | 'volume'
+const draft = ref<{ id: string; field: Slider; value: number }>()
+const displayed = computed(() => {
+  const clip = current.value
+  const change = draft.value
+  return change && clip && change.id === clip.id ? { ...clip, [change.field]: change.value } : clip
+})
+const previewClips = computed(() => {
+  const active = displayed.value
+  return !draft.value || !active ? timeline.value.clips : timeline.value.clips.map(clip => clip.id === active.id ? active : clip)
+})
+function slide (field: Slider, event: Event) {
+  const clip = current.value
+  if (!clip) return
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  if (event.type === 'input') {
+    if (field !== 'volume' && !insideClip.value) seek(clip.offset)
+    draft.value = { id: clip.id, field, value }
+  } else {
+    draft.value = undefined
+    if (clip[field] !== value) updateCut({ [field]: value })
+  }
 }
 const rounded = (s: number) => Math.round(s * 1000) / 1000
+const thumbnail = (src?: string) => src?.replace(/^(studio-img:.*)\/full$/, '$1/thumb')
 
-function pause () {
-  playing.value = false
-  pending = undefined
-  cancelAnimationFrame(frame)
-  video.value?.pause()
-  audio.value?.pause()
+function startRename () {
+  renaming.value = true
+  void nextTick(() => nameInput.value?.select())
 }
-function syncMusic () {
-  const sound = audio.value
-  if (!sound) return
-  sound.volume = mix.value.volume
-  if (Number.isFinite(sound.duration) && sound.duration > 0) sound.currentTime = position.value % sound.duration
-  if (playing.value && sound.paused) void sound.play().catch(() => {
-    if (sound === audio.value && playing.value) {
-      pause()
-      error.value = say('配乐播放失败，请更换音频。', 'The music could not play. Choose another audio source.')
-    }
-  })
+function commitRename () {
+  const title = nameInput.value?.value.trim()
+  if (renaming.value && title && title !== props.sequence.title) emit('rename', title)
+  renaming.value = false
 }
-function tick () {
-  const player = video.value
-  const clip = current.value
-  if (!player || !clip || !playing.value) return
-  sourceTime.value = player.currentTime
-  if (player.ended || sourceTime.value >= clip.end) {
-    const next = timeline.value.clips[timeline.value.clips.indexOf(clip) + 1]
-    if (next) go(next, next.start, true)
-    else {
-      pause()
-      sourceTime.value = clip.end
-    }
-    return
-  }
-  frame = requestAnimationFrame(tick)
+function addBoard (event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (select.value) emit('add-board', select.value)
+  select.value = ''
 }
-function cue (time: number, play = false) {
-  pause()
-  error.value = ''
-  sourceTime.value = time
-  const player = video.value
-  if (!player) return
-  if (player.readyState) player.currentTime = time
-  if (!play) return
-  playing.value = true
-  void player.play().then(() => {
-    if (player !== video.value || !playing.value) return
-    syncMusic()
-    cancelAnimationFrame(frame)
-    frame = requestAnimationFrame(tick)
-  }).catch(reason => {
-    if (player !== video.value || !playing.value || reason.name === 'AbortError') return
-    pause()
-    error.value = say('播放失败，请检查视频素材。', 'Playback failed. Check the video source.')
-  })
-}
-function go (clip: Clip, time = clip.start, play = false) {
-  pause()
-  if (clip.id === props.selected.node.id) cue(time, play)
-  else {
-    pending = { id: clip.id, time, play }
-    emit('select', clip.id)
-  }
-}
+function focusRoom () { room.value?.focus({ preventScroll: true }) }
+onMounted(focusRoom)
+
 function toggle () {
-  if (playing.value) return pause()
-  const first = timeline.value.clips[0]
-  if (!first) return
-  const clip = current.value
-  if (!clip || position.value >= timeline.value.total - .002) go(first, first.start, true)
-  else cue(sourceTime.value < clip.start || sourceTime.value >= clip.end ? clip.start : sourceTime.value, true)
+  if (locked.value) return
+  error.value = ''
+  togglePlayback()
 }
-function skip (offset: number) {
-  const clips = timeline.value.clips
-  const next = current.value ? clips[clips.indexOf(current.value) + offset] : clips[0]
-  if (next) go(next, next.start, playing.value)
-}
-const scroller = ref<HTMLDivElement>()
-const scale = ref(1)
-const scroll = ref(0)
-const width = ref(800)
-const snap = ref(true)
-const pixels = computed(() => width.value * scale.value / (timeline.value.total || 1))
-const marks = computed(() => {
-  const target = 74 / pixels.value
-  const unit = 10 ** Math.floor(Math.log10(target))
-  const step = [1, 2, 5, 10].find(n => n * unit >= target)! * unit
-  const count = Math.ceil(timeline.value.total / step)
-  return { step, ticks: Array.from({ length: count }, (_, i) => i * step) }
-})
-const strips = computed(() => timeline.value.clips.map(clip => {
-  const length = clip.length * pixels.value
-  const count = Math.max(1, Math.round(length / 78))
-  const stride = length / count
-  const left = scroll.value - clip.offset * pixels.value
-  const start = Math.max(0, Math.floor(left / stride) - 1)
-  const end = Math.min(count, Math.ceil((left + width.value) / stride) + 1)
-  const frames = Array.from({ length: Math.max(0, end - start) }, (_, i) => {
-    const time = rounded(clip.start + (start + i + .5) * clip.length / count)
-    return { key: clip.src + '#' + time, time, src: clip.src, x: (start + i) * stride }
+function cue (source: number) {
+  void nextTick(() => {
+    const clip = current.value
+    if (clip) seek(clip.offset + Math.max(0, Math.min(source - clip.start, clip.length)))
   })
-  return { clip, length, stride, frames }
-}))
-const frames = useTimelineThumbnails(() => exporting.value || props.suspended ? [] : strips.value.flatMap(strip => strip.frames))
-watch(scroller, (el, _, cleanup) => {
-  if (!el) return
-  const observer = new ResizeObserver(() => { if (el.clientWidth) width.value = el.clientWidth })
-  observer.observe(el)
-  cleanup(() => observer.disconnect())
-})
-function follow () {
-  const el = scroller.value
-  if (!el) return
-  const x = position.value * pixels.value
-  if (x < el.scrollLeft || x > el.scrollLeft + width.value - 2) el.scrollLeft = x - width.value * .2
 }
-watch(() => props.selected.node.id, () => nextTick(follow))
-watch(position, () => { if (playing.value) follow() })
-function zoom (value: number) {
-  const el = scroller.value
-  if (!el) return
-  const anchor = Math.min(width.value, Math.max(0, position.value * pixels.value - el.scrollLeft))
-  const time = (el.scrollLeft + anchor) / pixels.value
-  scale.value = Math.max(1, Math.min(16, value))
-  void nextTick(() => { el.scrollLeft = time * pixels.value - anchor })
+function skip (direction: number) {
+  const next = direction > 0 ? starts.value.find(s => s > position.value) : starts.value.filter(s => s < position.value).at(-1)
+  if (next !== undefined) seek(next)
+  void nextTick(() => tracks.value?.follow())
+  focusRoom()
 }
-function seek (time: number) {
-  const clips = timeline.value.clips
-  const clip = clips.find(item => time < item.offset + item.length) ?? clips.at(-1)
-  if (clip) go(clip, clip.start + Math.max(0, Math.min(clip.length, time - clip.offset)))
-}
-function snapped (time: number, points: number[], event: MouseEvent) {
-  if (!snap.value || event.shiftKey) return time
-  const nearest = points.reduce((a, b) => Math.abs(a - time) < Math.abs(b - time) ? a : b)
-  return Math.abs(nearest - time) * pixels.value <= 7 ? nearest : time
-}
-function scrub (event: PointerEvent) {
-  const el = event.currentTarget as HTMLElement
-  if (event.type === 'pointerdown' && event.button === 0) {
-    el.setPointerCapture(event.pointerId)
-    el.closest<HTMLElement>('.cut-room')?.focus({ preventScroll: true })
-  }
-  if (!el.hasPointerCapture(event.pointerId)) return
-  const time = (event.clientX - el.getBoundingClientRect().left) / pixels.value
-  seek(snapped(time, [...timeline.value.clips.map(clip => clip.offset), timeline.value.total], event))
-}
-type Edge = 'start' | 'end'
-const resizing = ref<{ edge: Edge; x: number; initial: number; time: number; playhead: number }>()
-function startResize (event: PointerEvent, edge: Edge) {
-  if (event.button !== 0 || !current.value) return
+function pick (clip: Clip, time: number) {
   pause()
-  const el = event.currentTarget as HTMLElement
-  el.setPointerCapture(event.pointerId)
-  el.closest<HTMLElement>('.cut-room')?.focus({ preventScroll: true })
-  const time = current.value[edge]
-  resizing.value = { edge, time, initial: time, x: event.clientX, playhead: sourceTime.value }
+  emit('select', clip.id)
+  void nextTick(() => seek(time))
+  focusRoom()
 }
-function resize (event: PointerEvent) {
-  const drag = resizing.value
+function dragStart (event: DragEvent, node: CanvasNode) {
+  if (!event.dataTransfer || locked.value) return
+  pause()
+  asset.value = node
+  event.dataTransfer.effectAllowed = 'copy'
+  event.dataTransfer.setData('text/plain', node.id)
+}
+function addDrop (id: string, target: TrackTarget) {
+  emit('add', [id], target.beforeEdgeId, target)
+  asset.value = undefined
+  focusRoom()
+}
+function reposition (event: Event, field: 'track' | 'offset') {
   const clip = current.value
-  if (!drag || !clip || !duration.value) return
-  const time = drag.initial + (event.clientX - drag.x) / pixels.value
-  const next = snapped(time, [0, duration.value, drag.playhead], event)
-  drag.time = drag.edge === 'start' ? Math.max(0, Math.min(next, clip.end - MIN_CUT))
-    : Math.min(duration.value, Math.max(next, clip.start + MIN_CUT))
-  cue(drag.edge === 'start' ? drag.time : Math.max(clip.start, drag.time - .03))
-}
-function finishResize (cancel = false) {
-  const drag = resizing.value
-  if (!drag) return
-  resizing.value = undefined
-  if (cancel || drag.initial === drag.time) cue(drag.playhead)
-  else trim(drag.edge, drag.time)
-}
-function handleLeft (edge: Edge) {
-  const clip = current.value
-  if (!clip) return 0
-  const time = resizing.value?.edge === edge ? resizing.value.time : clip[edge]
-  return (clip.offset + time - clip.start) * pixels.value
-}
-function clickClip (clip: Clip, event: MouseEvent) {
-  const x = event.clientX - (event.currentTarget as HTMLElement).getBoundingClientRect().left
-  const room = (event.currentTarget as HTMLElement).closest<HTMLElement>('.cut-room')
-  room?.focus({ preventScroll: true })
-  if (!event.detail || x < 7 && snap.value && !event.shiftKey) go(clip)
-  else go(clip, clip.start + Math.max(0, Math.min(x / pixels.value, clip.length)))
-}
-function moveTo (clip: Clip) {
-  const source = dragged.value
-  if (source && source.id !== clip.id) {
-    const edge = props.items.find(item => item.node.id === source.id)?.edge
-    if (edge) emit('move', edge.id, clip.index - source.index)
+  const input = event.target as HTMLInputElement | HTMLSelectElement
+  if (!clip) return
+  const value = Number(input.value)
+  if (input.value && Number.isFinite(value)) {
+    const lane = field === 'track' ? value : clip.track
+    const offset = field === 'offset' ? value : clip.offset
+    emit('place', clip.id, trackTarget(timeline.value.clips, clip.audioOnly, lane, offset, clip.id))
   }
-  dragged.value = undefined
-  drop.value = ''
+  void nextTick(() => {
+    if (current.value) input.value = String(rounded(current.value[field]))
+  })
+}
+function applyPlan (placements: Placement[]) {
+  emit('apply-plan', placements)
+  aiOpen.value = false
+  void nextTick(() => {
+    seek(0)
+    tracks.value?.zoomBy(0)
+    focusRoom()
+  })
+}
+function split () {
+  if (!canSplit.value || !current.value) return
+  pause()
+  emit('split', current.value.id, sourceTime.value)
 }
 function onKey (event: KeyboardEvent) {
-  if (event.isComposing || exporting.value || props.suspended || event.metaKey || event.ctrlKey || event.altKey ||
-    (event.target as HTMLElement).closest('input, button, textarea, select, a')) return
+  if (event.isComposing || locked.value || event.metaKey || event.ctrlKey || event.altKey ||
+    (event.target as HTMLElement).closest('input, textarea, select, a, [role=dialog]')) return
+  if ((event.target as HTMLElement).closest('button') && !['Minus', 'Equal', 'Digit0'].includes(event.code)) return
   if (event.repeat && !['ArrowLeft', 'ArrowRight'].includes(event.code)) {
     if (event.code === 'Space') event.preventDefault()
     return
   }
-  if (event.code === 'Escape' && resizing.value) finishResize(true)
-  else if (event.code === 'KeyS' && canSplit.value) { pause(); emit('split', props.selected.edge.id, sourceTime.value) }
+  if (event.code === 'Escape') {
+    if (!tracks.value?.cancelResize()) return
+  } else if (event.code === 'Digit0') tracks.value?.zoomBy(0)
+  else if (event.code === 'Equal' || event.code === 'Minus') tracks.value?.zoomBy(event.code === 'Equal' ? 2 : .5)
+  else if (event.code === 'KeyS') split()
+  else if ((event.code === 'Delete' || event.code === 'Backspace') && props.selected) emit('remove', props.selected.edge.id)
   else if (event.code === 'Space') toggle()
   else if (event.code === 'ArrowLeft' || event.code === 'ArrowRight') {
-    cue(Math.min(duration.value ?? 0, Math.max(0, sourceTime.value + (event.code === 'ArrowLeft' ? -.1 : .1))))
-  } else if (event.code === 'KeyI') trim('start', sourceTime.value)
-  else if (event.code === 'KeyO') trim('end', sourceTime.value)
+    seek(rounded(position.value + (event.code === 'ArrowLeft' ? -.1 : .1)))
+    void nextTick(() => tracks.value?.follow())
+  } else if (event.code === 'KeyI' && insideClip.value) trim('start', sourceTime.value)
+  else if (event.code === 'KeyO' && insideClip.value) trim('end', sourceTime.value)
   else return
   event.preventDefault()
 }
 function updateCut (changes: ShotCut) {
+  if (!props.selected) return
   pause()
   emit('trim', props.selected.edge.id, { ...props.selected.edge.cut, ...changes })
+}
+function setStillDuration (event: Event) {
+  const field = event.target as HTMLInputElement
+  if (Number.isFinite(field.valueAsNumber)) {
+    updateCut({ start: undefined, end: Math.max(MIN_CUT, Math.min(field.valueAsNumber, MAX_STILL_SECONDS)) })
+    cue(0)
+  }
+  void nextTick(() => { if (bounds.value) field.value = String(rounded(bounds.value.length)) })
 }
 function trim (key: 'start' | 'end', time: number) {
   const range = bounds.value
   if (!range || !duration.value || !Number.isFinite(time)) return
   const next = key === 'start' ? Math.max(0, Math.min(time, range.end - MIN_CUT))
     : Math.min(duration.value, Math.max(time, range.start + MIN_CUT))
-  updateCut({ [key]: next })
+  const pinned = key === 'start' && props.selected?.edge.cut?.offset !== undefined && current.value
+  updateCut({ [key]: next, ...(pinned ? { offset: Math.max(0, pinned.offset + next - range.start) } : {}) })
   cue(key === 'start' ? next : Math.max(range.start, next - .05))
 }
 function setTrim (key: 'start' | 'end', event: Event) {
@@ -320,7 +268,15 @@ async function render () {
   try {
     const blob = await exportRoughCut(timeline.value.clips, {
       signal, aspect: mix.value.aspect, onProgress: value => { progress.value = value },
-      music: music.value?.src ? { src: music.value.src, volume: mix.value.volume } : undefined,
+      music: soundtrack.value,
+      // The local studio-img protocol is display-only. Read each original just
+      // before recording so it can be drawn onto an origin-clean canvas.
+      loadStill: async clip => {
+        if (!clip.src.startsWith('studio-img:') || !clip.assetId) return clip.src
+        const image = await services.getImageLibraryData?.(clip.assetId)
+        if (!image?.dataUrl) throw new Error(say(`找不到原图「${clip.title}」。`, `Missing image “${clip.title}”.`))
+        return image.dataUrl
+      },
     })
     if (signal.aborted) return
     download.value = URL.createObjectURL(blob)
@@ -334,81 +290,159 @@ async function render () {
   }
 }
 
-watch(() => [props.selected.node.id, props.selected.node.src] as const, ([id, src], prev) => {
-  if (prev && prev[0] === id && prev[1] === src) return
-  resizing.value = undefined
-  const target = pending?.id === id ? pending : undefined
-  cue(target?.time ?? (props.selected.edge.cut?.start ?? 0), target?.play)
-}, { immediate: true, flush: 'post' })
+watch(() => [props.sequence.id, current.value?.id, current.value?.offset] as const, ([sequence, id, offset], previous) => {
+  if (!previous || sequence !== previous[0] || id !== previous[1] || offset !== previous[2]) seek(offset ?? 0)
+}, { immediate: true })
 watch(track, () => {
-  pause()
+  draft.value = undefined
+  seek(position.value)
+  error.value = ''
   clearDownload()
   controller?.abort()
-  const range = bounds.value
-  if (range && (sourceTime.value < range.start || sourceTime.value > range.end)) cue(range.start)
 })
 watch(() => props.suspended, value => { if (value) pause() })
-onDeactivated(pause)
-onBeforeUnmount(() => { pause(); controller?.abort(); clearDownload() })
+onBeforeUnmount(() => { controller?.abort(); clearDownload() })
 </script>
 
 <template>
-  <div class="cut-room" tabindex="0" @keydown="onKey" :aria-label="say('剪辑，空格播放，方向键微调，I 和 O 设置入出点', 'Edit. Space to play, arrows to nudge, I and O to trim.')">
-    <section class="cut-body" :inert="exporting">
-      <div class="screen">
-        <div class="matte">
-          <div class="frame" :style="{ '--ratio': mix.aspect.replace(':', ' / ') }">
-            <video v-if="selected.node.src" :key="selected.node.id + selected.node.src" ref="video" playsinline preload="auto"
-              :src="selected.node.src" :muted="!!selected.edge.cut?.muted"
-              @loadedmetadata="video && (video.currentTime = sourceTime)" tabindex="0" @click="toggle"
-              @error="pause(); error = say('无法解码当前视频。', 'Cannot decode this clip.')" />
-            <img v-else-if="selected.first?.src" :src="selected.first.src" alt="">
-            <Film v-else :size="32" />
-          </div>
+  <div ref="room" class="cut-room" tabindex="0" @keydown="onKey" :aria-label="say('剪辑，空格播放，方向键微调，I 和 O 设置入出点', 'Edit. Space to play, arrows to nudge, I and O to trim.')">
+    <header class="cut-header" :inert="aiOpen">
+      <div class="toolset" :inert="locked">
+        <UiInput v-if="renaming" as-child><input ref="nameInput" class="cut-name" :value="sequence.title" maxlength="160"
+          :aria-label="say('剪辑名称', 'Edit name')" @blur="commitRename" @keydown.enter="commitRename" @keydown.esc.stop="renaming = false"></UiInput>
+        <UiNativeSelect v-else as-child><select class="cut-name" :value="sequence.id" :aria-label="say('切换剪辑', 'Switch timeline')" @change="emit('sequence', ($event.target as HTMLSelectElement).value)">
+          <option v-for="node in sequences" :key="node.id" :value="node.id">{{ node.title }}</option>
+        </select></UiNativeSelect>
+        <UiButton variant="ghost" size="icon-xs" :aria-label="say('重命名剪辑', 'Rename timeline')" :title="say('重命名剪辑', 'Rename timeline')" @click="startRename"><PencilLine /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" :aria-label="say('新建剪辑', 'New timeline')" :title="say('新建剪辑', 'New timeline')" @click="emit('new-sequence')"><Plus /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" :aria-label="say('复制剪辑', 'Duplicate timeline')" :title="say('复制剪辑', 'Duplicate timeline')" @click="emit('copy-sequence')"><Copy /></UiButton>
+        <i />
+        <UiButton variant="ghost" size="icon-xs" :aria-label="say('撤销', 'Undo')" :disabled="!canUndo" @click="emit('history', 'undo')"><Undo2 /></UiButton>
+        <UiButton variant="ghost" size="icon-xs" :aria-label="say('重做', 'Redo')" :disabled="!canRedo" @click="emit('history', 'redo')"><Redo2 /></UiButton>
+        <i />
+        <UiButton class="ai-edit" variant="secondary" size="sm" @click="pause(); aiOpen = true"><Sparkles />{{ say('AI 剪辑', 'AI edit') }}</UiButton>
+      </div>
+      <div v-if="exporting" class="exporting" role="status">
+        <progress :value="progress" max="1" /> {{ say('正在合成', 'Rendering') }} {{ Math.floor(progress * 100) }}%
+        <UiButton variant="secondary" size="xs" @click="controller?.abort()">{{ say('取消导出', 'Cancel') }}</UiButton>
+      </div>
+      <div v-else class="line">
+        <span v-if="download" role="status">{{ say('成片已生成', 'Video ready') }}</span>
+        <span v-else class="format">{{ mix.aspect }} · WebM</span>
+        <UiButton v-if="download" as="a" variant="default" size="sm" :href="download" :download="sequence.title + '.webm'"><Download />{{ say('下载成片', 'Download') }}</UiButton>
+        <UiButton v-else variant="default" size="sm" :disabled="!enabled" :title="say('合成视频并保存到画布和素材库', 'Render and save to canvas and library')" @click="render"><Download />{{ say('导出视频', 'Export video') }}</UiButton>
+      </div>
+    </header>
+    <section class="cut-body" :inert="locked">
+      <aside class="cut-shelf">
+        <div class="line">
+          <h3>{{ say('画布素材', 'Canvas media') }}</h3>
+          <UiButton variant="secondary" size="xs" @click="emit('import')"><Upload />{{ say('导入素材', 'Import') }}</UiButton>
         </div>
-        <audio v-if="music" ref="audio" :src="music.src" loop preload="metadata" @loadedmetadata="syncMusic" />
+        <UiNativeSelect v-if="boards.length" as-child>
+          <select :aria-label="say('从分镜添加', 'Add from storyboard')" @change="addBoard">
+            <option value="" disabled selected>{{ say('从分镜添加可用镜头', 'Add ready shots from…') }}</option>
+            <option v-for="board in boards" :key="board.id" :value="board.id">{{ board.title }}</option>
+          </select>
+        </UiNativeSelect>
+        <p v-if="!assets.length">{{ say('可导入视频、图片或音频。画布上已有的素材也会出现在这里。', 'Import video, images or audio. Media from your canvas also appears here.') }}</p>
+        <template v-else>
+          <p>{{ say('拖到指定轨道，或点击追加到主画面轨或第一条音轨。', 'Drag to a track, or click to append to V1 or A1.') }}</p>
+          <div class="asset-grid">
+            <UiButton v-for="node in assets" :key="node.id" variant="custom" class="cut-asset" :data-node-id="node.id" :data-kind="node.kind"
+              :title="node.title + say(' · 加到时间线', ' · Add to timeline')"
+              draggable="true" @dragstart="dragStart($event, node)" @dragend="asset = undefined" @click="emit('add', [node.id]); focusRoom()">
+              <span class="asset-thumb">
+                <video v-if="node.kind === 'video' && node.src" v-poster="node.src" muted playsinline preload="metadata" />
+                <img v-else-if="node.kind === 'image'" :src="thumbnail(node.src)" alt="" loading="lazy" draggable="false">
+                <Music2 v-else :size="23" />
+                <span class="asset-kind"><component :is="node.kind === 'video' ? Film : node.kind === 'image' ? ImageIcon : Music2" :size="12" /></span>
+                <span class="asset-add"><Plus :size="14" /></span>
+              </span>
+              <span class="asset-title">{{ node.title }}</span>
+            </UiButton>
+          </div>
+        </template>
+      </aside>
+      <div class="screen">
+        <CutMonitor :clips="previewClips" :total="timeline.total" :position="position" :playing="playing" :aspect="mix.aspect"
+          :music="soundtrack" @toggle="toggle" @error="pause(); error = $event" />
         <div class="transport">
-          <UiButton variant="ghost" size="icon-sm" :disabled="!current || current.offset === 0" :aria-label="say('上一镜', 'Previous shot')" @click="skip(-1)"><SkipBack /></UiButton>
+          <UiButton variant="ghost" size="icon-sm" :disabled="position <= 0" :aria-label="say('上一段', 'Previous clip')" @click="skip(-1)"><SkipBack /></UiButton>
           <UiButton variant="secondary" size="icon" :disabled="!timeline.total" :aria-label="playing ? say('暂停', 'Pause') : say('连播', 'Play sequence')" @click="toggle"><Pause v-if="playing" /><Play v-else /></UiButton>
-          <UiButton variant="ghost" size="icon-sm" :disabled="current === timeline.clips.at(-1)" :aria-label="say('下一镜', 'Next shot')" @click="skip(1)"><SkipForward /></UiButton>
+          <UiButton variant="ghost" size="icon-sm" :disabled="position >= (starts.at(-1) ?? 0)" :aria-label="say('下一段', 'Next clip')" @click="skip(1)"><SkipForward /></UiButton>
           <output><b>{{ fmt(position) }}</b> / {{ fmt(timeline.total) }}</output>
         </div>
       </div>
       <aside class="trim-panel">
-        <h3><Film :size="15" /><span>{{ selected.node.title }}</span></h3>
-        <p v-if="!selected.node.src">{{ say('镜头还没有视频。可先去分镜生成，或跳过此镜。', 'No video yet. Generate it in Storyboard or skip this shot.') }}</p>
-        <p v-else-if="duration === undefined">{{ say('正在读取时长…', 'Reading duration…') }}</p>
-        <p v-else-if="!duration">{{ say('无法读取此视频，请检查素材或跳过。', 'Cannot read this video. Check it or skip this shot.') }}</p>
-        <p v-else-if="!bounds">{{ say('裁切范围超出当前素材，请重置。', 'Edit outside the source. Reset the trim.') }}</p>
-        <template v-else>
-          <div class="line"><span>{{ say('源素材', 'Source') }}</span><output>{{ fmt(sourceTime) }} / {{ fmt(duration) }}</output></div>
-          <UiInput as-child><input class="scrub" type="range" min="0" step="0.001" :max="duration" :value="sourceTime" :aria-label="say('源视频位置', 'Source position')" @input="cue(($event.target as HTMLInputElement).valueAsNumber)"></UiInput>
-          <div class="trim-band" :style="{ '--in': (bounds.start / duration * 100) + '%', '--out': (bounds.end / duration * 100) + '%' }">
-            <UiInput v-for="key in (['start', 'end'] as const)" :key="key" as-child>
-              <input type="range" class="trim-handle" min="0" :max="duration" step="0.001" :value="bounds[key]"
-                :aria-label="key === 'start' ? say('拖动入点', 'Drag in point') : say('拖动出点', 'Drag out point')"
-                @input="cue(($event.target as HTMLInputElement).valueAsNumber)" @change="setTrim(key, $event)">
-            </UiInput>
-          </div>
-          <div class="trim-fields">
-            <label v-for="key in (['start', 'end'] as const)" :key="key">
-              {{ key === 'start' ? say('入点 (s)', 'In (s)') : say('出点 (s)', 'Out (s)') }}
-              <UiInput as-child><input type="number" step="0.1" min="0" :max="duration" :value="rounded(bounds[key])" @change="setTrim(key, $event)"></UiInput>
-              <UiButton variant="secondary" size="xs" @click="trim(key, sourceTime)">{{ key === 'start' ? say('设为入点', 'Mark in') : say('设为出点', 'Mark out') }}</UiButton>
+        <template v-if="selected">
+          <h3><ImageIcon v-if="still" :size="15" /><Music2 v-else-if="selected.node.kind === 'audio'" :size="15" /><Film v-else :size="15" /><span>{{ selected.node.title }}</span></h3>
+          <p v-if="!selected.node.src">{{ say('素材暂不可用，请检查画布或跳过这段。', 'Media unavailable. Check the canvas or skip this clip.') }}</p>
+          <p v-else-if="duration === undefined">{{ say('正在读取时长…', 'Reading duration…') }}</p>
+          <p v-else-if="!duration">{{ say('无法读取此素材，请检查或跳过。', 'Cannot read this source. Check it or skip this clip.') }}</p>
+          <p v-else-if="!bounds">{{ say('裁切范围超出当前素材，请重置。', 'Edit outside the source. Reset the trim.') }}</p>
+          <label v-else-if="still">{{ say('图片时长 (s)', 'Image duration (s)') }}
+            <UiInput as-child><input type="number" :min="MIN_CUT" :max="MAX_STILL_SECONDS" step="0.1" :value="rounded(bounds.length)" @change="setStillDuration"></UiInput>
+          </label>
+          <template v-else>
+            <div class="line"><span>{{ say('源素材', 'Source') }}</span><output>{{ fmt(sourceTime) }} / {{ fmt(duration) }}</output></div>
+            <UiInput as-child><input class="scrub" type="range" min="0" step="0.001" :max="duration" :value="sourceTime" :aria-label="say('源素材位置', 'Source position')" @input="cue(($event.target as HTMLInputElement).valueAsNumber)"></UiInput>
+            <div class="trim-band" :style="{ '--in': (bounds.start / duration * 100) + '%', '--out': (bounds.end / duration * 100) + '%' }">
+              <UiInput v-for="key in (['start', 'end'] as const)" :key="key" as-child>
+                <input type="range" class="trim-handle" min="0" :max="duration" step="0.001" :value="bounds[key]"
+                  :aria-label="key === 'start' ? say('拖动入点', 'Drag in point') : say('拖动出点', 'Drag out point')"
+                  @input="cue(($event.target as HTMLInputElement).valueAsNumber)" @change="setTrim(key, $event)">
+              </UiInput>
+            </div>
+            <div class="trim-fields">
+              <label v-for="key in (['start', 'end'] as const)" :key="key">
+                {{ key === 'start' ? say('入点 (s)', 'In (s)') : say('出点 (s)', 'Out (s)') }}
+                <UiInput as-child><input type="number" step="0.1" min="0" :max="duration" :value="rounded(bounds[key])" @change="setTrim(key, $event)"></UiInput>
+                <UiButton variant="secondary" size="xs" @click="trim(key, sourceTime)">{{ key === 'start' ? say('设为入点', 'Mark in') : say('设为出点', 'Mark out') }}</UiButton>
+              </label>
+            </div>
+            <label v-if="displayed">{{ say('片段音量', 'Clip volume') }} · {{ Math.round(displayed.volume * 100) }}%
+              <UiInput as-child><input type="range" min="0" max="1" step="0.01" :value="displayed.volume" @input="slide('volume', $event)" @change="slide('volume', $event)"></UiInput>
             </label>
-          </div>
-          <div class="line">
-            <UiButton variant="secondary" size="xs" :disabled="!canSplit" @click="pause(); emit('split', selected.edge.id, sourceTime)"><Scissors />{{ say('分割', 'Split') }}</UiButton>
-            <UiButton variant="ghost" size="xs" :aria-pressed="!!selected.edge.cut?.muted" @click="updateCut({ muted: !selected.edge.cut?.muted })">
+            <UiButton variant="secondary" size="xs" :aria-pressed="!!selected.edge.cut?.muted" @click="updateCut({ muted: !selected.edge.cut?.muted })">
               <VolumeX v-if="selected.edge.cut?.muted" /><Volume2 v-else />{{ selected.edge.cut?.muted ? say('已静音', 'Muted') : say('原声', 'Original') }}
             </UiButton>
+          </template>
+          <div class="line">
+            <UiButton variant="ghost" size="xs" :disabled="!selected.edge.cut?.start && (still ? bounds?.length === DEFAULT_STILL_SECONDS : !selected.edge.cut?.end)"
+              @click="updateCut({ start: undefined, end: still ? DEFAULT_STILL_SECONDS : undefined }); cue(0)"><RotateCcw />{{ still ? say('重置时长', 'Reset length') : say('重置裁切', 'Reset trim') }}</UiButton>
+            <UiButton :variant="selected.edge.cut?.skipped ? 'secondary' : 'ghost'" size="xs" @click="updateCut({ skipped: !selected.edge.cut?.skipped })">{{ selected.edge.cut?.skipped ? say('恢复片段', 'Include') : say('跳过片段', 'Skip') }}</UiButton>
           </div>
+          <div v-if="current" class="trim-fields">
+            <label>{{ say('所在轨道', 'Track') }}
+              <UiNativeSelect as-child><select class="clip-lane" :value="current.track" @change="reposition($event, 'track')">
+                <option v-for="n in trackCount(items, mix, current.audioOnly)" :key="n" :value="n - 1">{{ trackKey(current.audioOnly, n - 1) }}</option>
+              </select></UiNativeSelect>
+            </label>
+            <label>{{ say('开始时间 (s)', 'Start (s)') }}
+              <UiInput as-child><input class="clip-offset" type="number" min="0" step="0.1" :value="rounded(current.offset)" @change="reposition($event, 'offset')"></UiInput>
+            </label>
+          </div>
+          <template v-if="displayed && !displayed.audioOnly">
+            <div class="line">
+              <UiButton class="inset-preset" variant="secondary" size="xs" @click="updateCut({ scale: .36, x: .96, y: .94 })">{{ say('画中画', 'Inset') }}</UiButton>
+              <UiButton variant="secondary" size="xs" @click="updateCut({ scale: 1, x: .5, y: .5, opacity: 1 })">{{ say('全幅', 'Full frame') }}</UiButton>
+            </div>
+            <UiCollapsible class="transform-fields">
+              <UiCollapsibleTrigger class="transform-trigger">{{ say('缩放、位置与透明度', 'Scale, position and opacity') }}</UiCollapsibleTrigger>
+              <UiCollapsibleContent>
+                <label v-for="(label, key) in transformFields" :key="key">
+                  {{ label }} · {{ Math.round(displayed[key] * 100) }}%
+                  <UiInput as-child><input type="range" :data-transform="key" :min="key === 'scale' ? 0.1 : 0" :max="key === 'scale' ? MAX_CLIP_SCALE : 1"
+                    step="0.01" :value="displayed[key]" :disabled="(key === 'x' || key === 'y') && displayed.scale === 1"
+                    @input="slide(key, $event)" @change="slide(key, $event)"></UiInput>
+                </label>
+              </UiCollapsibleContent>
+            </UiCollapsible>
+          </template>
+          <hr>
         </template>
-        <div class="line">
-          <UiButton variant="ghost" size="xs" :disabled="!selected.edge.cut?.start && !selected.edge.cut?.end" @click="updateCut({ start: undefined, end: undefined }); cue(0)"><RotateCcw />{{ say('重置裁切', 'Reset trim') }}</UiButton>
-          <UiButton :variant="selected.edge.cut?.skipped ? 'secondary' : 'ghost'" size="xs" @click="updateCut({ skipped: !selected.edge.cut?.skipped })">{{ selected.edge.cut?.skipped ? say('恢复此镜', 'Include') : say('跳过此镜', 'Skip') }}</UiButton>
-        </div>
-        <hr>
+        <h3>{{ say('成片设置', 'Output') }}</h3>
         <label>{{ say('成片画幅', 'Output aspect') }}
           <UiNativeSelect as-child><select :value="mix.aspect" @change="emit('mix', { ...mix, aspect: ($event.target as HTMLSelectElement).value as SequenceMix['aspect'] })">
             <option v-for="aspect in ['16:9', '9:16', '1:1']" :key="aspect">{{ aspect }}</option>
@@ -427,93 +461,56 @@ onBeforeUnmount(() => { pause(); controller?.abort(); clearDownload() })
         <p v-else-if="!sounds.length">{{ say('导入音频文件，或从画布添加配音。', 'Import audio or add narration on the canvas.') }}</p>
       </aside>
     </section>
-    <section class="timeline">
-      <div class="timeline-tools">
-        <div class="toolset" :inert="exporting">
-          <UiButton variant="ghost" size="icon-xs" :aria-label="say('切分当前镜头', 'Split clip')" :title="say('分割 · S', 'Split · S')" :disabled="!canSplit" @click="pause(); emit('split', selected.edge.id, sourceTime)"><Scissors /></UiButton>
-          <UiButton variant="ghost" size="icon-xs" :aria-label="say('吸附', 'Snap')" :aria-pressed="snap" :title="say('吸附到切点 · 按住 Shift 临时关闭', 'Snap to cuts · Hold Shift to bypass')" @click="snap = !snap"><Magnet /></UiButton>
-          <i />
-          <UiButton variant="ghost" size="icon-xs" :aria-label="say('缩小', 'Zoom out')" :disabled="scale === 1" @click="zoom(scale / 2)"><Minus /></UiButton>
-          <UiButton variant="ghost" size="xs" class="zoom" :title="say('适应窗口', 'Fit timeline')" @click="zoom(1)">{{ scale }}×</UiButton>
-          <UiButton variant="ghost" size="icon-xs" :aria-label="say('放大', 'Zoom in')" :disabled="scale === 16" @click="zoom(scale * 2)"><Plus /></UiButton>
-        </div>
-      <div class="line">
-        <div v-if="exporting" class="exporting" role="status">
-          <progress :value="progress" max="1" /> {{ say('正在合成', 'Rendering') }} {{ Math.floor(progress * 100) }}%
-          <UiButton variant="secondary" size="xs" @click="controller?.abort()">{{ say('取消导出', 'Cancel') }}</UiButton>
-        </div>
-        <template v-else>
-          <span v-if="error" class="failed" role="alert">{{ error }}</span>
-          <span v-else-if="timeline.missing">{{ say(`还有 ${timeline.missing} 镜未就绪，连播仅含可用片段。请补齐或跳过后导出。`, `${timeline.missing} shots unavailable. Preview plays ready clips. Complete or skip the rest to export.`) }}</span>
-          <span v-else-if="download">{{ say('成片已生成', 'Video ready') }}</span>
-          <span v-else class="format">{{ timeline.clips.length }} {{ say('段', 'clips') }} · {{ mix.aspect }} · WebM</span>
-          <UiButton v-if="download" as="a" variant="default" size="sm" :href="download" :download="sequence.title + '.webm'"><Download />{{ say('下载成片', 'Download') }}</UiButton>
-          <UiButton v-else variant="default" size="sm" :disabled="!enabled" @click="render"><Download />{{ say('导出到画布', 'Export to canvas') }}</UiButton>
-        </template>
+    <CutTimeline ref="tracks" :items="items" :clips="timeline.clips" :total="timeline.total" :position="position" :playing="playing"
+      :current="current" :selected-id="selected?.edge.id" :duration="duration" :can-split="canSplit" :mix="mix" :locked="locked" :asset="asset"
+      @mix="emit('mix', $event)" @pause="pause" @seek="seek" @pick="pick" @trim="trim" @split="split" @remove="emit('remove', $event)"
+      @move="(id, delta) => emit('move', id, delta)" @add="addDrop" @place="(id, target) => emit('place', id, target)">
+      <div v-if="error || timeline.missing || (mix.musicId && !music) || (timeline.total && !hasPicture)" class="warning">
+        <span v-if="error" class="failed" role="alert">{{ error }}</span>
+        <span v-else-if="timeline.missing">{{ say(`还有 ${timeline.missing} 段未就绪，请检查或跳过后再导出。`, `${timeline.missing} clips unavailable. Check or skip them before export.`) }}</span>
+        <span v-else-if="mix.musicId && !music">{{ say('配乐不可用，请更换或选择无配乐。', 'Music unavailable. Replace it or choose None.') }}</span>
+        <span v-else>{{ say('请添加或显示至少一段画面，再导出视频。', 'Add or show a visual clip to export.') }}</span>
       </div>
+      <div v-if="timeline.inactive.length" class="inactive">
+        <UiButton v-for="item in timeline.inactive" :key="item.edge.id" variant="secondary" size="xs" :aria-pressed="selected?.edge.id === item.edge.id" @click="emit('select', item.edge.id)">
+          {{ item.node.title }} · {{ item.edge.cut?.skipped ? say('已跳过', 'Skipped') : say('未就绪', 'Unavailable') }}
+        </UiButton>
       </div>
-      <div class="timeline-grid" :inert="exporting">
-        <div class="labels" aria-hidden="true">
-          <span><Film :size="14" />V1</span>
-          <span v-if="music"><Music2 :size="14" />A1</span>
-        </div>
-        <div ref="scroller" class="track-scroll" @scroll="scroll = scroller?.scrollLeft ?? 0">
-          <div class="tracks" :style="{ width: scale * 100 + '%' }">
-            <div class="ruler" :style="{ '--interval': marks.step * pixels + 'px' }" @pointerdown.prevent="scrub" @pointermove="scrub">
-              <UiInput as-child><input class="sr-only" type="range" :aria-label="say('时间线位置', 'Timeline position')" :disabled="!timeline.total" min="0" :max="timeline.total" step="0.001" :value="position" @input="seek(($event.target as HTMLInputElement).valueAsNumber)"></UiInput>
-              <span v-for="tick in marks.ticks" :key="tick" :style="{ left: tick * pixels + 'px' }">{{ marks.step >= .1 ? fmt(tick) : tick.toFixed(3) + 's' }}</span>
-            </div>
-            <div class="clips">
-              <UiButton v-for="{ clip, length, stride, frames: cells } in strips" :key="clip.id" variant="custom" class="segment" :aria-pressed="clip.id === selected.node.id"
-                draggable="true" :class="{ dropping: drop === clip.id }"
-                @dragstart="pause(); dragged = clip; $event.dataTransfer?.setData('text/plain', clip.id)"
-                @dragend="dragged = undefined; drop = ''" @dragover.prevent="drop = clip.id" @dragleave="drop = ''" @drop.prevent="moveTo(clip)"
-                :title="clip.title" :style="{ width: length + 'px' }" @click="clickClip(clip, $event)">
-                <span class="strip">
-                  <template v-for="cell in cells" :key="cell.x">
-                    <img v-if="frames.get(cell.key)" :src="frames.get(cell.key)" alt="" draggable="false" :style="{ left: cell.x + 'px', width: stride + .5 + 'px' }">
-                  </template>
-                </span>
-                <span class="clip-name" :style="{ left: Math.max(0, scroll - clip.offset * pixels) + 'px' }"><b>{{ String(clip.index + 1).padStart(2, '0') }}</b><span>{{ clip.title }}</span><small>{{ clip.length.toFixed(1) }}s</small><VolumeX v-if="clip.muted" :size="12" /></span>
-              </UiButton>
-              <template v-if="current">
-                <span v-if="resizing" class="trim-preview" :style="{ left: handleLeft('start') + 'px', width: handleLeft('end') - handleLeft('start') + 'px' }" />
-                <span v-for="edge in (['start', 'end'] as const)" :key="edge" class="edge" :class="edge"
-                  :title="edge === 'start' ? say('拖动入点', 'Drag in point') : say('拖动出点', 'Drag out point')"
-                  :style="{ left: handleLeft(edge) + 'px', maxWidth: Math.max(2, current.length * pixels / 3) + 'px' }" @pointerdown.stop.prevent="startResize($event, edge)" @pointermove="resize"
-                  @pointerup="finishResize()" @lostpointercapture="finishResize(true)">
-                  <output v-if="resizing?.edge === edge">{{ fmt(resizing.time) }}</output>
-                </span>
-              </template>
-              <span v-if="!timeline.total" class="empty">{{ say('可用的视频会按分镜顺序出现在这里', 'Ready videos appear here in storyboard order') }}</span>
-            </div>
-            <div v-if="music" class="sound" @pointerdown.prevent="scrub" @pointermove="scrub">
-              <Music2 :size="13" />{{ music.title }} · {{ Math.round(mix.volume * 100) }}%
-            </div>
-            <div v-if="current && !resizing" class="needle" :style="{ left: position * pixels + 'px' }" />
-          </div>
-        </div>
-      </div>
-    </section>
+    </CutTimeline>
+    <CutAiPanel v-if="aiOpen" :aspect="mix.aspect" :music="soundtrack" :nodes="nodes" :items="items" :durations="durations" :ask-a-i="askAI"
+      :language-model="languageModel" :busy="busy || exporting" @apply="applyPlan" @close="aiOpen = false; focusRoom()" />
   </div>
 </template>
 
 <style scoped>
-.cut-room { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--ui-canvas); }
-.cut-body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(236px, 24cqi, 330px); min-height: 0; flex: 1; }
+.cut-room { position: relative; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--ui-canvas); color: var(--ui-ink); container: cut / inline-size; }
+.cut-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 14px; border-bottom: 1px solid var(--ui-stroke); }
+.cut-header :deep(.cut-name) { width: clamp(100px, 16cqi, 205px); height: 30px; padding-left: 6px; font-weight: 550; background: transparent; }
+.cut-header :deep(.cut-name:hover) { background: var(--ui-field); }
+.cut-body { display: grid; grid-template-columns: clamp(220px, 22cqi, 315px) minmax(0, 1fr) clamp(236px, 22cqi, 300px); min-height: 0; flex: 1; }
+.cut-shelf { display: flex; flex-direction: column; padding: 12px 14px; gap: 10px; min-height: 0; border-right: 1px solid var(--ui-stroke); overflow: auto; }
+.cut-shelf :deep([data-native-select-trigger]) { width: 100%; font-size: 12px; height: 30px; }
+.asset-grid { display: grid; gap: 12px 8px; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); align-content: start; min-height: 84px; padding: 3px; margin: -3px; overflow-y: auto; scrollbar-width: thin; }
+.cut-asset { min-width: 0; display: grid; gap: 5px; cursor: grab; color: var(--ui-ink); text-align: left; appearance: none; border: 0; padding: 0; background: transparent; font: inherit; }
+.cut-asset:active { cursor: grabbing; }
+.cut-asset > * { pointer-events: none; }
+.asset-thumb { position: relative; display: grid; place-items: center; overflow: hidden; border-radius: 6px; aspect-ratio: 16 / 10; background: var(--ui-field); color: var(--ui-accent-ink); }
+.asset-thumb :is(img, video) { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.asset-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.asset-kind, .asset-add { position: absolute; display: grid; place-items: center; color: white; background: #171820b0; border-radius: 4px; }
+.asset-kind { top: 4px; left: 4px; padding: 3px; }
+.asset-add { right: 4px; bottom: 4px; padding: 2px; }
+.cut-asset:is(:hover,:focus-visible) .asset-thumb { outline: 2px solid var(--ui-accent-ink); }
+.cut-asset:is(:hover,:focus-visible) .asset-add { background: var(--ui-primary); color: var(--app-on-accent); }
 .screen { display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 12px 12px 0; }
-.matte { display: grid; place-items: center; flex: 1; min-height: 0; background: var(--studio-matte); border-radius: 6px; overflow: hidden; container-type: size; }
-.frame { display: grid; place-items: center; aspect-ratio: var(--ratio); background: var(--ui-content-inset); color: var(--ui-muted); width: min(100cqw, calc(100cqh * (var(--ratio)))); overflow: hidden; }
-.frame :is(video, img) { background: #000; width: 100%; height: 100%; object-fit: contain; min-height: 0; min-width: 0; }
-.frame video { cursor: pointer; }
-.transport, .line, .exporting, .sound { display: flex; gap: 8px; align-items: center; }
+.transport, .line, .exporting { display: flex; gap: 8px; align-items: center; }
 .transport { justify-content: center; padding: 10px 0; }
 output { font: 12px ui-monospace, monospace; white-space: nowrap; }
 .line { justify-content: space-between; }
-.trim-panel, .timeline { background: var(--ui-surface); color: var(--ui-muted); font-size: 12px; }
+.cut-header, .cut-shelf, .trim-panel, .timeline { background: var(--ui-surface); color: var(--ui-muted); font-size: 12px; }
 .trim-panel { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; border-left: 1px solid var(--ui-stroke); padding: 14px 16px; }
-.trim-panel h3 { font-size: 14px; font-weight: 600; margin: 0; color: var(--ui-ink); overflow-wrap: anywhere; }
-.trim-panel p { margin: 0; }
+.cut-room h3 { flex: none; font-size: 14px; font-weight: 600; margin: 0; color: var(--ui-ink); overflow-wrap: anywhere; }
+.cut-room p { margin: 0; line-height: 1.55; }
 .trim-panel label { display: grid; min-width: 0; gap: 5px; }
 .trim-panel :deep([data-native-select-trigger]), .trim-panel input, .scrub { width: 100%; min-width: 0; }
 .trim-panel hr { border: none; border-top: 1px solid var(--ui-stroke); }
@@ -527,7 +524,6 @@ output { font: 12px ui-monospace, monospace; white-space: nowrap; }
 input[type=range] { display: block; height: 16px; flex: none; padding: 0; cursor: pointer; accent-color: var(--ui-accent-ink); }
 .cut-room:focus { outline: none; }
 .cut-room:focus-visible { outline: 1px solid var(--studio-accent-border); outline-offset: -1px; }
-.cut-room { color: var(--ui-ink); container: cut / inline-size; }
 .transport { color: var(--ui-muted); }
 .transport button:nth-child(2) { border-radius: 50%; color: var(--ui-canvas); background: var(--ui-ink); border: none; }
 .transport button:nth-child(2) svg { fill: currentColor; }
@@ -542,63 +538,32 @@ input[type=range] { display: block; height: 16px; flex: none; padding: 0; cursor
 .trim-panel .line output { font-size: 11px; }
 .trim-panel .line button { flex: 1; }
 .trim-panel .line button[aria-pressed=true] { color: var(--ui-accent-ink); }
-.timeline { padding: 8px 14px 12px; border-top: 1px solid var(--ui-stroke); max-height: 48%; overflow: auto; }
-.timeline-tools, .toolset, .timeline .line { display: flex; align-items: center; gap: 4px; }
-.timeline-tools { justify-content: space-between; flex-wrap: wrap; margin-bottom: 6px; }
-.toolset { color: var(--ui-ink); }
+.toolset { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--ui-ink); }
 .toolset i { height: 14px; border-left: 1px solid var(--ui-stroke); margin: 0 4px; }
-.toolset button[aria-pressed=true] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
-.toolset .zoom { width: 30px; font: 11px ui-monospace, monospace; }
-.timeline .line { justify-content: flex-end; flex: 1; min-height: 32px; gap: 12px; }
-.timeline .line > [data-variant=default] { border-radius: 7px; white-space: nowrap; flex: none; }
+.toolset .ai-edit { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
+.warning { margin-bottom: 6px; }
+.transform-trigger { cursor: pointer; color: var(--ui-ink); }
+.transform-fields label { margin-top: 10px; }
+.inactive { display: flex; gap: 6px; padding: 2px; margin-bottom: 8px; overflow-x: auto; }
+.inactive button[aria-pressed=true] { color: var(--ui-accent-ink); outline: 1px solid currentColor; }
 .failed { color: var(--app-danger); overflow-wrap: anywhere; }
-.exporting { flex: 1; flex-wrap: wrap; }
+.exporting { flex: 1; max-width: 440px; flex-wrap: wrap; }
 .exporting progress { flex: 1; accent-color: var(--ui-accent-ink); }
-.timeline-grid { display: grid; grid-template-columns: 52px minmax(0, 1fr); }
-.labels { padding-top: 27px; display: flex; flex-direction: column; gap: 5px; font: 10px ui-monospace, monospace; }
-.labels span { display: flex; align-items: center; gap: 7px; height: 66px; }
-.labels span + span { height: 28px; }
-.track-scroll { overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--ui-stroke) transparent; }
-.tracks { position: relative; user-select: none; }
-.ruler { position: relative; font: 10px ui-monospace, monospace; height: 27px; overflow: hidden; cursor: crosshair; touch-action: none;
-  background: repeating-linear-gradient(to right,var(--studio-tick) 0 1px, transparent 1px calc(var(--interval) / 10)) left bottom 3px / 100% 4px no-repeat; }
-.ruler span { position: absolute; top: 0; height: 24px; padding-left: 4px; }
-.ruler span::after { content: ''; position: absolute; left: 0; bottom: 0; width: 1px; height: 9px; background: var(--ui-muted); }
-.ruler:focus-within { outline: 1px solid var(--ui-accent-ink); outline-offset: -1px; }
-.clips { display: flex; height: 66px; position: relative; background: var(--ui-canvas); border-radius: 6px; }
-.segment { display: block; flex: none; position: relative; min-width: 0; border: 0; padding: 0; color: var(--ui-ink); background: var(--ui-stroke); overflow: hidden; cursor: grab; border-radius: 6px; }
-.segment::after { content: ''; position: absolute; inset: 0; border-radius: inherit; border: 1px solid var(--ui-canvas); }
-.segment[aria-pressed=true]::after { border: 2px solid var(--ui-accent-ink); }
-.segment[aria-pressed=true] { background: var(--studio-track); }
-.segment:hover::after, .segment.dropping::after { border-color: var(--ui-ink); }
-.segment.dropping::after { border-style: dashed; border-width: 2px; }
-.segment:active { cursor: grabbing; }
-.segment > * { pointer-events: none; }
-.strip { position: absolute; inset: 21px 0 0; overflow: hidden; background: var(--ui-field-hover); }
-.strip img { position: absolute; top: 0; max-width: none; height: 100%; object-fit: cover; }
-.clip-name { position: absolute; top: 0; left: 0; height: 21px; display: flex; gap: 7px; padding: 1px 12px 0; width: max-content; max-width: 100%; min-width: 0; white-space: nowrap; align-items: center; font-size: 11px; }
-.clip-name span { overflow: hidden; text-overflow: ellipsis; }
-.clip-name b, .clip-name small { font: 10px ui-monospace, monospace; opacity: .8; }
-.needle { position: absolute; top: 7px; bottom: 0; pointer-events: none; width: 1px; background: var(--ui-accent-ink); z-index: 4; transform: translateX(-.5px); box-shadow: 0 0 2px #1119; }
-.needle::before { content: ''; position: absolute; top: -6px; left: -5px; width: 11px; height: 14px; background: var(--ui-accent-ink); clip-path: polygon(0 0,100% 0,100% 64%,50% 100%,0 64%); border-radius: 2px; }
-.edge { position: absolute; inset-block: 0; width: 9px; background: var(--ui-accent-ink); cursor: ew-resize; touch-action: none; border-radius: 6px 0 0 6px; z-index: 2; }
-.edge.end { transform: translateX(-100%); border-radius: 0 6px 6px 0; }
-.edge:hover { background: color-mix(in srgb, var(--ui-accent-ink) 65%, white); }
-.edge::before { content: ''; position: absolute; inset: 39% 4px; background: var(--ui-canvas); }
-.edge output { position: absolute; top: -25px; padding: 2px 5px; color: var(--ui-canvas); background: var(--ui-accent-ink); border-radius: 4px; }
-.edge.end output { right: 0; }
-.trim-preview { position: absolute; inset-block: 0; border-block: 2px solid var(--ui-accent-ink); background: color-mix(in srgb, var(--ui-accent-ink) 26%, transparent); z-index: 1; }
-.sound { margin-top: 5px; border-radius: 5px; height: 28px; background: var(--studio-track); color: var(--ui-accent-ink); padding: 0 10px; cursor: crosshair; white-space: nowrap; overflow: hidden; touch-action: none; }
-.empty { margin: auto; text-align: center; }
-@container cut (max-width: 660px) {
-  .cut-body { grid-template-columns: minmax(0, 1fr) 206px; }
-  .trim-panel { padding: 10px; }
-  .timeline { padding: 6px 8px 10px; }
-  .timeline-grid { grid-template-columns: 36px minmax(0, 1fr); }
-  .labels span { gap: 3px; }
-  .format { display: none; }
+@container cut (max-width: 875px) {
+  .cut-body { grid-template-columns: 182px minmax(0, 1fr) 210px; }
+  .cut-shelf, .trim-panel { padding: 10px; }
+  .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cut-shelf .line { flex-wrap: wrap; gap: 4px; }
   .transport { gap: 0; flex-wrap: wrap; }
   .transport output { font-size: 10px; padding-left: 5px; }
+}
+@container cut (max-width: 685px) {
+  .cut-body { grid-template-columns: minmax(0, 1fr) 195px; grid-template-rows: auto minmax(0, 1fr); }
+  .cut-shelf { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 168px) minmax(0, 1fr); align-items: center; padding-block: 6px; border-bottom: 1px solid var(--ui-stroke); }
+  .cut-shelf .asset-grid { grid-row: 1 / 3; grid-column: 2; display: flex; overflow-x: auto; min-height: 0; }
+  .cut-shelf:has(.asset-grid) p { display: none; }
+  .cut-asset { flex: 0 0 82px; }
+  .format { display: none; }
 }
 @container cut (max-width: 480px) {
   .cut-body { display: block; overflow: auto; }

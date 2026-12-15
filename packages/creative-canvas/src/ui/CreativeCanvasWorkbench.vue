@@ -22,7 +22,9 @@ import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEX
 import { generationModels } from '../contracts/generation-models'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaGeneration, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
-import { buildCanvasLanguageModelOptions } from './image-studio-utils'
+import { canDrawFrame } from '../storyboard-ai'
+import type { ShotDraft } from '../storyboard-ai'
+import { buildCanvasLanguageModelOptions, RATIO_PRESETS } from './image-studio-utils'
 import type { StudioModelOption } from './image-studio-utils'
 import type { DirectorFrame } from '../director-scene'
 import { executeCanvasTool } from '../canvas-tools'
@@ -38,6 +40,8 @@ import StudioProjectDialog from './StudioProjectDialog.vue'
 import { addProjectAssets, nextProjectTitle, summarizeProjects } from '../project-library'
 import type { ProjectAsset, StudioAction, StudioProjectRequest } from '../project-library'
 import { createStarterProject } from '../studio-starters'
+import { boardPlacements, insertClips, movePlacement, playableMedia, splitClip, type Placement, type TrackTarget } from '../timeline'
+import CreativeCanvasCut from './CreativeCanvasCut.vue'
 import CreativeCanvasStoryboard from './CreativeCanvasStoryboard.vue'
 import CreativeCanvasVideoSettings from './CreativeCanvasVideoSettings.vue'
 import CreativeCanvasQuickGenerate from './CreativeCanvasQuickGenerate.vue'
@@ -144,8 +148,30 @@ let focusNodeAgentOnReveal = false
 const agentLanguageModelValue = ref(readAgentLanguageModel())
 const stage = ref<HTMLElement | null>(null)
 const toolbar = ref<HTMLElement | null>(null)
+const projectAgent = ref<HTMLElement | null>(null)
+const stageInsets = reactive({ top: 70, bottom: 72 })
+
+// Keep floating panels clear of both rows as the toolbar wraps or the prompt grows.
+watch([stage, toolbar, projectAgent], ([host, tools, agent], _, onCleanup) => {
+  const dock = agent?.parentElement
+  if (!host || !tools || !dock || typeof ResizeObserver === 'undefined') return
+  const measure = () => {
+    const bounds = host.getBoundingClientRect()
+    if (!bounds.height) return
+    stageInsets.top = Math.ceil(tools.getBoundingClientRect().bottom - bounds.top) + 10
+    stageInsets.bottom = Math.ceil(bounds.bottom - dock.getBoundingClientRect().top) + 10
+  }
+  const observer = new ResizeObserver(measure)
+  for (const element of [host, tools, dock]) observer.observe(element)
+  onCleanup(() => observer.disconnect())
+  measure()
+}, { flush: 'post' })
 const assetPicker = ref<HTMLElement | null>(null)
 const inspector = ref<HTMLElement | null>(null)
+// Keep the inspector mounted while browsing assets so its unsaved fields survive.
+watch(inspector, panel => {
+  if (panel && stage.value && stage.value.clientWidth <= 720) assetPickerOpen.value = false
+})
 const nodeAnchor = ref<NodeAnchor | null>(null)
 const nextNodeMenu = ref<{ sourceId: string; point: Point; screen: Point } | null>(null)
 const nextNodePanel = ref<HTMLElement | null>(null)
@@ -176,10 +202,29 @@ const editor = ref<{ projectId: string; nodeId: string; title: string; text: str
 const preview = ref<CanvasNode | null>(null)
 const director = ref<(ImageTarget & { shotId?: string }) | null>(null)
 const directorShot = computed(() => activeProject.value?.nodes.find(node => node.id === director.value?.shotId && node.kind === 'video'))
+const directorPrompt = computed(() => {
+  const shot = directorShot.value
+  if (!shot) return
+  const duration = shot.video?.duration
+  return [shot.prompt || shot.title, shot.video?.motion, duration && duration > 0 ? duration + 's' : ''].filter(Boolean).join(' · ')
+})
 const directorState = computed(() => director.value ? findTarget(director.value)?.node.directorState : undefined)
 const storyboard = ref<ImageTarget | null>(null)
 const storyboardNode = computed(() => storyboard.value ? findTarget(storyboard.value)?.node : undefined)
-const sequences = computed(() => activeProject.value?.nodes.filter(node => node.kind === 'sequence') ?? [])
+const sequences = computed(() => activeProject.value?.nodes.filter(node => node.kind === 'sequence' && !node.timeline) ?? [])
+const timelines = computed(() => activeProject.value?.nodes.filter(node => node.timeline) ?? [])
+const lastTimelineId = ref('')
+const clipId = ref('')
+const clip = computed(() => storyboardItems.value.find(item => item.edge.id === clipId.value) ?? storyboardItems.value[0])
+const boardMedia = computed(() => boardPlacements(canvasNodes.value, activeProject.value?.edges ?? []))
+const availableBoards = computed(() => sequences.value.filter(node => boardMedia.value.has(node.id)))
+const selectedClips = computed(() => {
+  const ids = new Set(selectedIds.value)
+  return canvasNodes.value.filter(node => ids.has(node.id) && playableMedia(node)).sort((a, b) => a.x - b.x || a.y - b.y)
+})
+const editorDrop = ref<HTMLElement>()
+const draggingMedia = ref(false)
+const overEditor = ref(false)
 const lastSequenceId = ref('')
 const selectedMedia = computed(() => {
   const ids = new Set(selectedIds.value)
@@ -205,6 +250,9 @@ const storyboardItems = computed(() => {
   const byId = new Map(canvasNodes.value.map(node => [node.id, node]))
   return project.edges.filter(edge => edge.role === 'sequence' && edge.to === target.nodeId).flatMap(edge => {
     const node = byId.get(edge.from)
+    if (storyboardNode.value?.timeline && (node?.kind === 'image' || node?.kind === 'video' || node?.kind === 'audio')) {
+      return [{ edge, node, first: undefined, last: undefined, references: [], videoReferences: [], motionReferences: [] }]
+    }
     if (!node || node.kind !== 'video') return []
     const { sourceId, lastFrameId, referenceIds } = canvasVideoInputs(project, node)
     return [{ edge, node, first: byId.get(sourceId), last: byId.get(lastFrameId), references: referenceIds.flatMap(id => byId.get(id) ?? []), videoReferences: providerVideoReferencesFor(project, node.id), motionReferences: motionReferencesFor(node.id) }]
@@ -231,7 +279,12 @@ function resourceKind (mime: string): 'image' | 'video' | 'audio' {
 const canvasNodes = computed(() => (activeProject.value?.nodes ?? []).map(node => {
   if (node.src || !node.assetId) return node
   const resource = resources.value.find(resource => resource.id === node.assetId)
-  return resource ? { ...node, src: resource.src, mime: resource.mime } : node
+  if (resource) return { ...node, src: resource.src, mime: resource.mime }
+  // The project file keeps library IDs and omits ephemeral blob/data URLs.
+  if (node.kind === 'image' && node.mime === 'image/*') {
+    return { ...node, src: `studio-img://i/${encodeURIComponent(node.assetId)}/full` }
+  }
+  return node
 }))
 const assetEntries = computed<StudioMediaAsset[]>(() => [
   ...resources.value.map(resource => ({ id: resource.id, title: resource.title, src: resource.src, kind: resourceKind(resource.mime), origin: 'imported' as const })),
@@ -331,6 +384,16 @@ async function loadAgentVisionImages (projectId: string, nodeIds: string[]): Pro
   return result
 }
 
+const languageModel = computed(() => agentLanguageModels.value.find(option => option.value === agentLanguageModelValue.value) ?? agentLanguageModels.value[0])
+async function askAI (instruction: string, input: string) {
+  const option = languageModel.value
+  if (!option) throw new Error(say('请先在设置的「供应商」中启用语言模型。', 'Enable a language model in provider settings.'))
+  if (!services.requestCanvasText) throw new Error(say('当前环境无法调用语言模型。', 'Text generation is unavailable.'))
+  const result = await services.requestCanvasText({ providerId: option.providerId, model: option.model, instruction, input })
+  if (!result.ok) throw new Error(result.error)
+  return result.text
+}
+
 function readAgentLanguageModel (): string {
   try { return window.localStorage.getItem('creative-canvas:agent-language-model') ?? '' } catch { return '' }
 }
@@ -362,10 +425,15 @@ const nodeAgentPosition = computed(() => {
   if (!anchor || anchor.id !== nodeAgentId.value) return null
   const cardWidth = Math.min(370, anchor.width - 24)
   const left = `${Math.max(12, Math.min(anchor.width - cardWidth - 12, anchor.x - cardWidth / 2))}px`
-  const below = anchor.height - anchor.bottom
-  if (below >= 116) return { left, top: `${anchor.bottom + 10}px`, '--node-agent-available-height': `${below - 22}px` }
-  if (anchor.top >= 116) return { left, bottom: `${anchor.height - anchor.top + 10}px`, '--node-agent-available-height': `${anchor.top - 22}px` }
-  return null
+  const top = stageInsets.top
+  const bottom = anchor.height - stageInsets.bottom
+  const below = bottom - anchor.bottom - 10
+  const above = anchor.top - top - 10
+  if (above >= 150 && below < 150) {
+    return { left, bottom: `${anchor.height - anchor.top + 10}px`, '--node-agent-available-height': `${above}px` }
+  }
+  const y = Math.max(top, Math.min(bottom - 158, anchor.bottom + 10))
+  return { left, top: `${y}px`, '--node-agent-available-height': `${Math.max(0, bottom - y)}px` }
 })
 
 function save () {
@@ -424,6 +492,7 @@ function restoreHistory (direction: HistoryDirection) {
   save()
   if (storyboard.value) {
     if (!storyboardNode.value) storyboard.value = null
+    else if (storyboardNode.value.timeline) clipId.value = clip.value?.edge.id ?? ''
     else if (!storyboardItems.value.some(item => item.node.id === shotId.value)) selectShot(storyboardItems.value[0]?.node.id ?? '')
   }
   if (!storyboard.value) viewport.value?.focusCanvas()
@@ -520,6 +589,13 @@ function leaveQuick () {
 
 function launchStudio (action: StudioAction) {
   if (activeProject.value || homeBusy.value || homeDialog.value) return
+  if (action.kind === 'script') {
+    newProject()
+    const board = createNode('sequence', say('分镜 1', 'Storyboard 1'), { x: 460, y: 0 })
+    activeProject.value!.nodes.push(board)
+    showStoryboard('board', board.id)
+    return
+  }
   if (action.kind === 'canvas' || action.kind === 'director') {
     newProject(undefined, action.kind === 'director')
     return
@@ -615,22 +691,16 @@ async function confirmStudio (request: StudioProjectRequest) {
         if (!asset) return
         project = createStarterProject(action.starter, request.title, asset.id)
         destination = 'board'
-      } else if (action.kind === 'script' || action.kind === 'edit') {
-        const sequence = createNode('sequence', say('分镜 1', 'Storyboard 1'), { x: 460, y: 0 })
-        project.nodes.push(sequence)
-        if (action.kind === 'script') {
-          if (!request.lines?.length) return
-          request.lines.forEach((line, i) => appendShot(project, sequence, say('镜头 ', 'Shot ') + (i + 1), line, undefined, defaultShotDuration.value))
-          destination = 'board'
-        } else {
-          if (!request.files?.length) return
-          const clips = await importLocalMedia(request.files)
-          for (const asset of clips) {
-            const clip = insertNode(project, createNode('video', asset.title, { x: 0, y: 0 }, { assetId: asset.id, mime: asset.mime }))
-            project.edges.push(link(clip.id, sequence.id, 'sequence'))
-          }
-          destination = 'cut'
+      } else if (action.kind === 'edit') {
+        if (!request.files?.length) return
+        const timeline = createNode('sequence', say('剪辑 1', 'Edit 1'), { x: 460, y: 0 }, { timeline: true })
+        project.nodes.push(timeline)
+        const clips = await importLocalMedia(request.files)
+        for (const asset of clips) {
+          const clip = insertNode(project, createNode('video', asset.title, { x: 0, y: 0 }, { assetId: asset.id, mime: asset.mime }))
+          project.edges.push(link(clip.id, timeline.id, 'sequence'))
         }
+        destination = 'cut'
       } else if (action.kind === 'assets') {
         const add = () => { selection = addProjectAssets(project, action.assets).map(node => node.id) }
         if (target) mutate(target, add)
@@ -765,15 +835,14 @@ function focusMainAgent () {
 
 function openNodeAgent (id: string | null = selectedId.value, focus = false) {
   if (!id || !activeProject.value?.nodes.some(node => node.id === id)) return
+  if (stage.value && stage.value.clientWidth <= 720) assetPickerOpen.value = false
   if (id !== selectedId.value || selectedIds.value.length !== 1) selectNode(id)
   nodeAgentId.value = id
   focusNodeAgentOnReveal = focus
   if (!focus) return
   void nextTick(() => {
     if (id !== nodeAgentId.value) return
-    const dock = stage.value?.querySelector<HTMLElement>('.canvas-project-agent')
-    const bottomInset = stage.value && dock ? stage.value.getBoundingClientRect().bottom - dock.getBoundingClientRect().top : 0
-    viewport.value?.makeRoomBelowNode(id, 158, bottomInset + 12)
+    viewport.value?.makeRoomBelowNode(id, 158, stageInsets.bottom)
     focusRevealedNodeAgent()
   })
 }
@@ -803,6 +872,15 @@ function edgeRole (from: CanvasNode, to: CanvasKind, target?: CanvasNode) {
 function connectPorts (fromId: string, toId: string) {
   const from = activeProject.value?.nodes.find(node => node.id === fromId)
   const to = activeProject.value?.nodes.find(node => node.id === toId)
+  if (from && to?.timeline && ['image', 'video', 'audio'].includes(from.kind)) {
+    const project = activeProject.value!
+    if (!from.src && !from.assetId) {
+      alert.value = say('请先生成素材，再加入剪辑。', 'Generate the media before adding it to the editor.')
+      return
+    }
+    mutate(project, () => insertClips(project, to, [{ node: from }]))
+    return
+  }
   if (from && to) connect(from.id, to.id, edgeRole(from, to.kind, to))
 }
 
@@ -1089,8 +1167,7 @@ async function runAgent (request: CanvasAgentRequest) {
         if (created.size > previousSize && operation.nodeId && activeId.value === project.id) {
           void nextTick(() => {
             if (activeId.value !== project.id) return
-            const dock = stage.value?.querySelector<HTMLElement>('.canvas-project-agent')
-            viewport.value?.frameNodes([...created].slice(-4), (dock?.offsetHeight ?? 0) + 18)
+            viewport.value?.frameNodes([...created].slice(-4), stageInsets.bottom)
           })
         }
         return output
@@ -1350,10 +1427,11 @@ function previewNode (id: string) {
   if (node?.kind === 'director' && activeProject.value) {
     closeInspector()
     nodeAgentId.value = null
-    director.value = { projectId: activeProject.value.id, nodeId: id }
+    const shotId = activeProject.value.edges.find(edge => edge.from === id && edge.role === 'staging')?.to
+    director.value = { projectId: activeProject.value.id, nodeId: id, shotId }
   }
   else if (node?.kind === 'sequence' && activeProject.value) {
-    showStoryboard('board', id)
+    showStoryboard(node.timeline ? 'cut' : 'board', id)
   }
   else if (node?.kind === 'video' && node.src) playVideoNode(id)
   else if (node?.src) { closeInspector(); preview.value = node }
@@ -1409,10 +1487,10 @@ function moveReelShot (id: string, offset: number) {
   const sequence = reelSequence.value
   if (project && sequence) mutate(project, () => reorderShots(project, sequence.id, id, offset))
 }
-function openFromReel (mode: 'board' | 'cut', id?: string) {
+function openFromReel (id?: string) {
   const sequence = reelSequence.value
   if (id) shotId.value = id
-  showStoryboard(mode, sequence?.id)
+  showStoryboard('board', sequence?.id)
 }
 function addToReel () {
   const sequence = reelSequence.value
@@ -1437,8 +1515,7 @@ function addToReel () {
   if (!selection.length) openVideo(id)
 }
 function leaveProduction () {
-  if (storyboardMode.value === 'cut') showStoryboard('board')
-  else backToCanvas()
+  backToCanvas()
 }
 function keyboardNavigation (event: KeyboardEvent) {
   if (props.queueOpen) return
@@ -1466,10 +1543,13 @@ function showStoryboard (mode: 'board' | 'cut', sequenceId?: string) {
   if (!project || busy.value || exporting.value) return
   const current = storyboardNode.value
   if (current && mode === storyboardMode.value && (!sequenceId || sequenceId === current.id)) return
-  const selectedSequence = selected.value?.kind === 'sequence' ? selected.value.id
-    : project.edges.find(edge => edge.role === 'sequence' && edge.from === selectedId.value)?.to
-  const sequence = sequences.value.find(node => node.id === (sequenceId ?? current?.id ?? selectedSequence ?? lastSequenceId.value)) ?? sequences.value[0]
-  if (!sequence) return newSequence(mode, selectedMedia.value.some(node => node.kind === 'video'))
+  const editing = mode === 'cut'
+  const choices = editing ? timelines.value : sequences.value
+  const selectedSequence = selected.value?.kind === 'sequence' && !!selected.value.timeline === editing ? selected.value.id
+    : editing ? undefined : project.edges.find(edge => edge.role === 'sequence' && edge.from === selectedId.value && sequences.value.some(board => board.id === edge.to))?.to
+  const preferred = sequenceId ?? selectedSequence ?? (editing ? lastTimelineId.value : lastSequenceId.value)
+  const sequence = choices.find(node => node.id === preferred) ?? choices[0]
+  if (!sequence) return newSequence(mode, !editing && selectedMedia.value.some(node => node.kind === 'video'))
   if (!current) fitOnReturn = project.nodes.length === 1 && project.nodes[0].id === sequence.id
   closeInspector()
   nodeAgentId.value = null
@@ -1477,6 +1557,11 @@ function showStoryboard (mode: 'board' | 'cut', sequenceId?: string) {
   assetPickerOpen.value = false
   storyboard.value = { projectId: project.id, nodeId: sequence.id }
   storyboardMode.value = mode
+  if (editing) {
+    if (lastTimelineId.value !== sequence.id) clipId.value = storyboardItems.value[0]?.edge.id ?? ''
+    lastTimelineId.value = sequence.id
+    return
+  }
   if (!current && !sequenceId && selected.value?.kind === 'video') shotId.value = selected.value.id
   if (!storyboardItems.value.some(item => item.node.id === shotId.value)) shotId.value = storyboardItems.value[0]?.node.id ?? ''
   lastSequenceId.value = sequence.id
@@ -1488,11 +1573,14 @@ function newSequence (mode = storyboardMode.value, includeSelection = false) {
   const center = viewport.value?.center() ?? { x: 0, y: 0 }
   const gap = includeSelection && selectedMedia.value.some(node => node.kind === 'image') ? 560 : 100
   const right = project.nodes.reduce((x, node) => Math.max(x, node.x + node.width + gap), center.x + 100)
-  const number = sequences.value.length + 1
-  const node = createNode('sequence', say(`分镜 ${number}`, `Storyboard ${number}`), { x: right, y: center.y - 90 })
+  const editing = mode === 'cut'
+  const number = (editing ? timelines : sequences).value.length + 1
+  const title = editing ? say(`剪辑 ${number}`, `Edit ${number}`) : say(`分镜 ${number}`, `Storyboard ${number}`)
+  const node = createNode('sequence', title, { x: right, y: center.y - 90 }, editing ? { timeline: true } : {})
   mutate(project, () => {
     project.nodes.push(node)
-    if (includeSelection) {
+    if (includeSelection && editing) insertClips(project, node, selectedClips.value.map(node => ({ node })))
+    else if (includeSelection) {
       for (const source of selectedMedia.value) {
         if (source.kind === 'image') appendShot(project, node, source.title, source.prompt, source, defaultShotDuration.value)
         else project.edges.push(link(source.id, node.id, 'sequence'))
@@ -1516,7 +1604,7 @@ function backToCanvas (id?: string) {
   const sources = activeProject.value?.edges.filter(edge => shots.has(edge.to)).map(edge => edge.from) ?? []
   storyboard.value = null
   closeInspector()
-  selectNode(id || shotId.value || focus)
+  selectNode(id || (storyboardMode.value === 'cut' ? selectedId.value : shotId.value) || focus)
   void nextTick(() => {
     if (id) viewport.value?.focus(focus)
     else if (fitOnReturn) viewport.value?.frameNodes([focus, ...related, ...sources], 124)
@@ -1527,6 +1615,80 @@ function backToCanvas (id?: string) {
 function selectShot (id: string) {
   if (!busy.value) videoForm.value = null
   shotId.value = id
+}
+
+function dragToEditor (event: PointerEvent | null, drop = false) {
+  const ready = Boolean(event && selectedClips.value.length && !busy.value)
+  const box = ready && editorDrop.value?.getBoundingClientRect()
+  const inside = !!(box && event && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom)
+  draggingMedia.value = ready && !drop
+  overEditor.value = inside && !drop
+  if (drop && inside) editSelection()
+  return inside
+}
+
+function editSelection () {
+  if (!selectedClips.value.length || busy.value || exporting.value) return
+  if (!timelines.value.length) return newSequence('cut', true)
+  const ids = selectedClips.value.map(node => node.id)
+  showStoryboard('cut')
+  addTimelineMedia(ids)
+}
+
+function addTimelineMedia (ids: string[], beforeEdgeId?: string, location?: TrackTarget) {
+  const project = activeProject.value
+  const timeline = storyboardNode.value
+  if (!project || !timeline?.timeline || exporting.value) return
+  const byId = new Map(canvasNodes.value.filter(playableMedia).map(node => [node.id, node]))
+  const placements = ids.flatMap(id => {
+    const node = byId.get(id)
+    return node ? [{ node, cut: location && { track: location.track, offset: location.offset } }] : []
+  })
+  if (!placements.length) return
+  mutate(project, () => { clipId.value = insertClips(project, timeline, placements, beforeEdgeId) ?? clipId.value })
+}
+
+function moveTimelineClip (id: string, target: TrackTarget) {
+  const project = activeProject.value
+  const timeline = storyboardNode.value
+  if (!project || !timeline?.timeline || exporting.value) return
+  mutate(project, () => {
+    movePlacement(project, timeline, id, target)
+    clipId.value = id
+  })
+}
+
+function applyTimelinePlan (placements: Placement[]) {
+  const project = activeProject.value
+  const timeline = storyboardNode.value
+  if (!project || !timeline?.timeline || exporting.value || !placements.length) return
+  const available = new Set(canvasNodes.value.filter(playableMedia).map(node => node.id))
+  if (placements.some(({ node }) => !available.has(node.id))) {
+    alert.value = say('素材已变更，请重新生成方案。', 'Media changed. Please generate a new edit.')
+    return
+  }
+  mutate(project, () => {
+    project.edges = project.edges.filter(edge => edge.to !== timeline.id || edge.role !== 'sequence')
+    // Keep lanes visible even after the last clip on a new AI-created track is moved.
+    const mix = timeline.mix ?? DEFAULT_MIX
+    const laneCount = (audio: boolean) => placements.reduce((count, { node, cut }) =>
+      (node.kind === 'audio') === audio ? Math.max(count, (cut?.track ?? 0) + 1) : count,
+    (audio ? mix.audioTracks : mix.videoTracks) ?? 1)
+    timeline.mix = { ...mix, videoTracks: laneCount(false), audioTracks: laneCount(true), disabledTracks: [] }
+    clipId.value = insertClips(project, timeline, placements) ?? ''
+  })
+}
+
+function appendBoard (boardId: string) {
+  const project = activeProject.value
+  const timeline = storyboardNode.value
+  const board = sequences.value.find(node => node.id === boardId)
+  const placements = boardMedia.value.get(boardId)
+  if (!project || !timeline?.timeline || !board || !placements?.length || exporting.value) return
+  mutate(project, () => {
+    if (!storyboardItems.value.length && !timeline.mix && board.mix) timeline.mix = { ...board.mix }
+    clipId.value = insertClips(project, timeline, placements) ?? clipId.value
+  })
 }
 
 function addStoryboardClips (ids: string[]) {
@@ -1550,16 +1712,24 @@ function addStoryboardClips (ids: string[]) {
   })
 }
 
-function createStoryboardClips (lines: string[] = ['']) {
+function createStoryboardClips (lines: (string | ShotDraft)[] = ['']) {
   const sequence = storyboardNode.value
   const project = activeProject.value
   if (!sequence || !project || !lines.length) return
   const first = storyboardItems.value.length + 1
   mutate(project, () => {
-    for (const [index, prompt] of lines.entries()) {
+    for (const [index, draft] of lines.entries()) {
       const number = first + index
-      const shot = appendShot(project, sequence, say(`镜头 ${number}`, `Shot ${number}`), prompt, undefined, defaultShotDuration.value)
-      if (!index) selectShot(shot.id)
+      const title = typeof draft === 'string' ? say(`镜头 ${number}`, `Shot ${number}`) : draft.title
+      const prompt = typeof draft === 'string' ? draft : draft.prompt
+      const shot = appendShot(project, sequence, title, prompt, undefined, typeof draft === 'string' ? defaultShotDuration.value : draft.duration)
+      if (typeof draft !== 'string') shot.video!.motion = draft.motion
+      if (!index) {
+        selectShot(shot.id)
+        if (temporaryId.value === project.id && prompt) {
+          project.title = nextProjectTitle(typeof draft === 'string' ? prompt.slice(0, 28) : title, projects.value)
+        }
+      }
     }
   })
 }
@@ -1574,7 +1744,10 @@ function editStoryboardClip (id: string, offset?: number) {
     if (offset && items[index + offset]) mutate(project, () => reorderShots(project, sequence.id, id, offset))
     return
   }
-  if (items[index].node.id === shotId.value) selectShot((items[index + 1] ?? items[index - 1])?.node.id ?? '')
+  const next = items[index + 1] ?? items[index - 1]
+  if (sequence.timeline) {
+    if (clip.value?.edge.id === id) clipId.value = next?.edge.id ?? ''
+  } else if (items[index].node.id === shotId.value) selectShot(next?.node.id ?? '')
   mutate(project, () => { project.edges = project.edges.filter(edge => edge.id !== id) })
 }
 
@@ -1582,6 +1755,10 @@ function copyStoryboardClip (id: string, splitAt?: number) {
   const project = activeProject.value
   const item = storyboardItems.value.find(item => item.edge.id === id)
   if (!project || !item) return
+  if (storyboardNode.value?.timeline) {
+    if (splitAt !== undefined) mutate(project, () => { clipId.value = splitClip(project, item.edge, splitAt) ?? clipId.value })
+    return
+  }
   const title = item.node.title + (splitAt === undefined ? say(' 副本', ' copy') : ' · B')
   mutate(project, () => {
     const copy = duplicateShot(project, item.edge, title, splitAt)
@@ -1653,7 +1830,7 @@ async function saveRoughCut (blob: Blob) {
   const target = storyboard.value
   const sequence = storyboardNode.value
   if (!target || !sequence) return
-  const title = sequence.title + say(' · 粗剪', ' · Rough cut')
+  const title = sequence.title + say(' · 成片', ' · Final video')
   try {
     const resource = await storeDirectorCapture(blob, title, 'video')
     const binding = findTarget(target)
@@ -1675,6 +1852,36 @@ const batchSteps = computed(() => {
     return step && step.kind === 'video' && !step.issue && step.inputs.every(id => ready.has(id)) ? [step] : []
   })
 })
+
+function generateFrames (ids: string[], model: string) {
+  const project = activeProject.value
+  const option = imageGenerationModels.value.find(item => item.value === model)
+  if (!project || storyboardMode.value !== 'board' || workflowControllers.has(project.id)) return
+  if (!option || !services.generateStudioImage) {
+    alert.value = say('图片生成不可用，请检查供应商设置。', 'Check your image generation provider.')
+    return
+  }
+  const requested = new Set(ids)
+  const shots = storyboardItems.value.filter(item => requested.has(item.node.id) && canDrawFrame(item))
+  if (!shots.length) return
+  const queue: { target: ImageTarget; request: ImageStudioGenerateRequest }[] = []
+  mutate(project, () => {
+    for (const { node: shot } of shots) {
+      // Leave previously connected assets intact, including a failed frame
+      // shared with a different shot. The new frame gets its own queue entry.
+      const prompt = shot.prompt!.trim()
+      const image = insertNode(project, createNode('image', shot.title + say(' · 首帧', ' · Opening frame'),
+        { x: shot.x - 430, y: shot.y }, { prompt, providerId: option.providerId, model: option.model }))
+      useDirectorFrame(project, shot, image.id, 'start')
+      const preset = RATIO_PRESETS.find(item => item.label === shot.video?.ratio) ?? RATIO_PRESETS.find(item => item.label === '16:9')!
+      queue.push({ target: { projectId: project.id, nodeId: image.id }, request: {
+        mode: 'generate', prompt, providerId: option.providerId, model: option.model, n: 1,
+        aspectRatio: preset.label, size: preset.defaultSize,
+      } })
+    }
+  })
+  for (const { target, request } of queue) emit('queue-image', target, request)
+}
 
 function generateStoryboard () {
   const project = activeProject.value
@@ -1834,6 +2041,11 @@ async function importResources (event: Event) {
       const kind = resourceKind(file.mime)
       const node = insertNode(project, createNode(kind, file.title, { x: sequence.x - (kind === 'image' ? 890 : 460), y: sequence.y },
         { assetId: file.id, mime: file.mime }))
+      if (sequence.timeline) {
+        const added = insertClips(project, sequence, [{ node }])
+        if (added && storyboard.value === target) clipId.value = added
+        continue
+      }
       if (kind === 'audio') {
         sequence.mix = { ...(sequence.mix ?? DEFAULT_MIX), musicId: node.id }
         continue
@@ -2432,7 +2644,8 @@ watch(activeId, () => {
   assetPickerOpen.value = false
   director.value = null
   storyboard.value = null
-  shotId.value = lastSequenceId.value = ''
+  shotId.value = lastSequenceId.value = lastTimelineId.value = clipId.value = ''
+  draggingMedia.value = overEditor.value = false
   reelOpen.value = true
   videoForm.value = null
   closeInspector()
@@ -2478,8 +2691,8 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
     <header class="canvas-header ui-window-drag" :class="{ 'project-header': activeProject, 'quick-page-header': !activeProject && libraryView === 'quick' }">
       <div v-if="activeProject" class="canvas-project-title">
         <UiButton variant="ghost" size="icon-sm" type="button" class="canvas-back" :disabled="exporting || busy"
-          :aria-label="storyboard ? say('返回上一级', 'Go back') : say('返回项目库', 'Back to projects')"
-          :title="storyboard ? say('返回上一级 · Esc', 'Back · Esc') : say('返回项目库', 'Back to projects')"
+          :aria-label="storyboard ? say('返回画布', 'Back to canvas') : say('返回项目库', 'Back to projects')"
+          :title="storyboard ? say('返回画布 · Esc', 'Back to canvas · Esc') : say('返回项目库', 'Back to projects')"
           @click="storyboard ? leaveProduction() : closeProject()"><ArrowLeft /></UiButton>
         <span class="header-split" />
         <UiInput v-if="renaming" as-child><input ref="titleField" v-model="titleDraft" class="project-title-input" :aria-label="say('项目名称', 'Project name')" maxlength="160"
@@ -2489,12 +2702,9 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
           <PanelsTopLeft /><strong>{{ activeProject.title }}</strong><Pencil v-if="!storyboard" class="rename-icon" />
         </UiButton>
         <small v-if="temporaryId && !renaming" class="draft-tip">{{ say('编辑后自动保存', 'Saves on first edit') }}</small>
-        <template v-if="storyboardNode">
+        <template v-if="storyboardNode && storyboardMode === 'board'">
           <ChevronRight class="crumb-arrow" />
-          <UiButton variant="ghost" size="sm" class="breadcrumb" data-view="board" :disabled="exporting || busy" @click="storyboardMode !== 'board' && showStoryboard('board')">
-            <GalleryHorizontalEnd /><strong>{{ say('分镜', 'Storyboard') }}</strong>
-          </UiButton>
-          <template v-if="storyboardMode === 'cut'"><ChevronRight class="crumb-arrow" /><span class="crumb-current">{{ say('剪辑', 'Edit') }}</span></template>
+          <span class="crumb-current" data-view="board"><GalleryHorizontalEnd :size="15" />{{ say('分镜', 'Storyboard') }}</span>
         </template>
       </div>
       <UiButton v-else-if="libraryView === 'quick'" variant="ghost" size="sm" type="button" class="quick-back" @click="leaveQuick">
@@ -2521,13 +2731,21 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
           <span class="header-split" />
         </template>
         <template v-if="activeProject">
-          <UiButton v-if="storyboardNode && storyboardMode === 'board'" variant="secondary" size="sm" class="enter-edit" data-view="cut" :disabled="busy" @click="showStoryboard('cut')">
-            <Scissors />{{ say('进入剪辑', 'Edit sequence') }}
-          </UiButton>
-          <UiButton v-else-if="!storyboardNode && reelSequence" variant="ghost" size="sm" :aria-pressed="reelOpen"
+          <UiButton v-if="!storyboardNode && reelSequence" variant="ghost" size="sm" :aria-pressed="reelOpen"
             :title="say('展开或收起画布分镜带', 'Toggle shot strip')" @click="reelOpen = !reelOpen">
             <GalleryHorizontalEnd />{{ say('分镜带', 'Shot strip') }}
           </UiButton>
+          <nav class="workspace-switch" :aria-label="say('项目视图', 'Project views')">
+            <UiButton variant="ghost" size="sm" :aria-pressed="!storyboardNode || storyboardMode === 'board'" :disabled="exporting || busy" @click="backToCanvas()">
+              <PanelsTopLeft />{{ say('画布', 'Canvas') }}
+            </UiButton>
+            <div ref="editorDrop" class="editor-drop" :class="{ dragging: draggingMedia, over: overEditor }">
+              <UiButton variant="ghost" size="sm" data-view="cut" :aria-pressed="!!storyboardNode && storyboardMode === 'cut'" :disabled="busy || exporting"
+                :title="say('拖入画布图片、视频或音频，或打开剪辑后从素材栏添加', 'Drop media here or add it from the editor shelf')" @click="showStoryboard('cut')">
+                <Scissors />{{ say('剪辑', 'Edit') }}
+              </UiButton>
+            </div>
+          </nav>
           <span class="header-split" />
         </template>
         <div v-if="activeProject" class="project-tools-slot" @click.capture="keepBlankProject"><slot name="workspace-tools" /></div>
@@ -2541,32 +2759,38 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
     <div class="production-stack">
     <div class="canvas-layout">
     <section v-if="activeProject" v-show="!storyboardNode" ref="stage" class="canvas-stage" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
-      <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
+      <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :drag-to-editor="dragToEditor" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
         @select="selectNode" @select-many="selectMany" @move="moveNode" @move-many="moveNodes" @group="changeGroup"
       @node-click="activateCanvasNode" @dismiss-node-chat="nodeAgentId = null" @focus-agent="focusMainAgent" @open="focusAndEditNode"
         @video-playback-error="alert = say('视频无法播放，请确认素材格式并检查本机解码支持。', 'Video playback failed. Check its format and local decoder support.')"
         @remove-selection="removeSelectedNodes" @undo="restoreHistory('undo')" @redo="restoreHistory('redo')"
-        @remove-edge="removeEdge" @connect="connectPorts" @next-node="openNextNode" @anchor="nodeAnchor = $event" />
-      <div v-if="!activeProject.nodes.length && !assetPickerOpen" class="canvas-empty">
-        <h2>{{ say('开始创作', 'Start creating') }}</h2>
-        <div class="canvas-start">
-          <UiButton variant="custom" data-view="board" @click="showStoryboard('board')"><ScrollText />{{ say('剧本拆镜', 'Script to shots') }}</UiButton>
-          <UiButton variant="custom" @click="newNode('image')"><ImagePlus />{{ say('生成图片', 'Generate image') }}</UiButton>
-          <UiButton variant="custom" @click="newNode('director')"><Clapperboard />{{ say('导演布景', 'Stage a shot') }}</UiButton>
-          <UiButton variant="custom" @click="pickLocalAssets"><Import />{{ say('导入素材', 'Import media') }}</UiButton>
-        </div>
-        <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample"><Workflow />{{ say('试用产品短片示例', 'Try a product film example') }}</UiButton>
-      </div>
-      <section class="canvas-project-agent" :aria-label="say('项目级创作 Agent', 'Project creative Agent')">
-        <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds"
-          :workflow="activeWorkflow"
-          :language-model="agentLanguageModelValue" :language-models="agentLanguageModels" :image-models="agentImageModels" :video-models="videoOptions" :audio-models="audioOptions"
-          :load-vision-images="loadAgentVisionImages"
-          @select="selectNode($event, true)"
-          @language-model="agentLanguageModelValue = $event"
-          @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
-          @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
-      </section>
+        @remove-edge="removeEdge" @connect="connectPorts" @next-node="openNextNode" @anchor="nodeAnchor = $event">
+        <template #empty>
+          <div v-if="!activeProject.nodes.length && !assetPickerOpen" class="canvas-empty"
+            :style="{ '--tools-height': `${stageInsets.top}px`, '--dock-height': `${stageInsets.bottom}px` }">
+            <h2>{{ say('开始创作', 'Start creating') }}</h2>
+            <div class="canvas-start">
+              <UiButton variant="custom" data-view="board" @click="showStoryboard('board')"><ScrollText />{{ say('AI 分镜', 'AI storyboard') }}</UiButton>
+              <UiButton variant="custom" @click="newNode('image')"><ImagePlus />{{ say('生成图片', 'Generate image') }}</UiButton>
+              <UiButton variant="custom" @click="newNode('director')"><Clapperboard />{{ say('AI 导演', 'AI director') }}</UiButton>
+              <UiButton variant="custom" @click="pickLocalAssets"><Import />{{ say('导入素材', 'Import media') }}</UiButton>
+            </div>
+            <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample"><Workflow />{{ say('试用产品短片示例', 'Try a product film example') }}</UiButton>
+          </div>
+        </template>
+        <template #composer>
+          <section ref="projectAgent" class="canvas-project-agent" :aria-label="say('项目级创作 Agent', 'Project creative Agent')">
+            <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds"
+              :workflow="activeWorkflow"
+              :language-model="agentLanguageModelValue" :language-models="agentLanguageModels" :image-models="agentImageModels" :video-models="videoOptions" :audio-models="audioOptions"
+              :load-vision-images="loadAgentVisionImages"
+              @select="selectNode($event, true)"
+              @language-model="agentLanguageModelValue = $event"
+              @run-agent="runAgent" @agent-permission="setAgentPermission" @stop-workflow="stopWorkflow()"
+              @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
+          </section>
+        </template>
+      </CreativeCanvasViewport>
       <section v-if="nodeAgentNode" v-show="nodeAgentPosition" class="canvas-node-agent" :style="nodeAgentPosition ?? undefined" :aria-label="say('节点创作子对话', 'Node creative subdialog')">
         <CreativeCanvasAgent ref="nodeAgent" :key="`${activeProject.id}:${nodeAgentNode.id}`" dialog-mode="node" :project="activeProject"
           :selected-id="nodeAgentNode.id" :selected-ids="[nodeAgentNode.id]" :language-model="agentLanguageModelValue"
@@ -2635,15 +2859,23 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
       </div>
     </div>
     <UiInput as-child><input ref="storyboardImport" hidden type="file" multiple accept="video/mp4,video/webm,video/quicktime,audio/*,image/png,image/jpeg,image/webp,image/avif,image/gif" @change="importResources"></UiInput>
-    <CreativeCanvasStoryboard v-if="storyboardNode" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
+    <CreativeCanvasCut v-if="storyboardNode?.timeline" :key="storyboardNode.id" :sequence="storyboardNode" :sequences="timelines"
+      :ask-a-i="askAI" :language-model="languageModel?.label" @apply-plan="applyTimelinePlan" @place="moveTimelineClip"
+      :boards="availableBoards" :items="storyboardItems" :selected="clip" :nodes="canvasNodes" :suspended="!!director" :busy="busy"
+      :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
+      @sequence="showStoryboard('cut', $event)" @new-sequence="newSequence('cut')" @copy-sequence="duplicateNode(storyboardNode.id)"
+      @rename="updateStoryboardNode(storyboardNode.id, { title: $event })" @history="restoreHistory"
+      @select="clipId = $event" @import="storyboardImport?.click()" @add="addTimelineMedia" @add-board="appendBoard"
+      @move="editStoryboardClip" @remove="editStoryboardClip" @split="copyStoryboardClip" @trim="trimStoryboardClip"
+      @mix="updateStoryboardNode(storyboardNode.id, { mix: $event })" @exporting="exporting = $event" @render="saveRoughCut" />
+    <CreativeCanvasStoryboard v-else-if="storyboardNode" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
       :script-draft="scriptDrafts.get(activeId + '/' + storyboardNode.id)" @script="scriptDrafts.set(activeId + '/' + storyboardNode.id, $event)"
-      :nodes="canvasNodes" :mode="storyboardMode" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
+      :nodes="canvasNodes" :ask-a-i="askAI" :fixed-durations="videoOptions[0]?.videoAdapter === 'openai-compatible'" :language-model="languageModel?.label" :image-models="imageGenerationModels" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
       :workflow="activeWorkflow" :steps="batchSteps" :settings-open="!!videoForm" :busy="busy" :suspended="!!director"
       @sequence="showStoryboard(storyboardMode, $event)" @new-sequence="newSequence()" @copy-sequence="duplicateNode(storyboardNode.id)" @select="selectShot" @focus="backToCanvas"
       @add="addStoryboardClips" @create="createStoryboardClips" @move="editStoryboardClip" @remove="editStoryboardClip"
-      @copy="copyStoryboardClip" @update="updateStoryboardNode" @trim="trimStoryboardClip" @director="openDirector" @edit="openVideo"
-      @history="restoreHistory" @import="storyboardImport?.click()" @generate="generateStoryboard" @stop="stopWorkflow()"
-      @exporting="exporting = $event" @render="saveRoughCut">
+      @copy="copyStoryboardClip" @update="updateStoryboardNode" @generate-frames="generateFrames" @director="openDirector" @edit="openVideo"
+      @history="restoreHistory" @import="storyboardImport?.click()" @generate="generateStoryboard" @stop="stopWorkflow()">
       <CreativeCanvasVideoSettings v-if="videoForm" :key="videoForm.nodeId" :form="videoForm" :nodes="videoSources" :models="videoOptions"
         :motion-references="videoMotionReferences" :reference-videos="videoReferenceVideos"
         :busy="busy || ['queued', 'running'].includes(findTarget(videoForm)?.node.status ?? '')"
@@ -2674,12 +2906,13 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
             <UiButton v-if="selected?.kind === 'video' && selectedIds.length === 1" variant="secondary" size="xs" @click="openDirector(selected.id)"><Clapperboard />{{ say('导演台', 'Director') }}</UiButton>
             <UiButton v-if="selected?.kind === 'video' && selectedIds.length === 1 && reelItems.some(item => item.node.id === selectedId)" variant="secondary" size="xs" @click="showStoryboard('board', reelSequence?.id)">{{ say('管理分镜', 'Storyboard') }}</UiButton>
             <UiButton v-else-if="selectedMedia.length" variant="secondary" size="xs" @click="newSequence('board', true)">{{ say('编成分镜', 'Make storyboard') }} · {{ selectedMedia.length }}</UiButton>
+            <UiButton v-if="selectedClips.length" variant="secondary" size="xs" @click="editSelection"><Scissors />{{ say('加入剪辑', 'Add to edit') }} · {{ selectedClips.length }}</UiButton>
             <UiButton v-if="canGroup" variant="secondary" size="xs" :title="say('编组 (⌘/Ctrl+G)', 'Group (⌘/Ctrl+G)')" @click="changeGroup(false)">{{ say(`编组 · ${selectedIds.length}`, `Group · ${selectedIds.length}`) }}</UiButton>
             <UiButton v-if="canUngroup" variant="secondary" size="xs" :title="say('解组 (⌘/Ctrl+Shift+G)', 'Ungroup (⌘/Ctrl+Shift+G)')" @click="changeGroup(true)">{{ say('解组', 'Ungroup') }}</UiButton>
           </template>
         </CreativeCanvasActions>
       </div>
-      <div class="canvas-panels">
+      <div class="canvas-panels" :style="{ '--dock-inset': `${stageInsets.bottom}px` }">
         <aside v-if="assetPickerOpen" id="canvas-asset-picker" ref="assetPicker" class="canvas-asset-picker" :aria-label="say('画布素材库', 'Canvas assets')" @keydown.esc.stop="closeAssetPicker">
           <slot name="materials" :assets="assetEntries" :picker="true" :import-assets="pickLocalAssets" :use-asset="useAsset"
             :remove-asset="(asset: StudioMediaAsset) => removeResource(asset.id)" :close="closeAssetPicker" />
@@ -2733,7 +2966,7 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
     </div>
     <StudioProjectDialog v-if="homeDialog" :action="homeDialog" :projects="projectSummaries" :busy="homeBusy" :error="homeError" @close="homeDialog = null" @confirm="confirmStudio" />
     <CreativeCanvasDirector v-if="director" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
-      :shot-title="directorShot?.title" :shot-aspect="directorShot?.video?.ratio && directorShot.video.ratio !== 'adaptive' ? directorShot.video.ratio : storyboardNode?.mix?.aspect" @assign-frame="assignDirectorFrame"
+      :ask-a-i="askAI" :language-model="languageModel?.label" :shot-prompt="directorPrompt" :shot-title="directorShot?.title" :shot-aspect="directorShot?.video?.ratio && directorShot.video.ratio !== 'adaptive' ? directorShot.video.ratio : storyboardNode?.mix?.aspect" @assign-frame="assignDirectorFrame"
       @close="closeDirector" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
   </div>
 </template>
@@ -2752,9 +2985,14 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
 .breadcrumb { min-width: 0; flex-shrink: 1; padding: 0 7px; }
 .breadcrumb strong { font-weight: 550; }
 .breadcrumb:last-child, .crumb-current { color: var(--ui-ink); }
-.crumb-current { margin-left: 6px; white-space: nowrap; font-weight: 550; }
+.crumb-current { display: flex; gap: 6px; align-items: center; margin-left: 6px; white-space: nowrap; font-weight: 550; }
 .crumb-arrow { flex: none; width: 13px; height: 13px; color: var(--ui-muted); }
-.project-header .enter-edit, .project-header [aria-pressed=true] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
+.workspace-switch { display: flex; align-items: center; padding: 2px; background: var(--ui-field); border-radius: 9px; }
+.workspace-switch button { height: 28px; color: var(--ui-muted); }
+.project-header .workspace-switch [aria-pressed=true] { color: var(--ui-ink); background: var(--ui-surface); box-shadow: 0 1px 3px #1112; }
+.editor-drop.dragging { outline: 2px dashed var(--ui-accent-ink); border-radius: 6px; }
+.editor-drop.over button { background: var(--ui-primary); color: var(--app-on-accent); }
+.project-header [aria-pressed=true] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
 .production-stack { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 @container (max-width: 850px) {
   .canvas-header.project-header { padding-inline: 7px; gap: 3px; }
@@ -2785,12 +3023,16 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
   .canvas-quick-view { position: relative; }
   .canvas-quick-picker { position: absolute; z-index: 1; inset: 0 0 0 auto; width: min(320px, 85%); box-shadow: var(--ui-shadow-floating); }
 }
-.canvas-overlay { position: absolute; z-index: 5; inset: 14px 16px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; pointer-events: none; }
-.canvas-panels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
+.canvas-overlay { grid-template-columns: minmax(0, 1fr); position: absolute; z-index: 5; inset: 14px 16px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; pointer-events: none; }
+.canvas-panels { --panel-gap: max(0px, var(--dock-inset) - 10px); display: grid; grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
 .canvas-panels > aside { min-width: 0; min-height: 0; pointer-events: auto; overflow: auto; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-panel); background: var(--ui-surface); box-shadow: var(--ui-shadow-floating); }
-.canvas-asset-picker { grid-column: 1; display: flex; width: min(100%, clamp(230px, 24vw, 300px)); margin-bottom: 48px; padding: 12px; }
-.canvas-inspector { grid-column: 2; justify-self: end; align-self: start; width: min(100%, clamp(230px, 30vw, 350px)); max-height: 100%; }
+.canvas-asset-picker { grid-column: 1; display: flex; width: min(100%, clamp(230px, 24vw, 300px)); margin-bottom: var(--panel-gap); padding: 12px; }
+.canvas-inspector { grid-column: 2; justify-self: end; align-self: start; width: min(100%, clamp(230px, 30vw, 350px)); max-height: calc(100% - var(--panel-gap)); }
 .canvas-rich-inspector { width: min(100%, clamp(280px, 40vw, 520px)); }
+@container (min-width: 1040px) {
+  .canvas-layout:has(.canvas-inspector:not(.canvas-rich-inspector)) :deep(.cc-dock) { right: 380px; padding-inline-end: 0; }
+  .canvas-inspector:not(.canvas-rich-inspector) { max-height: 100%; }
+}
 .canvas-inspector .canvas-dialog { width: auto; max-height: none; overflow: visible; border-radius: 0; padding: 16px; box-shadow: none; }
 .canvas-next-menu { --next-node-width: min(178px, calc(100% - 16px)); --next-node-height: 270px; position: absolute; z-index: 6; left: clamp(8px, var(--next-node-x), calc(100% - var(--next-node-width) - 8px)); top: clamp(8px, var(--next-node-y), calc(100% - var(--next-node-height) - 8px)); display: flex; flex-direction: column; gap: 4px; width: var(--next-node-width); max-height: min(var(--next-node-height), calc(100% - 16px)); padding: 5px; background: var(--ui-floating); border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-control); box-shadow: var(--ui-shadow-floating); }
 .canvas-next-menu.next-node-targets { --next-node-width: min(280px, calc(100% - 16px)); --next-node-height: 330px; }
@@ -2809,19 +3051,30 @@ defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResul
 .canvas-history { display: flex; align-items: center; gap: 2px; }
 .canvas-history > span { display: flex; }
 .canvas-materials-button[aria-expanded='true'] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
-.canvas-project-agent { position: absolute; z-index: 2; left: 50%; bottom: 16px; width: min(560px, calc(100% - 32px)); transform: translateX(-50%); pointer-events: none; }
-@container (max-width: 1080px) {
-  .canvas-project-agent { bottom: 62px; }
+.canvas-project-agent { flex: 1 1 380px; max-width: min(560px, 100%); min-width: 0; margin-inline: auto; container-type: inline-size; user-select: text; -webkit-user-select: text; }
+@container (max-width: 720px) {
+  .canvas-overlay { inset: 10px; }
+  .canvas-panels { gap: 8px; }
+  .canvas-panels > aside { grid-column: 1 / -1; }
+  .canvas-asset-picker ~ .canvas-inspector { display: none; }
+  .canvas-asset-picker { width: min(100%, 300px); }
+  .canvas-inspector { width: min(100%, 350px); }
+  .canvas-rich-inspector { width: min(100%, 440px); }
 }
 .canvas-node-agent { position: absolute; z-index: 4; width: min(370px, calc(100% - 24px)); display: flex; }
-.canvas-node-agent :deep(.creative-canvas-agent) { max-height: min(var(--node-agent-available-height), 54vh, 540px); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.canvas-empty { position: absolute; left: 50%; top: 43%; translate: -50% -50%; display: grid; justify-items: center; gap: 18px; width: min(480px, 95%); }
+.canvas-node-agent :deep(.creative-canvas-agent) { overflow: auto; max-height: min(var(--node-agent-available-height), 54vh, 540px); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.canvas-empty { position: absolute; left: 50%; top: calc((100% + var(--tools-height) - var(--dock-height)) / 2); translate: -50% -50%; display: grid; justify-items: center; gap: 18px; width: min(480px, 95%); max-height: calc(100% - var(--tools-height) - var(--dock-height)); overflow-y: auto; }
 .canvas-empty h2 { font-size: 20px; font-weight: 550; letter-spacing: .04em; margin: 0; }
 .canvas-start { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; gap: 9px; }
 .canvas-start button { display: grid; gap: 12px; align-content: center; justify-items: center; min-height: 100px; background: var(--ui-surface); color: var(--ui-ink); font-size: 13px; border-radius: 12px; border: 1px solid var(--ui-stroke); cursor: pointer; transition: border-color .15s, background .15s; }
 .canvas-start button:hover { border-color: var(--ui-accent-ink); background: var(--studio-selection); }
 .canvas-start svg { color: var(--ui-accent-ink); width: 24px; height: 24px; }
-@container (max-width: 500px) { .canvas-start button { font-size: 11px; min-height: 75px; } }
+@container (max-width: 500px) {
+  .canvas-empty { gap: 12px; }
+  .canvas-start { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 304px; }
+  .canvas-start button { font-size: 12px; min-height: 60px; gap: 6px; }
+  .canvas-start svg { width: 20px; height: 20px; }
+}
 .canvas-alert { display: flex; justify-content: space-between; padding: 5px 14px; background: var(--ui-field); color: var(--ui-ink); }
 .canvas-alert button, .canvas-dialog header button { border: 0; background: transparent; color: var(--ui-muted); padding: 1px 8px; cursor: pointer; }
 .canvas-dialog { width: min(440px, 100%); display: grid; gap: 14px; max-height: 90vh; overflow: auto; padding: 20px; background: var(--ui-surface); border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-floating); }

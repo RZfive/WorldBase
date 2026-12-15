@@ -17,7 +17,9 @@ await new Promise((resolve) => reservation.close(resolve));
 const server = await createServer({
   root,
   logLevel: "error",
-  server: { host: "127.0.0.1", port: 0 },
+  // The suite drives a single session. A hot reload would reset its projects
+  // and in-memory fixtures if someone saves a source file during the run.
+  server: { host: "127.0.0.1", port: 0, watch: null, hmr: false },
   optimizeDeps: {
     entries: [
       "tests/ui/fixture.html",
@@ -558,6 +560,220 @@ try {
   assert.ok(transferCards.every(e=>e.variant==='card'&&e.align==='flex-start'));
   assert.equal(transferCards[0].bg,transferCards[1].bg);
   assert.notEqual(transferCards[0].bg,'rgb(82, 98, 179)');
+
+  await evaluate(`(async () => {
+    const { sharedChatPanelState: panel } = await import('/src/renderer/components/chat/panel/shared-state.ts');
+    const MB = 1024 ** 2;
+    const bytes = {
+      projects: 256 * MB, snapshots: 64 * MB, media: 256 * MB, conversations: 128 * MB, other: 32 * MB,
+      webCache: 384 * MB, previews: 128 * MB, installers: 192 * MB, hot: 64 * MB, logs: 32 * MB
+    };
+    const disk = { totalBytes: 512 * 1024 * MB, freeBytes: 128 * 1024 * MB };
+    const cleaned = [];
+    const removed = [];
+    const apps = [{ id: 'smaller', name: '记事本' }, { id: 'demo', name: '书店', runtime: { status: 'running' } }];
+    const sizeOf = id => id === 'smaller' ? 64 * MB : bytes.projects - 64 * MB;
+    const chats = [
+      { id: 'busy', title: '整理数据', historyBytes: 4 * MB, inputTokens: 90246, outputTokens: 2194 },
+      { id: 'room', title: '设计讨论', historyBytes: 12 * MB, groupId: 'group' },
+      { id: 'regular', title: '书店首页设计', historyBytes: 62 * MB, metadataBytes: 2 * MB, logBytes: 8 * MB, inputTokens: 18075, outputTokens: 536 }
+    ];
+    const deleted = [], deletedLogs = [], details = [];
+    window.__storageTest = { bytes, cleaned, removed, deleted, deletedLogs, details, panel, api: { ...window.electronAPI } };
+    panel.streamingConversationIds.add('busy');
+    panel.deleteConversationFromStorage.value = async id => {
+      const index = chats.findIndex(item => item.id === id);
+      if (index < 0) return false;
+      deleted.push(id);
+      const [item] = chats.splice(index, 1);
+      bytes.conversations -= item.historyBytes + (item.metadataBytes || 0);
+      return true;
+    };
+    Object.assign(window.electronAPI, {
+      getStorageUsage: async () => {
+        const projectSizes = apps.map(({id}) => ({ id, bytes: sizeOf(id) }));
+        const largestFolders = [
+          ...projectSizes.map(app => ({ name: 'projects/' + app.id, bytes: app.bytes })),
+          { name: 'updates', bytes: bytes.installers }, { name: 'hot', bytes: bytes.hot + 128 * MB }
+        ].filter(folder => folder.bytes).sort((a, b) => b.bytes - a.bytes);
+        const conversationSizes = chats.map(({ id, historyBytes, metadataBytes = 0, logBytes = 0, inputTokens, outputTokens }) =>
+          ({ id, historyBytes, metadataBytes, logBytes, inputTokens, outputTokens }));
+        return { dataPath: '/tmp/WorldBase', disk: { ...disk }, partial: false, bytes: { ...bytes }, largestFolders, projectSizes, conversationSizes };
+      },
+      listConversations: async () => chats.map(({id,title,groupId}) => ({id,title,groupId,updatedAt:'2026-12-14T11:45:02Z'})),
+      getStorageConversationDetails: async id => {
+        details.push(id);
+        return { messageCount: 103, attachmentCount: 3, attachmentBytes: 9 * MB };
+      },
+      deleteAILogConversation: async (id, source) => {
+        if (source !== 'storage') throw new Error('Not a storage action');
+        deletedLogs.push(id);
+        bytes.logs -= 8 * MB;
+        return true;
+      },
+      listProjects: async () => structuredClone(apps),
+      deleteProject: async (id, source) => {
+        if (source !== 'storage') throw new Error('Not a storage action');
+        removed.push(id);
+        const index = apps.findIndex(app => app.id === id);
+        if (index < 0) throw new Error('Unknown test app');
+        const freedBytes = sizeOf(id);
+        apps.splice(index, 1);
+        bytes.projects -= freedBytes;
+        disk.freeBytes += freedBytes;
+        return { success: true };
+      },
+      cleanStorage: async targets => {
+        cleaned.push([...targets].sort());
+        let freedBytes = 0;
+        for (const key of targets) {
+          freedBytes += bytes[key];
+          bytes[key] = 0;
+        }
+        disk.freeBytes += freedBytes;
+        return { freedBytes, failed: [] };
+      },
+      openStorageFolder: async folder => { window.__storageTest.folder = folder }
+    });
+  })()`);
+  await clickElement("[...document.querySelectorAll('.cat-item')].find(el => el.textContent.includes('存储管理'))");
+  const storageTotal = "document.querySelector('.storage-total')?.textContent";
+  const storageClean = "document.querySelector('.storage-clean')";
+  await waitFor(`${storageTotal}?.includes('1.5 GB')`);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.storage-panel input[type=checkbox]:not(:checked)')].map(el => el.value).sort()`),
+    ['hot', 'installers', 'logs', 'previews', 'webCache']);
+  assert.ok(await evaluate(`${storageClean}.disabled`));
+  if (process.argv.includes("--screenshots")) {
+    await pause(220);
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile("/tmp/worldbase-business-storage.png", Buffer.from(shot.data, "base64"));
+  }
+  await clickElement("document.querySelector('.storage-panel input[value=webCache]')");
+  await clickElement("document.querySelector('.storage-panel input[value=previews]')");
+  await clickElement(storageClean);
+  await waitFor("document.querySelector('.storage-cancel')");
+  await clickElement("document.querySelector('.storage-cancel')");
+  await waitFor("!document.querySelector('.storage-confirm')");
+  assert.deepEqual(await evaluate("window.__storageTest.cleaned"), []);
+  await clickElement(storageClean);
+  await waitFor("document.querySelector('.storage-confirm')");
+  await clickElement("document.querySelector('.storage-confirm')");
+  await waitFor(`!document.querySelector('.storage-confirm') && document.querySelector('.storage-result') && ${storageTotal}?.includes('1 GB')`);
+  assert.deepEqual(await evaluate("window.__storageTest.cleaned"), [['previews', 'webCache']]);
+  assert.ok(await evaluate("document.querySelector('.storage-panel input[value=logs]').closest('label').textContent.includes('32 MB')"), 'unselected logs remain');
+  await evaluate("window.__storageTest.bytes.projects += 512 * 1024 ** 2");
+  await clickElement("document.querySelector('.storage-refresh')");
+  await waitFor(`${storageTotal}?.includes('1.5 GB')`);
+  await clickElement("document.querySelector('.storage-panel .folder-toggle')");
+  await clickElement("document.querySelector('.storage-panel .folder-row')");
+  assert.equal(await evaluate("window.__storageTest.folder"), "projects/demo");
+  await evaluate(`document.documentElement.dataset.theme = 'dark';
+    document.querySelector('.settings-root').style.width = '800px';
+    document.querySelector('.storage-panel').scrollTop = 0`);
+  assert.ok(await evaluate(`(() => {
+    const panel = document.querySelector('.storage-panel');
+    return panel.scrollWidth <= panel.clientWidth &&
+      getComputedStyle(panel.querySelector('.cleanup h3')).textAlign === 'left';
+  })()`), 'Storage fits the minimum window width and keeps section headings aligned');
+  if (process.argv.includes("--screenshots")) {
+    await pause(220);
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile("/tmp/worldbase-business-storage-dark.png", Buffer.from(shot.data, "base64"));
+  }
+  await evaluate(`document.documentElement.dataset.theme = 'light';
+    document.querySelector('.settings-root').style.removeProperty('width')`);
+  await clickElement("document.querySelector('[data-storage-view=apps]')");
+  const storageApps = "document.querySelectorAll('.storage-panel .storage-app')";
+  await waitFor(`${storageApps}.length === 2`);
+  const appRows = await evaluate(`[...${storageApps}].map(row => row.textContent)`);
+  assert.ok(appRows[0].includes('书店') && appRows[0].includes('704 MB'), 'largest application comes first');
+  assert.ok(appRows[1].includes('记事本') && appRows[1].includes('64 MB'));
+  if (process.argv.includes("--screenshots")) {
+    await evaluate(`${storageApps}[0].scrollIntoView({ block: 'center' })`);
+    await pause(220);
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile("/tmp/worldbase-storage-apps.png", Buffer.from(shot.data, "base64"));
+  }
+
+  await clickElement("document.querySelector('[data-storage-view=clearSpace]')");
+  // A folder action must not also clear an unrelated, checked category.
+  await clickElement("document.querySelector('.storage-panel input[value=logs]')");
+  await clickElement("document.querySelector('[data-clean-target=installers]')");
+  await waitFor("document.querySelector('.storage-cancel')");
+  await clickElement("document.querySelector('.storage-cancel')");
+  await waitFor("!document.querySelector('.storage-confirm')");
+  assert.deepEqual(await evaluate("window.__storageTest.cleaned"), [['previews', 'webCache']]);
+  for (const target of ['hot', 'installers']) {
+    await clickElement(`document.querySelector('[data-clean-target=${target}]')`);
+    await waitFor("document.querySelector('.storage-confirm')");
+    await clickElement("document.querySelector('.storage-confirm')");
+    await waitFor(`!document.querySelector('.storage-confirm') && document.querySelector('.storage-panel input[value=${target}]').closest('label').textContent.includes('0 B')`);
+  }
+  assert.deepEqual(await evaluate("window.__storageTest.cleaned"), [['previews', 'webCache'], ['hot'], ['installers']]);
+  assert.equal(await evaluate("window.__storageTest.bytes.logs"), 32 * 1024 ** 2);
+
+  await clickElement("document.querySelector('[data-storage-view=apps]')");
+  const uninstallLargest = `${storageApps}[0].querySelector('.storage-uninstall')`;
+  await clickElement(uninstallLargest);
+  await waitFor("document.querySelector('.uninstall-cancel')");
+  assert.ok(await evaluate("document.querySelector('[role=alertdialog]').textContent.includes('书店')"));
+  await clickElement("document.querySelector('.uninstall-cancel')");
+  await waitFor("!document.querySelector('.uninstall-confirm')");
+  assert.deepEqual(await evaluate("window.__storageTest.removed"), []);
+  await clickElement(uninstallLargest);
+  await waitFor("document.querySelector('.uninstall-confirm')");
+  await clickElement("document.querySelector('.uninstall-confirm')");
+  await waitFor(`!document.querySelector('.uninstall-confirm') && ${storageApps}.length === 1 && ${storageTotal}?.includes('576 MB')`);
+  assert.deepEqual(await evaluate("window.__storageTest.removed"), ['demo']);
+  assert.ok(await evaluate(`${storageApps}[0].textContent.includes('记事本')`));
+  await clickElement("document.querySelector('[data-storage-view=chats]')");
+  const rows = "document.querySelectorAll('.storage-chat')";
+  const regular = "document.querySelector('[data-chat-id=regular]')";
+  await waitFor(`${rows}.length === 3`);
+  assert.equal(await evaluate(`${rows}[0].dataset.chatId`), 'regular');
+  assert.ok(await evaluate(`${regular}.textContent.includes('72 MB') && ${regular}.textContent.includes('18,075')`));
+  assert.deepEqual(await evaluate("window.__storageTest.details"), []);
+  for (const id of ['busy', 'room']) {
+    assert.ok(await evaluate(`document.querySelector('[data-chat-id=${id}] .storage-chat-delete').disabled`));
+  }
+  await clickElement("document.querySelector('.storage-chat-sort')");
+  await waitFor(`${rows}[0].dataset.chatId === 'busy'`);
+  await clickElement(`${regular}.querySelector('.storage-chat-toggle')`);
+  await waitFor("document.querySelector('.storage-chat-details')?.textContent.includes('103')");
+  assert.deepEqual(await evaluate("window.__storageTest.details"), ['regular']);
+  assert.ok(await evaluate("['62 MB','2 MB','8 MB','9 MB','18,611'].every(size => document.querySelector('.storage-chat-details').textContent.includes(size))"));
+  if (process.argv.includes("--screenshots")) {
+    await evaluate("document.querySelector('.storage-panel').scrollTop = 0");
+    await pause(220);
+    const shot = await call("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile("/tmp/worldbase-storage-conversations.png", Buffer.from(shot.data, "base64"));
+  }
+  await clickElement(`${regular}.querySelector('.storage-chat-delete')`);
+  await waitFor("document.querySelector('.storage-chat-cancel')");
+  assert.ok(await evaluate("!document.querySelector('.storage-chat-logs').checked && document.querySelector('[role=alertdialog]').textContent.includes('64 MB')"));
+  await clickElement("document.querySelector('.storage-chat-cancel')");
+  await waitFor("!document.querySelector('.storage-chat-confirm')");
+  assert.deepEqual(await evaluate("window.__storageTest.deleted"), []);
+  await clickElement(`${regular}.querySelector('.storage-chat-delete')`);
+  await waitFor("document.querySelector('.storage-chat-confirm')");
+  await clickElement("document.querySelector('.storage-chat-logs')");
+  assert.ok(await evaluate("document.querySelector('[role=alertdialog]').textContent.includes('72 MB')"));
+  await clickElement("document.querySelector('.storage-chat-confirm')");
+  await waitFor(`${rows}.length === 2 && !${regular} && ${storageTotal}?.includes('504 MB')`);
+  assert.deepEqual(await evaluate("window.__storageTest.deleted"), ['regular']);
+  assert.deepEqual(await evaluate("window.__storageTest.deletedLogs"), ['regular']);
+  await evaluate(`(() => {
+    const { panel, api } = window.__storageTest;
+    panel.streamingConversationIds.delete('busy');
+    panel.deleteConversationFromStorage.value = null;
+    for (const key of Object.keys(window.electronAPI)) {
+      if (!(key in api)) delete window.electronAPI[key];
+    }
+    Object.assign(window.electronAPI, api);
+    delete window.__storageTest;
+  })()`);
+  console.log('Storage settings: cleanup, app uninstall, chat sizes, token usage, protections and deletion passed');
+
   await evaluate("window.__businessTest.category('providers')");
   await waitFor("Boolean(document.querySelector('.pp-add-btn'))");
   await clickElement("document.querySelector('.pp-add-btn')");
@@ -923,6 +1139,25 @@ try {
       return asset;
     };
     window.electronAPI.listCreativeCanvasAudio = async () => ({ assets: media.audio, runningIds: [], jobs: media.audio.filter(asset => asset.generation).map(({ id, title }) => ({ id, title, status: 'success' })) });
+    window.electronAPI.requestCanvasText = async ({ instruction, input }) => {
+      media.requests.text = input;
+      if (instruction.startsWith('You are a video editor.')) {
+        const { assets } = JSON.parse(input);
+        const id = assets.find(a => a.kind === 'image').id;
+        return { ok: true, text: JSON.stringify({ clips: [
+          { id, track: 0, offset: 0, start: 0, end: 1 },
+          { id, track: 1, offset: 0, start: 0, end: 0.7, scale: 0.4, x: 1, y: 1 },
+          { id, track: 0, offset: 1, start: 0, end: 0.5 },
+        ] }) };
+      }
+      const shots = instruction.includes('Refine only') ? [
+        { title: '窗边', prompt: '逆光下窗帘轻摆，列车越过石桥。', motion: '缓慢推近', duration: 4 }
+      ] : [
+        { title: '出发', prompt: '晨光里，橘红列车驶出车站。', motion: '横移', duration: 5 },
+        { title: '海岸', prompt: '近景，阳光掠过临海的车厢。', motion: '跟拍', duration: 6 }
+      ];
+      return { ok: true, text: JSON.stringify({ shots }) };
+    };
     window.electronAPI.runCreativeCanvasAgent = async (_request, dispatch) => {
       const tool = (name, args) => dispatch({ type: 'tool', call: { id: crypto.randomUUID(), name, args } });
       const director = await tool('canvas_create_node', { kind: 'director', title: '导演测试场景' });
@@ -1232,11 +1467,15 @@ try {
   console.log('Quick Generate: edge-to-edge fit and compact zoom; media selection reloads recorded settings without submitting');
   await clickElement("document.querySelector('.quick-back')");
   await clickElement("document.querySelector('[data-start=script]')");
-  await waitFor("document.activeElement?.id === 'start-script'");
+  await waitFor("Boolean(document.querySelector('.composer textarea'))");
+  await clickElement("document.querySelector('.composer .modes button:nth-child(2)')");
+  await clickElement("document.querySelector('.composer textarea')");
   await call('Input.insertText', { text: '开场远景\n\n近景' });
-  await waitFor("document.querySelector('.project-field label span').textContent.includes('2')");
-  await pressKey('Escape', 27);
-  await waitFor("!document.querySelector('.project-dialog')");
+  await waitFor("document.querySelector('.composer .plan').textContent.includes('2')");
+  await clickElement("document.querySelector('.canvas-back')");
+  await waitFor("!document.querySelector('.story')");
+  await clickElement("document.querySelector('.canvas-back')");
+  await waitFor("Boolean(document.querySelector('[data-start=canvas]'))");
   await clickElement("document.querySelector('[data-start=canvas]')");
   await waitFor("Boolean(document.querySelector('.canvas-stage .cc-viewport'))");
   assert.equal(await evaluate("document.querySelector('.canvas-undo').disabled && document.querySelector('.canvas-redo').disabled"), true);
@@ -1389,6 +1628,11 @@ try {
   await clickElement("document.querySelector('.agent-main .history-trigger')");
   await waitFor("document.querySelector('.project-conversation').dataset.history === 'all'");
   assert.ok(await evaluate(`(() => {
+    const hud = document.querySelector('.cc-hud').getBoundingClientRect();
+    const composer = document.querySelector('.agent-main .agent-composer').getBoundingClientRect();
+    return Math.abs(hud.bottom - composer.bottom) < 2 && hud.right < composer.left;
+  })()`), 'opening chat history keeps zoom anchored beside the prompt');
+  assert.ok(await evaluate(`(() => {
     const history = document.querySelector('.project-conversation').getBoundingClientRect();
     const stage = document.querySelector('.canvas-stage').getBoundingClientRect();
     return history.height > stage.height * .40 && history.height < stage.height * .53;
@@ -1509,6 +1753,8 @@ try {
   await studioClick('[data-view=canvas]');
   await studioClick('.canvas-back');
   await waitFor("document.querySelectorAll('.project-open').length === 3");
+  assert.equal(await evaluate("document.querySelectorAll('.project-shortcuts [title=打开剪辑]').length"), 3);
+  await capturePolish('studio-project-grid');
   await studioClick('.project-view button:last-child');
   await waitFor("Boolean(document.querySelector('.rows .project-open'))");
   await capturePolish('studio-project-rows');
@@ -1569,6 +1815,236 @@ try {
   assert.equal(await evaluate(`${projectList}.length`), 3);
   console.log('Studio queue: keyboard navigation, status filters, preview, sending to a project, undo and failure retention passed');
   assert.deepEqual(await evaluate('window.__quickMedia.counts'), countsBeforeStarts, 'preview, references and project starts never submit jobs');
+  await studioClick('[data-start=script]');
+  await waitFor("document.querySelector('.composer .example img')?.naturalWidth > 0");
+  await capturePolish('studio-ai-brief');
+  await studioClick('.composer textarea');
+  await call('Input.insertText', { text: '拍一趟夏天的海边列车' });
+  await studioClick('.composer .plan');
+  await waitFor("document.querySelectorAll('.composer li').length === 2");
+  assert.equal(await evaluate("window.__quickMedia.requests.text"), '拍一趟夏天的海边列车');
+  await capturePolish('studio-ai-plan');
+  await studioClick('.apply-shots');
+  await waitFor("document.querySelectorAll('.shot-card').length === 2");
+  await studioClick('.refine');
+  await waitFor("document.querySelector('.suggestion p')?.textContent.includes('窗帘')");
+  await studioClick('.suggestion button');
+  await waitFor("document.querySelector('.shot-form textarea')?.value.includes('窗帘')");
+  await capturePolish('studio-ai-shot');
+  await studioClick('.draw-frame');
+  await waitFor("!document.querySelector('.confirm-frames')?.disabled && !!document.querySelector('.confirm-frames')");
+  assert.deepEqual(await evaluate('window.__quickMedia.counts'), countsBeforeStarts, 'a text plan and image preview never submit media');
+  await studioClick('.confirm-frames');
+  await waitFor("document.querySelector('.monitor img')?.naturalWidth > 0 && document.querySelector('.frames img')?.naturalWidth > 0");
+  assert.equal(await evaluate('window.__quickMedia.counts.image'), countsBeforeStarts.image + 1);
+  assert.equal(await evaluate('window.__quickMedia.requests.image.prompt'), '逆光下窗帘轻摆，列车越过石桥。');
+  await studioClick('.shot-commands button:first-child');
+  await waitFor("document.querySelector('.director-ai textarea')?.value.includes('缓慢推近')");
+  await capturePolish('studio-ai-director');
+  await studioClick('.director-dialog header button');
+  await studioClick('[data-view=cut]');
+  await waitFor("document.querySelector('.cut-asset[data-kind=image]') && !document.querySelector('.segment')");
+  await studioClick('.cut-asset[data-kind=image]');
+  await waitFor("document.querySelectorAll('.segment').length === 1 && document.querySelector('.screen img')?.naturalWidth > 0");
+  await capturePolish('studio-ai-cut');
+  await studioClick('.canvas-back');
+  await waitFor("!document.querySelector('.story, .cut-room') && document.querySelectorAll('.canvas-reel .still').length === 2");
+  console.log('AI storyboard: preview, refinement, explicit image generation, director handoff and independent edit passed');
+  await studioClick('.canvas-back');
+  await studioClick('[data-start=canvas]');
+  await waitFor("!!document.querySelector('.canvas-empty')");
+  const checkCanvasDock = async (width, panel = '') => {
+    await waitFor(`Math.abs(document.querySelector('.canvas-stage').offsetWidth - ${width}) < 2`);
+    await pause(180);
+    const issues = await evaluate(`(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const stage = rect('.canvas-stage');
+      const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const controls = ['.cc-hud', '.agent-main .agent-composer', '.canvas-actions', ${JSON.stringify(panel)}].filter(Boolean);
+      const issues = [];
+      controls.forEach((selector, index) => {
+        const a = rect(selector);
+        if (!a.width || !a.height || a.left < stage.left || a.top < stage.top || a.right > stage.right + 1 || a.bottom > stage.bottom + 1) issues.push([selector, 'outside', a.toJSON()]);
+        for (const other of controls.slice(index+1)) {
+          if (overlaps(a, rect(other))) issues.push([selector, other, a.toJSON(), rect(other).toJSON()]);
+        }
+      });
+      for (const s of ['.cc-zoom-value', '.agent-main .agent-input', '.agent-main .send-button', '.canvas-materials-button']) {
+        const a = rect(s);
+        if (!document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2)?.closest(s)) issues.push([s, 'covered']);
+      }
+      return issues;
+    })()`);
+    assert.deepEqual(issues, [], `Canvas controls at ${width}px: ${JSON.stringify(issues)}`);
+  };
+  await checkCanvasDock(1200, '.canvas-empty');
+  await studioClick('.test-canvas-workspace');
+  await checkCanvasDock(840, '.canvas-empty');
+  await capturePolish('canvas-workspace');
+  await evaluate("document.querySelector('.workspace-resize-handle').focus()");
+  await pressKey('End', 35);
+  await checkCanvasDock(360, '.canvas-empty');
+  await studioClick('.agent-main .agent-input');
+  await checkCanvasDock(360, '.canvas-empty');
+  await capturePolish('canvas-workspace-narrow');
+  await call('Emulation.setDeviceMetricsOverride', { width: 920, height: 480, deviceScaleFactor: 1, mobile: false });
+  await checkCanvasDock(360, '.canvas-empty');
+  await call('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+  await checkCanvasDock(360, '.canvas-empty');
+  await studioClick('.cc-hud [aria-label="Zoom in"]');
+  await waitFor(`${readCamera}.zoom === 125`);
+  await studioClick('.canvas-materials-button');
+  await waitFor("!!document.querySelector('.canvas-asset-picker .lib-add-canvas')");
+  await checkCanvasDock(360, '.canvas-asset-picker');
+  await studioClick('.canvas-asset-picker .lib-search');
+  await call('Input.insertText', { text: '开往盛夏.jpg' });
+  const localFrame = ".canvas-asset-picker .lib-extra-asset .lib-extra-actions button[aria-label*='开往盛夏.jpg']";
+  await waitFor(`!!document.querySelector(${JSON.stringify(localFrame)})`);
+  await studioClick(localFrame);
+  await studioClick('.lib-picker-close');
+  await waitFor("document.querySelectorAll('.cc-port').length === 2");
+  await checkCanvasDock(360);
+  const nodeCenter = `(() => {
+    const a = document.querySelector('.cc-port-in').getBoundingClientRect();
+    const b = document.querySelector('.cc-port-out').getBoundingClientRect();
+    return { x: (a.left+b.right)/2, y: (a.top+a.bottom)/2 };
+  })()`;
+  const smallCenter = await evaluate(nodeCenter);
+  const smallZoom = (await evaluate(readCamera)).zoom;
+  await studioClick('.test-canvas-workspace');
+  await checkCanvasDock(1200);
+  const sourcePoint = await evaluate(nodeCenter);
+  assert.ok(Math.abs(sourcePoint.x - smallCenter.x - 420) < 2, 'workspace close preserves the world center');
+  assert.equal((await evaluate(readCamera)).zoom, smallZoom);
+  const originalPosition = await evaluate(`${projectList}[0].nodes.map(n => [n.id, n.x, n.y])`);
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...sourcePoint, button: 'left', buttons: 1, clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sourcePoint.x + 12, y: sourcePoint.y, button: 'left', buttons: 1 });
+  await waitFor("!!document.querySelector('.editor-drop.dragging')");
+  const dropPoint = await evaluate("(() => { const r = document.querySelector('.editor-drop').getBoundingClientRect(); return { x: r.x + r.width/2, y: r.y + r.height/2 }; })()");
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...dropPoint, button: 'left', buttons: 1 });
+  await waitFor("!!document.querySelector('.editor-drop.over')");
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...dropPoint, button: 'left', clickCount: 1 });
+  await waitFor("document.querySelectorAll('.cut-room .segment').length === 1");
+  assert.deepEqual(await evaluate(`${projectList}[0].nodes.filter(n => n.kind !== 'sequence').map(n => [n.id, n.x, n.y])`), originalPosition);
+  assert.equal(await evaluate(`${projectList}[0].nodes.some(n => n.kind === 'sequence' && !n.timeline)`), false);
+  await waitFor("document.querySelector('.cut-room .screen img')?.naturalWidth > 0");
+  await evaluate(`(() => {
+    const seconds = document.querySelector('.trim-panel input[type=number]');
+    seconds.value = '0.5';
+    seconds.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor(`${projectList}[0].edges.some(e => e.cut?.end === 0.5)`);
+  await studioClick('.cut-header .line button');
+  await waitFor(`document.querySelector('.cut-header a[download]') && ${projectList}[0].edges.some(e => e.role === 'render')`);
+  await capturePolish('canvas-export');
+  await studioClick('.canvas-back');
+  await studioClick('.canvas-back');
+  await waitFor("!!document.querySelector('.project-shortcuts [title=打开剪辑]')");
+  await studioClick('.project-shortcuts [title=打开剪辑]');
+  await waitFor("document.querySelectorAll('.cut-room .segment').length === 1 && document.querySelector('.trim-panel input[type=number]')?.value === '0.5'");
+  await studioClick('[data-new-track=video]');
+  await studioClick('[data-new-track=audio]');
+  await waitFor("document.querySelector('[data-lane=V2]') && document.querySelector('[data-lane=A2]')");
+  const dragToLane = async (source, lane, ratio) => evaluate(`(async () => {
+    const from = document.querySelector(${JSON.stringify(source)});
+    const to = document.querySelector('[data-lane=${lane}]');
+    const dataTransfer = new DataTransfer();
+    const box = to.getBoundingClientRect();
+    const send = (el, type, x) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true,
+      dataTransfer, clientX: x, clientY: box.y + 12 }));
+    send(from, 'dragstart', from.getBoundingClientRect().left);
+    await Promise.resolve();
+    send(to, 'dragover', box.x + box.width * ${ratio});
+    send(to, 'drop', box.x + box.width * ${ratio});
+    send(from, 'dragend', box.x);
+  })()`);
+  await dragToLane('.cut-asset[data-kind=image]', 'V2', .2);
+  await waitFor("document.querySelector('[data-lane=V2] .segment') && document.querySelectorAll('.cut-room .screen img').length === 2");
+  await studioClick('.inset-preset');
+  await waitFor("document.querySelectorAll('.cut-room .screen img')[1]?.style.width === '36%'");
+  const beforeZoom = await evaluate("document.querySelector('.track-scroll .tracks').clientWidth");
+  await studioClick('.zoom-tools [aria-label=放大]');
+  await waitFor(`document.querySelector('.track-scroll .tracks').clientWidth >= ${beforeZoom * 1.9}`);
+  await evaluate(`(() => {
+    const el = document.querySelector('.track-scroll');
+    const b = el.getBoundingClientRect();
+    el.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, clientX: b.x + b.width / 2, deltaY: -55, cancelable: true }));
+  })()`);
+  await waitFor(`document.querySelector('.track-scroll .tracks').clientWidth > ${beforeZoom * 3} && document.querySelector('.track-scroll').scrollLeft > 0`);
+  await studioClick('.zoom-tools .zoom');
+  await waitFor(`Math.abs(document.querySelector('.track-scroll .tracks').clientWidth - ${beforeZoom}) <= 1`);
+  await studioClick('[data-toggle-track=V2]');
+  await waitFor("document.querySelectorAll('.screen img').length === 1");
+  await studioClick('[data-toggle-track=V2]');
+  await waitFor("document.querySelectorAll('.screen img').length === 2");
+  await capturePolish('canvas-multitrack');
+  const beforePlan = await evaluate(`${projectList}[0].edges.filter(e => e.role === 'sequence')`);
+  await studioClick('.ai-edit');
+  await waitFor("!!document.querySelector('.cut-ai-brief')");
+  await studioClick('.cut-ai-brief');
+  await call('Input.insertText', { text: '剪成一秒半，开头右下角放画中画' });
+  await waitFor("!!document.querySelector('.cut-ai-plan:enabled')");
+  await studioClick('.cut-ai-plan');
+  await waitFor("document.querySelectorAll('.cut-ai-preview li').length === 3");
+  assert.deepEqual(await evaluate(`${projectList}[0].edges.filter(e => e.role === 'sequence')`), beforePlan);
+  assert.equal(await evaluate("JSON.parse(window.__quickMedia.requests.text).current.length"), 2);
+  await waitFor("document.querySelectorAll('.review-player .frame img').length === 2");
+  await capturePolish('canvas-ai-edit');
+  await studioClick('.review-play');
+  await waitFor("document.querySelectorAll('.review-player .frame img').length === 1 && document.querySelectorAll('.cut-room .timeline .segment').length === 2");
+  await studioClick('.cut-ai-apply');
+  await waitFor("!document.querySelector('.cut-ai-panel') && document.querySelectorAll('[data-lane=V1] .segment').length === 2 && document.querySelectorAll('.screen img').length === 2");
+  await studioClick('.cut-header [aria-label=撤销]');
+  await waitFor("document.querySelectorAll('.timeline .segment').length === 2");
+  assert.deepEqual(await evaluate(`${projectList}[0].edges.filter(e => e.role === 'sequence')`), beforePlan);
+  await studioClick('.cut-header [aria-label=重做]');
+  await waitFor("document.querySelectorAll('.timeline .segment').length === 3");
+  // Import one second of silent PCM and reuse it on a second audio lane.
+  await evaluate(`(() => {
+    const input = document.querySelector('.canvas-layout > input[type=file][accept^="video/mp4"]');
+    const wav = new DataView(new ArrayBuffer(16044));
+    for (const [at, word] of [[0, 'RIFF'], [8, 'WAVEfmt '], [36, 'data']]) {
+      [...word].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
+    }
+    for (const [at, value] of [[4, 16036], [16, 16], [24, 8000], [28, 16000], [40, 16000]]) wav.setUint32(at, value, true);
+    for (const [at, value] of [[20, 1], [22, 1], [32, 2], [34, 16]]) wav.setUint16(at, value, true);
+    const files = new DataTransfer();
+    files.items.add(new File([wav.buffer], '列车环境音.wav', { type: 'audio/wav' }));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelector('[data-lane=A1] .segment') && document.querySelector('.screen audio')?.readyState > 0");
+  await dragToLane('[data-lane=A1] .segment', 'A2', .2);
+  await waitFor("!document.querySelector('[data-lane=A1] .segment') && !!document.querySelector('[data-lane=A2] .segment')");
+  await studioClick('.cut-asset[data-kind=audio]');
+  await waitFor("document.querySelector('[data-lane=A1] .segment') && document.querySelectorAll('.timeline .segment').length === 5");
+  await studioClick('[data-lane=V2] .segment');
+  await waitFor("document.querySelectorAll('.screen audio').length === 2 && document.querySelectorAll('.screen img').length === 2");
+  await studioClick('[data-toggle-track=A2]');
+  await waitFor("document.querySelectorAll('.screen audio').length === 1");
+  await studioClick('[data-toggle-track=A2]');
+  await waitFor("document.querySelectorAll('.screen audio').length === 2");
+  await capturePolish('canvas-audio-mix');
+  await studioClick('.transform-trigger');
+  await waitFor("!!document.querySelector('[data-transform=scale]')");
+  await evaluate(`(() => {
+    const scale = document.querySelector('[data-transform=scale]');
+    scale.value = '2.25';
+    scale.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await waitFor("document.querySelectorAll('.screen img')[1]?.style.width === '225%'");
+  assert.equal(await evaluate(`${projectList}[0].edges.some(e => e.cut?.scale === 2.25)`), false);
+  await evaluate("document.querySelector('[data-transform=scale]').dispatchEvent(new Event('change', { bubbles: true }))");
+  await waitFor(`${projectList}[0].edges.some(e => e.cut?.scale === 2.25)`);
+  await studioClick('.cut-header [aria-label=撤销]');
+  await waitFor(`!${projectList}[0].edges.some(e => e.cut?.scale === 2.25) && document.querySelectorAll('.screen img')[1]?.style.width === '40%'`);
+  await studioClick('.transport button:nth-child(2)');
+  await waitFor("document.querySelectorAll('.screen img').length === 1 && document.querySelector('.transport [aria-label=暂停]')");
+  await waitFor("document.querySelector('.transport [aria-label=连播]')");
+  await studioClick('.cut-header .line button');
+  await waitFor("!!document.querySelector('.cut-header a[download]')");
+  console.log('Video and audio tracks, drag placement, zoom, layering, AI proposal, undo/redo, playback and export passed');
+  console.log('Canvas workspace resize, compact/focused prompts, tool access and direct media drag into edit passed');
   await evaluate("document.documentElement.dataset.theme = 'dark'");
   await call('Emulation.clearDeviceMetricsOverride');
   console.log('Studio starts: template, local edit ordering, asset to first frame, adding to a project and undo passed');

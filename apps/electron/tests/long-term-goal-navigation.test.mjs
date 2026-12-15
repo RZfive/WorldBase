@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { ref } from 'vue'
+import { createLongTermGoalState } from '../src/renderer/components/chat/panel/long-term-goal-state.ts'
+import { ensureSharedChatPanelLifecycleBindings } from '../src/renderer/components/chat/panel/lifecycle-bindings.ts'
+import { cleanupSharedChatPanelResources } from '../src/renderer/components/chat/panel/shared-state.ts'
+import { flush, rendererFixture } from './helpers/renderer-fixture.mjs'
+
+function snapshot (id, title = id) {
+  return { goals: [{ id, title }], runs: [], reviews: [], activities: [], memories: [], conversations: [], changeSets: [] }
+}
+
+function goalFixture (t, api) {
+  const environment = rendererFixture(t)
+  environment.window.electronAPI = { getLongTermGoalSnapshot: async id => snapshot(id), ...api }
+  const options = {
+    t: key => key,
+    conversationsLoaded: ref(true),
+    botReportRequest: ref(null),
+    longTermGoals: ref([{ id: 'a' }, { id: 'b' }]),
+    longTermGoalSnapshot: ref(null),
+    selectedLongTermGoalId: ref(null),
+    longTermGoalWorkspaceActive: ref(false),
+    activeProviderId: ref(''),
+    selectedModel: ref(''),
+    prepareGoalWorkspace () { options.longTermGoalWorkspaceActive.value = true },
+    startNewConversation () {
+      options.selectedLongTermGoalId.value = null
+      options.longTermGoalWorkspaceActive.value = false
+    }
+  }
+  return { ...options, ...createLongTermGoalState(options) }
+}
+
+test('a notification waits for startup, opens the matching Bot run and keeps pending decisions visible', async t => {
+  const a = { id: 'a', scheduleTaskId: 'task_goal_a', openInterventions: [] }
+  const b = { id: 'b', reviewScheduleTaskId: 'task_goal_review_b', openInterventions: [{ status: 'open' }] }
+  const goals = goalFixture(t, {
+    getLongTermGoalSnapshot: async id => ({
+      ...snapshot(id), goals: [id === 'a' ? a : b],
+      runs: [{ id: 'run-' + id, goalId: id, scheduledReportId: 'report-' + id }]
+    })
+  })
+  goals.conversationsLoaded.value = false
+  goals.botReportRequest.value = { taskId: 'task_goal_a', reportId: 'report-a' }
+  goals.longTermGoals.value = [b, a]
+  await flush()
+  assert.equal(goals.selectedLongTermGoalId.value, null)
+  goals.conversationsLoaded.value = true
+  await flush()
+  assert.equal(goals.selectedLongTermGoalId.value, 'a')
+  assert.equal(goals.goalAutoOpenRunId.value, 'run-a')
+  assert.equal(goals.botReportRequest.value, null)
+  goals.botReportRequest.value = { taskId: 'task_goal_review_b', reportId: 'report-b' }
+  await flush()
+  assert.equal(goals.selectedLongTermGoalId.value, 'b')
+  assert.equal(goals.goalAutoOpenRunId.value, null)
+})
+
+test('a save completing in chat updates the goal list without reopening the goal', async t => {
+  const save = Promise.withResolvers()
+  const goals = goalFixture(t, { saveLongTermGoal: () => save.promise })
+  await goals.openLongTermGoal('a')
+  const saving = goals.saveLongTermGoalPatch({ id: 'a' }, { objective: 'changed' })
+  goals.startNewConversation()
+  save.resolve({ id: 'a', objective: 'changed' })
+  await saving
+  assert.equal(goals.longTermGoals.value[0].objective, 'changed')
+  assert.equal(goals.selectedLongTermGoalId.value, null)
+  assert.equal(goals.longTermGoalSnapshot.value, null)
+})
+
+test('late snapshots cannot replace another goal or a newer refresh of the same goal', async t => {
+  const requests = []
+  const goals = goalFixture(t, {
+    getLongTermGoalSnapshot () {
+      const request = Promise.withResolvers()
+      requests.push(request)
+      return request.promise
+    }
+  })
+  const a = goals.openLongTermGoal('a')
+  const b = goals.openLongTermGoal('b')
+  const refresh = goals.loadLongTermGoalSnapshot('b')
+  requests[2].resolve(snapshot('b', 'latest'))
+  await refresh
+  requests[1].resolve(snapshot('b', 'old'))
+  requests[0].resolve(snapshot('a'))
+  await Promise.all([a, b])
+  assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('b', 'latest'))
+  goals.startLongTermGoalCreation()
+  assert.equal(goals.longTermGoalSnapshot.value, null)
+})
+
+test('confirming a goal only opens it while the same creation is still active', async t => {
+  const listing = Promise.withResolvers()
+  const goals = goalFixture(t, {
+    applyLongTermGoalCreation: async () => ({ id: 'new' }),
+    listLongTermGoals: () => listing.promise
+  })
+  goals.startLongTermGoalCreation()
+  const confirming = goals.applyLongTermGoalCreation('draft-1')
+  await flush()
+  goals.startNewConversation()
+  goals.startLongTermGoalCreation()
+  listing.resolve([{ id: 'new' }])
+  await confirming
+  assert.equal(goals.selectedLongTermGoalId.value, null)
+  assert.equal(goals.longTermGoals.value[0].id, 'new')
+  await goals.applyLongTermGoalCreation('draft-2')
+  assert.equal(goals.selectedLongTermGoalId.value, 'new')
+  assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('new'))
+})
+
+test('a proposal finishing after a new draft starts cannot replace it', async t => {
+  const draft = Promise.withResolvers()
+  const goals = goalFixture(t, { streamLongTermGoalCreate: () => draft.promise })
+  goals.startLongTermGoalCreation()
+  const creating = goals.createLongTermGoal('first')
+  goals.startLongTermGoalCreation()
+  draft.resolve({ changeSet: { id: 'old' }, proposal: { title: 'old' } })
+  await creating
+  assert.equal(goals.pendingCreationConfirm.value, null)
+  assert.deepEqual(goals.createConversationHistory.value, [])
+})
+
+test('background snapshot and run events respect the visible goal', async t => {
+  let pushSnapshot, pushRun
+  const finished = Promise.withResolvers()
+  t.after(cleanupSharedChatPanelResources)
+  const goals = goalFixture(t, {
+    onLongTermGoalSnapshotChanged (callback) { pushSnapshot = callback },
+    onLongTermGoalRunProgress (callback) { pushRun = callback },
+    getLongTermGoalSnapshot: id => id === 'a' ? finished.promise : Promise.resolve(snapshot(id))
+  })
+  ensureSharedChatPanelLifecycleBindings(goals)
+  goals.startLongTermGoalCreation()
+  pushSnapshot(snapshot('a', 'updated'))
+  assert.equal(goals.longTermGoals.value[0].title, 'updated')
+  assert.equal(goals.longTermGoalSnapshot.value, null)
+  const opening = goals.openLongTermGoal('a')
+  pushRun({ goalId: 'a', run: { id: 'run-a', status: 'completed' } })
+  await goals.openLongTermGoal('b')
+  pushRun({ goalId: 'b', run: { id: 'run-b', status: 'running' } })
+  finished.resolve(snapshot('a'))
+  await opening
+  await flush()
+  assert.equal(goals.streamingRun.value?.run.id, 'run-b')
+  assert.deepEqual(goals.longTermGoalSnapshot.value, snapshot('b'))
+})
+
+test('Bot creation keeps the same draft through revisions and drops it on reset', async t => {
+  const requests = []
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async (content, options) => {
+      requests.push({ content, options: structuredClone(options) })
+      return {
+        goal: { id: 'draft-a' }, assistantTurn: { content: 'Ready' },
+        changeSet: { id: 'preview' }, proposal: { title: 'Plan' }
+      }
+    }
+  })
+  goals.startLongTermGoalCreation()
+  const settings = { completionPolicy: 'until_verified', selectedLocalAgentIds: ['cli'], browserUseEnabled: false, selectedMcpServerIds: ['mcp'] }
+  await goals.createLongTermGoal('first', settings)
+  goals.reviseBotCreation()
+  assert.equal(goals.pendingCreationConfirm.value, null)
+  await goals.createLongTermGoal('keep the same objective', settings)
+  assert.equal(requests[1].options.draftGoalId, 'draft-a')
+  assert.deepEqual(requests[1].options.selectedLocalAgentIds, ['cli'])
+  assert.equal(requests[1].options.browserUseEnabled, false)
+  assert.equal(goals.createConversationHistory.value.length, 4)
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('unrelated')
+  assert.equal(requests[2].options.draftGoalId, undefined)
+  assert.equal(requests[2].options.selectedLocalAgentIds, undefined)
+})
+
+test('editing Bot settings sends a cloneable patch without stale runtime fields', async t => {
+  let saved
+  const goals = goalFixture(t, {
+    saveLongTermGoal: async input => (saved = structuredClone(input))
+  })
+  const current = { id: 'a', title: 'Bot', objective: 'Latest', lastEvidence: ['new'], status: 'completed' }
+  goals.longTermGoals.value = [current]
+  await goals.saveLongTermGoalPatch({ ...current, objective: 'Old', lastEvidence: ['old'], status: 'active' }, ref({ selectedSkillIds: ['reports'] }).value)
+  assert.deepEqual(saved, { id: 'a', title: 'Bot', objective: 'Latest', selectedSkillIds: ['reports'] })
+})
+
+test('Bot run now guards duplicate clicks, decisions, reviews and terminal states', async t => {
+  let runs = 0
+  const started = Promise.withResolvers()
+  const goals = goalFixture(t, { runLongTermGoalNow: async () => { runs++; await started.promise } })
+  const active = { id: 'a', status: 'active', openInterventions: [] }
+  for (const patch of [
+    { status: 'completed' }, { status: 'paused' }, { status: 'archived' },
+    { lastRunStatus: 'running' }, { lastRunStatus: 'reviewing' }, { openInterventions: [{ status: 'open' }] }
+  ]) {
+    goals.longTermGoals.value = [{ ...active, ...patch }]
+    await goals.runLongTermGoalNow('a')
+  }
+  assert.equal(runs, 0)
+  goals.longTermGoals.value = [active]
+  const first = goals.runLongTermGoalNow('a')
+  await goals.runLongTermGoalNow('a')
+  assert.equal(runs, 1)
+  assert.ok(goals.startingBotIds.has('a'))
+  started.resolve()
+  await first
+  assert.equal(goals.startingBotIds.size, 0)
+})

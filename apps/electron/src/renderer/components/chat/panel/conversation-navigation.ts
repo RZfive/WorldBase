@@ -2,6 +2,7 @@ import { ref, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import { generateId } from './message-blocks'
 import { ensureMessageIds } from './message-branching'
+import { rawOnlineGroupId } from './online-group-catalog'
 import { getPinnedAgentConversation, getPinnedGroupConversation } from './provider-utils'
 import { DEFAULT_REASONING_STRENGTH } from './shared-state'
 import {
@@ -10,7 +11,8 @@ import {
   buildCurrentDocumentWorkspaceState,
   buildCurrentFolderWorkspaceState,
   buildCurrentWorkspaceState,
-  resetWorkspaceState
+  resetWorkspaceState,
+  workspaceStore
 } from '../../workspace/workspace-store'
 import type {
   AgentDefinition,
@@ -24,6 +26,8 @@ import type {
   ReasoningStrength
 } from './types'
 import type { SaveConversationOptions } from './conversation-storage'
+
+const RECENT_LOCAL_ROOM_LIMIT = 3
 
 interface ChatConversationNavigationOptions {
   t: ComposerTranslation
@@ -59,7 +63,7 @@ interface ChatConversationNavigationOptions {
   rememberConversationContext: (conversationId: string) => void
   loadConversations: () => Promise<void>
   saveConversation: (conversationId: string, messages: ChatMessage[], options?: SaveConversationOptions) => Promise<void>
-  deleteSavedConversation: (conversationId: string) => Promise<boolean>
+  deleteSavedConversation: (conversationId: string, source?: 'storage') => Promise<boolean>
   setConversationTarget: (conversationId: string, projectId: string | null | undefined) => void
   setConversationProject: (conversationId: string, projectId: string | null | undefined) => void
   resetTransientStreamState: () => void
@@ -105,7 +109,18 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     resetTransientStreamState
   } = options
 
-  let navigationVersion = 0
+  const navigationVersion = ref(0)
+  // UI state stays in this window. Tab changes may not have been saved yet,
+  // and switching views must not trigger a full conversation write.
+  const parkedViews = new Map<string, {
+    visible: boolean
+    input: string
+    workspace?: ConversationWorkspaceState
+  }>()
+  // Keep references to a few settled rooms, never copies of their attachments.
+  // Running rooms have their own live backgroundStreamMessages.
+  const recentRooms = new Map<string, { groupId: string; updatedAt: string; messages: ChatMessage[] }>()
+  let loadedWithWorkspace = false
   const conversationDetailState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const conversationDetailError = ref<string | null>(null)
 
@@ -118,15 +133,25 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     uploadFeedback.value = ''
   }
 
-  function resetConversationComposerState (): void {
+  function beginNavigation (conversationId: string | null, goal = false): number {
+    stashCurrentConversationForNavigation()
+    loadedWithWorkspace = false
+    navigationVersion.value++
+    if (!goal) selectedLongTermGoalId.value = null
+    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = goal
+    currentConversationId.value = conversationId
     conversationDetailState.value = 'idle'
     conversationDetailError.value = null
     resetConversationMessages()
+    selectedAgentId.value = ''
+    selectedGroupId.value = ''
+    selectedChannelBindingId.value = ''
     targetProjectId.value = null
     currentAuthMode.value = 'strict'
     reasoningStrength.value = DEFAULT_REASONING_STRENGTH
     conversationTemperature.value = null
     resetWorkspaceState()
+    return navigationVersion.value
   }
 
   function resolveConversationAgentSelection (value: {
@@ -140,7 +165,31 @@ export function createChatConversationNavigation (options: ChatConversationNavig
 
   function stashCurrentConversationForNavigation (): void {
     const conversationId = currentConversationId.value
-    if (!conversationId || !streamingConversationIds.has(conversationId)) return
+    if (!conversationId || conversationDetailState.value === 'loading' || conversationDetailState.value === 'error') return
+
+    const streaming = streamingConversationIds.has(conversationId)
+    const groupId = selectedGroupId.value
+    if (!streaming && conversationDetailState.value === 'ready' && groupId && !rawOnlineGroupId(groupId)) {
+      const summary = conversations.value.find(item => item.id === conversationId)
+      if (summary?.groupId === groupId) {
+        recentRooms.set(conversationId, { groupId, updatedAt: summary.updatedAt, messages: messages.value })
+        if (recentRooms.size > RECENT_LOCAL_ROOM_LIMIT) {
+          const oldest = recentRooms.keys().next().value
+          if (oldest) recentRooms.delete(oldest)
+        }
+      }
+    }
+    const workspace = buildCurrentWorkspaceState()
+    if (workspaceStore.visible.value || inputText.value || (!streaming && (workspace || loadedWithWorkspace))) {
+      parkedViews.set(conversationId, {
+        visible: workspaceStore.visible.value,
+        input: inputText.value,
+        // A running stream can still change its own tabs in the background.
+        // Keep an explicitly emptied strip distinct from a first visit.
+        workspace: streaming ? undefined : workspace ?? { tabs: [], width: workspaceStore.width.value }
+      })
+    }
+    if (!streaming) return
 
     backgroundStreamMessages.set(conversationId, {
       messages: messages.value,
@@ -156,7 +205,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       channelBindingId: selectedChannelBindingId.value || null,
       documentWorkspace: buildCurrentDocumentWorkspaceState(),
       folderWorkspace: buildCurrentFolderWorkspaceState(),
-      workspace: buildCurrentWorkspaceState()
+      workspace
     })
     // The running stream owns persistence. Navigation only keeps references;
     // serializing a multi-MB history here used to freeze every chat switch.
@@ -170,13 +219,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     title: string
   }): Promise<void> {
     const conversationId = generateId()
-    navigationVersion++
-
-    stashCurrentConversationForNavigation()
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
-    currentConversationId.value = conversationId
-    resetConversationComposerState()
+    const version = beginNavigation(conversationId)
     selectedAgentId.value = context.agentId || ''
     selectedGroupId.value = context.groupId || ''
     selectedChannelBindingId.value = context.channelBindingId || ''
@@ -186,7 +229,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       targetProjectId: null,
       allowEmpty: true
     })
-    conversationDetailState.value = 'ready'
+    if (version === navigationVersion.value) conversationDetailState.value = 'ready'
   }
 
   async function openAgentWorkspaceConversation (agentId: string): Promise<void> {
@@ -220,27 +263,11 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     const name = String(context.name || context.id || t('chatUi.unknownProject'))
     const projectRef = projectId ? `[[project:${projectId}|${name}]]` : ''
     const conversationId = generateId()
-    navigationVersion++
-
-    stashCurrentConversationForNavigation()
-    currentConversationId.value = conversationId
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
-    messages.value = []
+    const version = beginNavigation(conversationId)
     targetProjectId.value = projectId
-    currentAuthMode.value = 'strict'
-    reasoningStrength.value = DEFAULT_REASONING_STRENGTH
-    conversationTemperature.value = null
     selectedAgentId.value = getDefaultAgentId()
-    selectedGroupId.value = ''
-    selectedChannelBindingId.value = ''
     syncProviderSelectionForAgent(selectedAgentId.value)
     inputText.value = `${projectRef}${projectRef ? '\n' : ''}${t('chatUi.optimizationInitialPrompt')}`
-    pendingImages.value = []
-    pendingFiles.value = []
-    uploadFeedback.value = ''
-    resetTransientStreamState()
-    resetWorkspaceState()
     setConversationTarget(conversationId, projectId)
     setConversationProject(conversationId, projectId)
 
@@ -249,7 +276,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       targetProjectId: projectId,
       projectId
     })
-    conversationDetailState.value = 'ready'
+    if (version === navigationVersion.value) conversationDetailState.value = 'ready'
   }
 
   /**
@@ -263,38 +290,20 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     options?: { rootPath?: string | null }
   ): Promise<void> {
     const conversationId = generateId()
-    navigationVersion++
-
-    stashCurrentConversationForNavigation()
-    currentConversationId.value = conversationId
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
-    messages.value = []
-    targetProjectId.value = null
-    currentAuthMode.value = 'strict'
-    reasoningStrength.value = DEFAULT_REASONING_STRENGTH
-    conversationTemperature.value = null
+    const version = beginNavigation(conversationId)
     selectedAgentId.value = getDefaultAgentId()
-    selectedGroupId.value = ''
-    selectedChannelBindingId.value = ''
     syncProviderSelectionForAgent(selectedAgentId.value)
     inputText.value = projectId && projectName ? `[[project:${projectId}|${projectName}]] ` : ''
-    pendingImages.value = []
-    pendingFiles.value = []
-    uploadFeedback.value = ''
-    resetTransientStreamState()
-    resetWorkspaceState()
     if (projectId) setConversationProject(conversationId, projectId)
-
-    await saveConversation(conversationId, [], { projectId, allowEmpty: true })
     const rootPath = options?.rootPath?.trim()
     if (rootPath) {
-      updateFolderWorkspaceState({
+      applyFolderWorkspaceState({
         rootPath,
         rootName: projectName || rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath
       })
     }
-    conversationDetailState.value = 'ready'
+    await saveConversation(conversationId, [], { projectId, allowEmpty: true })
+    if (version === navigationVersion.value) conversationDetailState.value = 'ready'
   }
 
   /**
@@ -303,90 +312,55 @@ export function createChatConversationNavigation (options: ChatConversationNavig
    */
   async function startBlankConversation (): Promise<string> {
     const conversationId = generateId()
-    navigationVersion++
-
-    stashCurrentConversationForNavigation()
-    currentConversationId.value = conversationId
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
-    resetConversationComposerState()
+    const version = beginNavigation(conversationId)
     selectedAgentId.value = getDefaultAgentId()
-    selectedGroupId.value = ''
-    selectedChannelBindingId.value = ''
     syncProviderSelectionForAgent(selectedAgentId.value)
 
     await saveConversation(conversationId, [], { allowEmpty: true })
-    conversationDetailState.value = 'ready'
+    if (version === navigationVersion.value) conversationDetailState.value = 'ready'
     return conversationId
   }
 
   function newConversation (): void {
-    navigationVersion++
-    stashCurrentConversationForNavigation()
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
-    currentConversationId.value = null
-    resetConversationComposerState()
+    beginNavigation(null)
     selectedAgentId.value = getDefaultAgentId()
-    selectedGroupId.value = ''
-    selectedChannelBindingId.value = ''
     syncProviderSelectionForAgent(selectedAgentId.value)
   }
 
-  async function loadConversation (conversationId: string): Promise<void> {
-    const version = ++navigationVersion
-    if (!window.electronAPI || currentConversationId.value === conversationId) return
-
-    if (currentConversationId.value && currentConversationId.value !== conversationId) {
-      stashCurrentConversationForNavigation()
+  function takeRoomHistory (conversationId: string) {
+    const summary = conversations.value.find(item => item.id === conversationId)
+    const cached = recentRooms.get(conversationId)
+    recentRooms.delete(conversationId)
+    if (!summary?.groupId) return
+    // Online timelines come from the LAN snapshot. Only the conversation
+    // settings and draft belong to this window's local record.
+    if (rawOnlineGroupId(summary.groupId)) return { ...summary, messages: [] }
+    if (cached?.groupId === summary.groupId && cached.updatedAt === summary.updatedAt) {
+      return { ...summary, messages: cached.messages }
     }
+    // Show the selected room's header and members even on a cold read.
+    selectedGroupId.value = summary.groupId
+  }
 
-    selectedLongTermGoalId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = false
+  async function loadConversation (conversationId: string): Promise<void> {
+    if (!window.electronAPI || (currentConversationId.value === conversationId && conversationDetailState.value !== 'error')) return
+
+    // Detach the previous room, project and workspace before the history IPC.
+    // A slow or failed read must never pair the new id with the old context.
+    const version = beginNavigation(conversationId)
     clearConversationUnread(conversationId)
-    conversationDetailState.value = 'loading'
-    conversationDetailError.value = null
-    // Switch the active id immediately so the message surface is keyed to the
-    // requested conversation and cannot retain the previous DOM subtree.
-    currentConversationId.value = conversationId
-    messages.value = []
+    const parked = parkedViews.get(conversationId)
 
     const backgroundState = backgroundStreamMessages.get(conversationId)
-    if (backgroundState) {
-      currentConversationId.value = conversationId
-      messages.value = ensureMessageIds(backgroundState.messages)
-      targetProjectId.value = backgroundState.targetProjectId
-      currentAuthMode.value = backgroundState.authMode
-      reasoningStrength.value = backgroundState.reasoningStrength
-      conversationTemperature.value = backgroundState.temperature ?? null
-      selectedAgentId.value = resolveConversationAgentSelection(backgroundState)
-      selectedGroupId.value = backgroundState.groupId || ''
-      selectedChannelBindingId.value = backgroundState.channelBindingId || ''
-      applyWorkspaceState(backgroundState.workspace, {
-        folderWorkspace: backgroundState.folderWorkspace,
-        documentWorkspace: backgroundState.documentWorkspace
-      })
-      setConversationTarget(conversationId, backgroundState.targetProjectId)
-      backgroundStreamMessages.delete(conversationId)
-      resetTransientStreamState()
-      pendingFiles.value = []
-      pendingImages.value = []
-      uploadFeedback.value = ''
-      selectConversationProvider(backgroundState.providerId || null, backgroundState.selectedModel || null)
-      conversationDetailState.value = 'ready'
-      return
-    }
-
     try {
-      const conversation = await window.electronAPI.getConversation(conversationId)
-      if (version !== navigationVersion || currentConversationId.value !== conversationId) return
-      if (!conversation) {
-        conversationDetailState.value = 'error'
-        conversationDetailError.value = t('chatUi.conversationLoadFailed')
-        return
-      }
+      const room = backgroundState ? undefined : takeRoomHistory(conversationId)
+      if (!backgroundState && !room) conversationDetailState.value = 'loading'
+      const conversation = backgroundState ?? room ?? await window.electronAPI.getConversation(conversationId)
+      if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
+      if (!conversation) throw new Error(t('chatUi.conversationLoadFailed'))
 
-      messages.value = ensureMessageIds(conversation.messages)
+      messages.value = room ? room.messages : ensureMessageIds(conversation.messages)
+      inputText.value = parked?.input ?? ''
       targetProjectId.value = conversation.targetProjectId || null
       currentAuthMode.value = conversation.authMode === 'auto' ? 'auto' : 'strict'
       reasoningStrength.value = conversation.reasoningStrength || DEFAULT_REASONING_STRENGTH
@@ -394,41 +368,30 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       selectedAgentId.value = resolveConversationAgentSelection(conversation)
       selectedGroupId.value = conversation.groupId || ''
       selectedChannelBindingId.value = conversation.channelBindingId || ''
-      applyWorkspaceState(conversation.workspace, {
-        folderWorkspace: conversation.folderWorkspace,
-        documentWorkspace: conversation.documentWorkspace
-      })
-      setConversationTarget(conversation.id, conversation.targetProjectId || null)
-      resetTransientStreamState()
-      pendingFiles.value = []
-      pendingImages.value = []
-      uploadFeedback.value = ''
+      loadedWithWorkspace = Boolean(parked?.workspace || conversation.workspace || conversation.folderWorkspace ||
+        ('documentWorkspace' in conversation && conversation.documentWorkspace))
+      if (parked?.workspace) applyWorkspaceState(parked.workspace)
+      else applyWorkspaceState(conversation.workspace, conversation)
+      workspaceStore.visible.value = Boolean(parked?.visible)
+      setConversationTarget(conversationId, targetProjectId.value)
       selectConversationProvider(conversation.providerId || null, conversation.selectedModel || null)
+      parkedViews.delete(conversationId)
+      if (backgroundState) backgroundStreamMessages.delete(conversationId)
       conversationDetailState.value = 'ready'
-
     } catch (error) {
-      if (version !== navigationVersion || currentConversationId.value !== conversationId) return
+      if (version !== navigationVersion.value || currentConversationId.value !== conversationId) return
+      selectedGroupId.value = ''
       conversationDetailState.value = 'error'
       conversationDetailError.value = error instanceof Error ? error.message : t('chatUi.conversationLoadFailed')
     }
   }
 
   function prepareLongTermGoalWorkspace (): void {
-    navigationVersion++
-    stashCurrentConversationForNavigation()
-    currentConversationId.value = null
-    if (longTermGoalWorkspaceActive) longTermGoalWorkspaceActive.value = true
-    messages.value = []
-    inputText.value = ''
-    resetTransientStreamState()
-    pendingFiles.value = []
-    pendingImages.value = []
-    uploadFeedback.value = ''
-    resetWorkspaceState()
+    beginNavigation(null, true)
   }
 
   function resetCurrentRoomMessages (): void {
-    navigationVersion++
+    navigationVersion.value++
     resetConversationMessages()
     conversationDetailState.value = 'ready'
     conversationDetailError.value = null
@@ -436,6 +399,9 @@ export function createChatConversationNavigation (options: ChatConversationNavig
 
   async function onRoomHistoryRemoved (groupId: string, deleted: boolean): Promise<void> {
     const ids = new Set(conversations.value.filter(conversation => conversation.groupId === groupId).map(conversation => conversation.id))
+    for (const [id, room] of recentRooms) {
+      if (room.groupId === groupId) ids.add(id)
+    }
     const activeConversationId = currentConversationId.value
     if (selectedGroupId.value === groupId || (activeConversationId && ids.has(activeConversationId))) {
       if (activeConversationId) ids.add(activeConversationId)
@@ -443,6 +409,8 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       else resetCurrentRoomMessages()
     }
     for (const id of ids) {
+      recentRooms.delete(id)
+      parkedViews.delete(id)
       backgroundStreamMessages.delete(id)
       clearConversationUnread(id)
       if (deleted) conversationTargets.delete(id)
@@ -450,11 +418,12 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     await loadConversations()
   }
 
-  async function deleteConversation (conversationId: string): Promise<boolean> {
+  async function deleteConversation (conversationId: string, source?: 'storage'): Promise<boolean> {
     if (streamingConversationIds.has(conversationId)) throw new Error(t('chatUi.stopBeforeDeletingConversation'))
     const isRoom = Boolean(conversations.value.find(conversation => conversation.id === conversationId)?.groupId ||
       (currentConversationId.value === conversationId && selectedGroupId.value))
-    if (!await deleteSavedConversation(conversationId)) return false
+    if (!await deleteSavedConversation(conversationId, source)) return false
+    recentRooms.delete(conversationId)
     if (!isRoom) conversationTargets.delete(conversationId)
     backgroundStreamMessages.delete(conversationId)
     clearConversationUnread(conversationId)
@@ -462,6 +431,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       if (isRoom) resetCurrentRoomMessages()
       else newConversation()
     }
+    parkedViews.delete(conversationId)
     await loadConversations()
     return true
   }
@@ -489,6 +459,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     conversationDetailState,
     deleteConversation,
     loadConversation,
+    navigationVersion,
     newConversation,
     onRoomHistoryRemoved,
     startBlankConversation,

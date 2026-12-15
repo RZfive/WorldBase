@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
+import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { validateAiBrowserTarget } from '../../../../shared/web-target-validation.js'
 import { assertFolderWorkspaceRoot } from '../../../folder-workspace/folder-workspace-fs.js'
 
@@ -113,11 +114,10 @@ export function toolOpenWorkspaceTab (services: ToolServices): Tool {
         throw new Error('The main shell window is not available, so the workspace panel cannot be opened right now.')
       }
 
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
+      if (!isBotWorkspaceId(services.conversationId)) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.focus()
       }
-
-      mainWindow.focus()
 
       const payload: Record<string, unknown> = {}
       if (resolvedFolderRoot) {

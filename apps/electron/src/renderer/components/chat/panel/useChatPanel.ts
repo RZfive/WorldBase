@@ -6,6 +6,7 @@ import { createChatAuthorizationState } from './authorization-state'
 import { createChatConversationNavigation } from './conversation-navigation'
 import { createChatConversationStorage } from './conversation-storage'
 import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
+import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { createLongTermGoalState } from './long-term-goal-state'
 import { createChatMessageSender } from './message-sender'
 import { createChatMessageBranching } from './message-branching'
@@ -113,7 +114,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     respondToAuthRequest,
     respondToSudoPasswordRequest
   } = createChatAuthorizationState({
-    currentConversationId,
+    currentConversationId: computed(() => selectedLongTermGoalId.value ? botWorkspaceId(selectedLongTermGoalId.value) : currentConversationId.value),
     messages,
     activeStreamSessionIds,
     backgroundStreamMessages,
@@ -192,7 +193,9 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     selectedChannelBindingId,
     currentConversationId,
     streamingConversationIds: streamingConvIds,
-    getPendingAuthCount,
+    getPendingAuthCount: id => getPendingAuthCount(id) + (isBotWorkspaceId(id)
+      ? (pendingAskUserRequestsByConversation.get(id)?.length || 0) + (pendingSudoPasswordRequestsByConversation.get(id)?.length || 0)
+      : 0),
     getUnreadCount,
     isGroupMentioned: groupId => onlineGroupCatalog.mentionedGroupIds.value.has(groupId)
   })
@@ -314,22 +317,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     syncProviderSelectionForAgent
   })
 
-  const onlineGroupChat = createOnlineGroupChatState({
-    t,
-    messages,
-    inputText,
-    pendingImages,
-    pendingFiles,
-    uploadFeedback,
-    currentConversationId,
-    selectedGroupId,
-    currentGroupDefinition,
-    availableAgents,
-    availableAgentGroups,
-    // The shell keeps this panel mounted while it hides it behind another page.
-    panelVisible: computed(() => props.visible !== false)
-  })
-
   function resetTransientStreamState () {
     filePreview.value = {
       active: false,
@@ -398,11 +385,12 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     conversationDetailState,
     deleteConversation: deleteConversationRecord,
     loadConversation,
+    navigationVersion,
     newConversation,
     onRoomHistoryRemoved,
     startBlankConversation,
     openAgentWorkspaceConversation,
-    openGroupWorkspaceConversation,
+    openGroupWorkspaceConversation: openGroupFromCatalog,
     prepareLongTermGoalWorkspace,
     startOptimizationConversation,
     startProjectConversation,
@@ -447,20 +435,67 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     resetTransientStreamState
   })
 
-  async function deleteConversation (conversationId: string): Promise<void> {
-    try {
-      if (!await deleteConversationRecord(conversationId)) return
-    } catch (error) {
-      window.alert(t('chatUi.conversationDeleteFailed', { detail: error instanceof Error ? error.message : String(error) }))
-      return
+  const onlineGroupChat = createOnlineGroupChatState({
+    t,
+    messages,
+    inputText,
+    pendingImages,
+    pendingFiles,
+    uploadFeedback,
+    currentConversationId,
+    navigationVersion,
+    selectedGroupId,
+    currentGroupDefinition,
+    availableAgents,
+    availableAgentGroups,
+    // The shell keeps this panel mounted while it hides it behind another page.
+    panelVisible: computed(() => props.visible !== false)
+  })
+
+  let initialConversations: Promise<void> | undefined
+  let pendingGroupRequest = 0
+  async function openGroupWorkspaceConversation (groupId: string): Promise<void> {
+    // A group can appear before the local conversation index on startup.
+    // Don't create a duplicate empty chat while its saved id is in flight.
+    if (!conversationsLoaded.value && initialConversations) {
+      const request = ++pendingGroupRequest
+      const version = navigationVersion.value
+      await initialConversations
+      if (request !== pendingGroupRequest || version !== navigationVersion.value) return
     }
+    await openGroupFromCatalog(groupId)
+  }
+
+  async function removeConversation (conversationId: string, source?: 'storage'): Promise<boolean> {
+    if (!await deleteConversationRecord(conversationId, source)) return false
     clearCodingState(conversationId)
     codingStatusByConversation.delete(conversationId)
     codingDiffByConversation.delete(conversationId)
+    return true
+  }
+
+  async function deleteConversation (conversationId: string): Promise<void> {
+    try {
+      await removeConversation(conversationId)
+    } catch (error) {
+      window.alert(t('chatUi.conversationDeleteFailed', { detail: error instanceof Error ? error.message : String(error) }))
+    }
+  }
+
+  async function deleteConversationFromStorage (id: string): Promise<boolean> {
+    // Recheck the live panel when confirming. A room deletion clears the entire room.
+    const conversation = conversations.value.find(item => item.id === id)
+    if (!conversation || conversation.groupId || conversation.channelBindingId || isBotWorkspaceId(id)) return false
+    if (currentConversationId.value === id && (selectedGroupId.value || selectedChannelBindingId.value)) return false
+    if (streamingConvIds.has(id) || activeStreamSessionIds.has(id)) return false
+    return removeConversation(id, 'storage')
   }
 
   const {
     answerLongTermGoalIntervention,
+    startingBotIds,
+    botError,
+    confirmingCreation,
     applyLongTermGoalChangeSet,
     applyLongTermGoalCreation,
     archiveLongTermGoal,
@@ -481,6 +516,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     pauseLongTermGoal,
     pendingCreationConfirm,
     resetLongTermGoalCreation,
+    reviseBotCreation,
+    setLongTermGoalStatus,
     resumeLongTermGoal,
     runLongTermGoalNow,
     saveLongTermGoalPatch,
@@ -492,9 +529,12 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     streamingRun
   } = createLongTermGoalState({
     t,
+    conversationsLoaded,
+    botReportRequest: sharedChatPanelState.botReportRequest,
     longTermGoals,
     longTermGoalSnapshot,
     selectedLongTermGoalId,
+    longTermGoalWorkspaceActive,
     activeProviderId,
     selectedModel,
     prepareGoalWorkspace: prepareLongTermGoalWorkspace,
@@ -584,6 +624,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
   }, { immediate: true })
 
   onMounted(async () => {
+    sharedChatPanelState.deleteConversationFromStorage.value = deleteConversationFromStorage
     // Bind configuration updates before startup reads can complete out of order.
     ensureSharedChatPanelLifecycleBindings({
       activeProviderId,
@@ -608,19 +649,25 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     // These startup snapshots are independent. Loading them in parallel avoids
     // making the renderer appear blank while each store waits for the previous
     // native read to finish.
+    initialConversations = loadConversations()
     await Promise.all([
-      loadConversations(),
+      initialConversations,
       loadLongTermGoals(),
       loadProviders(),
       loadSkills(),
-      loadAgentWorkspaceOptions()
+      loadAgentWorkspaceOptions(),
+      refreshOnlineGroupCatalog()
     ])
-    void refreshOnlineGroupCatalog()
   })
 
   let disposed = false
   let togglingComputerUse = false
-  onUnmounted(() => { disposed = true })
+  onUnmounted(() => {
+    disposed = true
+    if (sharedChatPanelState.deleteConversationFromStorage.value === deleteConversationFromStorage) {
+      sharedChatPanelState.deleteConversationFromStorage.value = null
+    }
+  })
 
   async function toggleComputerUse (): Promise<void> {
     if (computerUseEnabled.value) {
@@ -710,6 +757,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     longTermGoalWorkspaceActive,
     openLongTermGoal,
     messages,
+    navigationVersion,
     newConversation,
     nonDefaultAgents,
     openAgentWorkspaceConversation,
@@ -751,8 +799,13 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     applyLongTermGoalCreation,
     cancelLongTermGoalCreation,
     resetLongTermGoalCreation,
+    reviseBotCreation,
+    setLongTermGoalStatus,
     pendingCreationConfirm,
     answerLongTermGoalIntervention,
+    startingBotIds,
+    botError,
+    confirmingCreation,
     shouldUseConversationProviderOverride,
     showSkillPicker,
     startEditUserMessage: startEditMessage,

@@ -21,6 +21,7 @@ export interface DraftPreview {
 
 interface SequencePreview {
   kind: 'sequence'
+  timeline?: true
   shots: ShotPreview[]
   total: number
   ready: number
@@ -46,7 +47,7 @@ export function productionPreviews (nodes: CanvasNode[], edges: CanvasEdge[]) {
   const references = new Map<string, CanvasNode>()
   for (const node of nodes) {
     if (node.kind === 'sequence') {
-      cards.set(node.id, { kind: 'sequence', shots: [], total: 0, ready: 0, failed: 0, pending: 0 })
+      cards.set(node.id, { kind: 'sequence', ...(node.timeline && { timeline: node.timeline }), shots: [], total: 0, ready: 0, failed: 0, pending: 0 })
     } else if (node.kind === 'director') {
       cards.set(node.id, { kind: 'director', scene: readDirectorScene(node.directorState) })
     }
@@ -79,7 +80,7 @@ export function productionPreviews (nodes: CanvasNode[], edges: CanvasEdge[]) {
     if (edge.role !== 'sequence') continue
     const card = cards.get(edge.to)
     const shot = byId.get(edge.from)
-    if (card?.kind !== 'sequence' || shot?.kind !== 'video') continue
+    if (card?.kind !== 'sequence' || !shot || (shot.kind !== 'video' && !(card.timeline && shot.kind === 'image'))) continue
     const status = shot.status && shot.status !== 'success' ? shot.status : shot.src ? 'success' : 'draft'
     card.total += 1
     shotNumbers.set(edge.id, card.total)
@@ -101,6 +102,7 @@ export function productionCaption (card: ProductionPreview, zh: boolean) {
       ? `${objects.length} 个物体 · ${count} 个关键帧 · ${timing}`
       : `${objects.length} object${objects.length === 1 ? '' : 's'} · ${count} keyframe${count === 1 ? '' : 's'} · ${timing}`
   }
+  if (!card.total && card.timeline) return zh ? '双击打开剪辑，拖入图片或视频' : 'Double-click to edit with images or video'
   if (!card.total) return zh ? '将视频节点连到这里，或双击新建镜头' : 'Connect a video or double-click to add shots'
   const counts = [`${card.ready}/${card.total} ${zh ? '已就绪' : 'ready'}`]
   if (card.pending) counts.push(`${card.pending} ${zh ? '生成中' : 'pending'}`)

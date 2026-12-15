@@ -513,9 +513,14 @@ printf '%s\n' '{"type":"result","session_id":"session-claude","result":"Claude r
     delete globalThis.__worldbaseRoomSmokeState
   })
   const codex = agentStore.save(await client.saveAgent(localAgentDefinition(await registry.get('local_cli_codex'))))
-  const group = await client.saveAgentGroup({ id: 'cli-room', name: 'CLI Room', coordinatorAgentId: codex.id, memberAgentIds: [] })
+  const groupId = 'cli-room'
+  const localWorkspace = await resolveRoomLocalWorkspace(path.join(root, 'app-data'), groupId)
+  // Invitations require a persisted room workspace. Creation still waits for the first approval.
+  const group = await client.saveAgentGroup({
+    id: groupId, name: 'CLI Room', coordinatorAgentId: codex.id, memberAgentIds: [],
+    workspaceRoot: localWorkspace.path
+  })
   const nativeGroupId = 'room-cli-room'
-  const localWorkspace = await resolveRoomLocalWorkspace(path.join(root, 'app-data'), group.id)
   const { runNativeRoom } = await loadRoomAdapter(root)
   const request = 'Implement the fixture and get a review'
   const progress = []
@@ -538,8 +543,8 @@ printf '%s\n' '{"type":"result","session_id":"session-claude","result":"Claude r
   const [reviewer] = joined[0].localWorkers
   const reviewerName = roomLocalWorkerName(reviewer)
   assert.deepEqual(result.map(reply => reply.content), [
-    `@${reviewerName}\n\nReview the Codex result\n\nCodex produced evidence`,
-    'Claude reviewed the evidence'
+    `@${reviewerName} Review the Codex result\n\nCodex produced evidence`,
+    `@${codex.name} Claude reviewed the evidence`
   ])
   assert.deepEqual(progress.filter(event => event.type === 'room_message').map(event => event.roomMessage.speakerName), [codex.name, reviewerName])
   assert.deepEqual(progress.filter(event => event.type === 'room_member_status').map(event => event.roomMemberStatus.status), ['queued', 'running', 'completed'])
@@ -575,7 +580,7 @@ printf '%s\n' '{"type":"result","session_id":"session-claude","result":"Claude r
     messages: [{ role: 'user', content: '@Codex CLI Verify the example' }],
     sessionId: 'denied-room-stream',
     localWorkspace: unapprovedWorkspace,
-    context: { authMode: 'auto' },
+    context: { authMode: 'strict' },
     requestWorkspaceApproval: async approval => {
       assert.equal(approval.purpose, 'room_workspace')
       assert.ok(approval.detail.includes(unapprovedWorkspace.path))
@@ -611,13 +616,13 @@ printf '%s\n' '${handoffReply}'
     onProgress: event => { if (event.type === 'room_message') directReplies.push(event.roomMessage) }
   })
   assert.deepEqual(directResult.map(reply => reply.content), [
-    `@${reviewerName}\n\nReview the direct result\n\nCodex finished the draft`,
-    'Claude reviewed the evidence'
+    `@${reviewerName} Review the direct result\n\nCodex finished the draft`,
+    `@${codex.name} Claude reviewed the evidence`
   ])
   assert.deepEqual(directApprovals, [codex.name, reviewerName].map(name => `mainDialog.roomWorkspaceApprovalTitle ${name}`))
   assert.deepEqual(directReplies, [
-    { speakerName: codex.name, speakerIcon: codex.icon, content: `@${reviewerName}\n\nReview the direct result\n\nCodex finished the draft` },
-    { speakerName: reviewerName, speakerIcon: '⌘', content: 'Claude reviewed the evidence' }
+    { speakerName: codex.name, speakerIcon: codex.icon, content: `@${reviewerName} Review the direct result\n\nCodex finished the draft` },
+    { speakerName: reviewerName, speakerIcon: '⌘', content: `@${codex.name} Claude reviewed the evidence` }
   ])
   assert.match(fs.readFileSync(path.join(localWorkspace.path, 'claude-prompt'), 'utf8'), /From Codex CLI:\nReview the direct result/)
 

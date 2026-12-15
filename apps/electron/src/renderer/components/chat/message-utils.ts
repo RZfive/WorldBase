@@ -93,9 +93,9 @@ export function deriveWorkGroupStatus (counts: WorkGroupToolCounts): WorkGroupSt
  */
 export function getToolRunDisplayName (name: string): string {
   if (name === 'long_term_goal_propose_update') return '生成待确认目标变更'
-  if (name === 'long_term_goal_get_context') return '读取长期目标状态'
-  if (name === 'long_term_goal_update_schedule') return '更新长期目标排期'
-  if (name === 'long_term_goal_record_run_result') return '记录长期目标执行结果'
+  if (name === 'long_term_goal_get_context') return '读取 Bot 状态'
+  if (name === 'long_term_goal_update_schedule') return '更新 Bot 排期'
+  if (name === 'long_term_goal_record_run_result') return '记录 Bot 执行结果'
   if (name.startsWith('mcp__')) {
     const segments = name.slice('mcp__'.length).split('__').filter(Boolean)
     const last = segments[segments.length - 1] || ''

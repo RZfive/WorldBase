@@ -1,7 +1,7 @@
 {
   "name": "the-world",
   "productName": "WorldBase",
-  "version": "1.7.13",
+  "version": "1.7.14",
   "description": "AI-powered project generator and manager",
   "license": "Apache-2.0",
   "repository": {
@@ -44,6 +44,7 @@
     "test:conversation-grouping": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/conversation-grouping.test.mjs",
     "test:terminal-snapshot": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/terminal-snapshot.test.mjs",
     "test:group-rust-routing": "node --test tests/native-room-routing.test.mjs && node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/room-message-stream.test.mjs",
+    "test:bot": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/bot-*.test.mjs tests/long-term-goal-navigation.test.mjs",
     "test:local-agents": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/local-agent-group.test.mjs",
     "test:locale-messages": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/locale-messages.test.mjs",
     "test:group-chat-layout": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/group-chat-layout.test.mjs tests/attention-panel-layout.test.mjs",
@@ -59,7 +60,7 @@
     "test:page-automation-security": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/page-automation-security.test.mjs",
     "test:rust-project-log-routing": "node --experimental-strip-types --test tests/rust-project-log-routing.test.mjs",
     "test:provider-models": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/provider-model-service.test.mjs",
-    "test:renderer-navigation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/renderer-navigation-performance.test.mjs tests/chat-history-performance.test.mjs tests/sidebar-performance.test.mjs tests/attention-panel-layout.test.mjs",
+    "test:renderer-navigation": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/renderer-navigation-performance.test.mjs tests/chat-panel-navigation.test.mjs tests/long-term-goal-navigation.test.mjs tests/chat-history-performance.test.mjs tests/sidebar-performance.test.mjs tests/attention-panel-layout.test.mjs",
     "test:message-branching": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/message-branching.test.mjs",
     "test:message-render-blocks": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/message-utils-blocks.test.mjs",
     "test:message-segments": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/message-segments.test.mjs",

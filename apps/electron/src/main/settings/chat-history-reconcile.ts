@@ -46,6 +46,16 @@ function harnessRowMatchesText (row: HarnessMessageRow, text: string): boolean {
   return text.length >= 8 && normalizeText(row.content).startsWith(text)
 }
 
+/** Check the saved tail before fetching the provider's full message history. */
+export function getHarnessRecoveryAnchor (conversation: Conversation): { lastText: string; cutoffMs: number } | null {
+  const messages = conversation.messages
+  const last = Array.isArray(messages) ? messages[messages.length - 1] : undefined
+  if (last?.role !== 'user') return null
+  const lastText = rendererMessageText(last)
+  const cutoffMs = Date.parse(conversation.updatedAt)
+  return lastText && Number.isFinite(cutoffMs) ? { lastText, cutoffMs } : null
+}
+
 /**
  * Restore assistant turns that were streamed into the harness SQLite store
  * but never persisted to the conversation JSON. A stream that ends abnormally
@@ -62,25 +72,15 @@ function harnessRowMatchesText (row: HarnessMessageRow, text: string): boolean {
  *   `updatedAt`, so its removed rows (created earlier) stay deleted.
  * - Provider tool rows (empty content) stay harness-internal and are skipped.
  */
-export function restoreLostHarnessMessages (conversation: Conversation, rows: HarnessMessageRow[]): ConversationReconcileResult {
-  const messages = Array.isArray(conversation.messages) ? conversation.messages : []
-  if (messages.length === 0 || rows.length === 0) {
+export function restoreLostHarnessMessages (
+  conversation: Conversation,
+  rows: HarnessMessageRow[],
+  recovery = getHarnessRecoveryAnchor(conversation)
+): ConversationReconcileResult {
+  if (!recovery || rows.length === 0) {
     return { conversation, restoredCount: 0 }
   }
-
-  const last = messages[messages.length - 1]
-  if (last.role !== 'user') {
-    return { conversation, restoredCount: 0 }
-  }
-  const lastText = rendererMessageText(last)
-  if (!lastText) {
-    return { conversation, restoredCount: 0 }
-  }
-
-  const cutoffMs = Date.parse(conversation.updatedAt)
-  if (!Number.isFinite(cutoffMs)) {
-    return { conversation, restoredCount: 0 }
-  }
+  const { lastText, cutoffMs } = recovery
 
   let anchor = -1
   for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -118,7 +118,7 @@ export function restoreLostHarnessMessages (conversation: Conversation, rows: Ha
   return {
     conversation: {
       ...conversation,
-      messages: [...messages, ...restored]
+      messages: [...conversation.messages, ...restored]
     },
     restoredCount: restored.length
   }

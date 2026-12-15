@@ -26,7 +26,7 @@ export async function loadSetupComponent (url) {
   const code = outputText.replace(/import\s+['"][^'"]+['"];?/g, '').replace(/import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"];?/g, (_match, bindings, specifier) => {
     if (specifier.endsWith('.vue')) return `const ${bindings.trim()} = {};`
     const resolved = specifier.startsWith('.')
-      ? new URL(existsSync(new URL(specifier, url)) ? specifier : `${specifier}.ts`, url).href
+      ? new URL(existsSync(new URL(specifier, url)) ? specifier : `${specifier.replace(/\.js$/, '')}.ts`, url).href
       : import.meta.resolve(specifier)
     return `import ${bindings} from ${JSON.stringify(resolved)};`
   })

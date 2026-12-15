@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { ToolDefinition } from '../../../ai-harness/contracts.js'
+import { isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 
 interface ToolServices {
   getMainWindow?: () => BrowserWindow | null
@@ -46,11 +47,10 @@ export function toolOpenProjectApp (services: ToolServices): Tool {
         throw new Error('The main shell window is not available, so the project cannot be opened in the managed UI right now.')
       }
 
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
+      if (!isBotWorkspaceId(services.conversationId)) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.focus()
       }
-
-      mainWindow.focus()
       onProgress?.('Opening project in shell UI...', `${project_id} (${mode})`)
       mainWindow.webContents.send('project:openInShell', {
         projectId: project_id,

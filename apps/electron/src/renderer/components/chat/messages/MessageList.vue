@@ -28,10 +28,19 @@ const props = defineProps<{
   readonly?: boolean
 }>()
 
+// Group histories arrive either with the first render or in a later snapshot.
+// Keep the full array for reads, attachments and replies, but mount the newest
+// rows first. Appends must never push already mounted rows out of the list.
+const GROUP_MESSAGE_BATCH_SIZE = 36
+const firstMessageIndex = ref(0)
+watch([() => props.groupMode, () => props.messages.length], ([group, count], [wasGroup, previousCount]) => {
+  const start = group ? Math.max(0, count - GROUP_MESSAGE_BATCH_SIZE) : 0
+  firstMessageIndex.value = wasGroup && previousCount ? Math.min(firstMessageIndex.value, start) : start
+}, { immediate: true })
+
 // Group visually adjacent human messages without changing message IDs,
 // receipts, replies, or individual jump targets. Peer identity beats names.
-const messageContinuations = computed(() => props.messages.map((message, index) => {
-  const previous = props.messages[index - 1]
+function continuesMessage (message: ChatMessage, previous?: ChatMessage): boolean {
   if (!props.groupMode || !previous || message.role !== previous.role) return false
   const human = (item: ChatMessage) => item.role === 'user' || item.speakerKind === 'human'
   if (!human(message) || !human(previous)) return false
@@ -41,7 +50,16 @@ const messageContinuations = computed(() => props.messages.map((message, index) 
       && message.online.senderPeerId === previous.online.senderPeerId)
   }
   return message.role === 'user'
-}))
+}
+
+const renderedMessages = computed(() => {
+  const start = firstMessageIndex.value
+  const rows = start ? props.messages.slice(start) : props.messages
+  return rows.map((msg, offset) => {
+    const index = start + offset
+    return { msg, index, continuation: continuesMessage(msg, props.messages[index - 1]) }
+  })
+})
 
 const emit = defineEmits<{
   (e: 'mentionAuthor', message: ChatMessage): void
@@ -587,6 +605,49 @@ function scrollToBottom (): void {
   })
 }
 
+// scrollTop is rounded to device pixels. Carry subpixel differences forward
+// so they don't accumulate into visible drift across many batches.
+let scrollRemainder = 0
+function prependGroupHistory (): void {
+  const element = messagesContainer.value
+  const anchor = autoStickEnabled.value ? null : messageStream.value?.querySelector<HTMLElement>('[data-message-index]')
+  const previousTop = anchor?.getBoundingClientRect().top ?? 0
+  firstMessageIndex.value = Math.max(0, firstMessageIndex.value - GROUP_MESSAGE_BATCH_SIZE)
+  void nextTick(() => {
+    if (!element || messagesContainer.value !== element) return
+    // Native scroll anchoring is disabled on this container. Preserve the
+    // reader's position using the actual height added above the previous row.
+    if (autoStickEnabled.value) {
+      scrollRemainder = 0
+      flushScrollToBottom()
+    } else if (anchor?.isConnected) {
+      const top = element.scrollTop + anchor.getBoundingClientRect().top - previousTop + scrollRemainder
+      setContainerScrollTop(element, top)
+      scrollRemainder = Math.abs(top - element.scrollTop) < 1 ? top - element.scrollTop : 0
+    }
+  })
+}
+
+watch(firstMessageIndex, (start, _, onCleanup) => {
+  if (!start) return
+  // Give the latest rows a paint before scheduling each older batch. The
+  // watcher cancels pending work on a jump, history clear or room switch.
+  let cancelIdle: (() => void) | undefined
+  const frame = window.requestAnimationFrame(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(prependGroupHistory, { timeout: 200 })
+      cancelIdle = () => window.cancelIdleCallback(id)
+    } else {
+      const id = window.setTimeout(prependGroupHistory, 16)
+      cancelIdle = () => window.clearTimeout(id)
+    }
+  })
+  onCleanup(() => {
+    window.cancelAnimationFrame(frame)
+    cancelIdle?.()
+  })
+}, { immediate: true })
+
 function returnToBottom(): void {
   const element = messagesContainer.value
   if (!element) return
@@ -640,6 +701,8 @@ function scheduleVisibleReadReport(): void {
 onMounted(()=>{
   readReportTimer=setInterval(reportVisibleOnlineMessages,3000)
   window.addEventListener('focus',reportVisibleOnlineMessages)
+  // A cached timeline can be present at mount without any later prop change.
+  if (props.groupMode && hasOnlineMessages.value) scheduleVisibleReadReport()
 })
 onUnmounted(()=>{clearInterval(readReportTimer);clearTimeout(pendingReadReport);window.removeEventListener('focus',reportVisibleOnlineMessages)})
 watch(()=>props.messages,()=>{void nextTick(reportVisibleOnlineMessages)},{flush:'post'})
@@ -680,6 +743,13 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
   const element = messagesContainer.value
   const message = props.messages[index]
   if (!element || !message) return
+  if (index < firstMessageIndex.value) {
+    autoStickEnabled.value = false
+    bottomScrollScheduled = false
+    firstMessageIndex.value = index
+    void nextTick(() => jumpToMessageIndex(payload))
+    return
+  }
   const target = element.querySelector<HTMLElement>(`[data-message-index="${index}"]`)
   if (!target) return
   autoStickEnabled.value = false
@@ -857,17 +927,17 @@ onUnmounted(() => {
           <span>{{ dateAnchorLabel }}</span>
         </div>
         <div
-          v-for="(msg, index) in props.messages"
+          v-for="({ msg, index, continuation }, offset) in renderedMessages"
           :key="getMessageKey(msg, index)"
           class="message-item"
           :data-message-index="index"
           :data-message-id="msg.id || null"
-          :class="{ 'with-leading-gap': index > 0 && !messageContinuations[index], 'message-continuation': messageContinuations[index], 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
+          :class="{ 'with-leading-gap': index > 0 && !continuation, 'message-continuation': continuation, 'jump-highlight': getMessageKey(msg, index) === highlightedMessageKey }"
         >
           <MessageRow
             :msg="msg"
-            :continuation="messageContinuations[index]"
-            :joins-next="Boolean(messageContinuations[index + 1])"
+            :continuation="continuation"
+            :joins-next="Boolean(renderedMessages[offset + 1]?.continuation)"
             :animate-entrance="Boolean(msg.id && enteringMessageIds.has(msg.id)) || (props.isLoading && props.messages.length <= 2 && msg.role === 'user')"
             :index="index"
             :is-loading="props.isLoading"

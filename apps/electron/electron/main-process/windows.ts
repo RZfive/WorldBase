@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
 import { t } from '../../src/main/i18n/main-i18n.js'
+import { keepBotWindowInTray } from './bot-background.js'
 import type { ActivePageAutomationContext, PageAutomationRendererRequest, PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
 import type { ActiveCodeViewContext } from '../../src/shared/folder-workspace-types.js'
 import type { ActiveTerminalContext } from '../../src/shared/terminal-types.js'
@@ -694,6 +695,10 @@ export function createWindow (): void {
       return
     }
     event.preventDefault()
+    if (mainState.longTermGoalService?.shouldKeepAppOpen()) {
+      if (mainWindow.isVisible()) keepBotWindowInTray(mainWindow)
+      return
+    }
     mainState.isClosingMainWindow = true
     app.quit()
   })

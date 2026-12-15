@@ -2639,6 +2639,11 @@ async fn schedule_run(
                 .into_iter()
                 .find(|entry| entry.id == id)
                 .ok_or_else(|| ErrorObject::invalid_params(format!("schedule not found: {id}")))?;
+            if worldbase_scheduler::is_bot_task(&entry) {
+                return Err(ErrorObject::invalid_params(
+                    "Use the desktop Bot to run this task",
+                ));
+            }
             let task = entry.task.clone();
             (task, Some(entry.id.clone()), Some(entry))
         };

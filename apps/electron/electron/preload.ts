@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { stageChatAttachment, type UploadedAttachmentResult } from '../src/shared/chat-attachments.js'
 import type { ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
+import type { CleanupTarget, ConversationStorageDetails, StorageCleanupResult, StorageUsage } from '../src/shared/storage-management.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentGroupProgressSnapshot, AgentGroupUserInjection, AgentMemoryScope, AuthRequestPayload, ChannelBinding, ChatStreamResult, ConnectorDefinition, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType, RoomMemberMessage, RoomMemberStatus } from '../src/shared/agent-workspace-types.js'
 import type {
   OnlineGroupChangeEvent,
@@ -32,13 +33,14 @@ import type { ActiveTerminalContext } from '../src/shared/terminal-types.js'
 import type { GenerationCapabilities } from '../src/shared/generation-models.js'
 import type { ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery, ImageLibraryData, ImageLibraryFolderCard, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../src/shared/image-studio-types.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../src/shared/creative-canvas-video.js'
+import { CANVAS_TEXT_CHANNEL } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
 import { CANVAS_AGENT_CHANNELS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
-import type { LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
+import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
 import type { OfficeEditRequest, DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
 import type { DocumentRewriteRequest, DocumentRewriteResult } from '../src/main/document-edit/document-writing-service.js'
 import type { DailySuggestionPreferences, DailySuggestionSnapshot } from '../src/shared/daily-suggestion-types.js'
@@ -627,7 +629,7 @@ export interface ElectronAPI {
   saveConversation: (conversation: Conversation) => Promise<{ success: boolean; summary?: ConversationSummary }>
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => Promise<{ success: boolean; summary: ConversationSummary | null }>
   renameConversation: (id: string, title: string) => Promise<{ success: boolean }>
-  deleteConversation: (id: string) => Promise<boolean>
+  deleteConversation: (id: string, source?: 'storage') => Promise<boolean>
   listAgents: () => Promise<AgentDefinition[]>
   listAgentToolDefinitions: () => Promise<Array<{ name: string; description: string }>>
   applications: {
@@ -754,6 +756,7 @@ export interface ElectronAPI {
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
   quickAsk: (req: QuickAskRequest) => Promise<QuickAskResult>
+  requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
   drainPendingStudioImageTasks: () => Promise<ImageStudioGenerateRequest[]>
@@ -784,7 +787,7 @@ export interface ElectronAPI {
   importProjectPackage: () => Promise<{ success: boolean; canceled?: boolean; filePaths?: string[]; importedProjects?: Array<{ projectId: string; name: string; filePath: string }> }>
   importProjectPackageFromFile: (filePath: string) => Promise<{ success: boolean; filePath?: string; importedProject?: { projectId: string; name: string } }>
   openProjectFolder: (projectId: string) => Promise<{ success: boolean }>
-  deleteProject: (projectId: string) => Promise<{ success: boolean }>
+  deleteProject: (projectId: string, source?: 'storage') => Promise<{ success: boolean }>
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => () => void
 
   // Runtime
@@ -803,6 +806,10 @@ export interface ElectronAPI {
   unwatchDocumentFile: (filePath: string) => Promise<{ watched: boolean }>
   onDocumentFileChanged: (callback: (payload: { filePath: string; mtimeMs: number; size: number }) => void) => () => void
   getSystemStatus: () => Promise<SystemStatusSnapshot>
+  getStorageUsage: () => Promise<StorageUsage>
+  getStorageConversationDetails: (id: string) => Promise<ConversationStorageDetails | null>
+  cleanStorage: (targets: CleanupTarget[]) => Promise<StorageCleanupResult>
+  openStorageFolder: (folder?: string) => Promise<void>
   getComputerUsePermissions: () => Promise<{ platform: string; screen: string; accessibility: boolean; granted: boolean }>
   requestComputerUsePermissions: () => Promise<{ granted: boolean }>
 
@@ -857,7 +864,7 @@ export interface ElectronAPI {
   onMcpStateChanged: (callback: (state: MCPStateSnapshot) => void) => () => void
   listAILogConversations: () => Promise<AILogConversationSummary[]>
   getAILogConversation: (conversationId: string) => Promise<AILogConversation | null>
-  deleteAILogConversation: (conversationId: string) => Promise<boolean>
+  deleteAILogConversation: (conversationId: string, source?: 'storage') => Promise<boolean>
   exportAppConfig: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string }>
   importAppConfig: () => Promise<{ success: boolean; canceled?: boolean; filePath?: string; importedAt?: string; requiresReload?: boolean }>
   getLaunchMode: (projectId: string) => Promise<'embed' | 'window'>
@@ -890,7 +897,7 @@ export interface ElectronAPI {
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => Promise<LongTermGoalSnapshot>
   sendLongTermGoalMessage: (goalId: string, content: string) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string) => Promise<LongTermGoalMessageResult>
-  streamLongTermGoalCreate: (content: string, options: { providerId?: string | null; modelId?: string | null; selectedMcpServerIds?: string[] } | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
+  streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
   applyLongTermGoalCreation: (changeSetId: string) => Promise<LongTermGoalDefinition>
@@ -1045,7 +1052,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveConversation: (conversation: Conversation) => ipcRenderer.invoke('conversations:save', conversation),
   updateConversationMetadata: (id: string, patch: ConversationMetadataPatch) => ipcRenderer.invoke('conversations:updateMetadata', id, patch),
   renameConversation: (id: string, title: string): Promise<{ success: boolean }> => ipcRenderer.invoke('conversations:rename', id, title),
-  deleteConversation: (id: string) => ipcRenderer.invoke('conversations:delete', id),
+  deleteConversation: (id: string, source?: 'storage') => ipcRenderer.invoke('conversations:delete', id, source),
   listAgents: () => ipcRenderer.invoke('agents:list'),
   listAgentToolDefinitions: () => ipcRenderer.invoke('agentWorkspace:listToolDefinitions'),
   getAgent: (id: string) => ipcRenderer.invoke('agents:get', id),
@@ -1186,6 +1193,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }): Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }> => ipcRenderer.invoke('image:prompt:optimize', req),
   quickAsk: (req: QuickAskRequest): Promise<QuickAskResult> => ipcRenderer.invoke('ai:quickAsk', req),
+  requestCanvasText: request => ipcRenderer.invoke(CANVAS_TEXT_CHANNEL, request),
   runCreativeCanvasAgent: async (request, onEvent) => {
     const listener = async (_event: unknown, runId: string, event: CanvasAgentEvent) => {
       if (request.id !== runId) return
@@ -1236,7 +1244,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   importProjectPackage: () => ipcRenderer.invoke('projects:importPackage'),
   importProjectPackageFromFile: (filePath: string) => ipcRenderer.invoke('projects:importPackageFromFile', filePath),
   openProjectFolder: (projectId: string) => ipcRenderer.invoke('projects:openFolder', projectId),
-  deleteProject: (projectId: string) => ipcRenderer.invoke('projects:delete', projectId),
+  deleteProject: (projectId: string, source?: 'storage') => ipcRenderer.invoke('projects:delete', projectId, source),
   onProjectChanged: (callback: (event: { action: string; projectId: string; port?: number }) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, event: { action: string; projectId: string; port?: number }) => callback(event)
     ipcRenderer.on('projects:changed', handler)
@@ -1291,6 +1299,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => { ipcRenderer.removeListener('workspace:documentFileChanged', handler) }
   },
   getSystemStatus: () => ipcRenderer.invoke('system:getStatus'),
+  getStorageUsage: () => ipcRenderer.invoke('storage:getUsage'),
+  getStorageConversationDetails: (id: string) => ipcRenderer.invoke('storage:conversationDetails', id),
+  cleanStorage: (targets: CleanupTarget[]) => ipcRenderer.invoke('storage:clean', targets),
+  openStorageFolder: (folder?: string) => ipcRenderer.invoke('storage:openFolder', folder),
   getComputerUsePermissions: () => ipcRenderer.invoke('permissions:getComputerUse'),
   requestComputerUsePermissions: (target?: ComputerUsePermissionTarget) => ipcRenderer.invoke('permissions:requestComputerUse', target),
 
@@ -1345,7 +1357,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   listAILogConversations: () => ipcRenderer.invoke('settings:listAILogConversations'),
   getAILogConversation: (conversationId: string) => ipcRenderer.invoke('settings:getAILogConversation', conversationId),
-  deleteAILogConversation: (conversationId: string) => ipcRenderer.invoke('settings:deleteAILogConversation', conversationId),
+  deleteAILogConversation: (conversationId: string, source?: 'storage') => ipcRenderer.invoke('settings:deleteAILogConversation', conversationId, source),
   exportAppConfig: () => ipcRenderer.invoke('settings:exportConfig'),
   importAppConfig: () => ipcRenderer.invoke('settings:importConfig'),
   getLaunchMode: (projectId: string) => ipcRenderer.invoke('settings:getLaunchMode', projectId),
@@ -1391,7 +1403,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => ipcRenderer.invoke('longTermGoals:compactMemory', goalId, streamId),
   sendLongTermGoalMessage: (goalId: string, content: string) => ipcRenderer.invoke('longTermGoals:message', goalId, content),
   streamLongTermGoalMessage: (goalId: string, content: string, streamId: string) => ipcRenderer.invoke('longTermGoals:streamMessage', goalId, content, streamId),
-  streamLongTermGoalCreate: (content: string, options: { providerId?: string | null; modelId?: string | null; selectedMcpServerIds?: string[] } | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
+  streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
   applyLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId),
   cancelLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelChangeSet', changeSetId),
   applyLongTermGoalCreation: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:applyCreation', changeSetId),

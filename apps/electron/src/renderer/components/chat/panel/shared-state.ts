@@ -33,6 +33,7 @@ export const sharedChatPanelState = {
   inputText: ref(''),
   conversations: ref<ConversationSummary[]>([]),
   conversationsLoaded: ref(false),
+  deleteConversationFromStorage: ref<((id: string) => Promise<boolean>) | null>(null),
   currentConversationId: ref<string | null>(null),
   targetProjectId: ref<string | null>(null),
   providers: ref<ProviderOption[]>([]),
@@ -63,6 +64,7 @@ export const sharedChatPanelState = {
   availableAgentGroups: ref<AgentGroupDefinition[]>([]),
   availableChannelBindings: ref<ChannelBinding[]>([]),
   longTermGoals: ref<LongTermGoalDefinition[]>([]),
+  botReportRequest: ref<{ taskId: string; reportId: string } | null>(null),
   longTermGoalSnapshot: ref<LongTermGoalSnapshot | null>(null),
   selectedLongTermGoalId: ref<string | null>(null),
   /** True while the goal workspace is shown with no goal selected (creating a new one). */

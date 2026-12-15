@@ -827,6 +827,7 @@ export function applyWorkspaceState (
 }
 
 export function resetWorkspaceState (): void {
+  workspaceStore.visible.value = false
   resetFolderWorkspaceState()
   workspaceStore.tabs.value = []
   workspaceStore.activeTabId.value = null

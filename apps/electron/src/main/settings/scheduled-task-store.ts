@@ -17,6 +17,7 @@ export interface ScheduledTaskProgressEntry {
   detail?: string
   kind?: 'progress' | 'thinking' | 'tool_start' | 'tool_end' | 'todo' | 'file' | 'web'
   toolName?: string
+  toolFailed?: boolean
 }
 
 export interface ScheduledTaskRetryPolicy {
@@ -312,7 +313,8 @@ function normalizeProgressEntry (value: unknown): ScheduledTaskProgressEntry | n
     stage,
     detail: normalizeString(record.detail) || undefined,
     kind,
-    toolName: normalizeString(record.toolName) || undefined
+    toolName: normalizeString(record.toolName) || undefined,
+    toolFailed: kind === 'tool_end' && record.toolFailed === true ? true : undefined
   }
 }
 
@@ -413,7 +415,11 @@ export class ScheduledTaskStore {
 
   private writeSnapshot (snapshot: ScheduledTaskStoreSnapshot): void {
     try {
-      fs.writeFileSync(this.filePath, JSON.stringify(snapshot, null, 2), 'utf-8')
+      // Live Bot progress shares this file with future deadlines. A crash
+      // during a write must not truncate the last committed schedule.
+      const temporary = this.filePath + '.tmp'
+      fs.writeFileSync(temporary, JSON.stringify(snapshot), { encoding: 'utf-8', mode: 0o600 })
+      fs.renameSync(temporary, this.filePath)
       this.cache = snapshot
     } catch (error) {
       console.error('[scheduled-task-store] Failed to write snapshot:', (error as Error).message)

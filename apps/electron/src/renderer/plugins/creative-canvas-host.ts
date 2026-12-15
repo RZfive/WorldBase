@@ -24,6 +24,7 @@ import CanvasAgentAttention from './CreativeCanvasAgentAttention.vue'
 
 export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | undefined): CanvasHost {
   const services: Partial<CanvasServices> = {
+    requestCanvasText: api?.requestCanvasText,
     runCreativeCanvasAgent: api?.runCreativeCanvasAgent,
     stopCreativeCanvasAgent: api?.stopCreativeCanvasAgent,
     generateStudioImage: api?.generateStudioImage,

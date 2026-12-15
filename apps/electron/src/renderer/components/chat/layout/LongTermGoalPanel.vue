@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
-import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
-import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
-import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
+import { useElementSize } from '@vueuse/core'
+import BotRunReport from './BotRunReport.vue'
+import BotMemoryDialog, { type LongTermGoalMemoryCompactionProgress } from './BotMemoryDialog.vue'
+import BotMissionRail from './BotMissionRail.vue'
+import BotActivityFeed from './BotActivityFeed.vue'
+import BotComposer from './BotComposer.vue'
+import MessageList from '../messages/MessageList.vue'
+import UiPopover from '../../ui/popover/Popover.vue'
+import UiPopoverContent from '../../ui/popover/PopoverContent.vue'
+import UiPopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
+import { botAgentName } from '../panel/bot-display'
+import { useBotPages } from '../../workspace/bot-pages'
+import BotSettingsDialog from './BotSettingsDialog.vue'
+import { botSettings, canRunBot, isBotRunning, type BotSettings } from '../panel/bot-settings'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import GoalConversationDialog from './GoalConversationDialog.vue'
 import GoalCreationConfirmCard from './GoalCreationConfirmCard.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import type { ChatMessage, ChatMessageBlock, ToolRun } from '../types'
-import type { LongTermGoalConversationTurn, LongTermGoalMemoryEntry, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
+import type { BotCreationOptions, LongTermGoalConversationTurn, LongTermGoalMessageResult } from '../../../../shared/long-term-goal-types'
 
 interface ProviderItem {
   id: string
@@ -20,26 +31,17 @@ interface ProviderItem {
   activeModel?: string
 }
 
-interface LongTermGoalMemoryCompactionProgress {
-  goalId: string
-  status: 'running' | 'completed' | 'failed'
-  stage: string
-  detail?: string
-  percent: number
-  error?: string
-}
-
 const props = defineProps<{
   goal: LongTermGoalDefinition | null
   snapshot: LongTermGoalSnapshot | null
-  /** Open the create dialog as soon as the panel mounts without a goal (sidebar "new goal"). */
   autoOpenCreate?: boolean
   loading?: boolean
   providers?: ProviderItem[]
   activeProviderId?: string
   selectedModel?: string
-  availableAgents?: Array<{ id: string; name: string; icon?: string }>
-  selectedAgentId?: string
+  saveSettings: (goal: LongTermGoalDefinition, patch: Partial<LongTermGoalDefinition>) => Promise<void>
+  confirmingCreation?: boolean
+  error?: string
   streamingAdjust?: { userContent: string; message: ChatMessage } | null
   streamingCreate?: { userContent: string; message: ChatMessage } | null
   streamingRun?: { goalId: string; run: LongTermGoalRun } | null
@@ -51,7 +53,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'create', seed?: string, options?: { providerId?: string | null; modelId?: string | null }): void
+  (e: 'create', seed?: string, options?: BotCreationOptions): void
   (e: 'runNow', goalId: string): void
   (e: 'pause', goal: LongTermGoalDefinition): void
   (e: 'resume', goal: LongTermGoalDefinition): void
@@ -67,93 +69,103 @@ const emit = defineEmits<{
   (e: 'cancelCreation', changeSetId: string): void
   (e: 'resetCreation'): void
   (e: 'answerIntervention', goalId: string, interventionId: string, answers: Array<{ questionId: string; selectedOption: string | null; customAnswer: string | null }>): void
-  (e: 'update:selected-agent-id', id: string): void
+  (e: 'complete', goal: LongTermGoalDefinition): void
+  (e: 'reviseCreation'): void
   (e: 'clear-auto-open-run'): void
+  (e: 'open-link', url: string): void
+  (e: 'open-file-path', path: string): void
 }>()
 
 const { t, locale } = useI18n()
 
-type DialogKind = 'report' | 'run' | 'intervention' | 'adjust' | 'memory' | 'create' | 'projects' | 'skills' | null
-type InterventionPriority = 'urgent' | 'high' | 'medium' | 'low'
-type GoalAdjustmentPhase = 'idle' | 'clarifying' | 'proposal'
-
-const RUN_PAGE_SIZE = 8
+type DialogKind = 'run' | 'intervention' | 'memory' | null
+const root = ref<HTMLElement>()
+const { width } = useElementSize(root)
+const compact = computed(() => width.value < 820)
+const detailsOpen = ref(false)
+const detailsVisible = computed(() => compact.value ? detailsOpen.value : !detailsOpen.value)
+const menuOpen = ref(false)
+const rail = ref<HTMLElement>()
+const titleField = ref<HTMLInputElement>()
+const composer = ref<InstanceType<typeof BotComposer>>()
+const view = ref<'activity' | 'chat'>('activity')
+const { pages, openPages } = useBotPages(() => props.goal?.id ?? '')
+const filePreview = { active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }
+const promptSamples = [
+  { icon: 'globe', id: 'watch' },
+  { icon: 'code', id: 'quality' },
+  { icon: 'document', id: 'brief' }
+]
+watch(compact, () => { detailsOpen.value = false })
+function toggleDetails () {
+  detailsOpen.value = !detailsOpen.value
+  if (compact.value) {
+    void nextTick(() => {
+      if (detailsOpen.value) rail.value?.focus()
+      else root.value?.querySelector<HTMLElement>('[data-bot-details]')?.focus()
+    })
+  }
+}
+function talk () {
+  view.value = 'chat'
+  if (compact.value) detailsOpen.value = false
+  void nextTick(() => composer.value?.focus())
+}
 
 const activeDialog = ref<DialogKind>(null)
 const activeRunId = ref<string | null>(null)
 const activeInterventionId = ref<string | null>(null)
-const adjustmentPhase = ref<GoalAdjustmentPhase>('idle')
-const adjustmentProposal = ref<null | LongTermGoalMessageResult['proposal']>(null)
+const settingsOpen = ref(false)
+const createSettings = ref(botSettings())
 const selectedAnswers = ref<Record<string, string>>({})
 const customAnswers = ref<Record<string, string>>({})
 const titleDraft = ref('')
 const editingTitle = ref(false)
-const runDateFilter = ref('')
-const runPage = ref(1)
 const createProviderId = ref('')
 const createModelId = ref('')
-const selectedMemoryId = ref<string | null>(null)
-/** 可绑定项目列表 + 当前选中集合（projects 弹窗用）。 */
-interface BindableProject { id: string; name: string }
-const availableProjects = ref<BindableProject[]>([])
-const selectedProjectIds = ref<Set<string>>(new Set())
-const projectsLoading = ref(false)
-/** 可绑定技能列表 + 当前选中集合（skills 弹窗用）。 */
-interface BindableSkill { id: string; name: string; description?: string }
-const availableSkills = ref<BindableSkill[]>([])
-const selectedSkillIds = ref<Set<string>>(new Set())
-const skillsLoading = ref(false)
+const enabledTools = computed(() => {
+  const settings = props.goal || createSettings.value
+  return [
+    settings.keepAppOpen && t('chatUi.bot.background'),
+    settings.browserUseEnabled !== false && t('chatUi.bot.browser'),
+    settings.computerUseEnabled && t('chatUi.computerUseLabel'),
+    ...(settings.selectedLocalAgentIds || []).map(botAgentName),
+    settings.selectedMcpServerIds?.length && 'MCP × ' + settings.selectedMcpServerIds.length,
+    settings.selectedSkillIds?.length && t('chatUi.bot.skillsCount', { count: settings.selectedSkillIds.length }),
+    settings.targetProjectIds?.length && t('chatUi.bot.projectsCount', { count: settings.targetProjectIds.length })
+  ].filter(Boolean).join(' · ')
+})
 const providers = computed(() => props.providers || [])
-const reviews = computed(() => props.snapshot?.reviews || [])
-const runs = computed(() => props.snapshot?.runs || [])
-const memories = computed(() => props.snapshot?.memories || [])
+const reviews = computed(() => props.snapshot?.reviews?.filter(review => review.goalId === props.goal?.id) || [])
+const liveRun = computed(() => props.goal && props.streamingRun?.goalId === props.goal.id ? props.streamingRun.run : null)
+const runs = computed(() => {
+  const persisted = (props.snapshot?.runs || []).filter(run => run.goalId === props.goal?.id)
+  const live = liveRun.value
+  return live ? [live, ...persisted.filter(run => run.id !== live.id)] : persisted
+})
+const running = computed(() => Boolean(props.goal && isBotRunning(props.goal)) ||
+  liveRun.value?.status === 'running' || liveRun.value?.status === 'reviewing')
+const runnable = computed(() => Boolean(props.goal && canRunBot(props.goal) && !running.value && !props.loading && !props.streamingReplan))
+const memories = computed(() => props.snapshot?.memories?.filter(item => item.goalId === props.goal?.id) || [])
+const memoryStats = computed(() => props.goal ? props.snapshot?.memoryStats?.[props.goal.id] : undefined)
 const conversations = computed(() => props.snapshot?.conversations || [])
-const draftChangeSets = computed(() => (props.snapshot?.changeSets || []).filter(item => item.status === 'draft'))
+const draftChangeSets = computed(() => (props.snapshot?.changeSets || []).filter(item => item.goalId === props.goal?.id && item.status === 'draft'))
 const latestReview = computed(() => reviews.value[0] || null)
-const latestRun = computed(() => runs.value[0] || null)
 const openInterventions = computed(() => (props.goal?.openInterventions || []).filter(item => item.status === 'open'))
-const selectedIntervention = computed(() => openInterventions.value.find(item => item.id === activeInterventionId.value) || openInterventions.value[0] || null)
+const selectedIntervention = computed(() => openInterventions.value.find(item => item.id === activeInterventionId.value))
+watch([activeInterventionId, selectedIntervention], ([id, selected]) => {
+  if (id && !selected && activeDialog.value === 'intervention') closeDialog()
+})
 const activeRun = computed(() => runs.value.find(item => item.id === activeRunId.value) || null)
-const nextTasks = computed(() => props.goal?.nextTasks.filter(item => item.status !== 'done' && item.status !== 'skipped').slice(0, 8) || [])
+const activeReview = computed(() => reviews.value.find(review => review.runId === activeRun.value?.id))
+watch(activeRun, run => {
+  if (!run && activeDialog.value === 'run') closeDialog()
+})
 const activeMemoryCompaction = computed(() => (
   props.goal?.id && props.memoryCompaction?.goalId === props.goal.id
     ? props.memoryCompaction
     : null
 ))
-const memoryCompacting = computed(() => activeMemoryCompaction.value?.status === 'running')
-const memoryProgressPercent = computed(() => Math.max(0, Math.min(100, activeMemoryCompaction.value?.percent ?? 0)))
-const memoryProgressLabel = computed(() => `${Math.round(memoryProgressPercent.value)}%`)
-const visibleMemoryCards = computed(() => {
-  return [...memories.value]
-    .sort((left, right) => {
-      if (right.importance !== left.importance) return right.importance - left.importance
-      return right.updatedAt.localeCompare(left.updatedAt)
-    })
-})
-
-/** 未来 24 小时执行时间表（按时间升序），来自 AI 输出 + nextTasks 补充。 */
-const upcoming24h = computed(() => {
-  const now = Date.now()
-  const horizon = now + 24 * 60 * 60 * 1000
-  return (props.goal?.upcomingSchedule || [])
-    .filter(slot => {
-      const ts = Date.parse(slot.at)
-      return Number.isFinite(ts) && ts >= now && ts <= horizon
-    })
-    .sort((a, b) => a.at.localeCompare(b.at))
-})
-
-function formatSlotTime (value?: string | null): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  const month = `${date.getMonth() + 1}`.padStart(2, '0')
-  const day = `${date.getDate()}`.padStart(2, '0')
-  const hour = `${date.getHours()}`.padStart(2, '0')
-  const minute = `${date.getMinutes()}`.padStart(2, '0')
-  return `${month}-${day} ${hour}:${minute}`
-}
-
 const currentProviderId = computed(() => {
   const goalProvider = props.goal?.providerId || ''
   if (goalProvider && providers.value.some(provider => provider.id === goalProvider)) return goalProvider
@@ -168,66 +180,35 @@ const currentModelId = computed(() => {
   return provider?.activeModel || provider?.models[0] || ''
 })
 
-const reportPreview = computed(() => {
-  return latestReview.value?.progressSummary ||
-    latestRun.value?.progressSummary ||
-    props.goal?.progressSummary ||
-    t('chatUi.longTermGoalNoProgress')
-})
-
-const allDateKeys = computed(() => {
-  const dates = new Set<string>()
-  for (const run of runs.value) {
-    const key = toDateInputValue(run.startedAt || run.createdAt)
-    if (key) dates.add(key)
-  }
-  return Array.from(dates).sort((left, right) => right.localeCompare(left))
-})
-
-const filteredRuns = computed(() => {
-  if (!runDateFilter.value) return runs.value
-  return runs.value.filter(run => toDateInputValue(run.startedAt || run.createdAt) === runDateFilter.value)
-})
-
-const runPageCount = computed(() => Math.max(1, Math.ceil(filteredRuns.value.length / RUN_PAGE_SIZE)))
-const pagedRuns = computed(() => {
-  const page = Math.min(runPage.value, runPageCount.value)
-  const start = (page - 1) * RUN_PAGE_SIZE
-  return filteredRuns.value.slice(start, start + RUN_PAGE_SIZE)
+const fresh = computed(() => !props.goal && !props.streamingCreate && !props.createConversationHistory?.length && !props.pendingCreationConfirm)
+const busy = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate || !!props.confirmingCreation)
+const phase = computed(() => [...new Set([props.goal?.currentPhase, props.goal?.todayFocus].filter(Boolean))].join(' · '))
+const statusTone = computed(() => {
+  if (props.goal?.status !== 'active') return props.goal?.status
+  if (openInterventions.value.length) return 'waiting'
+  if (running.value || props.loading) return 'working'
+  return props.goal.lastRunStatus === 'failed' ? 'failed' : 'ready'
 })
 
 watch(
   () => props.goal?.id,
   () => {
     titleDraft.value = props.goal?.title || ''
-    selectedMemoryId.value = null
+    editingTitle.value = false
+    settingsOpen.value = false
+    createSettings.value = botSettings()
     closeDialog()
-    runPage.value = 1
-    runDateFilter.value = ''
+    detailsOpen.value = false
+    menuOpen.value = false
+    view.value = 'activity'
   },
   { immediate: true }
-)
-
-watch(
-  () => visibleMemoryCards.value.map(memory => memory.id).join('|'),
-  () => {
-    if (selectedMemoryId.value && !visibleMemoryCards.value.some(memory => memory.id === selectedMemoryId.value)) {
-      selectedMemoryId.value = null
-    }
-  }
 )
 
 watch(
   () => props.goal?.title,
   (title) => {
     if (!editingTitle.value) titleDraft.value = title || ''
-  }
-)
-
-watch(
-  () => [runDateFilter.value, filteredRuns.value.length],
-  () => {
-    runPage.value = Math.min(runPage.value, runPageCount.value)
   }
 )
 
@@ -245,14 +226,21 @@ watch(
 )
 
 watch(
-  () => props.goalAutoOpenRunId,
+  () => props.goalAutoOpenRunId && runs.value.some(run => run.id === props.goalAutoOpenRunId) ? props.goalAutoOpenRunId : null,
   (runId) => {
     if (runId) {
       openRun(runId)
       emit('clear-auto-open-run')
     }
-  }
+  }, { immediate: true }
 )
+
+function wakeTime (value: string) {
+  const time = new Date(value)
+  if (Number.isNaN(+time)) return ''
+  const today = time.toDateString() === new Date().toDateString()
+  return time.toLocaleString(locale.value, { month: today ? undefined : 'numeric', day: today ? undefined : 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+}
 
 function formatTime (value?: string | null): string {
   if (!value) return t('chatUi.notScheduled')
@@ -261,62 +249,14 @@ function formatTime (value?: string | null): string {
   return date.toLocaleString(locale.value)
 }
 
-function toDateInputValue (value?: string | null): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const year = date.getFullYear()
-  const month = `${date.getMonth() + 1}`.padStart(2, '0')
-  const day = `${date.getDate()}`.padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function todayKey (): string {
-  return toDateInputValue(new Date().toISOString())
-}
-
 function statusLabel (goal: LongTermGoalDefinition): string {
   if (goal.status === 'paused') return t('chatUi.longTermGoalPaused')
-  if (goal.openInterventions.length > 0) return t('chatUi.longTermGoalNeedsInput')
-  if (goal.lastRunStatus === 'running') return t('chatUi.longTermGoalRunning')
   if (goal.status === 'completed') return t('chatUi.longTermGoalCompleted')
   if (goal.status === 'archived') return t('chatUi.longTermGoalArchived')
+  if (openInterventions.value.length) return t('chatUi.longTermGoalNeedsInput')
+  if (running.value || props.loading) return t('chatUi.longTermGoalRunning')
+  if (goal.lastRunStatus === 'failed') return t('chatUi.executionFailed')
   return goal.nextRunAt ? t('chatUi.longTermGoalReady') : t('chatUi.longTermGoalActive')
-}
-
-function priorityForIntervention (intervention: LongTermGoalIntervention): InterventionPriority {
-  if (intervention.severity === 'blocked' || intervention.severity === 'authorization') return 'urgent'
-  if (intervention.severity === 'decision') return 'high'
-  return 'low'
-}
-
-function priorityLabel (priority: InterventionPriority): string {
-  if (priority === 'urgent') return t('chatUi.priorityUrgent')
-  if (priority === 'high') return t('chatUi.priorityHigh')
-  if (priority === 'medium') return t('chatUi.priorityMedium')
-  return t('chatUi.priorityLow')
-}
-
-function runTitle (run: LongTermGoalRun): string {
-  if (run.status === 'running') return t('chatUi.longTermGoalRunning')
-  if (run.status === 'failed') return t('chatUi.executionFailed')
-  if (run.status === 'reviewing') return t('chatUi.dailyReview')
-  return t('chatUi.executionCompleted')
-}
-
-function runSummary (run: LongTermGoalRun): string {
-  return run.status === 'running'
-    ? (run.progressSummary || t('chatUi.longTermGoalRunningNow'))
-    : (run.progressSummary || run.error || t('chatUi.longTermGoalNoProgress'))
-}
-
-function normalizeToolRuns (run: LongTermGoalRun): ToolRun[] {
-  return (run.toolRuns || []).map(toolRun => ({
-    id: toolRun.id,
-    name: toolRun.name,
-    status: toolRun.status,
-    progress: toolRun.progress.map(step => ({ ...step }))
-  }))
 }
 
 function normalizeConversationToolRuns (turn: LongTermGoalConversationTurn): ToolRun[] {
@@ -328,41 +268,22 @@ function normalizeConversationToolRuns (turn: LongTermGoalConversationTurn): Too
   }))
 }
 
-function getRunContent (run: LongTermGoalRun): string {
-  return stripGoalRunMetadataForDisplay(run.resultText || '').trim() ||
-    run.error?.trim() ||
-    run.progressSummary ||
-    t('chatUi.longTermGoalNoProgress')
-}
-
-function stripGoalRunMetadataForDisplay (text: string): string {
-  return text
-    .replace(new RegExp(`<!--\\s*LONG_TERM_GOAL_RUN_METADATA\\s*[\\s\\S]*?\\s*-->`, 'gi'), '')
-    .trim()
-}
-
 function closeDialog (): void {
   activeDialog.value = null
   activeRunId.value = null
   activeInterventionId.value = null
-  adjustmentPhase.value = 'idle'
-  adjustmentProposal.value = null
   selectedAnswers.value = {}
   customAnswers.value = {}
 }
 
-function openCreateDialog (): void {
-  // Drop any stale proposal/history from a previous abandoned creation attempt.
-  emit('resetCreation')
-  activeDialog.value = 'create'
-}
-
 function openRun (runId: string): void {
+  if (compact.value) detailsOpen.value = false
   activeRunId.value = runId
   activeDialog.value = 'run'
 }
 
 function openInterventionDialog (interventionId: string): void {
+  if (!openInterventions.value.some(item => item.id === interventionId)) return
   activeInterventionId.value = interventionId
   selectedAnswers.value = {}
   customAnswers.value = {}
@@ -370,8 +291,8 @@ function openInterventionDialog (interventionId: string): void {
 }
 
 /**
- * MessageStudio memo: the goal dialogs rebuild their message arrays from
- * `computed`s (conversations, runs, …) on every snapshot change. Without
+ * MessageStudio memo: Bot conversations rebuild their message arrays from
+ * `computed`s (conversation turns) on every snapshot change. Without
  * memoization each re-evaluation produces brand-new ChatMessage objects, so
  * MessageList's WeakMap (keyed by object identity) misses, assigns a new v-for
  * key, and tears down/rebuilds every MessageRow — which destroys ThinkingBlock
@@ -383,28 +304,15 @@ function openInterventionDialog (interventionId: string): void {
  * and passed through verbatim, so they never hit this cache.
  */
 const messageCache = new Map<string, { sig: string; msg: ChatMessage }>()
+watch(() => props.goal?.id, () => messageCache.clear())
 
 function memoizeMessage (key: string, sig: string, build: () => ChatMessage): ChatMessage {
   const cached = messageCache.get(key)
   if (cached && cached.sig === sig) return cached.msg
   const msg = build()
+  if (messageCache.size >= 300) messageCache.delete(messageCache.keys().next().value!)
   messageCache.set(key, { sig, msg })
   return msg
-}
-
-function asAssistantMessage (content: string, speakerName = 'Long-Term Goal'): ChatMessage {
-  return memoizeMessage(
-    `assistant:${speakerName}`,
-    content,
-    () => ({
-      role: 'assistant',
-      content,
-      speakerName,
-      // Stable block id (derived from content) so ThinkingBlock/tool blocks keep
-      // their identity across re-renders instead of regenerating Math.random ids.
-      blocks: [{ id: `goal_content_${hashStr(content)}`, kind: 'content', content }]
-    })
-  )
 }
 
 function asUserMessage (content: string): ChatMessage {
@@ -426,34 +334,11 @@ function hashStr (value: string): string {
   return (h >>> 0).toString(36)
 }
 
-function asRunMessage (run: LongTermGoalRun): ChatMessage {
-  const toolRuns = normalizeToolRuns(run)
-  const content = getRunContent(run)
-  const thinking = run.thinkingText?.trim() || ''
-  const speakerName = props.goal?.title || 'Long-Term Goal'
-  // Signature covers every field that affects rendering; if nothing changed we
-  // reuse the cached message object so MessageList's WeakMap key stays stable.
-  const sig = [run.id, thinking, content, speakerName,
-    toolRuns.map(t => `${t.id}:${t.status}:${t.progress.map(p => `${p.stage}:${p.detail || ''}`).join('>')}`).join('|')
-  ].join('::')
-  return memoizeMessage(`run:${run.id}`, sig, () => {
-    const blocks: ChatMessageBlock[] = []
-    if (thinking) {
-      blocks.push({ id: `goal_run_thinking_${run.id}`, kind: 'thinking', text: thinking })
-    }
-    for (const toolRun of toolRuns) {
-      blocks.push({ id: `goal_run_tool_${toolRun.id}`, kind: 'tool', toolRun })
-    }
-    blocks.push({ id: `goal_run_content_${run.id}`, kind: 'content', content })
-    return { role: 'assistant', content, speakerName, toolRuns, thinking, blocks }
-  })
-}
-
 function asConversationTurnMessage (turn: LongTermGoalConversationTurn): ChatMessage {
   const toolRuns = normalizeConversationToolRuns(turn)
   const thinking = turn.thinking?.trim() || ''
   const content = turn.content
-  const speakerName = props.goal?.title || 'Long-Term Goal'
+  const speakerName = props.goal?.title || 'Bot'
   const sig = [turn.id, thinking, content, speakerName,
     toolRuns.map(t => `${t.id}:${t.status}:${t.progress.map(p => `${p.stage}:${p.detail || ''}`).join('>')}`).join('|')
   ].join('::')
@@ -470,42 +355,6 @@ function asConversationTurnMessage (turn: LongTermGoalConversationTurn): ChatMes
   })
 }
 
-const reportMessages = computed<ChatMessage[]>(() => {
-  return [asAssistantMessage(
-    stripGoalRunMetadataForDisplay(latestRun.value?.resultText || '') ||
-    latestRun.value?.error?.trim() ||
-    latestReview.value?.progressSummary ||
-    props.goal?.progressSummary ||
-    t('chatUi.longTermGoalNoProgress')
-  )]
-})
-
-const runMessages = computed<ChatMessage[]>(() => {
-  if (props.streamingRun) {
-    return [asRunMessage(props.streamingRun.run)]
-  }
-  const run = activeRun.value
-  if (!run) return []
-  return [asRunMessage(run)]
-})
-
-const interventionMessages = computed<ChatMessage[]>(() => {
-  const intervention = selectedIntervention.value
-  if (!intervention) return [asAssistantMessage(t('chatUi.goalWillContinueQuietly'))]
-  const content = [
-    `# ${intervention.title}`,
-    `**${priorityLabel(priorityForIntervention(intervention))}** · ${intervention.severity}`,
-    intervention.summary,
-    intervention.questions.length > 0
-      ? `## ${t('chatUi.needsDecision')}\n${intervention.questions.map((question, index) => {
-          const options = question.options.length > 0 ? `\n${question.options.map(option => `- ${option}`).join('\n')}` : ''
-          return `${index + 1}. ${question.question}${options}${question.reason ? `\n\n${question.reason}` : ''}`
-        }).join('\n\n')}`
-      : ''
-  ].filter(Boolean).join('\n\n')
-  return [asAssistantMessage(content)]
-})
-
 const adjustMessages = computed<ChatMessage[]>(() => {
   const turns = [...conversations.value]
     .filter(turn => turn.goalId === props.goal?.id)
@@ -514,12 +363,12 @@ const adjustMessages = computed<ChatMessage[]>(() => {
   if (props.streamingAdjust) {
     return [...turns, asUserMessage(props.streamingAdjust.userContent), props.streamingAdjust.message]
   }
-  if (turns.length > 0) return turns
-  return [asAssistantMessage(t('chatUi.quickAdjustDialogIntro'))]
+  if (props.streamingReplan?.goalId === props.goal?.id && props.streamingReplan) return [...turns, props.streamingReplan.message]
+  return turns
 })
 
 const createMessages = computed<ChatMessage[]>(() => {
-  const base = [asAssistantMessage(t('chatUi.createGoalDialogIntro')), ...(props.createConversationHistory || [])]
+  const base = props.createConversationHistory || []
   if (props.streamingCreate) {
     return [...base, asUserMessage(props.streamingCreate.userContent), props.streamingCreate.message]
   }
@@ -528,174 +377,50 @@ const createMessages = computed<ChatMessage[]>(() => {
 
 function sendDialogMessage (text: string): void {
   const goal = props.goal
-  if (activeDialog.value === 'create') {
+  text = text.trim()
+  if (busy.value || !text) return
+  if (!goal) {
     emit('create', text, {
+      ...botSettings(createSettings.value),
       providerId: createProviderId.value || null,
       modelId: createModelId.value || null
     })
-    // Keep the create dialog open: the AI response (and any proposal/confirmation card) streams in here.
     return
   }
-  if (!goal) return
-  if (activeDialog.value === 'adjust') {
-    adjustmentPhase.value = 'clarifying'
-    emit('sendMessage', goal.id, text)
-    return
-  }
+  talk()
   emit('sendMessage', goal.id, text)
 }
 
-function compactMemory (): void {
-  const goal = props.goal
-  if (!goal || memoryCompacting.value) return
-  emit('compactMemory', goal.id)
-}
-
-function readableMemoryText (value: string): string {
-  return value
-    .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/^\s*[-*+]\s+/gm, '')
-    .replace(/^\s*\d+\.\s+/gm, '')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/^>\s?/gm, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-}
-
-function plainMemoryText (value: string): string {
-  return readableMemoryText(value)
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function memoryPreview (memory: LongTermGoalMemoryEntry): string {
-  return plainMemoryText(memory.content) || t('chatUi.noGoalMemoryContent')
-}
-
-function memoryDetailText (memory: LongTermGoalMemoryEntry): string {
-  return readableMemoryText(memory.content) || t('chatUi.noGoalMemoryContent')
-}
-
-function toggleMemoryCard (memory: LongTermGoalMemoryEntry): void {
-  selectedMemoryId.value = selectedMemoryId.value === memory.id ? null : memory.id
-}
-
-function deleteMemory (memory: LongTermGoalMemoryEntry): void {
-  const goal = props.goal
-  if (!goal) return
-  const ok = window.confirm(t('chatUi.deleteGoalMemoryConfirm', { title: memory.title }))
-  if (!ok) return
-  if (selectedMemoryId.value === memory.id) selectedMemoryId.value = null
-  emit('deleteMemory', goal.id, memory.id)
-}
-
-function memoryKindLabel (kind: LongTermGoalMemoryEntry['kind']): string {
-  const keyMap: Record<LongTermGoalMemoryEntry['kind'], string> = {
-    goal_profile: 'chatUi.goalMemoryKindGoalProfile',
-    execution_brief: 'chatUi.goalMemoryKindExecutionBrief',
-    achievement: 'chatUi.goalMemoryKindAchievement',
-    skill: 'chatUi.goalMemoryKindSkill',
-    progress_summary: 'chatUi.goalMemoryKindProgress',
-    daily_review: 'chatUi.goalMemoryKindDailyReview',
-    decision: 'chatUi.goalMemoryKindDecision',
-    blocker: 'chatUi.goalMemoryKindBlocker',
-    plan: 'chatUi.goalMemoryKindPlan',
-    artifact: 'chatUi.goalMemoryKindArtifact'
-  }
-  return t(keyMap[kind])
-}
-
-/** 打开绑定项目弹窗：拉项目列表 + 初始化选中集合为当前绑定。 */
-async function openProjectsDialog (): Promise<void> {
-  if (!props.goal) return
-  selectedProjectIds.value = new Set(props.goal.targetProjectIds || [])
-  activeDialog.value = 'projects'
-  if (availableProjects.value.length === 0) {
-    projectsLoading.value = true
-    try {
-      const list = await window.electronAPI?.listProjects?.()
-      availableProjects.value = (list || []).map((p) => {
-        const record = p as Record<string, unknown>
-        return {
-          id: String(record.id || ''),
-          name: String(record.name || record.id || '')
-        }
-      })
-    } catch {
-      availableProjects.value = []
-    } finally {
-      projectsLoading.value = false
-    }
+async function saveBotSettings (patch: BotSettings): Promise<void> {
+  const current = botSettings(props.goal || createSettings.value)
+  if (JSON.stringify(current) === JSON.stringify(patch)) return
+  if (props.goal) {
+    await props.saveSettings(props.goal, patch)
+  } else {
+    createSettings.value = patch
+    // Regenerate a preview with these exact settings before the user confirms.
+    if (props.pendingCreationConfirm) emit('reviseCreation')
   }
 }
 
-function toggleProjectBinding (projectId: string): void {
-  const next = new Set(selectedProjectIds.value)
-  if (next.has(projectId)) next.delete(projectId)
-  else next.add(projectId)
-  selectedProjectIds.value = next
-}
-
-/** 保存绑定项目到当前 goal。 */
-async function saveProjectBindings (): Promise<void> {
+function finishBot (): void {
   const goal = props.goal
-  if (!goal) return
-  const targetProjectIds = [...selectedProjectIds.value]
-  emit('save-goal', goal, { targetProjectIds })
-  closeDialog()
+  if (!goal || running.value) return
+  if (window.confirm(t('chatUi.bot.completeConfirm', { title: goal.title }))) emit('complete', goal)
 }
 
-/** 打开绑定技能弹窗：拉技能列表 + 初始化选中集合为当前绑定。 */
-async function openSkillsDialog (): Promise<void> {
-  if (!props.goal) return
-  selectedSkillIds.value = new Set(props.goal.selectedSkillIds || [])
-  activeDialog.value = 'skills'
-  if (availableSkills.value.length === 0) {
-    skillsLoading.value = true
-    try {
-      const list = await window.electronAPI?.listSkills?.()
-      availableSkills.value = (list || []).map((s) => ({
-        id: String(s.id || ''),
-        name: String(s.name || s.id || ''),
-        description: typeof s.description === 'string' && s.description ? s.description : undefined
-      }))
-    } catch {
-      availableSkills.value = []
-    } finally {
-      skillsLoading.value = false
-    }
-  }
-}
-
-function toggleSkillBinding (skillId: string): void {
-  const next = new Set(selectedSkillIds.value)
-  if (next.has(skillId)) next.delete(skillId)
-  else next.add(skillId)
-  selectedSkillIds.value = next
-}
-
-/** 保存绑定技能到当前 goal。 */
-async function saveSkillBindings (): Promise<void> {
-  const goal = props.goal
-  if (!goal) return
-  const selectedSkillIdsValue = [...selectedSkillIds.value]
-  emit('save-goal', goal, { selectedSkillIds: selectedSkillIdsValue })
-  closeDialog()
-}
+const canSubmitDecision = computed(() => selectedIntervention.value?.questions.every(question =>
+  selectedAnswers.value[question.id] || customAnswers.value[question.id]?.trim()
+) && !props.streamingReplan)
 
 function startTitleEdit (): void {
   titleDraft.value = props.goal?.title || ''
   editingTitle.value = true
+  void nextTick(() => titleField.value?.select())
 }
 
 function commitTitle (): void {
+  if (!editingTitle.value) return
   const goal = props.goal
   if (!goal) return
   const title = titleDraft.value.trim()
@@ -720,16 +445,13 @@ function saveGoalProvider (providerId: string, modelId?: string): void {
   })
 }
 
-/**
- * ProviderModelDropdown 的单次原子选择事件：一次拿到 providerId + model，
- * 直接保存，避免分别处理两个 update: 事件时的竞态（旧实现第二次保存会用
- * stale currentProviderId 覆盖第一次，导致跨供应商切换失败、UI 不更新）。
- */
-function handleProviderModelSelect (payload: { providerId: string; model: string }): void {
-  saveGoalProvider(payload.providerId, payload.model || undefined)
+function changeModel (providerId: string, modelId: string) {
+  if (running.value && !window.confirm(t('chatUi.bot.interruptRun'))) return
+  saveGoalProvider(providerId, modelId || undefined)
 }
 
 function setCreateProvider (providerId: string): void {
+  if (providerId !== createProviderId.value && props.pendingCreationConfirm) emit('reviseCreation')
   createProviderId.value = providerId
   const provider = providers.value.find(item => item.id === providerId)
   if (!provider?.models.includes(createModelId.value)) {
@@ -738,6 +460,7 @@ function setCreateProvider (providerId: string): void {
 }
 
 function setCreateModel (modelId: string): void {
+  if (modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
   createModelId.value = modelId
 }
 
@@ -768,7 +491,7 @@ function updateCustomAnswer (questionId: string, value: string): void {
 function submitIntervention (): void {
   const goal = props.goal
   const intervention = selectedIntervention.value
-  if (!goal || !intervention) return
+  if (!goal || !intervention || !canSubmitDecision.value) return
   const answers = intervention.questions.map(question => {
     const custom = (customAnswers.value[question.id] || '').trim()
     return {
@@ -781,353 +504,219 @@ function submitIntervention (): void {
   closeDialog()
 }
 
-watch(
-  () => props.snapshot?.changeSets || [],
-  (changeSets) => {
-    const latestDraft = [...changeSets].find(item => item.status === 'draft')
-    if (!latestDraft) return
-    adjustmentPhase.value = 'proposal'
-    adjustmentProposal.value = {
-      title: props.goal?.title || '',
-      objective: props.goal?.objective || '',
-      summary: latestDraft.summary,
-      before: latestDraft.before,
-      after: latestDraft.after,
-      questions: []
-    }
-  },
-  { immediate: true }
-)
-
-// Close the create dialog once a real goal has been opened (confirm-creation succeeded). The dialog
-// is opened from the empty state (goal === null), so a goal appearing means creation completed.
-// Cancel/adjust keep goal null, so the dialog stays open for another attempt.
-watch(
-  () => props.goal?.id ?? null,
-  (goalId, prevId) => {
-    if (goalId && !prevId && activeDialog.value === 'create') {
-      closeDialog()
-    }
-  }
-)
-
-// Sidebar "new goal" mounts this panel with goal === null and autoOpenCreate set;
-// go straight to the create dialog instead of showing the empty state first.
-watch(
-  () => props.autoOpenCreate === true && !props.goal,
-  (shouldOpen) => {
-    if (shouldOpen && activeDialog.value !== 'create') openCreateDialog()
-  },
-  { immediate: true }
-)
+watch(() => props.autoOpenCreate && !props.goal, active => {
+  if (active) void nextTick(() => composer.value?.focus())
+}, { immediate: true })
 </script>
 
 <template>
-  <section class="goal-panel">
-    <div v-if="!goal" class="goal-empty">
-      <h2>{{ $t('chatUi.longTermGoals') }}</h2>
-      <p>{{ $t('chatUi.longTermGoalEmptyDetail') }}</p>
-      <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="openCreateDialog">{{ $t('chatUi.newLongTermGoal') }}</UiButton>
-    </div>
-
-    <template v-else>
-      <header class="goal-titlebar">
-        <div class="goal-title-main">
-          <div class="goal-kicker">
-            <span class="goal-status-dot" :class="{ waiting: goal.openInterventions.length > 0, running: goal.lastRunStatus === 'running', paused: goal.status === 'paused' }"></span>
-            <span>{{ statusLabel(goal) }}</span>
-            <span>{{ $t('chatUi.nextRun') }} {{ formatTime(goal.nextRunAt) }}</span>
-            <span>{{ $t('chatUi.nextReview') }} {{ formatTime(goal.nextReviewAt) }}</span>
-          </div>
-          <div class="goal-title-row">
-            <UiInput as-child v-if="editingTitle"><input
-
-              v-model="titleDraft"
-              class="goal-title-input"
-              type="text"
-              @keydown.enter.prevent="commitTitle"
-              @keydown.escape.prevent="editingTitle = false; titleDraft = goal.title"
-              @blur="commitTitle"
-            ></UiInput>
-            <h1 v-else>{{ goal.title }}</h1>
-            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-icon-btn" :title="$t('chatUi.editGoalTitle')" @click="startTitleEdit"><UiIcon name="pencil" /></UiButton>
-          </div>
-        </div>
-        <div class="goal-actions">
-          <ProviderModelDropdown
-            v-if="providers.length > 0"
-            :providers="providers"
-            :active-provider-id="currentProviderId"
-            :selected-model="currentModelId"
-            :title="$t('chatUi.executionProvider')"
-            @select="handleProviderModelSelect"
-          />
-          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="activeDialog = 'adjust'">{{ $t('chatUi.quickAdjustGoal') }}</UiButton>
-          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="activeDialog = 'memory'">{{ $t('chatUi.goalMemory') }}</UiButton>
-          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="openProjectsDialog()">{{ $t('chatUi.bindProjects') }}<span v-if="(goal.targetProjectIds || []).length" class="goal-btn-badge">{{ (goal.targetProjectIds || []).length }}</span></UiButton>
-          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="openSkillsDialog()">{{ $t('chatUi.bindSkills') }}<span v-if="(goal.selectedSkillIds || []).length" class="goal-btn-badge">{{ (goal.selectedSkillIds || []).length }}</span></UiButton>
-          <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="emit('runNow', goal.id)">{{ $t('chatUi.runNowOnce') }}</UiButton>
-          <UiButton variant="ghost" size="sm" v-if="goal.status === 'paused'" type="button" class="goal-ghost-btn" @click="emit('resume', goal)">{{ $t('chatUi.resumeContinuousGoal') }}</UiButton>
-          <UiButton variant="ghost" size="sm" v-else type="button" class="goal-ghost-btn" @click="emit('pause', goal)">{{ $t('chatUi.pauseGoal') }}</UiButton>
-          <UiButton variant="destructive" size="sm" type="button" class="goal-danger-btn" @click="confirmDeleteGoal">{{ $t('chatUi.deleteLongTermGoal') }}</UiButton>
-        </div>
-      </header>
-
-      <main class="goal-content">
-        <section class="goal-overview-grid">
-          <UiButton variant="ghost" size="row" type="button" class="goal-summary-card" @click="activeDialog = 'report'">
-            <div class="goal-section-head">
-              <h2>{{ $t('chatUi.latestTaskReport') }}</h2>
-              <span>{{ $t('chatUi.openFullMarkdown') }}</span>
-            </div>
-            <p>{{ reportPreview }}</p>
+  <section ref="root" class="bot-desk" @keydown.esc="compact && detailsOpen && toggleDetails()">
+    <header class="desk-bar" :inert="compact && detailsOpen">
+      <div class="bot-badge" aria-hidden="true"><UiIcon name="bot" /></div>
+      <UiInput v-if="editingTitle && goal" as-child>
+        <input ref="titleField" v-model="titleDraft" class="rename" :aria-label="t('chatUi.editGoalTitle')"
+          @keydown.enter="!$event.isComposing && commitTitle()" @keydown.esc="editingTitle = false" @blur="commitTitle">
+      </UiInput>
+      <h1 v-else-if="goal">
+        <UiButton type="button" size="inline" variant="ghost" class="title" :title="goal.title + ' · ' + t('chatUi.editGoalTitle')" @click="startTitleEdit">
+          <span>{{ goal.title }}</span><UiIcon name="pencil" />
+        </UiButton>
+      </h1>
+      <h1 v-else>{{ t('chatUi.newLongTermGoal') }}</h1>
+      <span v-if="goal" role="status" class="status" :class="statusTone" :title="statusLabel(goal)">
+        <i></i><span>{{ statusLabel(goal) }}</span>
+      </span>
+      <div class="desk-actions">
+        <template v-if="goal">
+          <UiButton v-if="pages.length" type="button" size="sm" variant="secondary" data-testid="bot-pages-open"
+            :title="t('chatUi.botPages.open')" :aria-label="t('chatUi.botPages.open')" @click="openPages">
+            <UiIcon name="globe" /><span>{{ t('chatUi.botPages.open') }}</span>
           </UiButton>
-
-          <section class="goal-summary-card goal-next-card">
-            <div class="goal-section-head">
-              <h2>{{ $t('chatUi.nextTaskQueue') }}</h2>
-              <span>{{ nextTasks.length }}</span>
-            </div>
-            <ol v-if="nextTasks.length > 0" class="goal-next-list">
-              <li v-for="task in nextTasks" :key="task.id">
-                <span>{{ task.title }}</span>
-                <small>{{ task.reason || task.priority }}</small>
-              </li>
-            </ol>
-            <p v-else class="goal-muted">{{ $t('chatUi.noNextTasks') }}</p>
-          </section>
-
-          <section class="goal-summary-card goal-needs-card">
-            <div class="goal-section-head">
-              <h2>{{ $t('chatUi.needsYou') }}</h2>
-              <span>{{ openInterventions.length }}</span>
-            </div>
-            <div v-if="openInterventions.length > 0" class="goal-intervention-list">
-              <UiButton variant="ghost" size="row"
-                v-for="intervention in openInterventions"
-                :key="intervention.id"
-                type="button"
-                :class="['goal-intervention-item', `priority-${priorityForIntervention(intervention)}`]"
-                @click="openInterventionDialog(intervention.id)"
-              >
-                <strong>{{ intervention.title }}</strong>
-                <span>{{ priorityLabel(priorityForIntervention(intervention)) }} · {{ intervention.summary }}</span>
+          <UiButton v-if="goal.status === 'active' && !openInterventions.length && !running" type="button" size="sm" class="run"
+            data-bot-run :disabled="!runnable" :aria-label="t('chatUi.runNow')" :title="t('chatUi.runNow')" @click="emit('runNow', goal.id)">
+            <UiIcon :name="loading ? 'hourglass' : 'play'" /><span>{{ t('chatUi.runNow') }}</span>
+          </UiButton>
+          <UiButton v-if="goal.status === 'active'" type="button" size="icon-sm" variant="ghost" data-bot-pause
+            :aria-label="t('chatUi.pauseGoal')" :title="t('chatUi.pauseGoal')" @click="emit('pause', goal)">
+            <UiIcon name="pause" />
+          </UiButton>
+          <UiButton v-else type="button" size="sm" data-bot-resume :aria-label="t('chatUi.resumeGoal')" :title="t('chatUi.resumeGoal')" @click="emit('resume', goal)">
+            <UiIcon name="play" /><span>{{ t('chatUi.resumeGoal') }}</span>
+          </UiButton>
+        </template>
+        <UiButton type="button" size="icon-sm" variant="ghost" data-bot-settings :disabled="!goal && busy"
+          :aria-label="t('chatUi.bot.settings')" :title="t('chatUi.bot.settings')" @click="settingsOpen = true">
+          <UiIcon name="settings" />
+        </UiButton>
+        <template v-if="goal">
+          <UiPopover v-model:open="menuOpen">
+            <UiPopoverTrigger as-child>
+              <UiButton type="button" variant="ghost" size="icon-sm" data-bot-more :aria-label="t('chatUi.botDesk.more')" :title="t('chatUi.botDesk.more')">
+                <UiIcon name="more" />
               </UiButton>
-            </div>
-            <p v-else class="goal-muted">{{ $t('chatUi.noNeedToAct') }}</p>
-          </section>
-        </section>
+            </UiPopoverTrigger>
+            <UiPopoverContent class="bot-menu" align="end" @close-auto-focus="editingTitle && $event.preventDefault()" @click="menuOpen = false">
+              <UiButton size="row" variant="ghost" @click="startTitleEdit"><UiIcon name="pencil" />{{ t('chatUi.editGoalTitle') }}</UiButton>
+              <UiButton size="row" variant="ghost" @click="activeDialog = 'memory'"><UiIcon name="brain" />{{ t('chatUi.goalMemory') }}</UiButton>
+              <UiButton v-if="goal.status === 'active' || goal.status === 'paused'" variant="ghost" size="row" :disabled="running || loading" @click="finishBot"><UiIcon name="check" />{{ t('chatUi.bot.finish') }}</UiButton>
+              <UiButton v-if="goal.status === 'completed'" variant="ghost" size="row" @click="emit('archive', goal)"><UiIcon name="box" />{{ t('chatUi.archiveGoal') }}</UiButton>
+              <UiButton variant="ghost" class="delete" size="row" @click="confirmDeleteGoal"><UiIcon name="trash" />{{ t('chatUi.deleteLongTermGoal') }}</UiButton>
+            </UiPopoverContent>
+          </UiPopover>
+          <span class="separator"></span>
+          <UiButton type="button" size="icon-sm" variant="ghost" data-bot-details :aria-expanded="detailsVisible"
+            :aria-label="t('chatUi.botDesk.details')" :title="t('chatUi.botDesk.details')" @click="toggleDetails">
+            <UiIcon name="panel-right" />
+          </UiButton>
+        </template>
+      </div>
+    </header>
 
-        <div class="goal-activity-row">
-        <section class="goal-card goal-activity-main">
-          <div class="goal-section-head goal-activity-head">
-            <div>
-              <h2>{{ $t('chatUi.goalActivity') }}</h2>
-              <span>{{ filteredRuns.length }} / {{ runs.length }}</span>
-            </div>
-            <div class="goal-activity-tools">
-              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" @click="runDateFilter = ''">{{ $t('chatUi.activityFilterAll') }}</UiButton>
-              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" @click="runDateFilter = todayKey()">{{ $t('chatUi.activityFilterToday') }}</UiButton>
-              <UiInput as-child><input
-                v-model="runDateFilter"
-                class="goal-date-input"
-                type="date"
-                :list="allDateKeys.length > 0 ? 'goal-activity-dates' : undefined"
-              ></UiInput>
-              <datalist id="goal-activity-dates">
-                <option v-for="date in allDateKeys" :key="date" :value="date" />
-              </datalist>
-            </div>
+    <div class="desk-body" :class="{ fresh }">
+      <main :key="goal?.id || 'create'" :inert="compact && detailsOpen">
+        <template v-if="goal">
+          <div class="nav">
+            <UiButton size="inline" variant="ghost" data-bot-activity :aria-pressed="view === 'activity'" @click="view = 'activity'">
+              <UiIcon name="list-tree" />{{ t('chatUi.botDesk.activity') }}
+            </UiButton>
+            <UiButton size="inline" variant="ghost" data-bot-chat :aria-pressed="view === 'chat'" @click="talk">
+              <UiIcon name="message" />{{ t('chatUi.botDesk.chat') }}
+              <i v-if="busy || draftChangeSets.length"></i>
+            </UiButton>
+            <span v-if="goal.status === 'active' && !openInterventions.length && goal.nextRunAt && !running" class="wake" :title="formatTime(goal.nextRunAt)">
+              <UiIcon name="clock" />{{ t('chatUi.botDesk.wake', { time: wakeTime(goal.nextRunAt) }) }}
+            </span>
           </div>
-          <div v-if="runs.length === 0" class="goal-muted">{{ $t('chatUi.noGoalActivity') }}</div>
-          <div v-else-if="filteredRuns.length === 0" class="goal-muted">{{ $t('chatUi.noGoalActivityForDate') }}</div>
-          <div v-else class="goal-activity-list">
-            <UiButton variant="ghost" size="row"
-              v-for="run in pagedRuns"
-              :key="run.id"
-              type="button"
-              :class="{ running: run.status === 'running', failed: run.status === 'failed' }"
-              @click="openRun(run.id)"
-            >
-              <time>{{ formatTime(run.startedAt) }}</time>
-              <strong>{{ runTitle(run) }}</strong>
-              <span>{{ runSummary(run) }}</span>
+          <div v-if="openInterventions.length || streamingReplan" class="decisions">
+            <p v-if="streamingReplan" role="status">{{ t('chatUi.botDesk.replanning') }}</p>
+            <template v-else>
+              <UiButton v-for="item in openInterventions" :key="item.id" variant="ghost" size="row" class="decision" @click="openInterventionDialog(item.id)">
+                <UiIcon name="alert" /><span><strong>{{ item.title }}</strong><small>{{ item.summary }}</small></span>
+                <b>{{ t('chatUi.botDesk.answer') }}</b><UiIcon name="chevron-right" />
+              </UiButton>
+            </template>
+          </div>
+        </template>
+        <div v-if="goal" v-show="view === 'activity'" class="activity-scroll">
+          <div class="column">
+            <section class="mission">
+              <div class="eyebrow">
+                <span>{{ t(goal.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
+                <span v-if="phase">{{ phase }}</span>
+              </div>
+              <h2>{{ goal.objective }}</h2>
+            </section>
+            <BotActivityFeed :goal="goal" :runs="runs" :reviews="reviews" :running="running || !!loading" @report="openRun" />
+          </div>
+        </div>
+        <div v-if="fresh" class="welcome column">
+          <div class="welcome-mark"><UiIcon name="bot" /></div>
+          <h2>{{ t('chatUi.botDesk.createTitle') }}</h2>
+          <p>{{ t('chatUi.botDesk.createIntro') }}</p>
+        </div>
+        <div v-else-if="!goal || view === 'chat'" class="chat">
+          <MessageList v-if="!goal || adjustMessages.length" :messages="goal ? adjustMessages : createMessages"
+            :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" assistant-name="Bot" />
+          <div v-else class="empty-chat column">
+            <UiIcon name="message" />
+            <h2>{{ t('chatUi.quickAdjustGoal') }}</h2>
+            <p>{{ t('chatUi.botDesk.chatIntro') }}</p>
+          </div>
+        </div>
+        <div v-if="error" class="failure column" role="alert">{{ error }}</div>
+        <slot v-if="!activeDialog" name="attention" />
+        <div v-if="goal && draftChangeSets.length && !busy" class="changes column">
+          <article v-for="change in draftChangeSets" :key="change.id">
+            <strong>{{ t('chatUi.changePreview') }}</strong>
+            <p>{{ change.summary }}</p>
+            <small v-if="running">{{ t('chatUi.bot.interruptRun') }}</small>
+            <UiButton size="sm" @click="emit('applyChangeSet', change.id)">{{ t('chatUi.applyChange') }}</UiButton>
+            <UiButton variant="ghost" size="sm" @click="emit('cancelChangeSet', change.id)">{{ t('common.cancel') }}</UiButton>
+          </article>
+        </div>
+        <GoalCreationConfirmCard v-if="!goal && pendingCreationConfirm" :busy="confirmingCreation"
+          :settings="createSettings" :proposal="pendingCreationConfirm.proposal"
+          @confirm="emit('confirmCreation', pendingCreationConfirm!.changeSet.id)"
+          @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
+          @adjust="emit('reviseCreation'); composer?.focus()" />
+        <div class="compose-area column">
+          <BotComposer ref="composer" :busy="busy" :creating="fresh" @send="sendDialogMessage">
+            <template v-if="!goal">
+              <ProviderModelDropdown v-if="providers.length" :providers="providers"
+                :active-provider-id="createProviderId" :selected-model="createModelId" :disabled="busy"
+                :title="t('chatUi.executionProvider')" @select="setCreateProvider($event.providerId); setCreateModel($event.model)" />
+              <UiButton size="xs" variant="ghost" class="policy-button" :disabled="busy" :title="t('chatUi.bot.settings')" :aria-label="t('chatUi.bot.settings')" @click="settingsOpen = true">
+                <UiIcon name="settings" /><span>{{ t(createSettings.completionPolicy === 'until_verified' ? 'chatUi.bot.until_verified' : 'chatUi.bot.continuous') }}</span>
+              </UiButton>
+            </template>
+            <UiButton v-else variant="ghost" size="xs" class="capabilities" @click="settingsOpen = true">
+              <UiIcon name="plug" /><span>{{ enabledTools || t('chatUi.bot.tools') }}</span>
+            </UiButton>
+          </BotComposer>
+          <div v-if="fresh" class="samples">
+            <UiButton v-for="sample in promptSamples" :key="sample.id" variant="ghost" size="sm" type="button" @click="composer?.focus(t('chatUi.botDesk.' + sample.id + 'Seed'))">
+              <UiIcon :name="sample.icon" />{{ t('chatUi.botDesk.' + sample.id) }}
             </UiButton>
           </div>
-          <div v-if="filteredRuns.length > RUN_PAGE_SIZE" class="goal-pagination">
-            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" :disabled="runPage <= 1" @click="runPage -= 1">{{ $t('chatUi.previousPage') }}</UiButton>
-            <span>{{ runPage }} / {{ runPageCount }}</span>
-            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn compact" :disabled="runPage >= runPageCount" @click="runPage += 1">{{ $t('chatUi.nextPage') }}</UiButton>
-          </div>
-        </section>
-
-        <aside class="goal-upcoming">
-          <div class="goal-section-head">
-            <h2>{{ $t('chatUi.upcoming24h') }}</h2>
-            <span>{{ upcoming24h.length }}</span>
-          </div>
-          <div v-if="streamingReplan && streamingReplan.goalId === goal.id" class="goal-upcoming-replan">{{ $t('chatUi.replanning') }}</div>
-          <div v-if="upcoming24h.length === 0" class="goal-muted">{{ $t('chatUi.noUpcomingSchedule') }}</div>
-          <ol v-else class="goal-upcoming-list">
-            <li v-for="slot in upcoming24h" :key="slot.id" :class="{ derived: slot.source === 'task' }">
-              <time>{{ formatSlotTime(slot.at) }}</time>
-              <strong>{{ slot.title }}</strong>
-              <small v-if="slot.reason">{{ slot.reason }}</small>
-            </li>
-          </ol>
-        </aside>
+          <p v-if="!goal" class="runtime"><span v-if="enabledTools">{{ enabledTools }} · </span>{{ t(createSettings.keepAppOpen ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
         </div>
-
-        <section v-if="draftChangeSets.length > 0" class="goal-card">
-          <div class="goal-section-head">
-            <h2>{{ $t('chatUi.changePreview') }}</h2>
-            <span>{{ draftChangeSets.length }}</span>
-          </div>
-          <article v-for="change in draftChangeSets" :key="change.id" class="goal-change">
-            <p>{{ change.summary }}</p>
-            <div>
-              <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="emit('applyChangeSet', change.id)">{{ $t('chatUi.applyChange') }}</UiButton>
-              <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="emit('cancelChangeSet', change.id)">{{ $t('common.cancel') }}</UiButton>
-            </div>
-          </article>
-        </section>
       </main>
 
-      <GoalConversationDialog
-        :open="activeDialog === 'report'"
-        :title="$t('chatUi.latestTaskReport')"
-        :subtitle="goal.title"
-        :messages="reportMessages"
-        @close="closeDialog"
-      />
+      <div v-if="goal && compact && detailsOpen" class="scrim" aria-hidden="true" @click="toggleDetails"></div>
+      <aside v-if="goal && detailsVisible" ref="rail" :key="goal.id" :class="{ drawer: compact }" tabindex="-1" :aria-label="t('chatUi.botDesk.details')">
+        <div v-if="compact" class="drawer-head">
+          <strong>{{ t('chatUi.botDesk.details') }}</strong>
+          <UiButton size="icon-sm" variant="ghost" :aria-label="t('common.close')" @click="toggleDetails"><UiIcon name="x" /></UiButton>
+        </div>
+        <BotMissionRail :goal="goal" :runs="runs" :review="latestReview" :providers="providers" :active-provider-id="currentProviderId"
+          :selected-model="currentModelId" @report="openRun" @select-model="changeModel" @adjust="talk" @settings="settingsOpen = true" @memory="activeDialog = 'memory'" />
+        <p class="runtime">{{ t(goal.keepAppOpen && goal.status === 'active' ? 'chatUi.bot.runningInTray' : 'chatUi.bot.runtimeHint') }}</p>
+      </aside>
+    </div>
 
-      <GoalConversationDialog
-        :open="activeDialog === 'run'"
-        :title="activeRun ? runTitle(activeRun) : $t('chatUi.goalActivity')"
-        :subtitle="activeRun ? formatTime(activeRun.startedAt) : goal.title"
-        :messages="runMessages"
-        @close="closeDialog"
-      />
-
-      <GoalConversationDialog
-        :open="activeDialog === 'memory'"
-        :title="$t('chatUi.goalMemory')"
-        :subtitle="goal.title"
-        :messages="[]"
+    <template v-if="goal">
+      <BotRunReport
+        v-if="activeDialog === 'run' && activeRun"
+        :key="activeRun.id"
+        :run="activeRun"
+        :review="activeReview"
+        :bot-title="goal.title"
+        @open-link="emit('open-link', $event)"
+        @open-file-path="emit('open-file-path', $event)"
         @close="closeDialog"
       >
-        <template #header-actions>
-          <UiButton variant="ghost" size="sm"
-            type="button"
-            class="goal-ghost-btn compact goal-memory-compact-btn"
-            :disabled="memoryCompacting"
-            @click="compactMemory"
-          >
-            {{ memoryCompacting ? $t('chatUi.goalMemoryCompacting') : $t('chatUi.compactGoalMemory') }}
-          </UiButton>
-        </template>
-        <template #messages>
-          <div class="goal-memory-panel">
-            <div v-if="activeMemoryCompaction" class="goal-memory-compacting">
-              <section
-                class="goal-memory-progress-card"
-                :class="`is-${activeMemoryCompaction.status}`"
-                role="status"
-              >
-                <div class="goal-memory-progress-head">
-                  <strong>{{ activeMemoryCompaction.stage }}</strong>
-                  <span>{{ memoryProgressLabel }}</span>
-                </div>
-                <div class="goal-memory-progress-track" aria-hidden="true">
-                  <span :style="{ width: `${memoryProgressPercent}%` }"></span>
-                </div>
-                <p>{{ activeMemoryCompaction.error || activeMemoryCompaction.detail || $t('chatUi.goalMemoryCompactingDetail') }}</p>
-              </section>
-            </div>
-            <div v-else-if="visibleMemoryCards.length === 0" class="goal-memory-empty">
-              {{ $t('chatUi.noGoalMemory') }}
-            </div>
-            <div v-else class="goal-memory-grid">
-              <article
-                v-for="memory in visibleMemoryCards"
-                :key="memory.id"
-                class="goal-memory-card"
-                :class="{ 'is-expanded': selectedMemoryId === memory.id }"
-                role="button"
-                tabindex="0"
-                :aria-expanded="selectedMemoryId === memory.id"
-                @click="toggleMemoryCard(memory)"
-                @keydown.enter.prevent="toggleMemoryCard(memory)"
-                @keydown.space.prevent="toggleMemoryCard(memory)"
-              >
-                <header>
-                  <span>{{ memoryKindLabel(memory.kind) }}</span>
-                  <strong>{{ memory.importance.toFixed(2) }}</strong>
-                </header>
-                <h3>{{ memory.title }}</h3>
-                <p v-if="selectedMemoryId !== memory.id">{{ memoryPreview(memory) }}</p>
-                <pre v-else class="goal-memory-card-full">{{ memoryDetailText(memory) }}</pre>
-                <footer>
-                  <span>{{ formatTime(memory.updatedAt) }}</span>
-                  <UiButton variant="destructive" size="sm"
-                    type="button"
-                    class="goal-memory-delete-btn"
-                    @click.stop="deleteMemory(memory)"
-                    @keydown.enter.stop
-                    @keydown.space.stop
-                  >
-                    {{ $t('common.delete') }}
-                  </UiButton>
-                </footer>
-              </article>
-            </div>
-          </div>
-        </template>
-      </GoalConversationDialog>
+        <slot name="attention" />
+      </BotRunReport>
 
-      <GoalConversationDialog
-        :open="activeDialog === 'adjust'"
-        :title="$t('chatUi.quickAdjustGoal')"
-        :subtitle="goal.title"
-        :messages="adjustMessages"
-        :is-loading="!!streamingAdjust"
-        allow-input
-        :providers="providers"
-        :active-provider-id="currentProviderId"
-        :selected-model="currentModelId"
-        :available-agents="availableAgents"
-        :selected-agent-id="selectedAgentId"
-        @send="sendDialogMessage"
-        @select="handleProviderModelSelect"
-        @update:selected-agent-id="(id) => emit('update:selected-agent-id', id)"
-        @close="closeDialog"
-      />
-
-      <GoalConversationDialog
-        :open="activeDialog === 'intervention'"
-        :title="$t('chatUi.needsYou')"
-        :subtitle="goal.title"
-        :messages="interventionMessages"
-        allow-input
-        :providers="providers"
-        :active-provider-id="currentProviderId"
-        :selected-model="currentModelId"
-        :available-agents="availableAgents"
-        :selected-agent-id="selectedAgentId"
-        @send="sendDialogMessage"
-        @select="handleProviderModelSelect"
-        @update:selected-agent-id="(id) => emit('update:selected-agent-id', id)"
+      <BotMemoryDialog
+        v-if="activeDialog === 'memory'"
+        :key="goal.id"
+        :bot-title="goal.title"
+        :memories="memories"
+        :stats="memoryStats"
+        :compaction="activeMemoryCompaction"
+        @compact="emit('compactMemory', goal.id)"
+        @delete="emit('deleteMemory', goal.id, $event)"
         @close="closeDialog"
       >
+        <slot name="attention" />
+      </BotMemoryDialog>
+
+      <GoalConversationDialog compact :open="activeDialog === 'intervention'"
+        :title="t('chatUi.longTermGoalNeedsInput')" :messages="[]" @close="closeDialog">
+        <template #messages><span></span></template>
+        <slot name="attention" />
         <div v-if="selectedIntervention" class="goal-decision-panel">
+          <h3>{{ selectedIntervention.title }}</h3>
+          <p>{{ selectedIntervention.summary }}</p>
           <div v-for="question in selectedIntervention.questions" :key="question.id" class="goal-question">
-            <strong>{{ question.question }}</strong>
+            <strong>{{ question.question }}</strong><small v-if="question.reason">{{ question.reason }}</small>
             <div>
               <UiButton variant="secondary" size="sm"
                 v-for="option in question.options"
                 :key="option"
                 type="button"
-                :class="{ active: selectedAnswers[question.id] === option }"
+                :aria-pressed="selectedAnswers[question.id] === option" :class="{ active: selectedAnswers[question.id] === option }"
                 @click="chooseAnswer(question.id, option)"
               >
                 {{ option }}
@@ -1140,845 +729,131 @@ watch(
               @input="updateCustomAnswer(question.id, ($event.target as HTMLInputElement).value)"
             ></UiInput>
           </div>
-          <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="submitIntervention">{{ $t('chatUi.submitDecision') }}</UiButton>
+          <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" :disabled="!canSubmitDecision" @click="submitIntervention">{{ $t('chatUi.submitDecision') }}</UiButton>
         </div>
       </GoalConversationDialog>
     </template>
-
-    <!-- Bind projects dialog (multi-select) -->
-    <Teleport to="body">
-      <UiDialogFrame :escape-dismiss="false" :open="Boolean(activeDialog === 'projects')" @close="closeDialog"><template #title v-if="activeDialog === 'projects'">{{ $t('chatUi.bindProjects') }}</template><div v-if="activeDialog === 'projects'" class="goal-dialog-backdrop" @click.self="closeDialog">
-        <UiDialogSurface><section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
-          <header class="goal-dialog-head">
-            <div>
-              <h2>{{ $t('chatUi.bindProjects') }}</h2>
-              <p>{{ $t('chatUi.bindProjectsHint') }}</p>
-            </div>
-            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-dialog-close" @click="closeDialog">×</UiButton>
-          </header>
-          <div class="goal-projects-list">
-            <div v-if="projectsLoading" class="goal-projects-empty">{{ $t('common.loading') }}</div>
-            <div v-else-if="availableProjects.length === 0" class="goal-projects-empty">{{ $t('chatUi.noProjectsToBind') }}</div>
-            <label
-              v-for="p in availableProjects"
-              :key="p.id"
-              class="goal-project-item"
-              :class="{ active: selectedProjectIds.has(p.id) }"
-            >
-              <UiCheckbox as-child><input
-                type="checkbox"
-                :checked="selectedProjectIds.has(p.id)"
-                @change="toggleProjectBinding(p.id)"
-              ></UiCheckbox>
-              <span class="goal-project-name">{{ p.name }}</span>
-              <span class="goal-project-id">{{ p.id }}</span>
-            </label>
-          </div>
-          <footer class="goal-projects-foot">
-            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</UiButton>
-            <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="saveProjectBindings">{{ $t('common.save') }}</UiButton>
-          </footer>
-        </section></UiDialogSurface>
-      </div></UiDialogFrame>
-    </Teleport>
-
-    <!-- Bind skills dialog (multi-select) -->
-    <Teleport to="body">
-      <UiDialogFrame :escape-dismiss="false" :open="Boolean(activeDialog === 'skills')" @close="closeDialog"><template #title v-if="activeDialog === 'skills'">{{ $t('chatUi.bindSkills') }}</template><div v-if="activeDialog === 'skills'" class="goal-dialog-backdrop" @click.self="closeDialog">
-        <UiDialogSurface><section class="goal-dialog goal-projects-dialog" role="dialog" aria-modal="true">
-          <header class="goal-dialog-head">
-            <div>
-              <h2>{{ $t('chatUi.bindSkills') }}</h2>
-              <p>{{ $t('chatUi.bindSkillsHint') }}</p>
-            </div>
-            <UiButton variant="ghost" size="icon-sm" type="button" class="goal-dialog-close" @click="closeDialog">×</UiButton>
-          </header>
-          <div class="goal-projects-list">
-            <div v-if="skillsLoading" class="goal-projects-empty">{{ $t('common.loading') }}</div>
-            <div v-else-if="availableSkills.length === 0" class="goal-projects-empty">{{ $t('chatUi.noSkillsToBind') }}</div>
-            <label
-              v-for="s in availableSkills"
-              :key="s.id"
-              class="goal-project-item"
-              :class="{ active: selectedSkillIds.has(s.id) }"
-            >
-              <UiCheckbox as-child><input
-                type="checkbox"
-                :checked="selectedSkillIds.has(s.id)"
-                @change="toggleSkillBinding(s.id)"
-              ></UiCheckbox>
-              <span class="goal-project-name">{{ s.name }}</span>
-              <span v-if="s.description" class="goal-project-id">{{ s.description }}</span>
-            </label>
-          </div>
-          <footer class="goal-projects-foot">
-            <UiButton variant="ghost" size="sm" type="button" class="goal-ghost-btn" @click="closeDialog">{{ $t('common.cancel') }}</UiButton>
-            <UiButton variant="default" size="sm" type="button" class="goal-primary-btn" @click="saveSkillBindings">{{ $t('common.save') }}</UiButton>
-          </footer>
-        </section></UiDialogSurface>
-      </div></UiDialogFrame>
-    </Teleport>
-
-    <GoalConversationDialog
-      :open="activeDialog === 'create'"
-      :title="$t('chatUi.newLongTermGoal')"
-      :messages="createMessages"
-      :is-loading="!!streamingCreate"
-      allow-input
-      :providers="providers"
-      :active-provider-id="createProviderId"
-      :selected-model="createModelId"
-      :available-agents="availableAgents"
-      :selected-agent-id="selectedAgentId"
-      @send="sendDialogMessage"
-      @update:active-provider-id="setCreateProvider"
-      @update:selected-model="setCreateModel"
-      @update:selected-agent-id="(id) => emit('update:selected-agent-id', id)"
-      @close="closeDialog"
-    >
-      <GoalCreationConfirmCard
-        v-if="pendingCreationConfirm"
-        :proposal="pendingCreationConfirm.proposal"
-        @confirm="emit('confirmCreation', pendingCreationConfirm!.changeSet.id)"
-        @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
-        @adjust="emit('resetCreation')"
-      />
-    </GoalConversationDialog>
+    <BotSettingsDialog v-if="settingsOpen" :value="goal || createSettings" :running="running"
+      :save="saveBotSettings" @close="settingsOpen = false" />
   </section>
 </template>
 
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.goal-panel {
-  height: 100%;
-  min-height: 0;
-  overflow: hidden;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  padding: 18px;
-  @apply [background:var(--app-chat-canvas)] text-foreground;
-}
-
-.goal-empty {
-  min-height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  flex-direction: column;
-  @apply text-center;
-}
-
-.goal-titlebar,
-.goal-content {
-  width: 100%;
-  max-width: 1320px;
-  margin: 0 auto;
-}
-
-.goal-titlebar {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.goal-title-main {
-  min-width: 0;
-}
-
-.goal-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-top: 6px;
-}
-
-.goal-title-row h1 {
-  min-width: 0;
-  margin: 0;
-  @apply text-ui-dialog;
-  letter-spacing: normal;
-  overflow-wrap: anywhere;
-}
-
-.goal-title-input {
-  width: min(560px, 100%);
-}
-
-.goal-kicker,
-.goal-section-head span,
-.goal-muted,
-.goal-next-list small,
-.goal-activity-list time,
-.goal-pagination {
-  @apply text-muted-foreground text-ui-caption;
-}
-
-.goal-next-list small {
-  @apply text-ui-caption;
-  line-height: 1.25;
-}
-
-.goal-kicker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.goal-status-dot {
-  width: 8px;
-  height: 8px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: #16a34a;
-}
-
-.goal-status-dot.waiting {
-  background: #f59e0b;
-}
-
-.goal-status-dot.running {
-  background: #2563eb;
-}
-
-.goal-status-dot.paused {
-  background: #94a3b8;
-}
-
-.goal-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.goal-content {
-  margin-top: 16px;
-  display: grid;
-  flex: 1 1 auto;
-  min-height: 0;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  overflow: hidden;
-}
-
-.goal-overview-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  align-items: stretch;
-}
-
-.goal-summary-card,
-.goal-card {
-  min-width: 0;
-  padding: 10px;
-}
-
-.goal-summary-card {
-  height: 148px;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-button.goal-summary-card {
-  @apply cursor-pointer;
-}
-
-.goal-summary-card p,
-.goal-change p {
-  margin: 0;
-  @apply text-muted-foreground;
-  line-height: 1.42;
-  flex: 1;
-  display: -webkit-box;
-  -webkit-line-clamp: 6;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  @apply text-ui-caption;
-}
-
-.goal-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-}
-
-.goal-section-head h2 {
-  margin: 0;
-  @apply text-ui-body;
-  letter-spacing: normal;
-}
-
-.goal-next-list {
-  margin: 0;
-  padding-left: 16px;
-  overflow: auto;
-  min-height: 0;
-  max-height: 98px;
-}
-
-.goal-next-list li {
-  margin: 3px 0;
-}
-
-.goal-next-list span {
-  display: block;
-  @apply text-ui-caption;
-  line-height: 1.35;
-}
-
-.goal-intervention-list {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  overflow: auto;
-  min-height: 0;
-  max-height: 98px;
-}
-
-.goal-intervention-item {
-  border-left-width: 4px;
-  padding: 6px 8px;
-  @apply cursor-pointer;
-}
-
-.goal-intervention-item strong,
-.goal-intervention-item span {
-  display: block;
-  min-width: 0;
-}
-
-.goal-intervention-item span {
-  margin-top: 3px;
-  @apply text-muted-foreground text-ui-caption;
-  line-height: 1.3;
-}
-
-.goal-intervention-item strong {
-  @apply text-ui-caption;
-  line-height: 1.3;
-}
-
-.goal-intervention-item.priority-urgent {
-  border-left-color: #dc2626;
-}
-
-.goal-intervention-item.priority-high {
-  border-left-color: #f59e0b;
-}
-
-.goal-intervention-item.priority-medium {
-  border-left-color: #2563eb;
-}
-
-.goal-intervention-item.priority-low {
-  border-left-color: #64748b;
-}
-
-.goal-activity-head {
-  align-items: flex-start;
-}
-
-.goal-activity-head > div:first-child span {
-  display: inline-block;
-  margin-top: 3px;
-}
-
-.goal-activity-tools {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.goal-activity-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 0;
-  overflow: auto;
-}
-
-.goal-activity-list button {
-  display: grid;
-  grid-template-columns: 118px 132px minmax(0, 1fr);
-  @apply cursor-pointer;
-}
-
-.goal-activity-list span {
-  @apply text-muted-foreground;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.goal-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.goal-primary-btn,
-.goal-ghost-btn,
-.goal-danger-btn,
-.goal-icon-btn {
-  @apply cursor-pointer;
-}
-
-.goal-primary-btn:disabled,
-.goal-ghost-btn:disabled {
-  opacity: 0.45;
-  @apply cursor-default;
-}
-
-.goal-memory-compact-btn {
-  flex: 0 0 auto;
-  @apply whitespace-nowrap;
-}
-
-.goal-memory-panel {
-  flex: 1 1 auto;
-  min-height: 0;
-  height: 100%;
-  overflow-y: auto;
-  padding: 14px 18px 18px;
-  scrollbar-gutter: stable;
-  background: color-mix(in srgb, var(--app-chat-canvas) 96%, transparent);
-}
-
-.goal-memory-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 10px;
-  align-content: start;
-}
-
-.goal-memory-card {
-  min-width: 0;
-  min-height: 150px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--app-border);
-  @apply rounded-sm;
-  padding: 10px;
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  @apply cursor-pointer;
-  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
-}
-
-.goal-memory-card:hover,
-.goal-memory-card:focus-visible {
-  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
-  background: color-mix(in srgb, var(--app-panel) 98%, transparent);
-}
-
-.goal-memory-card:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 52%, transparent);
-  outline-offset: 2px;
-}
-
-.goal-memory-card.is-expanded {
-  grid-column: span 2;
-  min-height: 260px;
-  border-color: color-mix(in srgb, var(--app-accent) 48%, var(--app-border));
-  box-shadow: none;
-}
-
-.goal-memory-card header,
-.goal-memory-card footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  @apply text-muted-foreground text-ui-caption;
-}
-
-.goal-memory-card header span {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.goal-memory-card header strong {
-  flex: 0 0 auto;
-  @apply text-ui-accent text-ui-caption;
-}
-
-.goal-memory-card h3 {
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-ui-caption;
-  line-height: 1.35;
-  letter-spacing: normal;
-}
-
-.goal-memory-card p {
-  margin: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
-  @apply text-muted-foreground;
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  @apply text-ui-caption;
-  line-height: 1.45;
-}
-
-.goal-memory-card-full {
-  margin: 0;
-  flex: 1 1 auto;
-  min-height: 140px;
-  max-height: 340px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  @apply text-foreground;
-  font: inherit;
-  @apply text-ui-caption;
-  line-height: 1.55;
-  background: color-mix(in srgb, var(--app-chat-canvas) 72%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-border) 78%, transparent);
-  @apply rounded-sm;
-  padding: 10px;
-}
-
-.goal-memory-card footer {
-  margin-top: auto;
-}
-
-.goal-memory-card footer span {
-  min-width: 0;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.goal-memory-delete-btn {
-  flex: 0 0 auto;
-  @apply cursor-pointer;
-}
-
-@media (max-width: 860px) {
-  .goal-memory-card.is-expanded {
-    grid-column: span 1;
-  }
-}
-
-.goal-memory-empty {
-  min-height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  @apply text-muted-foreground text-ui-caption;
-}
-
-.goal-memory-compacting {
-  height: 100%;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-}
-
-.goal-memory-progress-card {
-  width: min(520px, 100%);
-  border: 1px solid var(--app-border);
-  @apply rounded-sm;
-  background: color-mix(in srgb, var(--app-panel) 94%, transparent);
-  padding: 16px;
-  box-shadow: none;
-}
-
-.goal-memory-progress-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  @apply text-ui-caption;
-}
-
-.goal-memory-progress-head strong {
-  min-width: 0;
-  @apply text-foreground;
-  overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
-}
-
-.goal-memory-progress-head span {
-  flex: 0 0 auto;
-  @apply text-muted-foreground;
-  font-variant-numeric: tabular-nums;
-}
-
-.goal-memory-progress-track {
-  height: 8px;
-  overflow: hidden;
-  @apply rounded-[999px]; corner-shape: round;
-  background: color-mix(in srgb, var(--app-border) 68%, transparent);
-}
-
-.goal-memory-progress-track span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--app-accent) 82%, #22c55e);
-  transition: width 180ms ease;
-}
-
-.goal-memory-progress-card p {
-  margin: 12px 0 0;
-  @apply text-muted-foreground text-ui-caption;
-  line-height: 1.45;
-}
-
-.goal-memory-progress-card.is-completed .goal-memory-progress-track span {
-  background: #16a34a;
-}
-
-.goal-memory-progress-card.is-failed {
-  border-color: color-mix(in srgb, #dc2626 42%, var(--app-border));
-}
-
-.goal-memory-progress-card.is-failed .goal-memory-progress-track span {
-  background: #dc2626;
-}
-
-.goal-icon-btn {
-  width: 32px;
-}
-
-.goal-change {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  border-top: 1px solid var(--app-border);
-  padding-top: 10px;
-}
-
-.goal-change:first-of-type {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.goal-change div {
-  display: flex;
-  gap: 8px;
-}
-
-.goal-decision-panel {
-  max-height: 34vh;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-panel) 96%, transparent);
-}
-
-.goal-question {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.goal-question div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.goal-question button {
-  @apply cursor-pointer;
-}
-
-.goal-question input {
-  width: 100%;
-  box-sizing: border-box;
-}
-
-@media (max-width: 1120px) {
-  .goal-overview-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 860px) {
-  .goal-titlebar {
-    flex-direction: column;
-  }
-
-  .goal-actions {
-    justify-content: flex-start;
-  }
-
-  .goal-overview-grid,
-  .goal-activity-list button {
-    grid-template-columns: 1fr;
-  }
-
-  .goal-activity-row {
-    grid-template-columns: 1fr;
-  }
-
-  .goal-activity-tools {
-    justify-content: flex-start;
-  }
-}
-
-/* ── Bind projects dialog ── */
-.goal-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 2000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.42);
-}
-.goal-projects-dialog {
-  width: min(560px, 100%);
-  max-height: 80vh;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--app-border);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-chat-canvas)];
-  box-shadow: none;
-}
-.goal-projects-dialog .goal-dialog-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--app-border);
-}
-.goal-projects-dialog .goal-dialog-head h2 { margin: 0; @apply text-ui-section; }
-.goal-projects-dialog .goal-dialog-head p { margin: 4px 0 0; @apply text-muted-foreground text-ui-caption; }
-.goal-dialog-close {
-  width: 32px;
-  @apply cursor-pointer;
-}
-.goal-projects-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.goal-projects-empty { padding: 24px 8px; @apply text-center text-muted-foreground; }
-.goal-project-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--app-border);
-  @apply rounded-sm cursor-pointer;
-  transition: all 0.12s ease;
-}
-.goal-project-item:hover { @apply [background:var(--app-panel-muted)]; }
-.goal-project-item.active { border-color: var(--app-accent); background: var(--app-accent-soft, var(--app-panel-muted)); }
-.goal-project-item input { flex-shrink: 0; }
-.goal-project-name { flex: 1; min-width: 0; overflow: hidden; @apply text-ellipsis whitespace-nowrap; }
-.goal-project-id { @apply text-ui-caption text-(--app-text-faint); font-family: var(--app-font-mono, monospace); }
-.goal-projects-foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid var(--app-border);
-}
-.goal-primary-btn {
-  @apply cursor-pointer;
-}
-.goal-primary-btn:hover { filter: brightness(1.08); }
-.goal-btn-badge {
-  margin-left: 5px;
-  padding: 0 6px;
-  @apply rounded-[999px]; corner-shape: round;
-  background: var(--app-accent-soft, var(--app-panel-muted));
-  @apply text-ui-accent text-ui-caption font-semibold;
-}
-
-/* ── Activity + 24h schedule row ── */
-.goal-activity-row {
-  display: grid;
-  grid-template-columns: minmax(420px, 0.9fr) minmax(340px, 0.58fr);
-  gap: 12px;
-  align-items: stretch;
-  min-height: 0;
-}
-.goal-activity-main {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.goal-upcoming {
-  border: 1px solid var(--app-border);
-  @apply rounded-sm;
-  background: color-mix(in srgb, var(--app-panel) 92%, transparent);
-  padding: 10px;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.goal-upcoming-replan {
-  @apply text-ui-accent text-ui-caption;
-  margin-bottom: 6px;
-}
-.goal-upcoming-list {
-  margin: 0;
-  padding-left: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-}
-.goal-upcoming-list li {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  border-left: 3px solid var(--app-accent);
-  padding: 4px 0 4px 8px;
-}
-.goal-upcoming-list li.derived {
-  border-left-color: var(--app-border);
-}
-.goal-upcoming-list time {
-  @apply text-muted-foreground text-ui-caption;
-}
-.goal-upcoming-list strong {
-  @apply text-ui-caption;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.goal-upcoming-list small {
-  @apply text-muted-foreground text-ui-caption;
-  line-height: 1.25;
+.bot-desk {
+  height: 100%; min-height: 0; min-width: 0; flex: 1; overflow: hidden;
+  display: flex; flex-direction: column; container: desk / inline-size;
+  @apply [background:var(--app-chat-canvas)] text-foreground text-ui-body;
+}
+.desk-bar, .desk-actions, .status, .nav, .wake, .eyebrow, .drawer-head, .samples { display: flex; align-items: center; }
+.desk-bar { gap: 10px; padding: 0 16px 0 20px; min-height: 58px; border-bottom: 1px solid var(--app-border); }
+.desk-bar h1 { display: flex; padding-right: 4px; font-weight: 600; min-width: 0; margin: 0; font-size: 15px; }
+.desk-bar .title { max-width: 100%; border-radius: 6px; color: var(--app-text-strong); font-size: inherit; font-weight: inherit; gap: 5px; padding: 4px 0; flex-shrink: 1; min-width: 0; }
+.title span, .eyebrow span, .capabilities span, .runtime { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.title span { padding-right: 2px; }
+.title svg { opacity: 0; color: var(--app-text-muted); }
+.title:hover svg, .title:focus-visible svg { opacity: 1; }
+.rename { width: min(260px, 32%); min-width: 54px; }
+.bot-badge, .welcome-mark { display: grid; place-items: center; color: var(--app-accent-strong); background: var(--app-accent-soft); }
+.bot-badge { flex: none; font-size: 19px; width: 30px; height: 30px; border-radius: 10px; }
+.desk-actions { margin-left: auto; gap: 3px; flex: none; }
+.desk-actions .run { margin-right: 4px; }
+.separator { width: 1px; margin: 0 6px; height: 18px; background: var(--app-border); }
+.status, .wake { color: var(--app-text-muted); gap: 7px; font-size: 12px; white-space: nowrap; }
+.status { margin-left: -7px; }
+.status i, .nav i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.status.ready i, .status.completed i { background: var(--app-success); }
+.status.waiting, .decision b { color: var(--app-warning-strong); }
+.status.failed, .bot-menu .delete, .failure { color: var(--app-danger); }
+.status.working, .nav i { color: var(--app-accent-strong); }
+.status.working i { box-shadow: 0 0 0 4px var(--app-accent-soft); }
+.bot-menu { width: max-content; min-width: 160px; display: grid; padding: 6px; }
+.bot-menu button { color: var(--app-text-soft); }
+.bot-menu .delete { margin-top: 4px; }
+.desk-body { display: flex; flex: 1; min-height: 0; position: relative; }
+main { flex: 1; display: flex; flex-direction: column; min-width: 0; --gutter: clamp(20px, 4cqw, 48px); container: work / inline-size; }
+aside { flex: 0 0 clamp(270px, 29cqw, 316px); min-width: 0; overflow: auto; border-left: 1px solid var(--app-border); background: color-mix(in srgb, var(--app-panel-muted) 35%, var(--app-chat-canvas)); outline: none; }
+aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-index: 4; background: var(--app-chat-canvas); box-shadow: var(--app-shadow); }
+.drawer-head { position: sticky; top: 0; justify-content: space-between; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--app-border); z-index: 1; background: var(--app-chat-canvas); }
+.scrim { position: absolute; inset: 0; z-index: 3; background: rgb(7 13 24 / 24%); }
+.column, .nav, .decisions { width: min(calc(100% - var(--gutter) * 2), 780px); margin-inline: auto; }
+.nav { flex: none; gap: 22px; min-height: 46px; border-bottom: 1px solid var(--app-border); }
+.nav button { align-self: stretch; gap: 6px; color: var(--app-text-muted); position: relative; background: transparent; font-weight: 500; }
+.nav button:hover, .nav button[aria-pressed="true"] { color: var(--app-text-strong); }
+.nav button[aria-pressed="true"]::after { position: absolute; height: 2px; content: ''; background: var(--app-accent-strong); bottom: -1px; left: 0; right: 0; border-radius: 2px; }
+.wake { margin-left: auto; }
+.activity-scroll, .chat { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.mission { padding: 26px 0 21px; border-bottom: 1px solid var(--app-border); }
+.eyebrow { gap: 10px; color: var(--app-text-muted); font-size: 12px; }
+.eyebrow span:first-child { color: var(--app-accent-strong); font-weight: 500; flex: none; }
+.eyebrow span + span::before { content: '·'; margin-right: 10px; }
+.mission h2 { color: var(--app-text-strong); font-size: clamp(17px, 3cqw, 21px); font-weight: 550; line-height: 1.55; max-height: 9.3em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; text-wrap: pretty; }
+.chat { display: flex; --chat-message-gutter: var(--gutter); overflow: hidden; }
+.chat :deep(.message-date-divider) { display: none; }
+.chat :deep(.chat-messages) { flex: 1; min-height: 0; height: 100%; min-width: 0; }
+.empty-chat, .welcome { text-align: center; margin-block: auto; color: var(--app-text-muted); text-wrap: balance; }
+.empty-chat svg { font-size: 26px; }
+.empty-chat h2, .welcome h2 { font-size: 18px; color: var(--app-text-strong); font-weight: 600; margin: 12px 0 8px; }
+.empty-chat p, .welcome p { line-height: 1.7; }
+.decisions, .changes, .failure { overflow: auto; max-height: 24vh; margin-block: 12px 0; border-radius: 12px; background: var(--app-warning-soft); }
+.decisions p, .changes article, .failure { padding: 12px 15px; overflow-wrap: anywhere; }
+.decision { width: 100%; color: var(--app-warning-strong); }
+.decision span { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+.decision small { display: block; color: var(--app-text-soft); margin-top: 4px; }
+.decision b { font-size: 12px; font-weight: 500; }
+.changes { background: var(--app-panel-muted); }
+.changes p { margin-block: 4px 10px; }
+.changes small { display: block; margin-bottom: 8px; }
+.failure { background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
+.compose-area { padding: 10px 0 20px; flex: none; }
+.capabilities { max-width: calc(100% - 82px); min-width: 0; padding-inline: 6px; }
+.compose-area :deep(.provider-model-trigger[data-slot="button"]) {
+  flex: 0 1 190px; min-width: 0; justify-content: flex-start;
+  padding: 0 7px; background: transparent;
+}
+.runtime { margin: 0 18px 18px; font-size: 12px; line-height: 1.6; white-space: normal; color: var(--app-text-muted); }
+.compose-area .runtime { text-align: center; margin: 12px 0 0; text-wrap: balance; }
+.fresh main { overflow: auto; padding-block: 24px; }
+.welcome { margin-bottom: 14px; }
+.welcome h2 { font-size: clamp(21px, 4cqw, 28px); margin-top: 18px; }
+.welcome-mark { width: 52px; height: 52px; font-size: 32px; border-radius: 17px; margin: auto; }
+.fresh .column { max-width: 680px; }
+.fresh .compose-area { margin-bottom: auto; }
+.samples { justify-content: center; flex-wrap: wrap; gap: 7px; margin-top: 18px; }
+.samples button { border: 1px solid var(--app-border); border-radius: 18px; }
+.goal-decision-panel { padding: 18px; display: grid; gap: 14px; overflow-wrap: anywhere; }
+.goal-decision-panel h3 { font-size: 16px; font-weight: 600; }
+.goal-decision-panel p, .goal-question small { color: var(--app-text-muted); }
+.goal-question { display: grid; gap: 8px; min-width: 0; }
+.goal-question div { display: flex; flex-wrap: wrap; gap: 6px; }
+.goal-question button { border: 1px solid var(--app-border-strong); white-space: normal; height: auto; max-width: 100%; }
+.goal-question input { border: 1px solid var(--app-border-strong); }
+.goal-question button.active { border-color: var(--app-accent-strong); color: var(--app-accent-strong); background: var(--app-accent-soft); }
+@container desk (max-width: 720px) {
+  .desk-bar { padding: 0 10px; min-height: 50px; gap: 7px; }
+  .desk-actions { gap: 0; }
+  .desk-actions button { padding: 0; width: 31px; }
+  .desk-actions button span, .separator, .title svg { display: none; }
+  .status { margin-left: 0; }
+}
+@container desk (max-width: 540px) {
+  .status span { display: none; }
+  .desk-bar h1 { font-size: 14px; }
+}
+@container desk (max-width: 390px) {
+  .desk-bar .bot-badge { display: none; }
+  .desk-actions button { width: 28px; height: 29px; }
+}
+@container work (max-width: 460px) {
+  .nav { gap: 14px; }
+  .wake { font-size: 11px; gap: 4px; }
+  .compose-area { padding-bottom: 12px; }
+}
+@container work (max-width: 380px) {
+  .policy-button span { display: none; }
+  .nav { flex-wrap: wrap; row-gap: 0; min-height: 40px; }
+  .nav button { height: 40px; }
+  .wake { flex-basis: 100%; padding-bottom: 8px; }
 }
 </style>

@@ -5,10 +5,7 @@ import type {
   ChannelBinding,
   SkillItem
 } from './types'
-import {
-  applyOnlineGroupCatalogState,
-  onlineGroupCatalog
-} from './online-group-catalog'
+import { mergeAgentGroupCatalog, onlineGroupCatalog, readOnlineGroupCatalog } from './online-group-catalog'
 
 interface ChatWorkspaceOptionsStateOptions {
   availableSkills: Ref<SkillItem[]>
@@ -69,17 +66,16 @@ export function createChatWorkspaceOptionsState (options: ChatWorkspaceOptionsSt
     if (!window.electronAPI?.listAgents || !window.electronAPI?.listAgentGroups || !window.electronAPI?.listChannelBindings) return
 
     try {
-      const [agents, groups, bindings, onlineState] = await Promise.all([
+      const [agents, groups, bindings] = await Promise.all([
         window.electronAPI.listAgents(),
         window.electronAPI.listAgentGroups(),
-        window.electronAPI.listChannelBindings(),
-        window.electronAPI.getOnlineGroupState?.().catch(() => null) || Promise.resolve(null)
+        window.electronAPI.listChannelBindings()
       ])
 
       availableAgents.value = agents
       availableChannelBindings.value = bindings
       onlineGroupCatalog.localGroups.value = groups
-      applyOnlineGroupCatalogState(onlineState, availableAgentGroups)
+      availableAgentGroups.value = mergeAgentGroupCatalog(groups, onlineGroupCatalog.state.value)
 
       if (selectedAgentId.value && !agents.some(agent => agent.id === selectedAgentId.value)) {
         selectedAgentId.value = ''
@@ -105,16 +101,6 @@ export function createChatWorkspaceOptionsState (options: ChatWorkspaceOptionsSt
     }
   }
 
-  async function refreshOnlineGroupCatalog (): Promise<void> {
-    if (!window.electronAPI?.getOnlineGroupState) return
-    try {
-      const state = await window.electronAPI.getOnlineGroupState()
-      applyOnlineGroupCatalogState(state, availableAgentGroups)
-    } catch {
-      /* keep the last known catalog */
-    }
-  }
-
   function toggleSkill (id: string): void {
     if (activeSkillIds.value.has(id)) {
       activeSkillIds.value.delete(id)
@@ -137,7 +123,7 @@ export function createChatWorkspaceOptionsState (options: ChatWorkspaceOptionsSt
   return {
     clearSkills,
     loadAgentWorkspaceOptions,
-    refreshOnlineGroupCatalog,
+    refreshOnlineGroupCatalog: () => readOnlineGroupCatalog(availableAgentGroups),
     loadSkills,
     selectAllSkills,
     toggleSkill

@@ -929,6 +929,32 @@ export class UpdateService extends EventEmitter {
     return cloneState(this.state)
   }
 
+  /** Restrict cleanup to updater-owned artifacts inside their version directory. */
+  isObsoleteDownload (file: string): boolean {
+    const directory = path.dirname(file)
+    const version = path.basename(directory)
+    if (path.dirname(directory) !== this.updatesDir || !/^v?\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)) return false
+    if (file === this.state.downloadedFilePath || file === this.pendingInstallerPath || file === process.env.APPIMAGE) return false
+    if (this.state.latestVersion === version && ['update_available', 'downloading', 'downloaded', 'applying', 'applied', 'installing', 'install_triggered'].includes(this.state.status)) return false
+
+    // currentVersion can still be the base installer. The bootstrap sets the
+    // actual runtime directory once, whereas current.json may point to a pending restart.
+    const runningHotVersion = path.basename(process.env.WORLDBASE_HOT_RESOURCES || '')
+    const age = Math.min(compareVersions(version, this.state.currentVersion), compareVersions(version, runningHotVersion))
+    if (age > 0) return false
+
+    // Older releases used timestamp-prefixed filenames, newer URLs can yield
+    // extensionless slugs. Require the embedded version to match the directory.
+    const name = path.basename(file).replace(/^\d{13}-/, '').replace(/\.download$/i, '')
+    const hot = /^worldbase[-_ ]hot[-_ ]/i.test(name)
+    if (age === 0 && !hot) return false
+    if (/^worldbase[-_ ]setup\.(?:exe|msi)$/i.test(name)) return true
+    const stem = name.replace(hot ? /\.zip$/i : /\.(?:exe|msi|pkg|dmg|appimage)$/i, '')
+    const label = escapeRegExp(version.replace(/^v/, '').replace(/[._]/g, '-'))
+    const pattern = new RegExp(`^worldbase-(?:(?:hot|setup)-)?v?${label}(?:-(?:darwin|win32|linux))?(?:-(?:arm64|x64|ia32|universal))?$`, 'i')
+    return pattern.test(stem.replace(/[._ ]/g, '-'))
+  }
+
   async checkForUpdates (channel = inferChannelFromVersion(getEffectiveVersion())): Promise<AppUpdateState> {
     if (this.disposed) return this.getState()
     if (!isValidHttpUrl(this.updateApiUrl)) {
