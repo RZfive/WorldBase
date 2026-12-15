@@ -22,10 +22,15 @@ async function runRequest<Result> (
   try {
     return await new Promise<Result>((resolve, reject) => {
       const transaction = database.transaction('resources', mode)
-      const request = execute(transaction.objectStore('resources'))
-      transaction.oncomplete = () => resolve(request.result)
-      transaction.onabort = () => reject(transaction.error)
-      transaction.onerror = () => reject(transaction.error)
+      transaction.onabort = () => reject(transaction.error ?? new Error('Resource transaction aborted'))
+      try {
+        const request = execute(transaction.objectStore('resources'))
+        transaction.oncomplete = () => resolve(request.result)
+      } catch (error) {
+        // A synchronous failure (such as a clone error) must roll back earlier puts too.
+        reject(error)
+        transaction.abort()
+      }
     })
   } finally {
     database.close()
@@ -38,6 +43,16 @@ export function listCanvasResources (): Promise<CanvasResource[]> {
 
 export function saveCanvasResource (resource: CanvasResource): Promise<IDBValidKey> {
   return runRequest('readwrite', store => store.put(resource))
+}
+
+/** One transaction for a whole import, even when some clips are large. */
+export async function saveCanvasResources (resources: CanvasResource[]): Promise<void> {
+  if (!resources.length) return
+  await runRequest('readwrite', store => {
+    let last = store.put(resources[0])
+    for (let i = 1; i < resources.length; i++) last = store.put(resources[i])
+    return last
+  })
 }
 
 export function deleteCanvasResource (id: string): Promise<undefined> {

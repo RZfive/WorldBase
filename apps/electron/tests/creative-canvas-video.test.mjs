@@ -246,6 +246,138 @@ test('OpenAI-compatible video uses multipart and downloads authenticated content
   assert.deepEqual(calls.map(({ init }) => new Headers(init.headers).get('authorization')), Array(3).fill(`Bearer ${API_KEY}`).concat(null))
 })
 
+function happyWanProviders (baseUrl = 'https://api.maaswan.cn/v1') {
+  const config = providers(baseUrl)
+  const provider = config.providers[0]
+  provider.videoAdapter = 'openai-compatible'
+  provider.models.push('happywan', 'happywan-prime')
+  provider.modelCapabilities = {
+    happywan: { videoGeneration: true },
+    'happywan-prime': { videoGeneration: true }
+  }
+  return config
+}
+
+for (const { baseUrl, input, images, expected } of [
+  {
+    baseUrl: 'https://maaswan.cn',
+    input: request({ model: 'happywan', duration: undefined, sourceDataUrl: undefined }),
+    images: [],
+    expected: { duration: 4, resolution: '720P', ratio: '16:9' }
+  },
+  {
+    baseUrl: 'https://api.maaswan.cn/v1',
+    input: request({
+      model: 'happywan-prime', duration: 5, resolution: '1080p', ratio: '9:16',
+      generateAudio: false, lastFrameDataUrl: JPEG_URL
+    }),
+    images: [imageContent('first_frame', PNG_URL), imageContent('last_frame', JPEG_URL)],
+    expected: { duration: 5, resolution: '1080P', ratio: '9:16', generate_audio: false }
+  },
+  {
+    baseUrl: 'https://www.maaswan.cn/v1',
+    input: request({
+      model: 'happywan', duration: 30, sourceDataUrl: undefined, referenceImageDataUrls: [PNG_URL, JPEG_URL]
+    }),
+    images: [imageContent('reference_image', PNG_URL), imageContent('reference_image', JPEG_URL)],
+    expected: { duration: 30, resolution: '720P', ratio: '16:9' }
+  }
+]) {
+  test(`MaaSWan ${input.model} with ${images.length} images submits JSON once, polls and downloads output.video_url without cross-origin credentials`, async context => {
+    const userData = await tempUserData(context)
+    const config = happyWanProviders(baseUrl)
+    const endpoint = `${new URL(baseUrl).origin}/v1/videos`
+    const cdnUrl = 'https://cdn.example.test/clip.mp4?signature=fixture'
+    const calls = []
+    const video = service(userData, async (url, init) => {
+      calls.push({ url, init })
+      if (url === endpoint) return json({ id: 'video_123' }, 202)
+      if (url === `${endpoint}/video_123`) {
+        if (calls.length === 2) return json({ status: 'running' })
+        return json({ status: 'succeeded', output: { video_url: cdnUrl } })
+      }
+      return new Response(MP4, { headers: { 'Content-Type': 'video/mp4' } })
+    }, { getProviders: () => config })
+
+    await video.submit(input)
+    await video.processJobNow(input.id)
+    assert.equal((await video.list())[0].remoteId, 'video_123')
+    await video.processJobNow(input.id)
+    assert.equal((await video.list())[0].status, 'running')
+    await video.processJobNow(input.id)
+
+    assert.deepEqual(calls.map(({ url, init }) => [init.method, url]), [
+      ['POST', endpoint], ['GET', `${endpoint}/video_123`], ['GET', `${endpoint}/video_123`], ['GET', cdnUrl]
+    ])
+    assert.deepEqual(calls.map(({ init }) => new Headers(init.headers).get('authorization')), [
+      `Bearer ${API_KEY}`, `Bearer ${API_KEY}`, `Bearer ${API_KEY}`, null
+    ])
+    assert.equal(new Headers(calls[0].init.headers).get('content-type'), 'application/json')
+    assert.deepEqual(postBodies(calls), [{
+      model: input.model,
+      content: [{ type: 'text', text: input.prompt }, ...images],
+      ...expected
+    }])
+    const [job] = await video.list()
+    assert.equal(job.status, 'success')
+    assert.equal(job.src, 'creative-video://asset/job-1')
+  })
+}
+
+test('MaaSWan does not resubmit a rejected JSON request as multipart', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, async (url, init) => {
+    calls.push({ url, init })
+    return json({ error: { message: "invalid character '-' in numeric literal" } }, 400)
+  }, { getProviders: happyWanProviders })
+  await video.submit(request({ model: 'happywan', duration: 4 }))
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  assert.equal(calls.length, 1)
+  assert.equal(postBodies(calls)[0].model, 'happywan')
+  assert.equal((await video.list())[0].status, 'error')
+})
+
+for (const [scenario, output] of [
+  ['missing', undefined],
+  ['unsafe', { video_url: 'http://cdn.example.test/clip.mp4' }]
+]) {
+  test(`MaaSWan fails with ${scenario} output.video_url without trying /content`, async context => {
+    const userData = await tempUserData(context)
+    const calls = []
+    const video = service(userData, async (url, init) => {
+      calls.push([init.method, url])
+      if (init.method === 'POST') return json({ id: 'video_123' }, 202)
+      return json({ status: 'succeeded', output })
+    }, { getProviders: happyWanProviders })
+    await video.submit(request({ model: 'happywan', duration: 4 }))
+    await video.processJobNow('job-1')
+    await video.processJobNow('job-1')
+    assert.deepEqual(calls, [
+      ['POST', 'https://api.maaswan.cn/v1/videos'], ['GET', 'https://api.maaswan.cn/v1/videos/video_123']
+    ])
+    assert.equal((await video.list())[0].status, 'error')
+  })
+}
+
+for (const [host, model] of [['notmaaswan.cn', 'happywan'], ['api.maaswan.cn', ENDPOINT_MODEL]]) {
+  test(`OpenAI-compatible video keeps multipart for ${model} at ${host}`, async context => {
+    const userData = await tempUserData(context)
+    const config = happyWanProviders(`https://${host}`)
+    const calls = []
+    const video = service(userData, async (url, init) => {
+      calls.push(init)
+      return json({ id: 'video_123' }, 202)
+    }, { getProviders: () => config })
+    await video.submit(request({ model, duration: 4 }))
+    await video.processJobNow('job-1')
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].body instanceof FormData)
+    assert.equal(calls[0].body.get('model'), model)
+  })
+}
+
 test('a temporary video download 404 re-polls for a fresh URL and saves the completed video locally', async context => {
   const userData = await tempUserData(context)
   let polls = 0

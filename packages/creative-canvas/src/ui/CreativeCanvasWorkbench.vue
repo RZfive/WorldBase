@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from 'vue'
+import { Aperture, ArrowLeft, ChevronRight, Clapperboard, FolderOpen, Images, Pencil, GalleryHorizontalEnd, ImagePlus, Import, PanelsTopLeft, Scissors, ScrollText, Workflow } from '@lucide/vue'
+import CreativeCanvasReel from './CreativeCanvasReel.vue'
 import { useI18n } from 'vue-i18n'
 import { createNode, createProject, readProjects, writeProjects } from '../document'
 import type { CanvasConversationTurn, CanvasKind, CanvasNode, CanvasProject, CanvasWorkflowOperation } from '../document'
+import { appendShot, DEFAULT_MIX, duplicateShot, insertNode, link, reorderShots, useDirectorFrame } from '../storyboard'
+import type { ShotCut } from '../document'
 import { expandCanvasSelection } from '../selection'
-import { deleteCanvasResource, listCanvasResources, saveCanvasResource } from '../resources'
+import { deleteCanvasResource, listCanvasResources, saveCanvasResource, saveCanvasResources } from '../resources'
 import type { CanvasResource } from '../resources'
 import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset, StudioMediaTask } from '../contracts/image-studio-types'
 import { MAX_STUDIO_INPUT_IMAGES } from '../contracts/image-studio-types'
@@ -30,6 +34,10 @@ import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import CreativeCanvasActions from './CreativeCanvasActions.vue'
 import CreativeCanvasAgent from './CreativeCanvasAgent.vue'
 import CreativeCanvasLibraries from './CreativeCanvasLibraries.vue'
+import StudioProjectDialog from './StudioProjectDialog.vue'
+import { addProjectAssets, nextProjectTitle, summarizeProjects } from '../project-library'
+import type { ProjectAsset, StudioAction, StudioProjectRequest } from '../project-library'
+import { createStarterProject } from '../studio-starters'
 import CreativeCanvasStoryboard from './CreativeCanvasStoryboard.vue'
 import CreativeCanvasVideoSettings from './CreativeCanvasVideoSettings.vue'
 import CreativeCanvasQuickGenerate from './CreativeCanvasQuickGenerate.vue'
@@ -38,7 +46,8 @@ import { fileToDataUrl } from './image-studio-utils'
 const CreativeCanvasViewport = defineAsyncComponent(() => import('./CreativeCanvasViewport.vue'))
 const CreativeCanvasDirector = defineAsyncComponent(() => import('./CreativeCanvasDirector.vue'))
 
-type LibraryView = 'projects' | 'materials' | 'quick'
+type LibrarySection = 'projects' | 'materials'
+type LibraryView = LibrarySection | 'quick'
 type HistoryDirection = 'undo' | 'redo'
 type ImageTarget = { projectId: string; nodeId: string }
 type VisibleResource = CanvasResource & { src: string }
@@ -73,6 +82,9 @@ defineSlots<{
     importAssets?: () => void
     useAsset?: (asset: StudioMediaAsset) => void
     useImage?: (image: ImageLibraryItem) => void
+    sendImages?: (images: ImageLibraryItem[]) => void
+    quickReference?: (image: ImageLibraryItem | StudioMediaAsset) => void
+    quick?: (kind: QuickMediaDraft['kind']) => void
     previewAsset?: (asset: StudioMediaAsset) => void
     loadImage?: (image: ImageLibraryItem) => void
     removeAsset?: (asset: StudioMediaAsset) => void
@@ -88,20 +100,22 @@ const labels = computed<Record<CanvasKind, string>>(() => ({
   director: say('导演构图', 'Director shot'), sequence: say('分镜序列', 'Storyboard')
 }))
 const projects = ref<CanvasProject[]>(readProjects())
-const projectSummaries = computed(() => projects.value.map(({ id, title, updatedAt, nodes, edges }) => ({
-  id, title, updatedAt: Date.parse(updatedAt), nodeCount: nodes.length,
-  covers: nodes.flatMap(node => {
-    if (node.kind !== 'image') return []
-    const src = node.src || resources.value.find(resource => resource.id === node.assetId)?.src
-    return src ? [src.replace(/^(studio-img:.*)\/full$/, '$1/thumb')] : []
-  }).slice(0, 3), graph: nodes.slice(0, 18).map(node => ({ id: node.id, x: node.x, y: node.y, kind: node.kind })),
-  links: edges.slice(0, 30).map(({ from, to }) => ({ from, to }))
-})))
+const projectSummaries = computed(() => activeProject.value ? [] : summarizeProjects(projects.value, resources.value))
+const homeDialog = ref<StudioAction | null>(null)
+const homeBusy = ref(false)
+const homeError = ref('')
+const homeVersion = ref(0)
+const temporaryId = ref<string | null>(null)
+const renaming = ref(false)
+const titleField = ref<HTMLInputElement>()
+const titleDraft = ref('')
 const activeId = ref<string | null>(null)
 watch(activeId, id => emit('active-project', id), { flush: 'sync' })
 const activeProject = computed(() => projects.value.find(project => project.id === activeId.value) ?? null)
 const hasOpenProject = computed(() => activeProject.value !== null)
 const libraryView = ref<LibraryView>('projects')
+const quickOrigin = ref<LibrarySection>('projects')
+const librarySection = computed(() => libraryView.value === 'quick' ? quickOrigin.value : libraryView.value)
 const assetPickerOpen = ref(false)
 const videoJobs = ref<CreativeCanvasVideoJob[]>([])
 const audioMaterials = ref<CreativeCanvasAudioAsset[]>([])
@@ -160,21 +174,40 @@ const importInput = ref<HTMLInputElement | null>(null)
 const alert = ref('')
 const editor = ref<{ projectId: string; nodeId: string; title: string; text: string } | null>(null)
 const preview = ref<CanvasNode | null>(null)
-const director = ref<ImageTarget | null>(null)
+const director = ref<(ImageTarget & { shotId?: string }) | null>(null)
+const directorShot = computed(() => activeProject.value?.nodes.find(node => node.id === director.value?.shotId && node.kind === 'video'))
 const directorState = computed(() => director.value ? findTarget(director.value)?.node.directorState : undefined)
 const storyboard = ref<ImageTarget | null>(null)
 const storyboardNode = computed(() => storyboard.value ? findTarget(storyboard.value)?.node : undefined)
-const storyboardCandidates = computed(() => canvasNodes.value.filter(node => node.kind === 'video'))
+const sequences = computed(() => activeProject.value?.nodes.filter(node => node.kind === 'sequence') ?? [])
+const lastSequenceId = ref('')
+const selectedMedia = computed(() => {
+  const ids = new Set(selectedIds.value)
+  return (activeProject.value?.nodes ?? []).filter(node => ids.has(node.id) && (node.kind === 'video' || node.kind === 'image'))
+    .sort((a, b) => a.x - b.x || a.y - b.y)
+})
+const storyboardMode = ref<'board' | 'cut'>('board')
+const shotId = ref('')
+const scriptDrafts = reactive(new Map<string, string>())
+const exporting = ref(false)
+const storyboardImport = ref<HTMLInputElement | null>(null)
+const connectedImages = computed(() => {
+  const id = storyboardNode.value?.id
+  if (!id) return []
+  const images = new Set(canvasNodes.value.filter(node => node.kind === 'image').map(node => node.id))
+  const existing = new Set(storyboardItems.value.map(item => item.first?.id))
+  return (activeProject.value?.edges ?? []).flatMap(edge => edge.to === id && images.has(edge.from) && !existing.has(edge.from) ? [edge.from] : [])
+})
 const storyboardItems = computed(() => {
   const target = storyboard.value
   const project = activeProject.value
   if (!target || !project) return []
+  const byId = new Map(canvasNodes.value.map(node => [node.id, node]))
   return project.edges.filter(edge => edge.role === 'sequence' && edge.to === target.nodeId).flatMap(edge => {
-    const node = canvasNodes.value.find(item => item.id === edge.from)
+    const node = byId.get(edge.from)
     if (!node || node.kind !== 'video') return []
     const { sourceId, lastFrameId, referenceIds } = canvasVideoInputs(project, node)
-    const findNode = (id: string) => canvasNodes.value.find(item => item.id === id)
-    return [{ edge, node, first: findNode(sourceId), last: findNode(lastFrameId), references: referenceIds.flatMap(id => findNode(id) ?? []), videoReferences: providerVideoReferencesFor(project, node.id), motionReferences: motionReferencesFor(node.id) }]
+    return [{ edge, node, first: byId.get(sourceId), last: byId.get(lastFrameId), references: referenceIds.flatMap(id => byId.get(id) ?? []), videoReferences: providerVideoReferencesFor(project, node.id), motionReferences: motionReferencesFor(node.id) }]
   })
 })
 const videoForm = ref<VideoForm | null>(null)
@@ -242,6 +275,7 @@ const enabledProviders = computed(() => {
   return providers.length ? providers : config.providers
 })
 const videoOptions = computed(() => generationModels(enabledProviders.value, 'videoGeneration'))
+const defaultShotDuration = computed(() => videoOptions.value[0]?.videoAdapter === 'openai-compatible' ? 4 : 5)
 const videoSources = computed(() => canvasNodes.value.filter(node => node.kind === 'image'))
 const videoMotionReferences = computed(() => videoForm.value ? motionReferencesFor(videoForm.value.nodeId) : [])
 const videoReferenceVideos = computed(() => videoForm.value ? referenceVideoNodesFor(videoForm.value.nodeId) : [])
@@ -335,7 +369,10 @@ const nodeAgentPosition = computed(() => {
 })
 
 function save () {
-  if (!writeProjects(projects.value)) {
+  const temporary = temporaryId.value && projects.value.find(project => project.id === temporaryId.value)
+  if (temporary && (temporary.revision > 1 || temporary.conversation?.length)) temporaryId.value = null
+  const saved = temporaryId.value ? projects.value.filter(project => project.id !== temporaryId.value) : projects.value
+  if (!writeProjects(saved)) {
     alert.value = say('画布未能保存。请检查本地存储空间。', 'Could not save the canvas. Check local storage.')
   }
 }
@@ -385,23 +422,43 @@ function restoreHistory (direction: HistoryDirection) {
   closeInspector()
   syncImageJobs()
   save()
-  viewport.value?.focusCanvas()
+  if (storyboard.value) {
+    if (!storyboardNode.value) storyboard.value = null
+    else if (!storyboardItems.value.some(item => item.node.id === shotId.value)) selectShot(storyboardItems.value[0]?.node.id ?? '')
+  }
+  if (!storyboard.value) viewport.value?.focusCanvas()
 }
 
-function openProject (id: string) {
+function openProject (id: string, destination?: 'board' | 'cut') {
   if (!projects.value.some(project => project.id === id)) return
   activeId.value = id
-  void nextTick(() => viewport.value?.fit())
+  if (destination) {
+    showStoryboard(destination)
+    // The viewport has not been visible for this project yet.
+    fitOnReturn = true
+  } else void nextTick(() => viewport.value?.fit())
 }
 
 function closeProject () {
+  const discard = temporaryId.value
   activeId.value = null
   libraryView.value = 'projects'
+  if (discard) {
+    temporaryId.value = null
+    projects.value = projects.value.filter(project => project.id !== discard)
+    historyByProject.delete(discard)
+    emit('remove-project', discard)
+  }
+}
+
+function keepBlankProject () {
+  if (!temporaryId.value) return
+  temporaryId.value = null
+  save()
 }
 
 function pickLocalAssets () {
   if (activeProject.value) assetPickerOpen.value = true
-  else if (libraryView.value !== 'quick') return
   importInput.value?.click()
 }
 
@@ -410,11 +467,193 @@ function closeAssetPicker () {
   toolbar.value?.querySelector<HTMLButtonElement>('.canvas-materials-button')?.focus()
 }
 
-function newProject (title: string) {
-  if (!title.trim()) return
-  const project = createProject(title.trim())
+// A one-click canvas is private to this view until the first edit. Queue
+// refreshes and other projects' autosaves must never persist it by accident.
+function newProject (title?: string, staging = false) {
+  if (title !== undefined && !title.trim()) return
+  const name = title?.trim() || nextProjectTitle(say('未命名项目', 'Untitled project'), projects.value)
+  const project = createProject(name)
+  if (!title) temporaryId.value = project.id
+  if (staging) project.nodes.push(createNode('director', labels.value.director, { x: 0, y: 0 }))
   projects.value.unshift(project)
-  save()
+  if (title) save()
+  openProject(project.id)
+  if (staging) previewNode(project.nodes[0].id)
+}
+
+function startRename () {
+  if (!activeProject.value || storyboardNode.value) return
+  titleDraft.value = activeProject.value.title
+  renaming.value = true
+  void nextTick(() => titleField.value?.select())
+}
+function finishRename () {
+  if (!renaming.value || !activeProject.value) return
+  renaming.value = false
+  const title = titleDraft.value.trim()
+  if (title && title !== activeProject.value.title) renameProject(activeProject.value.id, title)
+}
+
+function switchLibraryByKey (event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  const group = event.currentTarget as HTMLElement
+  const destination = event.key === 'Home' ? 'projects' : event.key === 'End' ? 'materials'
+    : libraryView.value === 'materials' ? 'projects' : 'materials'
+  event.preventDefault()
+  libraryView.value = destination
+  group.querySelector<HTMLButtonElement>('[data-view=' + destination + ']')?.focus()
+}
+
+function showQuick (kind: QuickMediaDraft['kind']) {
+  quickOrigin.value = librarySection.value
+  libraryView.value = 'quick'
+  quickError.value = quickNotice.value = ''
+  quickPickerOpen.value = false
+  quickGenerate.value?.start(kind)
+}
+
+function leaveQuick () {
+  quickPickerOpen.value = false
+  libraryView.value = quickOrigin.value
+}
+
+function launchStudio (action: StudioAction) {
+  if (activeProject.value || homeBusy.value || homeDialog.value) return
+  if (action.kind === 'canvas' || action.kind === 'director') {
+    newProject(undefined, action.kind === 'director')
+    return
+  }
+  homeError.value = ''
+  homeDialog.value = action
+}
+
+function sendImagesToProject (images: (ImageLibraryItem | ImageLibraryEntry)[]) {
+  const assets = images.map<ProjectAsset>(item => ({
+    kind: 'image', assetId: item.id, src: item.fullUrl || item.thumbUrl || `studio-img://i/${encodeURIComponent(item.id)}/full`, mime: 'image/*', prompt: item.prompt,
+    title: item.prompt.trim().slice(0, 72) || labels.value.image,
+  }))
+  if (assets.length) launchStudio({ kind: 'assets', assets })
+}
+
+function sendMediaToProject (asset: StudioMediaAsset) {
+  if (asset.origin === 'imported') {
+    const local = resources.value.find(item => item.id === asset.id)
+    if (local) launchStudio({ kind: 'assets', assets: [{ kind: asset.kind, title: asset.title, assetId: local.id, mime: local.mime }] })
+    return
+  }
+  const job = asset.kind === 'video' && videoJobs.value.find(item => item.id === asset.id)
+  const source: ProjectAsset = job ? { kind: 'video', title: asset.title, src: asset.src, mime: 'video/mp4',
+    jobId: job.id, model: job.model, providerId: job.providerId } :
+    { kind: asset.kind, title: asset.title, src: asset.src, mime: 'audio/mpeg' }
+  launchStudio({ kind: 'assets', assets: [source] })
+}
+
+const queueActionLabel = computed(() => {
+  if (busy.value || exporting.value || homeBusy.value || director.value || homeDialog.value) return ''
+  return activeProject.value ? say('添加到画布', 'Add to canvas') : say('加入项目', 'Add to project')
+})
+const canEditTaskImage = computed(() => Boolean(activeProject.value && !storyboard.value && queueActionLabel.value))
+
+function useQueueResult (item: ImageLibraryEntry | StudioMediaTask) {
+  if (!queueActionLabel.value) return
+  if ('kind' in item) {
+    const asset = assetEntries.value.find(asset => asset.id === item.id && asset.kind === item.kind)
+    if (!asset || item.status !== 'success') return
+    if (!activeProject.value) return sendMediaToProject(asset)
+    if (storyboard.value) backToCanvas()
+    useAsset(asset)
+  } else {
+    if (!activeProject.value) return sendImagesToProject([item])
+    if (storyboard.value) backToCanvas()
+    addMaterial(item)
+  }
+}
+
+function sendPreviewToProject (preview: QuickMediaPreview) {
+  const asset = assetEntries.value.find(item => item.kind === preview.kind && item.id === preview.id)
+  if (asset) return sendMediaToProject(asset)
+  if (preview.kind === 'image' && preview.src && !preview.src.startsWith('data:')) {
+    launchStudio({ kind: 'assets', assets: [{ kind: 'image', title: preview.title, mime: 'image/*',
+      assetId: preview.id, src: preview.src, prompt: preview.generation?.prompt }] })
+  }
+}
+
+function quickWithReference (image: ImageLibraryItem | StudioMediaAsset) {
+  showQuick('image')
+  if ('origin' in image) appendQuickReference(image)
+  else addQuickLibraryImage(image)
+}
+
+async function importLocalMedia (files: File[]) {
+  const batch = files.map(blob => ({ id: crypto.randomUUID(), title: blob.name, mime: blob.type, blob }))
+  await saveCanvasResources(batch)
+  if (workbenchDisposed) return []
+  const imported = batch.map(resource => ({ ...resource, src: URL.createObjectURL(resource.blob) }))
+  resources.value.unshift(...imported)
+  return imported
+}
+
+async function confirmStudio (request: StudioProjectRequest) {
+  const action = homeDialog.value
+  if (!action || homeBusy.value || activeProject.value) return
+  homeBusy.value = true
+  homeError.value = ''
+  try {
+    if (action.kind === 'delete') removeProject(action.project.id)
+    else if (action.kind === 'rename') renameProject(action.project.id, request.title)
+    else {
+      const target = request.targetId ? projects.value.find(project => project.id === request.targetId) : undefined
+      if (request.targetId && !target) throw new Error(say('项目已不存在。', 'This project no longer exists.'))
+      let project = target ?? createProject(request.title)
+      let destination: 'board' | 'cut' | undefined
+      let selection: string[] = []
+      if (action.kind === 'template') {
+        const response = await fetch(action.starter.image)
+        if (!response.ok) throw new Error(say('无法读取模板画面。', 'Could not read the template image.'))
+        const [asset] = await importLocalMedia([new File([await response.blob()], action.starter.title + '.jpg', { type: 'image/jpeg' })])
+        if (!asset) return
+        project = createStarterProject(action.starter, request.title, asset.id)
+        destination = 'board'
+      } else if (action.kind === 'script' || action.kind === 'edit') {
+        const sequence = createNode('sequence', say('分镜 1', 'Storyboard 1'), { x: 460, y: 0 })
+        project.nodes.push(sequence)
+        if (action.kind === 'script') {
+          if (!request.lines?.length) return
+          request.lines.forEach((line, i) => appendShot(project, sequence, say('镜头 ', 'Shot ') + (i + 1), line, undefined, defaultShotDuration.value))
+          destination = 'board'
+        } else {
+          if (!request.files?.length) return
+          const clips = await importLocalMedia(request.files)
+          for (const asset of clips) {
+            const clip = insertNode(project, createNode('video', asset.title, { x: 0, y: 0 }, { assetId: asset.id, mime: asset.mime }))
+            project.edges.push(link(clip.id, sequence.id, 'sequence'))
+          }
+          destination = 'cut'
+        }
+      } else if (action.kind === 'assets') {
+        const add = () => { selection = addProjectAssets(project, action.assets).map(node => node.id) }
+        if (target) mutate(target, add)
+        else add()
+      }
+      if (workbenchDisposed) return
+      if (!target) {
+        projects.value.unshift(project)
+        save()
+      }
+      if (!target) homeVersion.value++
+      openProject(project.id, destination)
+      if (selection.length) {
+        selectMany(selection, selection[0])
+        void nextTick(() => viewport.value?.frameNodes(selection, 100))
+      }
+    }
+    homeDialog.value = null
+  } catch {
+    homeError.value = say('未能完成操作，请检查文件和本地存储空间。', 'Could not finish. Check the files and available local storage.')
+  } finally {
+    homeBusy.value = false
+  }
 }
 
 function createConnectedExample () {
@@ -429,7 +668,7 @@ function createConnectedExample () {
   const hero = createNode('image', say('产品主画面', 'Hero frame'), { x: 360, y: 270 }, {
     prompt: say('简洁背景中的完整产品主视觉', 'A clean hero view of the complete product'),
   })
-  const sequence = createNode('sequence', say('产品短片节奏', 'Product film sequence'), { x: 790, y: 125 }, {
+  const sequence = createNode('sequence', say('产品短片节奏', 'Product film sequence'), { x: 1260, y: 0 }, {
     text: say('1. 由材质特写进入；2. 平稳推近；3. 落在完整产品主画面。', '1. Open on material detail; 2. push in steadily; 3. land on the full hero frame.'),
   })
   mutate(project, () => {
@@ -437,9 +676,9 @@ function createConnectedExample () {
     project.edges = [
       { id: crypto.randomUUID(), from: idea.id, to: detail.id, role: 'style' },
       { id: crypto.randomUUID(), from: idea.id, to: hero.id, role: 'composition' },
-      { id: crypto.randomUUID(), from: detail.id, to: sequence.id, role: 'sequence' },
-      { id: crypto.randomUUID(), from: hero.id, to: sequence.id, role: 'sequence' },
     ]
+    appendShot(project, sequence, detail.title, say('微距镜头，缓慢掠过材质表面', 'Glide across the surface in macro'), detail, defaultShotDuration.value)
+    appendShot(project, sequence, hero.title, say('镜头缓缓拉远，展现完整产品', 'Slowly pull out to reveal the product'), hero, defaultShotDuration.value)
   })
   selectMany([idea.id, detail.id, hero.id], idea.id)
   void nextTick(() => viewport.value?.fit())
@@ -455,6 +694,7 @@ function removeProject (id: string) {
   if (activeId.value === id) closeProject()
   projects.value = projects.value.filter(project => project.id !== id)
   historyByProject.delete(id)
+  for (const key of scriptDrafts.keys()) if (key.startsWith(id + '/')) scriptDrafts.delete(key)
   workflows.value.delete(id)
   emit('remove-project', id)
   save()
@@ -493,6 +733,10 @@ function selectMany (ids: string[], primary?: string) {
   nextNodeMenu.value = null
   selectedIds.value = ids
   selectedId.value = nextId
+  if (!storyboard.value && nextId) {
+    if (sequences.value.some(node => node.id === nextId)) lastSequenceId.value = nextId
+    else if (reelItems.value.some(item => item.node.id === nextId)) shotId.value = nextId
+  }
   if (ids.length !== 1 || nodeAgentId.value !== nextId) nodeAgentId.value = null
 }
 
@@ -509,7 +753,6 @@ function changeGroup (ungroup: boolean) {
 function closeInspector () {
   viewport.value?.stopVideoPlayback()
   editor.value = null
-  storyboard.value = null
   preview.value = null
   audioForm.value = null
   if (!busy.value) videoForm.value = null
@@ -726,12 +969,8 @@ function placeAgentNode (project: CanvasProject, center: Point, kind: CanvasKind
   const node = createNode(kind, fields.title || labels.value[kind], source
     ? { x: source.x + source.width + 105, y: source.y }
     : { x: center.x - 150, y: center.y - 100 }, fields)
-  for (const other of [...project.nodes].sort((first, second) => first.y - second.y)) {
-    if (other.x < node.x + node.width + 36 && other.x + other.width + 36 > node.x &&
-      other.y < node.y + node.height + 36 && other.y + other.height + 36 > node.y) node.y = other.y + other.height + 36
-  }
   mutate(project, () => {
-    project.nodes.push(node)
+    insertNode(project, node)
     if (source && role) project.edges.push({ id: crypto.randomUUID(), from: source.id, to: node.id, role })
   })
   return node
@@ -1031,6 +1270,7 @@ function removeSelectedNodes () {
     project.edges = project.edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to))
     for (const node of project.nodes) {
       if (node.sourceId && ids.has(node.sourceId)) node.sourceId = undefined
+      if (node.mix?.musicId && ids.has(node.mix.musicId)) node.mix.musicId = undefined
     }
   })
   selectMany([])
@@ -1038,8 +1278,22 @@ function removeSelectedNodes () {
 }
 
 function duplicateNode (id: string) {
-  const node = activeProject.value?.nodes.find(item => item.id === id)
-  if (!node) return
+  const project = activeProject.value
+  const node = project?.nodes.find(item => item.id === id)
+  if (!project || !node) return
+  if (node.kind === 'sequence') {
+    const copy = createNode('sequence', `${node.title} ${say('副本', 'copy')}`, { x: node.x, y: node.y + node.height + 60 }, node)
+    const links = project.edges.filter(edge => edge.to === id).map(edge => ({
+      ...link(edge.from, copy.id, edge.role), ...(edge.cut ? { cut: { ...edge.cut } } : {}),
+    }))
+    mutate(project, () => {
+      insertNode(project, copy)
+      project.edges.push(...links)
+    })
+    if (storyboardNode.value) showStoryboard(storyboardMode.value, copy.id)
+    else void nextTick(() => selectNode(copy.id, true))
+    return
+  }
   const { kind, title, text, prompt, mime, assetId, src, directorState, voice, video } = node
   addNode(kind, { title: `${title} ${say('副本', 'copy')}`, text, prompt, mime, assetId, src, directorState, voice, video }, id, 'variant')
 }
@@ -1099,8 +1353,7 @@ function previewNode (id: string) {
     director.value = { projectId: activeProject.value.id, nodeId: id }
   }
   else if (node?.kind === 'sequence' && activeProject.value) {
-    closeInspector()
-    storyboard.value = { projectId: activeProject.value.id, nodeId: id }
+    showStoryboard('board', id)
   }
   else if (node?.kind === 'video' && node.src) playVideoNode(id)
   else if (node?.src) { closeInspector(); preview.value = node }
@@ -1122,41 +1375,327 @@ function editPreviewImage () {
   void nextTick(() => editNode(node.id))
 }
 
-function addStoryboardClip (nodeId: string) {
-  if (storyboard.value) connect(nodeId, storyboard.value.nodeId, 'sequence')
+const reelOpen = ref(true)
+let fitOnReturn = false
+const reelSequence = computed(() => {
+  if (storyboardNode.value || !sequences.value.length) return
+  return sequences.value.find(node => node.id === lastSequenceId.value) ?? sequences.value[0]
+})
+const reelItems = computed(() => {
+  const project = activeProject.value
+  const sequence = reelSequence.value
+  if (!sequence || !project) return []
+  const byId = new Map(canvasNodes.value.map(node => [node.id, node]))
+  const frames = new Map(project.edges.filter(edge => edge.role === 'first-frame').map(edge => [edge.to, edge.from]))
+  return project.edges.flatMap(edge => {
+    if (edge.role !== 'sequence' || edge.to !== sequence.id) return []
+    const node = byId.get(edge.from)
+    if (node?.kind !== 'video') return []
+    return [{ node, edge, poster: byId.get(frames.get(node.id) ?? node.sourceId ?? '')?.src }]
+  })
+})
+const reelSelection = computed(() => {
+  const included = new Set(reelItems.value.map(item => item.node.id))
+  return selectedMedia.value.filter(node => !included.has(node.id))
+})
+function chooseReelShot (id: string) {
+  shotId.value = id
+  selectNode(id)
+  const sequence = reelSequence.value
+  if (sequence) void nextTick(() => viewport.value?.frameNodes([id, sequence.id], 145))
+}
+function moveReelShot (id: string, offset: number) {
+  const project = activeProject.value
+  const sequence = reelSequence.value
+  if (project && sequence) mutate(project, () => reorderShots(project, sequence.id, id, offset))
+}
+function openFromReel (mode: 'board' | 'cut', id?: string) {
+  const sequence = reelSequence.value
+  if (id) shotId.value = id
+  showStoryboard(mode, sequence?.id)
+}
+function addToReel () {
+  const sequence = reelSequence.value
+  const project = activeProject.value
+  if (!sequence || !project) return
+  const selection = reelSelection.value
+  let id = ''
+  mutate(project, () => {
+    if (!selection.length) {
+      const number = reelItems.value.length + 1
+      id = appendShot(project, sequence, say(`镜头 ${number}`, `Shot ${number}`), undefined, undefined, defaultShotDuration.value).id
+    }
+    for (const source of selection) {
+      if (source.kind === 'image') id = appendShot(project, sequence, source.title, source.prompt, source, defaultShotDuration.value).id
+      else {
+        project.edges.push(link(source.id, sequence.id, 'sequence'))
+        id = source.id
+      }
+    }
+  })
+  chooseReelShot(id)
+  if (!selection.length) openVideo(id)
+}
+function leaveProduction () {
+  if (storyboardMode.value === 'cut') showStoryboard('board')
+  else backToCanvas()
+}
+function keyboardNavigation (event: KeyboardEvent) {
+  if (props.queueOpen) return
+  if (!activeProject.value && libraryView.value === 'quick' && event.key === 'Escape' && !event.defaultPrevented &&
+    !event.isComposing && !homeDialog.value && !(event.target as HTMLElement)?.closest?.('[role=dialog], [aria-expanded=true]')) {
+    if (quickPickerOpen.value) quickPickerOpen.value = false
+    else leaveQuick()
+    event.preventDefault()
+    return
+  }
+  if (!storyboard.value || director.value || exporting.value || busy.value || event.isComposing || event.defaultPrevented) return
+  if ((event.target as HTMLElement)?.closest?.('input, textarea, [contenteditable=true], [role=combobox], [role=dialog]')) return
+  if (event.key === 'Escape') {
+    if (videoForm.value) videoForm.value = null
+    else leaveProduction()
+    event.preventDefault()
+  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+    restoreHistory(event.shiftKey ? 'redo' : 'undo')
+    event.preventDefault()
+  }
 }
 
-function createStoryboardClip () {
-  const node = storyboardNode.value
+function showStoryboard (mode: 'board' | 'cut', sequenceId?: string) {
   const project = activeProject.value
-  if (!node || !project) return
-  const shotNumber = storyboardItems.value.length + 1
-  const shot = placeAgentNode(project, { x: node.x - 280, y: node.y + 100 }, 'video', {
-    title: say(`镜头 ${shotNumber}`, `Shot ${shotNumber}`), video: { mode: 'frames', duration: 5 },
+  if (!project || busy.value || exporting.value) return
+  const current = storyboardNode.value
+  if (current && mode === storyboardMode.value && (!sequenceId || sequenceId === current.id)) return
+  const selectedSequence = selected.value?.kind === 'sequence' ? selected.value.id
+    : project.edges.find(edge => edge.role === 'sequence' && edge.from === selectedId.value)?.to
+  const sequence = sequences.value.find(node => node.id === (sequenceId ?? current?.id ?? selectedSequence ?? lastSequenceId.value)) ?? sequences.value[0]
+  if (!sequence) return newSequence(mode, selectedMedia.value.some(node => node.kind === 'video'))
+  if (!current) fitOnReturn = project.nodes.length === 1 && project.nodes[0].id === sequence.id
+  closeInspector()
+  nodeAgentId.value = null
+  nextNodeMenu.value = null
+  assetPickerOpen.value = false
+  storyboard.value = { projectId: project.id, nodeId: sequence.id }
+  storyboardMode.value = mode
+  if (!current && !sequenceId && selected.value?.kind === 'video') shotId.value = selected.value.id
+  if (!storyboardItems.value.some(item => item.node.id === shotId.value)) shotId.value = storyboardItems.value[0]?.node.id ?? ''
+  lastSequenceId.value = sequence.id
+}
+
+function newSequence (mode = storyboardMode.value, includeSelection = false) {
+  const project = activeProject.value
+  if (!project) return
+  const center = viewport.value?.center() ?? { x: 0, y: 0 }
+  const gap = includeSelection && selectedMedia.value.some(node => node.kind === 'image') ? 560 : 100
+  const right = project.nodes.reduce((x, node) => Math.max(x, node.x + node.width + gap), center.x + 100)
+  const number = sequences.value.length + 1
+  const node = createNode('sequence', say(`分镜 ${number}`, `Storyboard ${number}`), { x: right, y: center.y - 90 })
+  mutate(project, () => {
+    project.nodes.push(node)
+    if (includeSelection) {
+      for (const source of selectedMedia.value) {
+        if (source.kind === 'image') appendShot(project, node, source.title, source.prompt, source, defaultShotDuration.value)
+        else project.edges.push(link(source.id, node.id, 'sequence'))
+      }
+    }
   })
-  connect(shot.id, node.id, 'sequence')
+  showStoryboard(mode, node.id)
+}
+
+function backToCanvas (id?: string) {
+  if (exporting.value || busy.value) return
+  const focus = id ?? storyboardNode.value?.id
+  if (!focus) return
+  const related = activeProject.value?.edges.flatMap(edge => {
+    if (edge.to === focus && edge.role === 'sequence') return [edge.from]
+    if (edge.from === focus && edge.role === 'render') return [edge.to]
+    return []
+  }) ?? []
+  // Include each shot's input media so the framing does not crop out the first frame on return.
+  const shots = new Set(related)
+  const sources = activeProject.value?.edges.filter(edge => shots.has(edge.to)).map(edge => edge.from) ?? []
+  storyboard.value = null
+  closeInspector()
+  selectNode(id || shotId.value || focus)
+  void nextTick(() => {
+    if (id) viewport.value?.focus(focus)
+    else if (fitOnReturn) viewport.value?.frameNodes([focus, ...related, ...sources], 124)
+    else viewport.value?.focusCanvas()
+  })
+}
+
+function selectShot (id: string) {
+  if (!busy.value) videoForm.value = null
+  shotId.value = id
+}
+
+function addStoryboardClips (ids: string[]) {
+  const project = activeProject.value
+  const sequence = storyboardNode.value
+  if (!project || !sequence) return
+  const existing = new Set(storyboardItems.value.map(item => item.node.id))
+  const nodes = [...new Set(ids)].flatMap(id => project.nodes.find(node => node.id === id &&
+    (node.kind === 'image' || (node.kind === 'video' && !existing.has(id)))) ?? [])
+  if (!nodes.length) return
+  mutate(project, () => {
+    for (const node of nodes) {
+      if (node.kind === 'image') {
+        const shot = appendShot(project, sequence, node.title, node.prompt, node, defaultShotDuration.value)
+        selectShot(shot.id)
+      } else {
+        project.edges.push(link(node.id, sequence.id, 'sequence'))
+        selectShot(node.id)
+      }
+    }
+  })
+}
+
+function createStoryboardClips (lines: string[] = ['']) {
+  const sequence = storyboardNode.value
+  const project = activeProject.value
+  if (!sequence || !project || !lines.length) return
+  const first = storyboardItems.value.length + 1
+  mutate(project, () => {
+    for (const [index, prompt] of lines.entries()) {
+      const number = first + index
+      const shot = appendShot(project, sequence, say(`镜头 ${number}`, `Shot ${number}`), prompt, undefined, defaultShotDuration.value)
+      if (!index) selectShot(shot.id)
+    }
+  })
 }
 
 function editStoryboardClip (id: string, offset?: number) {
   const project = activeProject.value
-  if (!project) return
+  const sequence = storyboardNode.value
   const items = storyboardItems.value
-  const itemIndex = items.findIndex(item => item.edge.id === id)
-  const position = project.edges.findIndex(edge => edge.id === id)
-  if (itemIndex < 0 || position < 0) return
-  if (offset === undefined) {
-    mutate(project, () => project.edges.splice(position, 1))
+  const index = items.findIndex(item => item.edge.id === id)
+  if (!project || !sequence || index < 0) return
+  if (offset !== undefined) {
+    if (offset && items[index + offset]) mutate(project, () => reorderShots(project, sequence.id, id, offset))
     return
   }
-  const other = items[itemIndex + offset]
-  if (!other) return
-  const otherPosition = project.edges.findIndex(edge => edge.id === other.edge.id)
-  if (otherPosition < 0) return
+  if (items[index].node.id === shotId.value) selectShot((items[index + 1] ?? items[index - 1])?.node.id ?? '')
+  mutate(project, () => { project.edges = project.edges.filter(edge => edge.id !== id) })
+}
+
+function copyStoryboardClip (id: string, splitAt?: number) {
+  const project = activeProject.value
+  const item = storyboardItems.value.find(item => item.edge.id === id)
+  if (!project || !item) return
+  const title = item.node.title + (splitAt === undefined ? say(' 副本', ' copy') : ' · B')
   mutate(project, () => {
-    const current = project.edges[position]
-    project.edges[position] = project.edges[otherPosition]
-    project.edges[otherPosition] = current
+    const copy = duplicateShot(project, item.edge, title, splitAt)
+    if (copy) selectShot(copy.id)
   })
+}
+
+function updateStoryboardNode (id: string, fields: Partial<Pick<CanvasNode, 'title' | 'text' | 'prompt' | 'video' | 'mix'>>) {
+  const project = activeProject.value
+  const node = project?.nodes.find(node => node.id === id)
+  if (!project || !node || (node.kind !== 'sequence' && node.kind !== 'video')) return
+  mutate(project, () => Object.assign(node, fields))
+}
+
+function trimStoryboardClip (id: string, cut: ShotCut) {
+  const project = activeProject.value
+  const edge = storyboardItems.value.find(item => item.edge.id === id)?.edge
+  if (project && edge) mutate(project, () => { edge.cut = cut })
+}
+
+function openDirector (shotId?: string) {
+  const project = activeProject.value
+  if (!project || busy.value || exporting.value) return
+  const shot = project.nodes.find(node => node.kind === 'video' && node.id === shotId)
+  if (shot && !storyboard.value) selectNode(shot.id)
+  const sceneId = shot ? project.edges.find(edge => edge.to === shot.id && edge.role === 'staging')?.from
+    : selected.value?.kind === 'director' ? selected.value.id : undefined
+  let scene = project.nodes.find(node => node.kind === 'director' && (!shot && !sceneId || node.id === sceneId))
+  if (!scene) {
+    const center = viewport.value?.center() ?? { x: 0, y: 0 }
+    const node = createNode('director', shot ? `${shot.title} · ${labels.value.director}` : labels.value.director,
+      shot ? { x: shot.x - 870, y: shot.y } : { x: center.x - 160, y: center.y - 130 })
+    mutate(project, () => {
+      insertNode(project, node)
+      if (shot) project.edges.push(link(node.id, shot.id, 'staging'))
+    })
+    scene = node
+  }
+  closeInspector()
+  nodeAgentId.value = null
+  director.value = { projectId: project.id, nodeId: scene.id, shotId: shot?.id }
+  if (!storyboard.value && !shot) selectNode(scene.id, true)
+}
+
+async function assignDirectorFrame (blob: Blob, state: string, frame: 'start' | 'end') {
+  const target = director.value
+  const shot = directorShot.value
+  if (!target || !shot) return
+  const title = shot.title + (frame === 'start' ? say(' · 首帧', ' · First frame') : say(' · 尾帧', ' · Last frame'))
+  try {
+    const resource = await storeDirectorCapture(blob, title)
+    const binding = findTarget(target)
+    if (!binding || workbenchDisposed || target !== director.value || shot !== directorShot.value) return
+    const { project, node } = binding
+    const image = createNode('image', title, { x: shot.x - 430, y: shot.y }, { assetId: resource.id, mime: resource.mime })
+    mutate(project, () => {
+      node.directorState = state
+      insertNode(project, image)
+      project.edges.push(link(node.id, image.id, 'camera-capture'))
+      useDirectorFrame(project, shot, image.id, frame)
+    })
+    director.value = null
+  } catch {
+    alert.value = say('未能保存画面，请检查本地存储空间。', 'Could not save the frame. Check local storage.')
+  }
+}
+
+async function saveRoughCut (blob: Blob) {
+  const target = storyboard.value
+  const sequence = storyboardNode.value
+  if (!target || !sequence) return
+  const title = sequence.title + say(' · 粗剪', ' · Rough cut')
+  try {
+    const resource = await storeDirectorCapture(blob, title, 'video')
+    const binding = findTarget(target)
+    if (!binding || workbenchDisposed) return
+    placeAgentNode(binding.project, { x: 0, y: 0 }, 'video', { title, assetId: resource.id, mime: resource.mime }, sequence.id, 'render')
+  } catch {
+    alert.value = say('无法添加至画布，仍可直接下载成片。', 'Could not add to the canvas. You can still download the video.')
+  }
+}
+
+const batchSteps = computed(() => {
+  const project = activeProject.value
+  if (!project) return []
+  const ready = new Set(canvasNodes.value.filter(node => node.src || node.assetId).map(node => node.id))
+  return storyboardItems.value.flatMap(({ node, edge }) => {
+    if (edge.cut?.skipped) return []
+    if (node.src || node.assetId || node.jobId || !node.prompt || node.status === 'running' || node.status === 'queued') return []
+    const step = canvasDraftStep(project, node, workflowModels)
+    return step && step.kind === 'video' && !step.issue && step.inputs.every(id => ready.has(id)) ? [step] : []
+  })
+})
+
+function generateStoryboard () {
+  const project = activeProject.value
+  const sequence = storyboardNode.value
+  const steps = batchSteps.value
+  if (!project || !sequence || !steps.length || workflowControllers.has(project.id)) return
+  const id = crypto.randomUUID()
+  const controller = new AbortController()
+  workflowControllers.set(project.id, controller)
+  const workflow = reactive<CanvasWorkflowRun>({ id, scope: 'project', steps, state: 'running', totalNodes: steps.length, completed: 0, failed: 0, unavailable: 0 })
+  workflows.value.set(project.id, workflow)
+  project.conversation ??= []
+  project.conversation.push({ id, prompt: say(`批量生成「${sequence.title}」的 ${steps.length} 个镜头`, `Generate ${steps.length} shots for “${sequence.title}”`) })
+  save()
+  void generateWorkflow(project.id, project.conversation.at(-1)!, workflow, controller, 2)
+}
+
+function closeDirector () {
+  const cancelledStart = director.value && temporaryId.value === director.value.projectId
+  director.value = null
+  if (cancelledStart) closeProject()
 }
 
 function saveDirector (state: string) {
@@ -1218,7 +1757,8 @@ async function captureDirector (blob: Blob, state: string, frame: DirectorFrame 
     if (director.value === target && latest.node.directorState === previousState && state !== previousState) {
       mutate(latest.project, () => { latest.node.directorState = state })
     }
-    placeAgentNode(latest.project, { x: 0, y: 0 }, kind, { title, assetId: resource.id, mime: resource.mime }, latest.node.id, 'camera-capture')
+    const capture = placeAgentNode(latest.project, { x: 0, y: 0 }, kind, { title, assetId: resource.id, mime: resource.mime }, latest.node.id, 'camera-capture')
+    if (kind === 'video' && target.shotId) connectInProject(latest.project, capture.id, target.shotId, 'motion-reference')
   } catch {
     alert.value = say('无法保存导演构图导出。', 'Could not save the director export.')
   }
@@ -1272,26 +1812,37 @@ async function importResources (event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files ?? [])
   input.value = ''
+  const target = input === storyboardImport.value ? storyboard.value : null
   const quick = !activeProject.value && libraryView.value === 'quick'
-  if (!activeProject.value && !quick) return
-  alert.value = ''
-  for (const file of files) {
-    if (!allowedMediaTypes.has(file.type) || (quick && !file.type.startsWith('image/')) || file.size > 100 * 1024 * 1024 || !file.size) {
-      alert.value = say('请选择受支持的图片、视频或音频，大小不超过 100 MB。', 'Choose a supported image, video or audio file up to 100 MB.')
-      continue
-    }
-    const resource = { id: crypto.randomUUID(), title: file.name, mime: file.type, blob: file }
-    try {
-      await saveCanvasResource(resource)
-      if (!workbenchDisposed) {
-        const visible = { ...resource, src: URL.createObjectURL(file) }
-        resources.value.push(visible)
-        if (quick) appendQuickReference(visible)
-      }
-    } catch {
-      alert.value = say('导入失败。请检查本地存储空间。', 'Import failed. Check local storage.')
-    }
+  if (!activeProject.value && !quick && libraryView.value !== 'materials') return
+  const accepted = files.filter(file => allowedMediaTypes.has(file.type) && (!quick || file.type.startsWith('image/')) &&
+    file.size > 0 && file.size <= 100 * 1024 * 1024)
+  alert.value = accepted.length === files.length ? '' : say('请选择受支持的图片、视频或音频，大小不超过 100 MB。', 'Choose a supported image, video or audio file up to 100 MB.')
+  let imported: VisibleResource[]
+  try {
+    imported = await importLocalMedia(accepted)
+  } catch {
+    alert.value = say('导入失败。请检查本地存储空间。', 'Import failed. Check local storage.')
+    return
   }
+  if (quick) imported.forEach(appendQuickReference)
+  const binding = target && findTarget(target)
+  if (!binding || !imported.length || workbenchDisposed) return
+  const { project, node: sequence } = binding
+  mutate(project, () => {
+    for (const file of imported) {
+      const kind = resourceKind(file.mime)
+      const node = insertNode(project, createNode(kind, file.title, { x: sequence.x - (kind === 'image' ? 890 : 460), y: sequence.y },
+        { assetId: file.id, mime: file.mime }))
+      if (kind === 'audio') {
+        sequence.mix = { ...(sequence.mix ?? DEFAULT_MIX), musicId: node.id }
+        continue
+      }
+      const shot = kind === 'image' ? appendShot(project, sequence, node.title, undefined, node, defaultShotDuration.value) : node
+      if (kind === 'video') project.edges.push(link(node.id, sequence.id, 'sequence'))
+      if (storyboard.value === target) selectShot(shot.id)
+    }
+  })
 }
 
 async function removeResource (id: string) {
@@ -1356,8 +1907,10 @@ async function openImage (id: string, variant = false) {
 }
 
 function newNode (kind: CanvasKind) {
+  if (kind === 'sequence') return newSequence('board', true)
   const node = addNode(kind)
   if (!node) return
+  if (kind === 'director') return previewNode(node.id)
   closeInspector()
   openNodeAgent(node.id, true)
 }
@@ -1715,7 +2268,7 @@ function quickImageGeneration (record: ImageStudioGenerateRequest | ImageLibrary
 function quickImagePreview (image: ImageLibraryEntry | ImageLibraryItem, request?: ImageStudioGenerateRequest): QuickMediaPreview {
   return {
     id: image.id, title: quickTitle(image.prompt) || labels.value.image,
-    src: image.fullUrl || image.thumbUrl || '', thumbSrc: image.thumbUrl, kind: 'image', status: 'success',
+    src: image.fullUrl || image.thumbUrl || `studio-img://i/${encodeURIComponent(image.id)}/full`, thumbSrc: image.thumbUrl, kind: 'image', status: 'success',
     generation: quickImageGeneration(request ?? image),
   }
 }
@@ -1872,10 +2425,15 @@ async function retryNode (id: string) {
 
 watch(() => [props.tasksLoaded, props.tasks.map(task => [task.id, task.status, task.error])], syncImageJobs, { immediate: true })
 watch(activeId, () => {
+  renaming.value = false
+  quickPickerOpen.value = false
   selectMany([])
   nodeAnchor.value = null
   assetPickerOpen.value = false
   director.value = null
+  storyboard.value = null
+  shotId.value = lastSequenceId.value = ''
+  reelOpen.value = true
   videoForm.value = null
   closeInspector()
 }, { flush: 'sync' })
@@ -1912,29 +2470,67 @@ onUnmounted(() => {
   for (const resource of resources.value) URL.revokeObjectURL(resource.src)
 })
 
-defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImage, getProjectFolder })
+defineExpose({ hasOpenProject, queueActionLabel, canEditTaskImage, useQueueResult, addMaterial, openImage, trackImage, canSubmitImage, getProjectFolder })
 </script>
 
 <template>
-  <div class="canvas-workbench">
-    <header class="canvas-header ui-window-drag">
-      <div class="canvas-project-title">
-        <UiButton v-if="activeProject" variant="ghost" size="sm" type="button" class="canvas-back" @click="closeProject">
-          <UiIcon name="arrow-left" /> {{ say('返回项目库', 'Back to projects') }}
+  <div class="canvas-workbench" :class="{ 'project-workspace': activeProject, 'studio-home': !activeProject }" @keydown="keyboardNavigation">
+    <header class="canvas-header ui-window-drag" :class="{ 'project-header': activeProject, 'quick-page-header': !activeProject && libraryView === 'quick' }">
+      <div v-if="activeProject" class="canvas-project-title">
+        <UiButton variant="ghost" size="icon-sm" type="button" class="canvas-back" :disabled="exporting || busy"
+          :aria-label="storyboard ? say('返回上一级', 'Go back') : say('返回项目库', 'Back to projects')"
+          :title="storyboard ? say('返回上一级 · Esc', 'Back · Esc') : say('返回项目库', 'Back to projects')"
+          @click="storyboard ? leaveProduction() : closeProject()"><ArrowLeft /></UiButton>
+        <span class="header-split" />
+        <UiInput v-if="renaming" as-child><input ref="titleField" v-model="titleDraft" class="project-title-input" :aria-label="say('项目名称', 'Project name')" maxlength="160"
+          @blur="finishRename" @keydown.enter="!$event.isComposing && finishRename()" @keydown.esc.stop="!$event.isComposing && (renaming = false)"></UiInput>
+        <UiButton v-else variant="ghost" size="sm" data-view="canvas" class="breadcrumb project-title" :disabled="exporting || busy"
+          :title="storyboard ? activeProject.title : say('点击重命名项目', 'Click to rename project')" @click="storyboard ? backToCanvas() : startRename()">
+          <PanelsTopLeft /><strong>{{ activeProject.title }}</strong><Pencil v-if="!storyboard" class="rename-icon" />
         </UiButton>
-        <UiIcon v-else name="palette" />
-        <strong>{{ activeProject?.title ?? say('创作工作台', 'Creative Workbench') }}</strong>
+        <small v-if="temporaryId && !renaming" class="draft-tip">{{ say('编辑后自动保存', 'Saves on first edit') }}</small>
+        <template v-if="storyboardNode">
+          <ChevronRight class="crumb-arrow" />
+          <UiButton variant="ghost" size="sm" class="breadcrumb" data-view="board" :disabled="exporting || busy" @click="storyboardMode !== 'board' && showStoryboard('board')">
+            <GalleryHorizontalEnd /><strong>{{ say('分镜', 'Storyboard') }}</strong>
+          </UiButton>
+          <template v-if="storyboardMode === 'cut'"><ChevronRight class="crumb-arrow" /><span class="crumb-current">{{ say('剪辑', 'Edit') }}</span></template>
+        </template>
       </div>
-      <UiButtonGroup v-if="!activeProject" variant="segmented" class="studio-tabs" :aria-label="say('工作台视图', 'Workbench view')">
-        <UiButton v-for="item in [
-          { key: 'projects', title: say('项目库', 'Projects') },
-          { key: 'materials', title: say('素材库', 'Assets') },
-          { key: 'quick', title: say('快速生成', 'Quick Generate') },
-        ] as const" :key="item.key" variant="ghost" size="row" :aria-pressed="libraryView === item.key" :class="{ 'view-active': libraryView === item.key }" :data-view="item.key"
-          @click="libraryView = item.key">{{ item.title }}</UiButton>
-      </UiButtonGroup>
+      <UiButton v-else-if="libraryView === 'quick'" variant="ghost" size="sm" type="button" class="quick-back" @click="leaveQuick">
+        <ArrowLeft />{{ quickOrigin === 'projects' ? say('返回项目库', 'Back to projects') : say('返回素材库', 'Back to assets') }}
+      </UiButton>
+      <nav v-else class="studio-navigation" :aria-label="say('创作工作台', 'Creative Studio')">
+        <div class="studio-identity"><Aperture /><strong>{{ say('创作工作台', 'Creative Studio') }}</strong></div>
+        <UiButtonGroup variant="segmented" class="studio-tabs" @keydown="switchLibraryByKey" :aria-label="say('工作台视图', 'Workbench view')">
+          <UiButton v-for="item in [
+            { key: 'projects', icon: FolderOpen, title: say('项目库', 'Projects') },
+            { key: 'materials', icon: Images, title: say('素材库', 'Assets') },
+          ] as const" :key="item.key" variant="ghost" size="sm" :aria-pressed="libraryView === item.key" :class="{ 'view-active': libraryView === item.key }"
+            :data-view="item.key" :tabindex="libraryView === item.key ? 0 : -1" @click="libraryView = item.key"><component :is="item.icon" /><span>{{ item.title }}</span></UiButton>
+        </UiButtonGroup>
+      </nav>
       <div class="canvas-header-tools">
-        <slot v-if="activeProject" name="workspace-tools" />
+        <template v-if="!activeProject && libraryView === 'quick'">
+          <UiButton v-if="quickOrigin === 'projects'" variant="ghost" size="sm" data-view="materials" @click="libraryView = 'materials'">
+            <Images />{{ say('素材库', 'Assets') }}
+          </UiButton>
+          <UiButton v-else variant="ghost" size="sm" data-view="projects" @click="libraryView = 'projects'">
+            <FolderOpen />{{ say('项目库', 'Projects') }}
+          </UiButton>
+          <span class="header-split" />
+        </template>
+        <template v-if="activeProject">
+          <UiButton v-if="storyboardNode && storyboardMode === 'board'" variant="secondary" size="sm" class="enter-edit" data-view="cut" :disabled="busy" @click="showStoryboard('cut')">
+            <Scissors />{{ say('进入剪辑', 'Edit sequence') }}
+          </UiButton>
+          <UiButton v-else-if="!storyboardNode && reelSequence" variant="ghost" size="sm" :aria-pressed="reelOpen"
+            :title="say('展开或收起画布分镜带', 'Toggle shot strip')" @click="reelOpen = !reelOpen">
+            <GalleryHorizontalEnd />{{ say('分镜带', 'Shot strip') }}
+          </UiButton>
+          <span class="header-split" />
+        </template>
+        <div v-if="activeProject" class="project-tools-slot" @click.capture="keepBlankProject"><slot name="workspace-tools" /></div>
         <slot name="queue" :media-tasks="mediaTasks" :retry-video="retryVideoTask" />
       </div>
     </header>
@@ -1942,20 +2538,24 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
       <span>{{ alert }}</span><UiButton as-child variant="custom"><button type="button" :aria-label="say('关闭', 'Dismiss')" @click="alert = ''">×</button></UiButton>
     </div>
     <div class="canvas-body">
+    <div class="production-stack">
     <div class="canvas-layout">
-    <section v-if="activeProject" ref="stage" class="canvas-stage" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
+    <section v-if="activeProject" v-show="!storyboardNode" ref="stage" class="canvas-stage" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
       <CreativeCanvasViewport :key="activeProject.id" ref="viewport" :nodes="canvasNodes" :edges="activeProject.edges" :selected-id="selectedId" :selected-ids="selectedIds"
         @select="selectNode" @select-many="selectMany" @move="moveNode" @move-many="moveNodes" @group="changeGroup"
       @node-click="activateCanvasNode" @dismiss-node-chat="nodeAgentId = null" @focus-agent="focusMainAgent" @open="focusAndEditNode"
         @video-playback-error="alert = say('视频无法播放，请确认素材格式并检查本机解码支持。', 'Video playback failed. Check its format and local decoder support.')"
         @remove-selection="removeSelectedNodes" @undo="restoreHistory('undo')" @redo="restoreHistory('redo')"
         @remove-edge="removeEdge" @connect="connectPorts" @next-node="openNextNode" @anchor="nodeAnchor = $event" />
-      <div v-if="!activeProject.nodes.length" class="canvas-empty">
-        <p>{{ say('从一个节点开始', 'Start with a node') }}</p>
-        <UiButton variant="default" size="sm" @click="newNode('image')">{{ say('生成图片', 'Generate image') }}</UiButton>
-        <UiButton variant="secondary" size="sm" @click="assetPickerOpen = true">{{ say('从素材库添加', 'Add from assets') }}</UiButton>
-        <UiButton variant="ghost" size="sm" @click="pickLocalAssets">{{ say('导入文件', 'Import files') }}</UiButton>
-        <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample">{{ say('添加连线示例', 'Add connected example') }}</UiButton>
+      <div v-if="!activeProject.nodes.length && !assetPickerOpen" class="canvas-empty">
+        <h2>{{ say('开始创作', 'Start creating') }}</h2>
+        <div class="canvas-start">
+          <UiButton variant="custom" data-view="board" @click="showStoryboard('board')"><ScrollText />{{ say('剧本拆镜', 'Script to shots') }}</UiButton>
+          <UiButton variant="custom" @click="newNode('image')"><ImagePlus />{{ say('生成图片', 'Generate image') }}</UiButton>
+          <UiButton variant="custom" @click="newNode('director')"><Clapperboard />{{ say('导演布景', 'Stage a shot') }}</UiButton>
+          <UiButton variant="custom" @click="pickLocalAssets"><Import />{{ say('导入素材', 'Import media') }}</UiButton>
+        </div>
+        <UiButton variant="ghost" size="sm" class="canvas-example-button" @click="createConnectedExample"><Workflow />{{ say('试用产品短片示例', 'Try a product film example') }}</UiButton>
       </div>
       <section class="canvas-project-agent" :aria-label="say('项目级创作 Agent', 'Project creative Agent')">
         <CreativeCanvasAgent :key="activeProject.id" ref="mainAgent" dialog-mode="main" :project="activeProject" :selected-id="selectedId" :selected-ids="selectedIds"
@@ -1981,17 +2581,20 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
           @approve-workflow="approveWorkflow" @skip-workflow="skipWorkflow" />
       </section>
     </section>
-    <CreativeCanvasLibraries v-else-if="libraryView === 'projects'" view="projects" :projects="projectSummaries" :active-id="null" :resources="[]"
-      @create-project="newProject" @rename-project="renameProject" @open-project="openProject" @delete-project="removeProject"
-    />
-    <div v-else-if="libraryView === 'materials'" class="canvas-assets">
-      <slot name="materials" :assets="assetEntries" :picker="false" />
+    <CreativeCanvasLibraries :key="homeVersion" v-show="!activeProject && libraryView === 'projects'" :active="!activeProject && libraryView === 'projects'"
+      :projects="projectSummaries" @action="launchStudio" @open="openProject" @quick="showQuick" />
+    <div v-if="!activeProject && libraryView === 'materials'" class="canvas-assets">
+      <slot name="materials" :assets="assetEntries" :picker="false" :import-assets="pickLocalAssets" :use-asset="sendMediaToProject"
+        :send-images="sendImagesToProject" :quick="showQuick" :quick-reference="quickWithReference"
+        :load-image="(image: ImageLibraryItem) => { showQuick('image'); selectQuickLibraryImage(image) }"
+        :remove-asset="(asset: StudioMediaAsset) => removeResource(asset.id)" />
     </div>
     <section v-show="!activeProject && libraryView === 'quick'" class="canvas-quick-view">
       <div class="canvas-quick-form">
         <CreativeCanvasQuickGenerate ref="quickGenerate" :image-models="imageGenerationModels" :image-edit-models="imageEditModels"
           :video-models="videoOptions" :audio-models="audioOptions" :references="quickDraftReferences" :previews="quickPreviewAssets"
           :busy="quickBusy" :error="quickError" :notice="quickNotice" :load-image-sources="loadQuickImageSources"
+          :visible="!activeProject && libraryView === 'quick'" @project="sendPreviewToProject" @attach="appendQuickReference" @change-kind="quickPickerOpen = false; quickNotice = quickError = ''"
           @pick-assets="quickPickerOpen = !quickPickerOpen" @remove-reference="removeQuickReference" @restore-references="restoreQuickReferences" @submit="submitQuickMedia" />
       </div>
       <aside v-if="quickPickerOpen" class="canvas-quick-picker" :aria-label="say('选择参考图', 'Choose reference images')"
@@ -2001,7 +2604,7 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
           :preview-asset="previewQuickAsset" :close="() => { quickPickerOpen = false }" />
       </aside>
     </section>
-    <UiInput as-child><input ref="importInput" type="file" :accept="activeProject ? 'image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,audio/*' : 'image/png,image/jpeg,image/webp,image/gif,image/avif'" multiple hidden @change="importResources"></UiInput>
+    <UiInput as-child><input ref="importInput" type="file" :accept="activeProject || libraryView === 'materials' ? 'image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,audio/*' : 'image/png,image/jpeg,image/webp,image/gif,image/avif'" multiple hidden @change="importResources"></UiInput>
       <div v-if="activeProject && nextNodeMenu" ref="nextNodePanel" class="canvas-next-menu" :class="{ 'next-node-targets': pickingLinkTarget }"
       role="group" :aria-label="pickingLinkTarget ? say('连接到节点', 'Connect to a node') : say('添加下一个节点', 'Add next node')"
       :style="{ '--next-node-x': `${nextNodeMenu.screen.x}px`, '--next-node-y': `${nextNodeMenu.screen.y}px` }"
@@ -2031,7 +2634,22 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
         </UiButton>
       </div>
     </div>
-    <div v-if="activeProject" class="canvas-overlay" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
+    <UiInput as-child><input ref="storyboardImport" hidden type="file" multiple accept="video/mp4,video/webm,video/quicktime,audio/*,image/png,image/jpeg,image/webp,image/avif,image/gif" @change="importResources"></UiInput>
+    <CreativeCanvasStoryboard v-if="storyboardNode" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
+      :script-draft="scriptDrafts.get(activeId + '/' + storyboardNode.id)" @script="scriptDrafts.set(activeId + '/' + storyboardNode.id, $event)"
+      :nodes="canvasNodes" :mode="storyboardMode" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
+      :workflow="activeWorkflow" :steps="batchSteps" :settings-open="!!videoForm" :busy="busy" :suspended="!!director"
+      @sequence="showStoryboard(storyboardMode, $event)" @new-sequence="newSequence()" @copy-sequence="duplicateNode(storyboardNode.id)" @select="selectShot" @focus="backToCanvas"
+      @add="addStoryboardClips" @create="createStoryboardClips" @move="editStoryboardClip" @remove="editStoryboardClip"
+      @copy="copyStoryboardClip" @update="updateStoryboardNode" @trim="trimStoryboardClip" @director="openDirector" @edit="openVideo"
+      @history="restoreHistory" @import="storyboardImport?.click()" @generate="generateStoryboard" @stop="stopWorkflow()"
+      @exporting="exporting = $event" @render="saveRoughCut">
+      <CreativeCanvasVideoSettings v-if="videoForm" :key="videoForm.nodeId" :form="videoForm" :nodes="videoSources" :models="videoOptions"
+        :motion-references="videoMotionReferences" :reference-videos="videoReferenceVideos"
+        :busy="busy || ['queued', 'running'].includes(findTarget(videoForm)?.node.status ?? '')"
+        :error="alert || findTarget(videoForm)?.node.error" @save="saveVideoForm" @submit="submitManualVideo" @close="videoForm = null" />
+    </CreativeCanvasStoryboard>
+    <div v-if="activeProject && !storyboardNode" class="canvas-overlay" @pointerdown="closeNextMenuOnOutside" @keydown.esc="nextNodeMenu = null">
       <div ref="toolbar" class="canvas-creation">
         <CreativeCanvasActions :selected="canvasNodes.find(node => node.id === selectedId) ?? null" :selected-count="selectedIds.length"
           @add="newNode" @edit="editNode" @remove="removeSelectedNodes" @duplicate="duplicateNode"
@@ -2039,7 +2657,7 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
           <template #assets>
             <UiButton variant="secondary" size="xs" type="button" class="canvas-materials-button" :title="say('从素材库添加', 'Add from assets')"
               :aria-expanded="assetPickerOpen" :aria-controls="assetPickerOpen ? 'canvas-asset-picker' : undefined" @click="assetPickerOpen = !assetPickerOpen">
-              <UiIcon name="layers" /> {{ say('素材库', 'Assets') }}
+              <Images /> {{ say('素材库', 'Assets') }}
             </UiButton>
           </template>
           <template #tools>
@@ -2053,6 +2671,9 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
                   :aria-label="say('前进', 'Redo')" @click="restoreHistory('redo')"><UiIcon name="redo" /></UiButton>
               </span>
             </div>
+            <UiButton v-if="selected?.kind === 'video' && selectedIds.length === 1" variant="secondary" size="xs" @click="openDirector(selected.id)"><Clapperboard />{{ say('导演台', 'Director') }}</UiButton>
+            <UiButton v-if="selected?.kind === 'video' && selectedIds.length === 1 && reelItems.some(item => item.node.id === selectedId)" variant="secondary" size="xs" @click="showStoryboard('board', reelSequence?.id)">{{ say('管理分镜', 'Storyboard') }}</UiButton>
+            <UiButton v-else-if="selectedMedia.length" variant="secondary" size="xs" @click="newSequence('board', true)">{{ say('编成分镜', 'Make storyboard') }} · {{ selectedMedia.length }}</UiButton>
             <UiButton v-if="canGroup" variant="secondary" size="xs" :title="say('编组 (⌘/Ctrl+G)', 'Group (⌘/Ctrl+G)')" @click="changeGroup(false)">{{ say(`编组 · ${selectedIds.length}`, `Group · ${selectedIds.length}`) }}</UiButton>
             <UiButton v-if="canUngroup" variant="secondary" size="xs" :title="say('解组 (⌘/Ctrl+Shift+G)', 'Ungroup (⌘/Ctrl+Shift+G)')" @click="changeGroup(true)">{{ say('解组', 'Ungroup') }}</UiButton>
           </template>
@@ -2063,12 +2684,9 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
           <slot name="materials" :assets="assetEntries" :picker="true" :import-assets="pickLocalAssets" :use-asset="useAsset"
             :remove-asset="(asset: StudioMediaAsset) => removeResource(asset.id)" :close="closeAssetPicker" />
         </aside>
-        <aside v-if="imageSettingsOpen || videoForm || audioForm || editor || storyboard || preview" ref="inspector" class="canvas-inspector"
-          :class="{ 'canvas-rich-inspector': videoForm || storyboard }" :aria-label="say('节点参数', 'Node properties')" @keydown.esc.stop="closeInspector">
+        <aside v-if="imageSettingsOpen || videoForm || audioForm || editor || preview" ref="inspector" class="canvas-inspector"
+          :class="{ 'canvas-rich-inspector': videoForm }" :aria-label="say('节点参数', 'Node properties')" @keydown.esc.stop="closeInspector">
     <slot v-if="imageSettingsOpen" name="image-settings" />
-    <CreativeCanvasStoryboard v-else-if="storyboard && storyboardNode" :sequence="storyboardNode" :items="storyboardItems" :candidates="storyboardCandidates"
-      @add="addStoryboardClip" @create="createStoryboardClip" @move="editStoryboardClip" @remove="editStoryboardClip"
-      @edit="openVideo" @preview="previewNode" @close="storyboard = null" />
     <template v-else-if="editor">
       <form class="canvas-dialog" @submit.prevent="saveEditor">
         <header><strong>{{ say('编辑节点', 'Edit node') }}</strong><UiButton as-child variant="custom"><button type="button" @click="editor = null">×</button></UiButton></header>
@@ -2107,28 +2725,63 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
       </div>
     </div>
     </div>
+    <CreativeCanvasReel v-if="reelOpen && reelSequence && activeProject" :sequence="reelSequence" :sequences="sequences" :items="reelItems"
+      :can-add="!!reelSelection.length" :active="shotId" @select="chooseReelShot" @sequence="lastSequenceId = $event; shotId = ''"
+      @close="reelOpen = false" @open="openFromReel" @stage="openDirector" @move="moveReelShot" @add="addToReel" />
+    </div>
     <slot v-if="activeProject" name="workspace" />
     </div>
+    <StudioProjectDialog v-if="homeDialog" :action="homeDialog" :projects="projectSummaries" :busy="homeBusy" :error="homeError" @close="homeDialog = null" @confirm="confirmStudio" />
     <CreativeCanvasDirector v-if="director" :key="director.nodeId" :title="findTarget(director)?.node.title" :initial-state="directorState"
-      @close="director = null" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
+      :shot-title="directorShot?.title" :shot-aspect="directorShot?.video?.ratio && directorShot.video.ratio !== 'adaptive' ? directorShot.video.ratio : storyboardNode?.mix?.aspect" @assign-frame="assignDirectorFrame"
+      @close="closeDirector" @save="saveDirector" @capture="captureDirector" @capture-video="(blob, state) => captureDirector(blob, state, 'current', 'video')" />
   </div>
 </template>
 
+<style src="./studio-project.css"></style>
+<style src="./studio-home.css"></style>
 <style scoped>
 .canvas-workbench { display: flex; flex: 1; min-height: 0; flex-direction: column; color: var(--ui-ink); background: var(--ui-canvas); }
-.canvas-header { display: grid; grid-template-columns: minmax(100px, 1fr) auto minmax(100px, 1fr); align-items: center; gap: 10px; padding: 7px 16px; background: var(--ui-surface); border-bottom: 1px solid var(--ui-stroke); }
+.canvas-header { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 10px; }
+.canvas-workbench { container-type: inline-size; min-width: 0; }
+.canvas-header.project-header, .canvas-header.quick-page-header { min-height: 52px; padding: 8px 16px; background: var(--studio-header); border-bottom: 1px solid var(--ui-stroke); }
+.project-header .canvas-project-title { gap: 3px; overflow: hidden; }
+.project-header .canvas-header-tools { flex: none; }
+.header-split { width: 1px; height: 16px; background: var(--ui-stroke); margin: 0 5px; flex: none; }
+.header-split:last-child { display: none; }
+.breadcrumb { min-width: 0; flex-shrink: 1; padding: 0 7px; }
+.breadcrumb strong { font-weight: 550; }
+.breadcrumb:last-child, .crumb-current { color: var(--ui-ink); }
+.crumb-current { margin-left: 6px; white-space: nowrap; font-weight: 550; }
+.crumb-arrow { flex: none; width: 13px; height: 13px; color: var(--ui-muted); }
+.project-header .enter-edit, .project-header [aria-pressed=true] { color: var(--ui-accent-ink); background: var(--app-accent-soft); }
+.production-stack { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
+@container (max-width: 850px) {
+  .canvas-header.project-header { padding-inline: 7px; gap: 3px; }
+  .project-header .canvas-header-tools { gap: 4px; }
+  .project-header .breadcrumb { padding-inline: 3px; }
+  .project-header .breadcrumb:not(:last-child) strong { max-width: 88px; }
+}
+@container (max-width: 675px) {
+  .canvas-header.project-header { flex-wrap: wrap; }
+  .project-header .canvas-header-tools { flex-wrap: wrap; max-width: 100%; }
+}
 .canvas-project-title, .canvas-header-tools { display: flex; min-width: 0; gap: 8px; align-items: center; }
 .canvas-project-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.canvas-header-tools { grid-column: 3; justify-self: end; }
-.view-active { color: var(--ui-accent-ink); background: var(--ui-field); }
+.canvas-header-tools { -webkit-app-region: no-drag; white-space: nowrap; }
 .canvas-body, .canvas-layout { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .canvas-layout { position: relative; isolation: isolate; }
 .canvas-stage { position: relative; isolation: isolate; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
-.canvas-assets { flex: 1; display: flex; min-width: 0; min-height: 0; padding: 14px 20px; }
+.canvas-assets { flex: 1; display: flex; min-width: 0; min-height: 0; padding: 4px var(--studio-gutter) 0; }
+.project-title .rename-icon { width: 13px; height: 13px; color: var(--ui-muted); }
+.project-title-input { height: 32px; width: min(290px, 34cqw); }
+.project-tools-slot { display: contents; }
+.draft-tip { font-size: 11px; color: var(--ui-muted); white-space: nowrap; }
+@container (max-width: 815px) { .draft-tip { display: none; } }
 .canvas-quick-view { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .canvas-quick-form { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .canvas-quick-picker { display: flex; width: clamp(240px, 32%, 390px); min-height: 0; padding: 14px; border-inline-start: 1px solid var(--ui-stroke); background: var(--ui-surface); }
-@media (max-width: 680px) {
+@container (max-width: 960px) {
   .canvas-quick-view { position: relative; }
   .canvas-quick-picker { position: absolute; z-index: 1; inset: 0 0 0 auto; width: min(320px, 85%); box-shadow: var(--ui-shadow-floating); }
 }
@@ -2162,8 +2815,13 @@ defineExpose({ hasOpenProject, addMaterial, openImage, trackImage, canSubmitImag
 }
 .canvas-node-agent { position: absolute; z-index: 4; width: min(370px, calc(100% - 24px)); display: flex; }
 .canvas-node-agent :deep(.creative-canvas-agent) { max-height: min(var(--node-agent-available-height), 54vh, 540px); padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.canvas-empty { position: absolute; left: 50%; top: 32%; translate: -50% -50%; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; max-width: calc(100% - 32px); text-align: center; }
-.canvas-empty p { flex: 0 0 100%; margin: 0 0 8px; color: var(--ui-muted); }
+.canvas-empty { position: absolute; left: 50%; top: 43%; translate: -50% -50%; display: grid; justify-items: center; gap: 18px; width: min(480px, 95%); }
+.canvas-empty h2 { font-size: 20px; font-weight: 550; letter-spacing: .04em; margin: 0; }
+.canvas-start { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; gap: 9px; }
+.canvas-start button { display: grid; gap: 12px; align-content: center; justify-items: center; min-height: 100px; background: var(--ui-surface); color: var(--ui-ink); font-size: 13px; border-radius: 12px; border: 1px solid var(--ui-stroke); cursor: pointer; transition: border-color .15s, background .15s; }
+.canvas-start button:hover { border-color: var(--ui-accent-ink); background: var(--studio-selection); }
+.canvas-start svg { color: var(--ui-accent-ink); width: 24px; height: 24px; }
+@container (max-width: 500px) { .canvas-start button { font-size: 11px; min-height: 75px; } }
 .canvas-alert { display: flex; justify-content: space-between; padding: 5px 14px; background: var(--ui-field); color: var(--ui-ink); }
 .canvas-alert button, .canvas-dialog header button { border: 0; background: transparent; color: var(--ui-muted); padding: 1px 8px; cursor: pointer; }
 .canvas-dialog { width: min(440px, 100%); display: grid; gap: 14px; max-height: 90vh; overflow: auto; padding: 20px; background: var(--ui-surface); border-radius: var(--ui-radius-panel); box-shadow: var(--ui-shadow-floating); }

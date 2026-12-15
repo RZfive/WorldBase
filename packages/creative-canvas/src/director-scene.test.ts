@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Box3, MeshStandardMaterial, Vector3 } from 'three'
+import { directorCameraMove, frameDirectorSubject } from './director-camera.ts'
+import type { DirectorFraming, DirectorMotion } from './director-camera.ts'
 import {
   DEFAULT_DIRECTOR_DURATION_SECONDS,
   DEFAULT_DIRECTOR_LIGHTING,
   DEFAULT_DIRECTOR_POSE,
   DIRECTOR_PRIMITIVES,
+  DIRECTOR_FRAME_SIZES,
+  directorAspect,
   MAX_DIRECTOR_DURATION_SECONDS,
   parseDirectorScene,
   readDirectorScene,
@@ -129,4 +133,70 @@ test('clamped director lighting remains in supported ranges and keyframe budgets
   assert.equal(parseDirectorScene(scene({ keyframes: Array.from({ length: 65 }, (_, index) => ({
     time: index * .4, pose: DEFAULT_DIRECTOR_POSE, objects: {},
   })) })), undefined)
+})
+
+test('director compositions retain their frame, floor, rotation and scale through storage and rendering', () => {
+  const parsed = readDirectorScene(JSON.stringify(scene({
+    aspect: '3:4', grid: false,
+    objects: [{ id: 'lead', kind: 'car', position: [4, 0, 1], yaw: 90, scale: 1.5 }],
+  })))
+  assert.deepEqual(DIRECTOR_FRAME_SIZES[parsed.aspect!], [840, 1120])
+  const stage = createDirectorScene(parsed.grid)
+  try {
+    assert.equal(stage.getObjectByName('director-floor-grid')?.visible, false)
+    const car = makeDirectorMesh(parsed.objects[0]!)
+    stage.add(car)
+    assert.equal(car.rotation.y, Math.PI / 2)
+    assert.deepEqual(car.scale.toArray(), [1.5, 1.5, 1.5])
+    assert.deepEqual(car.position.toArray(), [4, 0, 1])
+  } finally {
+    disposeDirectorScene(stage)
+  }
+  assert.equal(directorAspect('adaptive'), '16:9')
+  assert.equal(directorAspect('toString'), '16:9')
+  assert.equal(directorAspect('9:16'), '9:16')
+})
+
+test('framing presets target the subject and compensate for a narrower output', () => {
+  const bounds = new Box3(new Vector3(2, 0, 1), new Vector3(6, 2, 3))
+  const frame = (name: DirectorFraming, ratio = 16 / 9) => frameDirectorSubject(DEFAULT_DIRECTOR_POSE, bounds, ratio, name)
+  const distance = (pose: DirectorPose) => new Vector3(...pose.position).distanceTo(new Vector3(...pose.target))
+  assert.deepEqual(frame('full').target, [4, 1, 2])
+  assert.ok(distance(frame('full', 9 / 16)) > distance(frame('full')))
+  assert.ok(frame('close').target[1] > frame('medium').target[1])
+  assert.ok(frame('low').position[1] < frame('full').position[1])
+  assert.ok(frame('high').position[1] > frame('full').position[1])
+  assert.ok(distance(frame('wide')) > distance(frame('full')))
+  assert.ok(parseDirectorScene(scene({ pose: frame('overhead') })))
+})
+
+test('camera moves bake editable keys without changing actor motion or adding tracks to still assets', () => {
+  const pose: DirectorPose = { position: [0, 1, 6], target: [0, 1, 0], fov: 40 }
+  const source = scene({
+    pose, objects: [...scene().objects, { id: 'fixed', kind: 'tree', position: [6, 0, 4] }],
+    keyframes: [
+      { time: .3, pose, objects: { 'person-stable-id': [1, 0, 0] } },
+      { time: 3.4, pose, objects: { 'person-stable-id': [5, 1, 0] } },
+    ],
+  })
+  const before = JSON.stringify(source)
+  const apply = (move: DirectorMotion) => parseDirectorScene(directorCameraMove(source, pose, move))!
+  for (const move of ['push', 'pull', 'truck-left', 'truck-right', 'crane', 'orbit-left', 'orbit-right'] as const) {
+    const state = apply(move)
+    assert.deepEqual(state.start, pose)
+    assert.notDeepEqual(state.end, pose)
+    assert.ok(state.keyframes!.every(frame => !Object.hasOwn(frame.objects, 'fixed')))
+    for (const t of [0, .2, .3, .8, 2.25, 3.4, 3.9]) {
+      const actual = sampleDirectorAnimation(state, t).objects['person-stable-id']!
+      const expected = sampleDirectorAnimation(source, t).objects['person-stable-id']!
+      assert.ok(new Vector3(...actual).distanceTo(new Vector3(...expected)) < 1e-9)
+    }
+  }
+  assert.ok(apply('push').end!.position[2] < 6 && apply('pull').end!.position[2] > 6)
+  assert.ok(apply('crane').end!.position[1] > 1)
+  assert.ok(apply('truck-left').end!.target[0] < 0 && apply('truck-right').end!.target[0] > 0)
+  const orbit = apply('orbit-left')
+  assert.equal(orbit.keyframes!.length, apply('orbit-right').keyframes!.length)
+  assert.ok(orbit.keyframes!.every(frame => Math.abs(Math.hypot(frame.pose.position[0], frame.pose.position[2]) - 6) < 1e-9))
+  assert.equal(JSON.stringify(source), before)
 })

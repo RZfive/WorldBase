@@ -6,7 +6,15 @@ export const DIRECTOR_PRIMITIVES: readonly DirectorAssetKind[] = DIRECTOR_ASSETS
 export const DIRECTOR_FRAMES = ['current', 'start', 'end'] as const
 export type Primitive = DirectorAssetKind
 export type DirectorFrame = typeof DIRECTOR_FRAMES[number]
-export type DirectorObject = { id: string; kind: Primitive; position: XYZ }
+export type DirectorObject = { id: string; kind: Primitive; position: XYZ; yaw?: number; scale?: number }
+export const DIRECTOR_FRAME_SIZES = {
+  '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960],
+  '4:3': [1120, 840], '3:4': [840, 1120], '21:9': [1400, 600],
+} as const
+export type DirectorAspect = keyof typeof DIRECTOR_FRAME_SIZES
+export function directorAspect (ratio?: string): DirectorAspect {
+  return typeof ratio === 'string' && Object.hasOwn(DIRECTOR_FRAME_SIZES, ratio) ? ratio as DirectorAspect : '16:9'
+}
 export type DirectorPose = { position: XYZ; target: XYZ; fov: number }
 export type DirectorLighting = { ambient: number; key: number; halo: number }
 export type DirectorKeyframe = { time: number; pose: DirectorPose; objects: Record<string, XYZ> }
@@ -14,6 +22,8 @@ export type DirectorAnimationSample = { pose: DirectorPose; objects: Record<stri
 export type DirectorState = {
   objects: DirectorObject[]
   pose: DirectorPose
+  aspect?: DirectorAspect
+  grid?: boolean
   start?: DirectorPose
   end?: DirectorPose
   lighting?: DirectorLighting
@@ -109,7 +119,9 @@ export function parseDirectorScene (raw: unknown): DirectorState | undefined {
       : `object-${index}`
     if (usedIds.has(id)) return
     usedIds.add(id)
-    objects.push({ id, kind: item.kind, position: [...item.position] })
+    const yaw = finiteClamp(item.yaw, 0, -180, 180)
+    const scale = finiteClamp(item.scale, 1, .1, 5)
+    objects.push({ id, kind: item.kind, position: [...item.position], ...(yaw ? { yaw } : {}), ...(scale !== 1 ? { scale } : {}) })
   }
   const camera = parsePose(rawPose)
   const start = rawStart === undefined ? undefined : parsePose(rawStart)
@@ -120,6 +132,8 @@ export function parseDirectorScene (raw: unknown): DirectorState | undefined {
   return {
     objects,
     pose: camera,
+    ...((raw as DirectorState).aspect ? { aspect: directorAspect((raw as DirectorState).aspect) } : {}),
+    ...((raw as DirectorState).grid === false ? { grid: false } : {}),
     ...(start ? { start } : {}),
     ...(end ? { end } : {}),
     lighting,

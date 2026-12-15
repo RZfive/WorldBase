@@ -2,6 +2,14 @@ import type { ImageLibraryItem, StudioMediaAsset } from './contracts/image-studi
 
 export type MediaLibraryFilter = 'all' | StudioMediaAsset['kind']
 
+/** Last location of the full asset browser in this studio session. */
+export interface AssetBrowserPosition {
+  folder: string | null
+  kind: MediaLibraryFilter
+  query: string
+  scrollTop: number
+}
+
 export interface MediaLibraryFolderCard {
   name: string
   count: number

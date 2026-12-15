@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type {
@@ -16,6 +16,7 @@ import type {
 } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
+import type { AssetBrowserPosition } from '../media-library'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
 import PromptOptimizeDialog from './PromptOptimizeDialog.vue'
 import StudioTaskQueue from './StudioTaskQueue.vue'
@@ -41,8 +42,8 @@ const emit = defineEmits<{
 const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api } = useCanvasHost()
 
 const MAX_COUNT = 4
-// How many generation/edit jobs may run at the same time. Adjustable from the studio
-// header (beside the task queue) and persisted; multiple tasks can be queued while
+// How many image generation/edit jobs may run at the same time. Adjustable in
+// the task queue and persisted; multiple tasks can be queued while
 // others are still in flight, so editing several images runs concurrently.
 const MIN_CONCURRENT_TASKS = 1
 const MAX_CONCURRENT_TASKS_LIMIT = 8
@@ -109,6 +110,7 @@ const activeTaskId = ref<string | null>(null)
 // shallowRef avoids Vue deep-converting thousands of objects into reactive proxies.
 const libraryEntries = shallowRef<ImageLibraryItem[]>([])
 const libraryLoading = ref(false)
+const assetBrowserPosition = shallowRef<AssetBrowserPosition>()
 const folders = ref<ImageLibraryFolderCard[]>([])
 let libraryMutationVersion = 0
 
@@ -125,7 +127,6 @@ const currentRatio = computed(() => RATIO_PRESETS.find(r => r.label === aspectRa
 const textModelOptions = computed(() => buildTextModelOptions(providersConfig.value))
 const defaultTextModelValue = computed(() => textModelOptions.value[0]?.value ?? '')
 
-const activeTaskCount = computed(() => tasks.value.filter(t => t.status === 'queued' || t.status === 'running').length)
 const dismissedMediaTasks = ref(new Set<string>())
 const folderNames = computed(() => folders.value.map(f => f.name))
 const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTaskId.value) ?? null)
@@ -360,7 +361,7 @@ function retryTask (id: string) {
 }
 
 function clearFinishedTasks () {
-  tasks.value = tasks.value.filter(t => t.status === 'queued' || t.status === 'running')
+  tasks.value = tasks.value.filter(t => t.status !== 'success')
   void persistTasks()
 }
 
@@ -378,7 +379,7 @@ function dismissMediaTask (task: StudioMediaTask) {
 
 function clearFinishedQueue (mediaTasks: StudioMediaTask[]) {
   clearFinishedTasks()
-  for (const task of mediaTasks) if (task.status === 'error' || task.status === 'success') dismissMediaTask(task)
+  for (const task of mediaTasks) if (task.status === 'success') dismissMediaTask(task)
 }
 
 function retryMediaTask (task: StudioMediaTask, retryVideo: (id: string) => Promise<void>) {
@@ -688,13 +689,15 @@ async function handleLibraryRefresh () {
 
 /* ---- Task dropdown & detail ---- */
 
-function toggleTaskDropdown () {
-  showTaskDropdown.value = !showTaskDropdown.value
-}
-
 function openTaskDetail (task: ImageStudioTask) {
   activeTaskId.value = task.id
   showTaskDropdown.value = false
+}
+
+function sendQueueResult (result: ImageLibraryEntry | StudioMediaTask) {
+  showTaskDropdown.value = false
+  closeTaskDetail()
+  canvasWorkbench.value?.useQueueResult(result)
 }
 
 function closeTaskDetail () {
@@ -719,10 +722,6 @@ function applyOptimizedPrompt (optimized: string) {
   }
 }
 
-function onDocumentClick () {
-  showTaskDropdown.value = false
-}
-
 // This component is cached by <KeepAlive> in App.vue, so its in-memory state — the
 // task queue, in-flight generations, and the form — survives switching to a chat or
 // another view and is only discarded when the app closes. onActivated fires on the
@@ -741,12 +740,13 @@ onActivated(() => {
   activatedOnce = true
 })
 
+onDeactivated(() => { showTaskDropdown.value = false })
+
 let unsubscribeAgentTasks: (() => void) | null = null
 let unsubscribeImageLibraryChanged: (() => void) | null = null
 
 onMounted(() => {
   refreshStudio()
-  document.addEventListener('click', onDocumentClick)
   // Live drain when the agent queues tasks while the studio is already open.
   unsubscribeAgentTasks = api.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
   unsubscribeImageLibraryChanged = api.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
@@ -756,7 +756,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', onDocumentClick)
   unsubscribeAgentTasks?.()
   unsubscribeAgentTasks = null
   unsubscribeImageLibraryChanged?.()
@@ -773,39 +772,27 @@ onUnmounted(() => {
       <template #workspace-tools><slot name="workspace-tools" /></template>
       <template #workspace><slot name="workspace" /></template>
       <template #queue="{ mediaTasks, retryVideo }">
-        <!-- Task queue dropdown -->
-        <div class="task-dropdown" @click.stop>
-          <UiButton variant="secondary" size="sm"
-            type="button"
-            class="task-trigger"
-            :class="{ active: showTaskDropdown }"
-            @click="toggleTaskDropdown"
-          > <UiIcon name="clipboard" /> {{ $t('studioUi.taskQueue') }}
-            <span v-if="activeTaskCount || mediaTasks.some(task => task.status === 'queued' || task.status === 'running')" class="task-trigger-badge">{{ activeTaskCount + mediaTasks.filter(task => task.status === 'queued' || task.status === 'running').length }}</span>
-          </UiButton>
-          <div v-if="showTaskDropdown" class="task-panel">
-            <StudioTaskQueue
-              :tasks="tasks"
-              :media-tasks="visibleMediaTasks(mediaTasks)"
-              @open="openTaskDetail"
-              @remove="removeTask"
-              @retry="retryTask"
-              @dismiss-media="dismissMediaTask"
-              @retry-media="retryMediaTask($event, retryVideo)"
-              @retry-all-failed="retryFailedQueue(mediaTasks, retryVideo)"
-              @clear-finished="clearFinishedQueue(mediaTasks)"
-            />
-          </div>
-        </div>
-
-        <!-- Concurrency control: how many queue jobs run at once -->
-        <div class="task-concurrency" :title="$t('studioUi.concurrencyTitle')">
-          <span class="task-concurrency-label">{{ $t('studioUi.concurrency') }}</span>
-          <UiNumberStepper class="task-concurrency-stepper" :model-value="maxConcurrentTasks" :min="MIN_CONCURRENT_TASKS" :max="MAX_CONCURRENT_TASKS_LIMIT" :label="$t('studioUi.concurrencyTitle')" :decrease-label="$t('studioUi.decreaseConcurrency')" :increase-label="$t('studioUi.increaseConcurrency')" @update:model-value="setConcurrency" />
-        </div>
-
+        <StudioTaskQueue
+          v-model:open="showTaskDropdown"
+          :tasks="tasks"
+          :media-tasks="visibleMediaTasks(mediaTasks)"
+          :action-label="canvasWorkbench?.queueActionLabel"
+          @send="sendQueueResult"
+          @open="openTaskDetail"
+          @remove="removeTask"
+          @retry="retryTask"
+          @dismiss-media="dismissMediaTask"
+          @retry-media="retryMediaTask($event, retryVideo)"
+          @retry-all-failed="retryFailedQueue(mediaTasks, retryVideo)"
+          @clear-finished="clearFinishedQueue(mediaTasks)"
+        >
+          <template #settings>
+            <UiNumberStepper class="task-concurrency-stepper" :model-value="maxConcurrentTasks" :min="MIN_CONCURRENT_TASKS" :max="MAX_CONCURRENT_TASKS_LIMIT"
+              :label="$t('studioUi.concurrencyTitle')" :decrease-label="$t('studioUi.decreaseConcurrency')" :increase-label="$t('studioUi.increaseConcurrency')" @update:model-value="setConcurrency" />
+          </template>
+        </StudioTaskQueue>
       </template>
-      <template #materials="{ assets, picker, referencePicker, importAssets, useAsset, useImage, previewAsset, loadImage, removeAsset, close }">
+      <template #materials="{ assets, picker, referencePicker, importAssets, useAsset, useImage, previewAsset, loadImage, removeAsset, sendImages, quick, quickReference, close }">
         <ImageLibraryPanel
           class="studio-library"
           :entries="libraryEntries"
@@ -813,10 +800,15 @@ onUnmounted(() => {
           :folder-names="folderNames"
           :media="assets"
           :picker="picker"
+          :initial-position="picker ? undefined : assetBrowserPosition"
+          @remember-position="assetBrowserPosition = $event"
           :reference-picker="referencePicker"
           @close="close"
           @import-media="importAssets"
           @use-media="useAsset"
+          @send-images="sendImages"
+          @quick-reference="quickReference"
+          @quick="quick"
           @preview-media="previewAsset"
           @remove-media="removeAsset"
           @refresh="handleLibraryRefresh"
@@ -971,7 +963,9 @@ onUnmounted(() => {
     <!-- Task detail modal -->
     <StudioTaskDetail
       :task="activeTaskDetail"
-      :can-use-as-input="canvasWorkbench?.hasOpenProject ?? false"
+      :can-use-as-input="canvasWorkbench?.canEditTaskImage ?? false"
+      :action-label="canvasWorkbench?.queueActionLabel"
+      @send="sendQueueResult"
       @close="closeTaskDetail"
       @save-to-file="handleSaveToFile"
       @use-as-input="(entry) => { handleUseAsInput(entry); closeTaskDetail() }"
@@ -1020,46 +1014,6 @@ onUnmounted(() => {
 }
 
 .studio-header-left { display: flex; align-items: center; gap: 16px; min-width: 0; }
-
-/* Task queue dropdown */
-.task-dropdown { position: relative; }
-
-.task-trigger {
-  display: flex;
-  @apply cursor-pointer;
-  transition: all 0.12s ease;
-}
-
-.task-trigger:hover,
-.task-trigger.active { @apply text-(--app-text-strong); }
-
-.task-trigger-badge {
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  @apply rounded-[999px] [background:var(--app-accent)] text-[#fff] text-ui-caption; corner-shape: round;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.task-panel {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 10250;
-  width: 360px;
-  max-width: calc(100vw - 48px);
-  padding: 12px;
-  @apply rounded-[var(--ui-radius-card)];
-  border: 1px solid var(--app-border-strong);
-  @apply [background:var(--app-panel-strong)];
-}
-
-/* Concurrency stepper (beside the task queue) */
-.task-concurrency { display: flex; align-items: center; gap: 8px; margin-inline: 2px 6px; }
-
-.task-concurrency-label { @apply text-ui-caption text-muted-foreground whitespace-nowrap; }
 
 .studio-title { display: flex; align-items: center; gap: 10px; }
 .studio-emoji { @apply text-[length:1.65em]; }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { Download, ImagePlus, Plus, RotateCw, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryEntry, ImageStudioTask } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
@@ -8,12 +9,14 @@ import ImagePreview from './ImagePreview.vue'
 const props = defineProps<{
   task: ImageStudioTask | null
   canUseAsInput: boolean
+  actionLabel?: string
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'saveToFile', entry: ImageLibraryEntry): void
   (e: 'useAsInput', entry: ImageLibraryEntry): void
+  (e: 'send', entry: ImageLibraryEntry): void
   (e: 'retry', id: string): void
 }>()
 
@@ -36,11 +39,11 @@ const activeEntry = computed<ImageLibraryEntry | null>(() => {
 })
 
 function entryFullSrc (entry: ImageLibraryEntry): string {
-  return entry.fullUrl || entry.dataUrl || ''
+  return entry.fullUrl || entry.dataUrl || `studio-img://i/${encodeURIComponent(entry.id)}/full`
 }
 
 function entryThumbSrc (entry: ImageLibraryEntry): string {
-  return entry.thumbUrl || entry.fullUrl || entry.dataUrl || ''
+  return entry.thumbUrl || entryFullSrc(entry)
 }
 
 // Reset the selected result whenever a different task is opened.
@@ -51,14 +54,16 @@ watch(() => props.task?.id, () => {
 
 <template>
   <Teleport to="body">
-    <UiDialogFrame :escape-dismiss="false" :open="Boolean(task)" @close="emit('close')"><template #title v-if="task">WorldBase</template><div v-if="task" class="detail-overlay" @click.self="emit('close')">
-      <UiDialogSurface><div class="detail">
+    <UiDialogFrame :escape-dismiss="true" :open="Boolean(task)" @close="emit('close')">
+      <template #title v-if="task">{{ task.request.mode === 'edit' ? $t('studioUi.imageEditTask') : $t('studioUi.textToImageTask') }}</template>
+      <div v-if="task" class="detail-overlay" @click.self="emit('close')">
+      <UiDialogSurface><div class="detail studio-home-portal">
         <header class="detail-header">
           <div class="detail-heading">
             <span class="detail-title">{{ task.request.mode === 'edit' ? $t('studioUi.imageEditTask') : $t('studioUi.textToImageTask') }}</span>
             <span class="detail-status" :class="`status-${task.status}`">{{ statusLabel(task.status) }}</span>
           </div>
-          <UiButton variant="ghost" size="icon-sm" class="detail-close" type="button" @click="emit('close')">{{ $t('common.close') }}</UiButton>
+          <UiButton variant="ghost" size="icon-sm" class="detail-close" type="button" :aria-label="$t('common.close')" @click="emit('close')"><X /></UiButton>
         </header>
 
         <div class="detail-body">
@@ -70,7 +75,7 @@ watch(() => props.task?.id, () => {
             <div v-else-if="task.status === 'error'" class="detail-state detail-state-error">
               <p>{{ $t('studioUi.generationFailed') }}</p>
               <pre v-if="task.error" class="detail-error-text">{{ task.error }}</pre>
-              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('retry', task.id)">↻ {{ $t('common.retry') }}</UiButton>
+              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('retry', task.id)"><RotateCw />{{ $t('common.retry') }}</UiButton>
             </div>
             <div v-else class="detail-state">
               <span class="detail-spinner"><UiIcon name="hourglass" /></span>
@@ -92,8 +97,9 @@ watch(() => props.task?.id, () => {
             </div>
 
             <div v-if="task.status === 'success' && activeEntry" class="detail-actions">
-              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('saveToFile', activeEntry!)">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
-              <UiButton v-if="canUseAsInput" variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
+              <UiButton v-if="actionLabel" variant="default" size="sm" class="detail-send" type="button" @click="emit('send', activeEntry!)"><Plus />{{ actionLabel }}</UiButton>
+              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('saveToFile', activeEntry!)"><Download />{{ $t('studioUi.saveToFile') }}</UiButton>
+              <UiButton v-if="canUseAsInput" variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('useAsInput', activeEntry!)"><ImagePlus />{{ $t('studioUi.useAsInput') }}</UiButton>
             </div>
           </div>
 
@@ -129,36 +135,29 @@ watch(() => props.task?.id, () => {
 @reference './studio-theme.css';
 
 .detail-overlay {
-  --detail-top-offset: var(--app-titlebar-height, 38px);
   position: fixed;
-  inset: var(--detail-top-offset) 0 0 0;
-  z-index: 10200;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 16px 24px 24px;
-}
-
-.detail-overlay::before {
-  content: '';
-  position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.32);
-  backdrop-filter: none;
-  pointer-events: none;
+  display: grid;
+  place-items: center;
+  z-index: 10260;
+  padding: 20px;
+  -webkit-app-region: no-drag;
+  background: #07091099;
+  backdrop-filter: blur(6px);
 }
-
-.detail {
-  position: relative;
-  width: min(1320px, calc(100vw - 48px));
-  height: min(820px, calc(100vh - var(--detail-top-offset) - 40px));
-  overflow: hidden;
+.detail.studio-home-portal[data-state] {
   display: flex;
   flex-direction: column;
-  @apply rounded-[var(--ui-radius-large)];
-  border: 1px solid var(--app-border);
-  @apply [background:var(--app-panel-strong)];
-  isolation: isolate;
+  overflow: hidden;
+  width: min(1080px, 100%);
+  min-width: 0;
+  height: min(760px, calc(100dvh - 60px));
+  border-radius: 18px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-stroke);
+  --app-panel-muted: var(--ui-field);
+  --app-panel-subtle: var(--ui-canvas);
+  --app-text-soft: var(--ui-ink);
 }
 
 .detail-header {
@@ -171,7 +170,7 @@ watch(() => props.task?.id, () => {
 }
 
 .detail-heading { display: flex; align-items: center; gap: 10px; }
-.detail-title { @apply text-ui-body font-semibold text-(--app-text-strong); }
+.detail-title { font-size: 16px; font-weight: 600; }
 
 .detail-status {
   @apply text-ui-caption;
@@ -263,6 +262,9 @@ watch(() => props.task?.id, () => {
 .detail-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.detail-actions .detail-send { background: var(--ui-primary); color: var(--app-on-accent); }
+.detail-thumb.active { box-shadow: 0 0 0 2px var(--ui-accent-ink); }
+.detail-preview-wrap { border-radius: 12px; background: var(--ui-canvas); }
 
 .detail-btn {
   @apply cursor-pointer;
@@ -294,8 +296,8 @@ watch(() => props.task?.id, () => {
 .detail-source-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .detail-source-thumb { width: 54px; height: 54px; object-fit: cover; @apply rounded-sm; border: 1px solid var(--app-border); }
 
-@media (max-width: 980px) {
-  .detail-body { grid-template-columns: minmax(0, 1fr); overflow: auto; }
+@media (max-width: 880px) {
+  .detail-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(320px, 45dvh) auto; overflow: auto; padding: 12px; }
   .detail-meta { overflow: visible; }
 }
 </style>

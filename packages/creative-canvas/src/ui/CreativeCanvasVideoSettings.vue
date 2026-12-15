@@ -88,11 +88,11 @@ const modeCopy = computed(() => ({
   },
   frames: {
     label: say('关键帧', 'Keyframes'),
-    help: say('用首帧和可选的尾帧控制画面，不混用参考图。', 'Use a first frame and an optional last frame. Seedance uses keyframes and reference images in separate requests.')
+    help: say('用首帧和可选的尾帧控制画面，不混用参考图。', 'Use a first frame and an optional last frame. Add reference images in a separate request.')
   },
   references: {
     label: say('参考图', 'References'),
-    help: say('按顺序添加主体、场景或风格参考图，不设置首尾帧。', 'Add ordered references for subjects, scenes, or styles. Seedance uses keyframes and reference images in separate requests.')
+    help: say('按顺序添加主体、场景或风格参考图，不设置首尾帧。', 'Add ordered references for subjects, scenes, or styles. Use a separate request for keyframes.')
   },
   'video-references': {
     label: say('参考视频', 'Video references'),
@@ -110,6 +110,9 @@ const selectedModel = computed(() => props.models.find(option => option.value ==
 const videoAdapter = computed(() => selectedModel.value?.videoAdapter)
 const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
 const usesArkVideo = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
+const usesHappyWanVideo = computed(() => videoAdapter.value === 'maaswan-happywan')
+const supportsMultipleVideoInputs = computed(() => usesArkVideo.value || usesHappyWanVideo.value)
+const supportsSeed = computed(() => !usesOpenAiVideo.value && !usesHappyWanVideo.value)
 const imageReferenceLimit = computed(() => maxVideoReferenceImages(selectedModel.value?.model ?? ''))
 const videoReferenceLimit = computed(() => maxVideoReferenceVideos(selectedModel.value?.model ?? ''))
 const durationLimit = computed(() => maxVideoDuration(selectedModel.value?.model ?? '', videoAdapter.value))
@@ -133,7 +136,8 @@ const compatibleVideoReferences = computed(() => (props.referenceVideos ?? []).f
 const availableVideoReferences = computed(() => compatibleVideoReferences.value.filter(item => !draft.videoReferenceIds.includes(item.id)))
 const canAddVideoReference = computed(() => Boolean(selectedModel.value?.videoReferenceInput && availableVideoReferences.value.some(item => item.id === videoReferenceToAdd.value) && draft.videoReferenceIds.length < videoReferenceLimit.value))
 const modelIsEndpoint = computed(() => /^ep-/i.test(selectedModel.value?.model ?? ''))
-const showNativeAudio = computed(() => usesArkVideo.value && (modelIsEndpoint.value || /seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(selectedModel.value?.model ?? '')))
+const showNativeAudio = computed(() => usesHappyWanVideo.value ||
+  (usesArkVideo.value && (modelIsEndpoint.value || /seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(selectedModel.value?.model ?? ''))))
 
 watch(usesOpenAiVideo, (enabled) => {
   if (!enabled) return
@@ -149,7 +153,7 @@ const validDuration = computed(() => {
 })
 const validSeed = computed(() => {
   const seed = draft.settings.seed
-  return usesOpenAiVideo.value || seed === '' || (Number.isInteger(seed) && seed >= -1 && seed <= MAX_SEED)
+  return !supportsSeed.value || seed === '' || (Number.isInteger(seed) && seed >= -1 && seed <= MAX_SEED)
 })
 const ratioOptions = computed(() => supportsOmniTaskType.value && ['edit', 'extend'].includes(referenceTaskType.value)
   ? VIDEO_RATIOS.filter(ratio => ratio === 'adaptive')
@@ -157,7 +161,7 @@ const ratioOptions = computed(() => supportsOmniTaskType.value && ['edit', 'exte
 const settings = computed(() => normalizeVideoSettings({
   ...draft.settings,
   referenceTaskType: draft.settings.mode === 'video-references' && supportsOmniTaskType.value ? referenceTaskType.value : undefined,
-  seed: usesOpenAiVideo.value || draft.settings.seed === '' ? undefined : draft.settings.seed,
+  seed: !supportsSeed.value || draft.settings.seed === '' ? undefined : draft.settings.seed,
   generateAudio: showNativeAudio.value ? draft.settings.generateAudio : undefined
 }))
 
@@ -183,8 +187,8 @@ const submitIssue = computed(() => {
   if (draft.settings.mode === 'video-references' && !selectedModel.value.videoReferenceInput) return say('所选模型未启用视频参考输入。', 'Video-reference input is not enabled for the selected model.')
   const compatibility = settings.value && videoModelIssue(selectedModel.value.model, {
     ...settings.value, hasLastFrame: draft.settings.mode === 'frames' && Boolean(draft.lastFrameId),
-    referenceImageCount: draft.referenceIds.length,
-    referenceVideoCount: draft.videoReferenceIds.length,
+    referenceImageCount: ['references', 'video-references'].includes(draft.settings.mode) ? draft.referenceIds.length : 0,
+    referenceVideoCount: draft.settings.mode === 'video-references' ? draft.videoReferenceIds.length : 0,
     supportsVideoReferenceInput: selectedModel.value.videoReferenceInput,
     videoAdapter: videoAdapter.value,
   })
@@ -264,7 +268,7 @@ function emitForm (event: 'save' | 'submit') {
         <div class="mode-options">
           <label v-for="mode in VIDEO_INPUT_MODES" :key="mode">
             <UiRadio as-child><input v-model="draft.settings.mode" type="radio" :name="`${titleId}-mode`" :value="mode"
-              :disabled="!usesArkVideo && (mode === 'references' || mode === 'video-references')"></UiRadio>
+              :disabled="(mode === 'references' && !supportsMultipleVideoInputs) || (mode === 'video-references' && !usesArkVideo)"></UiRadio>
             {{ modeCopy[mode].label }}
           </label>
         </div>
@@ -275,12 +279,12 @@ function emitForm (event: 'save' | 'submit') {
         <div v-for="frame in frameFields" :key="frame.field" class="frame-field">
           <label class="field">
             <span>{{ frame.label }}</span>
-            <UiNativeSelect as-child><select v-model="draft[frame.field]" :disabled="frame.field === 'lastFrameId' && !usesArkVideo && !draft.lastFrameId">
+            <UiNativeSelect as-child><select v-model="draft[frame.field]" :disabled="frame.field === 'lastFrameId' && !supportsMultipleVideoInputs && !draft.lastFrameId">
               <option value="">{{ frame.empty }}</option>
               <option v-if="draft[frame.field] && !imageById.has(draft[frame.field])" :value="draft[frame.field]" disabled>
                 {{ say('图片不可用', 'Image unavailable') }}
               </option>
-              <option v-for="image in images" :key="image.id" :value="image.id" :disabled="frame.field === 'lastFrameId' && !usesArkVideo">{{ image.title }}</option>
+              <option v-for="image in images" :key="image.id" :value="image.id" :disabled="frame.field === 'lastFrameId' && !supportsMultipleVideoInputs">{{ image.title }}</option>
             </select></UiNativeSelect>
           </label>
           <img v-if="imageById.get(draft[frame.field])?.src" class="frame-preview" :src="imageById.get(draft[frame.field])?.src" alt="" decoding="async">
@@ -410,7 +414,7 @@ function emitForm (event: 'save' | 'submit') {
             <option value="extend">{{ say('续写原视频', 'Extend source video') }}</option>
           </select></UiNativeSelect>
         </label>
-        <label v-if="!usesOpenAiVideo" class="field">
+        <label v-if="supportsSeed" class="field">
           <span>{{ say('随机种子', 'Seed') }}</span>
           <UiInput as-child><input v-model.number="draft.settings.seed" type="number" step="1" min="-1" :max="MAX_SEED" :aria-invalid="!validSeed" :placeholder="say('模型默认', 'Model default')"></UiInput>
         </label>

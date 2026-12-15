@@ -21,6 +21,7 @@ const testState = window.__directorMediaTest = {
   capturedState: '',
   captureTracks: [] as MediaStreamTrack[],
   revokedUrls: [] as string[],
+  assignments: [] as Array<{ frame: 'start' | 'end'; state: string; image: Blob }>,
 }
 const originalCaptureStream = HTMLCanvasElement.prototype.captureStream
 HTMLCanvasElement.prototype.captureStream = function (...args) {
@@ -54,6 +55,10 @@ const app = createApp({
     return () => visible.value
       ? h(CreativeCanvasDirector, {
         initialState,
+        shotTitle: 'Opening shot',
+        onAssignFrame: (image: Blob, state: string, frame: 'start' | 'end') => {
+          testState.assignments.push({ image, state, frame })
+        },
         onClose: () => { visible.value = false },
         onCaptureVideo: (video: Blob, state: string) => {
           testState.captureCount += 1

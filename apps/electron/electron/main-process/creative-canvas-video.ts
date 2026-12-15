@@ -24,8 +24,8 @@ import {
   type CreativeCanvasVideoRequest,
   type CreativeCanvasVideoStatus
 } from '../../src/shared/creative-canvas-video.js'
-import { generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveVideoGenerationAdapter, supportsVideoReferenceInput } from '../../src/shared/generation-models.js'
-import type { VideoGenerationAdapter } from '../../src/shared/generation-models.js'
+import { generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveVideoGenerationAdapter, supportsVideoReferenceInput, videoModelAdapter } from '../../src/shared/generation-models.js'
+import type { VideoGenerationAdapter, VideoModelAdapter } from '../../src/shared/generation-models.js'
 import { mainState } from './state.js'
 
 export { CREATIVE_CANVAS_VIDEO_SCHEME }
@@ -151,6 +151,7 @@ interface ResolvedVideoProvider {
   apiKey: string
   model: string
   adapter: VideoGenerationAdapter
+  modelAdapter: VideoModelAdapter
   supportsVideoReferenceInput: boolean
 }
 
@@ -494,7 +495,7 @@ class CreativeCanvasVideoService {
     } catch (error) {
       const reason = safeErrorMessage(error, provider.apiKey)
       if (error instanceof RemoteRequestError && error.status >= 400) {
-        await this.failJob(job, `${videoAdapterLabel(provider.adapter)} video submission failed: ${reason}`)
+        await this.failJob(job, `${videoAdapterLabel(provider.modelAdapter)} video submission failed: ${reason}`)
       } else {
         await this.failJob(
           job,
@@ -509,7 +510,7 @@ class CreativeCanvasVideoService {
     job.status = 'running'
     job.phase = 'polling'
     job.pollAttempts = 0
-    job.nextPollAt = new Date(now + this.pollDelay(1)).toISOString()
+    job.nextPollAt = new Date(now + this.pollDelay(provider, 0)).toISOString()
     job.updatedAt = new Date(now).toISOString()
     await this.writeJob(job)
   }
@@ -535,13 +536,13 @@ class CreativeCanvasVideoService {
       const reason = safeErrorMessage(error, provider.apiKey)
       if (error instanceof RemoteRequestError && error.transient && this.now() < Date.parse(job.deadlineAt)) {
         job.pollAttempts += 1
-        job.nextPollAt = new Date(this.now() + this.pollDelay(job.pollAttempts)).toISOString()
+        job.nextPollAt = new Date(this.now() + this.pollDelay(provider, job.pollAttempts)).toISOString()
         job.updatedAt = new Date(this.now()).toISOString()
         await this.writeJob(job)
         this.logger.warn(`[creative-canvas-video] Poll deferred for job ${job.id}: ${reason}`)
         return
       }
-      await this.failJob(job, `${videoAdapterLabel(provider.adapter)} video polling failed: ${reason}`)
+      await this.failJob(job, `${videoAdapterLabel(provider.modelAdapter)} video polling failed: ${reason}`)
       return
     }
 
@@ -549,14 +550,14 @@ class CreativeCanvasVideoService {
       const now = this.now()
       job.status = pollResult.status
       job.pollAttempts += 1
-      job.nextPollAt = new Date(now + this.pollDelay(job.pollAttempts)).toISOString()
+      job.nextPollAt = new Date(now + this.pollDelay(provider, job.pollAttempts)).toISOString()
       job.updatedAt = new Date(now).toISOString()
       await this.writeJob(job)
       return
     }
 
     if (!pollResult.videoUrl) {
-      await this.failJob(job, `${videoAdapterLabel(provider.adapter)} reported success without a playable video URL.`)
+      await this.failJob(job, `${videoAdapterLabel(provider.modelAdapter)} reported success without a playable video URL.`)
       return
     }
 
@@ -584,7 +585,7 @@ class CreativeCanvasVideoService {
         job.phase = 'polling'
         job.status = 'running'
         job.pollAttempts += 1
-        job.nextPollAt = new Date(this.now() + this.pollDelay(job.pollAttempts)).toISOString()
+        job.nextPollAt = new Date(this.now() + this.pollDelay(provider, job.pollAttempts)).toISOString()
         job.updatedAt = new Date(this.now()).toISOString()
         await this.writeJob(job)
         this.logger.warn(`[creative-canvas-video] Download deferred for job ${job.id}: ${reason}`)
@@ -599,16 +600,12 @@ class CreativeCanvasVideoService {
     job: StoredCreativeCanvasVideoJob,
     sources: BufferedVideoSource[]
   ): Promise<string> {
-    if (provider.adapter !== 'ark') return await this.submitCompatibleRemoteTask(provider, job, sources[0])
+    if (provider.adapter !== 'ark') return await this.submitCompatibleRemoteTask(provider, job, sources)
 
     const text = job.version === 1 && job.duration !== undefined ? `${job.prompt} --duration ${job.duration}` : job.prompt
     const content = [
       { type: 'text', text },
-      ...sources.map(source => ({
-        type: 'image_url',
-        image_url: { url: `data:${source.mimeType};base64,${source.bytes.toString('base64')}` },
-        role: source.role
-      })),
+      ...sources.map(videoImageContent),
       ...(job.referenceVideoSources ?? []).map(source => ({
         type: 'video_url', video_url: { url: source.url }, role: 'reference_video'
       }))
@@ -634,18 +631,17 @@ class CreativeCanvasVideoService {
   private async submitCompatibleRemoteTask (
     provider: ResolvedVideoProvider,
     job: StoredCreativeCanvasVideoJob,
-    source?: BufferedVideoSource
+    sources: BufferedVideoSource[]
   ): Promise<string> {
     const newApi = provider.adapter === 'new-api'
-    const { body, status } = await this.requestVideoJson(
-      provider,
-      newApi ? '/video/generations' : '/videos',
-      newApi ? newApiVideoBody(job, source) : openAiVideoBody(job, source)
-    )
+    const payload = newApi ? newApiVideoBody(job, sources[0])
+      : provider.modelAdapter === 'maaswan-happywan' ? happyWanVideoBody(job, sources)
+        : openAiVideoBody(job, sources[0])
+    const { body, status } = await this.requestVideoJson(provider, newApi ? '/video/generations' : '/videos', payload)
     const task = newApi ? newApiVideoTask(body, status, provider.apiKey) : body
     const rawId = (newApi ? recordValue(task, 'task_id') : undefined) ?? recordValue(task, 'id')
     if (typeof rawId !== 'string' || !REMOTE_ID_PATTERN.test(rawId)) {
-      throw new RemoteRequestError(`${videoAdapterLabel(provider.adapter)} accepted the request but returned no valid task id.`, status, false)
+      throw new RemoteRequestError(`${videoAdapterLabel(provider.modelAdapter)} accepted the request but returned no valid task id.`, status, false)
     }
     return rawId
   }
@@ -697,6 +693,13 @@ class CreativeCanvasVideoService {
     if (['queued', 'submitted', 'not_start', 'pending'].includes(status)) return { status: 'queued' }
     if (['in_progress', 'processing', 'running'].includes(status)) return { status: 'running' }
     if (['succeeded', 'completed', 'success'].includes(status)) {
+      if (provider.modelAdapter === 'maaswan-happywan') {
+        const videoUrl = recordValue(recordValue(task, 'output'), 'video_url')
+        if (typeof videoUrl !== 'string' || !isSafeRemoteVideoUrl(videoUrl)) {
+          throw new RemoteRequestError('MaaSWan returned no valid HTTPS output.video_url.', httpStatus, false)
+        }
+        return { status: 'succeeded', videoUrl }
+      }
       const videoUrl = newApi
         ? newApiVideoUrl(task, provider.baseUrl) ?? await this.queryNewApiVideoArtifact(provider, remoteId)
         : openAiCompatibleVideoUrl(task, provider.baseUrl) ?? `${provider.baseUrl}${taskPath}/content`
@@ -704,10 +707,10 @@ class CreativeCanvasVideoService {
     }
     if (['failed', 'failure', 'cancelled', 'canceled', 'expired'].includes(status)) {
       const detail = apiErrorMessage(task, httpStatus, provider.apiKey)
-      throw new RemoteRequestError(`${videoAdapterLabel(provider.adapter)} task ${status}: ${detail}`, httpStatus, false)
+      throw new RemoteRequestError(`${videoAdapterLabel(provider.modelAdapter)} task ${status}: ${detail}`, httpStatus, false)
     }
     throw new RemoteRequestError(
-      `${videoAdapterLabel(provider.adapter)} returned an unsupported task status${status ? `: ${status.slice(0, 80)}` : '.'}`,
+      `${videoAdapterLabel(provider.modelAdapter)} returned an unsupported task status${status ? `: ${status.slice(0, 80)}` : '.'}`,
       httpStatus,
       false
     )
@@ -877,7 +880,9 @@ class CreativeCanvasVideoService {
     await this.writeJob(job)
   }
 
-  private pollDelay (attempt: number): number {
+  private pollDelay (provider: ResolvedVideoProvider, attempt: number): number {
+    // MaaSWan recommends waiting 20–30 s initially, then 10–20 s per query.
+    if (provider.modelAdapter === 'maaswan-happywan') return attempt === 0 ? 20_000 : 10_000
     return creativeCanvasVideoPollDelayMs(attempt, this.initialPollDelayMs, this.maxPollDelayMs)
   }
 
@@ -1270,7 +1275,7 @@ function validateModelOptions (
     referenceImageCount: sources.filter(source => source.role === 'reference_image').length,
     referenceVideoCount: request.referenceVideoJobIds?.length ?? 0,
     supportsVideoReferenceInput: provider.supportsVideoReferenceInput,
-    videoAdapter: provider.adapter
+    videoAdapter: provider.modelAdapter
   })
   if (issue) throw new Error(issue)
 }
@@ -1306,11 +1311,13 @@ function resolveVideoProvider (
     apiKey,
     model,
     adapter,
+    modelAdapter: videoModelAdapter(adapter, baseUrl, model),
     supportsVideoReferenceInput: adapter === 'ark' && supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
   }
 }
 
-function videoAdapterLabel (adapter: VideoGenerationAdapter): string {
+function videoAdapterLabel (adapter: VideoModelAdapter): string {
+  if (adapter === 'maaswan-happywan') return 'MaaSWan HappyWan'
   if (adapter === 'ark') return 'Ark'
   if (adapter === 'new-api') return 'New API'
   return 'OpenAI-compatible'
@@ -1335,6 +1342,26 @@ function videoDimensions (ratio: CanvasVideoSettings['ratio'], resolution: Canva
   const shortEdge = resolution === '480p' ? 480 : resolution === '1080p' ? 1080 : 720
   const scale = shortEdge / Math.min(horizontal, vertical)
   return { width: Math.round(horizontal * scale / 2) * 2, height: Math.round(vertical * scale / 2) * 2 }
+}
+
+function videoImageContent (source: BufferedVideoSource) {
+  return {
+    type: 'image_url',
+    image_url: { url: `data:${source.mimeType};base64,${source.bytes.toString('base64')}` },
+    role: source.role
+  }
+}
+
+// https://www.maaswan.cn/docs/api-integration — HappyWan uses JSON even for image inputs.
+function happyWanVideoBody (job: VideoJobRequest, sources: BufferedVideoSource[]): string {
+  return JSON.stringify({
+    model: job.model,
+    content: [{ type: 'text', text: job.prompt }, ...sources.map(videoImageContent)],
+    duration: job.duration ?? OPENAI_VIDEO_DURATIONS[0],
+    resolution: (job.resolution ?? '720p').toUpperCase(),
+    ratio: job.ratio ?? '16:9',
+    generate_audio: job.generateAudio
+  })
 }
 
 function openAiVideoBody (job: VideoJobRequest, source?: BufferedVideoSource): FormData {

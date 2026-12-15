@@ -1,27 +1,35 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  Group, Mesh, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer,
+  Aperture, ArrowDown, ArrowDownRight, ArrowUpRight, Box, Camera, Check, ChevronRight, Clapperboard,
+  Diamond, DiamondPlus, Film, Grid2X2, Mouse, Move3D, Pause, Play, Ratio, RotateCcw, Scan, SkipBack, SkipForward,
+  Store, Sun, Trash2, Undo2, UserRound, UsersRound, Video, X,
+} from '@lucide/vue'
+import {
+  Box3, Group, Mesh, PerspectiveCamera, Plane, Raycaster, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import type { Object3D } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 import {
-  DEFAULT_DIRECTOR_DURATION_SECONDS, DEFAULT_DIRECTOR_LIGHTING, DIRECTOR_FRAMES, isVector,
+  DEFAULT_DIRECTOR_DURATION_SECONDS, DEFAULT_DIRECTOR_LIGHTING, DIRECTOR_FRAME_SIZES, DIRECTOR_FRAMES, directorAspect, isVector,
   MAX_DIRECTOR_DURATION_SECONDS, MAX_DIRECTOR_KEYFRAMES, MAX_DIRECTOR_OBJECTS, MAX_DIRECTOR_STATE_LENGTH,
   parseDirectorScene, readDirectorScene, sampleDirectorAnimation,
 } from '../director-scene'
 import type { DirectorFrame, DirectorKeyframe, DirectorLighting, DirectorObject, DirectorPose, DirectorState, Primitive, XYZ } from '../director-scene'
 import { DIRECTOR_ASSETS, directorAssetFloorOffset } from '../director-assets'
-import { applyDirectorLighting, createDirectorScene, disposeDirectorScene, makeDirectorMesh, renderDirectorAnimation, renderDirectorFrame } from '../director-render'
+import { applyDirectorLighting, applyDirectorTransform, createDirectorScene, disposeDirectorScene, makeDirectorMesh, renderDirectorAnimation, renderDirectorFrame } from '../director-render'
+import { directorCameraMove, frameDirectorSubject } from '../director-camera'
+import type { DirectorFraming, DirectorMotion } from '../director-camera'
 import { useCanvasHost } from '../host-ui'
 
-const props = defineProps<{ initialState?: string; title?: string }>()
+const props = defineProps<{ initialState?: string; title?: string; shotTitle?: string; shotAspect?: string }>()
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'save', state: string): void
   (event: 'capture', image: Blob, state: string, frame?: DirectorFrame): void
+  (event: 'assign-frame', image: Blob, state: string, frame: 'start' | 'end'): void
   (event: 'capture-video', video: Blob, state: string): void
 }>()
 
@@ -29,6 +37,29 @@ const { locale } = useI18n()
 const { ui: { UiButton, UiDialogFrame, UiDialogSurface, UiInput, UiNativeSelect } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const heading = computed(() => props.title?.trim() || say('导演构图', 'Director shot'))
+const panels = [
+  { key: 'camera', icon: Video, zh: '镜头', en: 'Camera' },
+  { key: 'scene', icon: Box, zh: '布景', en: 'Set' },
+  { key: 'light', icon: Sun, zh: '灯光', en: 'Light' },
+] as const
+const panel = ref<typeof panels[number]['key']>('camera')
+const shotScales = { wide: .32, full: .58, medium: .95, close: 1.85 } as const
+const angles = { high: ArrowDownRight, low: ArrowUpRight, overhead: ArrowDown } as const
+const lightPresets = [
+  { zh: '标准', en: 'Neutral', value: DEFAULT_DIRECTOR_LIGHTING },
+  { zh: '柔光', en: 'Soft', value: { ambient: 1.9, key: 1.4, halo: .25 } },
+  { zh: '强对比', en: 'Contrast', value: { ambient: .15, key: 3.6, halo: .1 } },
+  { zh: '轮廓光', en: 'Rim', value: { ambient: .2, key: .35, halo: 1 } },
+]
+const previewOpen = ref(false)
+const previewPlayer = ref<HTMLVideoElement>()
+function hidePreview () {
+  previewPlayer.value?.pause()
+  previewOpen.value = false
+}
+function resumeEditing (event: Event) {
+  if (previewOpen.value && event.target instanceof Element && !event.target.closest('.director-preview-overlay')) hidePreview()
+}
 const categoryLabels = computed<Record<string, string>>(() => ({
   people: say('人物', 'People'), vehicles: say('车辆', 'Vehicles'), buildings: say('建筑', 'Buildings'),
   trees: say('树木', 'Trees'), primitives: say('基础几何', 'Primitives'), props: say('常用物品', 'Props'),
@@ -52,6 +83,29 @@ const lightFields = [
   { key: 'halo', zh: '光晕', en: 'Halo', max: 1 },
 ] as const
 const initial = readDirectorScene(props.initialState)
+const aspect = ref(initial.aspect ?? directorAspect(props.shotAspect))
+const dimensions = computed(() => DIRECTOR_FRAME_SIZES[aspect.value])
+const ratio = computed(() => dimensions.value[0] / dimensions.value[1])
+const grid = ref(initial.grid !== false)
+const guides = ref<'none' | 'thirds' | 'safe'>('none')
+const framingLabels = computed<Record<DirectorFraming, string>>(() => ({
+  wide: say('远景', 'Wide'), full: say('全景', 'Full'), medium: say('中景', 'Medium'), close: say('特写', 'Close-up'),
+  high: say('俯拍', 'High angle'), low: say('仰拍', 'Low angle'), overhead: say('顶拍', 'Overhead'),
+}))
+const motion = ref<DirectorMotion>('push')
+const motionLabels = computed<Record<DirectorMotion, string>>(() => ({
+  push: say('推进', 'Dolly in'), pull: say('拉远', 'Dolly out'), 'truck-left': say('左移', 'Truck left'),
+  'truck-right': say('右移', 'Truck right'), 'orbit-left': say('向左环绕', 'Orbit left'),
+  'orbit-right': say('向右环绕', 'Orbit right'), crane: say('升降机上升', 'Crane up'),
+}))
+const previousMove = shallowRef<DirectorState>()
+const starterSets = [
+  { zh: '单人中景', en: 'Portrait', framing: 'medium', actors: [['person', 0, 0, 18]] },
+  { zh: '双人对话', en: 'Dialogue', framing: 'full', actors: [['person', -.55, 0, 68], ['person-tall', .55, 0, -68]] },
+  { zh: '街角相遇', en: 'Street corner', framing: 'full', actors: [
+    ['person', .2, .5, -28], ['car', -1.4, 0, 14], ['lamp', 1.6, -.9, 0], ['store', -.6, -2.5, 0], ['tree', 2.4, -2.2, 0],
+  ] },
+] as const
 const objects = ref<DirectorObject[]>(initial.objects)
 const basePose = ref<DirectorPose>(initial.pose)
 const fov = ref(initial.pose.fov)
@@ -73,7 +127,7 @@ const exportProgress = ref(0)
 const previewVideoUrl = ref('')
 const previewVideoState = ref<'loading' | 'ready' | 'playing' | 'error'>('loading')
 const captureFrame = ref<DirectorFrame>('current')
-const scene = createDirectorScene()
+const scene = createDirectorScene(grid.value)
 const camera = new PerspectiveCamera(initial.pose.fov, 1, 0.1, 200)
 const raycaster = new Raycaster()
 const pointerNdc = new Vector2()
@@ -105,9 +159,15 @@ const previewVideoFeedback = computed(() => previewVideoState.value === 'error'
       : say('正在准备 WebM 成片预览。', 'Preparing the WebM video preview.'))
 const replacingFrame = computed(() => keyframes.value.some(frame => sameTime(frame.time, timelineTime.value)))
 const keyframeLimit = computed(() => keyframes.value.length >= MAX_DIRECTOR_KEYFRAMES && !replacingFrame.value)
-const minimumDuration = computed(() => Math.max(.25, keyframes.value.at(-1)?.time ?? 0))
 
 const sameTime = (first: number, second: number) => Math.abs(first - second) < .01
+const currentKey = computed(() => keyframes.value.find(key => sameTime(key.time, timelineTime.value)))
+const timeLabel = (time: number) => time.toFixed(2).padStart(5, '0')
+function jumpKey (direction: -1 | 1) {
+  const keys = direction < 0 ? [...keyframes.value].reverse() : keyframes.value
+  const next = keys.find(key => (key.time - timelineTime.value) * direction > .005)
+  setTimelineTime(next?.time ?? (direction < 0 ? 0 : duration.value))
+}
 const canCapture = (frame: DirectorFrame) => frame === 'current' || Boolean((frame === 'start' ? start.value : end.value) || keyframes.value.length)
 
 watch(() => props.initialState, value => {
@@ -118,6 +178,9 @@ watch(() => props.initialState, value => {
   stopPlayback()
   finishDrag()
   const next = readDirectorScene(value)
+  aspect.value = next.aspect ?? directorAspect(props.shotAspect)
+  grid.value = next.grid !== false
+  previousMove.value = undefined
   objects.value = next.objects
   basePose.value = next.pose
   start.value = next.start
@@ -135,10 +198,18 @@ watch(lighting, value => {
   render()
 }, { deep: true })
 
+watch(grid, value => {
+  const floor = scene.getObjectByName('director-floor-grid')
+  if (floor) floor.visible = value
+  render()
+})
+
 function snapshot (): DirectorState {
   return {
     objects: objects.value.map(object => ({ ...object, position: [...object.position] as XYZ })),
     pose: basePose.value,
+    aspect: aspect.value,
+    grid: grid.value,
     ...(start.value ? { start: { ...start.value } } : {}),
     ...(end.value ? { end: { ...end.value } } : {}),
     lighting: { ...lighting.value },
@@ -216,7 +287,7 @@ function syncSceneObjects () {
   }
   for (const object of objects.value) {
     const group = meshes.get(object.id)
-    if (group) group.position.fromArray(object.position)
+    if (group) applyDirectorTransform(group, object)
     else addMesh(object)
   }
   attachSelected()
@@ -242,16 +313,26 @@ function add (kind: Primitive) {
   const place = objects.value.length
   const object: DirectorObject = {
     id: crypto.randomUUID(), kind,
-    position: [place === 0 ? 0 : (place % 5 - 2) * 1.8, directorAssetFloorOffset(kind), -Math.floor(place / 5) * 2.4],
+    position: [[0, -1.8, 1.8, -3.6, 3.6][place % 5]!, directorAssetFloorOffset(kind), -Math.floor(place / 5) * 2.4],
   }
   objects.value.push(object)
   addMesh(object)
   const group = meshes.get(object.id)
-  if (group) animateObjectAddition(group)
+  if (group) animateObjectAddition(group, object.id)
   choose(object.id)
 }
 
-function animateObjectAddition (group: Group) {
+function stageSet (preset: typeof starterSets[number]) {
+  if (!renderer || objects.value.length || cameraBusy.value) return
+  objects.value = preset.actors.map(([kind, x, z, yaw]) => ({
+    id: crypto.randomUUID(), kind, position: [x, directorAssetFloorOffset(kind), z], yaw,
+  }))
+  syncSceneObjects()
+  setPose({ position: [0, 1, 5], target: [0, 1, 0], fov: 40 })
+  frameSubject(preset.framing)
+}
+
+function animateObjectAddition (group: Group, objectId: string) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const began = performance.now()
   group.scale.setScalar(.02)
@@ -259,7 +340,8 @@ function animateObjectAddition (group: Group) {
     objectAnimations.delete(id)
     if (!renderer || closing || !group.parent) return
     const progress = Math.min(1, (now - began) / 240)
-    group.scale.setScalar(Math.max(.02, 1 + 2.7 * (progress - 1) ** 3 + 1.7 * (progress - 1) ** 2))
+    const scale = objects.value.find(object => object.id === objectId)?.scale ?? 1
+    group.scale.setScalar(scale * Math.max(.02, 1 + 2.7 * (progress - 1) ** 3 + 1.7 * (progress - 1) ** 2))
     render()
     if (progress < 1) {
       const next = requestAnimationFrame(time => tick(time, next))
@@ -272,6 +354,7 @@ function animateObjectAddition (group: Group) {
 
 function choose (id: string) {
   activeObject.value = objects.value.some(object => object.id === id) ? id : ''
+  if (activeObject.value) panel.value = 'scene'
   attachSelected()
 }
 
@@ -292,10 +375,32 @@ function move () {
   updateObjectPosition(activeObject.value, [...position.value])
 }
 
+function changeObjectShape (key: 'yaw' | 'scale', event: Event) {
+  const object = selectedObject.value
+  const group = object && meshes.get(object.id)
+  if (!object || !group || cameraBusy.value) return
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  const floor = directorAssetFloorOffset(object.kind)
+  if (key === 'scale' && floor) {
+    const oldFloor = floor * (object.scale ?? 1)
+    const keepGrounded = (point?: XYZ) => {
+      if (point && Math.abs(point[1] - oldFloor) < .001) point[1] = floor * value
+    }
+    keepGrounded(object.position)
+    for (const frame of keyframes.value) keepGrounded(frame.objects[object.id])
+    keepGrounded(position.value)
+    previousMove.value = undefined
+  }
+  object[key] = value
+  applyDirectorTransform(group, { ...object, position: position.value })
+  render()
+}
+
 function remove () {
   const id = activeObject.value
   if (cameraBusy.value || !id) return
   transform?.detach()
+  previousMove.value = undefined
   objects.value = objects.value.filter(object => object.id !== id)
   keyframes.value = keyframes.value.map(frame => {
     const locations = { ...frame.objects }
@@ -313,6 +418,45 @@ function changeFov () {
   onOrbitChange()
 }
 
+function frameSubject (preset: DirectorFraming) {
+  if (cameraBusy.value) return
+  const bounds = new Box3()
+  for (const [id, group] of meshes) {
+    if (!activeObject.value || activeObject.value === id) bounds.expandByObject(group)
+  }
+  const pose = frameDirectorSubject(currentPose(), bounds, ratio.value, preset)
+  if (!isVector(pose.position) || !isVector(pose.target)) return showInvalidScene()
+  setPose(pose)
+  onOrbitChange()
+  actionError.value = ''
+}
+
+function loadMove (state: DirectorState) {
+  basePose.value = state.pose
+  start.value = state.start
+  end.value = state.end
+  keyframes.value = state.keyframes ?? []
+  actionError.value = ''
+  setTimelineTime(0)
+}
+
+function applyMove () {
+  if (cameraBusy.value) return
+  const state = snapshot()
+  const next = directorCameraMove(state, currentPose(), motion.value)
+  if (!serializeState(next)) return showInvalidScene()
+  previousMove.value = state
+  loadMove(next)
+}
+
+function undoMove () {
+  if (!previousMove.value || cameraBusy.value) return
+  loadMove(previousMove.value)
+  previousMove.value = undefined
+  if (!canCapture(captureFrame.value)) captureFrame.value = 'current'
+  if (!canPlay.value) resetView()
+}
+
 function setPoseFrame (frame: 'start' | 'end') {
   const value = currentPose()
   if (!parseDirectorScene({ objects: [], pose: value })) {
@@ -321,6 +465,9 @@ function setPoseFrame (frame: 'start' | 'end') {
   }
   if (frame === 'start') start.value = value
   else end.value = value
+  const endpoint = keyframes.value.find(item => item.time === (frame === 'start' ? 0 : duration.value))
+  if (endpoint) endpoint.pose = value
+  previousMove.value = undefined
   actionError.value = ''
 }
 
@@ -338,11 +485,15 @@ function captureKeyframe () {
     return
   }
   keyframes.value = next
+  if (time === 0) start.value = frame.pose
+  if (time === duration.value) end.value = frame.pose
+  previousMove.value = undefined
   timelineTime.value = time
   actionError.value = ''
 }
 
 function removeKeyframe (time: number) {
+  previousMove.value = undefined
   keyframes.value = keyframes.value.filter(frame => frame.time !== time)
   if (!canCapture(captureFrame.value)) captureFrame.value = 'current'
   if (editingTimeline.value) applySample(snapshot(), timelineTime.value)
@@ -350,10 +501,22 @@ function removeKeyframe (time: number) {
 
 function changeDuration (event: Event) {
   const input = event.target as HTMLInputElement
-  const next = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : duration.value
-  duration.value = Math.min(MAX_DIRECTOR_DURATION_SECONDS, Math.max(minimumDuration.value, next))
+  const next = Math.min(MAX_DIRECTOR_DURATION_SECONDS, Math.max(.25, input.valueAsNumber))
   input.value = String(duration.value)
-  if (editingTimeline.value) setTimelineTime(timelineTime.value)
+  if (!Number.isFinite(next) || next === duration.value) return
+  const retime = (time: number) => Math.round(time / duration.value * next * 100) / 100
+  const keys = keyframes.value.map(key => ({ ...key, time: retime(key.time) }))
+  if (!serializeState({ ...snapshot(), keyframes: keys, duration: next })) {
+    actionError.value = say('时长太短，关键帧会重叠。请延长时长或移除部分关键帧。', 'The new duration would overlap keyframes. Increase it or remove some keys.')
+    return
+  }
+  const time = retime(timelineTime.value)
+  previousMove.value = undefined
+  actionError.value = ''
+  keyframes.value = keys
+  duration.value = next
+  input.value = String(next)
+  if (editingTimeline.value) setTimelineTime(time)
 }
 
 function setTimelineTime (raw: number | string) {
@@ -381,7 +544,11 @@ function resetView () {
 
 function syncControls () {
   if (controls) controls.enabled = !cameraBusy.value && !viewportDrag
-  if (transform) transform.enabled = !cameraBusy.value
+  if (transform) {
+    transform.enabled = !cameraBusy.value
+    transform.getHelper().visible = Boolean(selectedObject.value) && !cameraBusy.value
+  }
+  render()
 }
 
 function stopPlayback () {
@@ -393,6 +560,7 @@ function stopPlayback () {
 
 function play () {
   if (!renderer || cameraBusy.value || !canPlay.value) return
+  hidePreview()
   const state = snapshot()
   const begin = performance.now()
   const offset = timelineTime.value >= duration.value ? 0 : timelineTime.value
@@ -411,8 +579,8 @@ function play () {
   animation = requestAnimationFrame(tick)
 }
 
-async function capture () {
-  const frame = captureFrame.value
+async function capture (assignment?: 'start' | 'end') {
+  const frame = assignment ? 'current' : captureFrame.value
   if (!renderer || cameraBusy.value || closing || !canCapture(frame)) return
   const revision = sceneRevision
   const state = snapshot()
@@ -432,7 +600,8 @@ async function capture () {
     const image = await renderDirectorFrame(shot, frame)
     if (renderer && !closing && revision === sceneRevision) {
       lastExportedState = value
-      emit('capture', image, value, frame)
+      if (assignment) emit('assign-frame', image, value, assignment)
+      else emit('capture', image, value, frame)
     }
   } catch {
     if (renderer && !closing && revision === sceneRevision) actionError.value = say('无法生成截图，请重试。', 'Could not capture the frame. Try again.')
@@ -463,6 +632,7 @@ async function captureVideo () {
       if (previewVideoUrl.value) URL.revokeObjectURL(previewVideoUrl.value)
       previewVideoState.value = 'loading'
       previewVideoUrl.value = URL.createObjectURL(video)
+      previewOpen.value = true
       emit('capture-video', video, value)
     }
   } catch {
@@ -644,6 +814,7 @@ onMounted(() => {
   if (!viewport) return
   try {
     renderer = new WebGLRenderer({ antialias: true })
+    renderer.shadowMap.enabled = true
     const canvas = renderer.domElement
     canvas.addEventListener('webglcontextlost', onContextLost)
     viewport.append(canvas)
@@ -691,67 +862,180 @@ onBeforeUnmount(() => {
       <template #title>{{ heading }}</template>
       <div class="director-modal-overlay" @click.self="close">
         <UiDialogSurface><section class="director-dialog">
-          <div class="director-content">
+          <div class="director-content" @pointerdown.capture="resumeEditing" @keydown.capture="resumeEditing">
       <header class="director-header">
         <div class="director-title">
-          <strong>{{ heading }}</strong>
-          <span class="director-clay-badge">{{ say('白膜预览', 'Clay preview') }}</span>
+          <Clapperboard class="director-symbol" /><strong>{{ say('导演工作台', 'Director studio') }}</strong>
+          <ChevronRight /><span class="director-shot-title" :title="shotTitle || heading">{{ shotTitle || heading }}</span>
+          <span class="director-clay-badge">{{ say('白模预览', 'Clay preview') }}</span>
         </div>
-        <UiButton size="sm" variant="ghost" autofocus :aria-label="say('关闭', 'Close')" @click="close">×</UiButton>
+        <UiButton size="sm" variant="ghost" autofocus :aria-label="say('关闭', 'Close')" @click="close"><X /></UiButton>
       </header>
       <div class="director-workspace" :data-unavailable="Boolean(viewportError)">
         <section class="director-stage" :aria-label="say('3D 构图与时间轴', '3D staging and timeline')">
+          <div v-if="!viewportError" class="director-view-tools">
+            <label class="director-frame-select">
+              <Ratio /><span>{{ say('画幅', 'Frame') }}</span>
+              <UiNativeSelect as-child><select v-model="aspect" :disabled="cameraBusy">
+                <option v-for="(_, size) in DIRECTOR_FRAME_SIZES" :key="size" :value="size">{{ size }}</option>
+              </select></UiNativeSelect>
+            </label>
+            <span class="director-size">{{ dimensions[0] }} × {{ dimensions[1] }}</span>
+            <label class="director-frame-select">
+              <Scan /><span>{{ say('辅助线', 'Guides') }}</span>
+              <UiNativeSelect as-child><select v-model="guides">
+                <option value="none">{{ say('关闭', 'Off') }}</option>
+                <option value="thirds">{{ say('三分线', 'Thirds') }}</option>
+                <option value="safe">{{ say('安全框', 'Safe area') }}</option>
+              </select></UiNativeSelect>
+            </label>
+            <UiButton size="xs" :variant="grid ? 'secondary' : 'ghost'" :aria-pressed="grid" :disabled="cameraBusy"
+              :title="say('地面网格也会出现在截图和视频中', 'Floor grid is included in images and videos')" @click="grid = !grid"><Grid2X2 />{{ say('地面网格', 'Floor grid') }}</UiButton>
+          </div>
           <div class="director-viewport-wrap">
-            <div ref="host" class="director-viewport">
+            <div ref="host" class="director-viewport" :style="{ '--director-ratio': ratio }">
               <p v-if="viewportError" role="alert">{{ viewportError }}</p>
-              <div v-else class="director-mode-badge">{{ activeObject ? say('拖动物件平移，拖动轴向手柄精确放置', 'Drag the asset to move it, or use its axis handles') : say('拖动空白处旋转，右键拖动平移镜头', 'Drag empty space to orbit; right-drag to pan the camera') }}</div>
+              <div class="director-frame-lines" aria-hidden="true"></div>
+              <div v-if="guides !== 'none'" class="director-guides" :data-guides="guides" aria-hidden="true"></div>
+            </div>
+            <div v-if="!objects.length && !viewportError && !cameraBusy && !editingTimeline && !canPlay" class="director-starters">
+              <span>{{ say('快速布景', 'Start with a set') }}</span>
+              <UiButton v-for="(preset, index) in starterSets" :key="preset.en" size="xs" variant="secondary" @click="stageSet(preset)"><component :is="[UserRound, UsersRound, Store][index]" />{{ say(preset.zh, preset.en) }}</UiButton>
+            </div>
+            <div v-if="!viewportError && !cameraBusy" class="director-mode-badge"><Mouse />{{ activeObject ? say('拖动物件平移，拖动坐标轴精确放置', 'Drag an asset or its axis handles to move it') : say('拖动空白处旋转，右键平移，滚轮推拉', 'Drag to orbit, right-drag to pan, scroll to dolly') }}</div>
+            <div v-if="previewVideoUrl" v-show="previewOpen" class="director-preview-overlay">
+              <UiButton variant="secondary" size="icon-sm" :aria-label="say('返回场景', 'Back to scene')" @click="hidePreview"><X /></UiButton>
+            <video ref="previewPlayer" class="director-video-preview" :src="previewVideoUrl" controls playsinline preload="metadata"
+              :aria-label="say('导演台 WebM 动画预览', 'Director WebM animation preview')"
+              @canplay="setPreviewVideoReady" @play="setPreviewVideoPlaying" @pause="setPreviewVideoPaused" @ended="setPreviewVideoReady" @error="setPreviewVideoError" />
+            <p v-if="previewVideoUrl" class="director-timeline-hint" role="status">{{ previewVideoFeedback }}</p>
             </div>
           </div>
-          <section v-if="!viewportError" class="director-panel director-timeline" :aria-label="say('动画时间轴', 'Animation timeline')">
-            <div class="director-panel-heading"><strong>{{ say('镜头与物体动画', 'Camera and object motion') }}</strong>
-              <label class="director-duration">{{ say('时长', 'Duration') }}
+          <section v-if="!viewportError" class="director-timeline" :aria-label="say('动画时间轴', 'Animation timeline')">
+            <div class="director-timeline-controls">
+              <UiButton size="icon-xs" variant="ghost" :title="say('上个关键帧', 'Previous keyframe')" :disabled="cameraBusy || timelineTime <= 0" @click="jumpKey(-1)"><SkipBack /></UiButton>
+              <UiButton class="director-play" size="icon-sm" variant="secondary" :title="playing ? say('暂停预览', 'Pause preview') : say('预览动画', 'Preview animation')" :disabled="!!capturing || !canPlay" @click="playing ? stopPlayback() : play()">
+                <Pause v-if="playing" fill="currentColor" /><Play v-else fill="currentColor" />
+              </UiButton>
+              <UiButton size="icon-xs" variant="ghost" :title="say('下个关键帧', 'Next keyframe')" :disabled="cameraBusy || timelineTime >= duration" @click="jumpKey(1)"><SkipForward /></UiButton>
+              <output class="director-current-time">{{ timeLabel(timelineTime) }}<span> / {{ timeLabel(duration) }} s</span></output>
+              <UiButton size="xs" variant="ghost" :disabled="cameraBusy || !editingTimeline" :title="say('返回场景视图', 'Return to scene')" @click="resetView"><RotateCcw />{{ say('场景', 'Scene') }}</UiButton>
+              <UiButton size="xs" variant="secondary" :disabled="cameraBusy || keyframeLimit" @click="captureKeyframe"><DiamondPlus />{{ replacingFrame ? say('替换关键帧', 'Replace keyframe') : say('记录关键帧', 'Record keyframe') }}</UiButton>
+              <UiButton size="icon-xs" variant="ghost" :disabled="cameraBusy || !currentKey" :title="say('删除当前关键帧', 'Remove current keyframe')" @click="currentKey && removeKeyframe(currentKey.time)"><Trash2 /></UiButton>
+            </div>
+            <div class="director-timeline-track" :style="{ '--cursor': timelineTime / duration * 100 + '%' }">
+              <div class="director-ruler" aria-hidden="true">
+                <span v-for="i in 5" :key="i">{{ timeLabel(duration * (i - 1) / 4) }}</span>
+              </div>
+              <div class="director-lane"></div>
+              <UiInput as-child><input type="range" min="0" :max="duration" step="0.01" :value="timelineTime" :disabled="cameraBusy" :aria-label="say('动画时间', 'Animation time')" @input="setTimelineTime(($event.target as HTMLInputElement).value)"></UiInput>
+              <UiButton v-for="marker in keyframes" :key="marker.time" variant="custom" class="director-keyframe-marker"
+                :style="{ left: marker.time / duration * 100 + '%' }" :title="timeLabel(marker.time) + ' s · ' + Object.keys(marker.objects).length + say(' 个物件', ' assets')"
+                :disabled="cameraBusy" @click="setTimelineTime(marker.time)"><Diamond fill="currentColor" /></UiButton>
+              <span aria-hidden="true" class="director-playhead"></span>
+            </div>
+            <div class="director-timeline-bottom">
+              <label class="director-duration" :title="say('调整时长会同步缩放关键帧时间', 'Duration scales all key times')">{{ say('时长', 'Duration') }}
                 <UiInput as-child><input :value="duration" type="number" min="0.25" :max="MAX_DIRECTOR_DURATION_SECONDS" step="0.25" :disabled="cameraBusy" @change="changeDuration"></UiInput>
                 <span>{{ say('秒', 's') }}</span>
               </label>
-            </div>
-            <div class="director-timeline-controls">
-              <UiButton v-if="playing" size="sm" variant="secondary" @click="stopPlayback">{{ say('暂停预览', 'Pause preview') }}</UiButton>
-              <UiButton v-else size="sm" variant="secondary" :disabled="cameraBusy || !canPlay" @click="play">{{ say('预览动画', 'Preview animation') }}</UiButton>
-              <UiButton size="sm" variant="secondary" :disabled="cameraBusy || keyframeLimit" @click="captureKeyframe">{{ replacingFrame ? say('替换此关键帧', 'Replace keyframe') : say('记录关键帧', 'Record keyframe') }}</UiButton>
-              <UiButton size="sm" variant="ghost" :disabled="cameraBusy || !editingTimeline" @click="resetView">{{ say('返回场景视图', 'Return to scene') }}</UiButton>
-              <output class="director-current-time">{{ timelineTime.toFixed(2) }}{{ say(' 秒', ' s') }}</output>
-            </div>
-            <div class="director-timeline-track">
-              <UiInput as-child><input type="range" min="0" :max="duration" step="0.01" :value="timelineTime" :disabled="cameraBusy" :aria-label="say('动画时间', 'Animation time')" @input="setTimelineTime(($event.target as HTMLInputElement).value)"></UiInput>
-              <UiButton v-for="marker in keyframes" :key="marker.time" as-child variant="custom"><button type="button" class="director-keyframe-marker"
-                :style="{ left: `${marker.time / duration * 100}%` }" :title="`${marker.time.toFixed(2)}${say(' 秒关键帧', 's keyframe')}`"
-                :disabled="cameraBusy" @click="setTimelineTime(marker.time)">◆</button></UiButton>
-            </div>
-            <p class="director-timeline-hint">{{ say('在不同时间调整镜头或道具，再记录关键帧。', 'Move the camera or props at different times, then record keyframes.') }}</p>
-            <div v-if="keyframes.length" class="director-keyframe-list">
-              <div v-for="frame in keyframes" :key="frame.time" class="director-keyframe-chip">
-                <UiButton as-child variant="custom"><button type="button" :disabled="cameraBusy" @click="setTimelineTime(frame.time)">{{ frame.time.toFixed(2) }}{{ say(' 秒', 's') }}</button></UiButton>
-                <span>{{ Object.keys(frame.objects).length }} {{ say('个物体', 'assets') }}</span>
-                <UiButton size="xs" variant="ghost" :disabled="cameraBusy" :aria-label="say('删除关键帧', 'Remove keyframe')" @click="removeKeyframe(frame.time)">×</UiButton>
-              </div>
-            </div>
-            <div class="director-export-actions">
-              <div v-if="capturing === 'video'" class="director-export-progress" role="status">
+              <span class="director-key-count">{{ keyframes.length }} {{ say('个关键帧', 'keyframes') }}</span>
+              <span v-if="editingTimeline && !playing" class="director-record-hint">{{ say('调整后请记录关键帧', 'Record your changes as a keyframe') }}</span>
+              <UiButton v-if="previewVideoUrl && !previewOpen" size="icon-xs" variant="ghost" :disabled="cameraBusy" :title="say('预览成片', 'Preview export')" @click="previewOpen = true"><Film /></UiButton>
+              <UiButton v-if="capturing !== 'video'" size="xs" variant="ghost" :disabled="cameraBusy || !canPlay" @click="captureVideo"><Video />{{ say('导出动画视频到画布', 'Export animation video to canvas') }}</UiButton>
+            <div v-if="capturing === 'video'" class="director-export-actions">
+              <div class="director-export-progress" role="status">
                 <span>{{ say('正在导出场景动画', 'Exporting scene animation') }}</span>
                 <progress :value="exportProgress" max="1" />
                 <UiButton size="xs" variant="ghost" @click="exportController?.abort()">{{ say('取消', 'Cancel') }}</UiButton>
               </div>
-              <UiButton v-else size="sm" variant="secondary" :disabled="cameraBusy || !canPlay" @click="captureVideo">{{ say('导出动画视频到画布', 'Export animation video to canvas') }}</UiButton>
             </div>
-            <video v-if="previewVideoUrl" class="director-video-preview" :src="previewVideoUrl" controls playsinline preload="metadata"
-              :aria-label="say('导演台 WebM 动画预览', 'Director WebM animation preview')"
-              @canplay="setPreviewVideoReady" @play="setPreviewVideoPlaying" @pause="setPreviewVideoPaused" @ended="setPreviewVideoReady" @error="setPreviewVideoError" />
-            <p v-if="previewVideoUrl" class="director-timeline-hint" role="status">{{ previewVideoFeedback }}</p>
+            </div>
           </section>
         </section>
         <aside v-if="!viewportError" class="director-sidebar" :aria-label="say('场景与镜头设置', 'Scene and camera settings')">
-          <section class="director-panel director-scene-panel">
-            <div class="director-panel-heading"><strong>{{ say('添加白膜物件', 'Add clay assets') }}</strong><span>{{ objects.length }} / {{ MAX_DIRECTOR_OBJECTS }}</span></div>
+          <nav class="director-tabs">
+            <UiButton v-for="tab in panels" :key="tab.key" variant="custom" :aria-pressed="panel === tab.key" @click="panel = tab.key">
+              <component :is="tab.icon" />{{ say(tab.zh, tab.en) }}
+            </UiButton>
+          </nav>
+          <div :key="panel" class="director-inspector">
+          <section v-show="panel === 'camera'" class="director-panel director-camera" :aria-label="say('相机控制', 'Camera controls')">
+            <div class="director-panel-heading">
+              <strong><Aperture />{{ say('景别与机位', 'Framing') }}</strong>
+              <span>{{ selectedObject ? say('对准所选物件', 'Frame selected asset') : say('对准全场', 'Frame entire set') }}</span>
+            </div>
+            <div class="director-asset-list director-framing-list">
+              <UiButton v-for="(scale, key) in shotScales" :key="key" :data-framing="key" variant="custom" :disabled="cameraBusy" @click="frameSubject(key)">
+                <svg viewBox="0 0 56 34" aria-hidden="true">
+                  <path d="M0 25H56" stroke="currentColor" opacity=".22" />
+                  <g :transform="`translate(28 4) scale(${scale})`" fill="currentColor">
+                    <ellipse cx="0" cy="4.5" rx="3.4" ry="4.5" />
+                    <path d="M-3 9L-9 12L-10 29L-8 29L-6 16L-5 27L-4 46H-1L0 29L1 46H4L5 27L6 16L8 29H10L9 12L3 9Z" />
+                  </g>
+                </svg>
+                {{ framingLabels[key] }}
+              </UiButton>
+            </div>
+            <div class="director-angle-list">
+              <UiButton v-for="(icon, key) in angles" :key="key" :data-framing="key" variant="secondary" size="xs" :disabled="cameraBusy" @click="frameSubject(key)">
+                <component :is="icon" />{{ framingLabels[key] }}
+              </UiButton>
+            </div>
+            <label class="director-light-field">
+              <span>{{ say('视野', 'FOV') }}</span><UiInput as-child><input v-model.number="fov" type="range" min="15" max="95" :disabled="cameraBusy" @input="changeFov"></UiInput>
+              <output>{{ Math.round(fov) }}°</output>
+            </label>
+          </section>
+          <section v-show="panel === 'camera'" class="director-panel director-motion">
+            <div class="director-panel-heading"><strong>{{ say('相机轨迹', 'Camera path') }}</strong></div>
+            <div class="director-motion-controls">
+              <label class="director-frame-select">
+                <strong>{{ say('运镜', 'Camera move') }}</strong>
+                <UiNativeSelect as-child><select v-model="motion" :aria-label="say('运镜', 'Camera move')" :disabled="cameraBusy">
+                  <option v-for="(label, key) in motionLabels" :key="key" :value="key">{{ label }}</option>
+                </select></UiNativeSelect>
+              </label>
+              <UiButton size="xs" variant="secondary" :disabled="cameraBusy" @click="applyMove">{{ say('从当前机位应用', 'Apply from here') }}</UiButton>
+              <UiButton v-if="previousMove" size="xs" variant="ghost" :disabled="cameraBusy" @click="undoMove"><Undo2 />{{ say('撤销运镜', 'Undo move') }}</UiButton>
+            </div>
+            <p class="director-timeline-hint">{{ say('替换相机轨迹，保留物件动作。', 'Replaces the camera path and keeps asset motion.') }}</p>
+            <div class="director-object-tools">
+              <UiButton size="xs" variant="secondary" :disabled="cameraBusy" @click="setPoseFrame('start')"><Diamond :fill="start ? 'currentColor' : 'none'" />{{ say('设为起始镜头', 'Set start') }}{{ start ? ' ✓' : '' }}</UiButton>
+              <UiButton size="xs" variant="secondary" :disabled="cameraBusy" @click="setPoseFrame('end')"><Diamond :fill="end ? 'currentColor' : 'none'" />{{ say('设为结束镜头', 'Set end') }}{{ end ? ' ✓' : '' }}</UiButton>
+            </div>
+          </section>
+          <section v-show="panel === 'scene'" class="director-panel director-object-panel" :aria-label="say('选中物体与位置', 'Selected asset and transform')">
+            <div class="director-panel-heading"><strong><Move3D />{{ say('场景物件', 'Scene assets') }}</strong></div>
+            <div class="director-object-tools">
+              <UiNativeSelect v-if="objects.length" as-child><select :value="activeObject" :disabled="cameraBusy" :aria-label="say('选择物体', 'Select asset')" @change="choose(($event.target as HTMLSelectElement).value)">
+                <option value="">{{ say('全部物件', 'All assets') }}</option>
+                <option v-for="(object, index) in objects" :key="object.id" :value="object.id">{{ index + 1 }} · {{ assetLabel(object.kind) }}</option>
+              </select></UiNativeSelect>
+              <span v-else class="director-empty-assets">{{ say('添加一个物件以开始布局', 'Add an asset to begin staging') }}</span>
+              <UiButton v-if="selectedObject" size="xs" variant="ghost" :disabled="cameraBusy" @click="remove"><Trash2 />{{ say('移除', 'Remove') }}</UiButton>
+            </div>
+            <div v-if="selectedObject" class="director-object-tools">
+              <label v-for="(axis, index) in ['X', 'Y', 'Z']" :key="axis" class="director-axis-field">
+                <span>{{ axis }}</span>
+                <UiInput as-child><input v-model.number="position[index]" type="number" min="-100" max="100" step="0.25" :disabled="cameraBusy" @change="move"></UiInput>
+              </label>
+            </div>
+            <template v-if="selectedObject">
+              <label class="director-light-field">
+                <span>{{ say('朝向', 'Heading') }}</span>
+                <UiInput as-child><input :value="selectedObject.yaw ?? 0" type="range" min="-180" max="180" :disabled="cameraBusy" @input="changeObjectShape('yaw', $event)"></UiInput>
+                <output>{{ selectedObject.yaw ?? 0 }}°</output>
+              </label>
+              <label class="director-light-field">
+                <span>{{ say('缩放', 'Scale') }}</span>
+                <UiInput as-child><input :value="selectedObject.scale ?? 1" type="range" min=".1" max="5" step=".05" :disabled="cameraBusy" @input="changeObjectShape('scale', $event)"></UiInput>
+                <output>{{ (selectedObject.scale ?? 1).toFixed(2) }}×</output>
+              </label>
+            </template>
+          </section>
+          <section v-show="panel === 'scene'" class="director-panel director-scene-panel">
+            <div class="director-panel-heading"><strong>{{ say('添加白模物件', 'Add clay assets') }}</strong><span>{{ objects.length }} / {{ MAX_DIRECTOR_OBJECTS }}</span></div>
             <div v-for="group in assetsByCategory" :key="group.category" class="director-asset-group">
               <span class="director-category-label">{{ group.label }}</span>
               <div class="director-asset-list">
@@ -760,42 +1044,23 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </section>
-          <section class="director-panel director-object-panel" :aria-label="say('选中物体与位置', 'Selected asset and transform')">
-            <div class="director-panel-heading"><strong>{{ say('场景物件', 'Scene assets') }}</strong></div>
-            <div class="director-object-tools">
-              <UiNativeSelect v-if="objects.length" as-child><select :value="activeObject" :disabled="cameraBusy" :aria-label="say('选择物体', 'Select asset')" @change="choose(($event.target as HTMLSelectElement).value)">
-                <option value="" disabled>{{ say('选择物件', 'Select an asset') }}</option>
-                <option v-for="(object, index) in objects" :key="object.id" :value="object.id">{{ index + 1 }} · {{ assetLabel(object.kind) }}</option>
-              </select></UiNativeSelect>
-              <span v-else class="director-empty-assets">{{ say('添加一个物件以开始布局', 'Add an asset to begin staging') }}</span>
-              <UiButton v-if="selectedObject" size="xs" variant="ghost" :disabled="cameraBusy" @click="remove">{{ say('移除', 'Remove') }}</UiButton>
-            </div>
-            <div v-if="selectedObject" class="director-object-tools">
-              <label v-for="(axis, index) in ['X', 'Y', 'Z']" :key="axis" class="director-axis-field">
-                <span>{{ axis }}</span>
-                <UiInput as-child><input v-model.number="position[index]" type="number" min="-100" max="100" step="0.25" :disabled="cameraBusy" @change="move"></UiInput>
-              </label>
-            </div>
-          </section>
-          <section class="director-panel director-lighting" :aria-label="say('布光', 'Lighting')">
+          <section v-show="panel === 'light'" class="director-panel director-lighting" :aria-label="say('布光', 'Lighting')">
             <div class="director-panel-heading"><strong>{{ say('布光与光晕', 'Lighting and halo') }}</strong></div>
+            <div class="director-light-presets">
+              <UiButton v-for="preset in lightPresets" :key="preset.en" variant="custom" :disabled="cameraBusy"
+                :aria-pressed="lightFields.every(item => lighting[item.key] === preset.value[item.key])"
+                @click="lighting = { ...preset.value }">
+                <span :style="{ '--light': preset.value.ambient / 2.5, '--rim': preset.value.halo }"></span>
+                {{ say(preset.zh, preset.en) }}
+              </UiButton>
+            </div>
             <label v-for="setting in lightFields" :key="setting.key" class="director-light-field">
               <span>{{ say(setting.zh, setting.en) }}</span>
               <UiInput as-child><input v-model.number="lighting[setting.key]" type="range" min="0" :max="setting.max" step="0.05" :disabled="cameraBusy"></UiInput>
               <output>{{ lighting[setting.key].toFixed(2) }}</output>
             </label>
           </section>
-          <section class="director-panel director-camera" :aria-label="say('相机控制', 'Camera controls')">
-            <div class="director-panel-heading"><strong>{{ say('相机镜头', 'Camera') }}</strong></div>
-            <label class="director-light-field">
-              <span>{{ say('视野', 'FOV') }}</span><UiInput as-child><input v-model.number="fov" type="range" min="15" max="95" :disabled="cameraBusy" @input="changeFov"></UiInput>
-              <output>{{ Math.round(fov) }}°</output>
-            </label>
-            <div class="director-object-tools">
-              <UiButton size="xs" variant="ghost" :disabled="cameraBusy" @click="setPoseFrame('start')">{{ say('设为起始镜头', 'Set start') }}{{ start ? ' ✓' : '' }}</UiButton>
-              <UiButton size="xs" variant="ghost" :disabled="cameraBusy" @click="setPoseFrame('end')">{{ say('设为结束镜头', 'Set end') }}{{ end ? ' ✓' : '' }}</UiButton>
-            </div>
-          </section>
+          </div>
         </aside>
       </div>
       <p v-if="actionError" class="director-error" role="alert">{{ actionError }}</p>
@@ -806,8 +1071,12 @@ onBeforeUnmount(() => {
             <option v-for="frame in DIRECTOR_FRAMES" :key="frame" :value="frame" :disabled="!canCapture(frame)">{{ frameLabels[frame] }}</option>
           </select></UiNativeSelect>
         </label>
-        <UiButton class="director-capture-button" size="sm" variant="secondary" :disabled="cameraBusy || !canCapture(captureFrame)" @click="capture">{{ say('截图到画布', 'Capture to canvas') }}</UiButton>
-        <UiButton size="sm" variant="default" :disabled="cameraBusy" @click="save">{{ say('保存导演场景', 'Save director scene') }}</UiButton>
+        <UiButton class="director-capture-button" size="sm" variant="secondary" :disabled="cameraBusy || !canCapture(captureFrame)" @click="capture()"><Camera />{{ say('截图到画布', 'Capture to canvas') }}</UiButton>
+        <template v-if="shotTitle">
+          <UiButton size="sm" variant="secondary" :disabled="cameraBusy" @click="capture('start')">{{ say('当前画面设为首帧', 'Use view as first frame') }}</UiButton>
+          <UiButton size="sm" variant="secondary" :disabled="cameraBusy" @click="capture('end')">{{ say('当前画面设为尾帧', 'Use view as last frame') }}</UiButton>
+        </template>
+        <UiButton size="sm" variant="default" :disabled="cameraBusy" @click="save"><Check />{{ shotTitle ? say('保存并返回', 'Save and return') : say('保存导演场景', 'Save director scene') }}</UiButton>
       </footer>
           </div>
         </section></UiDialogSurface>
@@ -817,55 +1086,135 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.director-modal-overlay { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 16px; background: rgb(5 9 18 / .48); }
-.director-dialog.ui-dialog-surface[data-slot='dialog-content'][data-state] { width: min(1120px, 100%); max-height: 96vh; margin: 0; overflow: auto; padding: 0; border: 0; border-radius: var(--ui-radius-panel); color: inherit; background: var(--ui-surface); box-shadow: var(--ui-shadow-floating); }
-.director-content { display: grid; gap: 10px; padding: 14px; }
-.director-header, .director-footer, .director-panel-heading, .director-object-tools, .director-asset-list, .director-timeline-controls, .director-export-actions, .director-keyframe-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.director-header, .director-panel-heading { justify-content: space-between; }
-.director-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.director-clay-badge, .director-panel-heading > span, .director-category-label, .director-empty-assets, .director-timeline-hint { color: var(--ui-muted); font-size: 11px; }
-.director-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, .49fr); align-items: start; gap: 10px; }
-.director-workspace[data-unavailable='true'] { grid-template-columns: minmax(0, 1fr); }
-.director-stage, .director-sidebar { display: grid; min-width: 0; gap: 10px; }
-.director-viewport-wrap { overflow: hidden; border-radius: var(--ui-radius-control); background: #141923; }
-.director-viewport { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; touch-action: none; }
-.director-viewport canvas { display: block; width: 100%; height: 100%; outline: none; }
-.director-viewport p { padding: 15px; color: #fca5a5; }
-.director-mode-badge { position: absolute; left: 10px; bottom: 9px; pointer-events: none; padding: 4px 7px; border-radius: 6px; background: rgb(9 13 21 / .72); color: white; font-size: 10px; }
-.director-panel { min-width: 0; padding: 9px; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-control); background: var(--ui-surface); }
-.director-panel-heading { min-height: 24px; }
-.director-asset-group { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: baseline; gap: 5px; }
-.director-asset-list { min-width: 0; }
-.director-panel { display: grid; align-content: start; gap: 8px; }
-.director-object-tools { min-width: 0; }
-.director-object-tools select, .director-object-tools :deep([data-native-select-trigger]), .director-frame-select select, .director-frame-select :deep([data-native-select-trigger]), .director-duration input, .director-keyframe-chip, .director-timeline-track {
-  min-width: 0; padding: 5px 8px; border: 1px solid var(--ui-stroke); border-radius: 7px; color: var(--ui-ink); background: var(--ui-field);
+.director-modal-overlay { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:12px; background:var(--studio-scrim); backdrop-filter:blur(9px) }
+.director-dialog, .director-dialog.ui-dialog-surface[data-slot='dialog-content'][data-state] {
+  width:min(1580px,100%); height:min(1100px,100vh - 24px); min-width:0; overflow:hidden; box-sizing:border-box; padding:0; margin:0; border:1px solid var(--ui-stroke); border-radius:15px;
+  background:var(--ui-surface); color:var(--ui-ink); font-size:13px; box-shadow:var(--ui-shadow-floating);
+  --muted:var(--ui-muted,#a0a4ae); --line:var(--ui-stroke,#313339); --field:var(--ui-field,#24262b);
 }
-.director-object-tools select, .director-object-tools :deep([data-native-select-trigger]) { max-width: 220px; }
-.director-frame-select :deep([data-native-select-trigger]) { width: auto; }
-.director-axis-field { display: inline-flex; align-items: center; gap: 3px; color: var(--ui-muted); font-size: 10px; }
-.director-axis-field input { width: 58px; padding: 5px; border: 1px solid var(--ui-stroke); border-radius: 6px; color: var(--ui-ink); background: var(--ui-field); }
-.director-light-field { display: grid; grid-template-columns: minmax(74px, auto) minmax(80px, 1fr) 34px; align-items: center; gap: 8px; color: var(--ui-muted); font-size: 11px; }
-.director-light-field input { width: 100%; min-width: 72px; accent-color: var(--ui-accent-ink); }
-.director-light-field output { color: var(--ui-ink); text-align: end; font-variant-numeric: tabular-nums; }
-.director-duration { display: inline-flex; align-items: center; gap: 4px; color: var(--ui-muted); font-size: 10px; }
-.director-duration input { width: 68px; }
-.director-timeline { gap: 8px; }
-.director-current-time { min-width: 48px; color: var(--ui-muted); font: 11px ui-monospace, monospace; text-align: end; }
-.director-timeline-hint { margin: 0; }
-.director-timeline-track { position: relative; display: flex; align-items: center; min-height: 30px; padding: 0 8px; }
-.director-timeline-track input { width: 100%; accent-color: var(--ui-accent-ink); }
-.director-keyframe-marker { position: absolute; z-index: 1; top: 50%; padding: 0; border: 0; color: var(--ui-accent-ink); background: transparent; translate: -50% -50%; cursor: pointer; }
-.director-keyframe-list { display: flex; flex-wrap: wrap; gap: 5px; max-height: 78px; overflow: auto; }
-.director-video-preview { display: block; width: min(100%, 820px); max-height: 42vh; margin-inline: auto; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-control); background: #080b10; }
-.director-keyframe-chip { gap: 7px; padding: 2px 5px; font-size: 10px; }
-.director-keyframe-chip button:first-child { border: 0; padding: 2px; color: var(--ui-ink); background: none; cursor: pointer; }
-.director-keyframe-chip span { color: var(--ui-muted); }
-.director-export-actions { justify-content: flex-end; }
-.director-export-progress { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; color: var(--ui-muted); font-size: 11px; }
-.director-export-progress progress { flex: 1; min-width: 100px; max-width: 230px; accent-color: var(--ui-accent-ink); }
-.director-footer { justify-content: flex-end; padding-top: 7px; border-top: 1px solid var(--ui-stroke); }
-.director-frame-select { display: flex; align-items: center; gap: 5px; color: var(--ui-muted); font-size: 11px; }
-.director-error { margin: 0; color: var(--ui-danger); font-size: 12px; }
-@media (max-width: 760px) { .director-workspace { grid-template-columns: minmax(0, 1fr); } .director-dialog.ui-dialog-surface[data-slot='dialog-content'][data-state] { width: 100%; max-height: 98vh; } }
+.director-content { height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto auto }
+.director-header, .director-title, .director-footer, .director-panel-heading, .director-panel-heading strong, .director-object-tools, .director-view-tools, .director-frame-select, .director-duration, .director-timeline-controls, .director-timeline-bottom, .director-export-progress, .director-mode-badge, .director-motion-controls { display:flex; align-items:center; gap:8px; min-width:0 }
+.director-header, .director-footer { padding:10px 18px }
+.director-header { border-bottom:1px solid var(--line) }
+.director-title { flex:1; gap:12px; color:var(--muted) }
+.director-title strong { color:var(--ui-ink); font-size:15px; white-space:nowrap }
+.director-title svg.director-symbol { width:20px; height:20px; color:var(--ui-accent-ink) }
+.director-shot-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.director-clay-badge { margin-left:auto; white-space:nowrap; font-size:11px; letter-spacing:.04em }
+.director-clay-badge::before { content:''; display:inline-block; width:6px; height:6px; margin-right:7px; vertical-align:2px; background:var(--ui-accent-ink); border-radius:50% }
+.director-dialog :deep(svg.lucide) { flex:none; width:15px; height:15px; stroke-width:1.7 }
+.director-dialog button { cursor:pointer; transition:color .14s, background .14s }
+.director-dialog button:disabled { opacity:.4; cursor:default }
+.director-dialog button:focus-visible { outline:2px solid var(--ui-accent-ink); outline-offset:2px }
+.director-dialog :deep([data-native-select-trigger]), .director-dialog select, .director-dialog input[type=number] { background:var(--field); border:1px solid transparent; height:30px; border-radius:7px; min-width:0; width:auto; color:var(--ui-ink); padding:4px 8px; font-size:12px; font-variant-numeric:tabular-nums }
+.director-dialog :deep([data-native-select-trigger]:hover) { background:var(--ui-hover) }
+.director-workspace { display:grid; min-height:0; grid-template-columns:minmax(0,1fr) clamp(290px,26vw,354px) }
+.director-workspace[data-unavailable=true] { grid-template-columns:minmax(0,1fr) }
+.director-stage, .director-sidebar { display:grid; min-width:0; min-height:0 }
+.director-stage { grid-template-rows:auto minmax(135px,1fr) auto; overflow:auto; background:var(--ui-canvas) }
+.director-workspace[data-unavailable=true] .director-stage { grid-template-rows:1fr }
+.director-sidebar { grid-template-rows:auto minmax(0,1fr); border-left:1px solid var(--line) }
+.director-view-tools { padding:9px 16px; border-bottom:1px solid var(--line); gap:14px; background:var(--ui-surface) }
+.director-view-tools [aria-pressed=true] { color:var(--ui-accent-ink); background:var(--app-accent-soft) }
+.director-frame-select, .director-duration, .director-size, .director-timeline-bottom, .director-panel-heading span, .director-category-label, .director-empty-assets, .director-timeline-hint { color:var(--muted); font-size:12px }
+.director-size { margin-right:auto; font:11px ui-monospace,monospace }
+.director-viewport-wrap { container-type:size; position:relative; display:grid; place-items:center; overflow:hidden; margin:12px 16px; background:var(--studio-matte); border-radius:7px }
+.director-viewport { position:relative; width:min(100cqw,100cqh * var(--director-ratio)); aspect-ratio:var(--director-ratio); overflow:hidden; touch-action:none }
+.director-viewport :deep(canvas) { display:block; outline:none }
+.director-viewport p { padding:15px; color:var(--app-danger) }
+.director-mode-badge { position:absolute; left:14px; bottom:12px; pointer-events:none; padding:4px 8px; border-radius:6px; background:#111214a8; color:#c2c6ce; font-size:11px }
+.director-frame-lines, .director-guides { position:absolute; inset:0; pointer-events:none }
+.director-frame-lines { inset:12px; border:1px solid #ffffff75; mask:linear-gradient(black,black) top left/13px 13px no-repeat,linear-gradient(black,black) top right/13px 13px no-repeat,linear-gradient(black,black) bottom left/13px 13px no-repeat,linear-gradient(black,black) bottom right/13px 13px no-repeat }
+.director-guides::before, .director-guides::after { content:''; position:absolute; border:1px solid #ffffff65; box-shadow:0 0 2px #0004 }
+.director-guides[data-guides=thirds]::before { inset:-2px 33.333% }
+.director-guides[data-guides=thirds]::after { inset:33.333% -2px }
+.director-guides[data-guides=safe]::before { inset:5% }
+.director-guides[data-guides=safe]::after { inset:10%; border-style:dashed }
+.director-starters { position:absolute; display:flex; align-items:center; gap:6px; padding:7px; border-radius:12px; background:color-mix(in srgb, var(--ui-surface) 95%, transparent); box-shadow:0 10px 40px #0005; color:var(--muted); font-size:12px }
+.director-starters span { padding-inline:6px }
+.director-starters button { height:34px; padding-inline:11px; border-radius:7px }
+.director-starters button:hover { color:var(--ui-accent-ink) }
+.director-preview-overlay { position:absolute; inset:0; display:grid; grid-template-rows:minmax(0,1fr) auto; background:var(--studio-matte) }
+.director-preview-overlay button { position:absolute; top:8px; right:8px; z-index:1 }
+.director-video-preview { display:block; width:100%; height:100%; object-fit:contain }
+.director-preview-overlay p { padding:6px; text-align:center }
+.director-timeline { display:grid; gap:8px; background:var(--ui-surface); border-top:1px solid var(--line); padding:11px 16px 9px }
+.director-timeline-controls { gap:5px }
+.director-timeline-controls .director-play { border-radius:50%; background:var(--ui-ink); color:var(--ui-canvas) }
+.director-timeline-controls .director-play:hover { background:var(--ui-accent-ink) }
+.director-current-time { font:13px ui-monospace,monospace; color:var(--ui-accent-ink); margin-right:auto }
+.director-current-time span { color:var(--muted) }
+.director-timeline-track { position:relative; margin-inline:8px; padding-top:26px }
+.director-ruler { position:absolute; inset:0 0 auto; display:flex; justify-content:space-between; padding-bottom:11px; font:10px ui-monospace,monospace; color:var(--muted); background:repeating-linear-gradient(to right,var(--studio-tick) 0 1px,transparent 1px 2.5%) bottom/100% 5px no-repeat }
+.director-lane { height:24px; border-radius:4px; background:linear-gradient(to right,var(--studio-track) var(--cursor),var(--ui-field-hover) var(--cursor)); box-shadow:inset 0 0 0 1px #ffffff09 }
+.director-timeline-track input[type=range] { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:ew-resize; appearance:none }
+.director-timeline-track input::-webkit-slider-thumb { appearance:none; width:1px; height:1px }
+.director-timeline-track:focus-within .director-lane { outline:1px solid var(--studio-accent-border) }
+.director-playhead { position:absolute; pointer-events:none; top:17px; bottom:-3px; width:1px; background:var(--ui-accent-ink); left:var(--cursor) }
+.director-playhead::before { content:''; position:absolute; top:0; left:-4px; width:9px; height:9px; background:var(--ui-accent-ink); clip-path:polygon(0 0,100% 0,100% 52%,50% 100%,0 52%) }
+.director-timeline-track .director-keyframe-marker { display:grid; place-items:center; position:absolute; bottom:0; height:24px; width:16px; padding:0; background:none; border:none; transform:translateX(-50%); color:var(--ui-accent-ink) }
+.director-keyframe-marker :deep(svg.lucide) { width:11px; height:11px }
+.director-timeline-track .director-keyframe-marker:hover { color:var(--ui-ink); scale:1.12 }
+.director-duration input[type=number] { width:62px; height:26px }
+.director-key-count { margin-right:auto; border-left:1px solid var(--line); padding-left:10px }
+.director-record-hint { font-size:11px }
+.director-export-progress progress { width:90px; accent-color:var(--ui-accent-ink) }
+.director-tabs { display:grid; grid-template-columns:repeat(3,1fr); padding:0 12px; border-bottom:1px solid var(--line) }
+.director-tabs button { display:flex; justify-content:center; align-items:center; gap:7px; height:48px; border:0; border-bottom:2px solid transparent; background:none; font-weight:500; color:var(--muted) }
+.director-tabs button:hover { color:var(--ui-ink) }
+.director-tabs button[aria-pressed=true] { border-color:var(--ui-accent-ink); color:var(--ui-accent-ink) }
+.director-inspector { overflow:auto; scrollbar-width:thin }
+.director-panel { display:grid; gap:14px; padding:20px 16px }
+.director-panel + .director-panel { border-top:1px solid var(--line) }
+.director-panel.director-object-panel, .director-panel.director-lighting { border-top:0 }
+.director-panel-heading { justify-content:space-between }
+.director-panel-heading strong { font-weight:550 }
+.director-panel-heading span { font-size:11px }
+.director-framing-list, .director-light-presets { display:grid; gap:6px; grid-template-columns:repeat(4,minmax(0,1fr)) }
+.director-framing-list button, .director-light-presets button { display:grid; place-items:center; gap:5px; padding:4px 4px 6px; border:0; border-radius:7px; background:var(--field); color:var(--ui-ink); font-size:11px }
+.director-framing-list svg { width:100%; height:auto; border-radius:5px; background:linear-gradient(var(--ui-stroke),var(--ui-hover)) }
+.director-framing-list button:hover, .director-light-presets button:hover, .director-light-presets button[aria-pressed=true] { color:var(--ui-accent-ink); background:var(--app-accent-soft); box-shadow:inset 0 0 0 1px var(--studio-accent-border) }
+.director-angle-list { display:grid; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr)) }
+.director-angle-list button { padding-inline:4px }
+.director-light-field { display:grid; grid-template-columns:auto minmax(70px,1fr) 42px; gap:12px; align-items:center; font-size:12px; color:var(--muted) }
+.director-light-field output { text-align:right; font:12px ui-monospace,monospace; color:var(--ui-ink) }
+.director-light-field input { appearance:none; min-width:0; width:100%; height:4px; border-radius:4px; background:var(--app-border-strong); cursor:pointer }
+.director-light-field input::-webkit-slider-thumb { appearance:none; background:var(--ui-accent-ink); width:12px; height:12px; border-radius:50%; box-shadow:0 1px 4px #0005 }
+.director-motion-controls { flex-wrap:wrap }
+.director-motion-controls .director-frame-select { flex:1 }
+.director-motion-controls :deep([data-native-select-trigger]) { flex:1 }
+.director-motion-controls .director-frame-select strong { display:none }
+.director-motion-controls button[data-variant=secondary] { background:var(--app-accent-soft); color:var(--ui-accent-ink) }
+.director-motion .director-object-tools button { flex:1; padding-inline:5px }
+.director-timeline-hint { margin:0; font-size:11px }
+.director-asset-group { display:grid; gap:6px }
+.director-asset-group .director-asset-list { display:flex; flex-wrap:wrap; gap:6px }
+.director-asset-group button { padding-inline:8px }
+.director-object-tools :deep([data-native-select-trigger]) { flex:1 }
+.director-axis-field { display:flex; flex:1; align-items:center; gap:4px; min-width:0; color:var(--muted); font-size:11px }
+.director-axis-field input[type=number] { flex:1; padding-inline:6px; width:50px }
+.director-light-presets { grid-template-columns:repeat(2,1fr) }
+.director-light-presets button { gap:10px; padding:16px }
+.director-light-presets span { height:44px; width:44px; border-radius:50%; background:radial-gradient(circle at 33% 23%,#fff,rgba(255,255,255,var(--light)) 45%,#151619 80%); box-shadow:inset -3px -2px 5px rgba(255,255,255,var(--rim)) }
+.director-footer { justify-content:flex-end; flex-wrap:wrap; border-top:1px solid var(--line) }
+.director-capture-button { margin-right:auto }
+.director-error { padding:8px 16px; font-size:12px; color:var(--app-danger) }
+@media (max-width:980px) {
+  .director-workspace { grid-template-columns:minmax(0,1fr) 266px }
+  .director-panel { padding:14px 12px }
+  .director-view-tools, .director-timeline { padding-inline:10px; gap:6px }
+  .director-view-tools .director-frame-select > span, .director-current-time span, .director-record-hint { display:none }
+  .director-starters span { display:none }
+  .director-footer, .director-header { padding:8px 10px; gap:5px }
+  .director-footer button { padding-inline:8px }
+  .director-timeline-bottom { flex-wrap:wrap }
+  .director-viewport-wrap { margin:8px 10px }
+}
+@media (max-width:760px) {
+  .director-workspace { grid-template-columns:minmax(0,1fr); overflow:auto }
+  .director-sidebar, .director-stage { overflow:visible; min-height:auto }
+  .director-stage { grid-template-rows:auto minmax(200px,44vh) auto }
+  .director-size { font-size:0 }
+  .director-starters, .director-view-tools, .director-timeline-controls { flex-wrap:wrap }
+}
 </style>

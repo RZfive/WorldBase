@@ -30,6 +30,7 @@ export interface CanvasNode {
   directorFrame?: DirectorFrame
   directorMotion?: true
   video?: CanvasVideoSettings
+  mix?: SequenceMix
   groupId?: string
   voice?: string
 }
@@ -39,6 +40,21 @@ export interface CanvasEdge {
   from: string
   to: string
   role: string
+  cut?: ShotCut
+}
+
+// Cuts belong to sequence membership, so two edits can share the same source.
+export interface ShotCut {
+  start?: number
+  end?: number
+  muted?: boolean
+  skipped?: boolean
+}
+
+export interface SequenceMix {
+  aspect: '16:9' | '9:16' | '1:1'
+  musicId?: string
+  volume: number
 }
 
 export interface CanvasProject {
@@ -260,7 +276,17 @@ function normalizedEdge(value: unknown): CanvasEdge | null {
   const role = shortString(value.role, MAX_ROLE_LENGTH)
   if (!id || !from || !to || !role) return null
 
-  return { id, from, to, role }
+  const edge: CanvasEdge = { id, from, to, role }
+  if (role === 'sequence' && isRecord(value.cut)) {
+    const { start, end, muted, skipped } = value.cut
+    const cut: ShotCut = {}
+    if (typeof start === 'number' && Number.isFinite(start) && start > 0) cut.start = start
+    if (typeof end === 'number' && Number.isFinite(end) && end > (cut.start ?? 0)) cut.end = end
+    if (muted === true) cut.muted = true
+    if (skipped === true) cut.skipped = true
+    if (Object.keys(cut).length) edge.cut = cut
+  }
+  return edge
 }
 
 function normalizedNode(value: unknown): CanvasNode | null {
@@ -325,6 +351,14 @@ function normalizedNode(value: unknown): CanvasNode | null {
 }
 
 function applyMediaSettings (node: CanvasNode, value: UnknownRecord | Partial<CanvasNode>) {
+  if (node.kind === 'sequence' && isRecord(value.mix)) {
+    const { aspect, musicId, volume } = value.mix
+    node.mix = {
+      aspect: aspect === '9:16' || aspect === '1:1' ? aspect : '16:9',
+      musicId: requiredId(musicId),
+      volume: typeof volume === 'number' && Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : .35,
+    }
+  }
   if (node.kind === 'video') {
     const video = normalizeVideoSettings(value.video)
     if (video) node.video = video

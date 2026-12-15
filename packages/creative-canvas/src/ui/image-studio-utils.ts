@@ -91,7 +91,7 @@ export interface StudioModelOption {
   /** Combined value `${providerId}::${model}`. */
   value: string
   label: string
-  videoAdapter?: import('../contracts/generation-models').VideoGenerationAdapter
+  videoAdapter?: import('../contracts/generation-models').VideoModelAdapter
   videoReferenceInput?: boolean
   audioAdapter?: import('../contracts/generation-models').AudioGenerationAdapter
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onDeactivated, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEXT_LIMIT } from '../contracts/creative-canvas-audio'
+import { ArrowUpRight, AudioLines, Film, Image, ImagePlus, Plus, Sparkles, Video } from '@lucide/vue'
+import { studioStarters } from '../studio-starters'
+import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../contracts/creative-canvas-audio'
 import type { StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import {
@@ -26,12 +28,16 @@ const props = defineProps<{
   references: QuickMediaReference[]
   previews: QuickMediaPreview[]
   loadImageSources: (id: string) => Promise<QuickMediaReference[]>
+  visible?: boolean
   busy?: boolean
   error?: string
   notice?: string
 }>()
 const emit = defineEmits<{
   (event: 'pick-assets'): void
+  (event: 'change-kind'): void
+  (event: 'project', preview: QuickMediaPreview): void
+  (event: 'attach', image: QuickMediaReference): void
   (event: 'remove-reference', id: string): void
   (event: 'restore-references', references: QuickMediaReference[]): void
   (event: 'submit', draft: QuickMediaDraft): void
@@ -75,10 +81,26 @@ const PREVIEW_ZOOM_MAX = 4
 const PREVIEW_ZOOM_STEP = 0.25
 
 const mediaKinds = computed(() => [
-  { value: 'image', label: say('图片', 'Image'), icon: 'image' },
-  { value: 'video', label: say('视频', 'Video'), icon: 'play' },
-  { value: 'audio', label: say('音频', 'Audio'), icon: 'headphones' },
+  { value: 'image', label: say('图片', 'Image'), icon: Image },
+  { value: 'video', label: say('视频', 'Video'), icon: Video },
+  { value: 'audio', label: say('配音', 'Voice'), icon: AudioLines },
 ] as const)
+const examples = computed(() => {
+  const narration = [
+    say('列车穿过最后一条隧道，海面突然亮了起来。那个夏天，我们第一次见到海。', 'The train cleared the last tunnel and the horizon lit up. That summer we saw the sea for the very first time.'),
+    say('让午后的阳光多停留一会儿。木质香气，藏着一缕温暖的琥珀。', 'Let the afternoon sun linger. A hint of warm amber rests beneath the scent of cedar.'),
+    say('每天清晨，她都会把第一杯咖啡，留给推门进来的老朋友。', 'Every morning she saves the first cup of coffee for the familiar face at the door.'),
+  ]
+  return studioStarters(locale.value.startsWith('zh')).slice(1).map((item, index) => {
+    const shot = item.shots[0]
+    const text = kind.value === 'audio' ? narration[index] : kind.value === 'video'
+      ? shot.action + say(' 运镜：', ' Camera movement: ') + shot.motion : shot.action
+    return { id: item.id, image: item.image, title: item.title, text }
+  })
+})
+const submitLabel = computed(() => kind.value === 'audio' ? say('生成配音', 'Generate voiceover') :
+  kind.value === 'video' ? say('生成视频', 'Generate video') : say('生成图片', 'Generate image'))
+const submitKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ ↵' : 'Ctrl ↵'
 const videoModes = computed<Record<typeof QUICK_VIDEO_INPUT_MODES[number], string>>(() => ({
   text: say('纯文本', 'Text only'),
   frames: say('首尾帧', 'Start / end frames'),
@@ -107,6 +129,10 @@ const previewChoices = computed(() => {
   return [...choices.values()]
 })
 const activePreview = computed(() => previewChoices.value.find(preview => preview.id === activePreviewId.value) ?? previewChoices.value[0])
+const canUsePreview = computed(() => {
+  const preview = activePreview.value
+  return Boolean(preview?.src && (!preview.status || preview.status === 'success') && !preview.src.startsWith('data:'))
+})
 const canZoomPreview = computed(() => Boolean(activePreview.value?.src && activePreview.value.kind !== 'audio'))
 const zoomedPreview = computed(() => {
   const stage = previewStageSize.value
@@ -149,8 +175,8 @@ watch(() => [...referencesById.value.keys()], (ids, previous = []) => {
   referenceOrder.value = [...referenceOrder.value.filter(id => available.has(id)), ...added]
   if (!available.has(firstFrameId.value)) firstFrameId.value = ''
   if (!available.has(lastFrameId.value)) lastFrameId.value = ''
+  if (added.length && showsReferences.value && !added[0].startsWith('original:')) activePreviewId.value = added[0]
   if (!usesFrames.value || !added.length) return
-  activePreviewId.value = added[0]
   for (const id of added) {
     if (!firstFrameId.value) firstFrameId.value = id
     else if (!lastFrameId.value && id !== firstFrameId.value) lastFrameId.value = id
@@ -158,6 +184,7 @@ watch(() => [...referencesById.value.keys()], (ids, previous = []) => {
 }, { immediate: true })
 
 watch(kind, () => {
+  emit('change-kind')
   activePreviewId.value = undefined
   imageSourceRequest += 1
 }, { flush: 'sync' })
@@ -299,7 +326,45 @@ function removeReference (id: string) {
   emit('remove-reference', id)
 }
 
-defineExpose({ selectLibraryPreview })
+const promptField = ref<HTMLTextAreaElement>()
+function start (media?: MediaKind) {
+  if (media) kind.value = media
+  void nextTick(() => {
+    promptField.value?.focus({ preventScroll: true })
+    if (promptField.value) promptField.value.closest('.quick-fields')?.scrollTo({ top: 0 })
+  })
+}
+function useExample (text: string) {
+  prompt.value = text
+  start()
+}
+
+function attachPreview (asVideo: boolean) {
+  const preview = activePreview.value
+  if (!canUsePreview.value || preview?.kind !== 'image') return
+  if (!referencesById.value.has(preview.id)) emit('attach', preview)
+  if (asVideo) {
+    kind.value = 'video'
+    video.mode = 'frames'
+    firstFrameId.value = preview.id
+    lastFrameId.value = ''
+  }
+  activePreviewId.value = preview.id
+  start()
+}
+
+function onPromptKey (event: KeyboardEvent) {
+  if (event.isComposing || event.repeat || !(event.metaKey || event.ctrlKey)) return
+  event.preventDefault()
+  submit()
+}
+
+function pausePreview () {
+  previewStage.value?.querySelectorAll('video, audio').forEach(player => (player as HTMLMediaElement).pause())
+}
+watch(() => props.visible, value => { if (!value) pausePreview() })
+onDeactivated(pausePreview)
+defineExpose({ selectLibraryPreview, start })
 
 watch(usesFrames, frames => {
   if (frames && !firstFrameId.value) firstFrameId.value = orderedReferences.value[0]?.id ?? ''
@@ -344,15 +409,21 @@ const modelValue = computed({ get: () => selectedModel.value?.value ?? '', set: 
 const videoModel = computed(() => kind.value === 'video' ? selectedModel.value?.model ?? '' : '')
 const videoAdapter = computed(() => kind.value === 'video' ? selectedModel.value?.videoAdapter : undefined)
 const audioAdapter = computed(() => kind.value === 'audio' ? selectedModel.value?.audioAdapter : undefined)
+const voicePresets = computed(() => {
+  const model = selectedAudioModel.value
+  return model && model.audioAdapter !== 'ark-agent-plan' && defaultStudioSpeechVoice(model.model, model.audioAdapter) ? STUDIO_SPEECH_VOICES : []
+})
 const audioVoicePlaceholder = computed(() => audioAdapter.value === 'ark-agent-plan'
   ? say('输入当前模型已开通的 speaker ID', 'Enter a speaker ID enabled for this model')
   : say('输入当前模型支持的音色名称或 ID', 'Enter a voice name or ID supported by this model'))
 const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
-const supportsMultipleVideoInputs = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
+const usesHappyWanVideo = computed(() => videoAdapter.value === 'maaswan-happywan')
+const supportsMultipleVideoInputs = computed(() => !videoAdapter.value || videoAdapter.value === 'ark' || usesHappyWanVideo.value)
 const referenceLimit = computed(() => kind.value === 'image' ? MAX_STUDIO_INPUT_IMAGES : maxVideoReferenceImages(videoModel.value))
 const durationLimit = computed(() => maxVideoDuration(videoModel.value, videoAdapter.value))
 const supportsSeed = computed(() => !videoModelIssue(videoModel.value, { seed: 0, videoAdapter: videoAdapter.value }))
-const showNativeAudio = computed(() => supportsMultipleVideoInputs.value && /^(?:ep-)|seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(videoModel.value))
+const showNativeAudio = computed(() => usesHappyWanVideo.value ||
+  (supportsMultipleVideoInputs.value && /^(?:ep-)|seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(videoModel.value)))
 const videoSettings = computed(() => normalizeVideoSettings({
   ...video,
   seed: supportsSeed.value && video.seed !== '' ? video.seed : undefined,
@@ -428,12 +499,12 @@ function submit () {
       <header class="quick-header">
         <div class="header-copy">
           <h2 :id="titleId">{{ say('快速生成', 'Quick Generate') }}</h2>
-          <p>{{ say('不必打开项目。任务进入队列，生成结果保存在素材库。', 'No project required. Jobs use the task queue and results go to your asset library.') }}</p>
+          <p>{{ say('结果自动保存到素材库', 'Results saved to Assets') }}</p>
         </div>
-        <UiButtonGroup variant="segmented" :aria-label="say('生成类型', 'Media type')">
+        <UiButtonGroup class="quick-switch" variant="segmented" :aria-label="say('生成类型', 'Media type')">
           <UiButton v-for="item in mediaKinds" :key="item.value" type="button" variant="ghost" size="sm"
-            class="quick-kind" :data-kind="item.value" :aria-pressed="kind === item.value" :disabled="busy" @click="kind = item.value">
-            <UiIcon :name="item.icon" /> {{ item.label }}
+            class="quick-kind" :data-kind="item.value" :aria-pressed="kind === item.value" :disabled="busy" @click="start(item.value)">
+            <component :is="item.icon" /> {{ item.label }}
           </UiButton>
         </UiButtonGroup>
       </header>
@@ -441,8 +512,9 @@ function submit () {
       <fieldset class="quick-fields" :disabled="busy">
         <div class="quick-main">
           <label class="quick-field">
-            <span>{{ promptLabel }}</span>
-            <UiTextarea as-child><textarea v-model="prompt" rows="5" :maxlength="promptLimit" :placeholder="placeholder" /></UiTextarea>
+            <span class="quick-prompt-label">{{ promptLabel }}<small>{{ prompt.length }} / {{ promptLimit }}</small></span>
+            <UiTextarea as-child><textarea ref="promptField" v-model="prompt" class="quick-prompt" rows="4" :aria-label="promptLabel"
+              :maxlength="promptLimit" :placeholder="placeholder" @keydown.enter="onPromptKey" /></UiTextarea>
           </label>
 
           <fieldset v-if="kind === 'video'" class="quick-video-mode">
@@ -602,20 +674,23 @@ function submit () {
 
           <label v-else class="quick-field">
             <span>{{ say('音色名称 / ID', 'Voice name / ID') }}</span>
-            <UiInput as-child><input v-model="voice" maxlength="128" :placeholder="audioVoicePlaceholder"></UiInput>
+            <UiInput as-child class="quick-voice"><input v-model="voice" maxlength="128" :placeholder="audioVoicePlaceholder"></UiInput>
           </label>
-          <p v-if="kind === 'audio'" class="quick-hint">{{ say('音色按供应商和模型分别记忆；自定义模型请填写该模型支持的名称或 ID。', 'Voices are stored per provider/model. For custom models, enter a name or ID supported by that model.') }}</p>
+          <div v-if="kind === 'audio' && voicePresets.length" class="voice-presets" role="group" :aria-label="say('常用音色', 'Voice presets')">
+            <UiButton v-for="preset in voicePresets" :key="preset" type="button" size="sm" variant="secondary" :aria-pressed="voice === preset" @click="voice = preset">{{ preset }}</UiButton>
+          </div>
+          <p v-if="kind === 'audio'" class="quick-hint">{{ say('各模型分别记忆音色。也可以输入供应商支持的音色名称或 ID。', 'Each model remembers your choice. You can also type a voice name or ID supported by the provider.') }}</p>
         </aside>
       </fieldset>
 
       <footer class="quick-footer">
-        <div>
+        <div v-if="error || disabledReason || notice">
           <p v-if="error" class="quick-error" role="alert">{{ error }}</p>
           <p v-else-if="disabledReason" class="quick-hint" role="status">{{ disabledReason }}</p>
           <p v-else-if="notice" class="quick-hint" role="status">{{ notice }}</p>
         </div>
         <UiButton type="submit" variant="default" size="sm" class="quick-submit" :disabled="busy || !prompt.trim() || !!disabledReason">
-          <UiIcon name="sparkles" /> {{ busy ? say('正在提交…', 'Submitting…') : say('加入任务队列', 'Add to task queue') }}
+          <Sparkles /> {{ busy ? say('正在提交…', 'Submitting…') : submitLabel }}<kbd>{{ submitKey }}</kbd>
         </UiButton>
       </footer>
       </div>
@@ -630,14 +705,24 @@ function submit () {
           <img v-else-if="activePreview?.kind === 'image' && activePreview.src" :key="`image:${activePreview.id}`" class="quick-preview-image" :src="activePreview.src"
             :alt="activePreview.title" decoding="async" :style="{ transform: `translate(${previewPan.x}px, ${previewPan.y}px) scale(${previewZoom})` }"
             @load="onPreviewMediaLoad" @dragstart.prevent />
-          <div v-else class="quick-preview-empty">
+          <div v-else-if="activePreview" class="quick-preview-empty" role="status">
             <UiIcon :name="kind === 'audio' ? 'headphones' : kind === 'video' ? 'play' : 'image'" />
-            <strong>{{ activePreview ? previewStatus || say('暂无可播放预览', 'Preview is not available yet') : say('预览将显示在这里', 'Preview will appear here') }}</strong>
-            <p>{{ activePreview?.error || (activePreview?.status === 'queued' || activePreview?.status === 'running'
-              ? say('任务完成后可在此播放生成结果。', 'The generated result will play here when the task finishes.')
-              : kind === 'audio' ? say('选择旁白模型与音色，提交后可播放音频。', 'Choose a speech model and voice to preview generated audio.')
-                : say('选择参考素材，或提交生成任务。', 'Select a reference asset or submit a generation task.')) }}</p>
+            <strong>{{ previewStatus || say('暂无可播放预览', 'Preview is not available yet') }}</strong>
+            <p v-if="!activePreview.error">{{ say('任务完成后可在这里预览。', 'Your work will appear here when ready.') }}</p>
           </div>
+          <section v-else class="quick-examples">
+            <h3>{{ kind === 'audio' ? say('试读一段旁白', 'Try a voiceover') : say('从一段灵感开始', 'Start with an idea') }}</h3>
+            <p>{{ kind === 'audio' ? say('选择一段文案，修改后生成配音。', 'Choose a script and make it your own.')
+              : say('选择示例填入提示词，编辑后再生成。', 'Choose an example to fill in your prompt, then edit before generating.') }}</p>
+            <div class="quick-example-list">
+              <UiButton v-for="item in examples" :key="item.id" variant="custom" type="button" class="quick-example" :disabled="busy"
+                :aria-label="say('填入示例 · ', 'Use example · ') + item.title" :title="item.text" @click="useExample(item.text)">
+                <img :src="item.image" alt="" loading="lazy" />
+                <strong>{{ item.title }} <ArrowUpRight /></strong>
+                <span>{{ item.text }}</span>
+              </UiButton>
+            </div>
+          </section>
           <div v-if="canZoomPreview" class="quick-zoom-controls" role="group" :aria-label="say('预览缩放', 'Preview zoom')" @pointerdown.stop>
             <UiButton as-child variant="custom"><button type="button" :disabled="previewZoom <= PREVIEW_ZOOM_MIN" :aria-label="say('缩小预览', 'Zoom out preview')" @click="zoomPreview(-1)">−</button></UiButton>
             <UiButton as-child variant="custom"><button type="button" class="quick-zoom-reset" :aria-label="say('适配预览框', 'Fit to preview')" @click="resetPreviewTransform">{{ Math.round(previewZoom * 100) }}%</button></UiButton>
@@ -646,6 +731,7 @@ function submit () {
           <span v-if="previewStatus && activePreview?.src" class="quick-preview-status" :class="`status-${activePreview.status}`" role="status">{{ previewStatus }}</span>
         </div>
         <div v-if="previewChoices.length" class="quick-preview-strip" :aria-label="say('参考与生成结果', 'References and generated results')">
+          <div class="quick-history">
           <UiButton v-for="preview in previewChoices" :key="preview.id" as-child variant="custom"><button type="button" class="quick-preview-thumb"
             :class="{ selected: activePreview?.id === preview.id }" :aria-pressed="activePreview?.id === preview.id"
             :title="preview.title" :aria-label="preview.title" @click="selectPreview(preview)">
@@ -654,6 +740,18 @@ function submit () {
             <span v-else class="quick-preview-thumb-icon"><UiIcon :name="preview.kind === 'audio' ? 'headphones' : preview.kind === 'video' ? 'play' : 'image'" /></span>
             <small v-if="preview.status && preview.status !== 'success'">{{ preview.status === 'error' ? '!' : '…' }}</small>
           </button></UiButton>
+          </div>
+          <div v-if="activePreview && canUsePreview" class="quick-result-actions">
+            <UiButton v-if="activePreview.kind === 'image' && kind === 'image' && !referencesById.has(activePreview.id)" type="button" variant="secondary"
+              size="sm" class="quick-result-reference" :title="say('用作参考图', 'Use as reference')" :aria-label="say('用作参考图', 'Use as reference')"
+              :disabled="busy || orderedReferences.length >= referenceLimit" @click="attachPreview(false)"><ImagePlus /></UiButton>
+            <UiButton v-if="activePreview.kind === 'image' && kind === 'image'" type="button" variant="secondary" size="sm" class="quick-result-video"
+              :title="say('用作视频首帧', 'Use as first video frame')" :aria-label="say('用作视频首帧', 'Use as first video frame')" :disabled="busy || (!referencesById.has(activePreview.id) && orderedReferences.length >= referenceLimit)" @click="attachPreview(true)">
+              <Film /><span>{{ say('图生视频', 'Animate') }}</span>
+            </UiButton>
+            <UiButton type="button" variant="default" size="sm" class="quick-to-project" :title="say('加入项目', 'Add to project')"
+              :aria-label="say('加入项目', 'Add to project')" @click="emit('project', activePreview)"><Plus /><span>{{ say('加入项目', 'Add to project') }}</span></UiButton>
+          </div>
         </div>
       </aside>
     </form>
@@ -661,18 +759,27 @@ function submit () {
 </template>
 
 <style scoped>
-.quick-generate { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.quick-form { display: grid; flex: 1; min-width: 0; min-height: 0; grid-template-columns: minmax(310px, 36%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.quick-generate { container: quick / inline-size; --pad: clamp(14px, 1.85cqw, 26px); display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.quick-form { display: grid; flex: 1; min-width: 0; min-height: 0; grid-template-columns: clamp(340px, 34%, 460px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .quick-settings { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-inline-end: 1px solid var(--ui-stroke); background: var(--ui-surface); }
 .quick-header, .quick-asset-header, .quick-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.quick-header { flex: none; padding: 16px 18px; border-bottom: 1px solid var(--ui-stroke); }
-.header-copy { min-width: 0; flex: 1 1 170px; }
-.header-copy h2 { margin: 0 0 4px; font-size: 18px; font-weight: 650; }
-.header-copy p, .quick-hint, .quick-error { margin: 0; color: var(--ui-muted); font-size: 12px; overflow-wrap: anywhere; }
-.quick-kind[aria-pressed='true'] { background: var(--ui-surface); color: var(--ui-accent-ink); }
-.quick-fields { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; flex: 1; gap: 14px; padding: 18px; margin: 0; overflow: auto; border: 0; }
+.quick-header { flex: none; padding: var(--pad) var(--pad) 0; gap: 16px; }
+.header-copy { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; flex: 1 1 100%; flex-wrap: wrap; }
+.header-copy h2 { margin: 0; font-size: 19px; font-weight: 620; letter-spacing: -.025em; }
+.header-copy p, .quick-hint, .quick-error { margin: 0; color: var(--ui-muted); font-size: 12px; overflow-wrap: anywhere; line-height: 1.55; }
+.quick-header .quick-switch[data-slot='button-group'] { flex: 1 1 100%; padding: 4px; border-radius: 11px; background: var(--ui-field); gap: 3px; }
+.quick-switch .quick-kind[data-slot=button] { flex: 1; gap: 7px; background: transparent; color: var(--ui-muted); height: 33px; }
+.quick-switch .quick-kind[data-slot=button]:hover { color: var(--ui-ink); }
+.quick-switch .quick-kind[data-slot=button][aria-pressed=true] { background: var(--ui-surface); color: var(--ui-accent-ink); box-shadow: 0 1px 3px #14172812; font-weight: 600; }
+.quick-fields { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-height: 0; min-width: 0; flex: 1; gap: 17px; padding: 18px var(--pad); margin: 0; overflow: auto; border: 0; }
+.quick-prompt-label { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+.quick-prompt-label small { font-size: 11px; color: var(--ui-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.quick-field .quick-prompt { font-size: 14px; line-height: 1.7; padding: 10px 12px; min-height: 111px; border-radius: 10px; }
+.quick-field .quick-prompt::placeholder { color: var(--ui-muted); }
 .quick-main, .quick-parameters { display: grid; min-width: 0; align-content: start; gap: 14px; padding: 0; }
 .quick-parameters { border: 0; }
+.voice-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.voice-presets button[aria-pressed=true] { background: var(--studio-selection); color: var(--ui-accent-ink); box-shadow: inset 0 0 0 1px var(--studio-accent-border); }
 .quick-field { display: grid; min-width: 0; align-content: start; gap: 6px; font-size: 13px; }
 .quick-field > span { font-weight: 600; }
 .quick-field :deep([data-slot='input']), .quick-field :deep([data-slot='select-trigger']), .quick-field textarea { width: 100%; min-width: 0; }
@@ -681,10 +788,14 @@ function submit () {
 .quick-video-mode { min-width: 0; padding: 0; border: 0; margin: 0; }
 .quick-video-mode legend { margin-bottom: 5px; font-size: 13px; font-weight: 600; }
 .quick-mode-options { display: flex; flex-wrap: wrap; gap: 6px; }
-.quick-mode-options label { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-sm); font-size: 12px; }
-.quick-mode-options label:has(:checked) { color: var(--ui-accent-ink); background: var(--ui-field); }
+.quick-mode-options label { display: inline-flex; align-items: center; gap: 5px; padding: 6px 8px; cursor: pointer; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-sm); font-size: 12px; }
+.quick-mode-options label:has(:checked) { color: var(--ui-accent-ink); background: var(--studio-selection); border-color: var(--studio-accent-border); }
 .quick-mode-options input { margin: 0; accent-color: var(--ui-accent-ink); }
-.quick-references { display: grid; gap: 10px; padding: 10px; border-block: 1px solid var(--ui-stroke); }
+.quick-references { display: grid; gap: 10px; padding: 0 0 14px; border-bottom: 1px solid var(--ui-stroke); }
+.quick-asset-header { gap: 7px; }
+.quick-asset-header > div { flex: 1 1 135px; }
+.quick-asset-header .quick-pick-assets { gap: 6px; }
+.quick-asset-header .quick-hint { margin-top: 3px; }
 .quick-asset-header strong { font-size: 13px; }
 .quick-reference-list { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0; }
 .quick-reference { display: flex; min-width: 0; align-items: center; gap: 7px; padding: 5px 2px; border-bottom: 1px solid var(--ui-stroke); }
@@ -693,10 +804,12 @@ function submit () {
 .quick-reference-label { display: grid; min-width: 0; flex: 1; font-size: 12px; }
 .quick-reference-label > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-reference-actions { display: flex; gap: 2px; }
-.quick-footer { flex: none; justify-content: flex-end; border-top: 1px solid var(--ui-stroke); padding: 12px 18px; background: var(--ui-surface); }
-.quick-footer > div { flex: 1 1 140px; min-width: 0; }
+.quick-footer { flex: none; justify-content: flex-end; border-top: 1px solid var(--ui-stroke); padding: 14px var(--pad); gap: 10px; background: var(--ui-surface); }
+.quick-footer > div { flex: 1 1 100%; min-width: 0; max-height: 72px; overflow-y: auto; }
+.quick-footer .quick-submit[data-slot=button] { position: relative; width: 100%; height: 42px; border-radius: 10px; font-weight: 600; font-size: 14px; gap: 8px; }
+.quick-submit kbd { position: absolute; right: 12px; font: 12px system-ui; opacity: .8; }
 .quick-error { color: var(--ui-danger); }
-.quick-preview { display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; background: var(--ui-canvas); }
+.quick-preview { container: results / inline-size; display: grid; min-width: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; background: var(--ui-canvas); }
 .quick-preview-status { position: absolute; z-index: 1; inset: 8px auto auto 8px; max-width: calc(100% - 116px); padding: 4px 8px; border-radius: 999px; color: var(--ui-muted); background: var(--ui-field); font-size: 11px; overflow-wrap: anywhere; pointer-events: none; }
 .quick-preview-status.status-error { color: var(--ui-danger); }
 .quick-zoom-controls { position: absolute; z-index: 1; inset: 8px 8px auto auto; display: flex; align-items: center; padding: 2px; border: 1px solid var(--ui-stroke); border-radius: var(--ui-radius-control); background: color-mix(in srgb, var(--ui-surface) 72%, transparent); backdrop-filter: blur(8px); }
@@ -715,20 +828,64 @@ function submit () {
 .quick-preview-empty :deep(svg) { width: 38px; height: 38px; opacity: .65; }
 .quick-preview-empty strong { color: var(--ui-ink); font-size: 14px; }
 .quick-preview-empty p { margin: 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.quick-preview-strip { display: flex; min-width: 0; gap: 8px; padding: 8px 12px; overflow-x: auto; border-top: 1px solid var(--ui-stroke); }
-.quick-preview-thumb { position: relative; display: grid; flex: none; width: 72px; height: 60px; padding: 0; place-items: center; overflow: hidden; border: 1px solid var(--ui-stroke); border-radius: 6px; background: var(--ui-surface); cursor: pointer; }
+.quick-preview-strip { display: flex; align-items: center; min-width: 0; background: var(--ui-surface); border-top: 1px solid var(--ui-stroke); }
+.quick-history { display: flex; flex: 1; gap: 9px; min-width: 0; padding: 10px 14px; overflow-x: auto; }
+.quick-result-actions { display: flex; align-items: center; gap: 6px; padding: 0 14px; border-left: 1px solid var(--ui-stroke); }
+.quick-result-actions button { gap: 6px; }
+.quick-result-actions .quick-result-reference { padding: 0 9px; }
+.quick-preview-thumb { position: relative; display: grid; flex: none; width: 68px; height: 52px; padding: 0; place-items: center; overflow: hidden; border: 1px solid var(--ui-stroke); border-radius: 6px; background: var(--ui-surface); cursor: pointer; }
 .quick-preview-thumb.selected { border-color: var(--ui-accent-ink); box-shadow: 0 0 0 1px var(--ui-accent-ink); }
 .quick-preview-thumb :is(img, video) { width: 100%; height: 100%; object-fit: cover; }
 .quick-preview-thumb-icon { color: var(--ui-muted); }
 .quick-preview-thumb small { position: absolute; inset: auto 3px 3px auto; min-width: 16px; border-radius: 8px; color: white; background: var(--ui-danger); font-size: 10px; text-align: center; }
-@media (max-width: 760px) {
-  .quick-form { grid-template-columns: minmax(250px, 42%) minmax(0, 1fr); }
-  .quick-header { align-items: flex-start; }
-  .quick-header :deep([data-slot='button-group']) { flex: 1 0 100%; }
-  .quick-header :deep([data-slot='button-group'] > *) { flex: 1; }
+.quick-examples { display: grid; gap: 12px; max-width: 780px; width: 100%; max-height: 100%; overflow-y: auto; text-align: center; padding: 24px clamp(16px,4cqw,38px); }
+.quick-examples h3 { color: var(--ui-ink); margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.025em; }
+.quick-examples p { font-size: 13px; color: var(--ui-muted); margin: 0; line-height: 1.6; }
+.quick-example-list { display: grid; gap: clamp(10px, 1.6cqw, 16px); grid-template-columns: repeat(3, minmax(0,1fr)); margin-top: 12px; }
+.quick-example { display: flex; flex-direction: column; width: 100%; min-width: 0; color: var(--ui-ink); padding: 0; text-align: left; border-radius: 12px; border: 1px solid var(--ui-stroke); overflow: hidden; background: var(--ui-surface); font: inherit; white-space: normal; transition: border-color .14s, box-shadow .14s; }
+.quick-example:hover { border-color: var(--studio-accent-border); box-shadow: var(--ui-shadow-floating); }
+.quick-example img { display: block; width: 100%; height: auto; aspect-ratio: 1.45; object-fit: cover; }
+.quick-example strong { display: flex; justify-content: space-between; gap: 5px; width: 100%; align-items: center; font-weight: 600; font-size: 14px; padding: 13px 13px 0; }
+.quick-example svg { width: 15px; height: 15px; color: var(--ui-accent-ink); }
+.quick-example span { margin: 6px 13px 14px; color: var(--ui-muted); font-size: 12px; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+@container results (max-width: 580px) {
+  .quick-result-video span { display: none; }
+  .quick-example-list { grid-template-columns: 1fr; }
+  .quick-example { display: grid; grid-template: auto 1fr / 31% 1fr; }
+  .quick-example img { grid-row: 1 / -1; height: 100%; aspect-ratio: auto; min-height: 74px; max-height: 108px; }
+  .quick-example strong { padding: 10px 12px 0; }
+  .quick-example span { margin: 3px 12px 10px; }
 }
-@media (max-width: 560px) {
-  .quick-form { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(280px, 42vh); }
+@container results (max-width: 425px) {
+  .quick-result-actions button span { display: none; }
+  .quick-result-actions { gap: 4px; padding: 0 7px; }
+  .quick-result-actions button { padding: 0 7px; }
+  .quick-history { padding-inline: 9px; }
+  .quick-examples { gap: 7px; }
+  .quick-examples h3 { font-size: 17px; }
+}
+@container quick (max-width: 790px) {
+  .quick-form { grid-template-columns: minmax(280px, 44%) minmax(0, 1fr); }
+  .header-copy p, .quick-submit kbd { display: none; }
+  .quick-switch .quick-kind[data-slot=button] { padding-inline: 5px; }
+}
+@container quick (max-width: 570px) {
+  .quick-form { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(145px, 36%); }
   .quick-settings { border-inline-end: 0; border-bottom: 1px solid var(--ui-stroke); }
+  .quick-header { padding-top: 10px; }
+  .header-copy { display: none; }
+  .quick-fields { padding-block: 12px; }
+  .quick-field .quick-prompt { min-height: 85px; }
+  .quick-footer { padding-block: 9px; }
+  .quick-footer .quick-submit[data-slot=button] { height: 35px; }
+  .quick-history { padding-block: 6px; }
+  .quick-preview-thumb { width: 48px; height: 36px; }
+  .quick-examples { padding-block: 10px; gap: 5px; }
+  .quick-examples p, .quick-example span, .quick-example svg { display: none; }
+  .quick-examples h3 { font-size: 14px; }
+  .quick-example-list { grid-template-columns: repeat(3, minmax(0,1fr)); margin-top: 5px; }
+  .quick-example { display: flex; flex-direction: column; }
+  .quick-example img { min-height: 0; max-height: 12vh; aspect-ratio: 1.6; }
+  .quick-example strong { padding: 6px 8px; font-size: 12px; }
 }
 </style>

@@ -426,3 +426,20 @@ test('createNode clamps titles, coordinates, sizes, and invalid status', () => {
   assert.equal(nonFinite.x, 0)
   assert.equal(nonFinite.y, 0)
 })
+
+test('only sequence edges and nodes restore valid cut settings and output options', () => {
+  const project = createProject('Sequence')
+  const shot = createNode('video', 'Source', { x: 0, y: 0 })
+  const sequence = createNode('sequence', 'Cut', { x: 1, y: 0 })
+  const mix = { musicId: 9, aspect: 'invalid', volume: 2 }
+  const cut = { start: -1, end: '7', muted: true, skipped: 'no' }
+  storeRaw([{ ...project, nodes: [{ ...shot, mix }, { ...sequence, mix }], edges: [
+    { id: 'first', from: shot.id, to: sequence.id, role: 'sequence', cut },
+    { id: 'other', from: shot.id, to: sequence.id, role: 'reference', cut },
+  ] }])
+  const [saved] = readProjects()
+  assert.deepEqual(saved.edges[0].cut, { muted: true })
+  assert.equal(saved.edges[1].cut, undefined)
+  assert.equal(saved.nodes[0].mix, undefined)
+  assert.deepEqual(saved.nodes[1].mix, { aspect: '16:9', volume: 1, musicId: undefined })
+})

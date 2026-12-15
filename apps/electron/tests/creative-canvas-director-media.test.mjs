@@ -157,6 +157,34 @@ test('Electron exports, decodes, previews, and cleans up a director WebM', { tim
     assert.equal(await cdp.evaluate('window.__directorMediaTest.captureCount'), 1, 'the existing capture-video event is emitted once')
     await cdp.evaluate("document.querySelector('.director-video-preview').dispatchEvent(new Event('error'))")
     assert.match(await cdp.evaluate("document.querySelector('[role=status]').textContent"), /could not play/i, 'decoder failures receive director preview feedback')
+
+    await cdp.evaluate(`(() => {
+      const select = document.querySelector('.director-view-tools select')
+      select.value = '9:16'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector('[data-framing="full"]').click()
+    })()`)
+    await waitFor(`(() => {
+      const canvas = document.querySelector('.director-viewport canvas')
+      return canvas.height > 100 && Math.abs(canvas.width / canvas.height - 9 / 16) < .01
+    })()`, 'switching the rendered viewport to portrait')
+    const click = label => cdp.evaluate(`[...document.querySelectorAll('.director-dialog button')].find(button => button.textContent.trim() === ${JSON.stringify(label)}).click()`)
+    await click('Apply from here')
+    await waitFor("document.querySelectorAll('.director-keyframe-marker').length > 2", 'baking the camera move')
+    await click('Undo move')
+    assert.equal(await cdp.evaluate("document.querySelectorAll('.director-keyframe-marker').length"), 2)
+    for (const [index, label] of ['first', 'last'].entries()) {
+      await click(`Use view as ${label} frame`)
+      await waitFor(`window.__directorMediaTest.assignments.length === ${index + 1}`, 'assigning the current view')
+      const assignment = await cdp.evaluate(`(async () => {
+        const { image, state, frame } = window.__directorMediaTest.assignments[${index}]
+        const bitmap = await createImageBitmap(image)
+        const result = [frame, JSON.parse(state).aspect, image.type, bitmap.width, bitmap.height]
+        bitmap.close()
+        return result
+      })()`)
+      assert.deepEqual(assignment, [index ? 'end' : 'start', '9:16', 'image/png', 720, 1280])
+    }
     await cdp.evaluate("document.querySelector('.director-dialog header button').click()")
     await waitFor('!document.querySelector(".director-dialog") && window.__directorMediaTest.revokedUrls.includes(' + JSON.stringify(playback.previewUrl) + ')', 'disposing the director preview URL')
 

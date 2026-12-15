@@ -542,8 +542,11 @@ export function imageSourceForNode (node: CanvasNode, fullResolution = false): s
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js'
-import { Keyboard } from '@lucide/vue'
+import { Hand, Keyboard, Minus, MousePointer2, Plus, Scan, X } from '@lucide/vue'
 import { useCanvasHost } from '../host-ui'
+import { productionCaption, productionPreviews } from '../production-preview'
+import type { DraftPreview, ProductionPreview } from '../production-preview'
+import type { XYZ } from '../director-scene'
 
 const props = defineProps<{
   nodes: CanvasNode[]
@@ -575,11 +578,14 @@ const emit = defineEmits<{
 const { locale } = useI18n()
 const { ui: { UiButton } } = useCanvasHost()
 const isZh = computed(() => locale.value.startsWith('zh'))
+const production = computed(() => productionPreviews(props.nodes, props.edges))
 const shortcutRows = computed(() => [
+  { label: isZh.value ? '打开选中节点' : 'Open selected node', keys: 'Enter' },
   { label: isZh.value ? '选择 / 平移' : 'Select / Pan', keys: 'V / H' },
   { label: isZh.value ? '临时平移' : 'Temporary pan', keys: isZh.value ? '空格' : 'Space' },
   { label: isZh.value ? '聚焦项目 Agent' : 'Focus project Agent', keys: 'A' },
   { label: isZh.value ? '缩放 / 适应画布' : 'Zoom / Fit', keys: '+ / - / 0' },
+  { label: isZh.value ? '恢复 100%' : 'Actual size', keys: '1' },
   { label: isZh.value ? '定位选中节点' : 'Focus selection', keys: 'F' },
   { label: isZh.value ? '编组 / 解组' : 'Group / Ungroup', keys: '⌘/Ctrl + G / ⇧G' },
   { label: isZh.value ? '删除选中的节点或连线' : 'Delete selected node or connection', keys: 'Delete' },
@@ -588,10 +594,18 @@ const shortcutRows = computed(() => [
 ])
 const relationNames: Record<string, string> = {
   reference: '参考', 'first-frame': '首帧', 'last-frame': '尾帧', 'image-reference': '参考图', style: '风格',
-  continuation: '续接', sequence: '分镜', 'camera-capture': '导演导出', 'motion-reference': '运镜参考', variant: '变体', narration: '配音'
+  continuation: '续接', sequence: '分镜', staging: '导演布景', render: '剪辑成片', 'camera-capture': '导演导出', 'motion-reference': '运镜参考', variant: '变体', narration: '配音'
 }
-function relationLabel (role: string) {
-  return (locale.value.startsWith('zh') && relationNames[role]) || role.replace(/[-_]+/g, ' ')
+function relationLabel (edge: CanvasEdge) {
+  const shot = edge.role === 'sequence' && production.value.shotNumbers.get(edge.id)
+  if (shot) return (isZh.value ? '分镜 ' : 'Shot ') + String(shot).padStart(2, '0')
+  return (isZh.value && relationNames[edge.role]) || edge.role.replace(/[-_]+/g, ' ')
+}
+
+function openHint (kind: CanvasKind) {
+  if (kind === 'director') return isZh.value ? '双击布景' : 'Double-click to stage'
+  if (kind === 'sequence') return isZh.value ? '双击管理分镜' : 'Double-click to edit'
+  return ''
 }
 
 interface Palette {
@@ -601,7 +615,7 @@ interface Palette {
   outline: string
   ink: string
   muted: string
-  grid: string
+  primary: string
   edge: string
   accent: string
 }
@@ -642,49 +656,26 @@ const THUMB_TIMEOUT = 20_000
 const MAX_RENDER_DPR = 3
 
 const FALLBACK_PALETTE: Palette = {
-  canvas: '#0b1018',
-  surface: '#151d29',
-  field: '#202d40',
-  outline: '#303d50',
-  ink: '#eef2f8',
-  muted: '#b0bccd',
-  grid: '#202c3c',
-  edge: '#56657c',
+  canvas: '#111214',
+  surface: '#191a1e',
+  field: '#24262b',
+  outline: '#313339',
+  ink: '#f1f2f4',
+  muted: '#a0a4ae',
+  primary: '#5262b3',
+  edge: '#626570',
   accent: '#a1adeb',
 }
 
-const KIND_META: Record<CanvasKind, { label: string; accent: string }> = {
-  note: { label: 'NOTE', accent: '#93a8c4' },
-  image: { label: 'IMAGE', accent: '#62c5b4' },
-  video: { label: 'VIDEO', accent: '#e0a05c' },
-  audio: { label: 'AUDIO', accent: '#9aa4f0' },
-  director: { label: 'DIRECTOR', accent: '#6ac0a1' },
-  sequence: { label: 'SEQUENCE', accent: '#9aa4f0' },
+const STATUS_META: Record<CanvasNodeStatus, { label: string; zh: string; color: string }> = {
+  queued: { label: 'QUEUED', zh: '排队中', get color () { return paletteIsDark ? '#93a3b6' : '#596575' } },
+  running: { label: 'RUNNING', zh: '生成中', get color () { return paletteIsDark ? '#d9a04f' : '#975507' } },
+  success: { label: 'DONE', zh: '就绪', get color () { return palette.accent } },
+  error: { label: 'ERROR', zh: '失败', get color () { return paletteIsDark ? '#f48989' : '#bc343e' } },
 }
 
-const STATUS_META: Record<CanvasNodeStatus, { label: string; color: string }> = {
-  queued: { label: 'QUEUED', color: '#93a3b6' },
-  running: { label: 'RUNNING', color: '#d9a04f' },
-  success: { label: 'DONE', color: '#4fae7f' },
-  error: { label: 'ERROR', color: '#d96b6b' },
-}
-
-const ART_BASE: Record<CanvasKind, [string, string]> = {
-  note: ['#1c2430', '#0b1018'],
-  image: ['#1d3437', '#0b1018'],
-  video: ['#322419', '#0b1018'],
-  audio: ['#1a1e36', '#0b1018'],
-  director: ['#162b26', '#0b1018'],
-  sequence: ['#1a1e36', '#0b1018'],
-}
-
-const ART_ACCENTS: Record<CanvasKind, string[]> = {
-  note: ['#9fb0c4'],
-  image: ['#63c4b4', '#c9a06a', '#8aa9e8'],
-  video: ['#e0a05c', '#d9785e', '#7f93dd'],
-  audio: ['#8b95df'],
-  director: ['#64b89d', '#8dbf9a', '#6fa8c9'],
-  sequence: ['#8b95df', '#b08bd9', '#6fa8c9'],
+function statusText (status: CanvasNodeStatus) {
+  return isZh.value ? STATUS_META[status].zh : STATUS_META[status].label
 }
 
 const hostRef = ref<HTMLElement | null>(null)
@@ -694,7 +685,6 @@ const playingVideoId = ref<string | null>(null)
 const videoPlaybackStyle = ref({ left: '0px', top: '0px', width: '0px', height: '0px' })
 const zoomLabel = ref('100%')
 const canvasTool = ref<'select' | 'pan'>('select')
-const moreToolsOpen = ref(false)
 const shortcutsOpen = ref(false)
 const ports = ref<Array<{ id: string; x: number; y: number; side: 'in' | 'out' }>>([])
 const edgeDeletePosition = ref<Point | null>(null)
@@ -736,18 +726,23 @@ interface VisibleNode {
   entry?: NodeEntryAppearance
 }
 
+type PreviewCard = ProductionPreview | DraftPreview
+
 interface PixiNodeView {
   root: Container
   card: Graphics
-  art: Graphics
   thumb: Sprite
   icon: Graphics
   title: Text
   meta: Text
   status: Text
-  contentKey: string
+  preview?: {
+    card: PreviewCard
+    images: Array<HTMLImageElement | undefined>
+    key: string
+    texture: Texture
+  }
   noteLayout?: { text: string; width: number; height: number; lines: string }
-  thumbSrc: string
 }
 
 interface PixiEdgeView {
@@ -846,9 +841,9 @@ function readPalette (): void {
     outline: read(['--cc-outline', '--ui-outline'], FALLBACK_PALETTE.outline),
     ink: read(['--cc-ink', '--ui-ink'], FALLBACK_PALETTE.ink),
     muted: read(['--cc-muted', '--ui-muted'], FALLBACK_PALETTE.muted),
-    grid: read(['--cc-grid', '--ui-grid'], FALLBACK_PALETTE.grid),
+    primary: read(['--ui-primary'], FALLBACK_PALETTE.primary),
     edge: read(['--cc-edge', '--ui-edge'], FALLBACK_PALETTE.edge),
-    accent: read(['--cc-accent', '--ui-accent-ink'], FALLBACK_PALETTE.accent),
+    accent: read(['--ui-accent-ink'], FALLBACK_PALETTE.accent),
   }
   const rgb = parseRgb(palette.canvas)
   const luminance = rgb
@@ -1039,15 +1034,6 @@ function canvasTextWidth (context: CanvasRenderingContext2D, text: string): numb
   return Math.max(metrics.width, metrics.actualBoundingBoxRight)
 }
 
-function hashString (value: string): number {
-  let hash = 2166136261
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index)
-    hash = Math.imul(hash, 16777619)
-  }
-  return hash >>> 0
-}
-
 function mediaNodeRect (node: CanvasNode): NodeRect {
   const source = mediaSources.value.get(node.id)
   return nodeRect(node, source ? mediaSizes.get(source.url) : undefined)
@@ -1113,6 +1099,12 @@ function nodeEntry (id: string, rect: NodeRect, time: number): NodeEntryAppearan
   return started === undefined ? undefined : nodeEntryAppearance(rect, time - started)
 }
 
+function outlineRadius (node: CanvasNode, outline: NodeRect): number {
+  const media = (node.kind === 'image' || node.kind === 'video') && node.src
+  const radius = media ? 3 / camera.zoom : (node.kind === 'director' || node.kind === 'sequence' ? 14 : 9) + 2 / camera.zoom
+  return Math.min(radius, outline.width / 2, outline.height / 2)
+}
+
 function outlineRect (rect: NodeRect, entry?: NodeEntryAppearance): NodeRect {
   const inset = 2 / camera.zoom
   const scale = entry?.scale ?? 1
@@ -1151,11 +1143,11 @@ function addArrowhead (
 function drawEdgeLabel (
   context: CanvasRenderingContext2D,
   curve: EdgeCurve,
-  role: string,
+  edge: CanvasEdge,
   active: boolean,
   dimmed: boolean,
 ): void {
-  const label = relationLabel(role).trim()
+  const label = relationLabel(edge).trim()
   if (!label) return
   const chord = Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y) * camera.zoom
   if (chord < 36) return
@@ -1164,10 +1156,16 @@ function drawEdgeLabel (
   if (!text) return
   const middle = bezierPoint(curve, 0.5)
   context.save()
+  if (edge.role === 'sequence') {
+    const width = canvasTextWidth(context, text) + 10
+    roundRectPath(context, middle.x - width / 2, middle.y - 8, width, 16, 5)
+    context.fillStyle = palette.surface
+    context.fill()
+  }
   context.globalAlpha = dimmed ? 0.45 : 1
   context.textAlign = 'center'
   context.fillStyle = active ? palette.accent : palette.muted
-  context.fillText(text, middle.x, middle.y - 9 / camera.zoom)
+  context.fillText(text, middle.x, edge.role === 'sequence' ? middle.y : middle.y - 9 / camera.zoom)
   context.restore()
 }
 
@@ -1187,7 +1185,7 @@ function drawEdges (
   const dashedArrows = new Path2D()
   const solidActiveArrows = new Path2D()
   const dashedActiveArrows = new Path2D()
-  const labels: Array<{ curve: EdgeCurve; role: string; active: boolean; dimmed: boolean }> = []
+  const labels: Array<{ curve: EdgeCurve; edge: CanvasEdge; active: boolean; dimmed: boolean }> = []
 
   for (const edge of props.edges) {
     if (!nodeMap.has(edge.from) || !nodeMap.has(edge.to)) continue
@@ -1216,7 +1214,7 @@ function drawEdges (
       : (isDashed ? dashedArrows : solidArrows)
     addArrowhead(arrows, curve, 9 / zoom)
     if (zoom >= MIN_LABEL_ZOOM && edge.role.trim()) {
-      labels.push({ curve, role: edge.role, active, dimmed })
+      labels.push({ curve, edge, active, dimmed })
     }
   }
 
@@ -1244,7 +1242,7 @@ function drawEdges (
   context.fill(dashedActiveArrows)
 
   for (const label of labels) {
-    drawEdgeLabel(context, label.curve, label.role, label.active, label.dimmed)
+    drawEdgeLabel(context, label.curve, label.edge, label.active, label.dimmed)
   }
 }
 
@@ -1395,304 +1393,6 @@ function playGlyphRadius (width: number, height: number): number {
   return Math.min(16, Math.min(width, height) * 0.24)
 }
 
-function drawImageFallback (
-  context: CanvasRenderingContext2D,
-  node: CanvasNode,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  accent: string,
-  hash: number,
-): void {
-  const centerX = x + width * (0.32 + (hash % 37) / 100)
-  const centerY = y + height * 0.43
-  const radius = Math.max(8, Math.min(width, height) * 0.23)
-  const planet = context.createRadialGradient(
-    centerX - radius * 0.4,
-    centerY - radius * 0.45,
-    radius * 0.08,
-    centerX,
-    centerY,
-    radius,
-  )
-  planet.addColorStop(0, 'rgba(255, 255, 255, 0.55)')
-  planet.addColorStop(0.18, toRgba(accent, 0.9))
-  planet.addColorStop(0.72, toRgba(accent, 0.36))
-  planet.addColorStop(1, 'rgba(6, 10, 14, 0.92)')
-  context.beginPath()
-  context.arc(centerX, centerY, radius, 0, TAU)
-  context.fillStyle = planet
-  context.fill()
-  context.strokeStyle = 'rgba(255, 255, 255, 0.26)'
-  context.lineWidth = Math.max(0.7, width * 0.004)
-  context.beginPath()
-  context.ellipse(centerX, centerY, radius * 1.55, radius * 0.38, -0.35, 0, TAU)
-  context.stroke()
-  context.strokeStyle = 'rgba(255, 255, 255, 0.12)'
-  context.beginPath()
-  context.moveTo(x, y + height * 0.72)
-  context.lineTo(x + width, y + height * 0.7)
-  context.stroke()
-  context.fillStyle = 'rgba(5, 9, 13, 0.72)'
-  context.beginPath()
-  context.moveTo(x, y + height * 0.78)
-  context.quadraticCurveTo(x + width * 0.28, y + height * 0.58, x + width * 0.52, y + height * 0.73)
-  context.quadraticCurveTo(x + width * 0.76, y + height * 0.86, x + width, y + height * 0.64)
-  context.lineTo(x + width, y + height)
-  context.lineTo(x, y + height)
-  context.closePath()
-  context.fill()
-  for (let index = 0; index < 9; index += 1) {
-    const seed = hashString(`${node.id}:star:${index}`)
-    const starX = x + ((seed % 997) / 997) * width
-    const starY = y + (((seed >>> 10) % 613) / 613) * height * 0.62
-    context.fillStyle = `rgba(255, 255, 255, ${0.12 + ((seed >>> 20) % 30) / 100})`
-    context.fillRect(starX, starY, 1, 1)
-  }
-}
-
-function drawVideoFallback (
-  context: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  accent: string,
-): void {
-  const centerX = x + width * 0.62
-  const centerY = y + height * 0.42
-  const radius = Math.min(width, height) * 0.3
-  context.strokeStyle = toRgba(accent, 0.36)
-  context.lineWidth = Math.max(0.8, width * 0.0035)
-  context.beginPath()
-  context.arc(centerX, centerY, radius, 0, TAU)
-  context.stroke()
-  context.strokeStyle = 'rgba(255, 255, 255, 0.12)'
-  context.beginPath()
-  context.arc(centerX, centerY, radius * 0.62, 0, TAU)
-  context.stroke()
-  const beam = context.createLinearGradient(x, y, x + width, y + height)
-  beam.addColorStop(0, 'rgba(255, 255, 255, 0)')
-  beam.addColorStop(0.46, toRgba(accent, 0.12))
-  beam.addColorStop(0.58, 'rgba(255, 255, 255, 0)')
-  context.fillStyle = beam
-  context.fillRect(x, y, width, height)
-  context.fillStyle = 'rgba(4, 7, 10, 0.48)'
-  context.fillRect(x, y, width, height * 0.08)
-  context.fillRect(x, y + height * 0.92, width, height * 0.08)
-  context.strokeStyle = 'rgba(255, 255, 255, 0.12)'
-  context.lineWidth = Math.max(0.6, width * 0.003)
-  context.beginPath()
-  context.rect(x + width * 0.1, y + height * 0.16, width * 0.8, height * 0.62)
-  context.stroke()
-  if (height > 70) {
-    const trackY = y + height * 0.855
-    context.strokeStyle = 'rgba(255, 255, 255, 0.18)'
-    context.beginPath()
-    context.moveTo(x + width * 0.08, trackY)
-    context.lineTo(x + width * 0.92, trackY)
-    context.stroke()
-    for (let index = 0; index <= 12; index += 1) {
-      const tickX = x + width * 0.08 + (width * 0.84 * index) / 12
-      context.beginPath()
-      context.moveTo(tickX, trackY - 2)
-      context.lineTo(tickX, trackY + 2)
-      context.stroke()
-    }
-    context.fillStyle = toRgba(accent, 0.9)
-    context.fillRect(x + width * 0.08, trackY - 0.8, width * 0.35, 1.6)
-  }
-}
-
-function drawDirectorFallback (
-  context: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  accent: string,
-): void {
-  const vanishingX = x + width * 0.5
-  const vanishingY = y + height * 0.35
-  context.strokeStyle = toRgba(accent, 0.18)
-  context.lineWidth = Math.max(0.5, width * 0.0025)
-  for (let index = 0; index <= 6; index += 1) {
-    const bottomX = x + width * (index / 6)
-    context.beginPath()
-    context.moveTo(bottomX, y + height * 0.9)
-    context.lineTo(vanishingX, vanishingY)
-    context.stroke()
-  }
-  for (let index = 1; index <= 4; index += 1) {
-    const lineY = y + height * 0.9 - (height * 0.55 * index) / 5
-    context.beginPath()
-    context.moveTo(x + width * 0.08, lineY)
-    context.lineTo(x + width * 0.92, lineY)
-    context.stroke()
-  }
-  context.strokeStyle = toRgba(accent, 0.75)
-  context.lineWidth = Math.max(1, width * 0.004)
-  context.beginPath()
-  context.moveTo(x + width * 0.14, y + height * 0.86)
-  context.lineTo(x + width * 0.36, y + height * 0.26)
-  context.lineTo(x + width * 0.64, y + height * 0.26)
-  context.lineTo(x + width * 0.86, y + height * 0.86)
-  context.stroke()
-  const subjectWidth = width * 0.16
-  const subjectHeight = height * 0.28
-  roundRectPath(
-    context,
-    vanishingX - subjectWidth / 2,
-    y + height * 0.48,
-    subjectWidth,
-    subjectHeight,
-    3,
-  )
-  context.fillStyle = toRgba(accent, 0.16)
-  context.fill()
-  context.strokeStyle = toRgba(accent, 0.8)
-  context.lineWidth = Math.max(0.8, width * 0.0035)
-  context.stroke()
-  context.beginPath()
-  context.arc(
-    vanishingX,
-    y + height * 0.58,
-    Math.min(subjectWidth, subjectHeight) * 0.22,
-    0,
-    TAU,
-  )
-  context.stroke()
-  context.strokeStyle = 'rgba(255, 255, 255, 0.45)'
-  context.lineWidth = Math.max(0.8, width * 0.0035)
-  const insetX = width * 0.09
-  const insetY = height * 0.12
-  const corner = Math.min(width, height) * 0.07
-  context.beginPath()
-  context.moveTo(x + insetX + corner, y + insetY)
-  context.lineTo(x + insetX, y + insetY)
-  context.lineTo(x + insetX, y + insetY + corner)
-  context.moveTo(x + width - insetX - corner, y + insetY)
-  context.lineTo(x + width - insetX, y + insetY)
-  context.lineTo(x + width - insetX, y + insetY + corner)
-  context.moveTo(x + width - insetX, y + height - insetY - corner)
-  context.lineTo(x + width - insetX, y + height - insetY)
-  context.lineTo(x + width - insetX - corner, y + height - insetY)
-  context.moveTo(x + insetX + corner, y + height - insetY)
-  context.lineTo(x + insetX, y + height - insetY)
-  context.lineTo(x + insetX, y + height - insetY - corner)
-  context.stroke()
-  context.setLineDash([4, 3])
-  context.strokeStyle = 'rgba(240, 185, 125, 0.55)'
-  context.beginPath()
-  context.moveTo(x + width * 0.12, y + height * 0.8)
-  context.quadraticCurveTo(x + width * 0.45, y + height * 0.6, x + width * 0.8, y + height * 0.72)
-  context.stroke()
-  context.setLineDash([])
-  if (width * camera.zoom > 150 && height * camera.zoom > 60) {
-    setFont(context, 600, Math.max(6, Math.min(8, width * 0.026)))
-    context.fillStyle = toRgba(accent, 0.9)
-    context.fillText('CAM 01', x + width * 0.06, y + height * 0.13)
-    context.textAlign = 'right'
-    context.fillText('35MM', x + width * 0.94, y + height * 0.13)
-    context.textAlign = 'left'
-  }
-}
-
-function drawSequenceFallback (
-  context: CanvasRenderingContext2D,
-  node: CanvasNode,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  accent: string,
-): void {
-  const count = 3
-  const gap = width * 0.02
-  const total = width * 0.9
-  const panelWidth = (total - gap * (count - 1)) / count
-  const panelHeight = Math.min(height * 0.52, panelWidth * 0.68)
-  const top = y + (height - panelHeight) / 2
-  context.fillStyle = 'rgba(255, 255, 255, 0.06)'
-  context.fillRect(x + width * 0.03, top - 7, width * 0.94, panelHeight + 14)
-  for (let index = 0; index < count; index += 1) {
-    const panelX = x + width * 0.05 + index * (panelWidth + gap)
-    roundRectPath(context, panelX, top, panelWidth, panelHeight, 3)
-    const gradient = context.createLinearGradient(panelX, top, panelX + panelWidth, top + panelHeight)
-    gradient.addColorStop(0, index === 1 ? toRgba(accent, 0.48) : 'rgba(34, 42, 56, 0.94)')
-    gradient.addColorStop(1, 'rgba(8, 12, 18, 0.96)')
-    context.fillStyle = gradient
-    context.fill()
-    context.strokeStyle = 'rgba(255, 255, 255, 0.16)'
-    context.lineWidth = Math.max(0.6, width * 0.0025)
-    context.stroke()
-    context.strokeStyle = 'rgba(255, 255, 255, 0.18)'
-    context.beginPath()
-    context.moveTo(panelX + 3, top + panelHeight * 0.66)
-    context.lineTo(panelX + panelWidth - 3, top + panelHeight * 0.6)
-    context.stroke()
-    if (panelWidth * camera.zoom > 34) {
-      setFont(context, 600, 7)
-      context.fillStyle = 'rgba(245, 248, 252, 0.7)'
-      context.fillText(`0${index + 1}`, panelX + 4, top + panelHeight - 6)
-    }
-  }
-  context.fillStyle = 'rgba(255, 255, 255, 0.16)'
-  for (let index = 0; index < 10; index += 1) {
-    const holeX = x + width * 0.05 + (width * 0.9 * index) / 10
-    context.fillRect(holeX, top - 4, 3, 1.5)
-    context.fillRect(holeX, top + panelHeight + 2.5, 3, 1.5)
-  }
-}
-
-function drawFallbackArt (
-  context: CanvasRenderingContext2D,
-  node: CanvasNode,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): void {
-  const hash = hashString(node.id)
-  const accents = ART_ACCENTS[node.kind]
-  const accent = accents[hash % accents.length] ?? KIND_META[node.kind].accent
-  const base = ART_BASE[node.kind]
-  const gradient = context.createLinearGradient(x, y, x + width, y + height)
-  gradient.addColorStop(0, base[0])
-  gradient.addColorStop(0.62, base[1])
-  gradient.addColorStop(1, '#090d13')
-  context.fillStyle = gradient
-  context.fillRect(x, y, width, height)
-  const glowX = x + width * (0.3 + ((hash >>> 4) % 40) / 100)
-  const glowY = y + height * 0.44
-  const glowRadius = Math.max(width, height) * 0.8
-  const glow = context.createRadialGradient(glowX, glowY, 1, glowX, glowY, glowRadius)
-  glow.addColorStop(0, toRgba(accent, 0.48))
-  glow.addColorStop(0.4, toRgba(accent, 0.14))
-  glow.addColorStop(1, toRgba(accent, 0))
-  context.fillStyle = glow
-  context.fillRect(x, y, width, height)
-  if (node.kind === 'image') {
-    drawImageFallback(context, node, x, y, width, height, accent, hash)
-  } else if (node.kind === 'video') {
-    drawVideoFallback(context, x, y, width, height, accent)
-  } else if (node.kind === 'director') {
-    drawDirectorFallback(context, x, y, width, height, accent)
-  } else if (node.kind === 'sequence') {
-    drawSequenceFallback(context, node, x, y, width, height, accent)
-  }
-  context.strokeStyle = 'rgba(255, 255, 255, 0.05)'
-  context.lineWidth = Math.max(0.5, width * 0.003)
-  for (let index = 0; index < 3; index += 1) {
-    const lineY = y + height * (0.15 + index * 0.28)
-    context.beginPath()
-    context.moveTo(x, lineY)
-    context.lineTo(x + width, lineY - height * 0.1)
-    context.stroke()
-  }
-}
-
 function drawImageCover (
   context: CanvasRenderingContext2D,
   image: HTMLImageElement,
@@ -1716,47 +1416,258 @@ function drawImageCover (
   )
 }
 
-function drawMediaBody (
+function cardMedia (card: PreviewCard) {
+  if (card.kind === 'draft') return [card.media]
+  return card.kind === 'director' ? [card.capture] : card.shots.map(shot => shot.media)
+}
+
+function cardImages (card: PreviewCard) {
+  return cardMedia(card).map(node => {
+    const url = node && visualSource(node)
+    const entry = url ? thumbs.get(url) : undefined
+    return entry?.state === 'ready' ? entry.image : undefined
+  })
+}
+
+function drawStoryboardStrip (
   context: CanvasRenderingContext2D,
-  node: CanvasNode,
-  x: number,
-  y: number,
+  card: Extract<ProductionPreview, { kind: 'sequence' }>,
+  images: Array<HTMLImageElement | undefined>,
   width: number,
   height: number,
-): void {
-  const zoom = camera.zoom
-  const radius = Math.min(7, width * 0.025, height * 0.08)
-  const src = imageSourceForNode(node)
-  const entry = src ? thumbs.get(src) : undefined
-  context.save()
-  roundRectPath(context, x, y, width, height, radius)
-  context.clip()
-  if (entry?.state === 'ready') {
-    drawImageCover(context, entry.image, x, y, width, height)
-  } else {
-    drawFallbackArt(context, node, x, y, width, height)
+) {
+  const zh = isZh.value
+  const count = card.shots.length
+  if (!count) {
+    setFont(context, 500, 13)
+    context.textAlign = 'center'
+    context.fillStyle = palette.accent
+    context.fillText(zh ? '暂无镜头' : 'No shots yet', width / 2, height / 2)
+    return
   }
-  if (
-    node.kind === 'video' &&
-    node.status !== 'queued' &&
-    node.status !== 'running' &&
-    node.status !== 'error'
-  ) {
-    drawPlayGlyph(context, x, y, width, height)
+  const panel = (width - (count - 1) * 3) / count
+  const labels = zh
+    ? { draft: '草稿', running: '生成中', queued: '排队中', error: '失败', success: '就绪' }
+    : { draft: 'Draft', running: 'Generating', queued: 'Queued', error: 'Failed', success: 'Ready' }
+  card.shots.forEach((shot, index) => {
+    const image = images[index]
+    context.save()
+    context.translate((panel + 3) * index, 0)
+    roundRectPath(context, 0, 0, panel, height, 5)
+    context.clip()
+    context.fillStyle = palette.field
+    context.fillRect(0, 0, panel, height)
+    if (image) drawImageCover(context, image, 0, 0, panel, height)
+    const shade = context.createLinearGradient(0, 0, 0, height)
+    shade.addColorStop(0, 'rgba(7,12,25,.63)')
+    shade.addColorStop(.36, 'rgba(7,12,25,.06)')
+    shade.addColorStop(.7, 'rgba(7,12,25,.62)')
+    shade.addColorStop(1, 'rgba(7,12,25,.87)')
+    context.fillStyle = shade
+    context.fillRect(0, 0, panel, height)
+    if (panel > 27) {
+      setFont(context, 600, 11)
+      context.fillStyle = '#fff'
+      context.fillText(String(index + 1).padStart(2, '0'), 7, 12)
+      if (index === count - 1 && card.total > count && panel > 60) {
+        context.textAlign = 'right'
+        context.fillText('+' + (card.total - count), panel - 7, 12)
+        context.textAlign = 'left'
+      }
+      if (height > 54) {
+        setFont(context, 500, 11)
+        context.fillText(truncateText(context, shot.title, panel - 14), 7, height - 31)
+        const color = shot.status === 'draft' ? palette.muted : STATUS_META[shot.status].color
+        context.fillStyle = color
+        context.beginPath()
+        context.arc(10, height - 13, 3, 0, TAU)
+        context.fill()
+        setFont(context, 500, 10)
+        context.fillStyle = '#dce3f2'
+        context.fillText(truncateText(context, labels[shot.status], panel - 22), 17, height - 13)
+      }
+    }
+    context.restore()
+  })
+}
+
+function drawDirectorPlan (
+  context: CanvasRenderingContext2D,
+  card: Extract<ProductionPreview, { kind: 'director' }>,
+  capture: HTMLImageElement | undefined,
+  width: number,
+  height: number,
+) {
+  const zh = isZh.value
+  const { objects, pose, keyframes = [], start, end } = card.scene
+  if (capture && width > 190) {
+    const inset = Math.round(width * .52)
+    context.save()
+    roundRectPath(context, 0, 0, inset, height, 0)
+    context.clip()
+    drawImageCover(context, capture, 0, 0, inset, height)
+    context.fillStyle = 'rgba(9,17,28,.68)'
+    context.fillRect(0, height - 22, inset, 22)
+    context.fillStyle = '#fff'
+    setFont(context, 500, 10)
+    context.fillText(zh ? '最近导出' : 'Last capture', 8, height - 11)
+    context.restore()
+    context.translate(inset, 0)
+    width -= inset
   }
-  if (src && entry?.state === 'loading' && width * zoom > 120) {
-    setFont(context, 600, 7.5)
-    context.fillStyle = 'rgba(245, 248, 252, 0.62)'
-    context.fillText('LOADING', x + 8, y + height - 9)
+  if (width < 60 || height < 56) return
+  const route = keyframes.map(frame => frame.pose.position)
+  if (keyframes[0]?.time !== 0) route.unshift((start ?? pose).position)
+  if (end && keyframes.at(-1)?.time !== card.scene.duration) route.push(end.position)
+  const positions = [...route, pose.position, pose.target, ...objects.map(object => object.position)]
+  const xs = positions.map(point => point[0])
+  const zs = positions.map(point => point[2])
+  const left = Math.min(...xs)
+  const top = Math.min(...zs)
+  const spanX = Math.max(...xs) - left
+  const spanZ = Math.max(...zs) - top
+  const scale = Math.min((width - 32) / Math.max(1, spanX), (height - 44) / Math.max(1, spanZ))
+  const project = ([x, , z]: XYZ) => ({
+    x: width / 2 + (x - left - spanX / 2) * scale,
+    y: height / 2 + 7 + (z - top - spanZ / 2) * scale,
+  })
+  context.beginPath()
+  for (let x = 12; x < width; x += 16) {
+    context.moveTo(x, 0)
+    context.lineTo(x, height)
   }
-  context.restore()
-  roundRectPath(context, x, y, width, height, radius)
-  context.strokeStyle = palette.outline
-  const alpha = context.globalAlpha
-  context.globalAlpha = alpha * 0.55
-  context.lineWidth = 1 / zoom
+  for (let y = 12; y < height; y += 16) {
+    context.moveTo(0, y)
+    context.lineTo(width, y)
+  }
+  context.lineWidth = .6
+  context.strokeStyle = toRgba(palette.accent, .18)
   context.stroke()
-  context.globalAlpha = alpha
+  setFont(context, 600, 10)
+  context.fillStyle = palette.accent
+  context.fillText(zh ? '机位俯视图' : 'Top view', 9, 13)
+  const cameraPoint = project(pose.position)
+  const target = project(pose.target)
+  context.lineWidth = 1.4
+  context.strokeStyle = palette.accent
+  context.beginPath()
+  context.moveTo(cameraPoint.x, cameraPoint.y)
+  context.lineTo(target.x, target.y)
+  context.stroke()
+  if (route.length > 1) {
+    context.strokeStyle = '#ffbb77'
+    context.beginPath()
+    for (const position of route) {
+      const point = project(position)
+      context.lineTo(point.x, point.y)
+    }
+    context.setLineDash([4, 3])
+    context.stroke()
+    context.setLineDash([])
+    context.fillStyle = '#ffbb77'
+    for (const position of route) {
+      const point = project(position)
+      context.fillRect(point.x - 2, point.y - 2, 4, 4)
+    }
+  }
+  for (const object of objects) {
+    const point = project(object.position)
+    context.beginPath()
+    context.arc(point.x, point.y, 4, 0, TAU)
+    context.fillStyle = palette.ink
+    context.fill()
+    context.strokeStyle = palette.canvas
+    context.stroke()
+  }
+  context.translate(cameraPoint.x, cameraPoint.y)
+  context.rotate(Math.atan2(target.y - cameraPoint.y, target.x - cameraPoint.x))
+  context.beginPath()
+  context.moveTo(8, 0)
+  context.lineTo(-5, 5)
+  context.lineTo(-3, 0)
+  context.lineTo(-5, -5)
+  context.closePath()
+  context.fillStyle = palette.accent
+  context.fill()
+}
+
+function visibleDraft (node: CanvasNode, width: number, height: number) {
+  if (node.kind !== 'video' || node.src || width < 190 || height < 116 || width * camera.zoom < 96 || height * camera.zoom < 56) return
+  return production.value.drafts.get(node.id)
+}
+
+function drawDraft (
+  context: CanvasRenderingContext2D, draft: DraftPreview, image: HTMLImageElement | undefined,
+  width: number, height: number,
+) {
+  const zh = isZh.value
+  const pad = 18
+  const inner = width - pad * 2
+  const detail = draft.status === 'draft' ? (zh ? '草稿' : 'Draft') : statusText(draft.status)
+  const label = !image ? detail : detail + ' · ' + (draft.firstFrame ? (zh ? '首帧' : 'First frame') : (zh ? '参考图' : 'Reference'))
+  const seconds = draft.duration && draft.duration > 0 ? draft.duration + 's' : ''
+  const tone = draft.status === 'draft' ? palette.accent : STATUS_META[draft.status].color
+  if (image) {
+    drawImageCover(context, image, 0, 0, width, height)
+    const shade = context.createLinearGradient(0, 0, 0, height)
+    shade.addColorStop(0, '#0810247a')
+    shade.addColorStop(.38, '#08102400')
+    shade.addColorStop(1, '#081024d6')
+    context.fillStyle = shade
+  } else context.fillStyle = palette.surface
+  context.fillRect(0, 0, width, height)
+  setFont(context, 600, 15)
+  const tag = truncateText(context, label, inner - (seconds ? 52 : 0) - 18)
+  const tagWidth = canvasTextWidth(context, tag) + 18
+  roundRectPath(context, pad, 14, tagWidth, 27, 6)
+  context.fillStyle = image ? '#0a0f22aa' : toRgba(tone, .12)
+  context.fill()
+  context.fillStyle = image ? '#fff' : tone
+  context.fillText(tag, pad + 9, 27.5)
+  if (seconds) {
+    context.fillStyle = image ? '#fff' : palette.muted
+    context.fillText(seconds, width - pad - canvasTextWidth(context, seconds), 28)
+  }
+  const showMotion = !!draft.motion && height >= 162
+  const titleY = image ? height - (showMotion ? 59 : 28) : 68
+  setFont(context, 600, 20)
+  context.fillStyle = image ? '#fff' : palette.ink
+  context.fillText(truncateText(context, draft.title, inner), pad, titleY)
+  if (!image) {
+    const text = draft.prompt || (zh ? '双击编辑镜头' : 'Double-click to edit shot')
+    const limit = Math.min(4, Math.floor((height - 86 - (showMotion ? 48 : 6)) / 25))
+    setFont(context, 400, 16)
+    context.fillStyle = palette.muted
+    const lines = wrapCanvasNote(text, inner, limit, line => canvasTextWidth(context, line))
+    lines.forEach((line, i) => context.fillText(line, pad, 101 + 25 * i))
+  }
+  if (showMotion) {
+    setFont(context, 500, 15)
+    context.fillStyle = image ? '#fff' : palette.accent
+    context.fillText(truncateText(context, (zh ? '运镜 · ' : 'Camera · ') + draft.motion, inner), pad, height - 24)
+  }
+}
+
+function drawProductionBody (
+  context: CanvasRenderingContext2D,
+  card: PreviewCard,
+  images: Array<HTMLImageElement | undefined>,
+  width: number,
+  height: number,
+) {
+  context.save()
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  roundRectPath(context, 0, 0, width, height, 7)
+  context.clip()
+  context.fillStyle = palette.canvas
+  context.fillRect(0, 0, width, height)
+  context.fillStyle = toRgba(palette.primary, card.kind === 'director' ? .17 : .06)
+  context.fillRect(0, 0, width, height)
+  if (card.kind === 'draft') drawDraft(context, card, images[0], width, height)
+  else if (card.kind === 'sequence') drawStoryboardStrip(context, card, images, width, height)
+  else drawDirectorPlan(context, card, images[0], width, height)
+  context.restore()
 }
 
 function drawNoteBody (
@@ -1822,6 +1733,16 @@ function drawNode (
     context.globalAlpha *= entry.alpha
   }
   const alpha = context.globalAlpha
+  const draft = visibleDraft(node, width, height)
+  if (draft) {
+    drawProductionBody(context, draft, cardImages(draft), width, height)
+    roundRectPath(context, 0, 0, width, height, 7)
+    context.lineWidth = 1 / zoom
+    context.strokeStyle = hovered ? palette.muted : palette.outline
+    context.stroke()
+    context.restore()
+    return
+  }
   if (node.kind === 'image' || node.kind === 'video' || node.kind === 'audio') {
     const visual = node.kind !== 'audio'
     const src = visualSource(node)
@@ -1844,27 +1765,27 @@ function drawNode (
       }
     }
     if (node.kind === 'video' && node.src) drawPlayGlyph(context, 0, 0, width, height)
-    if (!visual && hovered && !selected) {
+    if (hovered && !selected) {
       roundRectPath(context, 0, 0, width, height, entry?.state === 'ready' ? 0 : 9)
-      context.strokeStyle = palette.outline
+      context.strokeStyle = palette.muted
       context.lineWidth = 1.3 / zoom
       context.stroke()
     }
     if (screenWidth > 75) {
       setFont(context, 500, 12)
-      context.fillStyle = palette.muted
-      const title = node.title.trim() || KIND_META[node.kind].label
+      context.fillStyle = selected ? palette.accent : hovered ? palette.ink : palette.muted
+      const title = node.title.trim() || node.kind.toUpperCase()
       context.fillText(truncateText(context, visual ? mediaNodeTitle(title) : title, width), 0, -11)
       if (node.status && node.status !== 'success') {
         context.fillStyle = STATUS_META[node.status].color
-        context.fillText(STATUS_META[node.status].label, 4, height + 12)
+        context.fillText(statusText(node.status), 4, height + 12)
       }
     }
     context.restore()
     return
   }
   const radius = Math.max(6, Math.min(13, Math.min(width, height) * 0.07))
-  const accent = KIND_META[node.kind].accent
+  const accent = palette.accent
   if (screenWidth < 12 || screenHeight < 9) {
     roundRectPath(context, 0, 0, width, height, radius)
     context.fillStyle = accent
@@ -1877,7 +1798,8 @@ function drawNode (
   context.fillStyle = palette.surface
   context.fill()
 
-  const compact = screenWidth < 150 || screenHeight < 108
+  const card = production.value.cards.get(node.id)
+  const compact = card ? screenWidth < 100 || screenHeight < 60 : screenWidth < 150 || screenHeight < 108
   if (compact) {
     const barWidth = Math.max(1.5, 3 / zoom)
     roundRectPath(context, 0, 10, barWidth, Math.max(4, height - 20), barWidth / 2)
@@ -1892,7 +1814,7 @@ function drawNode (
       setFont(context, 600, 11)
       context.fillStyle = palette.ink
       context.fillText(
-        truncateText(context, node.title.trim() || KIND_META[node.kind].label, width - 36 - statusSpace),
+        truncateText(context, node.title.trim() || node.kind.toUpperCase(), width - 36 - statusSpace),
         34,
         height / 2 + 0.5,
       )
@@ -1923,7 +1845,8 @@ function drawNode (
   context.globalAlpha = alpha
   drawKindIcon(context, node.kind, tileX + 5, tileY + 5, 16, accent, zoom)
 
-  const status = node.status ? STATUS_META[node.status] : null
+  const status = node.status ? { label: statusText(node.status), color: STATUS_META[node.status].color } : card && width >= 200
+    ? { label: openHint(node.kind), color: accent } : null
   let chipWidth = 0
   if (status && screenWidth >= 150) {
     setFont(context, 600, 8)
@@ -1939,7 +1862,7 @@ function drawNode (
     setFont(context, 600, 12.5)
     context.fillStyle = palette.ink
     context.fillText(
-      truncateText(context, node.title.trim() || KIND_META[node.kind].label, titleMax),
+      truncateText(context, node.title.trim() || node.kind.toUpperCase(), titleMax),
       titleX,
       titleY,
     )
@@ -1955,10 +1878,8 @@ function drawNode (
     context.fill()
   }
 
-  const footerText = node.kind === 'note'
-    ? ''
-    : (node.error || node.prompt || node.text || node.model || '').trim()
-  const hasFooter = Boolean(footerText) && height >= 118 && screenHeight >= 96 && width >= 140
+  const footerText = card ? productionCaption(card, isZh.value) : ''
+  const hasFooter = Boolean(footerText) && height >= 118 && width >= 140
   const bodyX = 10
   const bodyTop = 46
   const bodyBottom = height - (hasFooter ? 32 : 10)
@@ -1967,8 +1888,11 @@ function drawNode (
   if (bodyWidth > 20 && bodyHeight > 12) {
     if (node.kind === 'note') {
       drawNoteBody(context, node, bodyX, bodyTop, bodyWidth, bodyHeight)
-    } else {
-      drawMediaBody(context, node, bodyX, bodyTop, bodyWidth, bodyHeight)
+    } else if (card) {
+      context.save()
+      context.translate(bodyX, bodyTop)
+      drawProductionBody(context, card, cardImages(card), bodyWidth, bodyHeight)
+      context.restore()
     }
   }
   if (hasFooter) {
@@ -1979,8 +1903,8 @@ function drawNode (
     context.moveTo(10, height - 27)
     context.lineTo(width - 10, height - 27)
     context.stroke()
-    setFont(context, 400, 9.5)
-    context.fillStyle = node.error ? STATUS_META.error.color : palette.muted
+    setFont(context, 500, 11)
+    context.fillStyle = palette.muted
     context.globalAlpha = alpha * 0.92
     context.fillText(
       truncateText(context, footerText.replace(/\s+/g, ' '), width - 22),
@@ -2120,24 +2044,50 @@ function visualSource (node: CanvasNode): string | null {
     : source.url
 }
 
-function loadVisualThumb (node: CanvasNode): string | null {
-  const source = mediaSources.value.get(node.id)
-  if (!source) return null
-  const url = source.video ? loadVideoPoster(source.url) : visualSource(node)
-  if (url) requestThumb(url, !source.video)
-  return url
+function prepareVisualThumbs (visibleNodes: VisibleNode[]) {
+  const visible = new Set<string>()
+  const posters = new Set<string>()
+  const request = (node: CanvasNode) => {
+    const source = mediaSources.value.get(node.id)
+    if (!source) return
+    if (source.video) posters.add(source.url)
+    else {
+      const url = visualSource(node)
+      if (url) {
+        visible.add(url)
+        requestThumb(url, true)
+      }
+    }
+  }
+  for (const { node, rect } of visibleNodes) {
+    const card = production.value.cards.get(node.id) ?? visibleDraft(node, rect.width, rect.height)
+    if (card && rect.width * camera.zoom >= 96) {
+      for (const media of cardMedia(card)) if (media) request(media)
+    }
+    request(node)
+  }
+  // Pin visible posters during eviction. A large board must not decode the same
+  // clips in a loop when more than the cache limit are on screen at once.
+  for (const source of posters) {
+    const url = loadVideoPoster(source, posters)
+    if (url) {
+      visible.add(url)
+      requestThumb(url)
+    }
+  }
+  return visible
 }
 
-function loadVideoPoster (source: string): string | null {
+function loadVideoPoster (source: string, visible: Set<string>): string | null {
   const cached = videoPosters.get(source)
   if (cached) { cached.seen = frameSequence; return cached.src }
   if (stopPoster) return null
   if (videoPosters.size >= 24) {
-    const oldest = [...videoPosters.entries()].sort(([, first], [, second]) => first.seen - second.seen)[0]
-    if (oldest) {
-      videoPosters.delete(oldest[0])
-      if (oldest[1].src) URL.revokeObjectURL(oldest[1].src)
-    }
+    const oldest = [...videoPosters.entries()].filter(([url]) => !visible.has(url))
+      .sort(([, first], [, second]) => first.seen - second.seen)[0]
+    if (!oldest) return null
+    videoPosters.delete(oldest[0])
+    if (oldest[1].src) URL.revokeObjectURL(oldest[1].src)
   }
   const entry = { src: null as string | null, seen: frameSequence }
   videoPosters.set(source, entry)
@@ -2204,7 +2154,6 @@ function pixiTextureFor (src: string | null): Texture | null {
 function createPixiNodeView (): PixiNodeView {
   const root = new Container()
   const card = new Graphics()
-  const art = new Graphics()
   const icon = new Graphics()
   const thumb = new Sprite()
   thumb.visible = false
@@ -2221,18 +2170,15 @@ function createPixiNodeView (): PixiNodeView {
     style: { fontFamily: FONT_STACK, fontSize: 8, fontWeight: '600', fill: palette.muted },
   })
   status.anchor.set(1, 0)
-  root.addChild(card, art, thumb, icon, title, meta, status)
+  root.addChild(card, thumb, icon, title, meta, status)
   return {
     root,
     card,
-    art,
     thumb,
     icon,
     title,
     meta,
     status,
-    contentKey: '',
-    thumbSrc: '',
   }
 }
 
@@ -2264,6 +2210,34 @@ function drawPixiNodeIcon (
   graphics.stroke({ width: 1.1, color, alpha: 0.85 })
 }
 
+// Keep the two renderers visually identical. Rasterise only the card body and
+// reuse it until its data, available posters or resolution actually change.
+function drawPixiPreview (view: PixiNodeView, card: PreviewCard, width: number, height: number) {
+  const images = cardImages(card)
+  const scale = Math.min(1024 / Math.max(width, height), camera.zoom * renderDpr > 1 ? 2 : 1)
+  const key = [isZh.value, width, height, scale, palette.primary, palette.accent, palette.canvas,
+    palette.surface, palette.field, palette.ink, palette.muted].join('|')
+  const cached = view.preview
+  if (!cached || cached.card !== card || cached.key !== key || images.some((image, i) => image !== cached.images[i])) {
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.ceil(width * scale)
+    canvas.height = Math.ceil(height * scale)
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.scale(canvas.width / width, canvas.height / height)
+    drawProductionBody(context, card, images, width, height)
+    const texture = Texture.from(canvas, true)
+    view.thumb.texture = texture
+    cached?.texture.destroy(true)
+    view.preview = { card, images, key, texture }
+  }
+  view.thumb.width = width
+  view.thumb.height = height
+  if (card.kind === 'draft') view.thumb.position.set(0, 0)
+  else view.thumb.position.set(12, 44)
+  view.thumb.visible = true
+}
+
 function drawPixiNode (
   view: PixiNodeView,
   node: CanvasNode,
@@ -2272,7 +2246,7 @@ function drawPixiNode (
 ): void {
   const { width, height } = rect
   const hovered = node.id === hoverId && !pointer
-  const accent = KIND_META[node.kind].accent
+  const accent = palette.accent
   const measuredLabel = (value: string, maxWidth: number, weight = 600, size = 12) => {
     if (!context2d) return ''
     setFont(context2d, weight, size)
@@ -2280,16 +2254,22 @@ function drawPixiNode (
   }
   view.root.visible = true
 
+  const draft = visibleDraft(node, width, height)
+  if (draft) {
+    view.card.clear().roundRect(0, 0, width, height, 7).stroke({ color: hovered ? palette.muted : palette.outline, width: 1.6 / zoom })
+    view.icon.clear()
+    view.title.visible = view.meta.visible = view.status.visible = false
+    drawPixiPreview(view, draft, width, height)
+    return
+  }
   if (node.kind === 'image' || node.kind === 'video' || node.kind === 'audio') {
     const visual = node.kind !== 'audio'
     const source = visualSource(node)
     const texture = pixiTextureFor(source)
     view.card.clear()
     if (!texture) view.card.roundRect(0, 0, width, height, 9).fill(palette.field)
-    view.art.clear()
     view.icon.clear()
     view.thumb.visible = !!texture
-    view.thumbSrc = source ?? ''
     if (texture) {
       view.thumb.texture = texture
       view.thumb.width = width
@@ -2311,21 +2291,21 @@ function drawPixiNode (
         .moveTo(-radius * 0.28, -radius * 0.42).lineTo(radius * 0.5, 0)
         .lineTo(-radius * 0.28, radius * 0.42).closePath().fill('#ffffff')
     }
-    if (!visual && hovered && !nodeIsSelected(node.id)) {
+    if (hovered && !nodeIsSelected(node.id)) {
       view.icon.roundRect(-view.icon.x, -view.icon.y, width, height, texture ? 0 : 9)
-        .stroke({ color: palette.outline, width: 1.3 / zoom })
+        .stroke({ color: palette.muted, width: 1.3 / zoom })
     }
     view.title.visible = width * zoom >= 75
     if (view.title.visible) {
-      const title = visual ? mediaNodeTitle(node.title.trim() || KIND_META[node.kind].label) : shortLabel(node.title, 40)
+      const title = visual ? mediaNodeTitle(node.title.trim() || node.kind.toUpperCase()) : shortLabel(node.title, 40)
       view.title.text = measuredLabel(title, width, visual ? 500 : 600)
     }
     view.title.style.fontWeight = visual ? '500' : '600'
-    view.title.style.fill = palette.muted
+    view.title.style.fill = nodeIsSelected(node.id) ? palette.accent : hovered ? palette.ink : palette.muted
     view.title.position.set(0, -18)
     view.meta.visible = false
     view.status.visible = !!node.status && node.status !== 'success'
-    view.status.text = node.status ? STATUS_META[node.status].label : ''
+    view.status.text = node.status ? statusText(node.status) : ''
     view.status.style.fill = node.status ? STATUS_META[node.status].color : palette.muted
     view.status.position.set(width - 1, height + 5)
     return
@@ -2334,13 +2314,11 @@ function drawPixiNode (
   if (node.kind === 'note') {
     view.card.clear().roundRect(0, 0, width, height, 10).fill(palette.surface)
     if (hovered) view.card.stroke({ color: palette.outline, width: 1.2 / zoom })
-    view.art.clear()
     view.icon.clear()
     view.thumb.visible = false
-    view.thumbSrc = ''
     view.title.visible = width * zoom >= 75
     view.title.style.fill = palette.ink
-    view.title.text = view.title.visible ? measuredLabel(node.title || KIND_META.note.label, width - 26) : ''
+    view.title.text = view.title.visible ? measuredLabel(node.title || node.kind.toUpperCase(), width - 26) : ''
     view.title.position.set(13, 12)
     view.meta.visible = width * zoom >= 100 && height * zoom >= 60
     view.meta.style.fill = palette.muted
@@ -2377,78 +2355,35 @@ function drawPixiNode (
     .roundRect(10, 12, 22, 22, 7)
     .fill({ color: toRgba(accent, paletteIsDark ? 0.16 : 0.12) })
 
-  const artX = 12
-  const artY = 44
-  const artWidth = Math.max(24, width - 24)
-  const artHeight = Math.max(28, height - 96)
-  view.art.clear()
-  view.art
-    .roundRect(artX, artY, artWidth, artHeight, 9)
-    .fill({ color: toRgba(ART_BASE[node.kind][0], 0.96), alpha: 1 })
-  view.art
-    .roundRect(artX + 0.5, artY + 0.5, artWidth - 1, artHeight - 1, 9)
-    .stroke({ color: toRgba(accent, 0.24), width: 1 / zoom, alpha: 1 })
-  view.art
-    .circle(artX + artWidth / 2, artY + artHeight / 2, Math.min(artWidth, artHeight) * 0.21)
-    .fill({ color: toRgba(accent, 0.09), alpha: 1 })
-  view.art
-    .circle(artX + artWidth / 2, artY + artHeight / 2, Math.min(artWidth, artHeight) * 0.31)
-    .stroke({ color: toRgba(accent, 0.16), width: 1 / zoom, alpha: 1 })
-
-  const src = imageSourceForNode(node)
-  if (src) requestThumb(src)
-  const texture = pixiTextureFor(src)
-  if (texture) {
-    view.thumb.texture = texture
-    view.thumb.position.set(artX, artY)
-    view.thumb.width = artWidth
-    view.thumb.height = artHeight
-    view.thumb.visible = true
-    view.thumbSrc = src ?? ''
-  } else {
-    view.thumb.visible = false
-    view.thumbSrc = ''
+  const card = production.value.cards.get(node.id)
+  view.thumb.visible = false
+  if (card && width * zoom >= 100 && height * zoom >= 60 && height >= 90) {
+    drawPixiPreview(view, card, width - 24, height - (height >= 118 ? 76 : 54))
   }
-
   view.icon.position.set(15, 17)
   drawPixiNodeIcon(view.icon, node.kind, accent)
 
   view.title.visible = width * zoom >= 75
-  const statusLabel = node.status ? STATUS_META[node.status].label : ''
+  const statusLabel = node.status ? statusText(node.status) : width >= 200 ? openHint(node.kind) : ''
   let titleSpace = 0
   if (statusLabel && context2d) {
     setFont(context2d, 600, 8)
     titleSpace = canvasTextWidth(context2d, statusLabel) + 12
   }
-  view.title.text = view.title.visible ? measuredLabel(node.title || KIND_META[node.kind].label, width - 52 - titleSpace) : ''
+  view.title.text = view.title.visible ? measuredLabel(node.title || node.kind.toUpperCase(), width - 52 - titleSpace) : ''
   view.title.position.set(40, 18)
   view.title.style.fill = palette.ink
   view.title.style.fontSize = 12
-  view.meta.visible = width * zoom >= 100
-  view.meta.style.wordWrap = true
-  view.meta.style.breakWords = true
-  view.meta.style.wordWrapWidth = Math.max(1, width - 24)
-  view.meta.style.lineHeight = 13
-  view.meta.style.letterSpacing = -0.18
+  view.meta.visible = width * zoom >= 100 && height >= 118
+  view.meta.style.fontSize = 11
   view.meta.anchor.set(0, 1)
-  view.meta.text = view.meta.visible ? wrapCanvasNote(
-    node.text
-      ? `${KIND_META[node.kind].label} · ${node.text}`
-      : `${KIND_META[node.kind].label} · ${Math.round(width)} × ${Math.round(height)}`,
-    Math.max(1, width - 34), 2,
-    value => {
-      if (!context2d) return value.length * 5.5
-      setFont(context2d, 400, 9.5)
-      return canvasTextWidth(context2d, value)
-    },
-  ).join('\n') : ''
+  view.meta.text = card && view.meta.visible ? measuredLabel(productionCaption(card, isZh.value), width - 24, 400, 11) : ''
   view.meta.position.set(12, height - 10)
   view.meta.style.fill = palette.muted
   view.status.visible = Boolean(statusLabel) && width * zoom >= 100
   view.status.text = statusLabel
   view.status.position.set(width - 12, 18)
   view.status.style.fill = node.status ? STATUS_META[node.status].color : palette.muted
-  view.contentKey = `${node.id}|${node.kind}|${node.title}|${node.text}|${node.prompt}|${node.status}|${src}|${width}|${height}|${hovered}|${paletteIsDark}`
 }
 
 function renderPixiEdges (
@@ -2537,12 +2472,18 @@ function renderPixiEdges (
         .fill({ color: active ? palette.accent : palette.edge, alpha: dimmed ? 0.32 : 0.9 })
     }
     const middle = bezierPoint(curve, 0.5)
-    view.label.text = relationLabel(edge.role).trim()
-    view.label.position.set(middle.x, middle.y - 10 / camera.zoom)
+    view.label.text = relationLabel(edge).trim()
+    const numbered = edge.role === 'sequence'
+    view.label.position.set(middle.x, numbered ? middle.y : middle.y - 10 / camera.zoom)
     view.label.style.fontSize = Math.max(6, 8.5 / camera.zoom)
     view.label.style.fill = active ? palette.accent : palette.muted
     view.label.alpha = dimmed ? 0.38 : 1
     view.label.visible = camera.zoom >= MIN_LABEL_ZOOM
+    if (numbered && view.label.visible) {
+      const size = view.label.style.fontSize
+      const width = view.label.width + size
+      view.line.roundRect(middle.x - width / 2, middle.y - size, width, size * 2, size * .6).fill(palette.surface)
+    }
     view.root.visible = true
     seen.add(edge.id)
   }
@@ -2575,6 +2516,7 @@ function renderPixiNodes (
   for (const [id, view] of pixiNodeViews) {
     if (seen.has(id)) continue
     view.root.destroy({ children: true })
+    view.preview?.texture.destroy(true)
     pixiNodeViews.delete(id)
   }
 }
@@ -2608,11 +2550,7 @@ function renderPixiFrame (time: number): boolean {
       rects.set(node.id, rect)
       if (rectsIntersect(rectBounds(rect), cullRect)) visibleNodes.push({ node, rect, entry: nodeEntry(node.id, rect, time) })
     }
-    const visibleThumbs = new Set<string>()
-    for (const { node } of visibleNodes) {
-      const source = loadVisualThumb(node)
-      if (source) visibleThumbs.add(source)
-    }
+    const visibleThumbs = prepareVisualThumbs(visibleNodes)
     renderPixiEdges(nodeMap, rects, cullRect)
     renderPixiNodes(visibleNodes)
     if (pixiSelection) {
@@ -2620,7 +2558,7 @@ function renderPixiFrame (time: number): boolean {
       for (const { node, rect, entry } of visibleNodes) {
         if (!nodeIsSelected(node.id)) continue
         const outline = outlineRect(rect, entry)
-        pixiSelection.rect(outline.x, outline.y, outline.width, outline.height)
+        pixiSelection.roundRect(outline.x, outline.y, outline.width, outline.height, outlineRadius(node, outline))
           .stroke({ color: palette.accent, width: 1.8 / camera.zoom, alpha: entry?.alpha ?? 1 })
       }
     }
@@ -2653,6 +2591,7 @@ function destroyPixi (): void {
   for (const view of pixiNodeViews.values()) {
     try {
       view.root.destroy({ children: true })
+      view.preview?.texture.destroy(true)
     } catch {
       // Already released with the renderer.
     }
@@ -2823,13 +2762,7 @@ function renderFrame (time: number): void {
       visibleNodes.push({ node, rect, entry: nodeEntry(node.id, rect, time) })
     }
   }
-  const visibleThumbs = new Set<string>()
-  for (const item of visibleNodes) {
-    if (!rectsIntersect(rectBounds(item.rect), exactRect)) continue
-    const src = loadVisualThumb(item.node)
-    if (!src) continue
-    visibleThumbs.add(src)
-  }
+  const visibleThumbs = prepareVisualThumbs(visibleNodes.filter(item => rectsIntersect(rectBounds(item.rect), exactRect)))
   context.save()
   context.translate(camera.x, camera.y)
   context.scale(camera.zoom, camera.zoom)
@@ -2841,7 +2774,8 @@ function renderFrame (time: number): void {
     if (!nodeIsSelected(node.id)) continue
     const outline = outlineRect(rect, entry)
     context.globalAlpha = entry?.alpha ?? 1
-    context.strokeRect(outline.x, outline.y, outline.width, outline.height)
+    roundRectPath(context, outline.x, outline.y, outline.width, outline.height, outlineRadius(node, outline))
+    context.stroke()
   }
   context.restore()
   evictThumbs(visibleThumbs)
@@ -2896,14 +2830,12 @@ function attach (): void {
     resizeObserver.observe(host)
   }
   attachDprWatcher()
-  themeObserver = new MutationObserver(() => {
-    readPalette()
-    schedule()
-  })
-  themeObserver.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['data-theme', 'class', 'style'],
-  })
+  // Theme tokens can be scoped to the workspace or inherited from the app.
+  // Observe ancestors only, since this viewport writes its own grid style on pan.
+  themeObserver = new MutationObserver(onColorSchemeChange)
+  for (let scope = host.parentElement; scope; scope = scope.parentElement) {
+    themeObserver.observe(scope, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] })
+  }
   colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
   colorSchemeQuery.addEventListener('change', onColorSchemeChange)
   reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -2957,16 +2889,6 @@ function setCanvasTool (tool: 'select' | 'pan') {
   hostRef.value?.focus({ preventScroll: true })
   updateCursor()
   schedule()
-}
-
-function toggleMoreTools (shortcuts = false) {
-  if (shortcuts) {
-    shortcutsOpen.value = !shortcutsOpen.value
-    moreToolsOpen.value = shortcutsOpen.value
-  } else {
-    moreToolsOpen.value = !moreToolsOpen.value
-    shortcutsOpen.value = false
-  }
 }
 
 function updateHover (point: Point): void {
@@ -3109,7 +3031,6 @@ function cancelPointer (pointerId?: number): void {
 
 function onPointerDown (event: PointerEvent): void {
   if (!mounted || pointer) return
-  moreToolsOpen.value = false
   shortcutsOpen.value = false
   if (event.button !== 0 && event.button !== 1) return
   const canvas = canvasRef.value
@@ -3290,8 +3211,7 @@ function onKeyDown (event: KeyboardEvent): void {
   const insideHost = active === host || (active instanceof Node && host.contains(active))
   const bodyActive = active === document.body || active === document.documentElement
   if (event.key === 'Escape') {
-    if (moreToolsOpen.value) {
-      moreToolsOpen.value = false
+    if (shortcutsOpen.value) {
       shortcutsOpen.value = false
       event.preventDefault()
       return
@@ -3325,7 +3245,7 @@ function onKeyDown (event: KeyboardEvent): void {
   if (event.metaKey || event.ctrlKey || event.altKey) return
   const key = event.key
   if (key === '?') {
-    if (!event.repeat) toggleMoreTools(true)
+    if (!event.repeat) shortcutsOpen.value = !shortcutsOpen.value
     event.preventDefault()
     return
   }
@@ -3357,6 +3277,11 @@ function onKeyDown (event: KeyboardEvent): void {
     event.preventDefault()
     return
   }
+  if (key === '1') {
+    zoomAtCenter(1 / camera.zoom)
+    event.preventDefault()
+    return
+  }
   if (key === '0') {
     fit()
     event.preventDefault()
@@ -3364,6 +3289,11 @@ function onKeyDown (event: KeyboardEvent): void {
   }
   if (key === 'f' || key === 'F') {
     if (props.selectedId) focusNode(props.selectedId)
+    event.preventDefault()
+    return
+  }
+  if (key === 'Enter' && !selectedEdgeId && props.selectedId && props.selectedIds.length === 1 && !pointer) {
+    if (!event.repeat) emit('open', props.selectedId)
     event.preventDefault()
     return
   }
@@ -3534,10 +3464,11 @@ defineExpose({
     </svg>
     <UiButton v-for="port in ports" :key="`${port.id}:${port.side}`" as-child variant="custom"><button type="button" class="cc-port"
       :class="`cc-port-${port.side}`" :data-node-id="port.id" :style="{ left: `${port.x}px`, top: `${port.y}px` }"
-      :aria-label="port.side === 'out' ? '连接或添加下一个节点' : '连接输入节点'"
+      :aria-label="port.side === 'out' ? (isZh ? '连接或添加下一个节点' : 'Connect or add node') : (isZh ? '连接输入节点' : 'Connect input')"
+      :title="port.side === 'out' ? (isZh ? '拖动连线，点击添加节点' : 'Drag to connect or click to add') : (isZh ? '拖动连接输入' : 'Drag to connect input')"
       @pointerdown.stop="pointerOnPort($event, port)" @pointermove.stop="movePort" @pointerup.stop="finishPort"
       @pointercancel="cancelPort" @lostpointercapture="cancelPort" @click.stop="openPortFromKeyboard($event, port)">
-      {{ port.side === 'out' ? '+' : '·' }}
+      <Plus v-if="port.side === 'out'" :size="14" aria-hidden="true" /><span v-else />
     </button></UiButton>
     <UiButton v-if="edgeDeletePosition" as-child variant="custom"><button type="button" class="cc-edge-delete"
       :style="{ left: `${edgeDeletePosition.x}px`, top: `${edgeDeletePosition.y}px` }"
@@ -3546,81 +3477,52 @@ defineExpose({
       @pointerdown.stop @dblclick.stop @click.stop="selectedEdgeId && emit('remove-edge', selectedEdgeId); selectedEdgeId = null; schedule()">
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3h6M6 3V2h4v1m-6 2 .6 8.2h4.8L10 5M7 7v4m2-4v4" /></svg>
     </button></UiButton>
-    <div
-      class="cc-hud"
-      role="group"
-      aria-label="Canvas zoom"
-      @pointerdown.stop
-      @dblclick.stop
-    >
-      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'" :aria-label="locale.startsWith('zh') ? '选择工具（默认）' : 'Select tool (default)'" title="V" @click="setCanvasTool('select')">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 2.5 9 6.5-4.9.8L6 14z" /></svg>
+    <div class="cc-hud" role="group" :aria-label="isZh ? '画布工具' : 'Canvas tools'" @pointerdown.stop @dblclick.stop>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'"
+        :aria-label="isZh ? '选择工具' : 'Select tool'" :data-tip="isZh ? '选择 · V' : 'Select · V'" @click="setCanvasTool('select')">
+        <MousePointer2 aria-hidden="true" />
+      </button></UiButton>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'pan'"
+        :aria-label="isZh ? '平移工具' : 'Pan tool'" :data-tip="isZh ? '平移 · H' : 'Pan · H'" @click="setCanvasTool('pan')">
+        <Hand aria-hidden="true" />
       </button></UiButton>
       <span class="cc-hud-divider" aria-hidden="true" />
-      <UiButton as-child variant="custom"><button
-        type="button"
-        class="cc-hud-button"
-        aria-label="Zoom out"
-        title="Zoom out (−)"
-        @click="zoomAtCenter(1 / 1.25)"
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 8h7" /></svg>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom out"
+        :data-tip="isZh ? '缩小 · −' : 'Zoom out · −'" @click="zoomAtCenter(1 / 1.25)">
+        <Minus aria-hidden="true" />
       </button></UiButton>
-      <UiButton as-child variant="custom"><button
-        type="button"
-        class="cc-zoom-value"
-        title="Fit canvas to content (0)"
-        @click="fit()"
-      >{{ zoomLabel }}</button></UiButton>
-      <UiButton as-child variant="custom"><button
-        type="button"
-        class="cc-hud-button"
-        aria-label="Zoom in"
-        title="Zoom in (+)"
-        @click="zoomAtCenter(1.25)"
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.5v7M4.5 8h7" /></svg>
+      <UiButton as-child variant="custom"><button type="button" class="cc-zoom-value"
+        :aria-label="isZh ? '实际大小 ' + zoomLabel : 'Actual size ' + zoomLabel" :data-tip="isZh ? '恢复 100% · 1' : 'Actual size · 1'"
+        @click="zoomAtCenter(1 / camera.zoom)">{{ zoomLabel }}</button></UiButton>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" aria-label="Zoom in"
+        :data-tip="isZh ? '放大 · +' : 'Zoom in · +'" @click="zoomAtCenter(1.25)">
+        <Plus aria-hidden="true" />
+      </button></UiButton>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button cc-fit-button" aria-label="Fit canvas to content"
+        :data-tip="isZh ? '适应画布 · 0' : 'Fit all · 0'" @click="fit()">
+        <Scan aria-hidden="true" />
       </button></UiButton>
       <span class="cc-hud-divider" aria-hidden="true" />
-      <UiButton as-child variant="custom"><button
-        type="button"
-        class="cc-hud-button cc-fit-button"
-        aria-label="Fit canvas to content"
-        title="Fit to content (0)"
-        @click="fit()"
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5H3.5V6M10 3.5h2.5V6M12.5 10v2.5H10M6 12.5H3.5V10" /></svg>
-        <span>Fit</span>
+      <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-expanded="shortcutsOpen" :aria-label="isZh ? '快捷键' : 'Keyboard shortcuts'"
+        :data-tip="isZh ? '快捷键 · ?' : 'Shortcuts · ?'" @click="shortcutsOpen = !shortcutsOpen">
+        <Keyboard aria-hidden="true" />
       </button></UiButton>
-      <span class="cc-hud-divider" aria-hidden="true" />
-      <div class="cc-hud-more">
-        <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-expanded="moreToolsOpen" :aria-label="locale.startsWith('zh') ? '更多画布工具' : 'More canvas tools'"
-          :title="isZh ? '更多工具' : 'More tools'" @click="toggleMoreTools()">
-          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="13" cy="8" r="1" /></svg>
-        </button></UiButton>
-        <div v-if="moreToolsOpen" class="cc-hud-more-menu" role="group" :aria-label="locale.startsWith('zh') ? '备用画布工具' : 'Optional canvas tools'">
-          <UiButton as-child variant="custom"><button type="button" class="cc-hud-more-item" :aria-pressed="canvasTool === 'pan'" @click="setCanvasTool(canvasTool === 'pan' ? 'select' : 'pan'); moreToolsOpen = false">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 8V4a1 1 0 0 1 2 0v3-4a1 1 0 0 1 2 0v4-3a1 1 0 0 1 2 0v4-2a1 1 0 0 1 2 0v4a4 4 0 0 1-4 4H8a4 4 0 0 1-3.3-1.6L2.5 9a1 1 0 0 1 1.5-1.2L5 9" /></svg>
-            {{ locale.startsWith('zh') ? (canvasTool === 'pan' ? '返回选择 · V' : '连续平移 · H') : (canvasTool === 'pan' ? 'Return to select · V' : 'Continuous pan · H') }}
-          </button></UiButton>
-          <UiButton as-child variant="custom"><button type="button" class="cc-hud-more-item" :aria-expanded="shortcutsOpen" @click="shortcutsOpen = !shortcutsOpen">
-            <Keyboard aria-hidden="true" />
-            {{ isZh ? '快捷键' : 'Keyboard shortcuts' }}
-            <kbd>?</kbd>
-          </button></UiButton>
-          <dl v-if="shortcutsOpen" class="cc-shortcuts">
-            <div v-for="shortcut in shortcutRows" :key="shortcut.keys">
-              <dt>{{ shortcut.label }}</dt><dd><kbd>{{ shortcut.keys }}</kbd></dd>
-            </div>
-          </dl>
-        </div>
-      </div>
+      <section v-if="shortcutsOpen" class="cc-shortcut-menu">
+        <header><strong>{{ isZh ? '画布快捷键' : 'Canvas shortcuts' }}</strong>
+          <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-label="isZh ? '关闭' : 'Close'" @click="shortcutsOpen = false"><X aria-hidden="true" /></button></UiButton>
+        </header>
+        <dl class="cc-shortcuts">
+          <div v-for="shortcut in shortcutRows" :key="shortcut.keys">
+            <dt>{{ shortcut.label }}</dt><dd><kbd>{{ shortcut.keys }}</kbd></dd>
+          </div>
+        </dl>
+      </section>
     </div>
     <p class="cc-sr-only">
       Creative canvas. V selects nodes by default; H enables the optional continuous pan fallback.
       Hold Space or use the middle mouse button to pan temporarily. Scroll to zoom.
       Shift-click to toggle selection. Ctrl or Command G groups; add Shift to ungroup.
-      Click a connection and press Delete to remove it. Press 0 to fit, F to focus the selected node, arrow keys to nudge it,
+      Double-click a node or press Enter to open it. Click a connection and press Delete to remove it. Press 0 to fit, F to focus the selected node, arrow keys to nudge it,
       and Escape to clear the selection.
     </p>
   </div>
@@ -3635,10 +3537,10 @@ defineExpose({
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--ui-canvas, #0b1018);
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--app-text-muted) 24%, transparent) calc(var(--cc-grid-spacing) * 0.8 / 22), transparent calc(var(--cc-grid-spacing) / 22));
+  background: var(--ui-canvas, #111214);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--ui-muted, #a0a4ae) 22%, transparent) min(1px, calc(var(--cc-grid-spacing) * .75 / 22)), transparent min(1.3px, calc(var(--cc-grid-spacing) / 22)));
   background-size: var(--cc-grid-spacing) var(--cc-grid-spacing);
-  color: var(--ui-ink, #eef2f8);
+  color: var(--ui-ink, #f1f2f4);
   outline: none;
   user-select: none;
   -webkit-user-select: none;
@@ -3647,19 +3549,39 @@ defineExpose({
 }
 
 .cc-wire { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.cc-wire path { fill: none; stroke: var(--ui-accent-ink); stroke-width: 1.6; }
-.cc-group-frame, .cc-marquee { position: absolute; pointer-events: none; border: 1px solid var(--ui-accent-ink); }
+.cc-wire path { fill: none; stroke: var(--ui-accent-ink, #a1adeb); stroke-width: 1.6; }
+.cc-group-frame, .cc-marquee { position: absolute; pointer-events: none; border: 1px solid var(--ui-accent-ink, #a1adeb); }
 .cc-group-frame { z-index: 0; border-radius: var(--ui-radius-control); border-color: color-mix(in srgb, var(--ui-muted) 24%, transparent); background: color-mix(in srgb, var(--ui-field) 68%, transparent); }
-.cc-group-frame.selected { border-color: var(--ui-accent-ink); }
+.cc-group-frame.selected { border-color: var(--ui-accent-ink, #a1adeb); }
 .cc-group-frame span { display: block; padding: 5px 8px; color: var(--ui-muted); font: 600 12px/18px var(--font-ui); }
-.cc-marquee { background: color-mix(in srgb, var(--ui-primary) 12%, transparent); }
-.cc-port { position: absolute; z-index: 1; display: grid; place-items: center; transform: translate(-50%, -50%); width: 21px; height: 21px; padding: 0; border: 1px solid var(--ui-stroke); border-radius: 50%; color: var(--ui-muted); background: var(--ui-surface); cursor: crosshair; touch-action: none; }
-.cc-port:hover, .cc-port:focus-visible { color: var(--ui-accent-ink); outline: 1px solid currentColor; }
+.cc-marquee { background: var(--app-accent-soft, color-mix(in srgb, var(--ui-primary, #5262b3) 16%, transparent)); }
+.cc-port {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 50%;
+  box-shadow: 0 2px 6px #0003;
+  color: var(--ui-ink, #f1f2f4);
+  background: var(--ui-field, #24262b);
+  cursor: crosshair;
+  touch-action: none;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.cc-port > * { pointer-events: none; }
+.cc-port-in span { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.cc-port-out { border-color: color-mix(in srgb, var(--ui-accent-ink, #a1adeb) 55%, transparent); color: var(--ui-accent-ink, #a1adeb); }
+.cc-port:hover, .cc-port:focus-visible { border-color: transparent; background: var(--ui-primary, #5262b3); color: var(--app-on-accent, #fff); }
 .cc-edge-delete { position: absolute; z-index: 2; display: grid; place-items: center; width: 23px; height: 23px; padding: 0; transform: translate(-50%, -50%); border: 1px solid var(--ui-stroke); border-radius: 50%; background: var(--ui-floating); color: var(--ui-danger, #d65b5b); box-shadow: var(--ui-shadow-floating); cursor: pointer; }
 .cc-edge-delete svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 .cc-viewport:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--ui-focus, rgb(143 157 221 / 0.55));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent-ink, #a1adeb) 20%, transparent);
 }
 
 .cc-canvas {
@@ -3713,100 +3635,70 @@ defineExpose({
 
 .cc-hud {
   position: absolute;
-  left: 18px;
-  bottom: 18px;
+  left: 16px;
+  bottom: 16px;
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--ui-stroke, rgb(148 163 184 / 0.14));
-  border-radius: 12px;
-  background: var(--ui-surface, #151d29);
-  background: color-mix(in srgb, var(--ui-surface, #151d29) 90%, transparent);
-  box-shadow: var(--ui-shadow-floating, 0 8px 24px rgb(0 0 0 / 0.18));
-  backdrop-filter: blur(14px);
-  color: var(--ui-muted, #b0bccd);
-  font: 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  cursor: default;
+  gap: 1px;
+  padding: 4px;
+  color: var(--ui-muted, #a0a4ae);
+  font: 12px/1.25 var(--font-ui, system-ui);
 }
-
-.cc-hud-button,
-.cc-zoom-value {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
+.cc-hud, .cc-shortcut-menu {
+  border: 1px solid var(--ui-stroke, #313339);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-surface, #191a1e) 96%, transparent);
+  box-shadow: var(--ui-shadow-floating);
+  backdrop-filter: blur(16px);
+}
+.cc-hud-button, .cc-zoom-value {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 29px;
   border: 0;
-  border-radius: 8px;
+  padding: 0;
+  border-radius: 7px;
   background: transparent;
   color: inherit;
   font: inherit;
   cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
+  transition: background-color .14s, color .14s;
 }
-
-.cc-hud-button {
-  gap: 4px;
-  min-width: 26px;
-  padding: 0 5px;
-}
-
-.cc-hud-button svg {
-  display: block;
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.cc-hud-button[aria-pressed='true'] { background: var(--ui-field); color: var(--ui-accent-ink); }
-.cc-hud-more { position: relative; display: flex; align-items: center; }
-.cc-hud-more-menu { position: absolute; z-index: 4; right: 0; bottom: calc(100% + 8px); min-width: 190px; padding: 4px; border: 1px solid var(--ui-stroke); border-radius: 10px; background: var(--ui-floating); box-shadow: var(--ui-shadow-floating); }
-.cc-hud-more-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 9px; border: 0; border-radius: 7px; color: var(--ui-ink); background: transparent; font: inherit; text-align: left; cursor: pointer; }
-.cc-hud-more-item:hover, .cc-hud-more-item[aria-pressed='true'] { background: var(--ui-field); color: var(--ui-accent-ink); }
-.cc-hud-more-item svg { width: 14px; height: 14px; flex: 0 0 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.cc-hud-more-item kbd { margin-inline-start: auto; }
-.cc-shortcuts { display: grid; gap: 6px; margin: 0; padding: 8px; border-top: 1px solid var(--ui-stroke); }
-.cc-shortcuts > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; }
-.cc-shortcuts dt { font-size: 11px; }
-.cc-shortcuts dd { margin: 0; }
-.cc-hud-more-menu kbd { padding: 2px 4px; border-radius: 4px; background: var(--ui-field); color: var(--ui-muted); font: 11px/1.25 var(--font-ui); white-space: nowrap; }
-
-.cc-zoom-value {
-  min-width: 43px;
-  padding: 0 4px;
-  color: var(--ui-ink, #eef2f8);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.cc-hud-button:hover,
-.cc-zoom-value:hover {
-  background: var(--ui-field, #202d40);
-  color: var(--ui-ink, #eef2f8);
-}
-
-.cc-hud-button:focus-visible,
-.cc-zoom-value:focus-visible {
-  outline: 1px solid var(--ui-focus, #8f9ddd);
-  outline-offset: 1px;
-}
-
-.cc-hud-divider {
-  width: 1px;
-  height: 14px;
-  margin: 0 2px;
-  background: var(--ui-stroke, rgb(148 163 184 / 0.14));
-}
-
-.cc-fit-button {
-  padding: 0 7px;
-  font-size: 10.5px;
+.cc-zoom-value { width: auto; min-width: 43px; padding-inline: 3px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--ui-ink, #f1f2f4); }
+.cc-hud-button svg { width: 16px; height: 16px; stroke-width: 1.8; }
+.cc-hud-button:hover, .cc-zoom-value:hover { color: var(--ui-ink, #f1f2f4); background: var(--ui-field, #24262b); }
+.cc-hud-button[aria-pressed=true], .cc-hud-button[aria-expanded=true] { background: var(--app-accent-soft, color-mix(in srgb, var(--ui-primary, #5262b3) 16%, transparent)); color: var(--ui-accent-ink, #a1adeb); }
+.cc-hud-button:focus-visible, .cc-zoom-value:focus-visible { outline: 1px solid var(--ui-accent-ink, #a1adeb); outline-offset: 1px; }
+.cc-hud-divider { width: 1px; height: 16px; margin: 0 3px; background: var(--ui-stroke, #313339); }
+.cc-hud [data-tip]::after {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 11px);
+  transform: translateX(-50%);
+  content: attr(data-tip);
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 0;
+  padding: 6px 9px;
+  font-size: 11px;
   font-weight: 500;
+  border: 1px solid var(--ui-stroke, #313339);
+  border-radius: 7px;
+  box-shadow: 0 3px 8px #0003;
+  color: var(--ui-ink, #f1f2f4);
+  background: var(--ui-field, #24262b);
 }
+.cc-hud [data-tip]:first-child::after { left: 0; transform: none; }
+.cc-hud:not(:has(.cc-shortcut-menu)) [data-tip]:is(:hover, :focus-visible)::after { opacity: 1; transition: opacity .12s .32s; }
+.cc-shortcut-menu { position: absolute; left: 0; bottom: calc(100% + 9px); width: min(282px, 90cqw); max-height: min(62vh, 390px); overflow: auto; padding: 9px 12px 12px; }
+.cc-shortcut-menu header { display: flex; justify-content: space-between; align-items: center; color: var(--ui-ink, #f1f2f4); }
+.cc-shortcuts { display: grid; gap: 8px; margin: 6px 0 0; padding: 10px 0 0; border-top: 1px solid var(--ui-stroke, #313339); }
+.cc-shortcuts > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.cc-shortcuts dd { margin: 0; }
+.cc-shortcuts kbd { display: block; padding: 2px 6px; border-radius: 5px; background: var(--ui-field, #24262b); color: var(--ui-ink, #f1f2f4); font: 11px/1.25 var(--font-ui, system-ui); white-space: nowrap; }
 
 .cc-sr-only {
   position: absolute;

@@ -39,11 +39,11 @@ protocol.registerSchemesAsPrivileged([
   },
   {
     scheme: CREATIVE_CANVAS_VIDEO_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
   },
   {
     scheme: CREATIVE_CANVAS_AUDIO_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true }
+    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
   }
 ])
 

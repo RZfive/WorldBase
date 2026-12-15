@@ -1,16 +1,15 @@
 import {
-  AdditiveBlending, AmbientLight, BoxGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight, GridHelper,
+  AdditiveBlending, AmbientLight, BoxGeometry, Color, ConeGeometry, CylinderGeometry, DirectionalLight, ExtrudeGeometry, GridHelper,
   Group, IcosahedronGeometry, Mesh, MeshStandardMaterial,
-  PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, TorusGeometry, Vector3, WebGLRenderer,
+  PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, ShadowMaterial, Shape, SphereGeometry, TorusGeometry, Vector3, WebGLRenderer,
 } from 'three'
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import type { BufferGeometry } from 'three'
 import { DIRECTOR_ASSETS_BY_KIND } from './director-assets.ts'
 import type { DirectorAssetCategory } from './director-assets.ts'
-import { DEFAULT_DIRECTOR_DURATION_SECONDS, DEFAULT_DIRECTOR_LIGHTING, readDirectorScene, sampleDirectorAnimation } from './director-scene.ts'
+import { DEFAULT_DIRECTOR_DURATION_SECONDS, DEFAULT_DIRECTOR_LIGHTING, DIRECTOR_FRAME_SIZES, readDirectorScene, sampleDirectorAnimation } from './director-scene.ts'
 import type { DirectorAnimationSample, DirectorFrame, DirectorObject, DirectorState, Primitive } from './director-scene.ts'
 
-const FRAME_WIDTH = 1280
-const FRAME_HEIGHT = 720
 const ANIMATION_FPS = 24
 const MIN_VIDEO_BYTES = 128
 const VIDEO_MIME = 'video/webm'
@@ -20,6 +19,7 @@ const CLAY_COLOR = '#f2f1ed'
 function clayMesh (geometry: BufferGeometry, position: [number, number, number], parent: Group) {
   const mesh = new Mesh(geometry, new MeshStandardMaterial({ color: CLAY_COLOR, roughness: 0.92 }))
   mesh.position.set(...position)
+  mesh.castShadow = true
   parent.add(mesh)
   return mesh
 }
@@ -40,19 +40,34 @@ function segment (first: Vector3, second: Vector3, radius: number, parent: Group
 function personMesh (kind: Primitive): Group {
   const group = new Group()
   const height = kind === 'person-child' ? 0.65 : kind === 'person-tall' ? 1.55 : 1.22
-  const shoulder = height * 0.24
-  clayMesh(new SphereGeometry(height * 0.115, 18, 14), [0, height * 0.83, 0], group)
-  clayMesh(new SphereGeometry(shoulder, 18, 14), [0, height * 0.59, 0], group)
-  segment(new Vector3(0, height * 0.53, 0), new Vector3(-height * 0.17, height * 0.29, 0), height * 0.08, group)
-  segment(new Vector3(0, height * 0.53, 0), new Vector3(height * 0.17, height * 0.29, 0), height * 0.08, group)
-  if (kind === 'person-seated') {
-    segment(new Vector3(0, height * 0.56, 0), new Vector3(height * 0.28, height * 0.39, height * 0.03), height * 0.07, group)
-    segment(new Vector3(height * 0.28, height * 0.39, height * 0.03), new Vector3(height * 0.52, height * 0.37, height * 0.03), height * 0.055, group)
-    segment(new Vector3(0, height * 0.56, 0), new Vector3(-height * 0.28, height * 0.39, height * 0.03), height * 0.07, group)
-    segment(new Vector3(-height * 0.28, height * 0.39, height * 0.03), new Vector3(-height * 0.52, height * 0.37, height * 0.03), height * 0.055, group)
-  } else {
-    segment(new Vector3(0, height * 0.28, 0), new Vector3(-height * 0.09, 0.05, 0.015), height * 0.075, group)
-    segment(new Vector3(0, height * 0.28, 0), new Vector3(height * 0.09, 0.05, 0.015), height * 0.075, group)
+  const seated = kind === 'person-seated'
+  const hip = seated ? .28 : .5
+  const point = (x: number, y: number, z = 0) => new Vector3(x, y, z).multiplyScalar(height)
+  const joint = (position: Vector3, width: number, length = width, depth = width) => {
+    const mesh = clayMesh(new SphereGeometry(1, 12, 10), position.toArray(), group)
+    mesh.scale.set(width * height, length * height, depth * height)
+  }
+  joint(point(0, hip), .1, .08, .08)
+  joint(point(0, hip + .15), .11, .16, .072)
+  joint(point(0, hip + .25), .134, .08, .08)
+  segment(point(0, hip + .3), point(0, hip + .4), height * .04, group)
+  joint(point(0, hip + .422, .012), .062, .078, .069)
+  joint(point(0, hip + .417, .077), .013, .015, .016)
+  for (const side of [-1, 1]) {
+    const shoulder = point(.12 * side, hip + .25)
+    const elbow = point(.15 * side, hip + .09, -.02)
+    const hand = point(.155 * side, hip - .066, .03)
+    const thigh = point(.056 * side, hip)
+    const knee = point(.065 * side, .27, seated ? .23 : .02)
+    const foot = point(.083 * side, .034, seated ? .23 : 0)
+    for (const [from, to, radius] of [
+      [shoulder, elbow, .036], [elbow, hand, .03], [thigh, knee, .053], [knee, foot, .041],
+    ] as const) {
+      segment(from, to, radius * height, group)
+      joint(from, radius)
+    }
+    joint(hand, .029, .05, .033)
+    joint(foot.add(point(0, 0, .032)), .046, .034, .078)
   }
   return group
 }
@@ -60,19 +75,38 @@ function personMesh (kind: Primitive): Group {
 function carMesh (kind: Primitive): Group {
   const group = new Group()
   const size = kind === 'bus' ? { width: 3.2, height: 1.35, depth: 1.18 } : kind === 'van' ? { width: 2.5, height: 1.15, depth: 1.1 } : { width: 2.25, height: 0.92, depth: 1 }
-  roundedBox(size.width, size.height * .48, size.depth, [0, size.height * .38, 0], group)
+  clayMesh(new RoundedBoxGeometry(size.width, size.height * .48, size.depth, 2, .12), [0, size.height * .4, 0], group)
   if (kind === 'car') {
-    roundedBox(size.width * .47, size.height * .45, size.depth * .76, [-.12, size.height * .76, 0], group)
+    const cabin = new Shape()
+    cabin.moveTo(-.8, .54)
+    cabin.lineTo(-.54, .87)
+    cabin.lineTo(.18, .87)
+    cabin.lineTo(.6, .54)
+    cabin.closePath()
+    const windows = clayMesh(new ExtrudeGeometry(cabin, { depth: .75, bevelThickness: .04, bevelSize: .04, bevelSegments: 2 }), [0, 0, -.375], group)
+    windows.material.color.set('#d5d6d7')
+    clayMesh(new RoundedBoxGeometry(.8, .06, .86, 2, .03), [-.18, .91, 0], group)
+    roundedBox(.06, .36, .85, [-.21, .72, 0], group)
+    for (const side of [-1, 1]) {
+      roundedBox(.03, .09, .21, [1.12, .44, side * .31], group)
+    }
   } else {
-    roundedBox(size.width * .43, size.height * .38, size.depth * .82, [-size.width * .03, size.height * .73, 0], group)
+    clayMesh(new RoundedBoxGeometry(size.width * .91, size.height * .43, size.depth * .92, 2, .08), [-size.width * .03, size.height * .77, 0], group)
+    for (let i = 0; i < 4; i++) {
+      const window = roundedBox(size.width * .17, size.height * .23, size.depth * .93, [size.width * (i * .21 - .34), size.height * .78, 0], group)
+      window.material.color.set('#d5d6d7')
+    }
   }
   const count = kind === 'bus' ? 3 : 2
   for (let index = 0; index < count; index += 1) {
     const position = -size.width * .25 + (size.width * .5 / Math.max(count - 1, 1)) * index
-    const wheel = clayMesh(new CylinderGeometry(.25, .25, .13, 18), [position, .25, size.depth * .53], group)
-    wheel.rotation.x = Math.PI / 2
-    const otherWheel = clayMesh(new CylinderGeometry(.25, .25, .13, 18), [position, .25, -size.depth * .53], group)
-    otherWheel.rotation.x = Math.PI / 2
+    for (const side of [-1, 1]) {
+      const wheel = clayMesh(new CylinderGeometry(.25, .25, .15, 24), [position, .25, side * size.depth * .47], group)
+      wheel.material.color.set('#b8bbc0')
+      wheel.rotation.x = Math.PI / 2
+      const hub = clayMesh(new CylinderGeometry(.15, .15, .04, 24), [position, .25, side * (size.depth * .47 + .07)], group)
+      hub.rotation.x = Math.PI / 2
+    }
   }
   return group
 }
@@ -193,17 +227,29 @@ function makeDirectorGlow () {
   return glow
 }
 
-export function createDirectorScene () {
+export function createDirectorScene (showGrid = true) {
   const scene = new Scene()
   scene.background = new Color('#242936')
-  scene.add(new GridHelper(40, 40, '#929cad', '#49515d'))
+  const grid = new GridHelper(40, 40, '#929cad', '#49515d')
+  grid.name = 'director-floor-grid'
+  grid.visible = showGrid
+  scene.add(grid)
   const ambient = new AmbientLight('#ffffff', DEFAULT_DIRECTOR_LIGHTING.ambient)
   ambient.name = 'director-ambient'
   scene.add(ambient)
   const key = new DirectionalLight('#ffffff', DEFAULT_DIRECTOR_LIGHTING.key)
   key.name = 'director-key'
-  key.position.set(2, 7, 5)
-  scene.add(key)
+  key.position.set(6, 21, 15)
+  key.castShadow = true
+  Object.assign(key.shadow.camera, { left: -14, right: 14, top: 14, bottom: -14, far: 60 })
+  key.shadow.camera.updateProjectionMatrix()
+  key.shadow.mapSize.set(1024, 1024)
+  key.shadow.radius = 2
+  const ground = new Mesh(new PlaneGeometry(40, 40), new ShadowMaterial({ opacity: .38, depthWrite: false }))
+  ground.rotation.x = -Math.PI / 2
+  ground.position.y = -.005
+  ground.receiveShadow = true
+  scene.add(key, ground)
   const halo = new DirectionalLight('#eef4ff', DEFAULT_DIRECTOR_LIGHTING.halo * 2)
   halo.name = 'director-halo'
   halo.position.set(-5, 3, -4)
@@ -230,12 +276,19 @@ export function makeDirectorMesh (object: DirectorObject): Group {
   group.name = object.id
   group.userData.directorObjectId = object.id
   group.userData.kind = object.kind
-  group.position.fromArray(object.position)
+  applyDirectorTransform(group, object)
   return group
+}
+
+export function applyDirectorTransform (group: Group, object: DirectorObject) {
+  group.position.fromArray(object.position)
+  group.rotation.y = (object.yaw ?? 0) * Math.PI / 180
+  group.scale.setScalar(object.scale ?? 1)
 }
 
 export function disposeDirectorScene (scene: Scene) {
   scene.traverse(object => {
+    if (object instanceof DirectionalLight) object.dispose()
     const mesh = object as Mesh
     if (mesh.geometry) mesh.geometry.dispose()
     if (mesh.material) for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) material.dispose()
@@ -262,7 +315,8 @@ function blobFromCanvas (canvas: HTMLCanvasElement, mimeType: string, quality?: 
 }
 
 function setupRenderer (state: DirectorState) {
-  const scene = createDirectorScene()
+  const scene = createDirectorScene(state.grid)
+  const [width, height] = DIRECTOR_FRAME_SIZES[state.aspect ?? '16:9']
   let allocatedRenderer: WebGLRenderer | undefined
   const dispose = () => {
     disposeDirectorScene(scene)
@@ -272,14 +326,15 @@ function setupRenderer (state: DirectorState) {
   try {
     const renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' })
     allocatedRenderer = renderer
-    renderer.setSize(FRAME_WIDTH, FRAME_HEIGHT, false)
+    renderer.shadowMap.enabled = true
+    renderer.setSize(width, height, false)
     applyDirectorLighting(scene, state.lighting)
     const groups = state.objects.map(object => {
       const group = makeDirectorMesh(object)
       scene.add(group)
       return { object, group }
     })
-    const camera = new PerspectiveCamera(state.pose.fov, FRAME_WIDTH / FRAME_HEIGHT, .1, 200)
+    const camera = new PerspectiveCamera(state.pose.fov, width / height, .1, 200)
     const render = ({ pose, objects }: DirectorAnimationSample) => {
       camera.fov = pose.fov
       camera.position.fromArray(pose.position)
@@ -332,6 +387,10 @@ export async function renderDirectorAnimation (
   let contextLost: (() => void) | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   try {
+    // Compile the scene and shadow shaders before starting the recorder.
+    // Otherwise a cold GPU can spend most of a short shot on its first frame.
+    prepared.render(sampleDirectorAnimation(state, 0))
+    signal?.throwIfAborted()
     stream = prepared.canvas.captureStream(0)
     captureTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
     manualFrameCapture = typeof captureTrack?.requestFrame === 'function'
@@ -367,14 +426,15 @@ export async function renderDirectorAnimation (
       prepared.canvas.addEventListener('webglcontextlost', contextLost, { once: true })
       signal?.throwIfAborted()
       recording.start()
-      const startedAt = performance.now()
+      let startedAt = 0
       const draw = (next: number) => {
         try {
           signal?.throwIfAborted()
-          const elapsed = performance.now() - startedAt
+          const elapsed = next === 0 ? 0 : performance.now() - startedAt
           const index = Math.min(frameCount, Math.max(next, Math.floor(elapsed / frameInterval)))
           prepared.render(sampleDirectorAnimation(state, duration * index / frameCount))
           if (manualFrameCapture) captureTrack?.requestFrame()
+          if (next === 0) startedAt = performance.now()
           onProgress?.(index / frameCount)
           if (index < frameCount) {
             timeout = setTimeout(() => draw(index + 1), Math.max(0, startedAt + frameInterval * (index + 1) - performance.now()))

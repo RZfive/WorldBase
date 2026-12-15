@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { Check, CheckSquare, Download, FolderPlus, ImagePlus, Images, Plus, RefreshCw, SearchX, Sparkles, Upload, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryItem, StudioMediaAsset } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
-import { buildMediaLibraryIndex, type MediaLibraryFilter, type MediaLibraryFolderCard } from '../media-library'
+import { buildMediaLibraryIndex, type AssetBrowserPosition, type MediaLibraryFilter, type MediaLibraryFolderCard } from '../media-library'
 import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
@@ -14,11 +15,13 @@ const props = defineProps<{
   media?: StudioMediaAsset[]
   picker: boolean
   referencePicker?: boolean
+  initialPosition?: AssetBrowserPosition
 }>()
 
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'refresh'): void
+  (e: 'rememberPosition', position: AssetBrowserPosition): void
   (e: 'delete', ids: string[]): void
   (e: 'download', ids: string[]): void
   (e: 'regenerate', entry: ImageLibraryItem): void
@@ -26,6 +29,9 @@ const emit = defineEmits<{
   (e: 'useAsInput', entry: ImageLibraryItem): void
   (e: 'addToCanvas', entry: ImageLibraryItem): void
   (e: 'importMedia'): void
+  (e: 'sendImages', images: ImageLibraryItem[]): void
+  (e: 'quick', kind: StudioMediaAsset['kind']): void
+  (e: 'quickReference', image: ImageLibraryItem | StudioMediaAsset): void
   (e: 'useMedia', asset: StudioMediaAsset): void
   (e: 'previewMedia', asset: StudioMediaAsset): void
   (e: 'removeMedia', asset: StudioMediaAsset): void
@@ -39,7 +45,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
-const addAssetLabel = computed(() => props.referencePicker
+const addAssetLabel = computed(() => !props.picker ? label('加入项目', 'Add to project') : props.referencePicker
   ? (locale.value.startsWith('zh') ? '添加为参考图' : 'Add as reference')
   : t('studioUi.addToCanvas'))
 const {
@@ -48,10 +54,11 @@ const {
 } = useCanvasHost()
 
 /** Current folder being browsed; null = root (folders + unfiled assets). */
-const currentFolder = ref<string | null>(null)
-const searchQuery = ref('')
+const initialPosition = !props.picker ? props.initialPosition : undefined
+const currentFolder = ref<string | null>(initialPosition?.folder ?? null)
+const searchQuery = ref(initialPosition?.query ?? '')
 const removingMediaId = ref<string | null>(null)
-const mediaKind = ref<MediaLibraryFilter>('all')
+const mediaKind = ref<MediaLibraryFilter>(initialPosition?.kind ?? 'all')
 const label = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 
 /** Image selection (ids). Cleared when navigating. */
@@ -114,6 +121,15 @@ const visibleMedia = computed(() => {
 /** Folder grid is only shown at the root and when not searching. */
 const showFolders = computed(() => currentFolder.value === null && !isSearching.value)
 
+const counts = computed(() => {
+  const count = { image: props.entries.length, video: 0, audio: 0, all: props.entries.length }
+  for (const asset of props.media ?? []) {
+    count[asset.kind]++
+    count.all++
+  }
+  return count
+})
+
 const visibleAssetCount = computed(() => visibleEntries.value.length + visibleMedia.value.length)
 
 /* ---- Navigation ---- */
@@ -126,6 +142,7 @@ function openFolder (name: string) {
 }
 
 function goRoot () {
+  searchQuery.value = ''
   currentFolder.value = null
   selectedIds.value = new Set()
   resetScroll()
@@ -187,6 +204,12 @@ function setMediaPreviewDetails (event: Event) {
   mediaPreviewDetails.value = [resolution, duration].filter(Boolean).join(' · ')
 }
 
+function removePreview (asset: StudioMediaAsset) {
+  if (!window.confirm(label(`从素材库删除「${asset.title}」？`, `Remove “${asset.title}” from the library?`))) return
+  closeMediaPreview()
+  emit('removeMedia', asset)
+}
+
 function closeMediaPreview () {
   mediaPreviewPlayer.value?.pause()
   mediaPreview.value = null
@@ -235,8 +258,8 @@ function toggleSelectAll () {
 /* ---- Virtualized grid ---- */
 
 /** Layout constants — must match the card sizing in CSS. */
-const GAP = 12
-const MIN_COL_W = 150
+const GAP = props.picker ? 12 : 16
+const MIN_COL_W = 190
 const PICKER_MIN_COL_W = 96
 const OVERSCAN_ROWS = 2
 
@@ -285,14 +308,15 @@ const cols = computed(() => {
   const min = props.picker ? PICKER_MIN_COL_W : MIN_COL_W
   return Math.max(1, Math.floor((w + GAP) / (min + GAP)))
 })
-/** Actual square side of each card given the column count. */
+/** Thumbnails remain square in the compact picker. */
 const colW = computed(() => {
   const w = viewportWidth.value
   if (w <= 0) return MIN_COL_W
   return Math.max(1, (w - (cols.value - 1) * GAP) / cols.value)
 })
-/** Distance from one cell's edge to the next (square side + gap), used for both axes. */
-const pitch = computed(() => colW.value + GAP)
+const cellHeight = computed(() => props.picker ? colW.value : Math.round(colW.value * 0.66) + 42)
+const pitch = computed(() => cellHeight.value + GAP)
+const columnPitch = computed(() => colW.value + GAP)
 const totalRows = computed(() => Math.ceil(gridCells.value.length / cols.value))
 const totalHeight = computed(() => Math.max(0, totalRows.value * pitch.value - GAP))
 
@@ -313,14 +337,14 @@ const visibleCells = computed<PositionedCell[]>(() => {
   const from = startRow.value * c
   const to = Math.min(cells.length, endRow.value * c)
   for (let i = from; i < to; i++) {
-    out.push({ cell: cells[i], top: Math.floor(i / c) * p, left: (i % c) * p })
+    out.push({ cell: cells[i], top: Math.floor(i / c) * p, left: (i % c) * columnPitch.value })
   }
   return out
 })
 
 function cellStyle (pc: PositionedCell): Record<string, string> {
   const side = `${colW.value}px`
-  return { top: `${pc.top}px`, left: `${pc.left}px`, width: side, height: side }
+  return { top: `${pc.top}px`, left: `${pc.left}px`, width: side, height: `${cellHeight.value}px` }
 }
 
 function onScroll (event: Event) {
@@ -430,15 +454,15 @@ function applyMarqueeSelection () {
   const side = colW.value
   const cells = gridCells.value
   const next = new Set(marqueeBase)
-  const colA = clamp(Math.floor(minX / p), 0, c - 1)
-  const colB = clamp(Math.floor(maxX / p), 0, c - 1)
+  const colA = clamp(Math.floor(minX / columnPitch.value), 0, c - 1)
+  const colB = clamp(Math.floor(maxX / columnPitch.value), 0, c - 1)
   const rowA = Math.max(0, Math.floor(minY / p))
   const rowB = Math.floor(maxY / p)
   for (let row = rowA; row <= rowB; row++) {
     const top = row * p
-    if (top > maxY || top + side < minY) continue
+    if (top > maxY || top + cellHeight.value < minY) continue
     for (let col = colA; col <= colB; col++) {
-      const left = col * p
+      const left = col * columnPitch.value
       if (left > maxX || left + side < minX) continue
       const idx = row * c + col
       if (idx >= cells.length) continue
@@ -598,6 +622,7 @@ function moveTo (ids: string[], folder: string | undefined) {
 
 function deleteImages (ids: string[]) {
   if (ids.length === 0) return
+  if (!props.picker && !window.confirm(label(`永久删除所选的 ${ids.length} 张图片？`, `Permanently delete ${ids.length} selected image(s)?`))) return
   emit('delete', ids)
   selectedIds.value = new Set()
   closeContextMenu()
@@ -606,7 +631,11 @@ function deleteImages (ids: string[]) {
 function addSelectionToCanvas () {
   const entries = props.entries.filter(entry => selectedIds.value.has(entry.id))
   if (entries.length === 0) return
-  for (const entry of entries) emit('addToCanvas', entry)
+  if (props.picker) {
+    for (const entry of entries) emit('addToCanvas', entry)
+  } else {
+    emit('sendImages', entries)
+  }
   selectedIds.value = new Set()
   closeContextMenu()
 }
@@ -734,7 +763,7 @@ function isPanelVisible (): boolean {
 }
 
 function onWindowKeydown (event: KeyboardEvent) {
-  if (mediaPreview.value) return
+  if (event.defaultPrevented || mediaPreview.value || (event.target as HTMLElement)?.closest?.('.task-panel')) return
   if (event.key === 'Escape') {
     if (contextMenu.value) { closeContextMenu(); return }
     if (maximize.value) { closeMaximize(); return }
@@ -787,12 +816,26 @@ watch(allFolderNames, (names) => {
 })
 
 onDeactivated(closeMediaPreview)
-onBeforeUnmount(closeMediaPreview)
+onBeforeUnmount(() => {
+  closeMediaPreview()
+  if (!props.picker) emit('rememberPosition', {
+    folder: currentFolder.value, query: searchQuery.value, kind: mediaKind.value, scrollTop: scrollTop.value,
+  })
+})
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   window.addEventListener('click', closeContextMenu)
   measureViewport()
+  if (initialPosition) {
+    if (currentFolder.value !== null && !allFolderNames.value.includes(currentFolder.value)) currentFolder.value = null
+    else if (initialPosition.scrollTop) void nextTick(() => {
+      const viewport = viewportRef.value
+      if (!viewport) return
+      viewport.scrollTop = initialPosition.scrollTop
+      scrollTop.value = viewport.scrollTop
+    })
+  }
   if (viewportRef.value && typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => measureViewport())
     resizeObserver.observe(viewportRef.value)
@@ -811,8 +854,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="lib" :class="{ 'lib-picker': picker }">
-    <header class="lib-header">
+  <section class="lib" :class="picker ? 'lib-picker' : 'asset-browser'">
+    <header v-if="!picker" class="lib-header library-overview">
+      <h2>{{ label('素材库', 'Assets') }} <span>{{ counts.all }}</span></h2>
+      <div class="lib-actions">
+        <UiButton variant="ghost" size="icon" class="lib-refresh" :title="$t('launchpad.refresh')" :aria-label="$t('launchpad.refresh')" :disabled="loading" @click="emit('refresh')"><RefreshCw /></UiButton>
+        <UiButton variant="secondary" size="sm" class="lib-new-folder" @click="startCreateFolder"><FolderPlus />{{ $t('launchpad.newFolder') }}</UiButton>
+        <UiButton variant="default" size="sm" class="lib-import" @click="emit('importMedia')"><Upload />{{ label('导入素材', 'Import assets') }}</UiButton>
+      </div>
+    </header>
+    <header v-else class="lib-header">
       <div class="lib-title">
         <UiButton variant="secondary" size="sm" v-if="currentFolder !== null" class="lib-back" type="button" :title="$t('common.back')" @click="goRoot">←</UiButton>
         <span><UiIcon name="image" /> {{ media ? label('素材库', 'Assets') : $t('studioUi.imageLibrary') }}</span>
@@ -839,7 +890,7 @@ onUnmounted(() => {
 
     <!-- Breadcrumb -->
     <nav class="lib-breadcrumb">
-      <UiButton v-if="!picker || currentFolder !== null || isSearching" variant="secondary" :size="picker ? 'xs' : 'sm'"
+      <UiButton v-if="currentFolder !== null || (picker && isSearching)" variant="secondary" :size="picker ? 'xs' : 'sm'"
         class="lib-crumb"
         :class="{ active: currentFolder === null && !isSearching, 'drag-over': dragOverKey === '' }"
         type="button"
@@ -848,36 +899,47 @@ onUnmounted(() => {
         @dragleave="onFolderDragLeave('')"
         @drop.prevent="dropOnFolder(undefined)"
       ><UiIcon name="folder-open" /> {{ media ? label('全部素材', 'All assets') : $t('studioUi.allImages') }}</UiButton>
-      <template v-if="media && !referencePicker">
-        <UiButton v-for="filter in (['all', 'image', 'video', 'audio'] as const)" :key="filter" variant="ghost" :size="picker ? 'xs' : 'sm'" type="button"
-          :aria-pressed="mediaKind === filter" @click="setMediaKind(filter)">
-          {{ filter === 'all' ? label('全部', 'All') : filter === 'image' ? label('图片', 'Images') : filter === 'video' ? label('视频', 'Videos') : label('音频', 'Audio') }}
-        </UiButton>
-      </template>
-      <template v-if="isSearching">
+      <template v-if="isSearching && picker">
         <span class="lib-crumb-sep">/</span>
         <span class="lib-crumb-current">{{ $t('studioUi.searchResults') }}</span>
       </template>
-      <template v-else-if="currentFolder !== null">
+      <template v-else-if="currentFolder !== null && !isSearching">
         <span class="lib-crumb-sep">/</span>
         <span class="lib-crumb-current"><UiIcon name="folder" /> {{ currentFolder }} <span class="lib-crumb-count">{{ visibleAssetCount }}</span></span>
       </template>
+      <div v-if="media && !referencePicker" class="asset-filters">
+        <UiButton v-for="filter in (['all', 'image', 'video', 'audio'] as const)" :key="filter" variant="ghost" :size="picker ? 'xs' : 'sm'" type="button"
+          :data-kind="filter" :aria-pressed="mediaKind === filter" @click="setMediaKind(filter)">
+          {{ filter === 'all' ? label('全部', 'All') : filter === 'image' ? label('图片', 'Images') : filter === 'video' ? label('视频', 'Videos') : label('音频', 'Audio') }}
+          <small v-if="!picker">{{ counts[filter] }}</small>
+        </UiButton>
+      </div>
+      <div v-if="!picker" class="asset-tools">
+        <UiInput as-child variant="search" class="studio-search">
+          <input v-model="searchQuery" class="lib-search" type="search" :placeholder="label('搜索名称、提示词或标签', 'Name, prompt or tag')" :aria-label="label('搜索素材', 'Search assets')" @keydown.esc="searchQuery = ''" />
+        </UiInput>
+        <UiButton v-if="visibleEntries.length" variant="ghost" size="icon" class="lib-select-all"
+          :aria-pressed="allVisibleSelected" :title="allVisibleSelected ? $t('studioUi.cancelSelectAll') : label('全选当前图片', 'Select all images here')"
+          :aria-label="allVisibleSelected ? $t('studioUi.cancelSelectAll') : label('全选当前图片', 'Select all images here')" @click="toggleSelectAll">
+          <CheckSquare />
+        </UiButton>
+      </div>
     </nav>
 
     <!-- Selection quick actions: the context-menu operations surfaced as toolbar buttons -->
     <nav v-if="canSelectImages && selectedCount > 0" class="lib-selection-bar">
       <span class="lib-sel-label">{{ $t('studioUi.selectedCountLabel', { count: selectedCount }) }}</span>
-      <UiButton v-if="picker" variant="default" size="sm" class="lib-btn" type="button" @click="addSelectionToCanvas">
-        ＋ {{ addAssetLabel }}
+      <UiButton variant="default" size="sm" class="lib-btn lib-batch-add" type="button" @click="addSelectionToCanvas">
+        <Plus /> {{ addAssetLabel }}
       </UiButton>
       <UiButton variant="secondary" size="sm"
         class="lib-btn"
         type="button"
         :title="$t('studioUi.batchDownloadHint')"
         @click="downloadSelection"
-      >⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
+      ><Download /> {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
       <UiButton variant="destructive" size="sm" class="lib-btn lib-btn-danger" type="button" @click="deleteImages(menuIds)"><UiIcon name="trash" /> {{ $t('studioUi.deleteCount', { count: selectedCount }) }}</UiButton>
-      <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="clearSelection">✕ {{ $t('studioUi.cancelSelection') }}</UiButton>
+      <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="clearSelection"><X /> {{ $t('studioUi.cancelSelection') }}</UiButton>
     </nav>
 
     <div
@@ -964,6 +1026,7 @@ onUnmounted(() => {
               <video v-if="pc.cell.media.kind === 'video'" class="lib-thumb" :src="pc.cell.media.src" preload="metadata" muted playsinline aria-hidden="true" />
               <span v-else-if="pc.cell.media.kind === 'audio'" class="lib-audio-icon" aria-hidden="true"><UiIcon name="headphones" /></span>
               <img v-else class="lib-thumb" :src="pc.cell.media.src" alt="" loading="lazy" />
+              <span v-if="!picker" class="lib-badge">{{ pc.cell.media.kind === 'image' ? label('导入图片', 'Imported') : pc.cell.media.kind === 'video' ? label('视频', 'Video') : label('音频', 'Audio') }}</span>
               <span v-if="pc.cell.media.kind !== 'image'" class="lib-media-play" aria-hidden="true"><UiIcon name="play" /></span>
             </UiButton>
             <div class="lib-extra-footer">
@@ -978,6 +1041,7 @@ onUnmounted(() => {
                   <UiIcon :name="removingMediaId === pc.cell.media.id ? 'check' : 'trash'" />
                 </UiButton>
               </div>
+              <UiButton v-else variant="ghost" size="icon-sm" class="lib-project-action" :title="addAssetLabel" :aria-label="addAssetLabel + ' · ' + pc.cell.media.title" @click.stop="emit('useMedia', pc.cell.media!)"><Plus /></UiButton>
             </div>
           </div>
 
@@ -987,7 +1051,7 @@ onUnmounted(() => {
             class="lib-cell lib-card"
             :class="{ selected: selectedIds.has(pc.cell.entry!.id), dragging: draggingIds.includes(pc.cell.entry!.id) }"
             :style="cellStyle(pc)"
-            :draggable="picker"
+            draggable="true"
             :role="!picker || referencePicker ? 'button' : undefined"
             :tabindex="!picker || referencePicker ? 0 : undefined"
             :title="referencePicker ? $t('studioUi.loadParams') : undefined"
@@ -1009,15 +1073,18 @@ onUnmounted(() => {
             </UiButton>
             <UiButton v-if="canSelectImages" variant="secondary" size="sm"
               class="lib-check"
+              :aria-pressed="selectedIds.has(pc.cell.entry!.id)"
+              :aria-label="selectedIds.has(pc.cell.entry!.id) ? $t('studioUi.cancelSelection') : $t('studioUi.select')"
               :class="{ on: selectedIds.has(pc.cell.entry!.id) }"
               type="button"
               :title="selectedIds.has(pc.cell.entry!.id) ? $t('studioUi.cancelSelection') : $t('studioUi.select')"
               @click.stop="onCheckClick(pc.cell.entry!)"
               @dblclick.stop
-            >✓</UiButton>
+            ><Check v-if="selectedIds.has(pc.cell.entry!.id)" /></UiButton>
             <div class="lib-card-caption">
               <span v-if="pc.cell.entry!.tags?.length" class="lib-card-tags">{{ pc.cell.entry!.tags!.join(' · ') }}</span>
-              <span v-else>{{ pc.cell.entry!.prompt || $t('studioUi.noPrompt') }}</span>
+              <span v-else :title="pc.cell.entry!.prompt">{{ pc.cell.entry!.prompt || $t('studioUi.noPrompt') }}</span>
+              <UiButton v-if="!picker" variant="ghost" size="icon-sm" class="lib-project-action" :title="addAssetLabel" :aria-label="addAssetLabel + ' · ' + pc.cell.entry!.prompt" @click.stop="emit('sendImages', [pc.cell.entry!])"><Plus /></UiButton>
             </div>
           </div>
         </template>
@@ -1032,7 +1099,21 @@ onUnmounted(() => {
 
       <!-- Empty state -->
       <div v-if="gridCells.length === 0" class="lib-empty">
-        <template v-if="media && (mediaKind !== 'all' || isSearching)">
+        <template v-if="!picker && !loading">
+          <div class="library-symbol"><SearchX v-if="isSearching" /><Images v-else /></div>
+          <p>{{ isSearching ? label('没有找到匹配的素材', 'No matching assets') : currentFolder ? $t('studioUi.folderEmptyTitle') : label('这里还没有素材', 'No assets yet') }}</p>
+          <span>{{ isSearching ? label('尝试其他关键词或类型。', 'Try another term or type.') : currentFolder ? $t('studioUi.folderEmptyHint') : label('导入图片、视频或音频，生成的作品也会保存在这里。', 'Import images, videos or audio. Your generations will also appear here.') }}</span>
+          <div class="lib-actions">
+            <UiButton v-if="isSearching" size="sm" variant="secondary" @click="goRoot(); setMediaKind('all')">{{ label('清空筛选', 'Clear filters') }}</UiButton>
+            <UiButton v-else-if="currentFolder" size="sm" variant="secondary" @click="goRoot">{{ label('全部素材', 'All assets') }}</UiButton>
+            <template v-else>
+              <UiButton size="sm" variant="secondary" @click="emit('importMedia')"><Upload />{{ label('导入素材', 'Import assets') }}</UiButton>
+              <UiButton size="sm" variant="default" class="lib-to-quick" @click="emit('quick', mediaKind === 'all' ? 'image' : mediaKind)"><Sparkles />{{ label('快速生成', 'Quick Generate') }}</UiButton>
+            </template>
+          </div>
+        </template>
+        <template v-else-if="loading"><p>{{ label('正在加载素材…', 'Loading assets…') }}</p></template>
+        <template v-else-if="media && (mediaKind !== 'all' || isSearching)">
           <p>{{ label('没有符合条件的素材', 'No matching assets') }}</p>
         </template>
         <template v-else-if="props.entries.length === 0 && !media?.length">
@@ -1054,7 +1135,7 @@ onUnmounted(() => {
     <Teleport to="body">
       <UiFloatingSurface v-if="contextMenu && (picker || contextMenu.kind === 'folder')"><div
 
-        class="lib-menu"
+        class="lib-menu studio-portal"
         :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
         @click.stop
         @contextmenu.prevent
@@ -1074,7 +1155,7 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('addToCanvas', menuSingleEntry!); closeContextMenu()">＋ {{ addAssetLabel }}</UiButton>
           <UiButton variant="ghost" size="row" v-if="menuSingleEntry && !referencePicker" class="lib-menu-item" type="button" @click="emit('useAsInput', menuSingleEntry!); closeContextMenu()">⇲ {{ $t('studioUi.useAsInput') }}</UiButton>
           <UiButton variant="ghost" size="row" v-if="menuSingleEntry" class="lib-menu-item" type="button" @click="emit('saveToFile', menuSingleEntry!); closeContextMenu()">⤓ {{ $t('studioUi.saveToFile') }}</UiButton>
-          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" :title="$t('studioUi.batchDownloadHint')" @click="downloadSelection">⤓ {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
+          <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" :title="$t('studioUi.batchDownloadHint')" @click="downloadSelection"><Download /> {{ $t('studioUi.downloadCount', { count: selectedCount }) }}</UiButton>
           <div class="lib-menu-divider"></div>
           <UiButton variant="destructive" size="row" class="lib-menu-item danger" type="button" @click="deleteImages(menuIds)"><UiIcon name="trash" /> {{ selectedCount > 1 ? $t('studioUi.deleteCount', { count: selectedCount }) : $t('common.delete') }}</UiButton>
         </template>
@@ -1099,7 +1180,7 @@ onUnmounted(() => {
 
     <!-- Lightbox -->
     <Teleport to="body">
-      <UiDialogFrame :escape-dismiss="false" :open="Boolean(lightbox)" @close="closeLightbox"><template #title v-if="lightbox">WorldBase</template><div v-if="lightbox" class="lib-lightbox-overlay" @click.self="closeLightbox">
+      <UiDialogFrame :escape-dismiss="false" :open="Boolean(lightbox)" @close="closeLightbox"><template #title v-if="lightbox">{{ $t('studioUi.imageDetails') }}</template><div v-if="lightbox" class="lib-lightbox-overlay studio-portal" @click.self="closeLightbox">
         <UiDialogSurface><div class="lib-lightbox" @click.stop>
           <header class="lib-lightbox-header">
             <div class="lib-lightbox-heading">
@@ -1185,7 +1266,13 @@ onUnmounted(() => {
                   <img v-for="(src, i) in lightboxSources" :key="i" :src="src" class="lib-source-thumb" alt="" />
                 </div>
               </div>
-              <div v-if="picker" class="lib-lightbox-actions">
+              <div v-if="!picker" class="lib-lightbox-actions">
+                <UiButton variant="default" size="sm" class="lib-send-project" @click="emit('sendImages', [lightbox!]); closeLightbox()"><Plus />{{ addAssetLabel }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-reference" @click="emit('quickReference', lightbox!); closeLightbox()"><ImagePlus />{{ label('用作参考图', 'Use as reference') }}</UiButton>
+                <UiButton variant="secondary" size="sm" class="lib-reuse" @click="emit('load', lightbox!); closeLightbox()"><Sparkles />{{ $t('studioUi.loadParams') }}</UiButton>
+                <UiButton variant="secondary" size="sm" @click="emit('saveToFile', lightbox!)"><Download />{{ $t('studioUi.saveToFile') }}</UiButton>
+              </div>
+              <div v-else class="lib-lightbox-actions">
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('regenerate', lightbox!); closeLightbox()">↻ {{ $t('studioUi.regenerate') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('load', lightbox!); closeLightbox()"><UiIcon name="pencil" /> {{ $t('studioUi.loadParams') }}</UiButton>
                 <UiButton variant="secondary" size="sm" class="lib-btn" type="button" @click="emit('addToCanvas', lightbox!); closeLightbox()">＋ {{ addAssetLabel }}</UiButton>
@@ -1201,7 +1288,7 @@ onUnmounted(() => {
     <Teleport to="body">
       <UiDialogFrame :open="Boolean(mediaPreview)" @close="closeMediaPreview">
         <template #title>{{ mediaPreview?.title }}</template>
-        <div v-if="mediaPreview" class="lib-lightbox-overlay" @click.self="closeMediaPreview">
+        <div v-if="mediaPreview" class="lib-lightbox-overlay studio-portal" @click.self="closeMediaPreview">
           <UiDialogSurface>
             <div class="lib-lightbox lib-media-lightbox" :class="{ 'lib-audio-lightbox': mediaPreview.kind === 'audio' }">
               <header class="lib-lightbox-header">
@@ -1224,6 +1311,12 @@ onUnmounted(() => {
                   <audio ref="mediaPreviewPlayer" :src="mediaPreview.src" :aria-label="mediaPreview.title" controls preload="metadata" @loadedmetadata="setMediaPreviewDetails" @error="mediaPreviewError = true" />
                 </div>
                 <img v-else :src="mediaPreview.src" :alt="mediaPreview.title" @error="mediaPreviewError = true" />
+              </div>
+              <div v-if="!picker" class="lib-media-commands">
+                <UiButton v-if="mediaPreview.origin === 'imported'" variant="ghost" size="sm" class="lib-media-remove"
+                  @click="removePreview(mediaPreview)"><UiIcon name="trash" />{{ $t('common.delete') }}</UiButton>
+                <UiButton v-if="mediaPreview.kind === 'image'" variant="secondary" size="sm" class="lib-reference" @click="emit('quickReference', mediaPreview!); closeMediaPreview()"><ImagePlus />{{ label('用作参考图', 'Use as reference') }}</UiButton>
+                <UiButton variant="default" size="sm" class="lib-send-project" @click="emit('useMedia', mediaPreview!); closeMediaPreview()"><Plus />{{ addAssetLabel }}</UiButton>
               </div>
             </div>
           </UiDialogSurface>
@@ -1352,8 +1445,8 @@ onUnmounted(() => {
 /*
  * Virtualized grid. The viewport scrolls; the sizer is a full-height spacer whose
  * children are absolutely positioned, so only the windowed cells (≈ a screenful +
- * overscan) ever exist in the DOM regardless of library size. Each cell is an exact
- * square laid out by JS — no CSS grid, so positions never drift across rows.
+ * overscan) ever exist in the DOM regardless of library size. Each cell is
+ * positioned by JS — no CSS grid, so positions never drift across rows.
  */
 .lib-grid-viewport {
   position: relative;
@@ -1788,6 +1881,74 @@ onUnmounted(() => {
 .lib-media-error { margin: 0; color: var(--ui-muted); text-align: center; }
 .lib-audio-player { display: grid; width: 100%; justify-items: center; gap: 16px; padding-block: 12px; }
 .lib-audio-player audio { width: 100%; }
+
+
+/* The full library has room for landscape previews and a distinct caption.
+   The embedded picker keeps its smaller square grid and compact controls. */
+.asset-browser { container: assets / inline-size; gap: 18px; }
+.library-overview h2 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 21px; font-weight: 620; letter-spacing: -.025em; }
+.library-overview h2 span { color: var(--ui-muted); font-size: 14px; font-weight: 450; }
+.library-overview button { height: 34px; gap: 7px; }
+.asset-filters, .asset-tools { display: flex; gap: 5px; align-items: center; min-width: 0; flex-wrap: wrap; }
+.asset-browser .lib-breadcrumb { gap: 10px; }
+.asset-browser .asset-filters button, .asset-browser .lib-select-all { background: transparent; color: var(--ui-muted); gap: 7px; font-weight: 500; height: 32px; }
+.asset-browser .asset-filters button:hover, .asset-browser .lib-select-all:hover { background: var(--ui-hover); color: var(--ui-ink); }
+.asset-browser .lib-breadcrumb [aria-pressed=true] { background: var(--studio-selection); color: var(--ui-accent-ink); font-weight: 600; }
+.asset-filters small { font-size: 11px; font-weight: 450; font-variant-numeric: tabular-nums; }
+.asset-browser .lib-crumb-current { max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-tools { margin-left: auto; flex-wrap: nowrap; }
+.asset-tools .studio-search { width: clamp(210px, 24cqw, 320px); }
+.asset-tools .lib-search { width: 100%; min-width: 0; }
+.asset-browser .lib-empty { min-height: 82%; justify-content: center; color: var(--ui-muted); gap: 10px; }
+.asset-browser .lib-empty p { font-size: 17px; font-weight: 600; color: var(--ui-ink); }
+.asset-browser .lib-empty span { font-size: 13px; }
+.asset-browser .lib-empty .lib-actions { margin-top: 10px; justify-content: center; }
+.library-symbol { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 10px; border-radius: 18px; color: var(--ui-accent-ink); background: var(--studio-selection); }
+.library-symbol svg { width: 30px; height: 30px; stroke-width: 1.5; }
+.asset-browser .lib-grid-viewport { padding-bottom: 24px; }
+.asset-browser .lib-cell { border: 1px solid var(--ui-stroke); border-radius: 12px; background: var(--ui-surface); }
+.asset-browser .lib-cell:hover { border-color: var(--app-border-strong); box-shadow: 0 3px 12px #141b3512; transform: none; }
+.asset-browser .lib-cell:focus-visible, .asset-browser .lib-card.selected, .asset-browser .lib-folder-card:is(.editing,.drag-over) { border-color: var(--ui-accent-ink); outline: 1px solid var(--ui-accent-ink); outline-offset: -2px; }
+.asset-browser .lib-folder-cover { height: calc(100% - 40px); background: var(--ui-content-inset); padding: 12px; gap: 4px; grid-template: repeat(2, minmax(0, 1fr)) / repeat(2,minmax(0,1fr)); }
+.asset-browser .lib-folder-cover img { min-width: 0; min-height: 0; }
+.asset-browser .lib-folder-cover img:first-child:nth-last-child(-n+3) { grid-row: 1 / -1; }
+.asset-browser .lib-folder-cover img:first-child:nth-last-child(2) + img { grid-row: 1 / -1; }
+.asset-browser .lib-folder-cover img:first-child:nth-last-child(1) { grid-column: 1 / -1; }
+.asset-browser .lib-folder-cover-empty { color: var(--ui-accent-ink); opacity: 1; }
+.asset-browser .lib-folder-cover-empty :deep(svg), .asset-browser .lib-audio-icon :deep(svg) { width: 34px; height: 34px; stroke-width: 1.5; }
+.asset-browser .lib-card > .lib-thumb { height: calc(100% - 40px); }
+.asset-browser .lib-badge { top: 9px; left: 9px; border-radius: 5px; background: #0b1024a8; backdrop-filter: blur(10px); font-size: 11px; }
+.asset-browser .lib-folder-badge { display: none; }
+.asset-browser :is(.lib-extra-footer, .lib-card-caption, .lib-folder-meta) { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 40px; padding: 4px 7px 4px 12px; color: var(--ui-ink); background: var(--ui-surface); font-size: 13px; font-weight: 500; }
+.asset-browser .lib-card-caption span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.asset-browser :is(.lib-folder-name,.lib-card-tags) { color: var(--ui-ink); font-size: 13px; }
+.asset-browser .lib-folder-num { color: var(--ui-muted); background: var(--ui-field); }
+.asset-browser .lib-project-action { flex: none; color: var(--ui-muted); height: 27px; width: 27px; }
+.asset-browser .lib-project-action:hover { color: var(--ui-accent-ink); background: var(--studio-selection); }
+.lib-extra-preview[data-slot=button] { border: 0; padding: 0; background: var(--ui-field); cursor: pointer; }
+.lib-check[data-slot=button] { width: 20px; height: 20px; padding: 0; border-radius: 6px; background: #15182942; border: 1.5px solid #fffe; box-shadow: 0 0 3px #0004; color: #fff; }
+.lib-check[data-slot=button]:hover { background: #15182985; }
+.lib-check.on[data-slot=button] { background: var(--ui-primary); color: var(--app-on-accent); }
+.lib-check[data-slot=button] :deep(svg) { width: 13px; height: 13px; stroke-width: 2.7; }
+.asset-browser .lib-check { top: 9px; right: 9px; }
+.lib-media-commands { display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--ui-stroke); }
+.lib-media-remove { margin-right: auto; color: var(--app-danger); }
+.lib-lightbox { border-radius: 15px; background: var(--ui-surface); box-shadow: var(--ui-shadow-floating); }
+.lib-lightbox .lib-lightbox-actions { gap: 9px; padding-top: 14px; border-top: 1px solid var(--ui-stroke); }
+.lib-lightbox-overlay::before { background: var(--studio-scrim); backdrop-filter: blur(6px); }
+.lib-lightbox-overlay { align-items: center; }
+@container assets (max-width: 680px) {
+  .asset-tools { flex: 1 1 100%; }
+  .asset-tools .studio-search { flex: 1; }
+  .asset-browser .lib-breadcrumb { gap: 8px; }
+  .asset-browser .asset-filters button { padding-inline: 8px; }
+  .library-overview h2 { font-size: 18px; }
+}
+@container assets (max-width: 435px) {
+  .asset-filters small { display: none; }
+  .library-overview .lib-actions { gap: 4px; }
+  .library-overview button { padding-inline: 7px; }
+}
 
 @media (max-width: 980px) {
   .lib-lightbox-body { grid-template-columns: minmax(0, 1fr); overflow: auto; }

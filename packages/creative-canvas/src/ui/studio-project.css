@@ -1,0 +1,99 @@
+/* The editor, home and portals all inherit the application's accent.
+   Keep the viewport tokens in hex so both 2D and WebGL renderers can read them. */
+:root:not([data-theme='light']) :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  color-scheme: dark;
+  --ui-canvas: #111214;
+  --ui-content-surface: #191a1e;
+  --ui-content-inset: #202125;
+  --ui-surface: #191a1e;
+  --ui-floating: #202125;
+  --ui-composer: #1f2024;
+  --ui-field: #24262b;
+  --ui-field-hover: #2c2e34;
+  --ui-hover: #292b30;
+  --ui-stroke: #313339;
+  --ui-check-border: #757984;
+  --ui-ink: #f1f2f4;
+  --ui-muted: #a0a4ae;
+  --ui-shadow-floating: 0 10px 32px #0005, 0 2px 8px #0003;
+  --app-danger: #ff9084;
+  --app-border-strong: #41434b;
+  --cc-edge: #61646e;
+  --cc-outline: #34363d;
+  --studio-header: #16171a;
+  --studio-matte: #0b0c0e;
+  --studio-tick: #50525a;
+  --studio-scrim: #060709c9;
+  --studio-warning: #f3b472;
+}
+:root[data-theme='light'] :is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  color-scheme: light;
+  --ui-canvas: #f7f8fa;
+  --ui-content-surface: #fff;
+  --ui-content-inset: #ebedf3;
+  --ui-surface: #fff;
+  --ui-floating: #fff;
+  --ui-composer: #fff;
+  --ui-field: #eff1f5;
+  --ui-field-hover: #e6e9f0;
+  --ui-hover: #edeff5;
+  --ui-stroke: #dfe2e9;
+  --ui-check-border: #868e9b;
+  --ui-ink: #1c1e26;
+  --ui-muted: #606674;
+  --ui-shadow-floating: 0 8px 28px #23283b14, 0 2px 6px #23283b08;
+  --app-danger: #bc343e;
+  --app-border-strong: #c7ccd7;
+  --cc-edge: #9199aa;
+  --cc-outline: #d6dae3;
+  --studio-header: #fff;
+  --studio-matte: #e8ebf1;
+  --studio-tick: #b2b8c4;
+  --studio-scrim: #29314847;
+  --studio-warning: #975507;
+}
+:is(.canvas-workbench, .studio-home-portal, .studio-portal, .director-dialog, .director-modal-overlay) {
+  --studio-accent-border: color-mix(in srgb, var(--ui-accent-ink) 45%, transparent);
+  --studio-selection: color-mix(in srgb, var(--ui-accent-ink) 12%, var(--ui-surface));
+  --studio-track: color-mix(in srgb, var(--ui-accent-ink) 21%, var(--ui-surface));
+  --ui-radius-sm: 6px;
+  --ui-radius-control: 8px;
+  --ui-radius-card: 12px;
+  --ui-radius-panel: 12px;
+  --ui-danger: var(--app-danger);
+  --app-accent-soft: color-mix(in srgb, var(--ui-accent-ink) 11%, transparent);
+  --app-text: var(--ui-ink);
+  --app-text-strong: var(--ui-ink);
+  --app-text-muted: var(--ui-muted);
+  --app-border: var(--ui-stroke);
+  --app-panel-strong: var(--ui-floating);
+  --app-panel: var(--ui-surface);
+  --app-main-surface: var(--ui-canvas);
+  --primary-foreground: var(--app-on-accent);
+  --primary: var(--ui-primary);
+  --foreground: var(--ui-ink);
+  --muted-foreground: var(--ui-muted);
+  --studio-mono: ui-monospace, 'SF Mono', monospace;
+  color: var(--ui-ink);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  accent-color: var(--ui-primary);
+}
+:is(.project-workspace, .director-dialog) [data-slot=button][data-variant=default] {
+  background: var(--ui-primary);
+  color: var(--app-on-accent);
+  font-weight: 600;
+}
+:is(.project-workspace, .director-dialog) [data-slot=button][data-variant=default]:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-primary) 90%, white); }
+:is(.project-workspace, .director-dialog) :is(button, input, textarea, a):focus-visible {
+  outline: 1px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+:is(.project-workspace, .director-dialog) :is(button, input, textarea, a, select) { -webkit-app-region: no-drag; }
+:is(.project-workspace, .director-dialog) :is(input:not([type=range]), textarea, [data-native-select-trigger]):not([type=checkbox]) { font-size: 13px; }
+:is(.project-workspace, .director-dialog) :is(input, textarea)::placeholder { color: var(--ui-muted); }
+:is(.project-workspace, .director-dialog) [data-slot=button] > svg { stroke-width: 1.75; }
+@media (prefers-reduced-motion: no-preference) {
+  .project-workspace :is(.story-body, .shot-form, .canvas-reel, .canvas-empty) { animation: studio-appear .16s ease-out; }
+  @keyframes studio-appear { from { opacity: .5; transform: translateY(3px); } }
+}

@@ -1,4 +1,4 @@
-import type { VideoGenerationAdapter } from './generation-models.js'
+import { isHappyWanModel, type VideoModelAdapter } from './generation-models.ts'
 
 export const CREATIVE_CANVAS_VIDEO_SCHEME = 'creative-video'
 export const QUICK_MEDIA_PROJECT_ID = 'quick'
@@ -36,6 +36,7 @@ export function seedanceVariant (model: string): string {
 }
 
 export function maxVideoReferenceImages (model: string): number {
+  if (isHappyWanModel(model)) return MAX_VIDEO_REFERENCE_IMAGES
   const variant = seedanceVariant(model)
   if (/^2-5-flash(?:-|$)/.test(variant)) return 10
   if (/^2-5(?:-|$)/.test(variant)) return 30
@@ -49,8 +50,8 @@ export function maxVideoReferenceVideos (model: string): number {
   return 3
 }
 
-export function maxVideoDuration (model: string, adapter?: VideoGenerationAdapter): number {
-  if (adapter === 'new-api') return VIDEO_MAX_DURATION
+export function maxVideoDuration (model: string, adapter?: VideoModelAdapter): number {
+  if (adapter === 'new-api' || adapter === 'maaswan-happywan') return VIDEO_MAX_DURATION
   if (adapter === 'openai-compatible') return OPENAI_VIDEO_DURATIONS[2]
   const variant = seedanceVariant(model)
   if (/^2-5(?:-|$)/.test(variant)) return VIDEO_MAX_DURATION
@@ -67,9 +68,18 @@ export function videoModelIssue (model: string, options: Partial<CanvasVideoSett
   referenceImageCount?: number
   referenceVideoCount?: number
   supportsVideoReferenceInput?: boolean
-  videoAdapter?: VideoGenerationAdapter
+  videoAdapter?: VideoModelAdapter
 }): string | undefined {
   const { mode, duration, referenceTaskType, ratio, resolution, seed, generateAudio, hasLastFrame, referenceImageCount, referenceVideoCount, supportsVideoReferenceInput: supportsVideos, videoAdapter } = options
+  if (videoAdapter === 'maaswan-happywan') {
+    if (mode === 'video-references' || referenceVideoCount || referenceTaskType) return 'MaaSWan HappyWan does not support video references.'
+    if (seed !== undefined) return 'MaaSWan HappyWan does not support specifying a seed.'
+    if (duration !== undefined && (!Number.isInteger(duration) || duration < VIDEO_MIN_DURATION || duration > VIDEO_MAX_DURATION)) {
+      return `Choose a fixed duration from ${VIDEO_MIN_DURATION} to ${VIDEO_MAX_DURATION} seconds.`
+    }
+    if ((referenceImageCount ?? 0) > MAX_VIDEO_REFERENCE_IMAGES) return `Choose up to ${MAX_VIDEO_REFERENCE_IMAGES} reference images.`
+    return
+  }
   if (videoAdapter === 'new-api' || videoAdapter === 'openai-compatible') {
     if (mode === 'references' || mode === 'video-references' || hasLastFrame || referenceTaskType) {
       return 'This video API supports text or a single first-frame image. Choose Ark for additional frames or references.'
