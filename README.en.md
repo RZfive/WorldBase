@@ -1,153 +1,183 @@
-# 🌍 WorldBase
+<h1 align="center">
+  <img src="apps/electron/public/icon.png" width="44" alt="" align="center" />
+  WorldBase
+</h1>
 
 <div align="center">
 
-[![License](https://img.shields.io/github/license/RZfive/WorldBase)](LICENSE) [![Release](https://img.shields.io/github/v/release/RZfive/WorldBase)](https://github.com/RZfive/WorldBase/releases) [![Stars](https://img.shields.io/github/stars/RZfive/WorldBase?style=social)](https://github.com/RZfive/WorldBase/stargazers) [![Ask DeepWiki](https://img.shields.io/badge/Ask_DeepWiki-RZfive%2FWorldBase-blue)](https://deepwiki.com/RZfive/WorldBase)
+[简体中文](README.md) · **English**
 
-![Rust](https://img.shields.io/badge/Rust-1.80%2B-DEA584?logo=rust&logoColor=white) ![Electron](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white) ![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white) ![Flutter](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)
+**An open-source AI workspace. Choose your model and keep your projects local.**<br>
+Build a working app from a prompt, check a spreadsheet, schedule a weekly report or cut a short film.
+
+[![Apache-2.0 license](https://img.shields.io/github/license/RZfive/WorldBase)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/RZfive/WorldBase)](https://github.com/RZfive/WorldBase/releases)
+[![Contributors](https://img.shields.io/github/contributors/RZfive/WorldBase)](https://github.com/RZfive/WorldBase/graphs/contributors)
+[![GitHub Stars](https://img.shields.io/github/stars/RZfive/WorldBase?style=social)](https://github.com/RZfive/WorldBase)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask_DeepWiki-RZfive%2FWorldBase-blue)](https://deepwiki.com/RZfive/WorldBase)
+
+[![Rust stable](https://img.shields.io/badge/Rust-stable-DEA584?logo=rust&logoColor=white)](harness-rs/)
+[![Electron desktop](https://img.shields.io/badge/Electron-Desktop-47848F?logo=electron&logoColor=white)](apps/electron/)
+[![Vue 3](https://img.shields.io/badge/Vue-3-4FC08D?logo=vuedotjs&logoColor=white)](apps/electron/src/renderer/)
+[![Flutter mobile](https://img.shields.io/badge/Flutter-Mobile-02569B?logo=flutter&logoColor=white)](apps/mobile/)
+
+[Quick start](#getting-started) · [Demo](https://worldbase.world/en#features) · [Studio](#make-a-short-film-with-worldbase) · [Build](#run-from-source) · [Contribute](#get-involved)
+
+![WorldBase running a packing list beside the chat that requested it. Four of nine items are packed.](docs/assets/readme/en-workspace.webp)
+
+<sub>Desktop v1.7.12 · Sample data · Check off items and track packing progress right beside the chat.</sub>
 
 </div>
-
-**English** | [简体中文](README.md)
-
-AI-powered project generator and manager. Describe what you want in natural language and WorldBase builds a complete, runnable web app — then keeps managing it: the agent can read and write your project's code directly, call its APIs to verify changes, and query its database for analysis.
-
-<div align="center">
-  <img src="docs/assets/demo.gif" width="880" alt="WorldBase demo: chat with the agent to build and manage apps" />
-</div>
-
-## Why WorldBase
-
-Most agent products compete on cloud-side capability ceilings. WorldBase takes a different position: a **personalized, personal, general-purpose agent** — deliberately not chasing the route of cloud products like Codex or WorkBuddy.
-
-- **General-purpose, not just coding** — generate apps, edit code, verify changes via APIs, query databases for analysis: the agent works with your whole project, and writing code is only one part of the job
-- **Fully local data** — sessions, memory, child-project code, and databases all live in local SQLite you can inspect, back up, or delete at any time; your data only goes to the model API you configure — point it at a local OpenAI-compatible endpoint and nothing ever leaves your machine
-- **Personalization that compounds** — memory and the user model accumulate around you, so the agent knows your projects and habits better the longer you use it
-- **Trust through verifiability** — desktop, mobile, and CLI all run on your machine with no cloud service required beyond the model API; trust comes from holding your own data, not from promises
-
-## Highlights
-
-- 🗣️ **Chat-driven development** — describe the app, get a full front-end / full-stack web project
-- ✏️ **Direct code editing** — the agent reads and writes any file in child projects; changes take effect immediately
-- 🔌 **API self-verification** — the agent calls the running project's APIs to verify its own changes
-- 📊 **Data analysis** — query child-project databases directly for stats and trends
-- ⚙️ **Process management** — automatic start/stop and port allocation for child projects
-- 🌐 **LAN access** — built-in LAN server exposes every project on your local network
-- 🤝 **Online groups** — discover WorldBase peers on the LAN, chat and transfer files, add your own agents, and delegate cross-user work only after the agent owner approves
-- 📱 **Three clients, one core** — Electron desktop (Windows/macOS/Linux), Flutter mobile (Android/iOS/macOS), and a Rust CLI, all driven by the same Rust agent harness
-
-## Architecture
-
-A monorepo of three independent workspaces. Rust is the reusable agent-loop core:
-
-```
-apps/electron/    Desktop: Electron + Vue 3 UI and host services; Rust harness as the default backend
-harness-rs/       Core: providers, tool orchestration, sessions/memory, group collaboration, MCP,
-                  document parsing, scheduler, and the cross-client protocol crate
-apps/mobile/      Mobile: Flutter app running the Rust harness in-process via FFI
-```
-
-- The Rust workspace owns the agent loop: provider adapters, streaming, tool-call cycle, permissions and plans, cancellation/resume, sub-agents and group orchestration, and the cross-client protocol.
-- Electron owns the desktop host: windows, IPC, child-project runtime and LAN serving, page automation, native integrations.
-- Mobile needs no external services: the harness starts in-process via FFI and the UI talks to it over an authenticated loopback WebSocket.
-
-Full details in [HARNESS.md](HARNESS.md) and [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md).
 
 ## Getting Started
 
-Requirements: Node.js + pnpm 10, Rust ≥ 1.80 (via rustup), and Flutter ≥ 3.41 for the mobile app.
+Under **Assets** on [GitHub Releases](https://github.com/RZfive/WorldBase/releases), choose the installer for Windows, macOS (Apple silicon), Linux or Android ARM64.
 
-### Desktop
+> **No API key yet?** Open **Studio → Projects → Moonlit Passage → Use template**. Drag *Looking back* to the front to see how a different opening changes the story. The template includes a first frame and three editable shot drafts. Opening it makes no model calls.
 
-```bash
-pnpm --dir apps/electron install
-pnpm --dir apps/electron electron:dev
+### Build a packing list that remembers your progress
+
+1. **Connect your model.** Choose **Start with DeepSeek** or **Other providers** on the welcome screen, or go to **Settings → Model Providers**. Enter your provider’s API key, select a chat model that supports tool calls and save. Your provider may charge for usage.
+2. **Paste this task into a new chat.** Choose **Strict** to review sensitive actions before approving them.
+
+```text
+Build a weekend hiking checklist app.
+Start with three items per group
+(essentials, gear and electronics).
+Let me add items and check them off.
+Show packing progress at the top.
+Save locally and launch a preview.
 ```
 
-The main process uses the runtime-builtin `node:sqlite` — no native module build required. A mock provider works out of the box; set `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` for real models. On Windows, if packaging a child project triggers a symlink permission error, the build automatically requests elevation.
+Check off two items and refresh the preview to see if they stay checked. Then ask **“Add a toggle to show only what’s left to pack. Keep my checkmarks.”** To come back later, right-click the project in **Launchpad** and choose **Continue optimizing**.
 
-### CLI
+<details>
+<summary>Got code but no running app?</summary>
 
-```bash
-cd harness-rs
-cargo build --release
+Check that your model supports tool calls and look for pending approvals in the chat. Then ask in the same conversation, “Save the list as a local project, start it and open the preview. If it fails to start, check the logs.”
 
-export ANTHROPIC_API_KEY=sk-ant-...
-cargo run --bin worldbase -- chat "analyze this project's structure"
-```
+</details>
 
-### Mobile
+## Make a short film with WorldBase
 
-```bash
-pnpm run dev:macos      # macOS
-pnpm run dev:android    # Android (starts an emulator automatically)
-pnpm run dev:ios        # iOS simulator
-```
+In *Above the Clouds*, a little robot crosses a valley to catch the sunset from a ridge. Use the same workspace to plan the shots, cut the footage, check the budget and keep track of pickups.
 
-Each script cross-compiles the Rust harness, deploys the artifacts, boots the device, and runs `flutter run`. Android needs Android Studio (SDK API 35/36 + a modern NDK) plus `rustup target add aarch64-linux-android`; iOS needs Xcode with a simulator runtime plus `rustup target add aarch64-apple-ios-sim`. Environment variables for AVD/SDK/NDK selection are documented in [HARNESS.md](HARNESS.md).
+| Plan three shots on the canvas | Try a different cut |
+| :--- | :--- |
+| [![Character and valley references linked to three shots on the canvas](docs/assets/readme/en-canvas.webp)](docs/assets/readme/en-canvas.webp) | [![Previewing the robot running across a hillside in the timeline editor](docs/assets/readme/en-cut.webp)](docs/assets/readme/en-cut.webp) |
+| Connect character and location references to each shot. Position the camera and lights in the 3D director view, then use that angle as your first frame. | Import your own clips, reorder and trim them, add music and play through the sequence before exporting to WebM. |
 
-## Testing
+| Check costs against the spreadsheet | Schedule a Friday production report |
+| :--- | :--- |
+| [![Spending by category alongside the original Excel budget](docs/assets/readme/en-document.webp)](docs/assets/readme/en-document.webp) | [![A weekly production report opened from the automation run history](docs/assets/readme/en-automation.webp)](docs/assets/readme/en-automation.webp) |
+| Attach the [sample film budget](docs/assets/readme/film-budget.xlsx?raw=true) to a chat. Ask “Which two items went over budget? How much is left overall?” Check cells `C4:D5`. | In **Automate**, create a weekly task. Point it to your shoot notes and ask for completed shots, pickups and next week’s plan. Try **Run now** first. Keep WorldBase running for scheduled tasks. |
 
-```bash
-pnpm run test:rust        # full Rust workspace tests
-pnpm run harness:check    # main gate: Rust fmt/tests + Electron typecheck/tests
-pnpm run test:flutter     # mobile host dylib + full Flutter test suite
-pnpm run test:e2e:macos   # end-to-end GUI test on macOS
-```
+<details>
+<summary>Check your budget results</summary>
 
-## Environment Variables
+Lens rental and lighting each ran ¥150 over budget. The ¥300 equipment overrun was offset by savings of ¥600 on locations and ¥240 on travel. The shoot cost ¥5,460 out of ¥6,000, leaving **¥540**.
 
-| Variable | Description | Default |
-| --- | --- | --- |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Model API keys | built-in mock when unset |
-| `OPENAI_BASE_URL` | OpenAI-compatible endpoint | `https://api.openai.com/v1` |
-| `OPENAI_MODEL` | Model name | `gpt-4o` |
+</details>
 
-## Tech Stack
+[Studio guide (中文)](packages/creative-canvas/README.md) · [Supported document edits (中文)](docs/office-workbench-iteration.md) · [More examples and prompts](https://worldbase.world/en/use-cases/ai-project-workflow)
 
-| Layer | Technology |
+## Bring an agent into your existing work
+
+| What you want to do | How to do it in WorldBase |
 | --- | --- |
-| Desktop shell | Electron (main process shipped as V8 bytecode) |
-| UI | Vue 3 + Vite |
-| Agent core | Rust (tokio / axum / rusqlite) |
-| Mobile | Flutter + dart:ffi |
-| Database | SQLite (`node:sqlite` / bundled rusqlite, FTS5) |
-| Models | Anthropic / OpenAI-compatible APIs (function calling) |
+| Get oriented in a codebase | Open a local folder and ask the agent to map the project, edit code and run tests. For apps managed by WorldBase, it can also call live APIs, query the app database and inspect processes and logs. |
+| Try an app on your phone | Right-click a running app in the Dock and choose **LAN access**. Scan the QR code on a phone connected to the same network. To move a project to another computer, export a `.twapp` from Launchpad. |
+| Revise a document | Select a Word paragraph or text on a PowerPoint slide and ask AI to tighten it. Use **Review changes** to compare the draft with the original, then save a copy. In PDFs, quote selections, highlight text and add notes. |
+| Repeat a browser task | Let the agent read pages, click and fill forms in the built-in browser. Save repeatable steps as a Skill and connect tools and data sources through MCP. |
+| Set up a personal editor | In **Settings → Agent Workspace**, create an editing agent and choose its model, skills, tools and memory scope. Review, pin or delete entries in **Settings → Memory**. |
+| Collaborate with teammates and agents | Chat and share files in [LAN groups](docs/lan-online-groups.md). Invite local installations of Codex CLI, Claude Code or OpenCode. Use `@name` to delegate to a teammate’s agent. The owner approves the request before it runs. |
 
-## Documentation
+### Data, permissions and costs
 
-- [User manual](docs/user-manual.md)
-- [Harness architecture](HARNESS.md) · [Rust harness architecture](docs/rust-harness-architecture.md) · [Online groups](docs/lan-online-groups.md) · [Development guide](docs/rust-harness-development.md)
-- More design docs in [docs/](docs/)
+- **Where does my work live?** Personal chats, memory and project files are stored on your computer. Online models receive requests and relevant context. You can also use a local OpenAI-compatible endpoint with tool support.
+- **Does the app use the network with a local model?** The packaged desktop app checks for updates and sends a [startup report](apps/electron/src/main/app-start-report/startup-report-service.ts) with an installation ID, app version, system and hardware details. Web browsing, external tools and group chats make their own network requests.
+- **Can I review actions first?** Choose **Strict** in chat to confirm sensitive actions. Creative Canvas has a separate **Review** mode for inspecting generation drafts before sending them to a model.
+- **What do I need for media generation?** WorldBase is free and open source. Image, video and voice generation each require a compatible model and may incur provider charges. You can edit local clips without a generative model.
 
-## Contributing
+## Run from source
 
-Issues and PRs are welcome — see [CONTRIBUTING.en.md](CONTRIBUTING.en.md) (中文版 [CONTRIBUTING.md](CONTRIBUTING.md)).
+For desktop development, use Node.js 22, pnpm 10.33.0 and stable Rust via rustup. The first launch builds the Rust core and desktop app.
 
-## Community
+```bash
+git clone https://github.com/RZfive/WorldBase.git
+cd WorldBase
+pnpm run electron:install
+pnpm run electron:dev
+```
 
-This project endorses the [LINUX DO](https://linux.do) community.
+<details>
+<summary><strong>Rust CLI and environment variables</strong></summary>
 
-## Contributors
+Run from the repository root. Omit the message for an interactive session.
+
+```bash
+pnpm run harness:cli chat "Walk me through the structure of this repository"
+```
+
+The CLI uses the saved provider configuration first. Otherwise it checks `ANTHROPIC_API_KEY`, then `OPENAI_API_KEY`, and falls back to mock replies for development. Set `WORLDBASE_MODEL` to select a model and `ANTHROPIC_BASE_URL` or `OPENAI_BASE_URL` to override the endpoint.
+
+</details>
+
+<details>
+<summary><strong>Flutter client and tests</strong></summary>
+
+Use Flutter 3.41.x for mobile development. Android requires Android Studio, the SDK and NDK, and `rustup target add aarch64-linux-android`. For an iOS simulator on Apple silicon, install Xcode and a simulator runtime, then run `rustup target add aarch64-apple-ios-sim`.
+
+```bash
+pnpm run dev:android    # Android device or emulator
+pnpm run dev:ios        # iOS simulator
+pnpm run dev:macos      # Preview the Flutter client on macOS
+```
+
+Choose the tests relevant to your changes.
+
+```bash
+pnpm run harness:check   # Rust formatting and tests, Electron type checks and tests
+pnpm run test:rust       # Rust workspace tests
+pnpm run test:flutter    # Mobile FFI build and Flutter tests
+pnpm run test:e2e:macos  # Flutter end-to-end tests on macOS
+```
+
+</details>
+
+### Architecture and docs
+
+Desktop, mobile and CLI share the [Rust harness](HARNESS.md). Each client exposes the tools its environment supports.
+
+| Directory | Responsibility |
+| --- | --- |
+| [apps/electron](apps/electron/) | Electron and Vue 3 desktop workspace, app runtime, browser and native integrations |
+| [harness-rs](harness-rs/) | Agent loop, providers, tools, permissions, SQLite sessions and memory, scheduling, MCP and CLI |
+| [apps/mobile](apps/mobile/) | Flutter client running the Rust core in-process through Dart FFI |
+| [packages](packages/) | Plugin SDK and built-in studio with a PixiJS canvas and Three.js director view |
+
+[User manual](docs/user-manual.md) · [Earlier desktop demo (30s GIF)](docs/assets/demo.gif) · [Project layout](docs/project-structure.md) · [Core architecture](docs/rust-harness-architecture.md) · [Development guide](docs/rust-harness-development.md) · [All docs](docs/)
+
+## Get involved
+
+If WorldBase helped you build something you keep coming back to, **[star the project on GitHub](https://github.com/RZfive/WorldBase)**. Share what you made, report a bug or suggest a feature in [Issues](https://github.com/RZfive/WorldBase/issues).
+
+[Contributing](CONTRIBUTING.en.md) · [Report a vulnerability privately](SECURITY.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+
+Thanks to everyone who has contributed. WorldBase supports the [LINUX DO](https://linux.do) community.
 
 <a href="https://github.com/RZfive/WorldBase/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=RZfive/WorldBase" alt="WorldBase contributors" />
 </a>
 
-## Security
+<details>
+<summary>Star History</summary>
 
-Please report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
+<a href="https://star-history.com/#RZfive/WorldBase&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=RZfive/WorldBase&amp;type=Date&amp;theme=dark" />
+    <img alt="WorldBase stars over time" src="https://api.star-history.com/svg?repos=RZfive/WorldBase&amp;type=Date" />
+  </picture>
+</a>
 
-## License
-
-[Apache-2.0](LICENSE). Third-party license notices: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-## Star History
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=RZfive/WorldBase&type=Date&theme=dark" />
-  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=RZfive/WorldBase&type=Date" />
-  <a href="https://star-history.com/#RZfive/WorldBase&Date">
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=RZfive/WorldBase&type=Date" />
-  </a>
-</picture>
+</details>
