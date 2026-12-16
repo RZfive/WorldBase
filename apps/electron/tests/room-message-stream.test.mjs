@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, reactive, ref } from 'vue'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
+import { applyFolderWorkspaceState, resetWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
 import { addSelectionQuote } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
 import { addWebQuote } from '../src/renderer/components/chat/panel/web-quote-state.ts'
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
+import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
 import {
   formatRoomHandoffMessage,
   isVerbatimRoomForward,
@@ -14,6 +16,10 @@ import { findMentionChipRanges } from '../src/renderer/components/chat/markdown.
 
 function createStreamFixture (context, groupId = 'room') {
   const messages = ref([])
+  const currentConversationId = ref('conversation')
+  const activeComputerUseConversationId = ref(null)
+  const computerUseEnabled = ref(false)
+  const computer = { verify: async () => true, stopped: [] }
   const currentAuthMode = ref('strict')
   const inputText = ref('')
   const pendingFiles = ref([])
@@ -47,7 +53,7 @@ function createStreamFixture (context, groupId = 'room') {
         streamStarted = Promise.withResolvers()
         return result.promise
       },
-      async stopChatStream () { return { ok: true, stopped: true } }
+      async stopChatStream (id) { computer.stopped.push(id); return { ok: true, stopped: true } }
     }
   }
   context.after(() => {
@@ -62,7 +68,7 @@ function createStreamFixture (context, groupId = 'room') {
     getActiveTerminalContext: () => null,
     getActiveCodeContext: () => null,
     messages,
-    currentConversationId: ref('conversation'),
+    currentConversationId,
     targetProjectId: ref(null),
     currentAuthMode,
     inputText,
@@ -81,9 +87,11 @@ function createStreamFixture (context, groupId = 'room') {
     shouldUseConversationProviderOverride: ref(!groupId),
     currentModelLabel: ref('Test model'),
     isDeletingConversation: () => false,
-    isLoading: computed(() => streamingConversationIds.has('conversation')),
+    isLoading: computed(() => streamingConversationIds.has(currentConversationId.value)),
     isUploadingFiles: ref(false),
-    computerUseEnabled: ref(false),
+    computerUseEnabled,
+    activeComputerUseConversationId,
+    verifyComputerUse: () => computer.verify(),
     streamingConversationIds,
     activeStreamSessionIds,
     activeCleanups,
@@ -93,12 +101,20 @@ function createStreamFixture (context, groupId = 'room') {
     codingStatusByConversation: new Map(),
     codingDiffByConversation: new Map(),
     resolveAssistantSpeaker: () => ({ speakerName: 'Member', speakerIcon: '🎨' }),
-    async saveConversation (_conversationId, snapshot) { saves.push(JSON.parse(JSON.stringify(snapshot))) },
+    async saveConversation (_conversationId, snapshot) {
+      if (computer.saveError) throw computer.saveError
+      saves.push(JSON.parse(JSON.stringify(snapshot)))
+    },
     resetTransientStreamState: () => {},
     clearPendingAskUserRequests: () => {}
   })
   return {
     messages,
+    inputText,
+    currentConversationId,
+    computer,
+    computerUseEnabled,
+    activeComputerUseConversationId,
     saves,
     currentAuthMode,
     pendingFiles,
@@ -135,6 +151,37 @@ function memberStatus (status) {
 }
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
+
+test('a direct turn snapshots all workspace folders before navigation and retry uses current selections', async context => {
+  const chat = createStreamFixture(context, '')
+  context.after(() => { resetWorkspaceState(); workspaceStore.folderAdditionalRoots.value = [] })
+  applyFolderWorkspaceState({ rootPath: '/web', rootName: 'Web' })
+  workspaceStore.folderAdditionalRoots.value = ['/api', '/shared']
+  const sending = chat.send()
+  applyFolderWorkspaceState({ rootPath: '/other', rootName: 'Other' })
+  workspaceStore.folderAdditionalRoots.value = ['/unrelated']
+  const first = await sending
+  assert.deepEqual(first.options[11], { rootPath: '/web', additionalRoots: ['/api', '/shared'] })
+  first.resolve()
+  await first.finished
+  applyFolderWorkspaceState({ rootPath: '/web', rootName: 'Web' })
+  workspaceStore.folderAdditionalRoots.value = []
+  const retry = await chat.retry()
+  assert.equal(retry.options[11], '/web')
+  retry.resolve()
+  await retry.finished
+})
+
+test('room approval stays scoped to its single chosen directory', async context => {
+  const chat = createStreamFixture(context)
+  context.after(() => { resetWorkspaceState(); workspaceStore.folderAdditionalRoots.value = [] })
+  applyFolderWorkspaceState({ rootPath: '/web', rootName: 'Web' })
+  workspaceStore.folderAdditionalRoots.value = ['/api']
+  const first = await chat.send()
+  assert.equal(first.options[11], '/web')
+  first.resolve()
+  await first.finished
+})
 
 test('approval intent excludes references, attachment contents and replayed messages in any mode', async context => {
   const chat = createStreamFixture(context, '')
@@ -289,6 +336,56 @@ test('a direct member shows status and replies in the same row', async context =
   assert.equal(fixture.saves.length, 2)
 })
 
+test('a mounted tool row receives progress and failure before the next message block', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  stream.emit({ type: 'tool_start', name: 'run_shell_command', callId: 'cmd' })
+  const run = fixture.messages.value[1].blocks[0].toolRun
+  const status = computed(() => [run.status, run.progress.at(-1)?.detail])
+  assert.deepEqual(status.value, ['running', undefined])
+  stream.emit({ type: 'progress', stage: 'working', detail: 'Checking files' })
+  assert.deepEqual(status.value, ['running', 'Checking files'])
+  stream.emit({ type: 'tool_end', name: 'run_shell_command', callId: 'cmd', error: 'File missing' })
+  assert.deepEqual(status.value, ['failed', 'File missing'])
+  stream.emit({ type: 'done', message: { role: 'assistant', content: '已检查' } })
+  stream.resolve()
+  await stream.finished
+})
+
+test('concurrent calls and late file previews stay in one group without phantom tools or misattributed progress', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const message = fixture.messages.value[1]
+  const activity = computed(() => buildRenderSegments(message.blocks))
+  const summary = computed(() => summarizeWork(activity.value[0].groupEntries))
+  const write = { name: 'write_project_file', callId: 'write' }
+  const check = { name: 'run_shell_command', callId: 'check' }
+  const filePath = '/tmp/report.md'
+  stream.emit({ type: 'tool_start', ...write })
+  const key = activity.value[0].key
+  stream.emit({ type: 'tool_start', ...check })
+  stream.emit({ type: 'todo_update', items: [{ id: 1, title: '写入', status: 'completed' }] })
+  stream.emit({ type: 'file_preview_start', filePath })
+  assert.equal(summary.value.files[0].active, true)
+  assert.deepEqual(message.toolRuns[1].progress, [])
+  stream.emit({ type: 'file_preview_end', filePath, added: 8 })
+  assert.equal(summary.value.files[0].active, false)
+  stream.emit({ type: 'tool_end', ...write })
+  stream.emit({ type: 'tool_end', ...check, error: 'Check failed' })
+  stream.emit({ type: 'file_preview_start', filePath })
+  stream.emit({ type: 'file_preview_end', filePath, added: 2 })
+  assert.equal(message.toolRuns.length, 2)
+  assert.deepEqual(activity.value.map(segment => segment.key), [key])
+  assert.deepEqual(summary.value.counts, { completed: 1, failed: 1, running: 0 })
+  assert.deepEqual(summary.value.files.map(file => file.added), [2])
+  stream.emit({ type: 'done', message: { role: 'assistant', content: '已检查' } })
+  stream.resolve()
+  await stream.finished
+  const saved = buildRenderSegments(fixture.saves.at(-1)[1].blocks)
+  assert.deepEqual(saved.map(segment => segment.type), ['group', 'single'])
+  assert.deepEqual(summarizeWork(saved[0].groupEntries).counts, summary.value.counts)
+})
+
 test('the room activity stays in one disclosure above the final answer', async context => {
   const fixture = createStreamFixture(context)
   const stream = await fixture.send()
@@ -423,4 +520,104 @@ test('corrections split the assistant bubble in stream order without ending or r
   assert.equal(fixture.activeStreamSessionIds.size, 0)
   stream.emit({ type: 'steered', content: 'late' })
   assert.equal(fixture.messages.value.length, 5)
+})
+
+test('a later opt-in cannot change a submitted request and only an opted-in stream owns computer use', async context => {
+  const fixture = createStreamFixture(context, '')
+  const first = fixture.sendDraft('ordinary request')
+  fixture.computerUseEnabled.value = true
+  const ordinary = await first
+  assert.equal(ordinary.options[12], false)
+  assert.equal(fixture.activeComputerUseConversationId.value, null)
+  ordinary.resolve()
+  await ordinary.finished
+
+  const active = await fixture.sendDraft('use the desktop')
+  assert.equal(active.options[12], true)
+  assert.equal(fixture.activeComputerUseConversationId.value, 'conversation')
+  const session = fixture.activeStreamSessionIds.get('conversation')
+  active.emit({ type: 'tool_start', name: 'computer_observe', callId: 'capture' })
+  active.emit({ type: 'tool_end', name: 'computer_observe', callId: 'capture', detail: 'Main display 1600×900' })
+  assert.equal(fixture.messages.value.at(-1).toolRuns[0].progress.at(-1).detail, 'Main display 1600×900')
+
+  fixture.currentConversationId.value = 'other'
+  fixture.computerUseEnabled.value = false
+  fixture.messages.value = []
+  const other = await fixture.sendDraft('ordinary conversation')
+  assert.equal(other.options[12], false)
+  await fixture.sender.stopCurrentStream(fixture.activeComputerUseConversationId.value)
+  assert.deepEqual(fixture.computer.stopped, [session])
+  assert.equal(fixture.activeComputerUseConversationId.value, null)
+  assert.ok(fixture.activeStreamSessionIds.has('other'))
+  active.resolve()
+  other.resolve()
+  await Promise.all([active.finished, other.finished])
+})
+
+test('lost access or cancellation during preflight preserves the draft and never starts a stream', async context => {
+  const fixture = createStreamFixture(context, '')
+  fixture.inputText.value = 'keep this draft'
+  fixture.computerUseEnabled.value = true
+  fixture.computer.verify = async () => false
+  await fixture.sender.sendMessage()
+  fixture.computer.verify = async () => true
+  const attempt = fixture.sender.sendMessage()
+  fixture.computerUseEnabled.value = false
+  await attempt
+  assert.equal(fixture.inputText.value, 'keep this draft')
+  assert.equal(fixture.activeStreamSessionIds.size, 0)
+  assert.equal(fixture.messages.value.length, 0)
+  assert.equal(fixture.saves.length, 0)
+})
+
+test('permission checks never submit edits or attachments added after send', async context => {
+  const chat = createStreamFixture(context, '')
+  chat.computerUseEnabled.value = true
+  chat.inputText.value = 'original'
+  const sending = chat.sender.sendMessage()
+  chat.inputText.value = 'edited while waiting'
+  await sending
+  const again = chat.sender.sendMessage()
+  chat.pendingFiles.value.push({ name: 'added-later.txt', fileType: 'txt' })
+  await again
+  assert.equal(chat.inputText.value, 'edited while waiting')
+  assert.equal(chat.pendingFiles.value.length, 1)
+  assert.equal(chat.activeStreamSessionIds.size, 0)
+  assert.equal(chat.saves.length, 0)
+})
+
+test('denied retry or edit leaves history intact and a successful retry saves the replacement atomically', async context => {
+  const chat = createStreamFixture(context, '')
+  chat.messages.value = [
+    { id: 'user', role: 'user', content: 'original' },
+    { id: 'answer', role: 'assistant', content: 'previous answer' }
+  ]
+  chat.computerUseEnabled.value = true
+  chat.computer.verify = async () => false
+  await chat.sender.retryLastUserMessage()
+  await chat.sender.sendMessage({ id: 'user', content: 'edited', text: 'edited' }, { replaceFrom: chat.messages.value[0] })
+  assert.deepEqual(chat.messages.value.map(m => m.content), ['original', 'previous answer'])
+  assert.equal(chat.saves.length, 0)
+  chat.computer.verify = async () => true
+  const retry = await chat.retry()
+  assert.equal(chat.saves.length, 1)
+  assert.deepEqual(chat.saves[0].map(m => m.content), ['original'])
+  assert.equal(chat.messages.value.length, 2)
+  retry.resolve()
+  await retry.finished
+})
+
+test('failed persistence on retry restores history and releases computer use before dispatch', async context => {
+  const chat = createStreamFixture(context, '')
+  chat.messages.value = [
+    { id: 'user', role: 'user', content: 'original' },
+    { id: 'answer', role: 'assistant', content: 'previous answer' }
+  ]
+  chat.computerUseEnabled.value = true
+  chat.computer.saveError = new Error('simulated save error')
+  await chat.sender.retryLastUserMessage()
+  assert.deepEqual(chat.messages.value.map(m => m.content), ['original', 'previous answer'])
+  assert.equal(chat.activeComputerUseConversationId.value, null)
+  assert.equal(chat.activeStreamSessionIds.size, 0)
+  assert.equal(chat.saves.length, 0)
 })

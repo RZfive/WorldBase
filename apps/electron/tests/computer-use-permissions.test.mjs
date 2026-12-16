@@ -187,6 +187,60 @@ test('the shared renderer state forwards explicit targets without reloading or c
   assert.deepEqual(calls.panes, [screenPane, accessibilityPane])
 })
 
+test('explicit rechecks wait for startup, coalesce in flight and update later initialization reads', async () => {
+  const startup = Promise.withResolvers()
+  const { service } = fixture({ getScreenStatus: () => 'granted', isAccessibilityTrusted: () => true })
+  const ready = service.initialize()
+  let reads = 0
+  let checks = 0
+  const state = createComputerUsePermissionState(() => ({
+    getComputerUsePermissions: async () => { reads++; return startup.promise },
+    refreshComputerUsePermissions: async () => { checks++; return ready }
+  }))
+  const initial = state.initialize()
+  const first = state.refresh()
+  const second = state.refresh()
+  assert.equal(state.checking.value, true)
+  assert.equal(checks, 0)
+  startup.resolve(fixture().service.initialize())
+  assert.equal((await initial).granted, false)
+  assert.equal(await first, ready)
+  assert.equal(await second, ready)
+  assert.equal(state.granted.value, true)
+  assert.equal(state.checking.value, false)
+  assert.equal(await state.initialize(), ready)
+  assert.equal(reads, 1)
+  assert.equal(checks, 1)
+})
+
+test('failed checks clear an earlier grant, and both settings and status checks can be retried', async () => {
+  const ready = fixture({ getScreenStatus: () => 'granted', isAccessibilityTrusted: () => true }).service.initialize()
+  let requests = 0
+  let checks = 0
+  const state = createComputerUsePermissionState(() => ({
+    getComputerUsePermissions: async () => ready,
+    refreshComputerUsePermissions: async () => {
+      if (!checks++) throw new Error('unavailable')
+      return ready
+    },
+    requestComputerUsePermissions: async () => {
+      if (!requests++) throw new Error('cannot open Settings')
+      return { granted: true }
+    }
+  }))
+  await state.initialize()
+  assert.equal(state.granted.value, true)
+  assert.equal(await state.refresh(), null)
+  assert.equal(state.granted.value, null)
+  assert.equal(state.checking.value, false)
+  assert.equal(await state.request('screen'), false)
+  assert.equal(state.requesting.value, false)
+  assert.equal(await state.request('screen'), true)
+  assert.equal(state.granted.value, null, 'opening Settings cannot imply a grant')
+  assert.equal(await state.refresh(), ready)
+  assert.equal(state.granted.value, true)
+})
+
 function signingContext (forceCodeSigning = false, electronPlatformName = 'darwin') {
   return {
     electronPlatformName,

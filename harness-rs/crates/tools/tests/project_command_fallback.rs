@@ -59,7 +59,7 @@ impl Fixture {
             subagent_runtime: None,
         };
         if with_folder_workspace {
-            services.folder_workspace = Some(workspace.clone());
+            services.folder_workspace = Some(workspace.clone().into());
         }
 
         Self {

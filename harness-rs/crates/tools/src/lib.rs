@@ -28,6 +28,7 @@ pub mod computer_use;
 pub mod document;
 pub mod document_artifacts;
 mod electron_contract;
+mod folder_workspace;
 pub mod fs_tools;
 pub mod group_tools;
 pub mod host_bridge;
@@ -70,6 +71,7 @@ pub use compat_tools::{
 };
 pub use computer_use::{ComputerActionTool, ComputerObserveTool};
 pub use document::{DocDraftTool, DocParseTool, DocWriteTool};
+pub use folder_workspace::FolderWorkspace;
 pub use fs_tools::{
     DeleteFileTool, EditFileTool, ListDirTool, PatchFileTool, ProjectDeleteFileTool,
     ProjectEditFileTool, ProjectListFilesTool, ProjectPatchFileTool, ProjectReadFileTool,
@@ -120,10 +122,10 @@ pub struct ToolServices {
     pub abort: Option<CancellationToken>,
     /// Agent 工作区根目录。
     pub workspace: PathBuf,
-    /// Electron conversation's explicitly selected local folder. This is
+    /// Electron conversation's explicitly selected local folders. This is
     /// intentionally separate from `workspace`, which remains the managed
     /// projects root used by project tools.
-    pub folder_workspace: Option<PathBuf>,
+    pub folder_workspace: Option<FolderWorkspace>,
     /// Existing managed project selected by the conversation, if any.
     pub target_project_id: Option<String>,
     /// Project created earlier in this run. Mirrors the TypeScript harness's
@@ -277,20 +279,10 @@ impl ToolServices {
     }
 
     pub fn folder_workspace_root(&self) -> &Path {
-        self.folder_workspace.as_deref().unwrap_or(&self.workspace)
-    }
-
-    pub fn folder_workspace_path(&self, rel: &str) -> PathBuf {
-        let p = Path::new(rel);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            self.folder_workspace_root().join(p)
-        }
-    }
-
-    pub fn ensure_folder_workspace_path(&self, path: &Path) -> Result<()> {
-        self.ensure_path_within(self.folder_workspace_root(), path)
+        self.folder_workspace
+            .as_ref()
+            .map(|folders| folders.primary.as_path())
+            .unwrap_or(&self.workspace)
     }
 
     /// Verify a path after resolving symlinks and lexical `..` components.
@@ -301,29 +293,11 @@ impl ToolServices {
     /// nearest existing ancestor, then append missing components and compare
     /// against the canonical workspace root.
     pub fn ensure_workspace_path(&self, path: &Path) -> Result<()> {
-        self.ensure_path_within(&self.workspace, path)
-    }
-
-    fn ensure_path_within(&self, root_path: &Path, path: &Path) -> Result<()> {
-        let root = root_path
+        let root = self
+            .workspace
             .canonicalize()
-            .unwrap_or_else(|_| root_path.to_path_buf());
-        let mut existing = path.to_path_buf();
-        let mut missing = Vec::new();
-        while !existing.exists() {
-            let Some(name) = existing.file_name().map(|name| name.to_os_string()) else {
-                anyhow::bail!("invalid workspace path")
-            };
-            missing.push(name);
-            let Some(parent) = existing.parent() else {
-                anyhow::bail!("invalid workspace path")
-            };
-            existing = parent.to_path_buf();
-        }
-        let mut resolved = existing.canonicalize()?;
-        for component in missing.iter().rev() {
-            resolved.push(component);
-        }
+            .unwrap_or_else(|_| self.workspace.clone());
+        let resolved = folder_workspace::resolve_existing_ancestor(path)?;
         anyhow::ensure!(resolved.starts_with(&root), "path escapes workspace");
         Ok(())
     }

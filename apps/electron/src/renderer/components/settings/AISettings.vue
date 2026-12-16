@@ -36,6 +36,7 @@ const emit = defineEmits<{
   (e: 'providerTemplateConsumed'): void
   (e: 'createAgentConsumed'): void
   (e: 'startChat', agentId: string): void
+  (e: 'openWebLink', url: string): void
 }>()
 
 const root = ref<HTMLElement>()
@@ -113,7 +114,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
 
     <div class="cat-content" role="region" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
       <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection" @section-change="generalSection = $event" />
-      <AboutUpdatesPanel v-else-if="activeCategoryId === 'about'" :active="activeCategoryId === 'about'" />
+      <AboutUpdatesPanel v-else-if="activeCategoryId === 'about'" :active="activeCategoryId === 'about'" @open-web-link="emit('openWebLink', $event)" />
       <ProviderPanel
         v-else-if="activeCategoryId === 'providers'"
         :use-template="props.providerTemplate"

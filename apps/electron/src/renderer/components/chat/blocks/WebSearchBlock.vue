@@ -5,6 +5,7 @@ import ExecutionDisclosure from './ExecutionDisclosure.vue'
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'web_search' }>
 }>()
+const expanded = defineModel<boolean>('expanded', { default: false })
 
 function getHostLabel (url: string): string {
   try {
@@ -17,6 +18,8 @@ function getHostLabel (url: string): string {
 
 <template>
   <ExecutionDisclosure
+    v-model:expanded="expanded"
+    icon="search"
     :title="$t('chatUi.webSearch')"
     :meta="$t('chatUi.webResultCount', { count: props.block.results.length })"
     :detail="props.block.query"

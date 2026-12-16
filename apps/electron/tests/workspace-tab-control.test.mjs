@@ -4,9 +4,12 @@ import test from 'node:test'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import {
   applyWorkspaceControlToSnapshot,
+  applyFolderWorkspaceState,
   applyWorkspaceState,
   assertWorkspaceTabCanAutoClose,
   buildCurrentWorkspaceState,
+  buildActiveCodeViewContext,
+  buildCurrentFolderWorkspaceState,
   buildWorkspaceTabSummaries,
   buildWorkspaceTabSummary,
   findWorkspaceTabs,
@@ -17,6 +20,7 @@ import {
   openWorkspaceTabInSnapshot,
   removeWorkspaceTab,
   resetWorkspaceState,
+  setWorkspaceAdditionalRoots,
   setWorkspaceTabDirty,
   workspaceBrowserSurfaces,
   workspaceStore
@@ -399,6 +403,50 @@ test('restoring a conversation preserves the folder tab, active file, strip orde
   assert.deepEqual(buildCurrentWorkspaceState().tabs[1], folder)
 })
 
+test('switching folder previews keeps the primary binding and selection references point to the displayed file', async t => {
+  const view = rendererFixture(t)
+  t.after(resetWorkspaceState)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const file = { name: 'index.ts', path: 'src/index.ts', type: 'file', kind: 'code' }
+  const reads = []
+  view.window.electronAPI = {
+    listFolderWorkspaceFiles: async rootPath => ({ rootPath, rootName: rootPath.slice(1), entries: [file] }),
+    readFolderWorkspaceFile: async (rootPath, filePath) => {
+      reads.push([rootPath, filePath])
+      return { rootPath, filePath, fileName: file.name, content: rootPath, kind: 'code', lineCount: 1, truncated: false }
+    }
+  }
+  const root = { rootPath: '/web', rootName: 'Web' }
+  const tab = { id: 'code', kind: 'folder', state: root }
+  applyWorkspaceState({ tabs: [tab] })
+  setWorkspaceAdditionalRoots(['/api'])
+  const { state, props } = view.mount(component, {
+    tab, ...root, additionalRoots: ['/api'],
+    onUpdateWorkspace (folder) {
+      applyFolderWorkspaceState(folder)
+      props.activeRootPath = folder.activeRootPath
+      props.activeFilePath = folder.activeFilePath
+    }
+  })
+  await state.handleTabActivated()
+  state.switchPreviewFolder('/unrelated')
+  assert.equal(workspaceStore.folderActiveRootPath.value, null)
+  state.switchPreviewFolder('/api')
+  await flush()
+  assert.deepEqual(reads, [['/web', file.path], ['/api', file.path]])
+  assert.equal(buildActiveCodeViewContext().rootPath, '/api')
+  assert.equal(buildCurrentFolderWorkspaceState().rootPath, '/web')
+  state.selectCodeLine(1)
+  assert.equal(state.buildCodeSelectionTag(), '[[code:/api/src/index.ts#L1]]')
+  const snapshot = buildCurrentWorkspaceState()
+  assert.equal(snapshot.tabs[0].state.activeRootPath, '/api')
+  resetWorkspaceState()
+  applyWorkspaceState(snapshot)
+  assert.equal(workspaceStore.folderRootPath.value, '/web')
+  assert.equal(workspaceStore.folderActiveRootPath.value, null)
+  assert.equal(workspaceStore.folderActiveFilePath.value, null, 'a removed folder cannot reopen a namesake file in the primary')
+})
+
 test('dirty markers survive a conversation switch and guard both foreground and background automation', t => {
   const first = { id: 'doc-1', kind: 'document', state: { filePath: '/one.docx' } }
   const second = { ...first, id: 'doc-2' }
@@ -475,7 +523,7 @@ test('workspace switcher filters paths, cancels a whole batch and reopens only l
 test('conversation workspace restores the preferred split independent of the current viewport', t => {
   t.after(resetWorkspaceState)
   const tabs = [{ id: 'split', kind: 'browser', state: { url: 'https://example.test/' } }]
-  for (const [saved, expected] of [[732.3, 732], [1800, 1800], [216, 300], [Infinity, 980], [-5, 980]]) {
+  for (const [saved, expected] of [[732.3, 732], [980, 980], [1800, 1800], [216, 300], [undefined, 480], [Infinity, 480], [-5, 480]]) {
     applyWorkspaceState({ tabs, activeTabId: 'split', width: saved })
     assert.equal(buildCurrentWorkspaceState().width, expected)
   }

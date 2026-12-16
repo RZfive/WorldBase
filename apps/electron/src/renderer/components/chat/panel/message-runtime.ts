@@ -257,6 +257,7 @@ function buildAssistantExecutionSummary (latestAssistant: ChatMessage, options: 
             : '执行中'
       const recentProgress = toolRun.progress
         .slice(-CONTEXT_PROGRESS_MAX_ITEMS)
+        .filter(step => step.stage !== 'permission' || !/^computer_(?:action|observe):/.test(step.detail || ''))
         .map(step => step.detail ? `${step.stage}: ${step.detail}` : step.stage)
       lines.push(`- ${toolRun.name} [${statusLabel}]${recentProgress.length > 0 ? ` -> ${recentProgress.join(' | ')}` : ''}`)
     }

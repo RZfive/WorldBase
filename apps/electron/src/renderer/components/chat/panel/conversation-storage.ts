@@ -125,6 +125,9 @@ export function createChatConversationStorage (options: ChatConversationStorageO
         rootName: typeof folderEntry.state.rootName === 'string' && folderEntry.state.rootName
           ? folderEntry.state.rootName
           : rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath,
+        ...(typeof folderEntry.state.activeRootPath === 'string'
+          ? { activeRootPath: folderEntry.state.activeRootPath }
+          : {}),
         ...(typeof folderEntry.state.activeFilePath === 'string' && folderEntry.state.activeFilePath
           ? { activeFilePath: folderEntry.state.activeFilePath }
           : {}),

@@ -1,13 +1,13 @@
 import { callRelay } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
-import type { ComputerUsePermissionTarget } from '../../src/shared/computer-use-permissions.js'
+import { registerComputerUsePermissionIpc } from './permissions/computer-use-ipc.js'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { activeSurfaceContext } from '../../src/main/ai-harness/active-surface.js'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
 import { CANVAS_TEXT_CHANNEL, type CanvasTextRequest, type CanvasTextResult } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
@@ -15,7 +15,7 @@ import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from './creative-ca
 import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import type { MessageContent } from '../../src/main/ai-harness/contracts.js'
-import type { ProgressEvent } from '../../src/main/ai-harness/types.js'
+import type { StreamEvent } from '../../src/main/ai-harness/types.js'
 import { PROJECT_PACKAGE_EXTENSION } from '../../src/main/project-fs/project-package-service.js'
 import { isOfficeFile } from '../../src/main/document-workbench/office-utils.js'
 import { probeEmbeddingModel } from '../../src/main/settings/embedding-probe.js'
@@ -48,12 +48,12 @@ import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBi
 import { addLocalAgentToGroup, discoverLocalAgents, discoverLocalAgentSessions, getLocalCliModels, inviteRoomLocalWorker, preserveLocalAgentRuntime, removeRoomLocalWorker, setRoomLocalWorkspace, updateRoomLocalWorker } from '../../src/main/local-agents/service.js'
 import type { RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import { resolveRoomLocalWorkspace } from '../../src/main/local-agents/room-workspace.js'
-import type { ActiveCodeViewContext, FolderWorkspacePickResult } from '../../src/shared/folder-workspace-types.js'
+import type { ActiveCodeViewContext, FolderWorkspaceBinding, FolderWorkspacePickResult } from '../../src/shared/folder-workspace-types.js'
 import { IMAGE_MIME_BY_EXTENSION } from '../../src/shared/image-file-types.js'
 import { TEXT_DOCUMENT_EXTENSIONS } from '../../src/shared/text-document.js'
 import { textDocumentCopyOptions, writeTextDocumentCopy } from '../../src/main/document-workbench/text-document-copy.js'
 import type { DocumentEditExportRequest, OfficeEditRequest } from '../../src/shared/document-edit-types.js'
-import { assertFolderWorkspaceRoot, getFolderWorkspaceRootName, listFolderWorkspaceFiles, readFolderWorkspaceFile } from '../../src/main/folder-workspace/folder-workspace-fs.js'
+import { assertFolderWorkspaceRoot, getFolderWorkspaceRootName, listFolderWorkspaceFiles, readFolderWorkspaceFile, resolveAdditionalWorkspaceRoots } from '../../src/main/folder-workspace/folder-workspace-fs.js'
 import { calculateDocumentSha256, exportDocumentCopy, readDocumentEditImage } from '../../src/main/document-edit/document-edit-service.js'
 import { rewriteDocumentText } from '../../src/main/document-edit/document-writing-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
@@ -1798,7 +1798,7 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => {
     const sender = event.sender
     const senderWindow = getSenderWindow(event) || getMainWindow()
     const channel = `ai:stream-event:${sessionId}`
@@ -1815,11 +1815,17 @@ export function setupIPC (): void {
     }
     activeChatSessions.set(sessionId, activeSession)
     const executionPreferences = settingsStore!.getAIExecutionPreferences()
-    const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
+    const binding = typeof folderWorkspaceRoot === 'object' ? folderWorkspaceRoot : undefined
+    const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(
+      typeof folderWorkspaceRoot === 'string' ? folderWorkspaceRoot : binding?.rootPath
+    )
     const codingWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(codingWorkspaceRoot)
     const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
     const resolvedCodingWorkspaceRoot = codingWorkspaceResolution.root
     const effectiveWorkspaceRoot = resolvedCodingWorkspaceRoot ?? resolvedFolderWorkspaceRoot
+    const additionalWorkspaceRoots = !groupId && !resolvedCodingWorkspaceRoot && binding
+      ? await resolveAdditionalWorkspaceRoots(resolvedFolderWorkspaceRoot, binding.additionalRoots)
+      : []
     const workspacePromptSection = !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
       codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
     )
@@ -1837,10 +1843,10 @@ export function setupIPC (): void {
     // Work mode (coding/document/chat) is selected by the model through
     // select_work_mode. The renderer's regex may suggest a coding root, but it
     // never pre-arms the coding gate for the run.
-    const activeSurface = activeSurfaceContext(
-      activePageContext, activeTerminalContext,
-      activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
-    )
+    const activeCode = activeCodeContext && additionalWorkspaceRoots.includes(activeCodeContext.rootPath)
+      ? { ...activeCodeContext, filePath: path.join(activeCodeContext.rootPath, activeCodeContext.filePath) }
+      : activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
+    const activeSurface = activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
     const rustHarness = await startSelectedRustHarness()
     const conversationTitle = getConversationTitleFromMessages(messages)
     const executedToolNames: string[] = []
@@ -1999,20 +2005,14 @@ export function setupIPC (): void {
       }
       scheduleBufferedTextFlush()
     }
-    // Progress callback: sends progress events directly to renderer in real-time
-    const onProgress = (stageOrEvent: string | ProgressEvent | RoomProgressEvent, detail?: string) => {
-      if (!sender.isDestroyed()) {
-        if (typeof stageOrEvent !== 'string' && stageOrEvent.type === 'thinking') {
-          enqueueBufferedTextEvent(stageOrEvent)
-          return
-        }
-        flushBufferedTextEvents()
-        if (typeof stageOrEvent === 'string') {
-          sendEventToRenderer({ type: 'progress', stage: stageOrEvent, detail })
-          return
-        }
-        sendEventToRenderer(stageOrEvent as unknown as Record<string, unknown>)
+    const forwardStreamEvent = (event: StreamEvent | RoomProgressEvent) => {
+      if (sender.isDestroyed()) return
+      if ((event.type === 'token' || event.type === 'thinking') && event.content) {
+        enqueueBufferedTextEvent(event)
+        return
       }
+      flushBufferedTextEvents()
+      sendEventToRenderer(event)
     }
     try {
       if (abortController.signal.aborted) {
@@ -2045,7 +2045,7 @@ export function setupIPC (): void {
             messages,
             sessionId,
             abortSignal: abortController.signal,
-            onProgress,
+            onProgress: forwardStreamEvent,
             context: {
               hostConversationId: conversationId,
               authMode: authModeRef.current,
@@ -2081,6 +2081,7 @@ export function setupIPC (): void {
           sessionId,
           targetProjectId: runtimeContext.effectiveTargetProjectId,
           workspaceRoot: effectiveWorkspaceRoot,
+          additionalWorkspaceRoots,
           // Start neutral; select_work_mode (or the create_project/coding-tool
           // fallback) activates coding mode inside the Rust agent loop.
           codingMode: false,
@@ -2105,8 +2106,10 @@ export function setupIPC (): void {
           memoryQuery: getLastUserMessageText(messages),
           memoryEmbedding: runtimeContext.memoryEmbedding
         }
-        // Rust is the only execution backend.
-        const stream = rustHarness.chatStream(messages, onProgress, requestOptions)
+        // The iterator already yields progress, files, web results and todos
+        // in order. Subscribing to the optional callback would send them twice,
+        // sometimes even before the tool_start that owns the result.
+        const stream = rustHarness.chatStream(messages, undefined, requestOptions)
         for await (const streamEvent of stream) {
           if (streamEvent.type === 'steered') userMessages.push(streamEvent.content)
           if (streamEvent.type === 'tool_start' && streamEvent.name) {
@@ -2138,13 +2141,7 @@ export function setupIPC (): void {
             }
           }
           if (sender.isDestroyed()) break
-          if ((streamEvent.type === 'token' || streamEvent.type === 'thinking') && streamEvent.content) {
-            enqueueBufferedTextEvent(streamEvent)
-            continue
-          }
-
-          flushBufferedTextEvents()
-          sendEventToRenderer(streamEvent as unknown as Record<string, unknown>)
+          forwardStreamEvent(streamEvent)
         }
       })
     } catch (err) {
@@ -3733,11 +3730,12 @@ export function setupIPC (): void {
 
   // ─── Folder workspace preview ────────────────────────────────────────
 
-  ipcMain.handle('folderWorkspace:pickFolder', async (event: IpcMainInvokeEvent): Promise<FolderWorkspacePickResult> => {
+  ipcMain.handle('folderWorkspace:pickFolder', async (event: IpcMainInvokeEvent, options?: { multiple?: boolean }): Promise<FolderWorkspacePickResult> => {
     const senderWindow = getSenderWindow(event) || getMainWindow()
-    const dialogOptions = {
+    const multiple = options?.multiple === true
+    const dialogOptions: Electron.OpenDialogOptions = {
       title: t('mainDialog.chooseCodeWorkspaceFolderTitle'),
-      properties: ['openDirectory' as const]
+      properties: multiple ? ['openDirectory', 'multiSelections'] : ['openDirectory']
     }
     const result = senderWindow
       ? await dialog.showOpenDialog(senderWindow, dialogOptions)
@@ -3748,7 +3746,8 @@ export function setupIPC (): void {
     return {
       canceled: false,
       rootPath,
-      rootName: getFolderWorkspaceRootName(rootPath)
+      rootName: getFolderWorkspaceRootName(rootPath),
+      ...(multiple ? { rootPaths: result.filePaths.map(folder => path.resolve(folder)) } : {})
     }
   })
 
@@ -4054,15 +4053,20 @@ export function setupIPC (): void {
     if (error) throw new Error(error)
   })
 
-  // All windows read the same startup snapshot; this IPC never probes TCC.
-  ipcMain.handle('permissions:getComputerUse', async () => {
-    return computerUsePermissions.get()
-  })
-
-  // Only explicit user actions prompt/register this Electron app with TCC.
-  // Separate targets let users open Accessibility even if screen status is stale.
-  ipcMain.handle('permissions:requestComputerUse', async (_event: IpcMainInvokeEvent, target?: ComputerUsePermissionTarget) => {
-    return computerUsePermissions.request(target)
+  const renderer = buildRendererWindowUrl()
+  registerComputerUsePermissionIpc(ipcMain, computerUsePermissions, {
+    windows: () => [getMainWindow(), ...projectWindows.values()],
+    rendererUrl: renderer.devUrl ?? pathToFileURL(renderer.filePath!).href,
+    backendAccess: async () => {
+      const client = mainState.rustHarness
+      if (!client?.isRunning()) return null
+      return await client.callRunning<{ screenGranted: boolean; accessibility: boolean }>('permissions.computerUse')
+    },
+    fallbackIcon: () => nativeImage.createFromPath(app.isPackaged
+      ? path.join(__dirname, '../../dist/icon-small.png')
+      : path.join(app.getAppPath(), 'public/icon-small.png')),
+    getFileIcon: file => app.getFileIcon(file, { size: 'normal' }),
+    showItemInFolder: file => shell.showItemInFolder(file)
   })
 
   // Build management

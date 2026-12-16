@@ -2,6 +2,11 @@
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
+import UiSelect from '../../ui/select/Select.vue'
+import UiSelectContent from '../../ui/select/SelectContent.vue'
+import UiSelectItem from '../../ui/select/SelectItem.vue'
+import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
+import UiSelectValue from '../../ui/select/SelectValue.vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
@@ -36,6 +41,9 @@ const props = withDefaults(defineProps<{
   tab: WorkspaceTabInstance
   rootPath?: string | null
   rootName?: string | null
+  activeRootPath?: string | null
+  additionalRoots?: string[]
+  allowMultiSelect?: boolean
   activeFilePath?: string | null
   trackChatContext?: boolean
 }>(), {
@@ -47,7 +55,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (e: 'insertSelectionTag', tag: string): void
-  (e: 'updateWorkspace', state: WorkspaceState | null): void
+  (e: 'updateWorkspace', state: (WorkspaceState & { pickedRoots?: string[] }) | null): void
   (e: 'openDocument', document: ConversationDocumentReference): void
 }>()
 
@@ -59,8 +67,14 @@ const fileSearchInputRef = ref<HTMLInputElement | null>(null)
 const codePreviewRef = ref<HTMLElement | null>(null)
 const codeScrollRef = ref<HTMLElement | null>(null)
 const codeSelectionToolbarRef = ref<HTMLElement | null>(null)
-const currentRootPath = ref<string | null>(props.rootPath || null)
-const currentRootName = ref<string | null>(props.rootName || null)
+const previewRoot = computed(() => props.activeRootPath || props.rootPath || null)
+const previewName = computed(() => props.activeRootPath
+  ? props.activeRootPath.split(/[\\/]/).filter(Boolean).pop() || props.activeRootPath
+  : props.rootName || null)
+const folders = computed(() => props.rootPath && props.additionalRoots?.length
+  ? [props.rootPath, ...props.additionalRoots] : [])
+const currentRootPath = ref<string | null>(previewRoot.value)
+const currentRootName = ref<string | null>(previewName.value)
 const currentActiveFilePath = ref<string | null>(props.activeFilePath || null)
 const fileTree = ref<WorkspaceEntry[]>([])
 const expandedDirs = ref<Set<string>>(new Set())
@@ -691,15 +705,26 @@ function handleWorkspaceKeydown (event: KeyboardEvent): void {
   }
 }
 
+function switchPreviewFolder (path: unknown): void {
+  if (typeof path !== 'string' || path === currentRootPath.value || !folders.value.includes(path) || !props.rootPath) return
+  emit('updateWorkspace', {
+    rootPath: props.rootPath,
+    rootName: props.rootName || props.rootPath,
+    activeRootPath: path !== props.rootPath ? path : undefined
+  })
+}
+
 function emitWorkspaceState (): void {
   if (!currentRootPath.value) {
     emit('updateWorkspace', null)
     return
   }
 
+  const primary = props.rootPath || currentRootPath.value
   emit('updateWorkspace', {
-    rootPath: currentRootPath.value,
-    rootName: currentRootName.value || currentRootPath.value,
+    rootPath: primary,
+    rootName: props.rootName || (primary === currentRootPath.value && currentRootName.value) || primary,
+    activeRootPath: currentRootPath.value === primary ? undefined : currentRootPath.value,
     activeFilePath: currentActiveFilePath.value || undefined
   })
 }
@@ -757,7 +782,10 @@ function buildCodeSelectionTag (): string {
   const linePart = selection.start === selection.end
     ? `L${selection.start}`
     : `L${selection.start}-L${selection.end}`
-  return `[[code:${file.filePath}#${linePart}]]`
+  const path = props.activeRootPath
+    ? `${props.activeRootPath.replace(/[\\/]+$/, '')}/${file.filePath}`
+    : file.filePath
+  return `[[code:${path}#${linePart}]]`
 }
 
 function resetCodeSelection (): void {
@@ -949,19 +977,17 @@ async function chooseFolder (): Promise<void> {
   workspaceError.value = ''
 
   try {
-    const result = await window.electronAPI.pickFolderWorkspace()
+    const multiple = props.trackChatContext && props.allowMultiSelect
+    const result = await window.electronAPI.pickFolderWorkspace({ multiple })
     if (result.canceled || !result.rootPath) return
-    currentRootPath.value = result.rootPath
-    currentRootName.value = result.rootName || result.rootPath
-    currentActiveFilePath.value = null
-    clearFileSearch()
-    fileTree.value = []
-    selectedFile.value = null
-    expandedDirs.value = new Set()
-    // 用户导入代码区的瞬间展开目录树，便于确认导入内容；之后可手动收起。
     isTreeExpanded.value = true
-    emitWorkspaceState()
-    await loadWorkspaceTree()
+    const sameRoot = currentRootPath.value === result.rootPath
+    emit('updateWorkspace', {
+      rootPath: result.rootPath,
+      rootName: result.rootName || result.rootPath,
+      ...(multiple ? { pickedRoots: result.rootPaths || [result.rootPath] } : {})
+    })
+    if (sameRoot) await refreshWorkspace()
   } catch (error) {
     workspaceError.value = (error as Error).message
   } finally {
@@ -1027,8 +1053,8 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
 
 /** Copies the conversation-bound folder state into the tab and reloads what changed. */
 async function syncFromExternalProps (): Promise<void> {
-  const rootPath = props.rootPath || null
-  const rootName = props.rootName || null
+  const rootPath = previewRoot.value
+  const rootName = previewName.value
   const activeFilePath = props.activeFilePath || null
   const previousRootPath = currentRootPath.value
   const previousActiveFilePath = currentActiveFilePath.value
@@ -1037,16 +1063,24 @@ async function syncFromExternalProps (): Promise<void> {
   currentRootName.value = rootName
   currentActiveFilePath.value = activeFilePath
 
-  if (!isActiveTab.value || !rootPath) return
   if (rootPath !== previousRootPath) {
+    treeRequest++
+    fileRequest++
+    isLoadingFile.value = false
+    isLoadingTree.value = false
+    fileError.value = ''
+    workspaceError.value = ''
+    pendingWorkspaceRefreshFilePath = null
+    resetCodeSelection()
     clearFileSearch()
     fileTree.value = []
     selectedFile.value = null
     highlightedDocument.value = ''
     expandedDirs.value = new Set()
-    await loadWorkspaceTree(activeFilePath)
+    if (isActiveTab.value && rootPath) await loadWorkspaceTree(activeFilePath)
     return
   }
+  if (!isActiveTab.value || !rootPath) return
   if (activeFilePath && activeFilePath !== previousActiveFilePath && selectedFile.value?.filePath !== activeFilePath) {
     const entry = findEntry(fileTree.value, activeFilePath)
     if (entry?.type === 'file') {
@@ -1056,7 +1090,7 @@ async function syncFromExternalProps (): Promise<void> {
 }
 
 watch(
-  () => [props.rootPath, props.rootName, props.activeFilePath] as const,
+  () => [previewRoot.value, previewName.value, props.activeFilePath] as const,
   () => {
     void syncFromExternalProps()
   }
@@ -1240,7 +1274,17 @@ defineExpose({
               <SidebarIcon name="panel" :size="14" />
             </UiButton>
             <div class="preview-path">
-              <span v-if="currentRootName" class="path-root" :title="currentRootPath || undefined">{{ currentRootName }}</span>
+              <UiSelect v-if="folders.length" :model-value="currentRootPath || undefined" @update:model-value="switchPreviewFolder">
+                <UiSelectTrigger class="folder-switcher" size="sm" :aria-label="$t('chatUi.chooseFolder')" :title="currentRootPath || undefined">
+                  <UiSelectValue>{{ currentRootName }}</UiSelectValue>
+                </UiSelectTrigger>
+                <UiSelectContent align="start">
+                  <UiSelectItem v-for="folder in folders" :key="folder" :value="folder" :title="folder">
+                    <span class="folder-option">{{ folder }}</span>
+                  </UiSelectItem>
+                </UiSelectContent>
+              </UiSelect>
+              <span v-else-if="currentRootName" class="path-root" :title="currentRootPath || undefined">{{ currentRootName }}</span>
               <span v-if="currentRootName && selectedFile" class="path-sep" aria-hidden="true">›</span>
               <span v-if="selectedFile" class="path-file" :title="selectedFile.filePath">{{ selectedFile.filePath }}</span>
             </div>
@@ -1494,6 +1538,25 @@ defineExpose({
   min-width: 0;
   overflow: hidden;
   @apply text-ellipsis whitespace-nowrap;
+}
+
+.folder-switcher {
+  width: auto;
+  max-width: min(56%, 220px);
+  min-width: 58px;
+  padding-inline: 7px;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.folder-option {
+  display: block;
+  max-width: min(60vw, 480px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
 }
 
 .file-search {

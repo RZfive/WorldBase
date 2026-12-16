@@ -85,6 +85,7 @@ export function requestTimeoutMs (method: string): number {
     return 300_000
   }
   // Protocol detection probes up to three wire protocols sequentially.
+  if (method === 'permissions.computerUse') return 2_000
   if (method === 'provider.detectProtocol') return 90_000
   if (method === 'doc.rewrite') return 130_000 // Rust bounds the complete model call to 120 seconds.
   return 15_000
@@ -224,6 +225,7 @@ export interface RustChatOptions {
   deniedToolNames?: string[]
   customTools?: RustCustomToolRegistration[]
   workspaceRoot?: string | null
+  additionalWorkspaceRoots?: string[]
   targetProjectId?: string | null
   /** Enable the Rust coding verification gate for project/workspace edits. */
   codingMode?: boolean
@@ -1076,6 +1078,7 @@ export class RustHarnessClient {
         deniedToolNames: normalizeStringArray(options?.deniedToolNames),
         customTools: (options?.customTools || []).map(toRustToolDescriptor),
         workspaceRoot: normalizeOptionalString(options?.workspaceRoot),
+        additionalWorkspaceRoots: normalizeStringArray(options?.additionalWorkspaceRoots),
         targetProjectId: normalizeOptionalString(options?.targetProjectId),
         codingMode: options?.codingMode === true,
         // Electron treats an empty MCP selection as unrestricted. Keep Rust

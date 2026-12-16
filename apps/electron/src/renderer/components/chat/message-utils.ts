@@ -47,7 +47,7 @@ export function getContentExcerpt (content: MessageContent, limit = 80): string 
 
 export function hasRenderableContent (content: MessageContent): boolean {
   return getContentParts(content).some(part => {
-    if (part.type === 'text') return Boolean(part.text?.length)
+    if (part.type === 'text') return /[^\s\u200b-\u200d\u2060]/u.test(part.text || '')
     return Boolean(part.image_url?.url)
   })
 }
@@ -75,8 +75,7 @@ export interface WorkGroupToolCounts {
  * one group, so marking the group failed on any single failure painted whole
  * conversations red: 54 successful runs plus 5 failures must read as a
  * completed turn, not as an error. The group is failed only when every
- * finished tool failed; mixed results stay completed. The summary row itself
- * shows no failure count — expanded tool rows keep their per-call status.
+ * finished tool failed. Mixed results keep a separate failure count.
  */
 export function deriveWorkGroupStatus (counts: WorkGroupToolCounts): WorkGroupStatus {
   if (counts.running > 0) return 'running'
@@ -91,7 +90,8 @@ export function deriveWorkGroupStatus (counts: WorkGroupToolCounts): WorkGroupSt
  * short mixed-alphanumeric segment is only treated as a suffix when it
  * contains a digit, so real names like `mcp__server__tool` survive intact.
  */
-export function getToolRunDisplayName (name: string): string {
+export function getToolRunDisplayName (name: string, translate?: (key: string) => string): string {
+  if (translate && (name === 'computer_observe' || name === 'computer_action')) return translate('chatUi.botActions.' + name)
   if (name === 'long_term_goal_propose_update') return '生成待确认目标变更'
   if (name === 'long_term_goal_get_context') return '读取 Bot 状态'
   if (name === 'long_term_goal_update_schedule') return '更新 Bot 排期'

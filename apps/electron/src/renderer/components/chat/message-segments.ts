@@ -1,18 +1,13 @@
 import type { ChatMessageBlock } from './types'
-
-/**
- * Fold execution traces without moving assistant output or file cards.
- * Live and stored conversations use the same grouping and block indexes.
- */
+import { hasRenderableContent } from './message-utils'
 
 export interface BuildRenderSegmentsOptions {
   roomReply?: boolean
 }
 
-const WORK_KINDS = ['thinking', 'tool', 'web_search', 'web_fetch'] as const
-const GROUPABLE_KINDS: ReadonlySet<ChatMessageBlock['kind']> = new Set(WORK_KINDS)
-
-export type WorkBurstBlock = Extract<ChatMessageBlock, { kind: typeof WORK_KINDS[number] }>
+export type WorkBurstBlock = Extract<ChatMessageBlock, {
+  kind: 'thinking' | 'tool' | 'web_search' | 'web_fetch' | 'file_preview'
+}>
 
 export interface WorkBurstEntry {
   block: WorkBurstBlock
@@ -27,68 +22,84 @@ export interface MessageRenderSegment {
   groupEntries: WorkBurstEntry[]
 }
 
-function isWorkBurstBlock (block: ChatMessageBlock): block is WorkBurstBlock {
-  return GROUPABLE_KINDS.has(block.kind)
-}
-
 function singleSegment (block: ChatMessageBlock, blockIndex: number): MessageRenderSegment {
   return { type: 'single', key: block.id, block, blockIndex, groupEntries: [] }
 }
 
-function buildRoomReplySegments (blocks: ChatMessageBlock[]): MessageRenderSegment[] {
-  const segments: MessageRenderSegment[] = []
-  let entries: WorkBurstEntry[] = []
-  blocks.forEach((block, blockIndex) => {
-    if (isWorkBurstBlock(block)) {
-      if (!entries.length) {
-        segments.push({ type: 'group', key: `group-${block.id}`, block, blockIndex, groupEntries: entries })
-      }
-      entries.push({ block, blockIndex })
-    } else {
-      if (block.kind === 'content' || block.kind === 'file_preview') entries = []
-      segments.push(singleSegment(block, blockIndex))
-    }
-  })
-  return segments
-}
-
+/**
+ * Only visible output interrupts an activity. Keep the original block indexes
+ * for annotations and the first work ID for streaming, even while a thought
+ * is still blank. The same pass handles live, saved and room messages.
+ */
 export function buildRenderSegments (
   blocks: ChatMessageBlock[],
-  options: BuildRenderSegmentsOptions = {}
+  { roomReply = false }: BuildRenderSegmentsOptions = {}
 ): MessageRenderSegment[] {
-  if (options.roomReply) return buildRoomReplySegments(blocks)
-
   const segments: MessageRenderSegment[] = []
-  let run: WorkBurstEntry[] = []
+  let group: MessageRenderSegment | undefined
 
-  const flushRun = () => {
-    if (run.length === 0) return
-    const renderable = run.filter(({ block }) => block.kind !== 'thinking' || block.text.trim())
-    if (renderable.some(({ block }) => block.kind !== 'thinking')) {
-      const { block, blockIndex } = run[0]
-      segments.push({
-        type: 'group',
-        key: `group-${block.id}`,
-        block,
-        blockIndex,
-        groupEntries: renderable
-      })
-    } else {
-      for (const { block, blockIndex } of renderable) {
-        segments.push(singleSegment(block, blockIndex))
+  function finishGroup () {
+    if (!group) return
+    if (!roomReply) {
+      // A standalone thought uses the message's existing disclosure state.
+      const [only] = group.groupEntries
+      if (!only) segments.pop()
+      else if (group.groupEntries.length === 1 && only.block.kind === 'thinking') {
+        segments[segments.length - 1] = singleSegment(only.block, only.blockIndex)
       }
     }
-    run = []
+    group = undefined
   }
 
   blocks.forEach((block, blockIndex) => {
-    if (isWorkBurstBlock(block)) {
-      run.push({ block, blockIndex })
-      return
+    switch (block.kind) {
+      case 'todo': // Rendered in the pinned task list, never in the message.
+      case 'agent_sidechat':
+      case 'group_board':
+      case 'group_transcript':
+        return
+      case 'thinking':
+      case 'tool':
+      case 'web_search':
+      case 'web_fetch':
+      case 'file_preview':
+        if (!group) {
+          group = { type: 'group', key: `group-${block.id}`, block, blockIndex, groupEntries: [] }
+          segments.push(group)
+        }
+        if (roomReply || block.kind !== 'thinking' || block.text.trim()) {
+          group.groupEntries.push({ block, blockIndex })
+        }
+        return
+      case 'content':
+        // Keep a trailing draft mounted as the next streamed answer.
+        if (blockIndex < blocks.length - 1 && !hasRenderableContent(block.content)) return
+        break
+      case 'group_peer_message':
+        // A room handoff stays visible alongside the same member's activity.
+        if (roomReply) {
+          segments.push(singleSegment(block, blockIndex))
+          return
+        }
+        break
+      case 'error':
+      case 'auth_request':
+      case 'sudo_password_request':
+      case 'attachment':
+      case 'group_progress':
+      case 'group_direct_reply':
+      case 'group_user_injection':
+      case 'online_group_attachment':
+      case 'online_group_delegation':
+        break
+      default:
+        // Ignore unrendered legacy records. New kinds must choose a role above.
+        block satisfies never
+        return
     }
-    flushRun()
+    finishGroup()
     segments.push(singleSegment(block, blockIndex))
   })
-  flushRun()
+  finishGroup()
   return segments
 }

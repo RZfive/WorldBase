@@ -12,6 +12,7 @@ import {
   buildCurrentDocumentWorkspaceState,
   buildCurrentFolderWorkspaceState,
   buildCurrentWorkspaceState,
+  ensureWorkspaceTab,
   resetWorkspaceState,
   workspaceStore
 } from '../../workspace/workspace-store'
@@ -302,6 +303,9 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     if (!rootPath && projectId && projectName) inputText.value = `[[project:${projectId}|${projectName}]] `
     if (projectId) setConversationProject(conversationId, projectId)
     if (rootPath) {
+      // Match restored conversations. Opening the panel should show the
+      // selected folders immediately without prompting for a directory again.
+      ensureWorkspaceTab('folder')
       applyFolderWorkspaceState({
         rootPath,
         rootName: projectName || rootPath.split(/[\\/]/).filter(Boolean).pop() || rootPath

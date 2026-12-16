@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { createChatAttachmentState } from './attachment-state'
@@ -69,6 +69,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     planModeActive,
     computerUseEnabled,
     computerUsePermissionGranted,
+    activeComputerUseConversationId,
     syncingProviderOptions
   } = sharedChatPanelState
 
@@ -159,6 +160,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     agentSidebarItems,
     agentsById,
     conversationSidebarItems,
+    regularConversations,
     currentAgentDefinition,
     currentAssistantIcon,
     currentAssistantName,
@@ -563,6 +565,8 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     pendingImages,
     pendingFiles,
     computerUseEnabled,
+    activeComputerUseConversationId,
+    verifyComputerUse,
     isUploadingFiles,
     uploadFeedback,
     filePreview,
@@ -618,7 +622,6 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     streamingConversationIds: streamingConvIds,
     loadConversation,
     loadConversations,
-    saveConversation: (conversationId, chatMessages) => doSaveConversation(conversationId, chatMessages),
     sendMessage
   })
 
@@ -669,6 +672,22 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
 
   let disposed = false
   let togglingComputerUse = false
+  const computerPermissionDialogOpen = ref(false)
+  const backgroundComputerUseId = computed(() => activeComputerUseConversationId.value !== currentConversationId.value
+    ? activeComputerUseConversationId.value : null)
+
+  // A draft receiving its first id is not navigation. Other conversations must opt in separately.
+  watch(navigationVersion, () => {
+    computerUseEnabled.value = !!activeComputerUseConversationId.value && !backgroundComputerUseId.value
+    computerPermissionDialogOpen.value = false
+  })
+  watch(() => props.visible, () => { computerPermissionDialogOpen.value = false })
+  watch(computerUsePermissions.granted, granted => {
+    if (granted) return
+    computerUseEnabled.value = false
+    if (activeComputerUseConversationId.value) void stopCurrentStream(activeComputerUseConversationId.value)
+  }, { flush: 'sync' })
+
   onUnmounted(() => {
     disposed = true
     if (sharedChatPanelState.deleteConversationFromStorage.value === deleteConversationFromStorage) {
@@ -676,23 +695,34 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     }
   })
 
+  async function verifyComputerUse (): Promise<boolean> {
+    const version = navigationVersion.value
+    const conversation = currentConversationId.value
+    const stillHere = () => !disposed && version === navigationVersion.value &&
+      conversation === currentConversationId.value && props.visible !== false
+    const cached = await computerUsePermissions.initialize()
+    if (!stillHere() || backgroundComputerUseId.value) return false
+    // Recheck an existing grant before enabling and before sending an opted-in turn.
+    const status = cached?.granted && cached.platform === 'darwin'
+      ? await computerUsePermissions.refresh()
+      : cached
+    if (!stillHere() || backgroundComputerUseId.value) return false
+    if (status?.granted) return true
+    computerPermissionDialogOpen.value = true
+    return false
+  }
+
   async function toggleComputerUse (): Promise<void> {
     if (computerUseEnabled.value) {
       computerUseEnabled.value = false
-      if (isLoading.value) await stopCurrentStream()
+      const running = activeComputerUseConversationId.value
+      if (running && running === currentConversationId.value) await stopCurrentStream(running)
       return
     }
-    if (togglingComputerUse) return
+    if (togglingComputerUse || computerPermissionDialogOpen.value || backgroundComputerUseId.value) return
     togglingComputerUse = true
     try {
-      // Await the already-loaded startup snapshot, never a fresh native probe.
-      const status = await computerUsePermissions.initialize()
-      if (!status || disposed) return
-      if (!status.granted) {
-        await computerUsePermissions.request()
-        return
-      }
-      if (!disposed) computerUseEnabled.value = true
+      if (await verifyComputerUse()) computerUseEnabled.value = true
     } finally {
       togglingComputerUse = false
     }
@@ -711,6 +741,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     availableSkills,
     conversationsLoaded,
     conversationSidebarItems,
+    regularConversations,
     conversationDetailError,
     conversationDetailState,
     createLongTermGoal,
@@ -775,6 +806,10 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     planModeActive,
     computerUseEnabled,
     computerUsePermissionGranted,
+    computerPermissionDialogOpen,
+    computerUsePendingGrant: computed(() => !!computerUsePermissions.status.value?.inactive?.length),
+    activeComputerUseConversationId,
+    backgroundComputerUseId,
     providers,
     providersConfig,
     providerDefaultTemperature,

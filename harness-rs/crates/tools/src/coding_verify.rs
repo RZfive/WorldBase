@@ -11,7 +11,7 @@ use crate::{Tool, ToolServices};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use worldbase_coding::verification_runner::{run_profile_with_timeout, VerificationExecutor};
 use worldbase_coding::{
@@ -45,7 +45,7 @@ impl Tool for CodingVerifyTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "maxItems": MAX_CHANGED_FILES,
-                    "description": "Optional project-relative files changed in this run. Selects the smallest safe verification command set; omit it for the full profile."
+                    "description": "Files changed in this run. Use relative paths for the primary folder and absolute paths for additional selected folders. Each changed folder uses its own verification profile."
                 },
                 "files": {
                     "type": "array",
@@ -72,71 +72,148 @@ impl Tool for CodingVerifyTool {
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let workspace = resolve_coding_workspace(&input, services)?;
-        let root = workspace.root.clone();
-        let changed_files = changed_files_from_input(&input, &root)?;
-        let profile = detect_profile(&root)?;
-        let selected = select_minimal_profile(&profile, &changed_files);
-        let selection = selection_payload(&selected, changed_files.len());
-
-        // Docs-only changes select no commands: nothing can fail, so report a
-        // clean result instead of inventing a command or running the full set.
-        // This also applies when the project has no detectable verification
-        // profile at all; code changes still retain the existing unsupported
-        // result below.
-        if selected.commands.is_empty()
-            && (!profile.commands.is_empty() || changed_files_are_docs_only(&changed_files))
-        {
-            return Ok(json!({
-                "passed": true,
-                "projectId": workspace.project_id.as_deref(),
-                "workspaceKind": workspace_kind(&workspace),
-                "selection": selection,
-                "profile": profile_payload(&selected),
-                "outcomes": [],
-                "diagnostics": []
-            }));
-        }
-
-        if profile.commands.is_empty() {
-            return Ok(json!({
-                "passed": false,
-                "projectId": workspace.project_id.as_deref(),
-                "workspaceKind": workspace_kind(&workspace),
-                "reason": "no_supported_verification_profile",
-                "selection": selection,
-                "profile": profile_payload(&profile),
-                "outcomes": [],
-                "diagnostics": []
-            }));
-        }
-
-        let policy = CodingPolicy::default();
-        let executor = ProjectCommandExecutor {
-            services,
-            workspace: &workspace,
-            root: &root,
+        let Some(folders) = services
+            .folder_workspace
+            .as_ref()
+            .filter(|folders| !workspace.is_project() && !folders.additional.is_empty())
+        else {
+            let files = changed_files_from_input(&input, &workspace.root)?;
+            return verify_workspace(services, &workspace, &files).await;
         };
-        let evidence = run_profile_with_timeout(
-            &selected,
-            &executor,
-            policy.max_verification_commands,
-            policy.command_timeout_ms,
-        )
-        .await;
 
+        // A single run can modify several projects. Validate all paths first,
+        // then run only the profiles of the affected folders, each in its own cwd.
+        let mut groups = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
+        for file in parse_changed_files(&input)? {
+            let (root, path) = folders.resolve(&file)?;
+            let path = path.canonicalize().unwrap_or(path);
+            groups
+                .entry(root.to_owned())
+                .or_default()
+                .push(path.strip_prefix(root)?.to_owned());
+        }
+        if groups.is_empty() {
+            return verify_workspace(services, &workspace, &[]).await;
+        }
+        let mut reports = Vec::new();
+        for (root, files) in groups {
+            let project = CodingWorkspace {
+                project_id: None,
+                root,
+            };
+            let mut report = verify_workspace(services, &project, &files).await?;
+            report["workspaceRoot"] = json!(project.root);
+            reports.push(report);
+        }
+        if reports.len() == 1 {
+            return Ok(reports.remove(0));
+        }
+        // Keep command evidence at the top level for the coding gate.
+        let mut outcomes = Vec::new();
+        let mut diagnostics = Vec::new();
+        for report in &mut reports {
+            for (field, combined) in [
+                ("outcomes", &mut outcomes),
+                ("diagnostics", &mut diagnostics),
+            ] {
+                if let Some(entries) = report[field].as_array_mut() {
+                    for mut entry in std::mem::take(entries) {
+                        entry["workspaceRoot"] = report["workspaceRoot"].clone();
+                        combined.push(entry);
+                    }
+                }
+            }
+        }
         Ok(json!({
-            "passed": evidence.passed,
-            "projectId": workspace.project_id.as_deref(),
-            "workspaceKind": workspace_kind(&workspace),
-            "selection": selection,
-            "profile": profile_payload(&evidence.profile),
-            "outcomes": evidence.outcomes.iter().map(outcome_payload).collect::<Vec<_>>(),
-            "diagnostics": evidence.diagnostics
+            "passed": reports.iter().all(|report| report["passed"] == true),
+            "workspaceKind": "folder",
+            "workspaces": reports,
+            "outcomes": outcomes,
+            "diagnostics": diagnostics
         }))
     }
 }
 
+async fn verify_workspace(
+    services: &ToolServices,
+    workspace: &CodingWorkspace,
+    changed_files: &[PathBuf],
+) -> Result<Value> {
+    let root = &workspace.root;
+    let profile = detect_profile(root)?;
+    let selected = select_minimal_profile(&profile, changed_files);
+    let selection = selection_payload(&selected, changed_files.len());
+
+    // Docs-only changes select no commands: nothing can fail, so report a
+    // clean result instead of inventing a command or running the full set.
+    // This also applies when the project has no detectable verification
+    // profile at all; code changes still retain the existing unsupported
+    // result below.
+    if selected.commands.is_empty()
+        && (!profile.commands.is_empty() || changed_files_are_docs_only(changed_files))
+    {
+        return Ok(json!({
+            "passed": true,
+            "projectId": workspace.project_id.as_deref(),
+            "workspaceKind": workspace_kind(workspace),
+            "selection": selection,
+            "profile": profile_payload(&selected),
+            "outcomes": [],
+            "diagnostics": []
+        }));
+    }
+
+    if profile.commands.is_empty() {
+        return Ok(json!({
+            "passed": false,
+            "projectId": workspace.project_id.as_deref(),
+            "workspaceKind": workspace_kind(workspace),
+            "reason": "no_supported_verification_profile",
+            "selection": selection,
+            "profile": profile_payload(&profile),
+            "outcomes": [],
+            "diagnostics": []
+        }));
+    }
+
+    let policy = CodingPolicy::default();
+    let executor = ProjectCommandExecutor {
+        services,
+        workspace,
+        root,
+    };
+    let evidence = run_profile_with_timeout(
+        &selected,
+        &executor,
+        policy.max_verification_commands,
+        policy.command_timeout_ms,
+    )
+    .await;
+
+    Ok(json!({
+        "passed": evidence.passed,
+        "projectId": workspace.project_id.as_deref(),
+        "workspaceKind": workspace_kind(workspace),
+        "selection": selection,
+        "profile": profile_payload(&evidence.profile),
+        "outcomes": evidence.outcomes.iter().map(outcome_payload).collect::<Vec<_>>(),
+        "diagnostics": evidence.diagnostics
+    }))
+}
+
 fn changed_files_from_input(input: &Value, root: &Path) -> Result<Vec<PathBuf>> {
+    let files = parse_changed_files(input)?;
+    for (index, path) in files.iter().enumerate() {
+        anyhow::ensure!(
+            !path.is_absolute() || path.starts_with(root),
+            "changed_files[{index}] is outside the project root: {}",
+            path.display()
+        );
+    }
+    Ok(files)
+}
+
+fn parse_changed_files(input: &Value) -> Result<Vec<PathBuf>> {
     let Some(raw) = input.get("changed_files").or_else(|| input.get("files")) else {
         return Ok(Vec::new());
     };
@@ -160,18 +237,12 @@ fn changed_files_from_input(input: &Value, root: &Path) -> Result<Vec<PathBuf>> 
             "changed_files[{index}] must be a non-empty string"
         );
         let path = PathBuf::from(value);
-        if path.is_absolute() {
-            anyhow::ensure!(
-                path.starts_with(root),
-                "changed_files[{index}] is outside the project root: {value}"
-            );
-            anyhow::ensure!(
-                !path
-                    .components()
-                    .any(|component| matches!(component, Component::ParentDir)),
-                "changed_files[{index}] contains parent traversal: {value}"
-            );
-        }
+        anyhow::ensure!(
+            !path
+                .components()
+                .any(|component| matches!(component, Component::ParentDir)),
+            "changed_files[{index}] contains parent traversal: {value}"
+        );
         if seen.insert(path.clone()) {
             files.push(path);
         }

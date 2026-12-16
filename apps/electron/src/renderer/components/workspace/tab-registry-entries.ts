@@ -1,5 +1,5 @@
 import { registerWorkspaceTab } from './tab-registry'
-import { MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
+import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
 import FolderWorkspaceTab from './tabs/FolderWorkspaceTab.vue'
 import DocumentFileTab from './tabs/DocumentFileTab.vue'
@@ -85,11 +85,13 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     singleton: true,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 980,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: FolderWorkspaceTab,
     resolveProps: () => ({
       rootPath: workspaceStore.folderRootPath.value,
       rootName: workspaceStore.folderRootName.value,
+      activeRootPath: workspaceStore.folderActiveRootPath.value,
+      additionalRoots: workspaceStore.folderAdditionalRoots.value,
       activeFilePath: workspaceStore.folderActiveFilePath.value
     }),
     getActions: () => [
@@ -106,7 +108,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 900,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: DocumentFileTab,
     matches: (tab, payload) => {
       const payloadDocumentId = typeof payload?.documentId === 'string' ? payload.documentId.trim() : ''
@@ -137,7 +139,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 1100,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: BrowserWorkspaceTab,
     matches: (tab, payload) => normalizeUrlKey(tab.state?.url) === normalizeUrlKey(payload?.url),
     getActions: () => [
@@ -154,7 +156,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 760,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: TerminalWorkspaceTab,
     matches: (tab, payload) => {
       const tabSession = typeof tab.state?.sessionId === 'string' ? tab.state.sessionId.trim() : ''
@@ -180,7 +182,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 1100,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: ProjectAppWorkspaceTab,
     matches: (tab, payload) => {
       const tabProject = typeof tab.state?.projectId === 'string' ? tab.state.projectId : ''
@@ -202,7 +204,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
     userAddable: false,
     minWidth: MIN_WORKSPACE_WIDTH,
     maxWidth: MAX_WORKSPACE_WIDTH,
-    defaultWidth: 960,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
     component: CodingDiffTab,
     matches: (tab, payload) => tab.state?.conversationId === payload?.conversationId,
     resolveProps: (tab) => ({ conversationId: String(tab.state?.conversationId || '') })

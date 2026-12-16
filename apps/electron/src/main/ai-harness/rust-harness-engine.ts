@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE } from './abort-utils.js'
+import { isComputerTool } from './computer-use-presentation.js'
 import { toolRunEventFromFrame } from './tool-run-summary.js'
 import type { ChatContentPart, ChatMessage, MessageContent, ToolDefinition } from './contracts.js'
 import {
@@ -322,10 +323,7 @@ export class RustHarnessEngine implements AIHarness {
             }
           }
         }
-        // Successful write-style results surface as the same file_preview
-        // events the renderer renders as a clickable written-file card. They
-        // must be emitted before the tool_end event below so the card
-        // attaches to the still-running tool run.
+        // Publish the written file in the same activity before tool_end.
         const callId = typeof frame.call_id === 'string' ? frame.call_id : ''
         if (frame.isError !== true) {
           for (const event of fileWritePreviewEvents(
@@ -389,6 +387,7 @@ export class RustHarnessEngine implements AIHarness {
         deniedToolNames,
         customTools,
         workspaceRoot: options?.workspaceRoot,
+        additionalWorkspaceRoots: options?.additionalWorkspaceRoots,
         targetProjectId: options?.targetProjectId === undefined ? this.defaultTargetProjectId : options.targetProjectId,
         codingMode: codingModeEnabled,
         memoryScopes: options?.memoryScopes,
@@ -1164,6 +1163,9 @@ function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageCon
         outputTokens: positiveInteger(frame.totalOutputTokens)
       }
     case 'permission_request':
+      // The authorization card already records the safe action title in the
+      // active tool's progress. Older app-servers also send literal input here.
+      if (isComputerTool(frame.toolName)) return null
       return {
         type: 'progress',
         stage: 'permission',

@@ -1142,6 +1142,10 @@ try {
   const checkNarrowTools = async (endButtons) => {
     const selectors = ['.upload-btn', '.skills-pill', '.computer-use-btn', '.auth-mode-btn', ...endButtons];
     assert.ok(await evaluate(`(() => {
+      const status = document.querySelector('.polish-components .computer-use-btn .computer-use-status');
+      return status?.textContent.trim() === '需授权' && status.checkVisibility({opacityProperty:true,visibilityProperty:true});
+    })()`), 'the narrow composer keeps the permission requirement visible');
+    assert.ok(await evaluate(`(() => {
       const card = document.querySelector('.input-container').getBoundingClientRect();
       const boxes = ${JSON.stringify(selectors)}.map(selector => document.querySelector(selector).getBoundingClientRect());
       return card.width === 328 && boxes.every((box, i) => box.width > 0 && box.right <= card.right &&
@@ -1245,6 +1249,53 @@ try {
     return counts.length > 1 && counts.every(count => Math.abs(count.getBoundingClientRect().right - projectCount.right) < 1)
       && Array.from((${projectRow}).querySelectorAll('.conv-group-btn')).every(button => button.getBoundingClientRect().right <= projectCount.left);
   })()`), 'group counts align at the right edge after the action buttons');
+
+  const workspaceEdit = "document.querySelector('.conv-workspace-edit')";
+  const folderGroup = `(${workspaceEdit}).closest('.conv-group')`;
+  const folderEditor = "document.querySelector('.workspace-folders-dialog')";
+  const folderPaths = `[...(${folderEditor}).querySelectorAll('.folder-path')].map(el => el.textContent)`;
+  const removeFolder = `(${folderEditor}).querySelector('.workspace-folders-list button')`;
+  assert.equal(await evaluate(`!!(${projectRow}).querySelector('.conv-workspace-edit')`), false);
+  await hoverElement(`(${folderGroup}).querySelector('.conv-item')`);
+  await clickElement(`(${folderGroup}).querySelector('.conv-delete')`, false);
+  await waitFor(`(${folderGroup}).querySelector('.conv-group-count').textContent === '0'`);
+  await clickElement(`(${folderGroup}).querySelector('.conv-group-head')`, true, 'right');
+  const editMenuItem = "[...document.querySelectorAll('.conv-ctx-item')].find(button => button.textContent.trim() === '编辑工作区')";
+  await waitFor(editMenuItem);
+  await clickElement(editMenuItem, false);
+  await waitFor(folderEditor);
+  assert.deepEqual(await evaluate(folderPaths), ['/tmp/frontend']);
+  assert.equal(await evaluate(`!!${removeFolder}`), false);
+  await evaluate(`(() => {
+    const pick = window.electronAPI.pickFolderWorkspace;
+    window.electronAPI.pickFolderWorkspace = async (options) => {
+      window.electronAPI.pickFolderWorkspace = pick;
+      return options?.multiple ? { canceled: false, rootPaths: ['/tmp/frontend', '/tmp/api', '/tmp/docs', '/tmp/api/'] } : { canceled: true };
+    };
+    const name = (${folderEditor}).querySelector('input');
+    name.focus();
+    name.select();
+  })()`);
+  await call('Input.insertText', { text: '协作项目' });
+  await clickElement(`(${folderEditor}).querySelector('.workspace-add-folders')`);
+  await waitFor(`${folderPaths}.length === 3`);
+  assert.deepEqual(await evaluate(folderPaths), ['/tmp/frontend', '/tmp/api', '/tmp/docs']);
+  await capturePolish('workspace-folders');
+  await clickElement(removeFolder);
+  await clickElement(`(${folderEditor}).querySelector('button[type=submit]')`);
+  await waitFor(`!${folderEditor} && (${workspaceEdit}).textContent.trim() === '2'`);
+  assert.equal(await evaluate(`(${folderGroup}).querySelector('.conv-group-name').textContent`), '协作项目');
+  await clickElement(workspaceEdit);
+  await waitFor(folderEditor);
+  assert.deepEqual(await evaluate(folderPaths), ['/tmp/frontend', '/tmp/docs']);
+  await clickElement(removeFolder);
+  await pressKey('Escape', 27);
+  await waitFor(`!${folderEditor} && (${workspaceEdit}).textContent.trim() === '2'`);
+  await clickElement(`(${folderGroup}).querySelector('.conv-group-head')`, true, 'right');
+  await waitFor("document.querySelector('.conv-ctx-danger')");
+  await clickElement("document.querySelector('.conv-ctx-danger')", false);
+  await waitFor(`!${workspaceEdit}`);
+  console.log('Workspace folders: the last chat can be deleted before editing, deduplicating, saving, canceling and removing a workspace');
 
   await selectGrouping('手动文件夹');
   const folderRow = "document.querySelector('.conv-folder-shell')";
@@ -2467,15 +2518,73 @@ try {
   await waitFor(`${reportRow}.querySelectorAll('.message-flow > .tool-group').length === 2`);
   assert.ok(await evaluate(`${reportOutput} === window.__reportOutput && !window.__reportOutput.matches('.streaming') && window.__reportOutput.querySelector('.message-export-bar')`));
   await evaluate('window.__businessTest.finishReport()');
-  await waitFor(`${reportRow}.querySelector('.message-flow > .file-preview-row:not(:disabled)')`);
+  await waitFor(`${reportRow}.querySelector('.message-flow > .tool-group .file-preview-link:not(:disabled)')`);
   assert.deepEqual(await evaluate(`Array.from(${reportRow}.querySelector('.message-flow').children, element => element.matches('.tool-group')
     ? element.querySelector('.execution-summary').getAttribute('aria-expanded')
-    : element.querySelector('h2')?.textContent || element.dataset.filePath)`), ['false', '调查结果', 'false', '/tmp/report.md', '任务小结']);
-  await clickElement(`${reportRow}.querySelector('.file-preview-row')`);
+    : element.querySelector('h2')?.textContent || element.dataset.filePath)`), ['false', '调查结果', 'false', '任务小结']);
+  await clickElement(`${reportRow}.querySelector('.file-preview-link')`);
   assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/tmp/report.md');
   await clickElement(`${reportRow}.querySelector('.tool-group > .execution-summary')`);
   await waitFor(`${reportRow}.querySelector('.tool-group .execution-body') && ${reportOutput} === window.__reportOutput`);
   console.log('Chat output: streamed report, collapsed tools, clickable file and final summary passed');
+  await evaluate('window.__businessTest.toolActivity()');
+  const activity = "document.querySelector('[data-message-id=activity-message] .tool-group')";
+  const activityHeader = `${activity}?.querySelector(':scope > .execution-summary')`;
+  const failures = `${activity}.querySelector('.work-failures')`;
+  await waitFor(`${activity}?.matches('.running') && ${activityHeader}.textContent.includes('pnpm run build')`);
+  assert.equal(await evaluate("document.querySelectorAll('[data-message-id=activity-message] .tool-group, [data-message-id=activity-message] .message-export-bar').length"), 1);
+  await evaluate('window.__businessTest.failToolActivity()');
+  await waitFor(`${failures}?.textContent.includes('1 项失败')`);
+  assert.equal(await evaluate(`${activityHeader}.getAttribute('aria-expanded')`), 'false');
+  await clickElement(failures);
+  await waitFor(`${failures}.getAttribute('aria-pressed') === 'true' && ${activity}.querySelectorAll('.tool-run').length === 1`);
+  assert.equal(await evaluate(`${activity}.querySelector('.tool-run .execution-body')`), null);
+  await clickElement(`${activity}.querySelector('.tool-run.failed .execution-summary')`);
+  await waitFor(`${activity}.querySelector('.tool-failure')?.textContent.includes('Cannot find module')`);
+  await clickElement(failures);
+  await waitFor(`${activity}.querySelectorAll('.tool-run').length === 6 && ${activity}.querySelector('.tool-failure')`);
+  await clickElement(`${activity}.querySelector('.execution-file-link')`);
+  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), 'app/components/disk-controls.tsx');
+  assert.equal(await evaluate(`${activity}.querySelectorAll('.tool-run.expanded').length`), 1);
+  await clickElement(activityHeader);
+  await waitFor(`${activityHeader}.getAttribute('aria-expanded') === 'false'`);
+  console.log('Tool activity: blank gaps, live failures, manual disclosure, failure filter and file links passed');
+  await evaluate("document.documentElement.dataset.theme = 'light'; window.__businessTest.mixedToolActivity()");
+  const mixed = "document.querySelector('[data-message-id=mixed-activity] .message-flow')";
+  const firstGroup = `${mixed}.querySelector('.tool-group')`;
+  const fileFilter = `${firstGroup}.querySelector('.work-files')`;
+  const errorFilter = `${firstGroup}.querySelector('.work-failures')`;
+  await waitFor(`${mixed}?.querySelector('h2')`);
+  assert.deepEqual(await evaluate(`Array.from(${mixed}.children, row => row.matches('.tool-group')
+    ? [row.querySelector('.execution-title').textContent.trim(), row.querySelector('.work-failures').textContent.trim(),
+       row.querySelector('.execution-summary').getAttribute('aria-expanded')]
+    : row.querySelector('h2, p')?.textContent)`), [
+    ['35 项操作', '3 项失败', 'false'], '补丁插错了位置，我重写这个文件。',
+    ['58 项操作', '11 项失败', 'false'], '任务小结',
+  ]);
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  for (const width of [840, 380, 325]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 430, deviceScaleFactor: 1, mobile: false });
+    await capturePolish('mixed-activity-' + width);
+    const overflow = await evaluate(`Array.from(${mixed}.querySelectorAll('.tool-batch, .execution-summary, .execution-title, .work-shortcuts, .work-failures'))
+      .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth])`);
+    assert.deepEqual(overflow, [], 'mixed activity controls fit at ' + width + 'px');
+  }
+  await call('Emulation.setDeviceMetricsOverride', { width: 840, height: 510, deviceScaleFactor: 1, mobile: false });
+  await clickElement(fileFilter);
+  await waitFor(`${firstGroup}.querySelectorAll('.file-preview-row').length === 2 && !${firstGroup}.querySelector('.tool-run')`);
+  assert.equal(await evaluate(`${firstGroup}.querySelector('.file-preview-row:last-child .fp-meta').textContent`), '+3 -1');
+  await capturePolish('mixed-activity-files');
+  await clickElement(`${firstGroup}.querySelector('.file-preview-row:last-child')`);
+  assert.equal(await evaluate('window.__businessTest.openedReportFile()'), '/src/app/print/page.tsx');
+  await clickElement(errorFilter);
+  await waitFor(`${firstGroup}.querySelectorAll('.tool-run.failed').length === 3 && !${firstGroup}.querySelector('.file-preview-row')`);
+  await clickElement(errorFilter);
+  await waitFor(`${firstGroup}.querySelectorAll('.tool-run').length === 35 && ${firstGroup}.querySelector('.tool-group-body.long-list')`);
+  await clickElement(`${firstGroup}.querySelector('.execution-summary')`);
+  await waitFor(`!${mixed}.querySelector('.execution-body')`);
+  await call('Emulation.clearDeviceMetricsOverride');
+  console.log('Mixed tool activity: one row per span, latest file links, separate failures and visible answers passed');
   await evaluate("window.__businessTest.polish('local-worker-invite')");
   const inviteWorkerButton = "document.querySelector('.local-group-settings-drawer button[data-variant=default]')";
   await waitFor(`${inviteWorkerButton} && !${inviteWorkerButton}.disabled`);
@@ -3418,6 +3527,88 @@ try {
     assert.equal(frames.at(-1).width, collapsed ? 0 : 260);
   }
   console.log('Chat sidebar: rounds before shrinking, stays rounded while moving, and settles its corners after reaching full width');
+
+  // Exercise the real shell's composer and modal with macOS responses controlled by the fixture.
+  const computerButton = "document.querySelector('.chat-shell-full .computer-use-btn')";
+  const computerStatus = `${computerButton}?.querySelector('.computer-use-status')?.textContent.trim()`;
+  const computerDialog = "document.querySelector('.computer-permissions-dialog')";
+  const permissionControl = selector => `${computerDialog}?.querySelector('${selector}')`;
+  const pressComputerButton = async () => {
+    await evaluate("document.querySelector('.chat-shell-full .chat-input textarea').focus()");
+    await waitFor(`${computerButton}.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      ${computerButton}.closest('.composer-stage').getAnimations().length === 0`);
+    await clickElement(computerButton, false);
+  };
+  await waitFor(`${computerStatus} === '需授权'`);
+  await pressComputerButton();
+  await waitFor(`${permissionControl('.computer-app-drag')}?.draggable`);
+  assert.deepEqual(await evaluate("window.__computerAccess.requests"), [], 'opening setup never requests system access');
+  assert.ok(await evaluate(`${computerDialog}.textContent.includes('WorldBase.app')`));
+  await capturePolish('computer-permissions');
+  await evaluate(`${permissionControl('.computer-app-drag')}.dispatchEvent(
+    new DragEvent('dragstart', {bubbles:true, cancelable:true, dataTransfer:new DataTransfer()}))`);
+  await clickElement(permissionControl('.computer-app-reveal'));
+  await waitFor("window.__computerAccess.drags === 1 && window.__computerAccess.reveals === 1");
+  await clickElement(permissionControl('[data-permission=screen]'));
+  await waitFor('window.__computerAccess.requests.length === 1');
+  assert.deepEqual(await evaluate("window.__computerAccess.requests"), ['screen']);
+  await evaluate("window.__computerAccess.screen = true; window.dispatchEvent(new Event('focus'))");
+  await waitFor(permissionControl('[data-permission=screen][data-granted=true]'));
+  assert.equal(await evaluate(`!!${permissionControl('.computer-permissions-enable')}`), false);
+  await capturePolish('computer-permissions-partial');
+  await pressKey('Escape', 27);
+  await waitFor(`!${computerDialog} && ${computerStatus} === '需授权'`);
+  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false);
+
+  await pressComputerButton();
+  await waitFor(permissionControl('[data-permission=accessibility]:not(:disabled)'));
+  await clickElement(permissionControl('[data-permission=accessibility]'));
+  await waitFor('window.__computerAccess.requests.length === 2');
+  assert.deepEqual(await evaluate("window.__computerAccess.requests"), ['screen', 'accessibility']);
+  await evaluate('window.__computerAccess.accessibility = true');
+  await clickElement(permissionControl('.computer-permissions-refresh'));
+  await waitFor(permissionControl('.computer-permissions-enable:not(:disabled)'));
+  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false, 'grants alone do not enable computer use');
+  await capturePolish('computer-permissions-ready');
+  await clickElement(permissionControl('.computer-permissions-enable'));
+  await waitFor(`!${computerDialog} && ${computerButton}.matches('[aria-pressed=true]') && ${computerStatus} === '已开启'`);
+  await pressComputerButton();
+  await waitFor(`${computerButton}.matches('[aria-pressed=false]') && ${computerStatus} === '已授权'`);
+  await pressComputerButton();
+  await waitFor(`${computerStatus} === '已开启'`);
+  // Run a simulated opted-in turn, navigate, then stop it from the new chat.
+  await evaluate(`Object.assign(window.electronAPI, {
+    onStreamEvent: () => () => {},
+    saveConversation: async ({ messages, ...summary }) => ({ summary }),
+    chatStream: (...args) => new Promise(resolve => {
+      Object.assign(window.__computerAccess, { session: args[1], enabled: args[14], finish: resolve });
+    }),
+    stopChatStream: async id => {
+      window.__computerAccess.stopped = id;
+      window.__computerAccess.finish({ ok:true });
+      return { ok:true, stopped:true };
+    }
+  }); document.querySelector('.chat-shell-full .chat-input textarea').focus()`);
+  await call('Input.insertText', {text:'测试电脑操作'});
+  await clickElement("document.querySelector('.chat-shell-full .send-btn')");
+  await waitFor('window.__computerAccess.enabled === true');
+  await waitFor(`${computerButton}.checkVisibility({opacityProperty:true, visibilityProperty:true})`);
+  await clickElement("document.querySelector('.chat-shell-full .conv-new-btn')");
+  const backgroundTask = "document.querySelector('.computer-use-background')";
+  await waitFor(`${backgroundTask} && !${computerButton}`);
+  await clickElement(`${backgroundTask}.querySelector('[data-variant=destructive]')`);
+  await waitFor(`!${backgroundTask} && ${computerStatus} === '已授权'`);
+  assert.ok(await evaluate("window.__computerAccess.stopped === window.__computerAccess.session"));
+  await evaluate('window.__computerAccess.screen = false');
+  await pressComputerButton();
+  await waitFor(`${computerDialog} && ${computerStatus} === '需授权'`);
+  assert.equal(await evaluate(`${computerButton}.matches('[aria-pressed=true]')`), false, 'a revoked grant blocks one-click activation');
+  await pressKey('Escape', 27);
+  await waitFor(`!${computerDialog}`);
+  const checksAfterClose = await evaluate("window.__computerAccess.checks");
+  await evaluate("window.dispatchEvent(new Event('focus'))");
+  assert.equal(await evaluate("window.__computerAccess.checks"), checksAfterClose, 'focus rechecks are scoped to open setup');
+  console.log('Computer use: permission labels, targeted settings, app drag, Finder, rechecks, cancel and explicit enable passed');
 
   await evaluate(`new Promise((resolve, reject) => {
     const root = document.querySelector('.app-root');

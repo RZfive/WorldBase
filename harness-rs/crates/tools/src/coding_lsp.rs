@@ -46,7 +46,7 @@ impl Tool for CodingLspTool {
                 },
                 "file_path": {
                     "type": "string",
-                    "description": "Project-relative source file to diagnose."
+                    "description": "Source file relative to the project or primary folder, or absolute in a selected folder."
                 },
                 "language_id": {
                     "type": "string",
@@ -100,11 +100,20 @@ impl Tool for CodingLspTool {
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let workspace = resolve_coding_workspace(&input, services)?;
-        let file_path = require_file_path(&input)?;
-        let root = workspace.root.clone();
-        let path = workspace
-            .file_path(services, file_path)
-            .with_context(|| format!("resolve source file {file_path}"))?;
+        let file_path = crate::require_str(&input, "file_path")?.trim();
+        let (root, path) = if !workspace.is_project() && Path::new(file_path).is_absolute() {
+            let folders = services
+                .folder_workspace
+                .as_ref()
+                .context("no folder selected")?;
+            folders.resolve(Path::new(file_path))?
+        } else {
+            validate_project_relative(file_path)?;
+            let path = workspace
+                .file_path(services, file_path)
+                .with_context(|| format!("resolve source file {file_path}"))?;
+            (workspace.root.as_path(), path)
+        };
         let text = tokio::fs::read_to_string(&path)
             .await
             .with_context(|| format!("read project file {file_path}"))?;
@@ -123,7 +132,7 @@ impl Tool for CodingLspTool {
         };
 
         let timeout_ms = normalize_timeout_ms(&input);
-        let params = collect_diagnostics(&root, &path, &text, language, &server, timeout_ms)
+        let params = collect_diagnostics(root, &path, &text, language, &server, timeout_ms)
             .await
             .with_context(|| format!("collect LSP diagnostics for {file_path}"))?;
         let diagnostics = normalize_diagnostics(&params)?;
@@ -342,12 +351,6 @@ fn is_executable_file(path: &Path) -> bool {
     {
         true
     }
-}
-
-fn require_file_path(input: &Value) -> Result<&str> {
-    let file_path = crate::require_str(input, "file_path")?.trim();
-    validate_project_relative(file_path)?;
-    Ok(file_path)
 }
 
 fn validate_project_relative(file_path: &str) -> Result<()> {

@@ -7,14 +7,22 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
+import WorkspaceFoldersDialog from '../layout/WorkspaceFoldersDialog.vue'
 import ConversationOrganizeDialog from '../layout/ConversationOrganizeDialog.vue'
 import OnlineGroupsDialog from '../layout/OnlineGroupsDialog.vue'
-import { loadConversationGroupingMode, resolveTimeBucket, type SidebarProjectInfo } from '../layout/useConversationSidebarGrouping'
+import {
+  buildConversationProjectGroups,
+  loadConversationGroupingMode,
+  resolveTimeBucket,
+  useConversationProjectGroupNames,
+  type SidebarProjectInfo
+} from '../layout/useConversationSidebarGrouping'
 import type { ConversationGroupingMode } from '../layout/ConversationSidebar.types'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import MessageList from '../messages/MessageList.vue'
 import EmptyStateSuggestions from '../messages/EmptyStateSuggestions.vue'
 import ChatInput from '../layout/ChatInput.vue'
+import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
 import ChatHeader from '../layout/ChatHeader.vue'
 import GroupMembersPanel from '../layout/GroupMembersPanel.vue'
 import { countGroupMembers } from '../layout/group-members-state'
@@ -48,6 +56,7 @@ import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-ty
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
 import { TEXT_DOCUMENT_EXTENSIONS } from '../../../../shared/text-document.js'
+import { workspaceFileLocation } from '../../../../shared/workspace-folders.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
 import type { ChatMessage, AnnotationAnchor, MessageAnnotationLocator, QuickAskMode, QuickAskPopoverState } from '../types'
@@ -69,12 +78,13 @@ import {
   hydrateWorkspaceSnapshot,
   openWorkspaceTabInSnapshot,
   removeWorkspaceTab,
+  setWorkspaceAdditionalRoots,
   stageWorkspaceDocumentDraft,
   workspaceBrowserSurfaces,
   workspaceStore,
   workspaceTerminalSurfaces
 } from '../../workspace/workspace-store'
-import { MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths } from '../../workspace/workspace-width'
+import { DEFAULT_WORKSPACE_WIDTH, MIN_CHAT_MAIN_WIDTH, MIN_WORKSPACE_WIDTH, workspaceWidths } from '../../workspace/workspace-width'
 import { createWorkspaceTabId, getWorkspaceTabDefinition, type WorkspaceTabInstance } from '../../workspace/tab-registry'
 import { resolveWorkRunContext } from './work-run-context'
 import { onlineGroupCatalog, onlineGroupConversationId } from './online-group-catalog'
@@ -106,6 +116,7 @@ const groupSettingsError = ref('')
 let groupSettingsRequest = 0
 
 const DEFAULT_APP_WINDOW_MIN_WIDTH = 800
+const DEFAULT_WORKSPACE_CHAT_WIDTH = 520
 const CONVERSATION_SIDEBAR_WIDTH = 260
 const CONVERSATION_SIDEBAR_COLLAPSED_WIDTH = 0
 const WORKSPACE_OPEN_ANIMATION_DURATION_MS = 240
@@ -127,6 +138,7 @@ const {
   availableSkills,
   conversationsLoaded,
   conversationSidebarItems,
+  regularConversations,
   conversationDetailError,
   conversationDetailState,
   createLongTermGoal,
@@ -179,6 +191,10 @@ const {
   planModeActive,
   computerUseEnabled,
   computerUsePermissionGranted,
+  computerPermissionDialogOpen,
+  computerUsePendingGrant,
+  activeComputerUseConversationId,
+  backgroundComputerUseId,
   providers,
   providersConfig,
   activeModelReasoning,
@@ -867,45 +883,13 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
     const mode = sidebarGroupingMode.value
     const toRows = (items: SidebarConversationItem[]) => items.map(item => ({ id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }))
     if (mode === 'project') {
-      // One flyout section per project (Launchpad, registered folder, or bare
-      // workspace directory) + ungrouped/deleted, mirroring the expanded
-      // sidebar. Map insertion order keeps each bucket in recency order.
-      const known = new Map(projectIndex.value.map(project => [project.id, project]))
-      const rootToProject = new Map(
-        projectIndex.value.filter(project => project.rootPath).map(project => [project.rootPath as string, project])
-      )
-      const projectBuckets = new Map<string, { label: string; rows: CapsuleFlyoutRow[] }>()
-      const wsBuckets = new Map<string, { label: string; rows: CapsuleFlyoutRow[] }>()
-      const ungroupedRows: CapsuleFlyoutRow[] = []
-      const deletedRows: CapsuleFlyoutRow[] = []
-      for (const item of conversationSidebarItems.value) {
-        const row: CapsuleFlyoutRow = { id: item.id, title: item.title, active: item.isActive, status: statusOf(item) }
-        const rootProject = !item.projectId && item.workspaceRootPath
-          ? rootToProject.get(item.workspaceRootPath)
-          : undefined
-        if (item.projectId && known.has(item.projectId)) {
-          const project = known.get(item.projectId)!
-          if (!projectBuckets.has(project.id)) projectBuckets.set(project.id, { label: project.name, rows: [] })
-          projectBuckets.get(project.id)!.rows.push(row)
-        } else if (rootProject) {
-          if (!projectBuckets.has(rootProject.id)) projectBuckets.set(rootProject.id, { label: rootProject.name, rows: [] })
-          projectBuckets.get(rootProject.id)!.rows.push(row)
-        } else if (item.projectId) {
-          deletedRows.push(row)
-        } else if (item.workspaceRootPath) {
-          const path = item.workspaceRootPath
-          const label = item.workspaceRootName || path.split(/[\\/]/).filter(Boolean).pop() || path
-          if (!wsBuckets.has(path)) wsBuckets.set(path, { label, rows: [] })
-          wsBuckets.get(path)!.rows.push(row)
-        } else {
-          ungroupedRows.push(row)
-        }
+      const groups = buildConversationProjectGroups(conversationSidebarItems.value, projectIndex.value, {
+        ungrouped: t('chatUi.groupUngrouped'),
+        deletedProjects: t('chatUi.groupDeletedProjects')
+      }, projectGroupNames.value)
+      for (const group of groups) {
+        if (group.items.length > 0) sections.push({ key: 'conversations', label: group.label, rows: toRows(group.items) })
       }
-      for (const bucket of [...projectBuckets.values(), ...wsBuckets.values()]) {
-        if (bucket.rows.length > 0) sections.push({ key: 'conversations', label: bucket.label, rows: bucket.rows })
-      }
-      if (ungroupedRows.length > 0) sections.push({ key: 'conversations', label: t('chatUi.groupUngrouped'), rows: ungroupedRows })
-      if (deletedRows.length > 0) sections.push({ key: 'conversations', label: t('chatUi.groupDeletedProjects'), rows: deletedRows })
     } else if (mode === 'time') {
       const buckets: Array<{ key: 'today' | 'yesterday' | 'last7Days' | 'last30Days' | 'older'; label: string }> = [
         { key: 'today', label: t('chatUi.groupToday') },
@@ -944,9 +928,51 @@ function openCapsuleFlyoutRow (key: CapsuleFlyoutSection['key'], id: string): vo
 const sidebarGroupingMode = ref<ConversationGroupingMode>(loadConversationGroupingMode())
 const projectIndex = ref<SidebarProjectInfo[]>([])
 const addingProjectFolder = ref(false)
+const {
+  projectGroupNames, setProjectGroupName, restoreProjectGroup, rememberProjectGroups,
+  workspaceFolders, additionalRootsFor, setWorkspaceFolders, groupForPath
+} = useConversationProjectGroupNames(projectIndex)
+const editingWorkspace = ref<{ groupId: string; name: string; rootPath: string } | null>(null)
 
-function handleAssignConversationProject (conversationId: string, projectId: string | null): void {
-  void assignConversationProject(conversationId, projectId)
+// Keep the catalog alive even while the sidebar is collapsed, filtered or in
+// time mode. No history file or placeholder conversation is needed.
+watch(regularConversations, rememberProjectGroups, { immediate: true })
+watch(
+  () => {
+    const root = workspaceStore.folderRootPath.value
+    return root && !isGroupConversation.value ? additionalRootsFor(root) : []
+  },
+  setWorkspaceAdditionalRoots,
+  { immediate: true, flush: 'sync' }
+)
+
+function editWorkspace (groupId: string, name: string, rootPath: string): void {
+  editingWorkspace.value = { groupId, name, rootPath }
+}
+
+function editActiveWorkspace (): void {
+  const folder = buildCurrentFolderWorkspaceState()
+  if (!folder || isGroupConversation.value) return
+  const groupId = groupForPath(folder.rootPath)
+  editWorkspace(groupId, projectGroupNames.value[groupId] || folder.rootName, folder.rootPath)
+}
+
+function saveWorkspace (name: string, additionalRoots: string[]): void {
+  const workspace = editingWorkspace.value
+  if (!workspace) return
+  setProjectGroupName(groupForPath(workspace.rootPath), name)
+  setWorkspaceFolders(workspace.rootPath, additionalRoots)
+  editingWorkspace.value = null
+}
+
+function addPickedFolders (rootPath: string, roots?: string[]): void {
+  if (!roots || roots.length < 2) return
+  setWorkspaceFolders(rootPath, [...additionalRootsFor(rootPath), ...roots])
+}
+
+async function handleAssignConversationProject (conversationId: string, projectId: string | null): Promise<void> {
+  const assigned = await assignConversationProject(conversationId, projectId)
+  if (assigned && projectId) restoreProjectGroup(`proj:${projectId}`)
 }
 
 async function loadProjectIndex (): Promise<void> {
@@ -977,7 +1003,8 @@ async function loadProjectIndex (): Promise<void> {
 }
 
 async function handleNewConversationInProject (projectId: string, rootPath: string | null): Promise<void> {
-  const name = projectIndex.value.find(project => project.id === projectId)?.name
+  const name = (rootPath && projectGroupNames.value[`proj:${projectId}`])
+    || projectIndex.value.find(project => project.id === projectId)?.name
   conversationSidebarRef.value?.revealGroup(`proj:${projectId}`)
   await startProjectConversation(projectId, name, { rootPath })
 }
@@ -992,7 +1019,7 @@ async function handleAddProjectFolder (): Promise<void> {
   if (addingProjectFolder.value || !api?.pickFolderWorkspace || !api.addCustomProject) return
   addingProjectFolder.value = true
   try {
-    const picked = await api.pickFolderWorkspace()
+    const picked = await api.pickFolderWorkspace({ multiple: true })
     if (picked.canceled || !picked.rootPath) return
     const project = await api.addCustomProject(picked.rootPath, picked.rootName)
     if (!project) {
@@ -1001,6 +1028,11 @@ async function handleAddProjectFolder (): Promise<void> {
     }
     const { id, name, rootPath } = project
     projectIndex.value = [...projectIndex.value.filter(project => project.id !== id), { id, name, rootPath }]
+    const previousName = projectGroupNames.value[`ws:${rootPath}`]
+    if (previousName && !projectGroupNames.value[`proj:${id}`]) setProjectGroupName(`proj:${id}`, previousName)
+    restoreProjectGroup(`proj:${id}`)
+    restoreProjectGroup(`ws:${rootPath}`)
+    addPickedFolders(rootPath, picked.rootPaths)
     await handleNewConversationInProject(id, rootPath)
   } catch {
     uploadFeedback.value = t('chatUi.addProjectFolderFailed')
@@ -1255,6 +1287,7 @@ async function pickSuggestion (suggestion: WorkSuggestion, payload: { prompt: st
   const projectId = suggestion.scene?.targetProjectId
   const projectTag = projectId ? `[[project:${projectId}|${payload.projectName || projectId}]] ` : ''
   inputText.value = `${projectTag}${payload.prompt}`
+  if (suggestion.scene?.computerUse && !computerUseEnabled.value) return
   if (suggestion.sendMode === 'send') {
     await sendMessage()
     return
@@ -1296,11 +1329,9 @@ function deleteLongTermGoalById (goalId: string): void {
   void deleteLongTermGoal(goal || goalId)
 }
 
-// The initial expansion may request the whole preferred preview. Keeping
-// that as the native window's minimum would prevent later resizing.
-const chatWindowBaseWidth = computed(() => shellWidth.value + conversationSidebarWidth.value + MIN_CHAT_MAIN_WIDTH)
+const chatWindowSidebarWidth = computed(() => shellWidth.value + conversationSidebarWidth.value)
 const minimumWindowWidth = computed(() => workspaceVisible.value
-  ? Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, chatWindowBaseWidth.value + (workspaceDefinition.value?.minWidth ?? MIN_WORKSPACE_WIDTH))
+  ? Math.max(DEFAULT_APP_WINDOW_MIN_WIDTH, chatWindowSidebarWidth.value + MIN_CHAT_MAIN_WIDTH + (workspaceDefinition.value?.minWidth ?? MIN_WORKSPACE_WIDTH))
   : DEFAULT_APP_WINDOW_MIN_WIDTH)
 
 async function setWindowMinimumWidth (width: number): Promise<void> {
@@ -1326,9 +1357,13 @@ async function getCurrentWindowWidth (): Promise<number | null> {
 async function ensureWindowFitsWorkspace (options?: { animate?: boolean }): Promise<void> {
   if (!window.electronAPI?.ensureWindowWidth) return
 
+  const splitWidth = Math.max(
+    DEFAULT_WORKSPACE_CHAT_WIDTH + DEFAULT_WORKSPACE_WIDTH,
+    MIN_CHAT_MAIN_WIDTH + workspaceLayout.value.preferred
+  )
   try {
     await window.electronAPI.ensureWindowWidth(
-      chatWindowBaseWidth.value + workspaceLayout.value.preferred,
+      chatWindowSidebarWidth.value + splitWidth,
       options?.animate
         ? { animate: true, durationMs: WORKSPACE_OPEN_ANIMATION_DURATION_MS }
         : undefined
@@ -1508,6 +1543,18 @@ function handleWorkspaceAddTab (kind: string, payload?: Record<string, unknown>)
   void openWorkspaceTab(kind, payload)
 }
 
+// An agent can explicitly open a file in a sibling project. Keep that
+// preview attached to the original workspace on the following turn.
+function folderPreviewPayload (
+  payload: Record<string, unknown>,
+  primary: unknown,
+  name: unknown
+): Record<string, unknown> {
+  if (typeof primary !== 'string' || typeof payload.rootPath !== 'string' ||
+      !additionalRootsFor(primary).includes(payload.rootPath)) return payload
+  return { ...payload, rootPath: primary, rootName: name, activeRootPath: payload.rootPath }
+}
+
 async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>): Promise<void> {
   if (!workspaceAvailable.value) return
   const version = navigationVersion.value
@@ -1522,10 +1569,14 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
   }
 
   if (kind === 'folder') {
+    if (payload && !isGroupConversation.value) {
+      payload = folderPreviewPayload(payload, workspaceStore.folderRootPath.value, workspaceStore.folderRootName.value)
+    }
     if (payload && typeof payload.rootPath === 'string' && payload.rootPath.trim()) {
       updateFolderWorkspaceState({
         rootPath: payload.rootPath,
         rootName: typeof payload.rootName === 'string' && payload.rootName.trim() ? payload.rootName : payload.rootPath,
+        activeRootPath: typeof payload.activeRootPath === 'string' ? payload.activeRootPath : undefined,
         activeFilePath: typeof payload.activeFilePath === 'string' ? payload.activeFilePath : undefined
       })
     }
@@ -1664,12 +1715,6 @@ function joinFolderWorkspacePath (rootPath: string, relativePath: string): strin
   return `${trimmedRoot}/${normalizedRelative}`
 }
 
-function isPathInsideRoot (filePath: string, rootPath: string): boolean {
-  const normalizedFile = filePath.replace(/\\/g, '/')
-  const normalizedRoot = rootPath.replace(/\\/g, '/').replace(/[\\/]+$/, '')
-  return normalizedFile.startsWith(`${normalizedRoot}/`)
-}
-
 /**
  * Opens a document written during the conversation in a workspace tab.
  * Entry point for written-file cards and file references clicked in message
@@ -1690,12 +1735,13 @@ async function openChatDocument (rawPath: string): Promise<void> {
     await openWorkspaceTab('document', { filePath: absolutePath })
     return
   }
-  const normalizedRoot = rootPath.replace(/[\\/]+$/, '')
-  if (normalizedRoot && isPathInsideRoot(absolutePath, normalizedRoot)) {
+  const location = workspaceFileLocation(rootPath, workspaceStore.folderAdditionalRoots.value, absolutePath)
+  if (location) {
     await openWorkspaceTab('folder', {
       rootPath,
       rootName: folderState?.rootName,
-      activeFilePath: absolutePath.slice(normalizedRoot.length + 1)
+      activeRootPath: location.rootPath === rootPath ? undefined : location.rootPath,
+      activeFilePath: location.filePath
     })
   }
 }
@@ -1823,7 +1869,14 @@ function closeWorkspaceTab (tabId: string): void {
 function handleWorkspaceTabStateUpdate (tab: WorkspaceTabInstance, state: unknown): void {
   if (!workspaceAvailable.value || !workspaceStore.tabs.value.includes(tab)) return
   if (tab.kind === 'folder') {
-    updateFolderWorkspaceState((state || null) as ConversationFolderWorkspaceState | null)
+    const folder = state as (ConversationFolderWorkspaceState & { pickedRoots?: string[] }) | null
+    if (folder?.pickedRoots && !isGroupConversation.value) {
+      const key = groupForPath(folder.rootPath)
+      restoreProjectGroup(key)
+      if (key.startsWith('ws:')) setProjectGroupName(key, projectGroupNames.value[key] || folder.rootName)
+      addPickedFolders(folder.rootPath, folder.pickedRoots)
+    }
+    updateFolderWorkspaceState(folder)
     return
   }
   tab.state = { ...(tab.state || {}), ...((state as Record<string, unknown> | null) || {}) }
@@ -1946,6 +1999,10 @@ function emitBackgroundWorkspaceTabOpened (
 
 function handleBackgroundWorkspaceTabRequest (conversationId: string, kind: string, payload?: Record<string, unknown>): void {
   const state = applyBackgroundWorkspaceChange(conversationId, state => {
+    if (kind === 'folder' && payload && !backgroundStreamMessages.get(conversationId)?.groupId) {
+      const folder = state.tabs?.find(tab => tab.kind === 'folder')?.state
+      payload = folderPreviewPayload(payload, folder?.rootPath, folder?.rootName)
+    }
     openWorkspaceTabInSnapshot(state, kind, payload)
     return state
   })
@@ -2225,6 +2282,8 @@ watch(
           :conversation-items="conversationSidebarItems"
           :conversation-list-loaded="conversationsLoaded"
           :project-items="projectIndex"
+          :project-group-names="projectGroupNames"
+          :workspace-folders="workspaceFolders"
           :grouping-mode="sidebarGroupingMode"
           :adding-project-folder="addingProjectFolder"
           :show-online-groups="true"
@@ -2243,6 +2302,8 @@ watch(
           @rename-conversation="renameConversation"
           @update:grouping-mode="sidebarGroupingMode = $event"
           @assign-conversation-project="handleAssignConversationProject"
+          @update-project-group-name="setProjectGroupName"
+          @edit-workspace="editWorkspace"
           @new-conversation-in-project="handleNewConversationInProject"
           @new-conversation-in-workspace="handleNewConversationInWorkspace"
           @add-project-folder="handleAddProjectFolder"
@@ -2305,6 +2366,14 @@ watch(
       </Transition>
 
 
+        <WorkspaceFoldersDialog
+          v-if="editingWorkspace"
+          :name="editingWorkspace.name"
+          :root-path="editingWorkspace.rootPath"
+          :additional-roots="additionalRootsFor(editingWorkspace.rootPath)"
+          @close="editingWorkspace = null"
+          @save="saveWorkspace"
+        />
         <ConversationOrganizeDialog
           :open="organizeState.open"
           :loading="organizeState.loading"
@@ -2547,6 +2616,15 @@ watch(
             />
           </div>
 
+          <div v-if="backgroundComputerUseId" class="computer-use-background" role="status">
+            <span>{{ t('computerPermissions.background') }}</span>
+            <UiButton type="button" variant="ghost" size="xs" @click="loadConversation(backgroundComputerUseId)">
+              {{ t('computerPermissions.returnToChat') }}
+            </UiButton>
+            <UiButton type="button" variant="destructive" size="xs" @click="stopCurrentStream(backgroundComputerUseId)">
+              {{ t('computerPermissions.stop') }}
+            </UiButton>
+          </div>
           <ChatInput
             ref="chatInputRef"
             v-model="inputText"
@@ -2563,6 +2641,9 @@ watch(
             :workspace-visible="workspaceVisible"
             :auth-mode="currentAuthMode"
             :computer-use-enabled="computerUseEnabled"
+            :computer-use-pending-grant="computerUsePendingGrant"
+            :computer-use-running="!!activeComputerUseConversationId"
+            :computer-use-in-background="!!backgroundComputerUseId"
             :computer-use-permission-granted="computerUsePermissionGranted"
             :available-skills="availableSkills"
             :active-skill-ids="activeSkillIds"
@@ -2592,6 +2673,12 @@ watch(
           />
           </div>
 
+          <ComputerUsePermissionDialog
+            v-if="computerPermissionDialogOpen"
+            from-chat
+            @enable="computerUseEnabled = true"
+            @close="computerPermissionDialogOpen = false"
+          />
           <QuickAskPopover
             :state="quickAskState"
             @close="handleCloseQuickAsk"
@@ -2696,6 +2783,7 @@ watch(
 
       <WorkspacePanel
         class="chat-panel-workspace"
+        :editable-folders="!isGroupConversation"
         :visible="workspaceVisible"
         :tabs="workspaceStore.tabs.value"
         :active-tab-id="workspaceStore.activeTabId.value"
@@ -2708,6 +2796,7 @@ watch(
         @update-width="handleWorkspaceWidthUpdate"
         @insert-selection-tag="tag => { insertDocumentTag(tag); nextTick(focusComposer) }"
         @update-tab-state="handleWorkspaceTabStateUpdate"
+        @edit-workspace="editActiveWorkspace"
       />
       <OnlineGroupProfileDialog
         :open="groupProfileOpen"
@@ -3212,6 +3301,18 @@ watch(
 .chat-bottom-dock > * {
   pointer-events: auto;
 }
+
+.computer-use-background {
+  @apply flex items-center gap-1 text-ui-caption;
+  align-self: center;
+  width: min(560px, calc(100% - 32px));
+  margin-bottom: 8px;
+  padding: 5px 6px 5px 14px;
+  border-radius: var(--ui-radius-panel);
+  background: color-mix(in srgb, var(--ui-composer) 94%, transparent);
+  backdrop-filter: blur(10px);
+}
+.computer-use-background span { flex: 1; color: var(--ui-accent-ink); }
 
 .chat-attention-zone {
   /*

@@ -17,7 +17,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const translatedTitle = computed(() => translateAuthTitle(props.block.title, t))
-const translatedDetail = computed(() => translateAuthDetail(props.block.detail, t))
+const translatedDetail = computed(() => translateAuthDetail(props.block.detail, t, props.block.title))
 
 const statusText = computed(() => {
   if (props.block.status === 'approved') return `✓ ${t('chatUi.allowed')}`

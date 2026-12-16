@@ -3,7 +3,8 @@ import test from 'node:test'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import { cleanupSharedChatPanelResources, sharedChatPanelState } from '../src/renderer/components/chat/panel/shared-state.ts'
 import { registerWorkspaceTab } from '../src/renderer/components/workspace/tab-registry.ts'
-import { workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+import { buildActiveCodeViewContext, buildCurrentFolderWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+import { buildConversationProjectGroups } from '../src/renderer/components/chat/layout/useConversationSidebarGrouping.ts'
 
 const panel = await loadSetupComponent(new URL('../src/renderer/components/chat/panel/ChatPanelContainer.vue', import.meta.url))
 for (const kind of ['folder', 'document', 'project']) {
@@ -49,6 +50,69 @@ function checkPanels (state, expected) {
   assert.equal(state.groupMembersPanelVisible, expected === 'members')
   assert.equal(state.goalMode, expected === 'goal')
 }
+
+test('editing a workspace changes old and new chats, keeps the preview separate and drops removed roots', async t => {
+  const { state } = await mountChat(t, {
+    pickFolderWorkspace: async options => {
+      assert.equal(options.multiple, true)
+      return { canceled: false, rootPath: '/personal', rootName: 'Web', rootPaths: ['/personal', '/api', '/shared'] }
+    },
+    addCustomProject: async (rootPath, name) => ({ id: 'custom', rootPath, name }),
+    saveConversation: async record => ({ summary: record })
+  })
+  await state.handleAddProjectFolder()
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, ['/api', '/shared'])
+  assert.equal(workspaceStore.folderRootPath.value, '/personal')
+  assert.deepEqual(workspaceStore.tabs.value.map(tab => tab.kind), ['folder'])
+  assert.equal(workspaceStore.visible.value, false)
+  assert.deepEqual(state.workspaceFolders['proj:custom'], ['/api', '/shared'])
+  const created = state.currentConversationId
+  assert.ok(created)
+  await state.loadConversation('chat')
+  await state.openChatDocument('/api/src/index.ts')
+  workspaceStore.folderActiveFileMeta.value = { lineCount: 8, truncated: false }
+  assert.equal(buildCurrentFolderWorkspaceState().rootPath, '/personal')
+  assert.equal(buildCurrentFolderWorkspaceState().activeRootPath, '/api')
+  assert.equal(buildActiveCodeViewContext().rootPath, '/api')
+  assert.equal(buildActiveCodeViewContext().filePath, 'src/index.ts')
+  await state.openWorkspaceTab('folder', { rootPath: '/shared', activeFilePath: 'index.ts' })
+  assert.equal(buildCurrentFolderWorkspaceState().rootPath, '/personal')
+  assert.equal(buildCurrentFolderWorkspaceState().activeRootPath, '/shared')
+  await state.openWorkspaceTab('folder', { rootPath: '/api', activeFilePath: 'src/index.ts' })
+  state.editWorkspace('proj:custom', 'Web', '/personal')
+  state.saveWorkspace('Client and shared', ['/shared'])
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, ['/shared'])
+  assert.equal(buildActiveCodeViewContext(), null)
+  assert.equal(buildCurrentFolderWorkspaceState().activeFilePath, undefined)
+  assert.equal(state.projectGroupNames['proj:custom'], 'Client and shared')
+  await state.loadConversation('room')
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, [])
+  await state.loadConversation('chat')
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, ['/shared'])
+  await state.handleNewConversationInProject('custom', '/personal')
+  assert.notEqual(state.currentConversationId, created)
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, ['/shared'])
+  state.setProjectGroupName('proj:custom', null)
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, [])
+})
+
+test('deleting the only conversation keeps its folder available for a new chat without a placeholder', async t => {
+  const catalog = [{ ...records[0], workspaceRootPath: '/personal', workspaceRootName: 'Website' }]
+  sharedChatPanelState.conversationsLoaded.value = false
+  sharedChatPanelState.conversations.value = []
+  const { state } = await mountChat(t, {
+    listConversations: async () => [...catalog],
+    deleteConversation: async () => { catalog.length = 0; return true },
+    saveConversation: async record => ({ summary: { ...record, workspaceRootPath: record.folderWorkspace.rootPath } })
+  })
+  await state.deleteConversation('chat')
+  assert.deepEqual(state.conversationSidebarItems, [])
+  const groups = buildConversationProjectGroups([], [], {}, state.projectGroupNames)
+  assert.deepEqual(groups.map(group => [group.workspaceRoot, group.label, group.items]), [['/personal', 'Website', []]])
+  await state.handleNewConversationInWorkspace(groups[0].workspaceRoot, groups[0].label)
+  assert.equal(workspaceStore.folderRootPath.value, '/personal')
+  assert.equal(state.conversationSidebarItems.length, 1)
+})
 
 test('an early group click waits only for the local index and never duplicates the saved chat', async t => {
   const catalog = Promise.withResolvers()
@@ -264,6 +328,34 @@ test('a pending or failed read never shows the last room, and clicking twice doe
   await state.loadConversation('chat')
   assert.equal(state.conversationDetailState, 'ready')
   assert.equal(workspaceStore.folderRootPath.value, '/personal')
+})
+
+test('workspace opens with more room for chat and remembers an adjusted divider on reopening', async t => {
+  const resizeTargets = []
+  const { state } = await mountChat(t, {
+    getWindowBounds: async () => ({ width: 1200 }),
+    ensureWindowWidth: async width => { resizeTargets.push(width) }
+  })
+  state.chatPanelWidth = 1000
+  state.shellWidth = 52
+  const sidebarWidth = state.shellWidth + state.conversationSidebarWidth
+
+  await state.openWorkspaceTab('document', { filePath: '/personal/notes.md' })
+  assert.equal(state.workspaceVisible, true)
+  assert.equal(state.workspaceLayout.width, 480)
+  assert.equal(state.finalMessageViewportWidth, 520)
+  assert.deepEqual(resizeTargets, [sidebarWidth + 1000])
+
+  state.handleWorkspaceWidthUpdate(640)
+  await flush()
+  assert.equal(state.workspaceLayout.width, 640)
+  assert.equal(state.finalMessageViewportWidth, 360)
+  assert.equal(resizeTargets.length, 1, 'dragging the divider does not resize the native window')
+
+  await state.closeWorkspace()
+  await state.openWorkspace()
+  assert.equal(state.workspaceVisible, true)
+  assert.equal(state.workspaceLayout.width, 640)
 })
 
 test('late workspace opens, closes, tab updates and document pickers cannot affect another view', async t => {

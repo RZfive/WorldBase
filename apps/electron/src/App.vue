@@ -2921,6 +2921,7 @@ onUnmounted(() => {
             @provider-template-consumed="settingsProviderTemplate = null"
             @create-agent-consumed="settingsCreateAgent = false"
             @start-chat="startAgentChat"
+            @open-web-link="openWebLinkInApp"
           />
 
           <!-- Cached so the studio's in-memory task queue and form survive leaving

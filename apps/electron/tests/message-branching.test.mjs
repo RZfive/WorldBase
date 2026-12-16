@@ -52,15 +52,11 @@ function createHarness ({ sourceMessages, sourceConversation = {} } = {}) {
       currentConversationId.value = id
     },
     loadConversations: async () => {},
-    saveConversation: async (conversationId, chatMessages) => {
-      savedConversations.push({
-        id: conversationId,
-        messages: JSON.parse(JSON.stringify(chatMessages))
-      })
-    },
-    sendMessage: async (prepared) => {
-      sentPrepared.push({ conversationId: currentConversationId.value, prepared })
-      // Mirror the real sender: append the user message and an assistant placeholder.
+    sendMessage: async (prepared, { replaceFrom }) => {
+      sentPrepared.push({ conversationId: currentConversationId.value, prepared, replaceFrom })
+      const index = messages.value.indexOf(replaceFrom)
+      assert.ok(index >= 0, 'The original turn is still available at preflight')
+      messages.value = messages.value.slice(0, index)
       messages.value.push({ role: 'user', ...prepared })
       messages.value.push({ role: 'assistant', content: 'ok', id: 'a2' })
     }
@@ -131,10 +127,9 @@ test('submitEdit in-place mode truncates the tail and resends', async () => {
 
   await branching.submitEdit('u1', 'q1 edited', 'inplace')
 
-  // First save persists the truncation, second is from the resend pipeline.
-  const truncationSave = savedConversations.find(conversation => conversation.id === 'conv-1')
-  assert.ok(truncationSave)
+  assert.equal(savedConversations.length, 0, 'no destructive save before send preflight')
   assert.equal(sentPrepared.length, 1)
+  assert.equal(sentPrepared[0].replaceFrom.id, 'u1')
   assert.equal(sentPrepared[0].prepared.text, 'q1 edited')
   assert.equal(messages.value[0].content, 'q1 edited')
   assert.equal(messages.value.filter(message => message.role === 'user').length, 1)

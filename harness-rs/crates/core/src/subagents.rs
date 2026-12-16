@@ -119,6 +119,15 @@ impl CoreSubagentRuntime {
 
         let child_depth = self.nesting_depth + 1;
         let mut context = self.context.clone();
+        // The parent may have rebound its workspace since this runtime was built.
+        if let Some(parent) = self.hub.runs.lock().unwrap().get(&self.parent_stream_id) {
+            context
+                .workspace_root
+                .clone_from(&parent.context.workspace_root);
+            context
+                .additional_workspace_roots
+                .clone_from(&parent.context.additional_workspace_roots);
+        }
         // The parent may have activated more discoverable tools after this
         // runtime was created. Refresh at spawn time; the child's own catalog
         // intersects this list with its policy, so inheritance never widens.

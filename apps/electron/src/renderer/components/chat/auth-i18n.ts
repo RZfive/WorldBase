@@ -35,17 +35,25 @@ const REASON_KEY_BY_TEXT: Record<string, string> = {
   'This operation needs access to local system resources': 'mainDialog.permissionReasonLocalResourceAccess'
 }
 
-export function translateAuthTitle (title: string, t: ComposerTranslation): string {
-  const zhMatch = title.match(/^工具 (.+) 需要授权$/)
-  if (zhMatch) return t('mainDialog.permissionToolAuthTitle', { toolName: zhMatch[1] })
-
-  const enMatch = title.match(/^Tool (.+) requires authorization$/)
-  if (enMatch) return t('mainDialog.permissionToolAuthTitle', { toolName: enMatch[1] })
-
-  return title
+function authorizationTool (title: string): string | undefined {
+  return title.match(/^工具 (.+) 需要授权$/)?.[1] || title.match(/^Tool (.+) requires authorization$/)?.[1]
 }
 
-export function translateAuthDetail (detail: string, t: ComposerTranslation): string {
+function isDesktopTool (tool?: string): boolean {
+  return tool === 'computer_action' || tool === 'computer_observe'
+}
+
+export function translateAuthTitle (title: string, t: ComposerTranslation): string {
+  const toolName = authorizationTool(title)
+  if (!toolName) return title
+  return isDesktopTool(toolName) ? t('chatUi.botActions.' + toolName) : t('mainDialog.permissionToolAuthTitle', { toolName })
+}
+
+export function translateAuthDetail (detail: string, t: ComposerTranslation, title = ''): string {
+  // The former generic desktop approval stored raw arguments as the detail.
+  if (isDesktopTool(authorizationTool(title))) {
+    return t('chatUi.computerTools.hiddenArguments')
+  }
   return detail.split('\n').map(line => translateAuthDetailLine(line, t)).join('\n')
 }
 

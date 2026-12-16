@@ -188,10 +188,10 @@ fn list_workspace_tree(
     Ok(entries)
 }
 
-fn selected_folder_workspace(services: &ToolServices) -> Result<&Path> {
+fn selected_folder_workspace(services: &ToolServices) -> Result<&crate::FolderWorkspace> {
     services
         .folder_workspace
-        .as_deref()
+        .as_ref()
         .ok_or_else(|| anyhow::anyhow!("no folder workspace is selected for this conversation"))
 }
 
@@ -252,8 +252,7 @@ impl CodingWorkspace {
         if let Some(project_id) = self.project_id.as_deref() {
             return services.projects.project_path(project_id, relative_path);
         }
-        let path = services.folder_workspace_path(relative_path);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(relative_path))?;
         Ok(path)
     }
 }
@@ -291,10 +290,10 @@ pub(crate) fn resolve_coding_workspace(
             root,
         });
     }
-    if let Some(root) = services.folder_workspace.as_ref() {
+    if let Some(folders) = services.folder_workspace.as_ref() {
         return Ok(CodingWorkspace {
             project_id: None,
-            root: root.clone(),
+            root: folders.primary.clone(),
         });
     }
     anyhow::bail!("coding tools require a managed project or a selected folder workspace")
@@ -1770,13 +1769,15 @@ const WORKSPACE_GLOB_IGNORED_DIRS: &[&str] = &[
     ".venv",
 ];
 
-/// Normalize a workspace-relative path: trim, convert backslashes, drop
-/// leading/trailing slashes, and collapse `.`/empty segments. A root selector
+/// Keep absolute paths intact for secondary folders. A root selector
 /// such as `.` or `./` must resolve to the workspace root, not to a literal
 /// child directory named `.` (which would list nothing).
-fn normalize_workspace_rel(rel: &str) -> String {
-    rel.trim()
-        .replace('\\', "/")
+fn normalize_workspace_path(rel: &str) -> String {
+    let rel = rel.trim();
+    if Path::new(rel).is_absolute() && rel != "/" {
+        return rel.to_string();
+    }
+    rel.replace('\\', "/")
         .split('/')
         .filter(|segment| !segment.is_empty() && *segment != ".")
         .collect::<Vec<_>>()
@@ -1953,23 +1954,26 @@ impl Tool for WorkspaceListFilesTool {
         "list_workspace_files"
     }
     fn description(&self) -> &str {
-        "List files and folders in the selected conversation folder workspace. Paths are relative to the workspace root."
+        "List files and folders in the selected conversation folder workspace. Use a relative path in the primary folder or an absolute path in a selected folder."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"dir_path":{"type":"string","description":"Directory path relative to the workspace root. Defaults to the root."}}})
+        json!({"type":"object","properties":{"dir_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder. Defaults to the primary folder."}}})
     }
     fn electron_native(&self) -> bool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let rel =
-            normalize_workspace_rel(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
-        let root = selected_folder_workspace(services)?;
+            normalize_workspace_path(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
+        let (root, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
+        let relative = crate::folder_workspace::resolve_existing_ancestor(&path)?
+            .strip_prefix(root)?
+            .to_owned();
         let mut total = 0;
         let mut truncated = false;
         let mut entries = list_workspace_tree(root, "", 0, &mut total, &mut truncated)?;
-        if !rel.is_empty() {
-            for segment in rel.split('/').filter(|segment| !segment.is_empty()) {
+        if !relative.as_os_str().is_empty() {
+            for segment in relative.iter().filter_map(|s| s.to_str()) {
                 let Some(next) = entries.iter().find(|entry| {
                     entry["type"] == "directory" && entry["name"].as_str() == Some(segment)
                 }) else {
@@ -1983,7 +1987,11 @@ impl Tool for WorkspaceListFilesTool {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
-        let total_entries = if rel.is_empty() { total } else { entries.len() };
+        let total_entries = if relative.as_os_str().is_empty() {
+            total
+        } else {
+            entries.len()
+        };
         let mut result = json!({
             "rootPath": root,
             "rootName": root_name,
@@ -2008,7 +2016,7 @@ impl Tool for WorkspaceReadFileTool {
         "Read a file from the selected folder workspace. Large files can be read in line-based segments via start_line / max_lines. Results are returned in cat -n format with absolute 1-based line numbers. Do not include line-number prefixes when editing."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"File path relative to the workspace root"},"start_line":{"type":"integer","description":"Start line number (1-based)."},"max_lines":{"type":"integer","description":"Maximum lines to read. Default 1000, maximum 2000."}},"required":["file_path"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"start_line":{"type":"integer","description":"Start line number (1-based)."},"max_lines":{"type":"integer","description":"Maximum lines to read. Default 1000, maximum 2000."}},"required":["file_path"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2019,11 +2027,9 @@ impl Tool for WorkspaceReadFileTool {
         const DEFAULT_SEGMENT_LINES: usize = 1_000;
         const MAX_SEGMENT_LINES: usize = 2_000;
 
-        let rel = normalize_workspace_rel(require_str(&input, "file_path")?);
+        let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
-        let _root = selected_folder_workspace(services)?;
-        let path = services.folder_workspace_path(&rel);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let metadata = tokio::fs::metadata(&path).await?;
         anyhow::ensure!(metadata.is_file(), "Path is not a file: {rel}");
         anyhow::ensure!(
@@ -2155,7 +2161,7 @@ impl Tool for WorkspaceWriteFileTool {
         "Create or rewrite a file in the selected folder workspace. Use targeted edit tools for small changes to existing files."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"File path relative to the workspace root"},"content":{"type":"string","description":"Full file content"}},"required":["file_path","content"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"content":{"type":"string","description":"Full file content"}},"required":["file_path","content"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2165,12 +2171,10 @@ impl Tool for WorkspaceWriteFileTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let content = require_str(&input, "content")?.to_string();
-        let rel = normalize_workspace_rel(require_str(&input, "file_path")?);
+        let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         crate::work_file_guard::assert_direct_write_allowed(&rel)?;
-        let _root = selected_folder_workspace(services)?;
-        let path = services.folder_workspace_path(&rel);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let overwritten = path.is_file();
         let before = if overwritten {
             tokio::fs::read_to_string(&path).await.ok()
@@ -2195,7 +2199,7 @@ impl Tool for WorkspaceEditFileTool {
         "Perform exact string replacements in a workspace file. This is preferred for targeted edits. You must read the file with read_workspace_file earlier in this session. old_string must match exactly and must not include line-number prefixes."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"File path relative to the workspace root"},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"old_string":{"type":"string","description":"Exact text to replace. Must be unique unless replace_all is true."},"new_string":{"type":"string","description":"Replacement text."},"replace_all":{"type":"boolean","description":"Replace all occurrences instead of requiring a unique match."}},"required":["file_path","old_string","new_string"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2210,7 +2214,7 @@ impl Tool for WorkspaceEditFileTool {
             .get("replace_all")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let rel = normalize_workspace_rel(require_str(&input, "file_path")?);
+        let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         crate::work_file_guard::assert_direct_write_allowed(&rel)?;
         anyhow::ensure!(
@@ -2221,9 +2225,7 @@ impl Tool for WorkspaceEditFileTool {
             old != new,
             "old_string and new_string are identical - nothing to change."
         );
-        let _root = selected_folder_workspace(services)?;
-        let path = services.folder_workspace_path(&rel);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let tracked_path = path.canonicalize().unwrap_or(path.clone());
         anyhow::ensure!(
             services.has_read_file(&tracked_path),
@@ -2330,7 +2332,7 @@ impl Tool for WorkspacePatchFileTool {
         "Apply line-range patches to a workspace file. Patches are applied bottom-to-top and must not overlap."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"File path relative to the workspace root"},"patches":{"type":"array","description":"Array of { start_line, end_line, content } patches. Lines are 1-based inclusive; end_line < start_line inserts before start_line.","items":{"type":"object","properties":{"start_line":{"type":"integer"},"end_line":{"type":"integer"},"content":{"type":"string"}},"required":["start_line","end_line","content"]}}},"required":["file_path","patches"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."},"patches":{"type":"array","description":"Array of { start_line, end_line, content } patches. Lines are 1-based inclusive; end_line < start_line inserts before start_line.","items":{"type":"object","properties":{"start_line":{"type":"integer"},"end_line":{"type":"integer"},"content":{"type":"string"}},"required":["start_line","end_line","content"]}}},"required":["file_path","patches"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2339,7 +2341,7 @@ impl Tool for WorkspacePatchFileTool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let rel = normalize_workspace_rel(require_str(&input, "file_path")?);
+        let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
         crate::work_file_guard::assert_direct_write_allowed(&rel)?;
         let patches = normalize_workspace_patches(input.get("patches"))?;
@@ -2347,9 +2349,7 @@ impl Tool for WorkspacePatchFileTool {
             !patches.is_empty(),
             "patch_workspace_file requires at least one patch entry."
         );
-        let _root = selected_folder_workspace(services)?;
-        let path = services.folder_workspace_path(&rel);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let content = tokio::fs::read_to_string(&path).await?;
         let mut lines: Vec<String> = content.split('\n').map(ToOwned::to_owned).collect();
         let total_lines = lines.len();
@@ -2412,7 +2412,7 @@ impl Tool for WorkspaceDeleteFileTool {
         "Delete a file from the selected folder workspace."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"file_path":{"type":"string","description":"File path relative to the workspace root"}},"required":["file_path"]})
+        json!({"type":"object","properties":{"file_path":{"type":"string","description":"Relative to the primary folder or absolute in a selected folder."}},"required":["file_path"]})
     }
     fn permission(&self) -> &str {
         "allow"
@@ -2421,11 +2421,9 @@ impl Tool for WorkspaceDeleteFileTool {
         true
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let rel = normalize_workspace_rel(require_str(&input, "file_path")?);
+        let rel = normalize_workspace_path(require_str(&input, "file_path")?);
         anyhow::ensure!(!rel.is_empty(), "file_path is required");
-        let _root = selected_folder_workspace(services)?;
-        let path = services.folder_workspace_path(&rel);
-        services.ensure_folder_workspace_path(&path)?;
+        let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let metadata = tokio::fs::metadata(&path).await?;
         anyhow::ensure!(metadata.is_file(), "Path is not a file: {rel}");
         tokio::fs::remove_file(&path).await?;
@@ -2443,7 +2441,7 @@ impl Tool for WorkspaceGlobTool {
         "Search for files in the selected folder workspace using glob patterns like \"**/*.ts\"."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Glob pattern to match relative file paths."},"dir_path":{"type":"string","description":"Directory to search within, relative to workspace root."},"max_results":{"type":"integer","description":"Default 100, max 500."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Glob pattern to match relative file paths."},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"max_results":{"type":"integer","description":"Default 100, max 500."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2453,14 +2451,8 @@ impl Tool for WorkspaceGlobTool {
         const MAX_GLOB_RESULTS: usize = 500;
         let pattern = require_str(&input, "pattern")?.to_string();
         let rel =
-            normalize_workspace_rel(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
-        let root = selected_folder_workspace(services)?;
-        let base = if rel.is_empty() {
-            root.to_path_buf()
-        } else {
-            services.folder_workspace_path(&rel)
-        };
-        services.ensure_folder_workspace_path(&base)?;
+            normalize_workspace_path(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
+        let (_, base) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let limit = input
             .get("max_results")
             .and_then(Value::as_u64)
@@ -2494,7 +2486,7 @@ impl Tool for WorkspaceGrepTool {
         "Search text or regex patterns inside the selected folder workspace."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search text or regex pattern"},"dir_path":{"type":"string","description":"Directory to search within, relative to workspace root."},"include_pattern":{"type":"string","description":"Only search files matching this pattern, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"Whether pattern is a regular expression."},"case_sensitive":{"type":"boolean","description":"Whether search is case-sensitive."},"output_mode":{"type":"string","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
+        json!({"type":"object","properties":{"pattern":{"type":"string","description":"Search text or regex pattern"},"dir_path":{"type":"string","description":"Search directory, relative to the primary folder or absolute in a selected folder."},"include_pattern":{"type":"string","description":"Only search files matching this pattern, e.g. \"*.ts\"."},"is_regexp":{"type":"boolean","description":"Whether pattern is a regular expression."},"case_sensitive":{"type":"boolean","description":"Whether search is case-sensitive."},"output_mode":{"type":"string","enum":["content","files_with_matches","count"]},"max_results":{"type":"integer","description":"Default 50, max 200."},"context_lines":{"type":"integer","description":"Default 2, max 5."}},"required":["pattern"]})
     }
     fn electron_native(&self) -> bool {
         true
@@ -2502,14 +2494,8 @@ impl Tool for WorkspaceGrepTool {
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let pattern = require_str(&input, "pattern")?.to_string();
         let rel =
-            normalize_workspace_rel(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
-        let root = selected_folder_workspace(services)?;
-        let base = if rel.is_empty() {
-            root.to_path_buf()
-        } else {
-            services.folder_workspace_path(&rel)
-        };
-        services.ensure_folder_workspace_path(&base)?;
+            normalize_workspace_path(input.get("dir_path").and_then(Value::as_str).unwrap_or(""));
+        let (_, base) = selected_folder_workspace(services)?.resolve(Path::new(&rel))?;
         let literal = !input
             .get("is_regexp")
             .and_then(Value::as_bool)
@@ -2579,7 +2565,7 @@ impl Tool for WorkspaceCommandTool {
         "Run a short-lived install, build, test, lint, type-check, or diagnostic command inside the selected folder workspace, or inside the conversation's active managed project when no folder workspace is selected. Project fallback uses the stricter project command policy. Do not start long-lived dev servers. Allowed commands: npm / npx / pnpm / yarn / bun / node / tsx, the tsc / eslint / prettier / vitest / jest / playwright runners, read-only git (status, diff, log, show, rev-parse, branch), and read-only shell utilities (cat, ls, pwd, which, head, tail, wc, find, grep, sort, uniq, echo, env, date). Other interpreters such as python or sqlite3 are rejected — do the equivalent with `node`. Run ONE command per call: shell chaining (&& | ;), redirections and newlines are rejected unless developer command mode (THE_WORLD_DEV_COMMANDS=1) is enabled, and backticks / $() command substitution are always rejected. For chained commands, pipes, redirections, other interpreters, or git write operations use run_shell_command instead. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. grep exit code 1 just means no matches. If the foreground wait times out the command keeps running in the background and returns a command_id; poll it with get_workspace_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"command":{"type":"string","description":"The command to run, e.g. \"npm test\", \"pnpm build\", \"npx tsc --noEmit\"."},"cwd":{"type":"string","description":"Working subdirectory relative to the workspace root, or relative to the active managed project root when no folder workspace is selected."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."}},"required":["command"]})
+        json!({"type":"object","properties":{"command":{"type":"string","description":"The command to run, e.g. \"npm test\", \"pnpm build\", \"npx tsc --noEmit\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."}},"required":["command"]})
     }
     fn domain(&self) -> &str {
         "desktop"
@@ -2595,13 +2581,9 @@ impl Tool for WorkspaceCommandTool {
         // Node's handlers never sandboxed these commands, and package
         // managers legitimately write caches under $HOME — keep parity.
         let spill_dir = services.store.data_dir().join("tool-results");
-        if let Some(root) = services.folder_workspace.as_deref() {
-            let cwd = input
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(|value| services.folder_workspace_path(value))
-                .unwrap_or_else(|| root.to_path_buf());
-            services.ensure_folder_workspace_path(&cwd)?;
+        if let Some(folders) = services.folder_workspace.as_ref() {
+            let requested = input.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let (root, cwd) = folders.resolve(Path::new(requested))?;
             return run_managed_command(
                 command,
                 &cwd,
@@ -2651,7 +2633,7 @@ impl Tool for WorkspaceShellCommandTool {
         "Run a short-lived shell command with normal shell semantics: chaining (&& || ;), pipes, redirections, newlines, and $()/backtick substitution are all allowed, and any interpreter (node, python, go, sqlite3, …) may be used. Requires a selected folder workspace, an active managed project, or an explicit `project_id`; if none is bound yet, call `open_workspace_tab` with `kind: \"folder\"` and `root_path` first (it takes effect immediately in the current run) instead of falling back to `write_active_terminal`. When no folder workspace is selected and the conversation has an active managed project, the command runs in that project root with project-scoped ownership while keeping normal shell semantics. Destructive commands (rm -rf /, sudo, mkfs, fork bombs, curl | bash) are blocked; `cd` targets outside the workspace and a `cwd` outside it require user approval. Do not start long-lived dev servers. Output is captured inline up to 20k chars of stdout / 10k of stderr plus their last few thousand chars (tail fields); when the cap is exceeded the command keeps running and the full output is saved to files listed in stdoutFile / stderrFile. If the foreground wait times out (default 90s, max 180) the command keeps running in the background and returns a command_id; poll it with get_command_status instead of retrying."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working subdirectory relative to the workspace root or the project root."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]})
+        json!({"type":"object","properties":{"command":{"type":"string","description":"Shell command to run, e.g. \"pnpm test\", \"git add -A && git commit -m 'msg'\", \"python3 script.py\", \"ls -la | head -50\"."},"cwd":{"type":"string","description":"Working directory relative to the primary folder or project root, or absolute in a selected folder."},"timeout_seconds":{"type":"integer","description":"Foreground wait timeout. Default 90, max 180."},"project_id":{"type":"string","description":"Run inside this managed project instead of the selected folder workspace or the conversation's active managed project."}},"required":["command"]})
     }
     fn domain(&self) -> &str {
         "desktop"
@@ -2692,13 +2674,9 @@ impl Tool for WorkspaceShellCommandTool {
             )
             .await;
         }
-        if let Some(root) = services.folder_workspace.as_deref() {
-            let cwd = input
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(|value| services.folder_workspace_path(value))
-                .unwrap_or_else(|| root.to_path_buf());
-            services.ensure_folder_workspace_path(&cwd)?;
+        if let Some(folders) = services.folder_workspace.as_ref() {
+            let requested = input.get("cwd").and_then(Value::as_str).unwrap_or("");
+            let (root, cwd) = folders.resolve(Path::new(requested))?;
             return run_managed_command(
                 command,
                 &cwd,
@@ -3087,7 +3065,8 @@ mod command_status_tests {
     async fn shell_tool_executes_in_workspace_via_store_spill_dir() {
         let temp = tempfile::tempdir().unwrap();
         let mut service = services(temp.path());
-        service.folder_workspace = Some(temp.path().join("workspace"));
+        service.folder_workspace =
+            Some(temp.path().join("workspace").canonicalize().unwrap().into());
         let result = WorkspaceShellCommandTool
             .execute(json!({ "command": "echo alpha && echo beta" }), &service)
             .await
@@ -9240,8 +9219,9 @@ fn _keep_types_linked(_: Option<Duration>) {}
 #[cfg(test)]
 mod workspace_native_parity_tests {
     use super::{
-        WorkspaceDeleteFileTool, WorkspaceEditFileTool, WorkspaceGlobTool, WorkspaceListFilesTool,
-        WorkspacePatchFileTool, WorkspaceReadFileTool, WorkspaceWriteFileTool,
+        WorkspaceDeleteFileTool, WorkspaceEditFileTool, WorkspaceGlobTool, WorkspaceGrepTool,
+        WorkspaceListFilesTool, WorkspacePatchFileTool, WorkspaceReadFileTool,
+        WorkspaceWriteFileTool,
     };
     use crate::{Tool, ToolServices};
     use serde_json::json;
@@ -9257,7 +9237,7 @@ mod workspace_native_parity_tests {
             current_stream: Arc::new(Mutex::new(String::new())),
             abort: None,
             workspace: workspace.clone(),
-            folder_workspace: Some(workspace),
+            folder_workspace: Some(workspace.canonicalize().unwrap().into()),
             target_project_id: None,
             created_project_id: Arc::new(std::sync::Mutex::new(None)),
             allowed_mcp_server_ids: None,
@@ -9279,6 +9259,104 @@ mod workspace_native_parity_tests {
             group_collaboration: None,
             subagent_runtime: None,
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_tools_use_absolute_paths_for_additional_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut services = services(temp.path());
+        let second = temp.path().canonicalize().unwrap().join("other app");
+        std::fs::create_dir(&second).unwrap();
+        services
+            .folder_workspace
+            .as_mut()
+            .unwrap()
+            .additional
+            .push(second.clone());
+        let file = second.join("src/main.ts");
+        let write = WorkspaceWriteFileTool
+            .execute(
+                json!({"file_path":file, "content":"export const value = 1"}),
+                &services,
+            )
+            .await
+            .unwrap();
+        assert_eq!(write["file_path"], json!(file));
+        assert!(!services.workspace.join("src/main.ts").exists());
+        let list = WorkspaceListFilesTool
+            .execute(json!({"dir_path":second}), &services)
+            .await
+            .unwrap();
+        assert_eq!(list["rootPath"], json!(second));
+        assert_eq!(list["entries"][0]["children"][0]["path"], "src/main.ts");
+        let glob = WorkspaceGlobTool
+            .execute(json!({"dir_path":second, "pattern":"**/*.ts"}), &services)
+            .await
+            .unwrap();
+        assert_eq!(glob["matches"][0]["path"], "src/main.ts");
+        let grep = WorkspaceGrepTool
+            .execute(json!({"dir_path":second, "pattern":"value"}), &services)
+            .await
+            .unwrap();
+        assert_eq!(grep["total_matches"], 1);
+        let edit = WorkspaceEditFileTool
+            .execute(
+                json!({"file_path":file, "old_string":"value", "new_string":"other"}),
+                &services,
+            )
+            .await
+            .unwrap();
+        assert_eq!(edit["file_path"], json!(file));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "export const other = 1"
+        );
+        WorkspaceDeleteFileTool
+            .execute(json!({"file_path":file}), &services)
+            .await
+            .unwrap();
+        assert!(!file.exists());
+    }
+
+    #[tokio::test]
+    async fn workspace_does_not_authorize_siblings_parents_or_symlinks_outside_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut services = services(temp.path());
+        let parent = temp.path().canonicalize().unwrap();
+        let second = parent.join("api");
+        let private = parent.join("api-private");
+        std::fs::create_dir(&second).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        services
+            .folder_workspace
+            .as_mut()
+            .unwrap()
+            .additional
+            .push(second.clone());
+        let mut rejected = vec![
+            parent.join("out.txt"),
+            private.join("out.txt"),
+            second.join("../api-private/out.txt"),
+            std::path::PathBuf::from("../api/out.txt"),
+        ];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&private, second.join("escape")).unwrap();
+            rejected.push(second.join("escape/missing/out.txt"));
+            std::os::unix::fs::symlink(private.join("missing"), second.join("dangling")).unwrap();
+            rejected.push(second.join("dangling"));
+        }
+        for path in rejected {
+            assert!(
+                WorkspaceWriteFileTool
+                    .execute(json!({"file_path": path, "content":"no"}), &services)
+                    .await
+                    .is_err(),
+                "unexpectedly allowed {}",
+                path.display()
+            );
+        }
+        assert_eq!(std::fs::read_dir(private).unwrap().count(), 0);
     }
 
     #[tokio::test]

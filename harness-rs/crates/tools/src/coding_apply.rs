@@ -44,7 +44,7 @@ impl Tool for CodingApplyTool {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "file_path": { "type": "string", "description": "File path relative to the active project or folder workspace root." },
+                            "file_path": { "type": "string", "description": "Relative to the active project or primary folder, or absolute in a selected folder." },
                             "operation": {
                                 "type": "string",
                                 "enum": ["replace", "insert_after", "delete", "rename"],
@@ -168,7 +168,7 @@ async fn execute_apply(
 
         LanguageId::from_path(Path::new(file_path))?;
         let full_path = workspace.file_path(services, file_path)?;
-        let normalized_path = normalize_project_path(Path::new(file_path))?;
+        let normalized_path = edit_key(&workspace, file_path, &full_path)?;
         let depends_on = parse_dependencies(edit, index, &workspace, services)?;
 
         let group_index = match group_by_path.get(&normalized_path) {
@@ -399,13 +399,23 @@ fn parse_dependencies(
             !value.is_empty(),
             "edits[{edit_index}].depends_on[{dependency_index}] must not be empty"
         );
-        workspace.file_path(services, value)?;
-        dependencies.push(normalize_project_path(Path::new(value))?);
+        let path = workspace.file_path(services, value)?;
+        dependencies.push(edit_key(workspace, value, &path)?);
     }
     Ok(dependencies)
 }
 
-fn normalize_project_path(path: &Path) -> Result<PathBuf> {
+/// Keep primary paths relative and secondary paths absolute. Two projects
+/// may have identical file names, and edits to those files are independent.
+fn edit_key(workspace: &CodingWorkspace, requested: &str, full_path: &Path) -> Result<PathBuf> {
+    let path = Path::new(requested);
+    if path.is_absolute() && !workspace.is_project() {
+        let resolved = full_path.canonicalize()?;
+        return Ok(resolved
+            .strip_prefix(&workspace.root)
+            .unwrap_or(&resolved)
+            .to_owned());
+    }
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {

@@ -4,9 +4,9 @@ import UiInput from '../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
-import { workspaceWidths } from './workspace-width'
+import { DEFAULT_WORKSPACE_WIDTH, workspaceWidths } from './workspace-width'
 import {
-  DEFAULT_WORKSPACE_WIDTH, getDocumentTabFilePath, hasDirtyWorkspaceTabs, isWorkspaceTabDirty, normalizeDocumentFileKey,
+  getDocumentTabFilePath, hasDirtyWorkspaceTabs, isWorkspaceTabDirty, normalizeDocumentFileKey,
   workspaceBrowserSurfaces, workspaceBrowserSurfacesKey, type WorkspaceBrowserSurface
 } from './workspace-store'
 import {
@@ -22,6 +22,7 @@ const props = withDefaults(defineProps<{
   workspaceWidth?: number
   conversationId?: string | null
   isolated?: boolean
+  editableFolders?: boolean
   compact?: boolean
   browserSurfaces?: Map<string, WorkspaceBrowserSurface>
   addableKinds?: string[]
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   (e: 'updateWidth', width: number): void
   (e: 'insertSelectionTag', tag: string): void
   (e: 'updateTabState', tab: WorkspaceTabInstance, state: unknown): void
+  (e: 'editWorkspace'): void
 }>()
 
 const { t } = useI18n()
@@ -120,7 +122,7 @@ const activeTabProps = computed<Record<string, unknown>>(() => {
   }
   return {
     ...activeDefinition.value?.resolveProps?.(tab),
-    ...(tab.kind === 'folder' ? { onOpenDocument: openDocument } : {}),
+    ...(tab.kind === 'folder' ? { onOpenDocument: openDocument, allowMultiSelect: props.editableFolders } : {}),
     ...(props.isolated && ['browser', 'project', 'terminal'].includes(tab.kind) ? { trackChatContext: false } : {}),
     onUpdateWorkspace
   }
@@ -139,6 +141,9 @@ const activeTabActions = computed(() => {
   const tab = activeTab.value
   if (!tab) return []
   const actions = activeDefinition.value?.getActions?.(tab) ?? []
+  if (tab.kind === 'folder' && props.editableFolders && !props.isolated && activeTabProps.value.rootPath) {
+    return [{ id: 'editWorkspace', labelKey: 'chatUi.editWorkspace' }, ...actions]
+  }
   return props.isolated ? actions.filter(action => action.id !== 'aiOperate' && !action.id.startsWith('insert')) : actions
 })
 
@@ -384,6 +389,7 @@ function handleAddTab (kind: string): void {
 /** Dispatches a page action to the active tab body's exposed method. */
 function runTabAction (actionId: string): void {
   hideTabActionsNow()
+  if (actionId === 'editWorkspace') return emit('editWorkspace')
   void tabBodyRef.value?.[actionId]?.()
 }
 

@@ -15,13 +15,18 @@ import { isMacPlatform } from './online-group-discovery'
 import {
   type AgentSidebarItem,
   type ConversationGroupingMode,
+  type ConversationSidebarEntry,
   type ConversationSidebarSectionKey,
   type ConversationSidebarItem,
   type GroupSidebarItem,
   type LongTermGoalSidebarItem
 } from './ConversationSidebar.types'
 import { useConversationSidebarFolders } from './useConversationSidebarFolders'
-import { useConversationSidebarGrouping, type SidebarProjectInfo } from './useConversationSidebarGrouping'
+import {
+  useConversationSidebarGrouping,
+  type ConversationProjectGroupNames,
+  type SidebarProjectInfo
+} from './useConversationSidebarGrouping'
 
 const props = defineProps<{
   agentItems: AgentSidebarItem[]
@@ -30,6 +35,8 @@ const props = defineProps<{
   conversationItems: ConversationSidebarItem[]
   conversationListLoaded: boolean
   projectItems?: SidebarProjectInfo[]
+  projectGroupNames?: ConversationProjectGroupNames
+  workspaceFolders?: Record<string, string[]>
   groupingMode?: ConversationGroupingMode
   addingProjectFolder?: boolean
   showOnlineGroups?: boolean
@@ -53,6 +60,8 @@ const emit = defineEmits<{
   (e: 'pinConversation', id: string): void
   (e: 'update:groupingMode', mode: ConversationGroupingMode): void
   (e: 'assignConversationProject', conversationId: string, projectId: string | null): void
+  (e: 'updateProjectGroupName', groupId: string, name: string | null): void
+  (e: 'editWorkspace', groupId: string, name: string, rootPath: string): void
   (e: 'newConversationInProject', projectId: string, rootPath: string | null): void
   (e: 'newConversationInWorkspace', rootPath: string, name: string): void
   (e: 'addProjectFolder'): void
@@ -70,6 +79,9 @@ const searchAnnouncement = ref('')
 let currentResult: HTMLElement | null = null
 const renamingConversationId = ref<string | null>(null)
 const conversationRenameInput = ref('')
+const renamingProjectGroupId = ref<string | null>(null)
+const projectGroupRenameInput = ref('')
+const projectGroupRenameInputs = ref<HTMLInputElement[]>([])
 const defaultFolderName = computed(() => t('launchpad.newFolder'))
 
 // ⌘K / Ctrl+K focuses the list search — the hint is rendered in the search
@@ -302,6 +314,7 @@ const {
   folderEntries: conversationEntries,
   pinnedIds: pinnedIdsRef,
   projects: computed(() => props.projectItems || []),
+  projectGroupNames: computed(() => props.projectGroupNames || {}),
   labels: groupingLabels
 })
 
@@ -327,19 +340,38 @@ function projectInitial (name: string): string {
   return trimmed ? Array.from(trimmed)[0].toUpperCase() : '?'
 }
 
-// ── Row context menu: pin / move-to-project / rename / delete ──────────────
-interface ContextMenuState {
-  conversationId: string | null
-  view: 'main' | 'projects'
+type ContextMenuState = {
   x: number
   y: number
-}
+} & (
+  | { view: 'main' | 'projects'; conversationId: string }
+  | { view: 'projectGroup'; groupId: string }
+)
 const contextMenuState = ref<ContextMenuState | null>(null)
+type SidebarGroup = Extract<ConversationSidebarEntry, { kind: 'group' }>
+const menuProjectGroup = computed(() => {
+  const state = contextMenuState.value
+  if (state?.view !== 'projectGroup') return
+  return groupedEntries.value.find((entry): entry is SidebarGroup => entry.kind === 'group' && entry.groupId === state.groupId)
+})
+
+function editWorkspace (group: SidebarGroup): void {
+  const root = group.workspaceRoot || group.project?.rootPath
+  closeConversationMenu()
+  if (root) emit('editWorkspace', group.groupId, group.label, root)
+}
+
+function workspaceActionTitle (group: SidebarGroup): string {
+  const folders = props.workspaceFolders?.[group.groupId]
+  return folders?.length
+    ? [t('chatUi.editWorkspace'), t('chatUi.workspaceFolderCount', { count: folders.length + 1 }), group.workspaceRoot || group.project?.rootPath, ...folders].join('\n')
+    : t('chatUi.editWorkspace')
+}
 
 function contextMenuItem (): ConversationSidebarItem | null {
-  const id = contextMenuState.value?.conversationId
-  if (!id) return null
-  return props.conversationItems.find(item => item.id === id) || null
+  const state = contextMenuState.value
+  if (!state || state.view === 'projectGroup') return null
+  return props.conversationItems.find(item => item.id === state.conversationId) || null
 }
 
 function openConversationMenu (event: MouseEvent, item: ConversationSidebarItem): void {
@@ -351,6 +383,12 @@ function openConversationMenu (event: MouseEvent, item: ConversationSidebarItem)
   }
 }
 
+function openProjectGroupMenu (event: MouseEvent, group: SidebarGroup): void {
+  if (group.groupKind !== 'project' && group.groupKind !== 'workspace') return
+  event.preventDefault()
+  contextMenuState.value = { view: 'projectGroup', groupId: group.groupId, x: event.clientX, y: event.clientY }
+}
+
 function closeConversationMenu (): void {
   contextMenuState.value = null
 }
@@ -359,7 +397,7 @@ const contextMenuStyle = computed(() => {
   const state = contextMenuState.value
   if (!state) return {}
   const menuWidth = 176
-  const menuHeight = state.view === 'projects' ? 220 : 172
+  const menuHeight = { main: 172, projects: 220, projectGroup: 124 }[state.view]
   const x = Math.max(6, Math.min(state.x, window.innerWidth - menuWidth - 8))
   const y = Math.max(6, Math.min(state.y, window.innerHeight - menuHeight - 8))
   return { left: `${x}px`, top: `${y}px` }
@@ -385,8 +423,38 @@ function menuDelete (): void {
 
 function menuAssignProject (projectId: string | null): void {
   const state = contextMenuState.value
-  if (state?.conversationId) emit('assignConversationProject', state.conversationId, projectId)
+  if (state?.view === 'projects') emit('assignConversationProject', state.conversationId, projectId)
   closeConversationMenu()
+}
+
+async function startProjectGroupRename (): Promise<void> {
+  const group = menuProjectGroup.value
+  if (!group) return
+  closeConversationMenu()
+  renamingProjectGroupId.value = group.groupId
+  projectGroupRenameInput.value = group.label
+  await nextTick()
+  projectGroupRenameInputs.value[0]?.focus()
+  projectGroupRenameInputs.value[0]?.select()
+}
+
+function cancelProjectGroupRename (): void {
+  renamingProjectGroupId.value = null
+  projectGroupRenameInput.value = ''
+}
+
+function commitProjectGroupRename (groupId: string, currentName: string, event?: KeyboardEvent): void {
+  if (renamingProjectGroupId.value !== groupId || event?.isComposing) return
+  event?.preventDefault()
+  const name = projectGroupRenameInput.value.trim()
+  cancelProjectGroupRename()
+  if (name && name !== currentName) emit('updateProjectGroupName', groupId, name)
+}
+
+function deleteProjectGroup (): void {
+  const state = contextMenuState.value
+  closeConversationMenu()
+  if (state?.view === 'projectGroup') emit('updateProjectGroupName', state.groupId, null)
 }
 
 // ── Imperative helpers for the shell (folder-attached creation, AI organize) ──
@@ -867,6 +935,7 @@ function cancelRenameConversation () {
                   tabindex="0"
                   :aria-expanded="!entry.collapsed"
                   @click="toggleGroupCollapsed(entry.groupId)"
+                  @contextmenu="openProjectGroupMenu($event, entry)"
                   @keydown.enter.self.prevent="toggleGroupCollapsed(entry.groupId)"
                   @keydown.space.self.prevent="toggleGroupCollapsed(entry.groupId)"
                 >
@@ -877,7 +946,32 @@ function cancelRenameConversation () {
                     class="conv-group-icon"
                     :size="15"
                   />
-                  <span class="conv-group-name" :title="entry.label">{{ entry.label }}</span>
+                  <UiInput v-if="renamingProjectGroupId === entry.groupId" as-child>
+                    <input
+                      ref="projectGroupRenameInputs"
+                      v-model="projectGroupRenameInput"
+                      class="conv-group-rename-input"
+                      type="text"
+                      :aria-label="$t('common.rename')"
+                      @keydown.enter="commitProjectGroupRename(entry.groupId, entry.label, $event)"
+                      @keydown.escape.stop="!$event.isComposing && cancelProjectGroupRename()"
+                      @blur="commitProjectGroupRename(entry.groupId, entry.label)"
+                      @click.stop
+                    >
+                  </UiInput>
+                  <span v-else class="conv-group-name" :title="entry.label">{{ entry.label }}</span>
+                  <UiButton
+                    v-if="entry.workspaceRoot || entry.project?.rootPath"
+                    type="button" variant="ghost" size="icon-xs"
+                    class="conv-group-btn conv-workspace-edit"
+                    :class="{ 'has-folders': workspaceFolders?.[entry.groupId]?.length }"
+                    :title="workspaceActionTitle(entry)"
+                    :aria-label="$t('chatUi.editWorkspace')"
+                    @click.stop="editWorkspace(entry)"
+                  >
+                    <SidebarIcon name="settings" :size="12" />
+                    <span v-if="workspaceFolders?.[entry.groupId]?.length">{{ workspaceFolders[entry.groupId].length + 1 }}</span>
+                  </UiButton>
                   <template v-if="entry.groupKind === 'project' && entry.project">
                     <UiButton variant="ghost" size="icon-xs"
                       class="conv-group-btn conv-group-add-btn"
@@ -964,6 +1058,25 @@ function cancelRenameConversation () {
               {{ $t('common.delete') }}
             </UiButton>
           </template>
+          <template v-else-if="contextMenuState.view === 'projectGroup'">
+            <UiButton
+              v-if="menuProjectGroup && (menuProjectGroup.workspaceRoot || menuProjectGroup.project?.rootPath)"
+              variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem"
+              @click="editWorkspace(menuProjectGroup)"
+            >
+              <SidebarIcon name="settings" :size="12" />
+              {{ $t('chatUi.editWorkspace') }}
+            </UiButton>
+            <UiButton variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem" @click="startProjectGroupRename">
+              <SidebarIcon name="pencil" :size="12" />
+              {{ $t('common.rename') }}
+            </UiButton>
+            <div class="conv-ctx-sep" />
+            <UiButton variant="destructive" size="row" class="conv-ctx-item conv-ctx-danger" type="button" role="menuitem" @click="deleteProjectGroup">
+              <SidebarIcon name="close" :size="12" />
+              {{ $t('common.delete') }}
+            </UiButton>
+          </template>
           <template v-else>
             <div class="conv-ctx-label">{{ $t('chatUi.moveToProject') }}</div>
             <UiButton variant="ghost" size="row"
@@ -974,8 +1087,8 @@ function cancelRenameConversation () {
               role="menuitem"
               @click="menuAssignProject(project.id)"
             >
-              <span class="conv-ctx-avatar" aria-hidden="true">{{ projectInitial(project.name) }}</span>
-              <span class="conv-ctx-name">{{ project.name }}</span>
+              <span class="conv-ctx-avatar" aria-hidden="true">{{ projectInitial(projectGroupNames?.[`proj:${project.id}`] || project.name) }}</span>
+              <span class="conv-ctx-name">{{ projectGroupNames?.[`proj:${project.id}`] || project.name }}</span>
               <span v-if="contextMenuItem()?.projectId === project.id" class="conv-ctx-check" aria-hidden="true">✓</span>
             </UiButton>
             <div class="conv-ctx-sep" />
@@ -1390,6 +1503,13 @@ function cancelRenameConversation () {
   @apply text-ui-body;
 }
 
+.conv-group-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding-inline: 4px;
+}
+
 .conv-group-count {
   flex-shrink: 0;
   min-width: 3ch;
@@ -1410,9 +1530,16 @@ function cancelRenameConversation () {
 
 .conv-group-head:hover .conv-group-btn,
 .conv-group-head:focus-within .conv-group-btn,
+.conv-workspace-edit.has-folders,
 .conv-group-add-btn {
   opacity: 1;
   pointer-events: auto;
+}
+
+.conv-workspace-edit.has-folders {
+  width: auto;
+  gap: 3px;
+  @apply px-1 text-ui-caption text-ui-accent;
 }
 
 .conv-group-btn:hover {

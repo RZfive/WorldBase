@@ -249,6 +249,7 @@ test('adding and sending a large local file never reopens its bytes, even when c
     filePreview: ref({ active: false }), selectedAgentId: ref(''), selectedGroupId: ref(''),
     selectedChannelBindingId: ref(''), activeProviderId: ref(''), selectedModel: ref(''),
     shouldUseConversationProviderOverride: ref(false), currentModelLabel: ref('mock'), computerUseEnabled: ref(false),
+    activeComputerUseConversationId: ref(null), verifyComputerUse: async () => true,
     getActivePageContext: () => null, getActiveTerminalContext: () => null, getActiveCodeContext: () => null,
     streamingConversationIds: new Set(), activeStreamSessionIds: new Map(), activeCleanups: new Map(),
     activeGroupSessionIds: new Set(), backgroundStreamMessages: new Map(), unreadConversationIds: new Set(),

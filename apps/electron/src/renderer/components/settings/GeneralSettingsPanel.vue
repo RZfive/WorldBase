@@ -6,7 +6,7 @@ import UiInput from "../ui/input/Input.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
-import type { ComputerUsePermissionTarget } from "../../../shared/computer-use-permissions";
+import ComputerUsePermissionDialog from "../ComputerUsePermissionDialog.vue";
 import {
   loadAIExecutionPreferences,
   persistAIExecutionPreferences,
@@ -560,14 +560,8 @@ onUnmounted(() => {
 });
 
 // Opening General/Appearance must not run synchronous macOS TCC probes.
-const computerUsePermissions = permissionState.status;
-const requestingComputerUse = permissionState.requesting;
-
-async function requestComputerUsePermissions(
-  target?: ComputerUsePermissionTarget,
-) {
-  await permissionState.request(target);
-}
+const { status: computerUsePermissions, grantedCount } = permissionState;
+const computerPermissionDialogOpen = ref(false);
 
 function handleFontReposition() {
   if (fontDropdownOpen.value) updateFontPanelPosition();
@@ -838,72 +832,19 @@ function handleFontReposition() {
               <p class="gs-control-hint">
                 {{ $t("settings.general.execution.computerUseHint") }}
               </p>
-              <div
-                v-if="computerUsePermissions && !computerUsePermissions.granted"
-                class="gs-control-hint computer-use-perm-hint"
-              >
-                <UiButton
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  class="gs-permission-link"
-                  :disabled="requestingComputerUse"
-                  @click="requestComputerUsePermissions('screen')"
-                >
-                  <span
-                    class="perm-dot"
-                    :class="{ ok: computerUsePermissions.screen === 'granted' }"
-                  />
-                  {{ $t("settings.general.execution.computerUseScreen") }} <UiIcon name="arrow-up-right" /> </UiButton>
-                <UiButton
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  class="gs-permission-link"
-                  :disabled="requestingComputerUse"
-                  @click="requestComputerUsePermissions('accessibility')"
-                >
-                  <span
-                    class="perm-dot"
-                    :class="{ ok: computerUsePermissions.accessibility }"
-                  />
-                  {{
-                    $t("settings.general.execution.computerUseAccessibility")
-                  }} <UiIcon name="arrow-up-right" /> </UiButton>
-              </div>
-              <template
-                v-if="
-                  computerUsePermissions?.platform === 'darwin' &&
-                  computerUsePermissions.isPackaged &&
-                  !computerUsePermissions.granted
-                "
-              >
-                <p class="gs-control-hint">
-                  {{ $t("settings.general.execution.computerUsePackagedHint") }}
-                </p>
-                <p class="gs-control-hint computer-use-app-path">
-                  {{ $t("settings.general.execution.computerUseAppPath") }}
-                  <code>{{ computerUsePermissions.appPath }}</code>
-                </p>
-              </template>
+              <span v-if="computerUsePermissions?.platform === 'darwin'" class="gs-permission-status"
+                :class="{ granted: computerUsePermissions.granted }" role="status">
+                {{ computerUsePermissions.inactive?.length ? $t("computerPermissions.inactive") : $t("computerPermissions.progress", { count: grantedCount }) }}
+              </span>
             </div>
-            <UiButton
-              variant="secondary"
-              size="sm"
-              type="button"
-              class="gs-permission-btn"
-              :class="{ granted: computerUsePermissions?.granted }"
-              :disabled="
-                requestingComputerUse || computerUsePermissions?.granted
-              "
-              @click="requestComputerUsePermissions()"
+            <UiButton v-if="!computerUsePermissions || computerUsePermissions.platform === 'darwin'"
+              variant="secondary" size="sm" type="button" class="gs-permission-btn" aria-haspopup="dialog"
+              @click="computerPermissionDialogOpen = true"
             >
-              {{
-                computerUsePermissions?.granted
-                  ? $t("settings.general.execution.computerUseGranted")
-                  : $t("settings.general.execution.computerUseGrant")
-              }}
+              {{ $t(computerUsePermissions?.granted === false && !computerUsePermissions.inactive?.length ? 'settings.general.execution.computerUseGrant' : 'computerPermissions.manage') }}
             </UiButton>
+            <span v-else class="gs-permission-status granted">{{ $t('settings.general.execution.computerUseGranted') }}</span>
+            <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
           </section>
         </template>
 
@@ -1266,53 +1207,13 @@ function handleFontReposition() {
   @apply text-ui-body font-semibold;
 }
 
-.computer-use-perm-hint {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+.gs-permission-status {
+  @apply text-ui-caption;
+  color: var(--app-warning);
 }
 
-.gs-permission-link {
-  display: inline-flex;
-  @apply cursor-pointer;
-}
-
-.gs-permission-link:hover:not(:disabled) {
-  @apply text-ui-accent;
-}
-
-.gs-permission-link:disabled {
-  @apply cursor-default;
-  opacity: 0.6;
-}
-
-.computer-use-app-path code {
-  display: block;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.perm-dot {
-  width: 7px;
-  height: 7px;
-  @apply rounded-[50%]; corner-shape: round;
-  background: rgba(255, 159, 10, 0.85);
-  flex: none;
-}
-
-.perm-dot.ok {
-  background: rgba(48, 209, 88, 0.9);
-}
-
-.gs-permission-btn {
-  flex: none;
-  align-self: center;
-  @apply cursor-pointer;
-}
-
-.gs-permission-btn.granted {
-  @apply cursor-default;
+.gs-permission-status.granted {
+  color: var(--ui-online-badge-text);
 }
 
 .gs-transfer-card {

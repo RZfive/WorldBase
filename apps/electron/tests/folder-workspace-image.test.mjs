@@ -6,13 +6,26 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import {
   classifyWorkspaceFile,
-  readFolderWorkspaceFile
+  readFolderWorkspaceFile,
+  resolveAdditionalWorkspaceRoots
 } from '../src/main/folder-workspace/folder-workspace-fs.ts'
 
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
   'base64'
 )
+
+test('only valid absolute additional directories are forwarded for an attached primary folder', async t => {
+  const primary = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-folders-'))
+  t.after(() => fs.rm(primary, { force: true, recursive: true }))
+  const second = path.join(primary, 'api')
+  const file = path.join(primary, 'index.ts')
+  await fs.mkdir(second)
+  await fs.writeFile(file, '')
+  const roots = [primary, second, file, path.join(primary, 'missing'), second + '/.', '.', null]
+  assert.deepEqual(await resolveAdditionalWorkspaceRoots(primary, roots), [second])
+  assert.deepEqual(await resolveAdditionalWorkspaceRoots(null, roots), [])
+})
 
 test('classifies browser-renderable images as image files', () => {
   for (const filePath of [

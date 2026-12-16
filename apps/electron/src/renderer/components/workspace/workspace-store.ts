@@ -1,5 +1,5 @@
 import { reactive, ref, type InjectionKey } from 'vue'
-import { MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
+import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { forgetOfficeTab } from './tabs/office-session'
 import { rememberTextDraft } from '../chat/blocks/text-document-model'
 import {
@@ -20,10 +20,6 @@ import type {
 } from '../../../shared/page-automation-types.js'
 import type { ActiveCodeViewContext, FolderWorkspaceFileEntry } from '../../../shared/folder-workspace-types.js'
 import type { WorkspaceTabSummary, WorkspaceTabControlResult } from '../../../shared/workspace-control-types.js'
-
-export const DEFAULT_DOCUMENT_WORKSPACE_WIDTH = 900
-export const DEFAULT_FOLDER_WORKSPACE_WIDTH = 980
-export const DEFAULT_WORKSPACE_WIDTH = DEFAULT_FOLDER_WORKSPACE_WIDTH
 
 /** Automation handle exposed by a browser tab's embedded webview. */
 export interface WorkspaceBrowserHandle {
@@ -68,6 +64,8 @@ export const workspaceStore = {
   // Conversation-bound folder (code) workspace state; owned by the folder tab.
   folderRootPath: ref<string | null>(null),
   folderRootName: ref<string | null>(null),
+  folderAdditionalRoots: ref<string[]>([]),
+  folderActiveRootPath: ref<string | null>(null),
   folderActiveFilePath: ref<string | null>(null),
   /** Viewer meta of the active file (written by the folder tab). */
   folderActiveFileMeta: ref<{ lineCount: number; truncated: boolean } | null>(null),
@@ -219,6 +217,18 @@ function normalizeFolderWorkspacePathKey (value?: string | null): string {
     .replace(/\\/g, '/')
 }
 
+export function setWorkspaceAdditionalRoots (roots: string[]): void {
+  workspaceStore.folderAdditionalRoots.value = roots
+  const preview = workspaceStore.folderActiveRootPath.value
+  if (preview && !roots.includes(preview)) {
+    workspaceStore.folderActiveRootPath.value = null
+    workspaceStore.folderActiveFilePath.value = null
+    workspaceStore.folderActiveFileMeta.value = null
+    workspaceStore.folderActiveSelection.value = null
+    syncFolderTabTitle()
+  }
+}
+
 export function applyFolderWorkspaceState (state?: ConversationFolderWorkspaceState | null): void {
   const rootPath = state?.rootPath?.trim()
   if (!rootPath) {
@@ -226,9 +236,20 @@ export function applyFolderWorkspaceState (state?: ConversationFolderWorkspaceSt
     return
   }
 
+  const previousRoot = workspaceStore.folderActiveRootPath.value || workspaceStore.folderRootPath.value
+  // The chat panel synchronously resolves the current workspace membership on
+  // primary changes. A saved preview alone can never grant a new binding.
   workspaceStore.folderRootPath.value = rootPath
+  const preview = state?.activeRootPath
+  const validPreview = preview && workspaceStore.folderAdditionalRoots.value.includes(preview) ? preview : null
+  workspaceStore.folderActiveRootPath.value = validPreview
+  if (previousRoot !== (validPreview || rootPath)) {
+    workspaceStore.folderActiveFileMeta.value = null
+    workspaceStore.folderActiveSelection.value = null
+  }
   workspaceStore.folderRootName.value = getFolderWorkspaceName(rootPath, state?.rootName)
-  workspaceStore.folderActiveFilePath.value = normalizeFolderWorkspacePathKey(state?.activeFilePath) || null
+  workspaceStore.folderActiveFilePath.value = preview && !validPreview
+    ? null : normalizeFolderWorkspacePathKey(state?.activeFilePath) || null
   syncFolderTabTitle()
 }
 
@@ -238,7 +259,8 @@ function syncFolderTabTitle (): void {
   if (!tab) return
   const filePath = workspaceStore.folderActiveFilePath.value
   const fileName = filePath ? filePath.split(/[\\/]/).pop() || '' : ''
-  tab.title = fileName || workspaceStore.folderRootName.value || undefined
+  const preview = workspaceStore.folderActiveRootPath.value
+  tab.title = fileName || (preview ? getFolderWorkspaceName(preview) : workspaceStore.folderRootName.value) || undefined
 }
 
 export function buildCurrentFolderWorkspaceState (): ConversationFolderWorkspaceState | undefined {
@@ -248,6 +270,7 @@ export function buildCurrentFolderWorkspaceState (): ConversationFolderWorkspace
   return {
     rootPath,
     rootName: getFolderWorkspaceName(rootPath, workspaceStore.folderRootName.value),
+    ...(workspaceStore.folderActiveRootPath.value ? { activeRootPath: workspaceStore.folderActiveRootPath.value } : {}),
     activeFilePath: normalizeFolderWorkspacePathKey(workspaceStore.folderActiveFilePath.value) || undefined
   }
 }
@@ -255,6 +278,8 @@ export function buildCurrentFolderWorkspaceState (): ConversationFolderWorkspace
 export function resetFolderWorkspaceState (): void {
   workspaceStore.folderRootPath.value = null
   workspaceStore.folderRootName.value = null
+  workspaceStore.folderAdditionalRoots.value = []
+  workspaceStore.folderActiveRootPath.value = null
   workspaceStore.folderActiveFilePath.value = null
   workspaceStore.folderActiveFileMeta.value = null
   workspaceStore.folderActiveSelection.value = null
@@ -263,7 +288,8 @@ export function resetFolderWorkspaceState (): void {
 
 /** Snapshot of what the user is viewing in the code viewer, for AI context. */
 export function buildActiveCodeViewContext (): ActiveCodeViewContext | null {
-  const rootPath = workspaceStore.folderRootPath.value
+  const preview = workspaceStore.folderActiveRootPath.value
+  const rootPath = preview || workspaceStore.folderRootPath.value
   const filePath = workspaceStore.folderActiveFilePath.value
   if (!rootPath || !filePath) return null
   const meta = workspaceStore.folderActiveFileMeta.value
@@ -273,7 +299,7 @@ export function buildActiveCodeViewContext (): ActiveCodeViewContext | null {
   const selection = workspaceStore.folderActiveSelection.value
   return {
     rootPath,
-    rootName: workspaceStore.folderRootName.value || getFolderWorkspaceName(rootPath),
+    rootName: getFolderWorkspaceName(rootPath, preview ? null : workspaceStore.folderRootName.value),
     filePath,
     lineCount: meta.lineCount,
     truncated: meta.truncated,
@@ -404,7 +430,8 @@ export function buildWorkspaceTabSummary (tab: WorkspaceTabInstance): WorkspaceT
   if (typeof state.rootPath === 'string' && state.rootPath) summary.rootPath = state.rootPath
   // Folder tab keeps its live state in the dedicated refs, not tab.state.
   if (tab.kind === 'folder') {
-    if (workspaceStore.folderRootPath.value) summary.rootPath = workspaceStore.folderRootPath.value
+    const root = workspaceStore.folderActiveRootPath.value || workspaceStore.folderRootPath.value
+    if (root) summary.rootPath = root
     if (workspaceStore.folderActiveFilePath.value) summary.filePath = workspaceStore.folderActiveFilePath.value
   }
   return summary
@@ -467,6 +494,7 @@ export function buildSnapshotTabSummary (
   // Folder binding rides the entry state in snapshots (the live store keeps
   // dedicated refs; the tab title mirrors syncFolderTabTitle).
   if (entry.kind === 'folder') {
+    if (typeof state.activeRootPath === 'string' && state.activeRootPath) summary.rootPath = state.activeRootPath
     const activeFilePath = typeof state.activeFilePath === 'string' ? state.activeFilePath : ''
     const fileName = activeFilePath ? activeFilePath.split(/[\\/]/).pop() || '' : ''
     summary.title = fileName || (typeof state.rootName === 'string' && state.rootName) || entry.kind
@@ -498,6 +526,7 @@ export function hydrateWorkspaceSnapshot (
       state: {
         rootPath: legacy.folderWorkspace.rootPath,
         rootName: getFolderWorkspaceName(legacy.folderWorkspace.rootPath, legacy.folderWorkspace.rootName),
+        ...(legacy.folderWorkspace.activeRootPath ? { activeRootPath: legacy.folderWorkspace.activeRootPath } : {}),
         ...(legacy.folderWorkspace.activeFilePath ? { activeFilePath: legacy.folderWorkspace.activeFilePath } : {})
       }
     })
@@ -557,6 +586,8 @@ export function openWorkspaceTabInSnapshot (
           : getFolderWorkspaceName(rootPath),
         activeFilePath
       }
+      if (typeof payload?.activeRootPath === 'string') entry.state.activeRootPath = payload.activeRootPath
+      else delete entry.state.activeRootPath
     }
     state.activeTabId = entry.id
     return

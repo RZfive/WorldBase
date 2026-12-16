@@ -56,7 +56,8 @@ import {
 } from './message-runtime'
 import {
   buildCurrentFolderWorkspaceState,
-  buildOutgoingMessagesWithDocumentWorkspaceContext
+  buildOutgoingMessagesWithDocumentWorkspaceContext,
+  workspaceStore
 } from '../../workspace/workspace-store'
 import { codingStatusForCancelledRun, type CodingDiffState, type CodingStatus } from '../../../../shared/coding-status-types.js'
 import {
@@ -95,6 +96,8 @@ interface ChatMessageSenderOptions {
   pendingImages: Ref<PendingImage[]>
   pendingFiles: Ref<PendingAttachment[]>
   computerUseEnabled: Ref<boolean>
+  activeComputerUseConversationId: Ref<string | null>
+  verifyComputerUse: () => Promise<boolean>
   isUploadingFiles: Ref<boolean>
   uploadFeedback: Ref<string>
   filePreview: Ref<FilePreviewState>
@@ -126,7 +129,6 @@ interface ChatMessageSenderOptions {
 const DOCUMENT_TAG_PATTERN = /\[\[doc:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
 const PROJECT_TAG_PATTERN = /\[\[project:([^\]|]+)(?:\|([^\]]*))?\]\]/g
 const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?\]\]/g
-const LEGACY_FILE_PREVIEW_STAGE = '\u6587\u4ef6\u9884\u89c8'
 const STREAM_RENDER_FLUSH_INTERVAL_MS = 50
 const activeStreamStops = new Map<string, () => void>()
 
@@ -148,6 +150,8 @@ export interface PreparedUserMessage {
 export interface SendMessageOptions {
   /** Optional coding root for this run; work mode itself is chosen by the model. */
   codingWorkspaceRoot?: string | null
+  /** Only replace the old turn once the new request has passed preflight. */
+  replaceFrom?: ChatMessage
 }
 
 export function extractSelectionQuoteRefs (text: string, pattern: RegExp): { quoteIds: string[]; normalizedText: string } {
@@ -189,6 +193,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     pendingImages,
     pendingFiles,
     computerUseEnabled,
+    activeComputerUseConversationId,
+    verifyComputerUse,
     isUploadingFiles,
     uploadFeedback,
     filePreview,
@@ -240,6 +246,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
     activeGroupSessionIds.delete(sessionId)
     if (activeStreamSessionIds.get(convId) !== sessionId) return
+    if (activeComputerUseConversationId.value === convId) activeComputerUseConversationId.value = null
     activeStreamSessionIds.delete(convId)
     streamingConvIds.delete(convId)
     backgroundStreamMessages.delete(convId)
@@ -257,6 +264,11 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     if (!window.electronAPI || !convId) return
     const sessionId = activeStreamSessionIds.get(convId)
     if (!sessionId) return
+    if (activeComputerUseConversationId.value === convId) {
+      // Revoke the pending dispatch synchronously even if workspace context is still loading.
+      activeComputerUseConversationId.value = null
+      if (convId === currentConversationId.value) computerUseEnabled.value = false
+    }
     try {
       await window.electronAPI.stopChatStream(sessionId)
     } catch (err) {
@@ -292,23 +304,25 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       blocks: original.blocks && original.blocks.length > 0 ? original.blocks : undefined,
       text: getMessageTextContent(original.content)
     }
-    const snapshot = [...messages.value]
-    messages.value = messages.value.slice(0, lastUserIndex)
-
-    try {
-      await doSaveConversation(convId, messages.value)
-      await sendMessage(prepared)
-    } catch (err) {
-      console.warn('[chat] Retry failed, restoring previous messages:', (err as Error).message)
-      messages.value = snapshot
-      await doSaveConversation(convId, snapshot)
-    }
+    await sendMessage(prepared, { replaceFrom: original })
   }
 
   async function sendMessage (prepared?: PreparedUserMessage, sendOptions?: SendMessageOptions) {
     if (isSendBlocked()) return
     const previousMessages = messages.value
     const previousConversationId = currentConversationId.value
+    // Opt-in is captured at submit time. Later toggles cannot upgrade a pending turn.
+    const useComputer = computerUseEnabled.value
+    const draft = useComputer && !prepared
+      ? { text: inputText.value, images: [...pendingImages.value], files: [...pendingFiles.value] }
+      : null
+    const draftChanged = () => draft && (inputText.value !== draft.text ||
+      pendingImages.value.length !== draft.images.length || draft.images.some((image, i) => image !== pendingImages.value[i]) ||
+      pendingFiles.value.length !== draft.files.length || draft.files.some((file, i) => file !== pendingFiles.value[i]))
+    if (useComputer) {
+      if (activeComputerUseConversationId.value || !await verifyComputerUse() || !computerUseEnabled.value) return
+      if (currentConversationId.value !== previousConversationId || messages.value !== previousMessages || isSendBlocked() || draftChanged()) return
+    }
 
     let messageContent: ChatMessage['content']
     let text: string
@@ -364,10 +378,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       }
 
       const quotesPrompt = buildSelectionQuotesPrompt(quoteExtract.quoteIds)
-      pruneSelectionQuotes([])
-
       const webQuotesPrompt = buildWebQuotesPrompt(webQuoteExtract.quoteIds)
-      pruneWebQuotes([])
 
       const combinedText = [quotesPrompt, webQuotesPrompt, normalizedText, filePrompt, docSelectionsPrompt, docfileContextPrompt].filter(Boolean).join('\n\n')
 
@@ -396,8 +407,20 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
 
     if (currentConversationId.value !== previousConversationId || messages.value !== previousMessages || isSendBlocked()) return
+    if (useComputer && (!computerUseEnabled.value || activeComputerUseConversationId.value || draftChanged())) return
+    if (sendOptions?.replaceFrom) {
+      const anchor = previousMessages.indexOf(sendOptions.replaceFrom)
+      if (!prepared || anchor < 0 || previousMessages[anchor].role !== 'user') return
+      messages.value = previousMessages.slice(0, anchor)
+    }
     const convId = currentConversationId.value || generateId()
     currentConversationId.value = convId
+    // Take the binding before document preparation or an edit may yield to
+    // navigation. A background send must never pick up the next chat's roots.
+    const rootPath = buildCurrentFolderWorkspaceState()?.rootPath
+    const additionalRoots = [...workspaceStore.folderAdditionalRoots.value]
+    const activeCode = getActiveCodeContext()
+    const runTargetProjectId = targetProjectId.value
 
     messages.value.push({
       role: 'user',
@@ -406,6 +429,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       blocks: userBlocks.length > 0 ? userBlocks : undefined
     })
     if (!prepared) {
+      pruneSelectionQuotes([])
+      pruneWebQuotes([])
       inputText.value = ''
       pendingImages.value = []
       pendingFiles.value = []
@@ -516,7 +541,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       schedulePendingStreamFlush()
     }
 
-    const ensureActiveToolRun = (name = t('chatUi.toolStageRunning')) => {
+    const ensureActiveToolRun = () => {
+      const name = t('chatUi.toolStageRunning')
       const existing = findLastRunningToolRun(toolRuns, name) || findLastRunningToolRun(toolRuns)
       if (existing) return existing
       const created = createToolRun(name)
@@ -639,12 +665,13 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
     streamingConvIds.add(convId)
     activeStreamSessionIds.set(convId, sessionId)
+    if (useComputer) activeComputerUseConversationId.value = convId
 
     // Persist the user message right away so a brand-new conversation shows up
     // in the sidebar while the response is still streaming, not only after the
     // run finishes. The empty assistant placeholder is excluded from this save;
     // the stream's final save owns the assistant turn.
-    void doSaveConversation(convId, targetMessages.slice(0, -1))
+    const firstSave = doSaveConversation(convId, targetMessages.slice(0, -1))
 
     try {
       if (window.electronAPI) {
@@ -676,13 +703,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               enqueueContentText(event.content)
             } else if (event.type === 'file_preview_start' && event.filePath) {
               flushPendingStreamText()
-              const filePreviewStage = t('chatUi.toolStageFilePreview')
-              const activeToolRun = ensureActiveToolRun(t('chatUi.toolStageFileGeneration'))
-              const alreadyLogged = activeToolRun.progress.some(step => (step.stage === filePreviewStage || step.stage === LEGACY_FILE_PREVIEW_STAGE) && step.detail === event.filePath)
-              if (!alreadyLogged) {
-                activeToolRun.progress.push({ stage: filePreviewStage, detail: event.filePath })
-                syncAssistantToolRuns()
-              }
+              // File results have their own block. Attributing them to the most
+              // recent running tool mislabels parallel calls and can synthesize
+              // a second tool when a preview arrives after the call has ended.
               const messageBlocks = ensureBlocks(assistantMessage)
               const lastBlock = messageBlocks[messageBlocks.length - 1]
               if (lastBlock && lastBlock.kind === 'file_preview' && lastBlock.filePath === event.filePath) {
@@ -770,7 +793,6 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               flushPendingStreamText()
               syncTodoBlock(assistantMessage, event.items)
             } else if (event.type === 'progress' && event.stage === 'reasoning_fallback') {
-              // Both the progress callback and the stream can deliver this event.
               // Keep the label on later bubbles in this run, including after steering.
               modelLabel = [initialModelLabel, t('chatUi.reasoningFallback')].filter(Boolean).join(' · ')
               assistantMessage.modelLabel = modelLabel
@@ -791,6 +813,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
                   activeToolRun.progress.push({ stage: 'error', detail: event.error })
                 } else {
                   activeToolRun.status = 'completed'
+                  if (event.detail) activeToolRun.progress.push({ stage: t('chatUi.toolStatusCompleted'), detail: event.detail })
                 }
                 activeToolRun.endedAt = Date.now()
                 syncAssistantToolRuns()
@@ -812,8 +835,22 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           activeStreamStops.delete(sessionId)
         })
 
+        if (sendOptions?.replaceFrom) {
+          // Commit the replacement in one save, never a prefix missing the user's message.
+          try {
+            await firstSave
+          } catch (error) {
+            if (ownsStream()) {
+              targetMessages.splice(0, targetMessages.length, ...previousMessages)
+              releaseStreamSession(convId, sessionId)
+              console.warn('[chat] Could not save replacement message:', error)
+            }
+            return
+          }
+          if (!ownsStream()) return
+        }
         const chatMessages = JSON.parse(JSON.stringify(await buildOutgoingMessagesWithDocumentWorkspaceContext(targetMessages.slice(0, -1))))
-        if (!ownsStream()) return
+        if (!ownsStream() || (useComputer && activeComputerUseConversationId.value !== convId)) return
         const background = backgroundStreamMessages.get(convId)
         const groupId = background ? background.groupId : selectedGroupId.value
         const result = await window.electronAPI.chatStream(
@@ -822,7 +859,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           convId,
           shouldUseConversationProviderOverride.value ? (activeProviderId.value || undefined) : undefined,
           shouldUseConversationProviderOverride.value ? (selectedModel.value || undefined) : undefined,
-          targetProjectId.value ?? undefined,
+          runTargetProjectId ?? undefined,
           normalizeAuthMode(background?.authMode ?? currentAuthMode.value, !!groupId),
           reasoningStrength.value,
           selectedAgentId.value || undefined,
@@ -830,10 +867,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           selectedChannelBindingId.value || undefined,
           getActivePageContext() ?? undefined,
           conversationTemperature.value ?? undefined,
-          buildCurrentFolderWorkspaceState()?.rootPath,
-          computerUseEnabled.value,
+          rootPath && !groupId && additionalRoots.length ? { rootPath, additionalRoots } : rootPath,
+          useComputer,
           getActiveTerminalContext() ?? undefined,
-          getActiveCodeContext() ?? undefined,
+          activeCode ?? undefined,
           sendOptions?.codingWorkspaceRoot ?? undefined,
           shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined,
           groupId ? undefined : approvalIntent

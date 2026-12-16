@@ -1,23 +1,20 @@
 # macOS 安装版电脑使用权限
 
-## 已确认的行为与边界
+## 如何开启
 
-- Electron 主进程使用 `systemPreferences.getMediaAccessStatus('screen')` 和 `isTrustedAccessibilityClient(false)` 读取**当前进程**的授权，而不是按 WorldBase 显示名称读取系统列表。权限仅在启动时读取一次，聊天切换、打开设置、窗口聚焦均不轮询 TCC。
-- 开发启动使用 `Electron.app`；安装版使用自己的 `com.theworld.app` 身份。修改 `app.setName`、`appId` 或添加 `Info.plist` 用途说明不会把开发环境的授权迁移给安装版。
-- `mac.extendInfo` 已包含屏幕录制与辅助功能用途说明，不需要通过关闭 hardened runtime、增加全盘访问或修改 TCC 数据库解决。
-- Apple Silicon 本地包在未配置证书时可以退回 ad-hoc 签名。它的 designated requirement 可能直接绑定构建的 cdhash；替换应用后，系统列表中的旧勾选不能作为新构建已获授权的依据。实际使用仍以 OS API 和截图/输入后端的检查为准。
-- “去授权”会在用户点击后请求缺失的系统权限。屏幕录制通过 Electron `desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false })` 触发请求，不保存或传递来源内容；不能只打开设置页，也不能把成功列出来源当作授权成功。
-- 两个独立的权限入口可以直接打开对应设置，避免录屏启动快照仍为拒绝时一直跳不到辅助功能。任何授权结果都不会伪造为 `granted`，UI 仍需完全退出并重启才能重读。
+1. 在聊天输入框中点击「操作电脑 · 需授权」。也可以从「设置 → 通用设置 → 通知与权限」或 Bot 的权限设置进入同一个面板。
+2. 点击「辅助功能」和「屏幕录制」各自的「去授权」，在系统设置里打开当前应用的开关。辅助功能用于鼠标与键盘输入。屏幕录制用于将主屏幕截图发给当前模型，建议使用支持图像输入的模型。
+3. 若权限列表里找不到应用，把面板中的应用图标拖入对应列表并开启开关。也可以选择「在访达中显示」，再用系统设置的添加按钮选择同一份应用。
+4. 返回面板后自动复查，也可点「重新检测」。若显示「待生效」或系统要求重新启动，按 **⌘Q** 退出后重新打开应用。
+5. 在聊天中点击「开启电脑使用」。输入框显示「已授权」时，电脑操作仍处于关闭状态。点击切换成「已开启」才会让后续消息获得这项能力。聊天的开关不会传给其他对话。切换到其他聊天时，可以返回正在使用电脑的对话或停止该任务。Bot 仍使用各自的设置。
 
-## 当前已安装版本的恢复步骤
+## 权限检查与恢复
 
-1. 完全退出开发版及安装版（macOS 使用 **⌘Q**，关闭最后一个窗口并不会退出主进程）。
-2. 将新 `WorldBase.app` 安装到 `/Applications`，从这里启动，不要从 DMG、旧构建目录或另一份同名应用启动。
-3. 在 WorldBase → 设置 → 通用 → 执行 → 电脑使用权限检查显示的**当前运行的应用路径**。如果系统已勾选但应用仍显示缺少权限，完全退出后，在系统设置 → 隐私与安全性中的**屏幕与系统音频录制（屏幕录制）**、**辅助功能**分别移除旧的 WorldBase 条目，再重新添加 `/Applications/WorldBase.app` 并开启开关。
-4. 若录屏列表没有当前应用，启动安装版后点击“屏幕录制”或“去授权”以触发系统登记，再按系统提示授予权限。拒绝或请求失败仍会打开系统设置页。
-5. 完成两项授权后，再次 **⌘Q** 并从 `/Applications` 重开。确认两项权限均已允许，再验证一次 `computer_observe` 和一个明确允许的小范围输入操作。
-
-不要给另一个 Electron/Terminal/Rust helper 授权来掩盖安装版缺少授权。不要重置全部应用的 TCC 记录；以上恢复操作只针对 WorldBase。代码不会自动移除授权、修改系统设置或提升权限。
+- 启动时，Electron 主进程通过 `systemPreferences.getMediaAccessStatus('screen')` 与 `isTrustedAccessibilityClient(false)` 读取当前应用的状态并缓存。切换聊天、浏览设置、普通窗口聚焦均不会轮询权限。打开授权面板、面板重新获得焦点、点击重新检测、开启电脑使用和发送已开启的请求时会复查。若两项系统权限都已授予，且实际执行操作的 Rust 服务已运行，还会通过 `permissions.computerUse` 核对服务是否已能使用这两项权限。
+- 只有点击对应授权按钮才会从面板请求该项权限。录屏登记使用 `desktopCapturer.getSources`，缩略图尺寸为零且不获取窗口图标，不保留返回内容。设置页打开、拖动和列出来源都不能证明授权成功。
+- 拖放和访达入口都由主进程从自身可执行文件确定应用路径。开发版对应 `Electron.app`，安装版有自己的 `com.theworld.app` 身份，两者需要分别授权。无法拖入时展开面板下方的帮助，核对正在运行的应用路径。
+- 仍未生效时，请确认从「应用程序」目录里的 WorldBase 启动，避免从 DMG 或同名副本启动。完全退出后，在「系统设置 → 隐私与安全性」中只移除对应权限列表里旧的 WorldBase 条目，重新添加当前的安装版。Apple Silicon 本地临时签名包可能绑定构建的 cdhash，覆盖安装后旧条目可能失效。无需全盘访问、重置 TCC 或关闭 hardened runtime。
+- macOS 仅操作主屏幕。执行层用原生辅助功能和 CoreGraphics 确认前台应用、窗口和主屏幕，无需通过 System Events 读取焦点。切换窗口后需要重新观察才能继续输入。
 
 ## 打包与签名
 
@@ -55,9 +52,10 @@ codesign --verify --deep --strict /Applications/WorldBase.app
 
 ```sh
 pnpm --dir apps/electron test:computer-use-permissions
+pnpm --dir apps/electron test:ui
 pnpm electron:typecheck
 pnpm --dir apps/electron build
 pnpm --dir apps/electron build:electron:bytecode
 ```
 
-自动化测试覆盖启动只读一次、每项检查独立失败、开发/安装/DMG/转移路径、明确授权请求、拒绝后的设置入口、并发点击合并、独立权限入口、非 macOS 分支与打包签名检查。单元测试使用模拟权限宿主，**不能代替安装到 `/Applications` 后的真人授权与重启复测**。
+自动化测试覆盖启动只读一次、显式复查、进程授权差异、聊天切换和停止、每项检查独立失败、开发/安装/DMG/转移路径、明确授权请求、拒绝后的设置入口、并发点击合并、独立权限入口、非 macOS 分支与打包签名检查。单元测试使用模拟权限宿主，**不能代替安装到 `/Applications` 后的真人授权与重启复测**。

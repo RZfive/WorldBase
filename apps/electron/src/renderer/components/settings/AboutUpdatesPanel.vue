@@ -3,9 +3,15 @@ import UiIcon from '../ui/icon/UiIcon.vue'
 import UiButton from '../ui/button/Button.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { renderMarkdown } from '../chat/markdown'
+import { formatReleaseNotesMarkdown } from '../../utils/release-notes'
 
 const props = defineProps<{
   active: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'openWebLink', url: string): void
 }>()
 
 const { locale, t } = useI18n()
@@ -109,6 +115,26 @@ const releaseNotes = computed(() => {
   const fallbackLanguage = primaryLanguage === 'zh' ? 'en' : 'zh'
   return notes[primaryLanguage].length > 0 ? notes[primaryLanguage] : notes[fallbackLanguage]
 })
+
+const releaseNotesMarkdown = computed(() => formatReleaseNotesMarkdown(releaseNotes.value))
+const releaseNotesHtml = computed(() => renderMarkdown(releaseNotesMarkdown.value))
+
+function handleReleaseNotesClick (event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const anchor = target.closest<HTMLAnchorElement>('a[href]')
+  if (!anchor) return
+  // Never let a link navigate the settings window; http(s) links open through
+  // the app's browser surface, same as Markdown links in chat messages.
+  event.preventDefault()
+  const href = anchor.getAttribute('href')?.trim() || ''
+  if (!/^https?:\/\//i.test(href)) return
+  try {
+    emit('openWebLink', new URL(href).toString())
+  } catch {
+    /* ignore malformed links */
+  }
+}
 
 const notesMeta = computed(() => {
   const version = updateState.value?.latestVersion ? `v${updateState.value.latestVersion}` : ''
@@ -355,14 +381,16 @@ async function refreshUpdateState (revision: number) {
       </UiButton>
     </div>
 
-    <section v-if="releaseNotes.length > 0" class="au-release">
+    <section v-if="releaseNotesMarkdown" class="au-release">
       <div class="au-release-head">
         <strong>{{ $t('settings.about.releaseNotes') }}</strong>
         <span v-if="notesMeta">{{ notesMeta }}</span>
       </div>
-      <ul class="au-release-list">
-        <li v-for="note in releaseNotes" :key="note">{{ note }}</li>
-      </ul>
+      <div
+        class="au-release-body markdown-body"
+        v-html="releaseNotesHtml"
+        @click="handleReleaseNotesClick"
+      ></div>
     </section>
   </section>
 </template>
@@ -581,12 +609,13 @@ async function refreshUpdateState (revision: number) {
   @apply text-muted-foreground text-ui-caption;
 }
 
-.au-release-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding-left: 18px;
+.au-release-body {
+  min-width: 0;
+}
+
+.au-release-body.markdown-body {
+  font-family: inherit;
+  font-weight: inherit;
   @apply text-foreground text-ui-caption;
   line-height: 1.55;
 }

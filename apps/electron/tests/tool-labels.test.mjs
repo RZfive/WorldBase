@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createI18n } from 'vue-i18n'
+import './register-ts-hooks.mjs'
+import { messages } from '../src/locales/index.ts'
+import { describeTool, getToolCategory } from '../src/renderer/components/chat/tool-labels.ts'
+import { buildToolRunSummary } from '../src/main/ai-harness/tool-run-summary.ts'
+
+const zh = createI18n({ legacy: false, locale: 'zh-CN', messages }).global.t
+const en = createI18n({ legacy: false, locale: 'en-US', messages }).global.t
+
+test('transcript labels keep file anchors and localize host edit metadata', () => {
+  const read = { name: 'read_project_file', summary: 'app/components/disk-controls.tsx:19' }
+  assert.deepEqual(describeTool(read, zh), { action: '读取', target: read.summary, category: 'read' })
+  const patch = { name: 'patch_project_file', summary: buildToolRunSummary('patch_project_file', {
+    file_path: 'app/globals.css', patches: [{}]
+  }) }
+  assert.deepEqual(describeTool(patch, zh), { action: '编辑', target: 'app/globals.css · 1 处修改', category: 'edit' })
+  assert.equal(describeTool(patch, en).target, 'app/globals.css · 1 patch')
+  assert.equal(describeTool({ ...patch, summary: 'a.ts · 2 patches' }, en).target, 'a.ts · 2 patches')
+  assert.equal(describeTool({ name: 'edit_workspace_file', summary: 'a.ts · replace_all' }, zh).target, 'a.ts · 全部替换')
+  assert.equal(describeTool({ name: 'local_read_file', filePath: '/tmp/note' }, en).target, '/tmp/note')
+  assert.equal(describeTool({ name: 'write_workspace_file', filePath: 'src/abc.ts', summary: 'src/a…' }, en).target, 'src/abc.ts')
+})
+
+test('tool families share categories while preserving commands and search targets verbatim', () => {
+  const command = 'echo hello · replace_all'
+  for (const name of ['run_shell_command', 'run_project_command', 'local_run_command', 'Bash', 'shell']) {
+    assert.deepEqual(describeTool({ name, summary: command }, zh), { action: '执行命令', target: command, category: 'run' })
+  }
+  assert.equal(describeTool({ name: 'select_work_mode' }, zh).action, '选择工作模式')
+  assert.equal(describeTool({ name: 'manage_todo_list' }, zh).action, '更新待办')
+  assert.equal(describeTool({ name: 'web_fetch' }, en).category, 'web')
+  assert.deepEqual(describeTool({ name: 'grep_workspace', summary: 'button_color · *.vue' }, en),
+    { action: 'Search', target: 'button_color · *.vue', category: 'search' })
+  for (const name of ['Bash', 'read_workspace_file', 'edit_project_file', 'web_search', 'grep', 'new_tool']) {
+    assert.equal(getToolCategory(name), describeTool({ name }, zh).category)
+  }
+})
+
+test('MCP strips only the session suffix and unknown tools keep meaningful labels', () => {
+  assert.deepEqual(describeTool({ name: 'mcp__chrome_dev__evaluate_script__4tz2u5', summary: 'tab-1' }, en),
+    { action: 'Evaluate script', target: 'Chrome dev · tab-1', category: 'other' })
+  assert.equal(describeTool({ name: 'some_future_tool' }, zh).action, 'Some future tool')
+  assert.equal(describeTool({ name: '生成图片 · my_asset' }, en).action, '生成图片 · my_asset')
+  assert.equal(describeTool({ name: 'constructor' }, en).action, 'constructor')
+})
+
+test('computer actions keep a settled screenshot warning with the action summary', () => {
+  const detail = zh('chatUi.computerTools.actionDispatched')
+  const run = { name: 'computer_action', status: 'completed', summary: '点击 (10, 10)', progress: [{ stage: '完成', detail }] }
+  assert.equal(describeTool(run, zh).action, zh('chatUi.botActions.computer_action'))
+  assert.equal(describeTool(run, zh).target, `${run.summary} · ${detail}`)
+  assert.equal(describeTool({ ...run, status: 'running' }, zh).target, run.summary)
+})

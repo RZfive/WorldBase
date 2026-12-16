@@ -493,6 +493,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     agentSidebarItems,
     agentsById,
     conversationSidebarItems,
+    regularConversations,
     currentAgentDefinition,
     currentAssistantIcon,
     currentAssistantName,

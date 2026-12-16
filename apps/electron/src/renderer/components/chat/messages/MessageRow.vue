@@ -11,17 +11,13 @@ import { buildMessageBlocks, getContentText, hasRenderableContent } from '../mes
 import { buildRenderSegments } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
-import ToolRunBlock from '../blocks/ToolRunBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
-import FilePreviewBlock from '../blocks/FilePreviewBlock.vue'
 import GroupProgressBlock from '../blocks/GroupProgressBlock.vue'
 import GroupDirectReplyBlock from '../blocks/GroupDirectReplyBlock.vue'
 import GroupUserInjectionBlock from '../blocks/GroupUserInjectionBlock.vue'
 import GroupPeerMessageBlock from '../blocks/GroupPeerMessageBlock.vue'
 import OnlineGroupAttachmentBlock from '../blocks/OnlineGroupAttachmentBlock.vue'
 import OnlineGroupDelegationBlock from '../blocks/OnlineGroupDelegationBlock.vue'
-import WebSearchBlock from '../blocks/WebSearchBlock.vue'
-import WebFetchBlock from '../blocks/WebFetchBlock.vue'
 import AttachmentBlock from '../blocks/AttachmentBlock.vue'
 import AuthRequestBlock from '../blocks/AuthRequestBlock.vue'
 import SudoPasswordBlock from '../blocks/SudoPasswordBlock.vue'
@@ -101,9 +97,13 @@ function getMessageText (): string {
 
 const blocks = computed(() => getBlocks())
 const isStreamingAssistantMessage = computed(() => isStreamingAssistant())
-const streamingContentBlockIndex = computed(() => (
-  isStreamingAssistantMessage.value && blocks.value.at(-1)?.kind === 'content' ? blocks.value.length - 1 : -1
-))
+const streamingContentBlockIndex = computed(() => {
+  const last = blocks.value.at(-1)
+  if (!isStreamingAssistantMessage.value || last?.kind !== 'content') return -1
+  // A pending newline after an action must not flash an output placeholder.
+  if (blocks.value.length > 1 && !hasRenderableBlock(last)) return -1
+  return blocks.value.length - 1
+})
 const messageText = computed(() => getMessageText())
 const roomReplyStatus = computed(() => {
   const status = props.msg.roomReplyStatus
@@ -129,7 +129,9 @@ const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value
 // same message are settled and must not keep ticking while a later group works.
 const lastGroupSegmentIndex = computed(() => {
   for (let i = renderSegments.value.length - 1; i >= 0; i--) {
-    if (renderSegments.value[i].type === 'group') return i
+    const segment = renderSegments.value[i]
+    if (segment.type === 'group') return i
+    if (segment.block.kind === 'content' && hasRenderableBlock(segment.block)) break
   }
   return -1
 })
@@ -213,7 +215,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <OnlineGroupAttachmentBlock v-if="msg.online.reply.image" class="online-reply-thumbnail" thumbnail :block="{id: `reply-image:${msg.online.reply.messageId}`, kind:'online_group_attachment', groupId:msg.online.groupId, attachment:msg.online.reply.image}" />
           </UiButton>
           <template v-for="(segment, segmentIndex) in renderSegments" :key="segment.key">
-            <!-- design v1.7: consecutive thinking + tool runs as one work summary row -->
+            <!-- Consecutive activity shares one disclosure; real output stays in place. -->
             <ToolGroupBlock
               v-if="segment.type === 'group'"
               :entries="segment.groupEntries"
@@ -231,17 +233,6 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                 :is-streaming="isStreamingThinkingBlock(segment.block, segment.blockIndex)"
                 :is-collapsed="props.collapsedThinking[segment.block.id] !== false"
                 @toggle="emit('toggleThinking', segment.block.id)"
-              />
-
-              <ToolRunBlock
-                v-else-if="segment.block.kind === 'tool'"
-                :block="segment.block"
-                @open-file-path="filePath => emit('openFilePath', filePath)"
-              />
-
-              <FilePreviewBlock
-                v-else-if="segment.block.kind === 'file_preview'"
-                :block="segment.block"
               />
 
               <GroupProgressBlock
@@ -282,16 +273,6 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 
               <OnlineGroupDelegationBlock
                 v-else-if="segment.block.kind === 'online_group_delegation'"
-                :block="segment.block"
-              />
-
-              <WebSearchBlock
-                v-else-if="segment.block.kind === 'web_search'"
-                :block="segment.block"
-              />
-
-              <WebFetchBlock
-                v-else-if="segment.block.kind === 'web_fetch'"
                 :block="segment.block"
               />
 

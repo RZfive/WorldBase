@@ -1,4 +1,5 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { normalizeAdditionalRoots, workspacePathKey } from '../../../../shared/workspace-folders.js'
 import type {
   ConversationGroupingMode,
   ConversationSidebarEntry,
@@ -6,6 +7,119 @@ import type {
 } from './ConversationSidebar.types'
 
 const GROUPING_STORAGE_KEY = 'conversation-sidebar-grouping'
+const PROJECT_GROUP_NAMES_KEY = 'conversation-sidebar-project-groups'
+const WORKSPACE_FOLDERS_KEY = 'conversation-sidebar-workspace-folders'
+
+/** An empty label keeps the original name. Only null means explicitly removed. */
+export type ConversationProjectGroupNames = Partial<Record<string, string | null>>
+type ConversationGroupBinding = Pick<ConversationSidebarItem, 'projectId' | 'workspaceRootPath' | 'workspaceRootName'> & {
+  targetProjectId?: string | null
+}
+
+export function useConversationProjectGroupNames (projects: Ref<SidebarProjectInfo[]>) {
+  const projectGroupNames = ref<ConversationProjectGroupNames>({})
+  // Directory membership belongs to the workspace, never to a message or
+  // conversation snapshot. Removing a folder takes effect on the next turn
+  // even for conversations that were parked before the edit.
+  const rootsByPath = ref<Record<string, string[]>>({})
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(PROJECT_GROUP_NAMES_KEY) || '{}')
+    projectGroupNames.value = Object.fromEntries(
+      Object.entries(stored).filter(([id, name]) => (
+        (id.startsWith('proj:') || id.startsWith('ws:')) && (typeof name === 'string' || name === null)
+      ))
+    ) as ConversationProjectGroupNames
+  } catch {
+    // Start with default project names when local preferences are unavailable.
+  }
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(WORKSPACE_FOLDERS_KEY) || '{}')
+    for (const [root, folders] of Object.entries(stored)) {
+      const roots = normalizeAdditionalRoots(root, folders)
+      if (roots.length) rootsByPath.value[root] = roots
+    }
+  } catch {
+    // A damaged folder list must not invalidate existing names or deletions.
+  }
+
+  const registeredByPath = computed(() => new Map(projects.value.flatMap(project =>
+    project.rootPath ? [[workspacePathKey(project.rootPath), project.id] as const] : []
+  )))
+
+  function groupForPath (path: string): string {
+    const id = registeredByPath.value.get(workspacePathKey(path))
+    return id ? `proj:${id}` : `ws:${path}`
+  }
+
+  const workspaceFolders = computed(() => Object.fromEntries(
+    Object.entries(rootsByPath.value).map(([path, roots]) => [groupForPath(path), roots])
+  ))
+  const storedPaths = computed(() => new Map(Object.keys(rootsByPath.value).map(path => [workspacePathKey(path), path])))
+
+  function additionalRootsFor (rootPath: string): string[] {
+    const storedPath = storedPaths.value.get(workspacePathKey(rootPath))
+    return storedPath ? rootsByPath.value[storedPath] : []
+  }
+
+  function setWorkspaceFolders (rootPath: string, folders: string[]): void {
+    const key = storedPaths.value.get(workspacePathKey(rootPath)) || rootPath
+    const roots = normalizeAdditionalRoots(rootPath, folders)
+    if (roots.length) rootsByPath.value[key] = roots
+    else delete rootsByPath.value[key]
+    try {
+      window.localStorage.setItem(WORKSPACE_FOLDERS_KEY, JSON.stringify(rootsByPath.value))
+    } catch {
+      // Keep the updated layout for the current session.
+    }
+  }
+
+  /** Seed older, conversation-derived groups once, including in time mode. */
+  function rememberProjectGroups (items: ConversationGroupBinding[]): void {
+    let changed = false
+    const names = projectGroupNames.value
+    for (const item of items) {
+      const path = item.workspaceRootPath
+      const projectId = item.projectId || item.targetProjectId
+      const key = projectId ? `proj:${projectId}` : path && groupForPath(path)
+      if (!key || names[key] !== undefined) continue
+      names[key] = key.startsWith('ws:') ? item.workspaceRootName || '' : ''
+      changed = true
+    }
+    if (changed) saveProjectGroupNames()
+  }
+
+  function setProjectGroupName (groupId: string, name: string | null): void {
+    if (name === null) {
+      const root = groupId.startsWith('ws:') ? groupId.slice(3)
+        : projects.value.find(project => `proj:${project.id}` === groupId)?.rootPath
+      if (root) {
+        setWorkspaceFolders(root, [])
+        projectGroupNames.value[`ws:${root}`] = null
+      }
+    }
+    projectGroupNames.value[groupId] = name
+    saveProjectGroupNames()
+  }
+
+  function restoreProjectGroup (groupId: string): void {
+    if (projectGroupNames.value[groupId] !== null) return
+    projectGroupNames.value[groupId] = ''
+    saveProjectGroupNames()
+  }
+
+  function saveProjectGroupNames (): void {
+    try {
+      window.localStorage.setItem(PROJECT_GROUP_NAMES_KEY, JSON.stringify(projectGroupNames.value))
+    } catch {
+      // Keep the updated layout for the current session.
+    }
+  }
+
+  return {
+    projectGroupNames, setProjectGroupName, restoreProjectGroup, rememberProjectGroups,
+    workspaceFolders, additionalRootsFor, setWorkspaceFolders, groupForPath
+  }
+}
 
 export interface SidebarProjectInfo {
   id: string
@@ -94,6 +208,7 @@ export function useConversationSidebarGrouping (options: {
   folderEntries: ComputedRef<ConversationSidebarEntry[]>
   pinnedIds: Ref<string[]>
   projects: Ref<SidebarProjectInfo[]>
+  projectGroupNames?: Ref<ConversationProjectGroupNames>
   labels: ConversationGroupingLabels
 }) {
   const {
@@ -104,6 +219,7 @@ export function useConversationSidebarGrouping (options: {
     folderEntries,
     pinnedIds,
     projects,
+    projectGroupNames,
     labels
   } = options
 
@@ -164,8 +280,6 @@ export function useConversationSidebarGrouping (options: {
     return rightTime - leftTime
   }
 
-  const projectsById = computed(() => new Map(projects.value.map(project => [project.id, project])))
-
   const bucketOrder: TimeBucketKey[] = ['today', 'yesterday', 'last7Days', 'last30Days', 'older']
   const bucketLabels: Record<TimeBucketKey, string> = {
     today: labels.today,
@@ -187,136 +301,29 @@ export function useConversationSidebarGrouping (options: {
 
     const pinnedSet = new Set(pinnedIds.value)
     const matched = conversationItems.value.filter(item => matchesQuery(item, query))
+    if (groupingMode.value === 'project' && !query) {
+      return buildConversationProjectGroups(matched, projects.value, labels, projectGroupNames?.value, pinnedSet, isGroupCollapsed)
+    }
     const pinnedItems = matched.filter(item => pinnedSet.has(item.id)).sort(recentFirst)
     const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(recentFirst)
 
     const pinnedEntries: ConversationSidebarEntry[] = pinnedItems.map(item => ({ kind: 'conversation', item }))
     if (query) return [...pinnedEntries, ...unpinned.map(item => ({ kind: 'conversation' as const, item }))]
 
-    if (groupingMode.value === 'time') {
-      const entries: ConversationSidebarEntry[] = [...pinnedEntries]
-      for (const bucket of bucketOrder) {
-        const items = unpinned.filter(item => resolveTimeBucket(item.updatedAt || '') === bucket)
-        if (items.length === 0) continue
-        const groupId = `time:${bucket}`
-        entries.push({
-          kind: 'group',
-          groupId,
-          groupKind: 'time',
-          label: bucketLabels[bucket],
-          items,
-          collapsed: isGroupCollapsed(groupId)
-        })
-      }
-      return entries
-    }
-
-    // project mode — Launchpad projects plus workspace code directories form
-    // one project dimension, ordered by each group's most recent activity.
-    // Pinned rows do NOT float above every group here: the project dimension
-    // dominates, and pinned conversations sort first inside their own group.
-    const knownProjects = projectsById.value
-    const projectGroups: ConversationSidebarEntry[] = []
-    const wsGroups = new Map<string, { name: string; items: ConversationSidebarItem[] }>()
-    const assigned = new Set<string>()
-
-    const orderWithinGroup = (left: ConversationSidebarItem, right: ConversationSidebarItem): number => {
-      const leftPinned = pinnedSet.has(left.id) ? 0 : 1
-      const rightPinned = pinnedSet.has(right.id) ? 0 : 1
-      if (leftPinned !== rightPinned) return leftPinned - rightPinned
-      return recentFirst(left, right)
-    }
-    const decorate = (item: ConversationSidebarItem): ConversationSidebarItem => (
-      pinnedSet.has(item.id) ? { ...item, isPinned: true } : item
-    )
-    const latestOf = (items: ConversationSidebarItem[]): number => (
-      items.reduce((max, item) => Math.max(max, Date.parse(item.updatedAt || '') || 0), 0)
-    )
-
-    for (const project of projects.value) {
-      const items = matched
-        .filter(item => item.projectId === project.id ||
-          (!item.projectId && project.rootPath && item.workspaceRootPath === project.rootPath))
-        .sort(orderWithinGroup)
-        .map(decorate)
-      if (items.length === 0 && !project.rootPath) continue
-      items.forEach(item => assigned.add(item.id))
-      const groupId = `proj:${project.id}`
-      projectGroups.push({
+    const entries: ConversationSidebarEntry[] = [...pinnedEntries]
+    for (const bucket of bucketOrder) {
+      const items = unpinned.filter(item => resolveTimeBucket(item.updatedAt || '') === bucket)
+      if (items.length === 0) continue
+      const groupId = `time:${bucket}`
+      entries.push({
         kind: 'group',
         groupId,
-        groupKind: 'project',
-        label: project.name,
-        project,
+        groupKind: 'time',
+        label: bucketLabels[bucket],
         items,
         collapsed: isGroupCollapsed(groupId)
       })
     }
-
-    // Workspace code directories (folder tab / legacy folder workspace) group
-    // conversations that never got a project owner — external code projects.
-    for (const item of matched) {
-      if (assigned.has(item.id) || item.projectId || !item.workspaceRootPath) continue
-      const path = item.workspaceRootPath
-      if (!wsGroups.has(path)) {
-        wsGroups.set(path, { name: item.workspaceRootName || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] })
-      }
-      wsGroups.get(path)!.items.push(item)
-    }
-    for (const [path, group] of wsGroups) {
-      group.items.sort(orderWithinGroup)
-      const groupId = `ws:${path}`
-      projectGroups.push({
-        kind: 'group',
-        groupId,
-        groupKind: 'workspace',
-        label: group.name,
-        workspaceRoot: path,
-        items: group.items.map(decorate),
-        collapsed: isGroupCollapsed(groupId)
-      })
-    }
-
-    projectGroups.sort((left, right) => {
-      const leftItems = left.kind === 'group' ? left.items : []
-      const rightItems = right.kind === 'group' ? right.items : []
-      return latestOf(rightItems) - latestOf(leftItems)
-    })
-    const entries: ConversationSidebarEntry[] = [...projectGroups]
-
-    const ungrouped = matched
-      .filter(item => !item.projectId && !item.workspaceRootPath)
-      .sort(orderWithinGroup)
-      .map(decorate)
-    if (ungrouped.length > 0) {
-      entries.push({
-        kind: 'group',
-        groupId: 'ungrouped',
-        groupKind: 'ungrouped',
-        label: labels.ungrouped,
-        items: ungrouped,
-        collapsed: isGroupCollapsed('ungrouped')
-      })
-    }
-
-    const deleted = matched
-      .filter(item => {
-        if (!item.projectId || assigned.has(item.id)) return false
-        return !knownProjects.has(item.projectId)
-      })
-      .sort(orderWithinGroup)
-      .map(decorate)
-    if (deleted.length > 0) {
-      entries.push({
-        kind: 'group',
-        groupId: 'deleted',
-        groupKind: 'deleted',
-        label: labels.deletedProjects,
-        items: deleted,
-        collapsed: isGroupCollapsed('deleted')
-      })
-    }
-
     return entries
   })
 
@@ -327,4 +334,122 @@ export function useConversationSidebarGrouping (options: {
     toggleGroupCollapsed,
     isGroupCollapsed
   }
+}
+
+export function buildConversationProjectGroups (
+  items: ConversationSidebarItem[],
+  projects: SidebarProjectInfo[],
+  labels: Pick<ConversationGroupingLabels, 'ungrouped' | 'deletedProjects'>,
+  names: ConversationProjectGroupNames = {},
+  pinnedIds: ReadonlySet<string> = new Set(),
+  isCollapsed: (groupId: string) => boolean = () => false
+): Extract<ConversationSidebarEntry, { kind: 'group' }>[] {
+  type Group = Extract<ConversationSidebarEntry, { kind: 'group' }>
+  const projectGroups: Group[] = []
+  const projectMembers = new Map<string, ConversationSidebarItem[]>()
+  const projectIdsByPath = new Map<string, string>()
+  const workspaceGroups = new Map<string, { name: string; items: ConversationSidebarItem[] }>()
+  const ungrouped: ConversationSidebarItem[] = []
+  const deleted: ConversationSidebarItem[] = []
+
+  for (const project of projects) {
+    projectMembers.set(project.id, [])
+    if (project.rootPath) projectIdsByPath.set(workspacePathKey(project.rootPath), project.id)
+  }
+  for (const [groupId, name] of Object.entries(names)) {
+    if (!groupId.startsWith('ws:') || name == null) continue
+    const path = groupId.slice(3)
+    if (!path || projectIdsByPath.has(workspacePathKey(path))) continue
+    workspaceGroups.set(path, { name: name || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] })
+  }
+
+  function orderGroup (members: ConversationSidebarItem[]): ConversationSidebarItem[] {
+    return members.sort((left, right) => (
+      Number(pinnedIds.has(right.id)) - Number(pinnedIds.has(left.id))
+      || (Date.parse(right.updatedAt || '') || 0) - (Date.parse(left.updatedAt || '') || 0)
+    )).map(item => pinnedIds.has(item.id) ? { ...item, isPinned: true } : item)
+  }
+
+  function addProjectGroup (group: Group): void {
+    const name = names[group.groupId]
+    if (name === null) {
+      ungrouped.push(...group.items)
+      return
+    }
+    projectGroups.push({ ...group, label: name || group.label, items: orderGroup(group.items) })
+  }
+
+  for (const item of items) {
+    const projectId = item.projectId || projectIdsByPath.get(workspacePathKey(item.workspaceRootPath || ''))
+    if (projectId) {
+      const members = projectMembers.get(projectId)
+      if (members) members.push(item)
+      else deleted.push(item)
+    } else if (item.workspaceRootPath) {
+      const path = item.workspaceRootPath
+      let group = workspaceGroups.get(path)
+      if (!group) {
+        group = { name: item.workspaceRootName || path.split(/[\\/]/).filter(Boolean).pop() || path, items: [] }
+        workspaceGroups.set(path, group)
+      }
+      group.items.push(item)
+    } else {
+      ungrouped.push(item)
+    }
+  }
+
+  for (const project of projects) {
+    const members = projectMembers.get(project.id) || []
+    const groupId = `proj:${project.id}`
+    if (members.length === 0 && !project.rootPath && names[groupId] == null) continue
+    addProjectGroup({
+      kind: 'group',
+      groupId,
+      groupKind: 'project',
+      label: project.name,
+      project,
+      items: members,
+      collapsed: isCollapsed(groupId)
+    })
+  }
+
+  for (const [path, group] of workspaceGroups) {
+    const groupId = `ws:${path}`
+    addProjectGroup({
+      kind: 'group',
+      groupId,
+      groupKind: 'workspace',
+      label: group.name,
+      workspaceRoot: path,
+      items: group.items,
+      collapsed: isCollapsed(groupId)
+    })
+  }
+
+  const latestOf = (group: Group): number => (
+    group.items.reduce((max, item) => Math.max(max, Date.parse(item.updatedAt || '') || 0), 0)
+  )
+  projectGroups.sort((left, right) => latestOf(right) - latestOf(left))
+
+  if (ungrouped.length > 0) {
+    projectGroups.push({
+      kind: 'group',
+      groupId: 'ungrouped',
+      groupKind: 'ungrouped',
+      label: labels.ungrouped,
+      items: orderGroup(ungrouped),
+      collapsed: isCollapsed('ungrouped')
+    })
+  }
+  if (deleted.length > 0) {
+    projectGroups.push({
+      kind: 'group',
+      groupId: 'deleted',
+      groupKind: 'deleted',
+      label: labels.deletedProjects,
+      items: orderGroup(deleted),
+      collapsed: isCollapsed('deleted')
+    })
+  }
+  return projectGroups
 }

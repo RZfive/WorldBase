@@ -2,7 +2,7 @@ import { ref, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import { createContentBlock, generateId } from './message-blocks'
 import { getMessageTextContent } from './message-runtime'
-import type { PreparedUserMessage } from './message-sender'
+import type { PreparedUserMessage, SendMessageOptions } from './message-sender'
 import type { ChatMessage, ChatMessageBlock, ConversationSummary } from './types'
 
 /** One-shot interactive blocks that have no meaning in a copied branch (PRD R6). */
@@ -32,8 +32,7 @@ interface ChatMessageBranchingOptions {
   streamingConversationIds: Set<string>
   loadConversation: (conversationId: string) => Promise<void>
   loadConversations: () => Promise<void>
-  saveConversation: (conversationId: string, messages: ChatMessage[]) => Promise<void>
-  sendMessage: (prepared?: PreparedUserMessage) => Promise<void>
+  sendMessage: (prepared?: PreparedUserMessage, options?: SendMessageOptions) => Promise<void>
 }
 
 /**
@@ -50,7 +49,6 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
     streamingConversationIds,
     loadConversation,
     loadConversations,
-    saveConversation,
     sendMessage
   } = options
 
@@ -200,15 +198,12 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
     const prepared = buildPreparedFromEdited(original, trimmed)
 
     if (mode === 'fork') {
-      // Fork copies the prefix including the ORIGINAL anchor message; drop it
-      // so the resend appends the edited version instead.
+      // The fork includes the original anchor. Keep it until the resend is accepted.
       const newId = await forkFromMessage(messageId)
-      if (!newId) return
+      if (!newId || newId !== currentConversationId.value) return
       const lastMessage = messages.value[messages.value.length - 1]
-      if (lastMessage && lastMessage.id === messageId) {
-        messages.value.pop()
-      }
-      await sendMessage(prepared)
+      if (lastMessage?.id !== messageId) return
+      await sendMessage(prepared, { replaceFrom: lastMessage })
       return
     }
 
@@ -222,18 +217,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
       return
     }
 
-    const snapshot = [...messages.value]
-    messages.value = messages.value.slice(0, anchorIndex)
-    // Persist the truncation before the new stream starts so a crash cannot
-    // resurrect the removed tail.
-    await saveConversation(conversationId, messages.value)
-    try {
-      await sendMessage(prepared)
-    } catch (err) {
-      console.warn('[chat] In-place resend failed, restoring previous messages:', (err as Error).message)
-      messages.value = snapshot
-      await saveConversation(conversationId, snapshot)
-    }
+    await sendMessage(prepared, { replaceFrom: original })
   }
 
   /** Number of direct forks of a conversation (sidebar badge, PRD R2). */

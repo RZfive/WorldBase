@@ -21,6 +21,7 @@ const roomModule = loadModule('electron/main-process/ai/native-rust-room.ts', {
   './service.js': 'export const inviteRoomLocalWorker = (...args) => globalThis.__testRoomJoin(...args)',
   '../../../src/main/i18n/main-i18n.js': 'export function t(key) { return key }',
   '../../src/main/i18n/main-i18n.js': 'export function t(key) { return key }',
+  '../i18n/main-i18n.js': 'export function t(key) { return key }',
   '../group-image.js': `
     export function createGroupImageTool(handler) { return { definition: { name: 'generate_group_image', description: 'Generate room images', parameters: {} }, handler } }
     export async function generateGroupImages() { return [{ id: 'generated-1', fullUrl: 'studio-img://i/generated-1/full' }] }

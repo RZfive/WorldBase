@@ -167,6 +167,32 @@ fn error_code(error: &ErrorObject) -> Option<&str> {
 }
 
 #[tokio::test]
+async fn computer_use_is_exclusive_to_the_chat_tool_loop() {
+    let (hub, workspace) = setup();
+    let token = "chat-token";
+    register_run(&hub, token, false, false);
+    for name in ["computer_observe", "computer_action"] {
+        // Never pass a valid screenshot or input request, even if the guard regresses.
+        let args = json!({ "invalid": true });
+        for (method, params) in [
+            (
+                method::TOOL_CALL,
+                json!({ "tool": name, "args": args, "run_capability_token": token }),
+            ),
+            (
+                method::APPLICATION_INVOKE,
+                json!({ "toolName": name, "args": args, "runCapabilityToken": token }),
+            ),
+            (method::TOOL_CALL, json!({ "name": name, "args": args })),
+        ] {
+            let error = call(&hub, method, params).await.unwrap_err();
+            assert_eq!(error_code(&error), Some(error_code::CAPABILITY_NOT_ACTIVE));
+        }
+    }
+    let _ = std::fs::remove_dir_all(workspace);
+}
+
+#[tokio::test]
 async fn direct_app_tool_call_requires_a_run_token() {
     let (hub, workspace) = setup();
     let tool_name = register_app(&hub, "test.echo", "echo.say", CapabilityRisk::Read);

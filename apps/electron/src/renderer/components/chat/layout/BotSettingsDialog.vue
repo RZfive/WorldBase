@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
+import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
@@ -23,11 +24,8 @@ const { t } = useI18n()
 const draft = ref(botSettings(props.value))
 const saving = ref(false)
 const error = ref('')
-const { status, granted, requesting } = computerUsePermissions
-const systemAccess = computed(() => [
-  { key: 'screen', label: 'settings.general.execution.computerUseScreen', allowed: status.value?.screen === 'granted' },
-  { key: 'accessibility', label: 'settings.general.execution.computerUseAccessibility', allowed: status.value?.accessibility }
-] as const)
+const { status, granted } = computerUsePermissions
+const computerPermissionDialogOpen = ref(false)
 
 const pages = ['mode', 'access', 'local', 'integrations'] as const
 type Page = typeof pages[number]
@@ -260,21 +258,15 @@ async function commit (): Promise<void> {
                       <div class="row">
                         <strong>{{ t(preferences + 'availability') }}</strong>
                         <small :class="{ warning: granted === false }" role="status">
-                          {{ granted === null ? t('common.unknown') : granted ? t('settings.general.execution.computerUseGranted') : t(preferences + 'accessNeeded') }}
+                          {{ status?.inactive?.length ? t('computerPermissions.inactive') : granted === null ? t('common.unknown')
+                            : granted ? t('settings.general.execution.computerUseGranted') : t(preferences + 'accessNeeded') }}
                         </small>
                       </div>
-                      <template v-if="granted === false">
-                        <small>{{ t('chatUi.computerUsePermissionNeeded') }}</small>
-                        <div v-if="status?.platform === 'darwin'" class="grants">
-                          <UiButton
-                            v-for="permission in systemAccess" :key="permission.key" type="button" size="sm" variant="outline"
-                            :disabled="requesting || permission.allowed" @click="computerUsePermissions.request(permission.key)"
-                          >
-                            {{ t(permission.label) }} <UiIcon :name="permission.allowed ? 'check' : 'arrow-up-right'" />
-                          </UiButton>
-                        </div>
-                        <UiButton v-else size="sm" variant="outline" type="button" :disabled="requesting" @click="computerUsePermissions.request()">{{ t('settings.general.execution.computerUseGrant') }}</UiButton>
-                      </template>
+                      <UiButton v-if="!status || status.platform === 'darwin'" type="button" size="sm"
+                        variant="outline" aria-haspopup="dialog" @click="computerPermissionDialogOpen = true">
+                        {{ t(granted === false && !status?.inactive?.length ? 'settings.general.execution.computerUseGrant' : 'computerPermissions.manage') }}
+                      </UiButton>
+                      <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
                     </div>
                     <p class="access-note">{{ t(preferences + 'accessNote') }}</p>
                   </template>
@@ -348,7 +340,7 @@ async function commit (): Promise<void> {
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
 }
-.dialog-header, footer, .filters, .row, .tool, .choice, .grants {
+.dialog-header, footer, .filters, .row, .tool, .choice {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -394,7 +386,6 @@ strong { font-weight: 500; }
 .tool > .copy { gap: 5px; }
 .permission { flex-direction: column; align-items: flex-start; gap: 6px; }
 .permission .row { width: 100%; }
-.grants { flex-wrap: wrap; margin-top: 6px; }
 .access-note { padding-top: 14px; border-top: 1px solid var(--app-border); }
 .filters { padding: 14px var(--inset) 10px; border-bottom: 1px solid var(--app-border); }
 .filters :deep([data-slot="search-field"]) { flex: 1 1 0; }

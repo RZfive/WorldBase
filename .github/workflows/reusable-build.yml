@@ -8,6 +8,12 @@ on:
     secrets:
       HOT_PAYLOAD_PRIVATE_KEY:
         required: true
+      MAC_CSC_LINK:
+        description: Base64-encoded Developer ID Application .p12 with its private key
+        required: false
+      MAC_CSC_KEY_PASSWORD:
+        description: Password for the exported .p12
+        required: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -165,7 +171,33 @@ jobs:
         run: pnpm --dir apps/electron install --frozen-lockfile
 
       - name: Build Electron (macOS ARM)
-        run: pnpm --dir apps/electron electron:build:mac:arm64
+        id: mac-build
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$CSC_LINK" && -n "$CSC_KEY_PASSWORD" ]]; then
+            pnpm --dir apps/electron electron:build:mac:arm64:signed -c.dmg.sign=true
+            echo 'signed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::Building macOS without a Developer ID certificate because signing secrets are incomplete'
+            unset CSC_LINK CSC_KEY_PASSWORD
+            CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir apps/electron electron:build:mac:arm64
+          fi
+
+      - name: Verify macOS ARM signatures
+        if: steps.mac-build.outputs.signed == 'true'
+        working-directory: apps/electron/release
+        run: |
+          app='mac-arm64/WorldBase.app'
+          dmg="WorldBase-${GITHUB_REF_NAME#v}-arm64.dmg"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          signature=$(codesign --display --verbose=2 "$app" 2>&1)
+          if ! grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
+            echo '::error::WorldBase.app must be signed with a Developer ID Application certificate'
+            exit 1
+          fi
+          codesign --verify --strict --verbose=2 "$dmg"
 
       - name: Verify macOS ARM disk image
         working-directory: apps/electron/release

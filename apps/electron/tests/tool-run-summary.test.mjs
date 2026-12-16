@@ -2,8 +2,83 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import './register-ts-hooks.mjs'
-import { buildToolRunSummary, filePathForToolRun } from '../src/main/ai-harness/tool-run-summary.ts'
+import { buildToolRunSummary, filePathForToolRun, toolRunEventFromFrame } from '../src/main/ai-harness/tool-run-summary.ts'
+import { computerToolApproval } from '../src/main/ai-harness/computer-use-presentation.ts'
+import { getMainLocale, setMainLocaleResolved, t } from '../src/main/i18n/main-i18n.ts'
 import { getToolRunDisplayName } from '../src/renderer/components/chat/message-utils.ts'
+import { translateAuthDetail, translateAuthTitle } from '../src/renderer/components/chat/auth-i18n.ts'
+import { translateProgressEntry } from '../src/renderer/components/chat/progress-i18n.ts'
+import { buildOutgoingChatMessages } from '../src/renderer/components/chat/panel/message-runtime.ts'
+
+test('legacy desktop approvals and progress no longer show or resend raw arguments', () => {
+  const detail = 'computer_action: action="type", text="private", observation_id="private"'
+  const step = { stage: 'permission', detail }
+  const raw = { name: 'computer_action', status: 'completed', progress: [step] }
+  assert.equal(translateProgressEntry(step, t).detail, t('chatUi.botActions.computer_action'))
+  for (const title of ['工具 computer_action 需要授权', 'Tool computer_action requires authorization']) {
+    assert.equal(translateAuthTitle(title, t), t('chatUi.botActions.computer_action'))
+    assert.doesNotMatch(translateAuthDetail(detail, t, title), /private/)
+  }
+  const outgoing = buildOutgoingChatMessages([
+    { role: 'assistant', content: '', toolRuns: [raw] },
+    { role: 'user', content: 'Continue' }
+  ])
+  assert.doesNotMatch(JSON.stringify(outgoing), /private/)
+  assert.equal(translateAuthDetail('other', t, 'Tool read_workspace_file requires authorization'), 'other')
+})
+
+test('desktop approvals disclose screenshot sharing and describe only the intended action', context => {
+  const previous = getMainLocale()
+  context.after(() => setMainLocaleResolved(previous))
+  setMainLocaleResolved('zh-CN')
+  const observe = computerToolApproval('computer_observe', '')
+  assert.match(observe.title, /截取(主屏幕|桌面)/)
+  assert.match(observe.detail, /发送给当前模型/)
+  for (const [args, expected] of [
+    [{ action: 'click', x: 0, y: 29 }, '点击 (0, 29)'],
+    [{ action: 'double_click', x: 30, y: 91 }, '双击 (30, 91)'],
+    [{ action: 'scroll', x: 65, y: 120, delta_y: -6 }, '在 (65, 120) 向下滚动 6 格'],
+    [{ action: 'scroll', x: 65, y: 120, delta_y: 3 }, '在 (65, 120) 向上滚动 3 格'],
+    [{ action: 'key', key: 'Enter' }, '按下 Enter 键'],
+    [{ action: 'type', character_count: 3 }, '输入 3 个字符']
+  ]) {
+    const approval = computerToolApproval('computer_action', JSON.stringify(args))
+    assert.ok(approval.title.includes(expected))
+    assert.match(approval.detail, /发送给当前模型/)
+    assert.equal(buildToolRunSummary('computer_action', { ...args, observation_id: 'private' }), expected)
+  }
+  assert.equal(buildToolRunSummary('computer_action', { action: 'type', text: '私密🙂' }), '输入 3 个字符')
+  assert.equal(buildToolRunSummary('computer_action', { action: 'key', key: 'private' }), '')
+  assert.doesNotMatch(JSON.stringify(computerToolApproval('computer_action', 'text="private", observation_id="private"')), /private/)
+  assert.equal(computerToolApproval('read_workspace_file', ''), null)
+  setMainLocaleResolved('en-US')
+  assert.match(computerToolApproval('computer_observe', '').detail, /current model/)
+  assert.equal(buildToolRunSummary('computer_action', { action: 'type', text: '🙂' }), 'Type 1 character')
+  assert.equal(computerToolApproval('computer_action', '{"action":"type","character_count":17}').title, 'Type 17 characters?')
+  assert.equal(getToolRunDisplayName('computer_action', t), 'Control desktop')
+})
+
+test('desktop results show dimensions, distinguish a dispatched action, and keep private payloads out of the UI', context => {
+  const previous = getMainLocale()
+  context.after(() => setMainLocaleResolved(previous))
+  setMainLocaleResolved('zh-CN')
+  const result = (content, isError = false) => toolRunEventFromFrame({ kind: 'tool_result', name: 'computer_action', callId: 'action', content, isError })
+  const captured = JSON.stringify({ ok: true, width: 1600, height: 900, observation_id: 'private', image_url: 'data:image/jpeg;base64,private', scope: 'primary_display' })
+  assert.deepEqual(result(captured + '\n[screenshot attached as a multimodal observation]'), {
+    type: 'tool_end', name: 'computer_action', callId: 'action', detail: '已截取主屏幕 · 1600 × 900'
+  })
+  const partial = result(JSON.stringify({ ok: true, action_completed: true, observation_error: 'private' }))
+  assert.equal(partial.error, undefined)
+  assert.match(partial.detail, /已执行操作.*避免重复操作/)
+  assert.doesNotMatch(partial.detail, /private/)
+  assert.match(result('Screen Recording permission is required', true).error, /屏幕录制权限/)
+  assert.match(result('input outcome may be partial: Accessibility permission is required', true).error, /辅助功能权限/)
+  assert.match(result('foreground window changed or unavailable', true).error, /前台窗口/)
+  assert.match(result('desktop is owned by another chat', true).error, /另一个对话/)
+  assert.match(result('stale observation', true).error, /过期/)
+  assert.match(result('input outcome may be partial: primary display changed; observe again', true).error, /重新查看屏幕/)
+  assert.doesNotMatch(result('private', true).error, /private/)
+})
 
 test('grep-style tools show pattern, dir and include filter', () => {
   assert.equal(

@@ -127,6 +127,11 @@ export function translateProgressEntry (
   step: ToolProgressEntry,
   t: ComposerTranslation
 ): TranslatedProgressEntry {
+  // Older desktop approvals persisted the argument string as a progress row.
+  if (step.stage === 'permission') {
+    const name = step.detail?.match(/^(computer_(?:action|observe)):/)?.[1]
+    if (name) return { stage: t('chatUi.operationAuth'), detail: t('chatUi.botActions.' + name) }
+  }
   return {
     stage: translateProgressText(step.stage, t),
     detail: step.detail ? translateProgressText(step.detail, t) : undefined

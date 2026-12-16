@@ -1,240 +1,191 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RoomReplyStatus } from '../../../../shared/agent-workspace-types.js'
-import type { ChatMessageBlock, ToolRun } from '../types'
-import {
-  deriveWorkGroupStatus,
-  formatElapsedDuration,
-  getToolRunDisplayName,
-  type WorkGroupToolCounts
-} from '../message-utils'
-import type { WorkBurstBlock, WorkBurstEntry } from '../message-segments'
-import { formatProgressEntry } from '../progress-i18n'
+import type { ToolRun } from '../types'
+import { deriveWorkGroupStatus } from '../message-utils'
+import type { WorkBurstEntry } from '../message-segments'
+import { describeTool } from '../tool-labels'
+import { summarizeWork } from '../work-summary'
+import UiButton from '../../ui/button/Button.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import ExecutionDisclosure from './ExecutionDisclosure.vue'
+import FilePreviewBlock from './FilePreviewBlock.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ToolRunBlock from './ToolRunBlock.vue'
 import WebSearchBlock from './WebSearchBlock.vue'
 import WebFetchBlock from './WebFetchBlock.vue'
-import WorkActivityTicker from './WorkActivityTicker.vue'
+import { useWorkElapsed } from './useWorkElapsed'
 
-type ThinkingBlockModel = Extract<ChatMessageBlock, { kind: 'thinking' }>
-type ToolBlockModel = Extract<ChatMessageBlock, { kind: 'tool' }>
-
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   entries: WorkBurstEntry[]
-  /** Whether the owning message is the currently streaming one. */
   messageStreaming?: boolean
   roomStatus?: RoomReplyStatus
-}>(), {
-  messageStreaming: false
-})
-
+}>()
 const emit = defineEmits<{
   (e: 'openFilePath', filePath: string): void
 }>()
-
-defineSlots<{
+const slots = defineSlots<{
   'tool-action'?: (props: { run: ToolRun }) => unknown
 }>()
-
 const { t } = useI18n()
 
-// The parent only marks the trailing group of the streaming message as live,
-// so the whole final work row keeps its live timer until the turn settles.
-const isActive = computed(() => props.messageStreaming && props.entries.length > 0)
-const hasDetails = computed(() => props.entries.some(({ block }) => block.kind !== 'thinking' || block.text.trim()))
+const summary = computed(() => summarizeWork(props.entries))
+const single = computed(() => {
+  const { visible, files } = summary.value
+  if (!visible.length && files.length === 1) return files[0]
+  if (files.length || slots['tool-action'] || visible.length !== 1) return
+  const { block } = visible[0]
+  if (block.kind !== 'thinking') return block
+})
+// Canvas operations can finish individually while their agent is still
+// producing more steps. The owner knows when the whole turn has settled.
+const live = computed(() => Boolean(props.messageStreaming && props.entries.length))
+const status = computed(() => {
+  if (live.value) return 'running'
+  if (props.roomStatus === 'stopped' || summary.value.counts.running) return 'neutral'
+  return deriveWorkGroupStatus(summary.value.counts)
+})
+const elapsed = useWorkElapsed(() => ({
+  startedAt: summary.value.startedAt,
+  endedAt: summary.value.endedAt,
+  running: live.value && !single.value
+}))
 
-// Status counts drive the summary color: one failed call inside a large
-// successful turn must not paint the whole trace red (see
-// `deriveWorkGroupStatus`). The row intentionally shows no failure count;
-// expanded tool rows keep their own per-call status.
-const toolCounts = computed<WorkGroupToolCounts>(() => {
-  const counts: WorkGroupToolCounts = { running: 0, completed: 0, failed: 0 }
-  for (const { block } of props.entries) {
-    if (block.kind !== 'tool') continue
-    if (block.toolRun.status === 'running') counts.running += 1
-    else if (block.toolRun.status === 'failed') counts.failed += 1
-    else counts.completed += 1
-  }
-  return counts
+const fileCountLabel = computed(() => t('chatUi.workFileCount', { count: summary.value.files.length }))
+const title = computed(() => {
+  if (summary.value.total) return t('chatUi.workActionCount', { count: summary.value.total })
+  if (summary.value.files.length) return fileCountLabel.value
+  return t(live.value ? 'chatUi.thinkingStreaming' : 'chatUi.thoughtDoneLabel')
 })
 
-const nowTick = ref(Date.now())
-let tickTimer: number | null = null
-
-watch(isActive, (active) => {
-  if (active && tickTimer == null) {
-    nowTick.value = Date.now()
-    tickTimer = window.setInterval(() => {
-      nowTick.value = Date.now()
-    }, 1000)
-  } else if (!active && tickTimer != null) {
-    window.clearInterval(tickTimer)
-    tickTimer = null
+const detail = computed(() => {
+  const { categories, current, latest, files, total } = summary.value
+  const active = live.value && current
+  const groups = Object.entries(categories).filter(([, count]) => count > 0)
+  if (!active && (groups.length > 1 || (files.length && total > 1))) {
+    return groups.map(([key, count]) => t('chatUi.workCategories.' + key, { count })).join(' · ')
   }
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  if (tickTimer != null) {
-    window.clearInterval(tickTimer)
-    tickTimer = null
-  }
+  const block = active || latest
+  if (!block) return ''
+  if (block.kind === 'thinking') return latest ? t('chatUi.thinkingStreaming') : ''
+  if (block.kind === 'web_search') return t('chatUi.toolVerbWebSearch') + ' ' + block.query
+  if (block.kind === 'web_fetch') return t('chatUi.toolVerbFetch') + ' ' + (block.result.title || block.result.url)
+  const { action, target } = describeTool(block.toolRun, t)
+  if (total === 1 && files.length && !active && block.toolRun.status === 'completed') return action
+  return [action, target].filter(Boolean).join(' ')
 })
 
-function getBlockStartedAt (block: WorkBurstBlock): number | undefined {
-  if (block.kind === 'tool') return block.toolRun.startedAt
-  if (block.kind === 'thinking') return block.startedAt
-  return undefined
-}
-
-function getBlockEndedAt (block: WorkBurstBlock): number | undefined {
-  if (block.kind === 'tool') return block.toolRun.endedAt
-  if (block.kind === 'thinking') return block.endedAt
-  return undefined
-}
-
-const elapsedLabel = computed(() => {
-  const startedValues = props.entries
-    .map(({ block }) => getBlockStartedAt(block))
-    .filter((value): value is number => typeof value === 'number')
-  const endedValues = props.entries
-    .map(({ block }) => getBlockEndedAt(block))
-    .filter((value): value is number => typeof value === 'number')
-
-  if (startedValues.length === 0) return ''
-  const startedAt = Math.min(...startedValues)
-
-  let seconds: number
-  if (isActive.value) {
-    seconds = (nowTick.value - startedAt) / 1000
-  } else {
-    const endedAt = endedValues.length > 0 ? Math.max(...endedValues) : null
-    if (endedAt == null || endedAt < startedAt) return ''
-    seconds = (endedAt - startedAt) / 1000
-  }
-  if (seconds < 1) return ''
-  return formatElapsedDuration(seconds, t)
+// Keep deliberate choices through streaming updates, re-filtering and the
+// transition from a single action to a group. New failures never open a row.
+const expanded = ref(false)
+const expandedSteps = ref<Record<string, boolean>>(Object.create(null))
+type Filter = 'files' | 'failures'
+const filter = ref<Filter>()
+const visibleEntries = computed(() => {
+  if (filter.value === 'files') return []
+  return filter.value === 'failures' ? summary.value.failures : summary.value.visible
 })
+const visibleFiles = computed(() => filter.value === 'failures' ? [] : summary.value.files)
+const failureLabel = computed(() => filter.value === 'failures'
+  ? t('chatUi.workShowAll')
+  : t('chatUi.workShowFailed', { count: summary.value.counts.failed }))
+const filesLabel = computed(() => filter.value === 'files'
+  ? t('chatUi.workShowAll')
+  : t('chatUi.workShowFiles', { count: summary.value.files.length }))
 
-function toolLabel (block: ToolBlockModel): string {
-  const display = getToolRunDisplayName(block.toolRun.name)
-  const summary = block.toolRun.summary?.trim()
-  if (summary) return `${display} · ${summary}`
-  const latestProgress = block.toolRun.progress[block.toolRun.progress.length - 1]
-  if (latestProgress) {
-    const progressText = formatProgressEntry(latestProgress, t, ' · ')
-    if (progressText) return progressText
-  }
-  return display
-}
-
-const activityText = computed(() => {
-  for (let index = props.entries.length - 1; index >= 0; index -= 1) {
-    const block = props.entries[index].block
-    if (block.kind === 'tool' && block.toolRun.status === 'running') return toolLabel(block)
-  }
-
-  const lastBlock = props.entries[props.entries.length - 1]?.block
-  if (isActive.value && lastBlock?.kind === 'thinking' && lastBlock.endedAt == null) {
-    return t('chatUi.thinkingStreaming')
-  }
-
-  for (let index = props.entries.length - 1; index >= 0; index -= 1) {
-    const block = props.entries[index].block
-    if (block.kind === 'thinking') continue
-    if (block.kind === 'web_search') return `${t('chatUi.toolVerbWebSearch')} ${block.query}`.trim()
-    if (block.kind === 'web_fetch') return `${t('chatUi.toolVerbFetch')} ${block.result.url || block.query || ''}`.trim()
-    return toolLabel(block)
-  }
-
-  return isActive.value ? t('chatUi.toolStatusRunning') : ''
+watch(single, (next, previous) => {
+  if (previous && !next && expanded.value) expandedSteps.value[previous.id] = true
 })
-
-const statusClass = computed(() => {
-  if (isActive.value) return 'running' as const
-  if (props.roomStatus === 'stopped') return 'neutral'
-  if (props.roomStatus === 'failed') return 'failed'
-  return deriveWorkGroupStatus(toolCounts.value)
+watch([expanded, () => summary.value.counts.failed, () => summary.value.files.length], ([open, failed, files]) => {
+  if (!open || (filter.value === 'failures' && !failed) || (filter.value === 'files' && files < 2)) {
+    filter.value = undefined
+  }
 })
-
-// Historical conversations must open with every summary collapsed — a stored
-// failure should not turn every old conversation into a wall of open traces.
-// While the message is actively streaming, a fresh failure still pops the
-// group open once so the error is seen as it happens.
-const shouldAutoExpand = computed(() => {
-  return !props.roomStatus && props.messageStreaming &&
-    props.entries.some(({ block }) => block.kind === 'tool' && block.toolRun.status === 'failed')
-})
-
-// Inner thinking blocks manage their own collapse locally — the shared
-// collapsedThinking map in the parent only knows top-level block ids.
-const localCollapsed = ref<Record<string, boolean>>({})
-
-function isThinkingCollapsed (block: ThinkingBlockModel): boolean {
-  return localCollapsed.value[block.id] !== false
+function toggleFilter (next: Filter) {
+  filter.value = filter.value === next ? undefined : next
+  expanded.value = true
 }
-
-function toggleThinking (blockId: string): void {
-  localCollapsed.value[blockId] = !isThinkingCollapsedById(blockId)
-}
-
-function isThinkingCollapsedById (blockId: string): boolean {
-  return localCollapsed.value[blockId] !== false
-}
-
-function isInnerThinkingStreaming (block: ThinkingBlockModel, index: number): boolean {
-  if (!props.messageStreaming) return false
-  if (block.endedAt != null) return false
-  return index === props.entries.length - 1
-}
-
 </script>
 
 <template>
-  <ExecutionDisclosure
-    :title="elapsedLabel ? $t('chatUi.workingElapsed', { time: elapsedLabel }) : $t('chatUi.workSummaryShort')"
-    :status="statusClass"
-    :default-expanded="shouldAutoExpand"
-    :collapse-on-settle="Boolean(props.roomStatus)"
+  <FilePreviewBlock v-if="single?.kind === 'file_preview'" class="tool-group" :block="single" />
+  <ToolRunBlock
+    v-else-if="single?.kind === 'tool'"
+    v-model:expanded="expanded"
     class="tool-group"
+    :block="single"
+    :stopped="!messageStreaming"
+    @open-file-path="emit('openFilePath', $event)"
+  />
+  <WebFetchBlock v-else-if="single?.kind === 'web_fetch'" v-model:expanded="expanded" class="tool-group" :block="single" />
+  <WebSearchBlock v-else-if="single?.kind === 'web_search'" v-model:expanded="expanded" class="tool-group" :block="single" />
+  <ExecutionDisclosure
+    v-else
+    v-model:expanded="expanded"
+    class="tool-group tool-batch"
+    :title="title"
+    :detail="detail"
+    :icon="summary.total ? 'layers' : summary.files.length ? 'document' : 'brain'"
+    :status="status"
   >
     <template #meta>
-      <span v-if="activityText" class="tool-group-ticker-sep" aria-hidden="true">·</span>
-      <WorkActivityTicker class="tool-group-ticker" :text="activityText" :active="isActive" />
+      <span v-if="live || elapsed || status === 'neutral'" class="work-time">
+        <span v-if="live && summary.total" class="work-running">{{ t('chatUi.toolStatusRunning') }}</span>
+        <span v-if="status === 'neutral'">{{ t('chatUi.toolStageStopped') }}</span>
+        <span v-if="elapsed" class="work-duration"><UiIcon name="clock" />{{ elapsed }}</span>
+      </span>
     </template>
-
-    <template v-if="hasDetails" #default>
-      <div class="tool-group-body">
-        <template v-for="(entry, index) in props.entries" :key="entry.block.id">
+    <template #actions>
+      <div v-if="summary.counts.failed || (summary.total && summary.files.length)" class="work-shortcuts">
+        <FilePreviewBlock
+          v-if="summary.total && summary.files.length === 1"
+          inline :block="summary.files[0]"
+        />
+        <UiButton
+          v-else-if="summary.total && summary.files.length > 1"
+          type="button" variant="ghost" size="xs" class="work-files"
+          :aria-label="filesLabel" :title="filesLabel" :aria-pressed="filter === 'files'"
+          @click="toggleFilter('files')"
+        >
+          <UiIcon :name="filter === 'files' ? 'x' : 'document'" />
+          {{ fileCountLabel }}
+        </UiButton>
+        <UiButton
+          v-if="summary.counts.failed"
+          type="button" variant="ghost" size="xs" class="work-failures"
+          :aria-label="failureLabel" :title="failureLabel" :aria-pressed="filter === 'failures'"
+          @click="toggleFilter('failures')"
+        >
+          <UiIcon :name="filter === 'failures' ? 'x' : 'alert'" />
+          {{ t('chatUi.toolFailuresCount', { count: summary.counts.failed }) }}
+        </UiButton>
+      </div>
+    </template>
+    <template v-if="summary.visible.length || summary.files.length" #default>
+      <div class="tool-group-body" :class="{ 'long-list': visibleEntries.length + visibleFiles.length > 10 }">
+        <div v-if="visibleFiles.length" class="work-results">
+          <FilePreviewBlock v-for="file in visibleFiles" :key="file.filePath" :block="file" />
+        </div>
+        <template v-for="{ block } in visibleEntries" :key="block.id">
           <ThinkingBlock
-            v-if="entry.block.kind === 'thinking' && entry.block.text.trim()"
-            :block="entry.block"
-            :is-streaming="isInnerThinkingStreaming(entry.block, index)"
-            :is-collapsed="isThinkingCollapsed(entry.block)"
-            class="tool-group-item"
-            @toggle="toggleThinking(entry.block.id)"
+            v-if="block.kind === 'thinking'"
+            :block="block"
+            :is-streaming="live && summary.current === block"
+            :is-collapsed="!expandedSteps[block.id]"
+            @toggle="expandedSteps[block.id] = !expandedSteps[block.id]"
           />
-          <WebSearchBlock
-            v-else-if="entry.block.kind === 'web_search'"
-            :block="entry.block"
-            class="tool-group-item"
-          />
-          <WebFetchBlock
-            v-else-if="entry.block.kind === 'web_fetch'"
-            :block="entry.block"
-            class="tool-group-item"
-          />
-          <div v-else-if="entry.block.kind === 'tool' && $slots['tool-action']" class="tool-group-item tool-group-action-row">
-            <ToolRunBlock :block="entry.block" @open-file-path="filePath => emit('openFilePath', filePath)" />
-            <slot name="tool-action" :run="entry.block.toolRun" />
+          <WebSearchBlock v-else-if="block.kind === 'web_search'" v-model:expanded="expandedSteps[block.id]" :block="block" />
+          <WebFetchBlock v-else-if="block.kind === 'web_fetch'" v-model:expanded="expandedSteps[block.id]" :block="block" />
+          <div v-else class="tool-group-action-row">
+            <ToolRunBlock
+              v-model:expanded="expandedSteps[block.id]"
+              :block="block"
+              :stopped="!messageStreaming"
+              @open-file-path="emit('openFilePath', $event)"
+            />
+            <slot name="tool-action" :run="block.toolRun" />
           </div>
-          <ToolRunBlock
-            v-else-if="entry.block.kind === 'tool'"
-            :block="entry.block"
-            class="tool-group-item"
-            @open-file-path="filePath => emit('openFilePath', filePath)"
-          />
         </template>
       </div>
     </template>
@@ -244,27 +195,65 @@ function isInnerThinkingStreaming (block: ThinkingBlockModel, index: number): bo
 <style scoped>
 @reference '../../../../tailwind.css';
 
-.tool-group-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.tool-batch {
+  container-type: inline-size;
+  grid-template-columns: minmax(0, max-content) 1fr;
 }
-
-.tool-group-item {
-  margin: 0;
+.tool-batch > :deep(.execution-body) {
+  contain: inline-size;
+  padding: 0 0 0 8px;
 }
-
+.work-results:not(:last-child) {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--app-border);
+}
+.tool-group-body.long-list {
+  max-height: min(60vh, 480px);
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
 .tool-group-action-row { display: flex; align-items: flex-start; gap: 4px; }
 .tool-group-action-row > .tool-run { flex: 1; }
-
-.tool-group-ticker-sep {
-  flex: 0 0 auto;
-  @apply text-(--app-text-faint);
+.work-time {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-ui-caption);
+  white-space: nowrap;
 }
-
-.tool-group-ticker {
-  flex: 1 1 auto;
-  min-width: 0;
+.work-duration { display: inline-flex; align-items: center; gap: 4px; }
+.work-running { @apply text-(--app-accent-strong); }
+/* The action count and shortcuts take priority over time and category text. */
+.tool-batch > :deep(.execution-summary > .execution-title) { max-width: none; }
+@container (max-width: 560px) {
+  .work-duration { display: none; }
 }
-
+@container (max-width: 410px) {
+  .tool-batch:has(> .work-shortcuts) > :deep(.execution-summary > .execution-detail),
+  .tool-batch:has(> .work-shortcuts) .work-time { display: none; }
+  .work-shortcuts > * { padding-inline: 4px; }
+}
+@container (max-width: 300px) {
+  .tool-batch > :deep(.execution-summary) { gap: 4px; padding-inline: 4px; }
+}
+@container (max-width: 265px) {
+  .tool-batch > :deep(.execution-summary > .execution-icon) { display: none; }
+  .tool-batch > :deep(.execution-summary > .execution-title) { flex-shrink: 1; }
+  .work-shortcuts { gap: 0; }
+}
+.work-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.work-files[aria-pressed=true] { @apply text-ui-accent bg-(--app-accent-soft); }
+.work-failures { color: var(--app-danger); }
+.work-failures:hover, .work-failures[aria-pressed=true] {
+  color: var(--app-danger);
+  background: color-mix(in srgb, var(--app-danger) 9%, transparent);
+}
 </style>

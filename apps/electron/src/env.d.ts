@@ -121,6 +121,7 @@ type ConversationFolderWorkspaceState = import('./shared/folder-workspace-types.
 type FolderWorkspaceChangeEvent = import('./shared/folder-workspace-types.js').FolderWorkspaceChangeEvent
 type FolderWorkspaceFileEntry = import('./shared/folder-workspace-types.js').FolderWorkspaceFileEntry
 type FolderWorkspaceListResult = import('./shared/folder-workspace-types.js').FolderWorkspaceListResult
+type FolderWorkspaceBinding = import('./shared/folder-workspace-types.js').FolderWorkspaceBinding
 type FolderWorkspacePickResult = import('./shared/folder-workspace-types.js').FolderWorkspacePickResult
 type FolderWorkspaceReadResult = import('./shared/folder-workspace-types.js').FolderWorkspaceReadResult
 type DocumentEditOperation = import('./shared/document-edit-types.js').DocumentEditOperation
@@ -1291,7 +1292,7 @@ interface ElectronAPI {
   resumeLocalAgentInGroup: (agentId: string, groupId: string, sessionId: string, workspaceRoot: string) => Promise<{ agent: AgentDefinition; group: AgentGroupDefinition }>
   // AI
   chat: (messages: Array<{ role: string; content: MessageContent }>, providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<{ role: string; content: MessageContent }>
-  chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => Promise<ChatStreamResult>
+  chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => Promise<ChatStreamResult>
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
   steerChatStream: (sessionId: string, text: string) => Promise<{ queued: boolean }>
   stopChatStream: (sessionId: string) => Promise<{ ok: boolean; stopped: boolean }>
@@ -1491,7 +1492,10 @@ interface ElectronAPI {
   cleanStorage: (targets: import('./shared/storage-management').CleanupTarget[]) => Promise<import('./shared/storage-management').StorageCleanupResult>
   openStorageFolder: (folder?: string) => Promise<void>
   getComputerUsePermissions: () => Promise<import('./shared/computer-use-permissions').ComputerUsePermissionStatus>
+  refreshComputerUsePermissions: () => Promise<import('./shared/computer-use-permissions').ComputerUsePermissionStatus>
   requestComputerUsePermissions: (target?: import('./shared/computer-use-permissions').ComputerUsePermissionTarget) => Promise<{ granted: boolean }>
+  startComputerUseAppDrag: () => void
+  revealComputerUseApp: () => Promise<boolean>
 
   // Process management
   getProcessSnapshot: () => Promise<ProcessManagerSnapshot>
@@ -1648,7 +1652,7 @@ interface ElectronAPI {
   exportDocumentEditCopy: (request: DocumentEditExportRequest) => Promise<DocumentEditExportResult>
 
   // Folder workspace preview
-  pickFolderWorkspace: () => Promise<FolderWorkspacePickResult>
+  pickFolderWorkspace: (options?: { multiple?: boolean }) => Promise<FolderWorkspacePickResult>
   listCustomProjects: () => Promise<Array<{ id: string; name: string; rootPath: string; createdAt: string }>>
   addCustomProject: (rootPath: string, name?: string) => Promise<{ id: string; name: string; rootPath: string; createdAt: string } | null>
   removeCustomProject: (id: string) => Promise<boolean>

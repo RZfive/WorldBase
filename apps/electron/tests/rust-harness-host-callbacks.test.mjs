@@ -1762,6 +1762,24 @@ test('Rust chat preserves provider thinking defaults and omits reasoning only wh
   assert.equal(captured[2].reasoningEffort, 'high')
 })
 
+test('Rust chat sends the selected directories only with the bound turn', async () => {
+  const captured = []
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {}
+  })
+  client.start = client.syncSettings = client.ensureConversation = async () => {}
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    captured.push(params)
+    return { streamId: 'stream-' + captured.length }
+  }
+  await client.chatStream('one', 'a', 'compare', { workspaceRoot: '/web', additionalWorkspaceRoots: ['/api', '/shared', '/api'] })
+  await client.chatStream('two', 'b', 'answer', {})
+  assert.equal(captured[0].workspaceRoot, '/web')
+  assert.deepEqual(captured[0].additionalWorkspaceRoots, ['/api', '/shared'])
+  assert.deepEqual(captured[1].additionalWorkspaceRoots, [])
+})
+
 test('Rust chat forwards the coding mode gate to chat.send', async () => {
   const captured = []
   const client = new RustHarnessClient({
@@ -2262,6 +2280,35 @@ test('web fetch and batch fetch results re-emit as web_fetch_result events', () 
   assert.deepEqual(webToolResultEvents('fetch_webpage', JSON.stringify({ results: ['nope'] })), [])
 })
 
+test('the desktop iterator alone delivers file results, todo snapshots and web results once in tool order', async () => {
+  const results = [
+    ['write_workspace_file', { file_path: '/tmp/report.md' }],
+    ['manage_todo_list', { items: [] }],
+    ['web_search', { query: 'example', engine: 'bing', results: [] }]
+  ]
+  const client = {
+    ...createNativeToolClient(results.map(([name]) => ({ name, description: name, inputSchema: {}, electronNative: true }))),
+    async chatStream (_session, _conversation, _text, _options, onFrame) {
+      for (const [name, result] of results) {
+        onFrame({ kind: 'tool_call', name, call_id: name, args: {} })
+        onFrame({ kind: 'tool_result', name, call_id: name, content: JSON.stringify(result) })
+      }
+      onFrame({ kind: 'done' })
+      return { streamId: 'ordered-progress' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Write a report' }])) {
+    events.push(toRendererStreamEvent(event).type)
+  }
+  assert.deepEqual(events.filter(type => !type.startsWith('coding_')), [
+    'tool_start', 'file_preview_start', 'file_preview_end', 'tool_end',
+    'tool_start', 'todo_update', 'tool_end',
+    'tool_start', 'web_search_result', 'tool_end', 'done'
+  ])
+})
+
 test('write tool results re-emit as file_preview events with absolute paths', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'file-preview-root-'))
   const harnessWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), 'file-preview-harness-'))
@@ -2489,6 +2536,30 @@ test('generic code writes map into coding status and diff', () => {
   )
   assert.equal(read.status, null)
   assert.equal(read.diff, null)
+})
+
+test('desktop input and observation IDs stay out of approval progress and tool summaries', async () => {
+  const name = 'computer_action'
+  const client = {
+    ...createNativeToolClient([{ name, description: name, inputSchema: { type: 'object' }, electronNative: true }]),
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      const args = { action: 'type', text: 'PRIVATE_TEXT', observation_id: 'PRIVATE_ID' }
+      onFrame({ kind: 'tool_call', name, callId: 'type-1', args })
+      onFrame({ kind: 'permission_request', toolName: name, argsSummary: JSON.stringify(args) })
+      onFrame({ kind: 'tool_result', name, callId: 'type-1', content: JSON.stringify({ ok: true, observation_id: 'PRIVATE_NEW_ID', width: 1280, height: 720 }) })
+      onFrame({ kind: 'done', stopReason: 'completed' })
+      return { streamId: 'computer-stream' }
+    }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  const progress = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'type' }], (...args) => progress.push(args), { computerUseEnabled: true })) {
+    events.push(toRendererStreamEvent(event))
+  }
+  assert.doesNotMatch(JSON.stringify({ events, progress }), /PRIVATE_|observation_id/)
+  assert.match(events.find(event => event.type === 'tool_start').summary, /12/)
+  assert.match(events.find(event => event.type === 'tool_end').detail, /1280 × 720/)
 })
 
 test('select_work_mode activates coding events for a following generic write', async () => {

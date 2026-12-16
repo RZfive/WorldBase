@@ -68,7 +68,7 @@
     "test:work-routing": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/coding-task-detection.test.mjs tests/work-file-kind.test.mjs tests/work-run-context.test.mjs tests/workspace-tab-control.test.mjs",
     "test:folder-workspace": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/folder-workspace-image.test.mjs",
     "test:tool-run-summary": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/tool-run-summary.test.mjs",
-    "test:computer-use-permissions": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/computer-use-permissions.test.mjs",
+    "test:computer-use-permissions": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/computer-use-permissions.test.mjs tests/computer-use-permissions-native.test.mjs",
     "test:document-html-preview": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/document-html-preview.test.mjs",
     "test:document-image": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/document-image-preview.test.mjs tests/document-import-limits.test.mjs",
     "test:document-memory": "node --experimental-strip-types --import ./tests/register-ts-hooks.mjs --test tests/document-memory.test.mjs",

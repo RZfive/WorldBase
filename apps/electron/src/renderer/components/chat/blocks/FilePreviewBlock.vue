@@ -7,6 +7,7 @@ import type { ChatMessageBlock } from '../types'
 
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'file_preview' }>
+  inline?: boolean
 }>()
 
 const { t } = useI18n()
@@ -35,19 +36,18 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
 </script>
 
 <template>
-  <UiButton variant="ghost" size="row"
+  <UiButton variant="ghost" :size="inline ? 'xs' : 'row'"
     type="button"
-    class="file-preview-row"
-    :class="[props.block.active ? 'running' : 'completed']"
-    :title="`${props.block.filePath} · ${$t('chatUi.clickToOpenHint')}`"
+    :class="[inline ? 'file-preview-link' : 'file-preview-row', props.block.active ? 'running' : 'completed']"
+    :title="`${props.block.filePath} · ${$t(block.active ? 'chatUi.filePreviewWriting' : 'chatUi.clickToOpenHint')}`"
     :data-file-path="openTargetPath"
     :disabled="props.block.active"
   >
-    <span class="fp-dot" aria-hidden="true" />
-    <span class="fp-title">{{ props.block.active ? $t('chatUi.filePreviewWriting') : $t('chatUi.filePreviewWritten') }}</span>
-    <span v-if="changeLabel" class="fp-meta">{{ changeLabel }}</span>
+    <UiIcon name="document" />
+    <span v-if="!inline || block.active" class="fp-title">{{ block.active ? $t('chatUi.filePreviewWriting') : $t('chatUi.filePreviewWritten') }}</span>
     <span class="fp-detail">{{ fileName }}</span>
-    <span class="fp-open" aria-hidden="true"><UiIcon name="arrow-up-right" /></span>
+    <span v-if="!inline && changeLabel" class="fp-meta">{{ changeLabel }}</span>
+    <UiIcon v-if="!inline && !block.active" class="fp-open" name="arrow-up-right" />
   </UiButton>
 </template>
 
@@ -56,6 +56,7 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
 
 .file-preview-row {
   box-sizing: border-box;
+  color: var(--app-text-muted);
   width: min(100%, var(--chat-event-card-max, 1080px));
   max-width: 100%;
   min-width: 0;
@@ -67,32 +68,21 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
   @apply cursor-pointer;
 }
 
-.file-preview-row:disabled { @apply cursor-default; }
+.file-preview-link {
+  max-width: 15em;
+  color: var(--app-text-muted);
+}
+.file-preview-link:hover:not(:disabled),
+.file-preview-link:focus-visible,
 .file-preview-row:hover:not(:disabled) .fp-detail,
 .file-preview-row:focus-visible .fp-detail { @apply text-ui-accent; text-decoration: underline; }
+.file-preview-row.running, .file-preview-link.running { color: var(--app-accent-strong); }
 
-.fp-dot {
-  width: 6px;
-  height: 6px;
-  @apply rounded-[999px]; corner-shape: round;
-  flex: 0 0 auto;
-  @apply [background:var(--app-border-strong)];
+@container (max-width: 550px) {
+  .file-preview-link { max-width: 9em; }
 }
-.file-preview-row.running .fp-dot {
-  @apply [background:var(--app-accent)];
-  animation: fp-dot-pulse 1.15s ease-in-out infinite;
-}
-.file-preview-row.completed .fp-dot { @apply [background:var(--app-success)]; }
-
-@keyframes fp-dot-pulse {
-  0%, 100% { transform: scale(0.85); opacity: 0.7; }
-  50% { transform: scale(1.2); opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .file-preview-row.running .fp-dot {
-    animation: none;
-  }
+@container (max-width: 320px) {
+  .file-preview-link { max-width: 7em; }
 }
 
 .fp-title {
@@ -107,14 +97,12 @@ const openTargetPath = computed(() => props.block.active ? null : props.block.fi
   @apply text-muted-foreground whitespace-nowrap;
   font-family: 'Fira Code', 'Cascadia Code', 'Consolas', monospace;
 }
-.fp-meta::before { content: '·'; margin-right: 7px; }
-.fp-meta:empty { display: none; }
 
 .fp-detail {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-muted-foreground;
+  @apply text-ellipsis whitespace-nowrap;
 }
 
 .fp-open {

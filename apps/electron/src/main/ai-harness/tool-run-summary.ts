@@ -1,4 +1,5 @@
 import type { RustEventFrame } from '../../../electron/main-process/rust-harness-client.js'
+import { computerActionSummary, computerToolOutcome, isComputerTool } from './computer-use-presentation.js'
 import type { StreamEvent } from './types.js'
 
 /**
@@ -88,6 +89,8 @@ export function buildToolRunSummary (name: string, args: unknown): string {
   const a = args as Record<string, unknown>
 
   switch (name) {
+    case 'computer_action':
+      return computerActionSummary(a)
     case 'grep_search':
     case 'grep_workspace':
       return patternSummary(a, true)
@@ -146,6 +149,9 @@ export function toolRunEventFromFrame (frame: RustEventFrame): Extract<StreamEve
   const name = typeof frame.name === 'string' ? frame.name : 'tool'
   const callId = typeof frame.callId === 'string' ? frame.callId : typeof frame.call_id === 'string' ? frame.call_id : undefined
   if (frame.kind === 'tool_result') {
+    if (isComputerTool(name)) {
+      return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...computerToolOutcome(frame.content, frame.isError === true) }
+    }
     const error = frame.isError === true ? (typeof frame.content === 'string' ? frame.content : 'tool failed') : undefined
     return { type: 'tool_end', name, ...(callId ? { callId } : {}), ...(error !== undefined ? { error } : {}) }
   }

@@ -1696,8 +1696,14 @@ fn static_system_prompt_sections(
             root.display()
         ));
     }
+    if !context.additional_workspace_roots.is_empty() {
+        environment.push_str(&format!(
+            "\n- Additional selected folders: {}. Relative paths use the primary workspace root. For other folders use absolute file_path, dir_path and command cwd values. Use the workspace tools directly without rebinding the folder. Check each changed project.",
+            json!(context.additional_workspace_roots)
+        ));
+    }
     if tools.has("read_workspace_file") {
-        environment.push_str("\n- Use relative paths in the selected folder. Read before editing. Use managed project tools only for explicit project requests.");
+        environment.push_str("\n- Read before editing. Use managed project tools only for explicit project requests.");
     }
     sections.push(environment);
     sections
@@ -4487,6 +4493,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_roots_scope_prompt_files_and_commands_to_one_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let primary = root.join("web");
+        let extra = root.join("api");
+        let unrelated = root.join("api-private");
+        for folder in [&primary, &extra, &unrelated] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let extra_file = extra.join("marker.txt");
+        std::fs::write(primary.join("marker.txt"), "primary").unwrap();
+        std::fs::write(extra_file.clone(), "secondary").unwrap();
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![
+            tool_turn(
+                "primary",
+                "read_workspace_file",
+                json!({"file_path": "marker.txt"}),
+            ),
+            tool_turn(
+                "secondary",
+                "read_workspace_file",
+                json!({"file_path": extra_file}),
+            ),
+            tool_turn(
+                "cwd",
+                "run_shell_command",
+                json!({"cwd": extra, "command": "echo ok"}),
+            ),
+            tool_turn(
+                "other",
+                "write_workspace_file",
+                json!({"file_path": unrelated.join("out.txt"), "content": "no"}),
+            ),
+            finish_turn(),
+            tool_turn(
+                "removed",
+                "read_workspace_file",
+                json!({"file_path": extra_file}),
+            ),
+            finish_turn(),
+        ]);
+        let context: ChatRunContext = serde_json::from_value(json!({
+            "workspaceRoot": primary,
+            "additionalWorkspaceRoots": [primary, extra, extra]
+        }))
+        .unwrap();
+        let events = run_protocol_chat_with_context(hub.clone(), &id, context).await;
+        assert_eq!(
+            tool_result_order(&events),
+            vec![
+                ("primary".into(), false),
+                ("secondary".into(), false),
+                ("cwd".into(), false),
+                ("other".into(), true)
+            ]
+        );
+        assert!(!unrelated.join("out.txt").exists());
+        let requests = provider.requests();
+        assert!(requests[0].system.contains(&json!([extra]).to_string()));
+        for (id, marker) in [("primary", "primary"), ("secondary", "secondary")] {
+            assert!(events.iter().any(
+                |event| matches!(event, EventKind::ToolResult { call_id, content, .. }
+                if call_id == id && content.contains(marker))
+            ));
+        }
+        let single = serde_json::from_value(json!({ "workspaceRoot": primary })).unwrap();
+        let events = run_protocol_chat_with_context(hub.clone(), &id, single).await;
+        assert_eq!(tool_result_order(&events), vec![("removed".into(), true)]);
+        assert!(!provider
+            .requests()
+            .last()
+            .unwrap()
+            .system
+            .contains("Additional selected folders"));
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn computer_use_requires_opt_in_on_each_chat_run_and_respects_plan_mode() {
+        let (hub, provider, workspace, id) = protocol_test_hub(vec![finish_turn(); 3]);
+        let cases = [(true, false), (false, false), (true, true)];
+        for (computer_use_enabled, plan_mode_active) in cases {
+            run_protocol_chat_with_context(
+                hub.clone(),
+                &id,
+                ChatRunContext {
+                    computer_use_enabled,
+                    plan_mode_active,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        for name in ["computer_observe", "computer_action"] {
+            assert!(has_tool(&requests[0], name));
+            assert!(!has_tool(&requests[1], name));
+            assert!(!has_tool(&requests[2], name));
+        }
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn discovery_appends_only_authorized_tools_and_reuses_the_prompt() {
         let discover = json!({"query":"mcp_list_servers","source":"builtin"});
         let (hub, provider, workspace, id) = protocol_test_hub(vec![
@@ -6627,7 +6739,7 @@ fn is_folder_workspace_tool(name: &str) -> bool {
 }
 
 fn tool_visible_for_run(name: &str, context: &ChatRunContext) -> bool {
-    if matches!(name, "computer_observe" | "computer_action") && !context.computer_use_enabled {
+    if worldbase_tools::computer_use::is_computer_tool(name) && !context.computer_use_enabled {
         return false;
     }
     !is_folder_workspace_tool(name)
@@ -6652,28 +6764,26 @@ fn sync_run_workspace_root(
     services: &mut worldbase_tools::ToolServices,
     folder_workspace_tools_unlocked: &mut bool,
 ) -> bool {
-    let live_root = hub
-        .runs
-        .lock()
-        .unwrap()
-        .get(stream_id)
-        .and_then(|run| run.context.workspace_root.clone())
-        .filter(|root| !root.trim().is_empty());
-    let Some(next_root) = live_root else {
-        return false;
-    };
-    if context.workspace_root.as_deref() == Some(next_root.as_str())
-        && services
-            .folder_workspace
-            .as_deref()
-            .and_then(|path| path.to_str())
-            == Some(next_root.as_str())
-        && *folder_workspace_tools_unlocked
     {
-        return false;
+        let runs = hub.runs.lock().unwrap();
+        let Some(run) = runs.get(stream_id) else {
+            return false;
+        };
+        if run.context.workspace_root.is_none()
+            || (*folder_workspace_tools_unlocked
+                && context.workspace_root == run.context.workspace_root
+                && context.additional_workspace_roots == run.context.additional_workspace_roots)
+        {
+            return false;
+        }
+        context
+            .workspace_root
+            .clone_from(&run.context.workspace_root);
+        context
+            .additional_workspace_roots
+            .clone_from(&run.context.additional_workspace_roots);
     }
-    context.workspace_root = Some(next_root.clone());
-    services.folder_workspace = Some(std::path::PathBuf::from(&next_root));
+    services.folder_workspace = worldbase_tools::FolderWorkspace::from_context(context);
     if !*folder_workspace_tools_unlocked {
         let mut unlocked_entries = Vec::new();
         for tool in hub.tools_for(caps) {
@@ -7061,6 +7171,43 @@ pub(crate) fn start_subagent_chat(
     )
 }
 
+fn normalize_workspace_roots(context: &mut ChatRunContext) -> Result<()> {
+    fn folder(path: &str) -> Result<String> {
+        let path = Path::new(path)
+            .canonicalize()
+            .map_err(|error| anyhow::anyhow!("invalid folder workspace: {error}"))?;
+        anyhow::ensure!(path.is_dir(), "folder workspace is not a directory");
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    context.workspace_root = context
+        .workspace_root
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .map(folder)
+        .transpose()?;
+    let mut seen = context
+        .workspace_root
+        .iter()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    for path in std::mem::take(&mut context.additional_workspace_roots) {
+        anyhow::ensure!(
+            context.workspace_root.is_some(),
+            "additional folders require a primary workspace"
+        );
+        anyhow::ensure!(
+            Path::new(&path).is_absolute(),
+            "additional workspace paths must be absolute"
+        );
+        let root = folder(&path)?;
+        if seen.insert(root.clone()) {
+            context.additional_workspace_roots.push(root);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_chat_with_stream_id_and_group_runtime_at_depth(
     hub: Arc<Hub>,
@@ -7077,17 +7224,7 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
     group_collaboration: Option<Arc<dyn worldbase_tools::GroupCollaborationRuntime>>,
     subagent_nesting_depth: u8,
 ) -> Result<ChatRun> {
-    if let Some(path) = context
-        .workspace_root
-        .as_deref()
-        .filter(|path| !path.trim().is_empty())
-    {
-        let path = std::path::PathBuf::from(path)
-            .canonicalize()
-            .map_err(|error| anyhow::anyhow!("invalid folder workspace: {error}"))?;
-        anyhow::ensure!(path.is_dir(), "folder workspace is not a directory");
-        context.workspace_root = Some(path.to_string_lossy().into_owned());
-    }
+    normalize_workspace_roots(&mut context)?;
     // Caller-owned streams (group members and subagents) have separate routing.
     let root = stream_id.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
     let approval = crate::approval_review::ApprovalSession::from_context(
@@ -7728,6 +7865,7 @@ fn is_coding_mutation_tool(name: &str) -> bool {
             | "patch_project_file"
             | "delete_project_file"
             | "coding_edit"
+            | "coding_apply"
             | "write_workspace_file"
             | "edit_workspace_file"
             | "patch_workspace_file"
@@ -7745,6 +7883,16 @@ fn is_coding_mutation_tool(name: &str) -> bool {
 
 fn coding_mutation_targets(name: &str, input: &serde_json::Value) -> Vec<std::path::PathBuf> {
     let mut targets = Vec::new();
+    if name == "coding_apply" {
+        if let Some(edits) = input["edits"].as_array() {
+            targets.extend(
+                edits
+                    .iter()
+                    .filter_map(|edit| edit["file_path"].as_str())
+                    .map(std::path::PathBuf::from),
+            );
+        }
+    }
     for key in ["file_path", "filePath", "path", "workspace_root", "cwd"] {
         if let Some(value) = input
             .get(key)
@@ -8302,20 +8450,7 @@ async fn execute_tool_for_run(
         ))
     } else {
         let policy = effective_tool_policy(hub, tool, &name);
-        // The workspace root defines the "safe zone" for command and path
-        // permissions: folder-workspace conversations use the selected folder,
-        // managed-project runs use the project root.
-        let approved_root = services.folder_workspace.clone().or_else(|| {
-            let project_id = input
-                .get("project_id")
-                .or_else(|| input.get("project"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| services.target_project_id.clone());
-            project_id.and_then(|id| services.projects.project_root(&id).ok())
-        });
+        let approved_root = crate::permissions::approved_root_for_tool(services, &name, &input);
         let risk = tool.and_then(|tool| tool.risk());
         let allowed = crate::permissions::check_with_risk(
             hub,
@@ -8567,12 +8702,8 @@ async fn run_chat_inner(
             catalog_tools.push(tool.clone());
         }
     }
-    let folder_workspace = context
-        .workspace_root
-        .as_deref()
-        .map(std::path::PathBuf::from);
     let mut services = hub.services_for_run(
-        folder_workspace,
+        worldbase_tools::FolderWorkspace::from_context(&context),
         context.target_project_id.clone(),
         context.allowed_mcp_server_ids.clone(),
     );

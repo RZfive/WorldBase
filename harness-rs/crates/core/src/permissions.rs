@@ -296,6 +296,41 @@ fn is_path_tool(tool_name: &str) -> bool {
 
 const PATH_ARG_FIELDS: &[&str] = &["path", "file_path", "dir_path"];
 
+/// Both agent calls and run-token RPC calls classify against the selected
+/// folder owning the argument, never the common parent of the repositories.
+pub(crate) fn approved_root_for_tool(
+    services: &worldbase_tools::ToolServices,
+    name: &str,
+    args: &Value,
+) -> Option<PathBuf> {
+    let explicit_project = args
+        .get("project_id")
+        .or_else(|| args.get("project"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(folders) = &services.folder_workspace {
+        if is_path_tool(name) {
+            // Local tools interpret relative paths against process.cwd().
+            let path = Path::new(args.get("file_path")?.as_str()?);
+            if !path.is_absolute() {
+                return None;
+            }
+            return folders.resolve(path).ok().map(|(root, _)| root.to_owned());
+        }
+        if is_command_tool(name) && explicit_project.is_none() {
+            if let Some(path) = args.get("cwd").and_then(Value::as_str) {
+                if let Ok((root, _)) = folders.resolve(Path::new(path)) {
+                    return Some(root.to_owned());
+                }
+            }
+        }
+        return Some(folders.primary.clone());
+    }
+    let id = explicit_project.or(services.target_project_id.as_deref())?;
+    services.projects.project_root(id).ok()
+}
+
 /// Lexically normalize a path (no filesystem access) so `..` and `.` are
 /// resolved before prefix comparison. Permission-time classification only —
 /// the tools' own execute-time guards remain the real boundary.
@@ -996,7 +1031,11 @@ async fn ask_host(
     policy: AskPolicy,
 ) -> bool {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let args_summary = summarize_args(args);
+    let args_summary = match tool_name {
+        "computer_action" => computer_action_summary(args).to_string(),
+        "computer_observe" => "Share a desktop screenshot with the current model.".to_string(),
+        _ => summarize_args(args),
+    };
     let managed = crate::approval_review::PendingReview::for_run(
         hub,
         stream_id,
@@ -1064,6 +1103,51 @@ async fn ask_host(
     allowed && !abort.is_some_and(CancellationToken::is_cancelled)
 }
 
+/// Approval events are also used in chat history. Send display-safe fields
+/// only, including both coordinates even when a scroll has five arguments.
+pub(crate) fn computer_action_summary(args: &Value) -> Value {
+    match args["action"].as_str() {
+        Some(action @ ("click" | "double_click" | "scroll")) => {
+            let mut summary = json!({
+                "action": action,
+                "x": args["x"].as_u64(),
+                "y": args["y"].as_u64(),
+            });
+            if action == "scroll" {
+                summary["delta_y"] = json!(args["delta_y"].as_i64());
+            }
+            summary
+        }
+        Some("type") => json!({
+            "action": "type",
+            "character_count": args["text"].as_str().map(|text| text.chars().count()),
+        }),
+        Some("key") => {
+            let key = args["key"].as_str().filter(|key| {
+                matches!(
+                    *key,
+                    "Enter"
+                        | "Tab"
+                        | "Escape"
+                        | "Backspace"
+                        | "Delete"
+                        | "Left"
+                        | "Right"
+                        | "Up"
+                        | "Down"
+                        | "Space"
+                        | "Home"
+                        | "End"
+                        | "PageUp"
+                        | "PageDown"
+                )
+            });
+            json!({"action": "key", "key": key})
+        }
+        _ => json!({}),
+    }
+}
+
 fn summarize_args(args: &Value) -> String {
     match args {
         Value::Object(map) => map
@@ -1125,6 +1209,27 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
     use worldbase_protocol::types::CapabilityRisk;
+
+    #[test]
+    fn desktop_approval_summary_excludes_text_and_observation_ids() {
+        use super::computer_action_summary;
+        assert_eq!(
+            computer_action_summary(&json!({
+                "action": "type", "text": "私密🙂", "observation_id": "private",
+            })),
+            json!({"action": "type", "character_count": 3})
+        );
+        assert_eq!(
+            computer_action_summary(&json!({
+                "action": "scroll", "x": 42, "y": 124, "delta_y": -4, "observation_id": "private",
+            })),
+            json!({"action": "scroll", "x": 42, "y": 124, "delta_y": -4})
+        );
+        assert_eq!(
+            computer_action_summary(&json!({"action":"key", "key":"private"})),
+            json!({"action":"key", "key": null})
+        );
+    }
 
     #[test]
     fn review_requires_complete_bounded_arguments_and_new_documents() {

@@ -39,7 +39,7 @@ impl Fixture {
             current_stream: Arc::new(Mutex::new(String::new())),
             abort: None,
             workspace: workspace.clone(),
-            folder_workspace: Some(folder.clone()),
+            folder_workspace: Some(folder.clone().into()),
             target_project_id: None,
             created_project_id: Arc::new(Mutex::new(None)),
             allowed_mcp_server_ids: None,
@@ -128,6 +128,101 @@ async fn coding_apply_writes_without_a_managed_project() {
 
     assert_eq!(result["applied"], true);
     assert!(std::fs::read_to_string(file).unwrap().contains("a - b"));
+}
+
+#[tokio::test]
+async fn coding_apply_and_verify_keep_same_named_files_in_different_workspace_roots_separate() {
+    let mut fixture = Fixture::new();
+    let extra = fixture.folder.parent().unwrap().join("second");
+    std::fs::create_dir(&extra).unwrap();
+    fixture
+        .services
+        .folder_workspace
+        .as_mut()
+        .unwrap()
+        .additional
+        .push(extra.clone());
+    let source = "function value() { return 0; }\n";
+    let primary_file = fixture.write("index.ts", source);
+    let extra_file = extra.join("index.ts");
+    std::fs::write(&extra_file, source).unwrap();
+    let edit = |path: &std::path::Path, value: i32| {
+        json!({
+            "file_path": path,
+            "operation": "replace",
+            "selector": { "kind": "function", "name": "value" },
+            "replacement": format!("function value() {{ return {value}; }}")
+        })
+    };
+    let result = CodingApplyTool
+        .execute(
+            json!({"edits":[edit(std::path::Path::new("index.ts"), 1), edit(&extra_file, 2)]}),
+            &fixture.services,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["applied"], true);
+    assert!(std::fs::read_to_string(primary_file)
+        .unwrap()
+        .contains("return 1"));
+    assert!(std::fs::read_to_string(extra_file)
+        .unwrap()
+        .contains("return 2"));
+
+    let verify = CodingVerifyTool
+        .execute(
+            json!({"changed_files":["README.md", extra.join("README.md")]}),
+            &fixture.services,
+        )
+        .await
+        .unwrap();
+    assert_eq!(verify["passed"], true);
+    assert_eq!(verify["workspaces"].as_array().unwrap().len(), 2);
+    assert!(
+        worldbase_coding::verification_evidence_from_value(&verify)
+            .unwrap()
+            .passed
+    );
+    let rejected = CodingVerifyTool
+        .execute(
+            json!({"changed_files":[extra.parent().unwrap().join("other.ts")]}),
+            &fixture.services,
+        )
+        .await;
+    assert!(rejected.is_err());
+}
+
+#[tokio::test]
+async fn additional_workspace_supports_source_inspection_and_diagnostics() {
+    let mut fixture = Fixture::new();
+    let second = fixture.folder.parent().unwrap().join("extra");
+    std::fs::create_dir(&second).unwrap();
+    fixture
+        .services
+        .folder_workspace
+        .as_mut()
+        .unwrap()
+        .additional
+        .push(second.clone());
+    let file = second.join("source.ts");
+    std::fs::write(&file, "export function example() { return 42; }").unwrap();
+    let symbols = CodingProjectTool
+        .execute(
+            json!({"dir_path":second,"operation":"symbols","name":"example"}),
+            &fixture.services,
+        )
+        .await
+        .unwrap();
+    assert_eq!(symbols["symbols"][0]["file"], "source.ts");
+    let lsp = CodingLspTool
+        .execute(
+            json!({"file_path":file,"server_program":"definitely-missing-worldbase-lsp-server"}),
+            &fixture.services,
+        )
+        .await
+        .unwrap();
+    assert_eq!(lsp["available"], false);
+    assert_eq!(lsp["filePath"], json!(file));
 }
 
 #[tokio::test]

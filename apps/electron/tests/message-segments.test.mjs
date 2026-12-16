@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import './register-ts-hooks.mjs'
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
+import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
 
 function content (text, id) {
   return { id, kind: 'content', content: text }
@@ -16,12 +17,16 @@ function tool (id, status = 'completed') {
   }
 }
 
+function tools (name, count, failures = 0) {
+  return Array.from({ length: count }, (_, i) => tool(name + '-' + i, i < failures ? 'failed' : 'completed'))
+}
+
 function thinking (text, id) {
   return { id, kind: 'thinking', text, startedAt: 1000, endedAt: 2000 }
 }
 
-function preview (id, active = false) {
-  return { id, kind: 'file_preview', filePath: '/tmp/report.md', lineCount: 0, added: 0, removed: 0, active }
+function preview (id, active = false, filePath = '/tmp/report.md') {
+  return { id, kind: 'file_preview', filePath, lineCount: 0, added: 0, removed: 0, active }
 }
 
 function shapeOf (segments) {
@@ -49,12 +54,11 @@ test('stored reports and final summaries both stay visible in their original ord
     { output: ['intro', 0] },
     { work: [['thinking', 1], ['search', 2]] },
     { output: ['report', 3] },
-    { work: [['fetch', 4], ['write', 5]] },
-    { output: ['file', 6] },
+    { work: [['fetch', 4], ['write', 5], ['file', 6]] },
     { output: ['final', 7] }
   ])
   assert.equal(segments[2].block, report)
-  assert.equal(segments[5].block, summary)
+  assert.equal(segments[4].block, summary)
 })
 
 test('streamed text keeps the same visible segment before and after a later tool call', () => {
@@ -75,16 +79,43 @@ test('streamed text keeps the same visible segment before and after a later tool
   assert.equal(afterTool[1].block, draft)
 })
 
-test('image anchors and file cards retain their indexes through file completion', () => {
+test('file previews stay with their tools through completion while images split the trace', () => {
   const image = { id: 'image', kind: 'content', content: [{ type: 'image_url', image_url: { url: 'https://example.com/chart.png' } }] }
-  for (const active of [true, false]) {
-    const file = preview('file', active)
-    const segments = buildRenderSegments([image, tool('write'), file, tool('verify')])
-    assert.deepEqual(shapeOf(segments), [
-      { output: ['image', 0] }, { work: [['write', 1]] }, { output: ['file', 2] }, { work: [['verify', 3]] }
-    ])
-    assert.equal(segments[0].block, image)
-    assert.equal(segments[2].block, file)
+  for (const roomReply of [false, true]) {
+    const file = preview('file', true)
+    const blocks = [tool('write'), file, tool('verify'), image, tool('read')]
+    const key = buildRenderSegments(blocks.slice(0, 1), { roomReply })[0].key
+    for (const active of [true, false]) {
+      file.active = active
+      const segments = buildRenderSegments(blocks, { roomReply })
+      assert.deepEqual(shapeOf(segments), [
+        { work: [['write', 0], ['file', 1], ['verify', 2]] }, { output: ['image', 3] }, { work: [['read', 4]] }
+      ])
+      assert.equal(segments[0].key, key)
+      assert.equal(segments[0].groupEntries[1].block, file)
+      assert.equal(segments[1].block, image)
+    }
+  }
+})
+
+test('standalone file results keep the latest block per full path without counting as operations', () => {
+  const first = preview('first')
+  const other = preview('other', false, '/tmp/archive/report.md')
+  const latest = { ...preview('latest'), added: 7, removed: 2 }
+  const files = [first, other, latest]
+  for (const roomReply of [false, true]) {
+    const standalone = buildRenderSegments([first], { roomReply })
+    assert.deepEqual(shapeOf(standalone), [{ work: [['first', 0]] }])
+    assert.equal(summarizeWork(standalone[0].groupEntries).files[0], first)
+    const segments = buildRenderSegments(files, { roomReply })
+    assert.deepEqual(shapeOf(segments), [{ work: [['first', 0], ['other', 1], ['latest', 2]] }])
+    const summary = summarizeWork(segments[0].groupEntries)
+    assert.equal(summary.files.length, 2)
+    assert.equal(summary.files.find(file => file.filePath === first.filePath), latest)
+    assert.equal(summary.files.find(file => file.filePath === other.filePath), other)
+    assert.equal(summary.total, 0)
+    assert.deepEqual(summary.visible, [])
+    assert.deepEqual(summary.failures, [])
   }
 })
 
@@ -103,19 +134,157 @@ test('empty thinking is hidden without changing the execution group key', () => 
   ])
 })
 
-test('errors and task lists still split work into neighboring groups', () => {
-  const error = { id: 'error', kind: 'error', message: 'File missing' }
-  const todo = { id: 'todo', kind: 'todo', items: [] }
-  assert.deepEqual(shapeOf(buildRenderSegments([tool('read'), error, tool('retry'), todo, tool('write')])), [
-    { work: [['read', 0]] }, { output: ['error', 1] }, { work: [['retry', 2]] },
-    { output: ['todo', 3] }, { work: [['write', 4]] }
-  ])
+test('consecutive thoughts share one disclosure without counting as operations', () => {
+  const first = thinking('先核对输入。', 'first')
+  const second = thinking('再核对结果。', 'second')
+  const answer = content('已核对。', 'answer')
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments([first, content('\n', 'gap'), second, answer], { roomReply })
+    assert.deepEqual(shapeOf(segments), [
+      { work: [['first', 0], ['second', 2]] }, { output: ['answer', 3] }
+    ])
+    const summary = summarizeWork(segments[0].groupEntries)
+    assert.equal(summary.total, 0)
+    assert.deepEqual(summary.visible.map(entry => entry.block), [first, second])
+  }
 })
 
-test('room replies keep their trace separate from interleaved answers and files', () => {
+test('errors and requests requiring a response stay visible at their original position', () => {
+  const boundaries = [
+    { id: 'error', kind: 'error', message: 'File missing' },
+    { id: 'auth', kind: 'auth_request', requestId: 'a', title: 'Edit', detail: 'file', status: 'pending' },
+    { id: 'sudo', kind: 'sudo_password_request', requestId: 's', command: 'command', status: 'pending' }
+  ]
+  for (const roomReply of [false, true]) {
+    for (const block of boundaries) {
+      const segments = buildRenderSegments([tool('read'), block, tool('retry')], { roomReply })
+      assert.deepEqual(shapeOf(segments), [
+        { work: [['read', 0]] }, { output: [block.id, 1] }, { work: [['retry', 2]] }
+      ])
+    }
+  }
+})
+
+test('18 operations stay together through todo updates, retired records and a file result', () => {
+  const calls = tools('call', 18)
+  const hidden = [
+    { id: 'todo', kind: 'todo', items: [{ id: 1, title: '检查文件', status: 'in-progress' }] },
+    ...['group_collaboration_plan', 'group_board', 'group_transcript', 'agent_sidechat'].map(kind => ({ id: kind, kind }))
+  ]
+  const blocks = [...calls.slice(0, 9), ...hidden, ...calls.slice(9, 15), preview('report'), ...calls.slice(15)]
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments(blocks, { roomReply })
+    assert.equal(segments.length, 1)
+    const summary = summarizeWork(segments[0].groupEntries)
+    assert.equal(summary.total, 18)
+    assert.deepEqual(summary.visible.map(entry => entry.block), calls)
+    assert.equal(summary.visible[9].blockIndex, 9 + hidden.length)
+    assert.equal(summary.visible[15].blockIndex, 15 + hidden.length + 1)
+  }
+})
+
+test('26 operations with interleaved thoughts and repeated file writes produce one group', () => {
+  const first = preview('first')
+  const last = preview('last')
+  const blocks = [
+    ...tools('read', 8), first, thinking('对照变更', 'thought'),
+    ...tools('edit', 12), last, thinking('再检查一次', 'verify'),
+    content('\u200b', 'gap'), ...tools('check', 6)
+  ]
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments(blocks, { roomReply })
+    assert.equal(segments.length, 1)
+    const summary = summarizeWork(segments[0].groupEntries)
+    assert.equal(summary.total, 26)
+    assert.equal(summary.visible.length, 28)
+    assert.deepEqual(summary.files, [last])
+    assert.equal(summary.latest, blocks.at(-1))
+  }
+})
+
+test('blank text between tools disappears without renumbering real output or the streaming draft', () => {
+  const blocks = [
+    tool('patch'), content(' \n\n', 'newline'), tool('read'),
+    content([{ type: 'text', text: '\t\u200b\r\n' }], 'gap'), tool('run'),
+    content('正文', 'text'), tool('check'), content('', 'draft')
+  ]
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments(blocks, { roomReply })
+    assert.deepEqual(shapeOf(segments), [
+      { work: [['patch', 0], ['read', 2], ['run', 4]] },
+      { output: ['text', 5] }, { work: [['check', 6]] }, { output: ['draft', 7] }
+    ])
+  }
+  assert.equal(blocks.length, 8)
+})
+
+test('room replies keep the live thinking placeholder and fold files into the trace after the answer', () => {
   const blocks = [thinking('', 'reason'), tool('read'), content('调查结果', 'answer'), tool('write'), preview('file'), tool('verify')]
   assert.deepEqual(shapeOf(buildRenderSegments(blocks, { roomReply: true })), [
     { work: [['reason', 0], ['read', 1]] }, { output: ['answer', 2] },
-    { work: [['write', 3]] }, { output: ['file', 4] }, { work: [['verify', 5]] }
+    { work: [['write', 3], ['file', 4], ['verify', 5]] }
   ])
+})
+
+test('35 and 58 operations separated by real output keep their 3 and 11 failures independent', () => {
+  const first = tools('first', 35, 3)
+  const last = tools('last', 58, 11)
+  const answer = content('已完成检查，开始验证。', 'answer')
+  const blocks = [
+    ...first.slice(0, 2), preview('report'), ...first.slice(2),
+    answer, ...last.slice(0, 7), preview('updated-report'), ...last.slice(7)
+  ]
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments(blocks, { roomReply })
+    assert.deepEqual(segments.map(segment => segment.type), ['group', 'single', 'group'])
+    assert.equal(segments[1].block, answer)
+    assert.equal(segments[1].blockIndex, blocks.indexOf(answer))
+    const before = summarizeWork(segments[0].groupEntries)
+    const after = summarizeWork(segments[2].groupEntries)
+    assert.equal(before.total, 35)
+    assert.equal(after.total, 58)
+    assert.deepEqual(before.counts, { running: 0, completed: 32, failed: 3 })
+    assert.deepEqual(after.counts, { running: 0, completed: 47, failed: 11 })
+    assert.deepEqual(before.failures.map(entry => entry.block), first.slice(0, 3))
+    assert.deepEqual(after.failures.map(entry => entry.block), last.slice(0, 11))
+    assert.deepEqual(before.files.map(file => file.id), ['report'])
+    assert.deepEqual(after.files.map(file => file.id), ['updated-report'])
+  }
+})
+
+test('work summary counts actions, tracks concurrent calls and filters failures in original order', () => {
+  const read = tool('read', 'running')
+  read.toolRun.name = 'read_project_file'
+  read.toolRun.startedAt = 800
+  const command = tool('shell', 'failed')
+  command.toolRun.name = 'run_shell_command'
+  command.toolRun.endedAt = 3600
+  const web = { id: 'web', kind: 'web_fetch', result: { ok: false, url: 'https://example.test' } }
+  const blocks = [thinking('先检查文件', 'reason'), read, command, web, tool('edit')]
+  const entries = buildRenderSegments(blocks)[0].groupEntries
+  const summary = summarizeWork(entries)
+  assert.equal(summary.total, 4)
+  assert.equal(summary.current, read)
+  assert.equal(summary.startedAt, 800)
+  assert.equal(summary.endedAt, 3600)
+  assert.deepEqual(summary.counts, { running: 1, completed: 1, failed: 2 })
+  assert.deepEqual(summary.categories, { read: 1, edit: 1, search: 0, run: 1, web: 1, other: 0 })
+  assert.deepEqual(summary.visible.map(entry => entry.block), blocks)
+  assert.deepEqual(summary.failures.map(entry => entry.block), [command, web])
+  read.toolRun.status = 'completed'
+  assert.equal(summarizeWork(entries).current, undefined)
+})
+
+test('rich web results replace an adjacent empty wrapper without losing diagnostics', () => {
+  const call = tool('call')
+  call.toolRun.name = 'fetch_webpage'
+  const result = { id: 'fetch', kind: 'web_fetch', result: { ok: false, url: 'https://example.test' } }
+  const entries = buildRenderSegments([call, result])[0].groupEntries
+  const summary = summarizeWork(entries)
+  assert.equal(summary.total, 1)
+  assert.equal(summary.visible[0].block, result)
+  assert.equal(summary.counts.failed, 1)
+  call.toolRun.status = 'failed'
+  call.toolRun.progress.push({ stage: 'error', detail: 'Timeout' })
+  assert.deepEqual(summarizeWork(entries).visible, entries)
 })

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { normalizeAdditionalRoots } from '../../shared/workspace-folders.js'
 import type {
   FolderWorkspaceFileEntry,
   FolderWorkspaceFileKind,
@@ -242,6 +243,14 @@ export async function assertFolderWorkspaceRoot (rootPath: string): Promise<stri
     throw new Error(`Path is not a folder: ${resolvedRoot}`)
   }
   return resolvedRoot
+}
+
+/** A disconnected secondary folder must not invalidate the rest of the workspace. */
+export async function resolveAdditionalWorkspaceRoots (primary: string | null, roots: unknown): Promise<string[]> {
+  if (!primary) return []
+  const candidates = normalizeAdditionalRoots(primary, roots).filter(folder => path.isAbsolute(folder))
+  const checked = await Promise.allSettled(candidates.map(assertFolderWorkspaceRoot))
+  return normalizeAdditionalRoots(primary, checked.flatMap(result => result.status === 'fulfilled' ? [result.value] : []))
 }
 
 export async function listFolderWorkspaceFiles (rootPath: string): Promise<FolderWorkspaceListResult> {

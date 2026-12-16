@@ -5,6 +5,7 @@ import ExecutionDisclosure from './ExecutionDisclosure.vue'
 const props = defineProps<{
   block: Extract<ChatMessageBlock, { kind: 'web_fetch' }>
 }>()
+const expanded = defineModel<boolean>('expanded', { default: false })
 
 function getDisplayUrl (): string {
   return props.block.result.final_url || props.block.result.url
@@ -32,11 +33,12 @@ function getQuoteSnippets (): string[] {
 
 <template>
   <ExecutionDisclosure
+    v-model:expanded="expanded"
+    :icon="props.block.result.ok ? 'globe' : 'alert'"
     :title="props.block.result.ok ? $t('chatUi.webReference') : $t('chatUi.webFetchFailed')"
-    :meta="props.block.result.status ? `${props.block.result.status}` : $t('chatUi.error')"
+    :meta="props.block.result.status ? `${props.block.result.status}` : ''"
     :detail="props.block.result.title || getHostLabel()"
     :status="props.block.result.ok ? 'completed' : 'failed'"
-    :default-expanded="!props.block.result.ok"
   >
     <div class="web-fetch-topline">
       <span v-if="props.block.query" class="web-fetch-query">{{ props.block.query }}</span>

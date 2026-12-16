@@ -20,13 +20,14 @@ const SETTINGS_PANES = {
 
 /** All native probes belong to startup or an explicit user authorization request. */
 export function createComputerUsePermissionService (host: PermissionHost) {
-  const appPath = host.platform === 'darwin' && /\.app\/Contents\/MacOS\/[^/]+$/.test(host.executablePath)
+  const appBundlePath = host.platform === 'darwin' && path.posix.isAbsolute(host.executablePath) &&
+    /\.app\/Contents\/MacOS\/[^/]+$/.test(host.executablePath)
     ? path.posix.dirname(path.posix.dirname(path.posix.dirname(host.executablePath)))
-    : host.executablePath
+    : null
   const unavailable: ComputerUsePermissionStatus = {
     platform: host.platform,
     isPackaged: host.isPackaged,
-    appPath,
+    appPath: appBundlePath ?? host.executablePath,
     screen: 'unknown',
     accessibility: false,
     granted: false
@@ -78,11 +79,11 @@ export function createComputerUsePermissionService (host: PermissionHost) {
       }
       const pane = target ?? (status.screen !== 'granted' ? 'screen' : 'accessibility')
       await host.openExternal(SETTINGS_PANES[pane])
-      // Keep startup-only semantics. A prompt/source list is not proof of access.
-      return { granted: status.granted }
+      // A prompt/source list is not proof of access. Only a probe can update this.
+      return { granted: snapshot.get().granted }
     }).finally(() => { pendingRequest = null })
     return pendingRequest
   }
 
-  return { initialize: snapshot.initialize, get: snapshot.get, request }
+  return { ...snapshot, appBundlePath, request }
 }

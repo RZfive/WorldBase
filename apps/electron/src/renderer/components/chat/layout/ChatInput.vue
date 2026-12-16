@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder, LockKeyhole,
+  ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder,
   Monitor, MonitorCheck, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
 } from '@lucide/vue'
 import Popover from '../../ui/popover/Popover.vue'
@@ -78,6 +78,9 @@ const props = defineProps<{
   workspaceVisible: boolean
   authMode: AIExecutionAuthMode
   computerUseEnabled?: boolean
+  computerUsePendingGrant?: boolean
+  computerUseRunning?: boolean
+  computerUseInBackground?: boolean
   /** null until the first macOS permission query lands; false gates the toggle. */
   computerUsePermissionGranted?: boolean | null
   availableSkills?: Array<{ id: string; name: string }>
@@ -154,7 +157,7 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
+const composerExpanded = computed(() => props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
   || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
   || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
@@ -305,7 +308,16 @@ function selectAuthMode(mode: AIExecutionAuthMode) {
   nextTick(handleFocusComposerRequest)
 }
 
-const needsComputerPermission = computed(() => !props.computerUseEnabled && props.computerUsePermissionGranted === false)
+const needsComputerPermission = computed(() => !props.computerUseEnabled &&
+  (props.computerUsePermissionGranted === false || props.computerUsePermissionGranted === null))
+const computerUseStatus = computed(() => {
+  if (props.computerUseEnabled) return t(props.isLoading && !props.computerUseRunning
+    ? 'computerPermissions.next' : 'computerPermissions.on')
+  if (props.computerUsePendingGrant) return t('computerPermissions.inactive')
+  if (props.computerUsePermissionGranted === undefined) return ''
+  if (props.computerUsePermissionGranted === null) return t('computerPermissions.check')
+  return t(props.computerUsePermissionGranted ? 'computerPermissions.allowed' : 'computerPermissions.needed')
+})
 const computerUseHint = computed(() => t(needsComputerPermission.value ? 'chatUi.requestComputerPermission'
   : props.computerUseEnabled ? 'chatUi.disableComputerUse' : 'chatUi.enableComputerUse'))
 const LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD = 2000
@@ -1235,14 +1247,17 @@ onUnmounted(() => {
           </Popover>
 
           <slot name="execution-controls">
-            <UiButton v-if="!props.onlineGroupMode" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
-              type="button" :aria-pressed="!!props.computerUseEnabled" :aria-label="t('chatUi.computerUseAction')"
+            <UiButton v-if="!props.onlineGroupMode && !props.computerUseInBackground" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
+              type="button" :class="{ 'needs-access': needsComputerPermission }"
+              :aria-pressed="needsComputerPermission ? undefined : !!props.computerUseEnabled"
+              :aria-haspopup="needsComputerPermission ? 'dialog' : undefined"
+              :aria-label="[t('chatUi.computerUseAction'), computerUseStatus].filter(Boolean).join(' · ')"
               :aria-description="computerUseHint" :title="computerUseHint"
               @mousedown.prevent @click="emit('toggleComputerUse')">
               <MonitorCheck v-if="props.computerUseEnabled" aria-hidden="true" />
               <Monitor v-else aria-hidden="true" />
               <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
-              <LockKeyhole v-if="needsComputerPermission" class="permission-lock" aria-hidden="true" />
+              <span v-if="computerUseStatus" class="computer-use-status">{{ computerUseStatus }}</span>
             </UiButton>
             <Popover v-if="!isGroupChat" v-model:open="authPickerOpen">
               <PopoverTrigger as-child>
@@ -1873,7 +1888,22 @@ onUnmounted(() => {
 }
 
 .input-actions .state-pill svg { width: 16px; height: 16px; }
-.input-actions .state-pill .permission-lock { width: 12px; height: 12px; }
+.computer-use-status {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.input-actions .computer-use-btn.needs-access {
+  color: var(--app-warning);
+  background-color: var(--app-warning-soft);
+}
+.input-actions .computer-use-btn.needs-access:hover {
+  color: var(--app-warning);
+  background-color: color-mix(in srgb, var(--app-warning) 21%, transparent);
+}
+.computer-use-btn:not(.needs-access, [aria-pressed=true]) .computer-use-status {
+  color: var(--ui-online-badge-text);
+}
 .auth-mode-btn { margin-left: auto; min-width: 0; flex-shrink: 1; }
 .auth-mode-label { overflow: hidden; text-overflow: ellipsis; }
 .input-actions .state-pill .auth-mode-chevron { width: 13px; height: 13px; }
@@ -1946,11 +1976,11 @@ onUnmounted(() => {
 }
 
 @container composer-tools (max-width: 280px) {
-  .tool-separator, .skill-count, .permission-lock { display: none; }
+  .tool-separator, .skill-count { display: none; }
   .input-actions .state-pill { padding-inline: 7px; }
 }
 
-@container composer-tools (max-width: 190px) {
+@container composer-tools (max-width: 225px) {
   .auth-mode-label { display: none; }
   .input-actions .state-pill { padding-inline: 5px; }
 }

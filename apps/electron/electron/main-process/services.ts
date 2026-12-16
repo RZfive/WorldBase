@@ -7,6 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import type { AIEngineServices } from '../../src/main/ai-host/engine-contracts.js'
 import type { ChatMessage } from '../../src/main/ai-harness/contracts.js'
 import { RustHarnessEngine } from '../../src/main/ai-harness/rust-harness-engine.js'
+import { computerToolApproval } from '../../src/main/ai-harness/computer-use-presentation.js'
 import { createHostCapabilityRegistry } from '../../src/main/ai-harness/host-capability-registry.js'
 import { ProjectFS } from '../../src/main/project-fs/project-fs.js'
 import { ProjectPackageService } from '../../src/main/project-fs/project-package-service.js'
@@ -54,6 +55,7 @@ import { controlDesktopBot, desktopTaskRows } from './task-link.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
 import { assertFolderWorkspaceRoot } from '../../src/main/folder-workspace/folder-workspace-fs.js'
+import { workspaceFileLocation } from '../../src/shared/workspace-folders.js'
 import { applyActiveProviderToAiEngine, notifyAgentWorkspaceChanged, refreshProviderReasoningMetadata, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selected-execution-engine.js'
 
@@ -1375,14 +1377,15 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || request.signal?.aborted) return false
   const session = activeChatSessions.get(request.sessionId)
   if (session && (session.senderId !== win.webContents.id || session.conversationId !== request.conversationId)) return false
+  const computerApproval = computerToolApproval(request.toolName, request.argsSummary)
   return await waitForToolAuthorization({
     win,
     request: {
       requestId: request.requestId,
       conversationId: request.conversationId,
       sessionId: request.sessionId,
-      title: t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
-      detail: request.argsSummary,
+      title: computerApproval?.title ?? t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
+      detail: computerApproval?.detail ?? request.argsSummary,
       reviewStatus: request.reviewStatus
     },
     signal: request.signal,
@@ -1397,7 +1400,8 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
         if (bot?.scheduleTaskId) {
           // Keep arguments on the in-app approval card, off the lock screen.
           try {
-            showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), request.toolName, () => {
+            const label = computerApproval ? t('chatUi.botActions.' + request.toolName) : request.toolName
+            showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), label, () => {
               if (!pending()) return
               focusMainWindow(win)
               const report = mainState.scheduledTaskService?.listAllReports()
@@ -1656,15 +1660,16 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
       }
       if (name === 'write_workspace_file' || name === 'edit_workspace_file' || name === 'patch_workspace_file' || name === 'delete_workspace_file') {
         const record = result && typeof result === 'object' ? result as Record<string, unknown> : {}
-        const rootPath = typeof context.workspaceRoot === 'string' ? context.workspaceRoot.trim() : ''
-        const filePath = typeof record.file_path === 'string' ? record.file_path.trim() : ''
-        if (rootPath && filePath) {
+        const primary = context.workspaceRoot?.trim()
+        const written = typeof record.file_path === 'string' ? record.file_path.trim() : ''
+        if (primary && written) {
+          const location = workspaceFileLocation(primary, context.additionalWorkspaceRoots || [], path.resolve(primary, written))
+          if (!location) return
           broadcastToAppWindows('folderWorkspace:changed', {
             action: name === 'write_workspace_file'
               ? (record.overwritten === true ? 'updated' : 'created')
               : name === 'delete_workspace_file' ? 'deleted' : 'updated',
-            rootPath,
-            filePath
+            ...location
           })
         }
         return

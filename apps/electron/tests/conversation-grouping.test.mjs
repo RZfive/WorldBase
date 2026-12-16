@@ -3,9 +3,12 @@ import test from 'node:test'
 import { computed, ref } from 'vue'
 import './register-ts-hooks.mjs'
 import {
+  buildConversationProjectGroups,
   resolveTimeBucket,
+  useConversationProjectGroupNames,
   useConversationSidebarGrouping
 } from '../src/renderer/components/chat/layout/useConversationSidebarGrouping.ts'
+import { normalizeAdditionalRoots, workspaceFileLocation } from '../src/shared/workspace-folders.ts'
 
 const NOW = new Date('2026-10-15T12:00:00')
 
@@ -35,6 +38,7 @@ test('resolveTimeBucket splits local calendar days', () => {
 
 function groupingFixture (items, projects = [], pinnedIds = []) {
   const searchQuery = ref('')
+  const projectGroupNames = ref({})
   const labels = {
     today: '今天', yesterday: '昨天', last7Days: '近 7 天', last30Days: '近 30 天',
     older: '更早', ungrouped: '未分组', deletedProjects: '已删除项目'
@@ -47,9 +51,10 @@ function groupingFixture (items, projects = [], pinnedIds = []) {
     folderEntries: computed(() => []),
     pinnedIds: ref(pinnedIds),
     projects: ref(projects),
+    projectGroupNames,
     labels
   })
-  return { ...composable, searchQuery }
+  return { ...composable, searchQuery, projectGroupNames }
 }
 
 test('time mode buckets non-empty groups in calendar order', t => {
@@ -88,6 +93,75 @@ test('project groups order by most recent activity', () => {
   grouping.setGroupingMode('project')
   const groups = grouping.groupedEntries.value.filter(entry => entry.kind === 'group')
   assert.deepEqual(groups.map(group => group.groupId), ['proj:p2', 'proj:p1'])
+})
+
+function persistedGroups (t) {
+  const original = globalThis.window
+  const storage = new Map()
+  globalThis.window = { localStorage: {
+    getItem: key => storage.get(key),
+    setItem: (key, value) => storage.set(key, value)
+  } }
+  t.after(() => { globalThis.window = original })
+  const projects = ref([{ id: 'app', name: 'App' }, { id: 'unused', name: 'Unused' }])
+  const labels = { ungrouped: 'Ungrouped', deletedProjects: 'Removed' }
+  function load () {
+    const catalog = useConversationProjectGroupNames(projects)
+    const groups = items => buildConversationProjectGroups(items, projects.value, labels, catalog.projectGroupNames.value)
+    return { ...catalog, groups, projects }
+  }
+  return load
+}
+
+test('the last chat can be deleted without deleting the workspace, even across restarts', t => {
+  const load = persistedGroups(t)
+  const catalog = load()
+  const chat = item('a', { workspaceRootPath: '/dev/web', workspaceRootName: 'Website' })
+  catalog.rememberProjectGroups([chat, item('b', { projectId: 'app' })])
+  catalog.rememberProjectGroups([])
+  const restarted = load()
+  assert.deepEqual(restarted.groups([]).map(group => [group.groupId, group.label, group.items]), [
+    ['proj:app', 'App', []], ['ws:/dev/web', 'Website', []]
+  ])
+  restarted.setProjectGroupName('ws:/dev/web', 'Website & API')
+  assert.equal(load().groups([chat]).find(group => group.groupId === 'ws:/dev/web').label, 'Website & API')
+  restarted.setProjectGroupName('ws:/dev/web', null)
+  restarted.setProjectGroupName('proj:app', null)
+  const removed = load()
+  removed.rememberProjectGroups([chat])
+  assert.deepEqual(removed.groups([]), [])
+  assert.deepEqual(removed.groups([chat]).map(group => [group.groupId, group.items]), [['ungrouped', [chat]]])
+})
+
+test('workspace folders are shared by primary root and survive registration without duplicating groups', t => {
+  const load = persistedGroups(t)
+  const catalog = load()
+  catalog.rememberProjectGroups([item('old', { workspaceRootPath: '/web' })])
+  catalog.setWorkspaceFolders('/web', ['/web/', '/api', '/app', '/api/', 'relative', '', null])
+  const restored = load()
+  assert.deepEqual(restored.workspaceFolders.value['ws:/web'], ['/api', '/app'])
+  assert.deepEqual(restored.additionalRootsFor('/api'), [])
+  restored.projects.value = [{ id: 'custom', name: 'Client', rootPath: '/web' }]
+  assert.deepEqual(restored.groups([]).map(group => group.groupId), ['proj:custom'])
+  assert.deepEqual(restored.workspaceFolders.value['proj:custom'], ['/api', '/app'])
+  restored.setWorkspaceFolders('/web', ['/app'])
+  assert.deepEqual(load().additionalRootsFor('/web'), ['/app'])
+  restored.setProjectGroupName('proj:custom', null)
+  const removed = load()
+  assert.deepEqual(removed.additionalRootsFor('/web'), [])
+  assert.deepEqual(removed.groups([]), [])
+})
+
+test('file links resolve inside the selected folder, with boundary checks and Windows path handling', () => {
+  assert.deepEqual(normalizeAdditionalRoots('C:\\Client', ['c:/client/', 'D:\\Api', 'D:/api/', 'x']), ['D:\\Api'])
+  assert.deepEqual(workspaceFileLocation('C:\\Client', ['D:\\Api'], 'D:/api/src/File.ts'), {
+    rootPath: 'D:\\Api', filePath: 'src/File.ts'
+  })
+  assert.deepEqual(workspaceFileLocation('/work', ['/work/api'], '/work/api/src/index.ts'), {
+    rootPath: '/work/api', filePath: 'src/index.ts'
+  })
+  assert.equal(workspaceFileLocation('/web', ['/api'], '/api-backup/test.ts'), undefined)
+  assert.equal(workspaceFileLocation('/web', ['/api'], '/api/../secret.ts'), undefined)
 })
 
 test('search flattens every mode into matched rows', () => {
@@ -162,6 +236,66 @@ test('registered folder projects capture conversations by workspace root path', 
   const proj = groups.find(group => group.groupId === 'proj:cproj_x')
   assert.deepEqual(proj.items.map(item => item.id), ['assigned', 'attached'])
   assert.deepEqual(groups.at(-1).items, [])
+})
+
+test('project group name changes update labels without changing group identity or membership', () => {
+  const projects = [
+    { id: 'managed', name: 'Managed project' },
+    { id: 'cproj_folder', name: 'Registered folder', rootPath: '/dev/folder' }
+  ]
+  const grouping = groupingFixture([
+    item('managed-chat', { projectId: 'managed' }),
+    item('registered-chat', { workspaceRootPath: '/dev/folder' }),
+    item('workspace-chat', { workspaceRootPath: '/dev/workspace', workspaceRootName: 'Workspace' })
+  ], projects)
+  grouping.setGroupingMode('project')
+  grouping.toggleGroupCollapsed('proj:cproj_folder')
+  grouping.projectGroupNames.value = {
+    'proj:managed': 'Managed alias',
+    'proj:cproj_folder': 'Folder alias',
+    'ws:/dev/workspace': 'Workspace alias'
+  }
+
+  assert.deepEqual(grouping.groupedEntries.value.map(group => [group.groupId, group.label, group.items.map(item => item.id)]), [
+    ['proj:managed', 'Managed alias', ['managed-chat']],
+    ['proj:cproj_folder', 'Folder alias', ['registered-chat']],
+    ['ws:/dev/workspace', 'Workspace alias', ['workspace-chat']]
+  ])
+  assert.equal(grouping.groupedEntries.value.find(group => group.groupId === 'proj:cproj_folder').collapsed, true)
+})
+
+test('removing project groups keeps their conversations in Ungrouped without recreating folder groups', () => {
+  const projects = [
+    { id: 'managed', name: 'Managed project' },
+    { id: 'cproj_folder', name: 'Registered folder', rootPath: '/dev/folder' },
+    { id: 'cproj_empty', name: 'Empty folder', rootPath: '/dev/empty' }
+  ]
+  const grouping = groupingFixture([
+    item('managed-chat', { projectId: 'managed' }),
+    item('registered-chat', { projectId: 'cproj_folder', workspaceRootPath: '/dev/folder' }),
+    item('attached-chat', { workspaceRootPath: '/dev/folder' }),
+    item('workspace-chat', { workspaceRootPath: '/dev/workspace' }),
+    item('other-chat', { workspaceRootPath: '/dev/other' }),
+    item('deleted-chat', { projectId: 'missing' })
+  ], projects)
+  grouping.setGroupingMode('project')
+  grouping.projectGroupNames.value = {
+    'proj:managed': null,
+    'proj:cproj_folder': null,
+    'proj:cproj_empty': null,
+    'ws:/dev/workspace': null
+  }
+
+  const groups = grouping.groupedEntries.value
+  assert.deepEqual(groups.map(group => group.groupId), ['ws:/dev/other', 'ungrouped', 'deleted'])
+  const ungrouped = groups.find(group => group.groupId === 'ungrouped').items
+  assert.deepEqual(ungrouped.map(item => item.id).sort(), ['attached-chat', 'managed-chat', 'registered-chat', 'workspace-chat'])
+  assert.equal(ungrouped.find(item => item.id === 'registered-chat').projectId, 'cproj_folder')
+  assert.equal(ungrouped.find(item => item.id === 'workspace-chat').workspaceRootPath, '/dev/workspace')
+
+  grouping.projectGroupNames.value = {}
+  assert.ok(grouping.groupedEntries.value.some(group => group.groupId === 'proj:cproj_folder'))
+  assert.ok(grouping.groupedEntries.value.some(group => group.groupId === 'ws:/dev/workspace'))
 })
 
 test('mode persists and folder mode passes entries through', t => {

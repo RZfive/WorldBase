@@ -1094,7 +1094,20 @@ fn chat_set_workspace_root(hub: &Arc<Hub>, params: Value) -> Result<Value, Error
             if let Some(approval) = &run.approval {
                 approval.invalidate_pending();
             }
-            run.context.workspace_root = Some(canonical_str.clone());
+            // Focusing a selected repository keeps its peers available. A new
+            // binding outside that selection must not inherit the old scope.
+            if run.context.workspace_root.as_ref() != Some(&canonical_str) {
+                let roots = &mut run.context.additional_workspace_roots;
+                if let Some(index) = roots.iter().position(|root| root == &canonical_str) {
+                    roots.remove(index);
+                    if let Some(previous) = run.context.workspace_root.take() {
+                        roots.insert(0, previous);
+                    }
+                } else {
+                    roots.clear();
+                }
+                run.context.workspace_root = Some(canonical_str.clone());
+            }
             updated += 1;
         }
     }
@@ -1174,13 +1187,8 @@ fn run_call_state_for_token(
             run.abort.clone(),
         )
     };
-    let folder_workspace = context
-        .workspace_root
-        .as_deref()
-        .filter(|root| !root.trim().is_empty())
-        .map(PathBuf::from);
     let mut services = hub.services_for_run(
-        folder_workspace,
+        worldbase_tools::FolderWorkspace::from_context(&context),
         context.target_project_id.clone(),
         context.allowed_mcp_server_ids.clone(),
     );
@@ -1320,23 +1328,6 @@ fn tool_policy_for(
     tool.permission().to_string()
 }
 
-fn approved_root_for_tool(
-    services: &worldbase_tools::ToolServices,
-    args: &Value,
-) -> Option<PathBuf> {
-    services.folder_workspace.clone().or_else(|| {
-        let project_id = args
-            .get("project_id")
-            .or_else(|| args.get("project"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| services.target_project_id.clone());
-        project_id.and_then(|id| services.projects.project_root(&id).ok())
-    })
-}
-
 fn record_application_call(
     hub: &Hub,
     app_call: Option<&AppCallIdentity>,
@@ -1398,6 +1389,14 @@ async fn tool_call(
     // "missing parameter" tool errors.
     let name = non_empty_string_alias(&params, &["name", "tool", "toolName", "tool_name"])?
         .ok_or_else(|| params_err("missing name"))?;
+    // Direct calls (including application.invoke) resolve native tools from
+    // platform capabilities, outside the chat's opt-in and live plan guards.
+    if worldbase_tools::computer_use::is_computer_tool(name) {
+        return Err(application_error(
+            error_code::CAPABILITY_NOT_ACTIVE,
+            format!("{name} is only available inside a chat with Computer Use enabled"),
+        ));
+    }
     let raw_args = ["args", "arguments", "input", "parameters"]
         .into_iter()
         .find_map(|key| params.get(key).filter(|value| !value.is_null()))
@@ -1486,7 +1485,7 @@ async fn tool_call(
             )
         };
 
-    let approved_root = approved_root_for_tool(&services, &args);
+    let approved_root = crate::permissions::approved_root_for_tool(&services, name, &args);
     let allowed = crate::permissions::check_with_risk(
         hub,
         &permission_stream,

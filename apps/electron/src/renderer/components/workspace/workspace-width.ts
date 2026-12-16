@@ -2,6 +2,7 @@ import type { WorkspaceTabDefinition } from './tab-registry'
 
 export const MIN_CHAT_MAIN_WIDTH = 360
 export const MIN_WORKSPACE_WIDTH = 300
+export const DEFAULT_WORKSPACE_WIDTH = 480
 export const MAX_WORKSPACE_WIDTH = 7680
 
 type WidthDefinition = Pick<WorkspaceTabDefinition, 'minWidth' | 'maxWidth' | 'defaultWidth'>
@@ -16,7 +17,7 @@ export function workspaceWidths (
 ) {
   const minimum = compact ? 260 : (definition?.minWidth ?? MIN_WORKSPACE_WIDTH)
   const maximum = definition?.maxWidth ?? MAX_WORKSPACE_WIDTH
-  const fallback = compact ? 360 : (definition?.defaultWidth ?? minimum)
+  const fallback = compact ? 360 : (definition?.defaultWidth ?? DEFAULT_WORKSPACE_WIDTH)
   const preferred = Math.min(maximum, Math.max(minimum,
     Number.isFinite(requested) && requested > 0 ? Math.round(requested) : fallback))
   // The host excludes the dock and conversation list. Before mount and while

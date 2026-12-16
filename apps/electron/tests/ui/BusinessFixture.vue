@@ -73,6 +73,8 @@ const snapshot: DailySuggestionSnapshot = {
   weekTheme: 'automation', lastGeneration: null, generating: false, providerMissing: false
 };
 import ConversationSidebar from '../../src/renderer/components/chat/layout/ConversationSidebar.vue';
+import WorkspaceFoldersDialog from '../../src/renderer/components/chat/layout/WorkspaceFoldersDialog.vue';
+import { useConversationProjectGroupNames } from '../../src/renderer/components/chat/layout/useConversationSidebarGrouping';
 import ConversationSidebarItemCard from '../../src/renderer/components/chat/layout/ConversationSidebarItemCard.vue';
 import ChatHeader from '../../src/renderer/components/chat/layout/ChatHeader.vue';
 import GroupMembersPanel from '../../src/renderer/components/chat/layout/GroupMembersPanel.vue';
@@ -170,13 +172,23 @@ const search = ref('');
 const events = ref({pin:0,delete:0,send:0,stop:0});
 const sidebarItem = {id:'ui-conversation',title:'你好',subtitle:'',searchText:'',icon:'',isActive:true,isStreaming:false,pendingAuthCount:0,unreadCount:0};
 const sidebarProject = { id: 'ui-project', name: 'Sidebar project' };
-const sidebarItems = Array.from({ length: 60 }, (_, index) => ({
+const sidebarItems = ref(Array.from({ length: 60 }, (_, index) => ({
   ...sidebarItem,
   id: `ui-conversation-${index}`,
   title: `Conversation ${index + 1}`,
   isActive: index === 0,
   projectId: index === 0 ? sidebarProject.id : undefined,
-}));
+  workspaceRootPath: index === 1 ? '/tmp/frontend' : undefined,
+})));
+const { projectGroupNames, setProjectGroupName, workspaceFolders, setWorkspaceFolders, rememberProjectGroups } = useConversationProjectGroupNames(ref([sidebarProject]));
+rememberProjectGroups(sidebarItems.value);
+const workspaceDraft = ref<{ groupId: string; name: string; rootPath: string }>();
+function saveWorkspaceDraft(name: string, folders: string[]) {
+  if (!workspaceDraft.value) return;
+  setProjectGroupName(workspaceDraft.value.groupId, name);
+  setWorkspaceFolders(workspaceDraft.value.rootPath, folders);
+  workspaceDraft.value = undefined;
+}
 const outlineQuestions = Array.from({ length: 8 }, (_, index) => ({
   key: `outline-${index}`,
   messageIndex: index,
@@ -197,6 +209,76 @@ const reportMessages = ref<ChatMessage[]>([{
 }]);
 const reportLoading = ref(true);
 const openedReportFile = ref('');
+function toolActivity () {
+  const start = Date.now() - 13000
+  const blocks: ChatMessageBlock[] = []
+  const calls = [
+    ['patch_project_file', 'app/globals.css · 1 patches'],
+    ['select_work_mode', ''],
+    ['read_workspace_file', 'app/components/disk-controls.tsx:19'],
+    ['run_shell_command', 'pnpm run build --filter dashboard --reporter append-only'],
+    ['read_project_file', 'app/layout.tsx:1'],
+    ['manage_todo_list', '']
+  ]
+  calls.forEach(([name, summary], index) => {
+    if (index) blocks.push({ id: 'gap-' + index, kind: 'content', content: '\n\n' })
+    const id = 'call-' + index
+    const startedAt = start + index * 2000
+    blocks.push({ id, kind: 'tool', toolRun: {
+      id, name, summary, startedAt, endedAt: index === 3 ? undefined : startedAt + 1050,
+      status: index === 3 ? 'running' : 'completed', progress: []
+    } })
+  })
+  reportMessages.value = [{ id: 'activity-message', role: 'assistant', content: '', blocks }]
+  reportLoading.value = true
+}
+function failToolActivity () {
+  const message = reportMessages.value[0]
+  const command = message.blocks?.find(block => block.id === 'call-3')
+  if (command?.kind !== 'tool') throw new Error('Missing tool fixture')
+  command.toolRun.status = 'failed'
+  command.toolRun.endedAt = Date.now()
+  command.toolRun.progress.push({ stage: 'error', detail: 'Build failed\nCannot find module @app/dashboard' })
+}
+function mixedToolActivity () {
+  const blocks: ChatMessageBlock[] = []
+  const note = '补丁插错了位置，我重写这个文件。'
+  const answer = '## 任务小结\n\n已更新打印页面和样式。'
+  let time = Date.now() - 930000
+  function calls (name: string, count: number, failures = 0) {
+    for (let i = 0; i < count; i++) {
+      const id = 'mixed-call-' + blocks.length
+      blocks.push({ id, kind: 'tool', toolRun: {
+        id, name, status: i < failures ? 'failed' : 'completed', startedAt: time, endedAt: time + 10000,
+        progress: i < failures ? [{ stage: 'error', detail: 'Build failed' }] : [],
+      } })
+      time += 10000
+    }
+  }
+  function preview (name: string, added: number) {
+    blocks.push({ id: 'file-' + blocks.length, kind: 'file_preview', filePath: '/src/app/print/' + name,
+      lineCount: 120, added, removed: 1, active: false })
+  }
+  calls('read_project_file', 13)
+  blocks.push({ id: 'todo', kind: 'todo', items: [] })
+  calls('run_shell_command', 11, 2)
+  calls('write_project_file', 2)
+  preview('print.css', 12)
+  blocks.push({ id: 'thought', kind: 'thinking', text: '检查页面。', startedAt: time - 1000, endedAt: time })
+  preview('page.tsx', 7)
+  calls('write_project_file', 1)
+  preview('page.tsx', 3)
+  calls('run_shell_command', 8, 1)
+  blocks.push({ id: 'note', kind: 'content', content: note })
+  calls('write_project_file', 1)
+  preview('print.css', 16)
+  calls('run_shell_command', 32, 11)
+  calls('web_search', 20)
+  calls('manage_todo_list', 5)
+  blocks.push({ id: 'answer', kind: 'content', content: answer })
+  reportMessages.value = [{ id: 'mixed-activity', role: 'assistant', content: note + '\n\n' + answer, blocks }]
+  reportLoading.value = false
+}
 const groupMessages=ref<ChatMessage[]>([
  ...Array.from({length:8},(_,index)=>({role:'assistant',speakerKind:'agent' as const,id:`history-${index}`,content:'历史 Agent 消息，用于验证滚动定位。'.repeat(8)})),
  {role:'assistant',id:'online:remote',speakerKind:'human',speakerName:'远端成员',content:'真人消息气泡',online:{groupId:'ui-group',messageId:'remote',senderPeerId:'peer-ui',selfPeerId:'ui-self',reactions:[{peerId:'peer-ui',name:'远端成员',emoji:'👍',active:true}],receipts:[]},blocks:[{id:'remote-content',kind:'content',content:'真人消息气泡'},{id:'remote-image',kind:'online_group_attachment',groupId:'ui-group',attachment:{id:'image-ui',name:'preview.svg',mimeType:'image/svg+xml',size:100,sha256:'',sourcePeerId:'peer-ui'}}]},
@@ -256,6 +338,7 @@ onMounted(() => {
         reportLoading.value = false;
       },
       openedReportFile: () => openedReportFile.value,
+      toolActivity, failToolActivity, mixedToolActivity,
       longTextMessages:()=>{
         groupMessages.value.push(...(['assistant','user'] as const).map((role,index)=>({role,id:`long-text-${index}`,content:'https://github.com/RZfive/WorldBase/pull/115 小窗口中的多行消息测试。'.repeat(4),speakerKind:'human' as const,speakerName:'测试成员',
           online:{groupId:'ui-group',messageId:`long-text-${index}`,senderPeerId:role==='user'?'ui-self':'peer-text',receipts:[]}})));
@@ -390,7 +473,14 @@ onMounted(() => {
       @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
   <div v-else-if="polishPage === 'sidebar-group'" class="polish-sidebar" style="width:280px"><ConversationSidebarItemCard :item="{...sidebarItem,id:'fixture-group',title:'来聊天了',groupType:'online',humanCount:5,agentCount:4,subtitle:'5 位真人 · 4 个 Agent'}" variant="group" /></div>
-  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>
+  <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar">
+    <ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event"
+      :workspace-folders="workspaceFolders" :project-group-names="projectGroupNames" @update-project-group-name="setProjectGroupName"
+      @edit-workspace="(groupId, name, rootPath) => workspaceDraft = { groupId, name, rootPath }"
+      @delete-conversation="id => sidebarItems = sidebarItems.filter(item => item.id !== id)" />
+    <WorkspaceFoldersDialog v-if="workspaceDraft" :name="workspaceDraft.name" :root-path="workspaceDraft.rootPath"
+      :additional-roots="workspaceFolders[workspaceDraft.groupId] || []" @save="saveWorkspaceDraft" @close="workspaceDraft = undefined" />
+  </div>
   <PluginWorkbench v-else-if="polishPage === 'studio'" :plugin-id="creativeCanvasManifest.id">
     <template #workspace-tools>
       <UiButton variant="secondary" size="sm" class="test-canvas-workspace" :aria-expanded="studioWorkspaceOpen" @click="studioWorkspaceOpen = !studioWorkspaceOpen">

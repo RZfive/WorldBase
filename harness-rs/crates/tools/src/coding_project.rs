@@ -67,7 +67,8 @@ impl Tool for CodingProjectTool {
                     "items": { "type": "string" },
                     "description": "Project-relative changed files for context."
                 },
-                "file_path": { "type": "string", "description": "Project-relative file for imports." },
+                "dir_path": { "type": "string", "description": "Optional absolute path of a selected folder to index. Defaults to the primary folder." },
+                "file_path": { "type": "string", "description": "File for imports, relative to the project or absolute in a selected folder." },
                 "name": { "type": "string", "description": "Symbol name for symbols/rename." },
                 "kind": {
                     "type": "string",
@@ -95,7 +96,23 @@ impl Tool for CodingProjectTool {
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let workspace = resolve_coding_workspace(&input, services)?;
         let operation = require_str(&input, "operation")?.trim().to_string();
-        let root = workspace.root;
+        let mut root = workspace.root;
+        if let Some(folders) = services
+            .folder_workspace
+            .as_ref()
+            .filter(|_| workspace.project_id.is_none())
+        {
+            let requested = input
+                .get("dir_path")
+                .or_else(|| input.get("file_path"))
+                .or_else(|| input.get("files")?.as_array()?.first())
+                .and_then(Value::as_str)
+                .map(Path::new)
+                .filter(|path| path.is_absolute());
+            if let Some(path) = requested {
+                root = folders.resolve(path)?.0.to_owned();
+            }
+        }
         let sources = collect_sources(&root).await?;
         let index = ProjectIndex::from_sources(sources)?;
         let parse_errors = index
@@ -115,7 +132,7 @@ impl Tool for CodingProjectTool {
                     .filter_map(Value::as_str)
                     .map(str::trim)
                     .filter(|file| !file.is_empty())
-                    .map(PathBuf::from)
+                    .map(|path| root.join(path))
                     .collect::<Vec<_>>();
                 let hops = input
                     .get("max_hops")
@@ -161,7 +178,8 @@ impl Tool for CodingProjectTool {
             }
             "imports" => {
                 let file_path = require_str(&input, "file_path")?.trim();
-                let file = normalize_project_path(&root, file_path)?;
+                let file =
+                    normalize_project_path(&root, file_path, workspace.project_id.is_some())?;
                 Ok(json!({
                     "operation": "imports",
                     "file": file_path,
@@ -284,9 +302,12 @@ fn parse_kind(value: Option<&Value>) -> Result<Option<SymbolKind>> {
     Ok(Some(value.parse::<SymbolKind>()?))
 }
 
-fn normalize_project_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    let path = Path::new(relative);
-    anyhow::ensure!(!path.is_absolute(), "file_path must be project-relative");
+fn normalize_project_path(root: &Path, requested: &str, managed: bool) -> Result<PathBuf> {
+    let path = Path::new(requested);
+    anyhow::ensure!(
+        !managed || !path.is_absolute(),
+        "file_path must be project-relative"
+    );
     let normalized = root.join(path);
     let normalized = normalized.canonicalize().unwrap_or_else(|_| normalized);
     anyhow::ensure!(

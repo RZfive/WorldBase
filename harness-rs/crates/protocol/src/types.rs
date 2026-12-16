@@ -341,6 +341,9 @@ pub struct ChatRunContext {
     /// project tools continue resolving `project_id` in the app project's root.
     #[serde(default)]
     pub workspace_root: Option<String>,
+    /// Additional selected folders. Relative tool paths still use workspace_root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_workspace_roots: Vec<String>,
     #[serde(default)]
     pub target_project_id: Option<String>,
     /// Restricts this run to the Electron MCP server IDs explicitly selected

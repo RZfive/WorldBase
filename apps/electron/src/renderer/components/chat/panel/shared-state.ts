@@ -1,4 +1,4 @@
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { loadCodingState } from './coding-status-storage'
 import type { CodingDiffState, CodingStatus } from '../../../../shared/coding-status-types.js'
@@ -76,8 +76,11 @@ export const sharedChatPanelState = {
   showSkillPicker: ref(false),
   planModeActive: ref(false),
   computerUseEnabled: ref(false),
-  // Shared macOS TCC startup snapshot. Changes take effect on app restart.
-  computerUsePermissionGranted: computerUsePermissions.granted,
+  activeComputerUseConversationId: ref<string | null>(null),
+  computerUsePermissionGranted: computed(() => {
+    const status = computerUsePermissions.status.value
+    return status && status.platform !== 'darwin' ? undefined : computerUsePermissions.granted.value
+  }),
   syncingProviderOptions: ref(false),
   // Workspace panel state (tabs, widths, folder/document bindings) lives in
   // components/workspace/workspace-store.ts.

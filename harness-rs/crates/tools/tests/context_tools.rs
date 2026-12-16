@@ -40,7 +40,7 @@ impl Fixture {
             current_stream: Arc::new(Mutex::new(String::new())),
             abort: None,
             workspace: workspace.clone(),
-            folder_workspace: Some(workspace.clone()),
+            folder_workspace: Some(workspace.clone().into()),
             target_project_id: None,
             created_project_id: Arc::new(Mutex::new(None)),
             allowed_mcp_server_ids: None,

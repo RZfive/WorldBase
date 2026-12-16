@@ -3,9 +3,10 @@
 ## macOS permission checks
 
 - Electron reads Screen Recording and Accessibility status once in `setupIPC`, after `app.whenReady` and before creating renderer windows.
-- `permissions:getComputerUse` only returns that in-memory startup snapshot. There is no TTL, polling, focus/visibility refresh or retry after a failed probe.
-- Each renderer loads the snapshot once from `App.vue`. Settings and the chat toggle share it; conversation/provider selection does not invoke permission APIs.
-- The explicit Grant button requests missing permissions as the Electron app before opening System Settings. Screen Recording uses `desktopCapturer.getSources` with zero-size thumbnails and no icons; the result is discarded and is never treated as proof of a grant. Separate Screen Recording / Accessibility buttons select the intended pane even when the startup snapshot is stale. Changes take effect in the app UI after a full quit/restart; the grant flow does not refresh the snapshot.
+- `permissions:getComputerUse` returns the cached Electron snapshot. Conversation and provider changes, ordinary focus events and settings navigation do not trigger native checks. There is no timer or polling.
+- Only setup and opted-in actions call `permissions:refreshComputerUse`. The dialog checks on mount, while regaining focus and on manual refresh, then removes its focus listener on close. Enabling computer use and submitting an opted-in turn also verify access. When Electron has both grants, an already-running app-server can report grants that have yet to take effect via `permissions.computerUse`.
+- Each permission button opens its own System Settings pane. Screen Recording registration uses `desktopCapturer.getSources` with zero-size thumbnails and no icons. Opening Settings, dragging the app and enumerating sources never imply approval.
+- The chat opt-in is scoped to the current conversation. Only the stream that started with computer access can be stopped from the background computer-use notice. Ordinary turns do not acquire access when the user changes the toggle later.
 - Screen and Accessibility probe failures are logged independently. Startup diagnostics include the running application path and packaged/development mode. Packaged-app recovery and signing instructions are in `docs/macos-computer-use-permissions.md`.
 - This is a UI-status policy, not a bypass of actual tool permissions. The native screenshot/input backend still enforces OS permissions when those tools are used.
 
@@ -35,4 +36,4 @@ pnpm --dir apps/electron build
 pnpm --dir apps/electron build:electron
 ```
 
-Tests cover startup-only native checks, metadata-only payloads and disk writes, summary-cache read counts, legacy histories, sidecar recovery/folding, worker shutdown/failure/timeout, event-loop liveness during indexing, cached provider selection, navigation races and hidden message-list layout. These tests verify the work removed from switching paths; they are not a substitute for frame-time measurements in a running UI.
+Tests cover cached status reads, explicit permission checks, metadata-only payloads and disk writes, summary-cache read counts, legacy histories, sidecar recovery/folding, worker shutdown/failure/timeout, event-loop liveness during indexing, cached provider selection, navigation races and hidden message-list layout. These tests verify the work removed from switching paths; they are not a substitute for frame-time measurements in a running UI.

@@ -109,7 +109,7 @@ const latestActivity = computed(() => {
   if (lastItem.kind === 'thinking') return t('settings.taskReport.thinkingTitle')
   if (lastItem.kind === 'stage') return stepText(lastItem.step)
   const lastStep = lastItem.tool.steps[lastItem.tool.steps.length - 1]
-  return lastStep ? stepText(lastStep) : getToolRunDisplayName(lastItem.tool.name)
+  return lastStep ? stepText(lastStep) : getToolRunDisplayName(lastItem.tool.name, t)
 })
 
 const statusLabel = computed(() => {
@@ -253,7 +253,7 @@ function closePanel (): void {
             <ExecutionDisclosure
               v-else-if="item.kind === 'tool'"
               class="trp-tool"
-              :title="getToolRunDisplayName(item.tool.name)"
+              :title="getToolRunDisplayName(item.tool.name, t)"
               :meta="toolStatusLabel(item.tool)"
               :detail="toolLatestStep(item.tool)"
               :status="item.tool.status"

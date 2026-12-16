@@ -3,9 +3,14 @@ export type FolderWorkspaceFileKind = 'text' | 'code' | 'markdown' | 'image' | '
 export interface ConversationFolderWorkspaceState {
   rootPath: string
   rootName: string
+  /** Preview location only. The primary root remains the conversation binding. */
+  activeRootPath?: string
   activeFilePath?: string
   width?: number
 }
+
+/** Single-folder calls retain the original IPC shape. */
+export type FolderWorkspaceBinding = string | { rootPath: string; additionalRoots: string[] }
 
 export interface FolderWorkspaceFileEntry {
   name: string
@@ -21,6 +26,8 @@ export interface FolderWorkspacePickResult {
   canceled: boolean
   rootPath?: string
   rootName?: string
+  /** When multiple selection was requested, includes the primary path first. */
+  rootPaths?: string[]
 }
 
 export interface FolderWorkspaceListResult {

@@ -56,7 +56,7 @@ const generalSections = [
   { id: 'appearance', terms: '外观 显示设置 主题 颜色 浅色 深色 暗色 夜间 appearance theme dark light mode' },
   { id: 'font', terms: '聊天字体 字号 大小 font size text' },
   { id: 'language', terms: '语言 中文 英文 language english chinese locale' },
-  { id: 'execution', terms: '执行 通知 权限 任务完成提醒 授权 电脑操作 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
+  { id: 'execution', terms: '执行 通知 权限 任务完成提醒 授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
   { id: 'transfer', terms: '配置迁移 导入 导出 加密 备份 transfer import export backup' }
 ] as const
 

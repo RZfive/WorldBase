@@ -70,7 +70,7 @@ impl Tool for CodingEditTool {
             "type": "object",
             "properties": {
                 "project_id": { "type": "string", "description": "Optional managed project ID. Omit to use the conversation's active project or selected folder workspace." },
-                "file_path": { "type": "string", "description": "File path relative to the active project or folder workspace root." },
+                "file_path": { "type": "string", "description": "Relative to the active project or primary folder, or absolute in a selected folder." },
                 "operation": {
                     "type": "string",
                     "enum": ["replace", "insert_after", "delete", "rename"],

@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import type { AgentGroupMessage, AgentGroupUserInjection } from '../../../../shared/agent-workspace-types.js'
 import type {
   AgentGroupProgressSnapshot,
@@ -34,14 +35,16 @@ export function cloneToolRuns (toolRuns: ToolRun[]): ToolRun[] {
 }
 
 export function createToolRun (name: string, filePath?: string): ToolRun {
-  return {
+  // The stream updates the run through its call-id map, outside the message
+  // proxy. Share a reactive run so status changes reach an already mounted row.
+  return reactive<ToolRun>({
     id: generateId(),
     name,
     status: 'running',
     progress: [],
     startedAt: Date.now(),
     ...(filePath ? { filePath } : {})
-  }
+  })
 }
 
 export function ensureBlocks (message: ChatMessage): ChatMessageBlock[] {

@@ -686,7 +686,7 @@ impl Hub {
     /// separate optional root used only by its `*_workspace_*` tool family.
     pub fn services_for_run(
         self: &Arc<Self>,
-        folder_workspace: Option<std::path::PathBuf>,
+        folder_workspace: Option<worldbase_tools::FolderWorkspace>,
         target_project_id: Option<String>,
         allowed_mcp_server_ids: Option<Vec<String>>,
     ) -> ToolServices {

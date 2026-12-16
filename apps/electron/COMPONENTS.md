@@ -136,7 +136,7 @@
 | [DocumentRenderHost](src/renderer/components/chat/blocks/DocumentRenderHost.vue) | 按实际渲染产物分发文档预览器 | 244 |
 | [ErrorBlock](src/renderer/components/chat/blocks/ErrorBlock.vue) | 消息错误状态展示 | 44 |
 | [ExecutionDisclosure](src/renderer/components/chat/blocks/ExecutionDisclosure.vue) | 可折叠的执行摘要与详情容器 | 198 |
-| [FilePreviewBlock](src/renderer/components/chat/blocks/FilePreviewBlock.vue) | 工具相关文件预览入口 | 126 |
+| [FilePreviewBlock](src/renderer/components/chat/blocks/FilePreviewBlock.vue) | 工具摘要中的文件入口与写入结果 | 115 |
 | [GroupDirectReplyBlock](src/renderer/components/chat/blocks/GroupDirectReplyBlock.vue) | 群组直接回复展示 | 61 |
 | [GroupPeerMessageBlock](src/renderer/components/chat/blocks/GroupPeerMessageBlock.vue) | 群组成员间消息展示 | 119 |
 | [GroupProgressBlock](src/renderer/components/chat/blocks/GroupProgressBlock.vue) | 群组执行进度展示 | 330 |
@@ -145,11 +145,11 @@
 | [OnlineGroupDelegationBlock](src/renderer/components/chat/blocks/OnlineGroupDelegationBlock.vue) | 在线群组任务委派展示 | 159 |
 | [SudoPasswordBlock](src/renderer/components/chat/blocks/SudoPasswordBlock.vue) | 消息中的 sudo 密码请求与状态 | 250 |
 | [ThinkingBlock](src/renderer/components/chat/blocks/ThinkingBlock.vue) | 思考过程展示与折叠 | 570 |
-| [ToolGroupBlock](src/renderer/components/chat/blocks/ToolGroupBlock.vue) | 工具调用分组展示 | 347 |
+| [ToolGroupBlock](src/renderer/components/chat/blocks/ToolGroupBlock.vue) | 连续操作与思考共用摘要，按文件或失败筛选 | 259 |
 | [ToolRunBlock](src/renderer/components/chat/blocks/ToolRunBlock.vue) | 单次工具调用展示 | 263 |
 | [WebFetchBlock](src/renderer/components/chat/blocks/WebFetchBlock.vue) | 网页抓取结果展示 | 122 |
 | [WebSearchBlock](src/renderer/components/chat/blocks/WebSearchBlock.vue) | 网页搜索结果展示 | 142 |
-| [WorkActivityTicker](src/renderer/components/chat/blocks/WorkActivityTicker.vue) | 工作活动摘要，溢出时滚动展示 | 273 |
+| WorkActivityTicker（已移除） | 摘要已并入 ToolGroupBlock，长文本静态截断 | 273 |
 
 ### 媒体与图表（3）
 

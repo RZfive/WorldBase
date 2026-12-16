@@ -3,8 +3,21 @@ import "../../src/style.css";
 import "katex/dist/katex.min.css";
 import { i18n } from "../../src/renderer/i18n";
 import BusinessFixture from "./BusinessFixture.vue";
+import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../../src/shared/computer-use-permissions';
 import type { LocalCliRunOptions, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types';
 const writes: unknown[] = [];
+// Keep system changes independent of opening a pane or dragging the app.
+const computerAccess = {
+  screen: false, accessibility: false, requests: [] as ComputerUsePermissionTarget[],
+  drags: 0, reveals: 0, checks: 0
+};
+function computerPermissionStatus(): ComputerUsePermissionStatus {
+  return {
+    platform: 'darwin', isPackaged: true, appPath: '/Applications/WorldBase.app',
+    screen: computerAccess.screen ? 'granted' : 'denied', accessibility: computerAccess.accessibility,
+    granted: computerAccess.screen && computerAccess.accessibility
+  };
+}
 const groupReminders = new Map<string, boolean>();
 let openEmbeddedPage: ((event: { url: string }) => void) | undefined;
 const scheduledTask = {
@@ -50,6 +63,7 @@ const discoveryPeer = onlineState.discovery.peers[0];
 onlineState.discovery.peers = Array.from({length:5}, (_, index) => ({...discoveryPeer, instanceId:index ? `peer-ui-${index}` : 'peer-ui', displayName:`发现的设备 ${index + 1}`,address:`192.168.1.${11+index}`}));
 Object.assign(window, {
   __businessWrites: writes,
+  __computerAccess: computerAccess,
   electronAPI: {
     steerChatStream: async (sessionId: string, text: string) => {
       writes.push({ sessionId, text });
@@ -66,7 +80,17 @@ Object.assign(window, {
     saveAIExecutionPreferences: async (value: unknown) => {
       writes.push(value);
     },
-    getComputerUsePermissions: async () => ({ granted: true }),
+    getComputerUsePermissions: async () => computerPermissionStatus(),
+    refreshComputerUsePermissions: async () => {
+      computerAccess.checks++;
+      return computerPermissionStatus();
+    },
+    requestComputerUsePermissions: async (target: ComputerUsePermissionTarget) => {
+      computerAccess.requests.push(target);
+      return { granted: computerPermissionStatus().granted };
+    },
+    startComputerUseAppDrag: () => { computerAccess.drags++; },
+    revealComputerUseApp: async () => { computerAccess.reveals++; return true; },
     updateOnlineGroup: async (groupId: string, patch: object) => { writes.push({groupId,...patch}); return {} },
     getOnlineGroupMessageReminders: async (groupId: string) => groupReminders.get(groupId) ?? true,
     saveOnlineGroupMessageReminders: async (groupId: string, enabled: boolean) => { groupReminders.set(groupId, enabled); },

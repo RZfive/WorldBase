@@ -73,7 +73,7 @@ pub(super) async fn capture() -> Result<(Vec<u8>, Geometry, String)> {
     {
         super::macos::check_capture()?;
         let bounds = geometry().await?;
-        let focus = mac_focus().await?;
+        let focus = super::macos::focus();
         // Private directory + RAII cleanup, including errors and cancellation.
         let temp = tempfile::Builder::new()
             .prefix("worldbase-screen-")
@@ -91,10 +91,10 @@ pub(super) async fn capture() -> Result<(Vec<u8>, Geometry, String)> {
         );
         let bytes = tokio::fs::read(path).await?;
         ensure!(
-            bounds == geometry().await? && focus == mac_focus().await?,
+            bounds == geometry().await? && focus == super::macos::focus(),
             "desktop changed during capture; retry observe"
         );
-        return Ok((bytes, bounds, focus));
+        return Ok((bytes, bounds, serde_json::to_string(&focus)?));
     }
     #[cfg(target_os = "windows")]
     {
@@ -135,24 +135,11 @@ pub(super) async fn capture() -> Result<(Vec<u8>, Geometry, String)> {
     }
 }
 
-#[cfg(target_os = "macos")]
-async fn mac_focus() -> Result<String> {
-    let bytes=output(Command::new("/usr/bin/osascript").args(["-e", "tell application \"System Events\" to get unix id of first application process whose frontmost is true"])).await?;
-    let pid = String::from_utf8(bytes)?.trim().parse::<u32>()?;
-    Ok(pid.to_string())
-}
-
 pub(super) async fn perform(action: &Action, focus: &str, abort: &CancellationToken) -> Result<()> {
     ensure!(!abort.is_cancelled(), "desktop control cancelled");
     #[cfg(target_os = "macos")]
     {
-        if matches!(action, Action::Type { .. } | Action::Key { .. }) {
-            ensure!(
-                mac_focus().await? == focus,
-                "foreground app changed since observation; focus the target and observe again"
-            );
-        }
-        return super::macos::perform(action, abort);
+        return super::macos::perform(action, &serde_json::from_str(focus)?, abort);
     }
     #[cfg(target_os = "windows")]
     {

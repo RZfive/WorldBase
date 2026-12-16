@@ -3,7 +3,7 @@ import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { stageChatAttachment, type UploadedAttachmentResult } from '../src/shared/chat-attachments.js'
-import type { ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
+import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
 import type { AIExecutionAuthMode, ConversationMetadataPatch } from '../src/shared/conversation-metadata.js'
 import type { CleanupTarget, ConversationStorageDetails, StorageCleanupResult, StorageUsage } from '../src/shared/storage-management.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentGroupProgressSnapshot, AgentGroupUserInjection, AgentMemoryScope, AuthRequestPayload, ChannelBinding, ChatStreamResult, ConnectorDefinition, MemoryCompactionResult, MemoryCompactionSettings, MemoryCompactionStatus, MemoryEmbeddingSettings, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType, RoomMemberMessage, RoomMemberStatus } from '../src/shared/agent-workspace-types.js'
@@ -40,7 +40,7 @@ import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAge
 import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
-import type { ActiveCodeViewContext, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
+import type { ActiveCodeViewContext, FolderWorkspaceBinding, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
 import type { OfficeEditRequest, DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
 import type { DocumentRewriteRequest, DocumentRewriteResult } from '../src/main/document-edit/document-writing-service.js'
@@ -598,7 +598,7 @@ interface SystemStatusSnapshot {
 export interface ElectronAPI {
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<ChatMessage>
-  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => Promise<ChatStreamResult>
+  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => Promise<ChatStreamResult>
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
   steerChatStream: (sessionId: string, text: string) => Promise<{ queued: boolean }>
   stopChatStream: (sessionId: string) => Promise<{ ok: boolean; stopped: boolean }>
@@ -812,8 +812,11 @@ export interface ElectronAPI {
   getStorageConversationDetails: (id: string) => Promise<ConversationStorageDetails | null>
   cleanStorage: (targets: CleanupTarget[]) => Promise<StorageCleanupResult>
   openStorageFolder: (folder?: string) => Promise<void>
-  getComputerUsePermissions: () => Promise<{ platform: string; screen: string; accessibility: boolean; granted: boolean }>
-  requestComputerUsePermissions: () => Promise<{ granted: boolean }>
+  getComputerUsePermissions: () => Promise<ComputerUsePermissionStatus>
+  refreshComputerUsePermissions: () => Promise<ComputerUsePermissionStatus>
+  requestComputerUsePermissions: (target?: ComputerUsePermissionTarget) => Promise<{ granted: boolean }>
+  startComputerUseAppDrag: () => void
+  revealComputerUseApp: () => Promise<boolean>
 
   // Process management
   getProcessSnapshot: () => Promise<ProcessManagerSnapshot>
@@ -971,7 +974,7 @@ export interface ElectronAPI {
   exportDocumentEditCopy: (request: DocumentEditExportRequest) => Promise<DocumentEditExportResult>
 
   // Folder workspace preview
-  pickFolderWorkspace: () => Promise<FolderWorkspacePickResult>
+  pickFolderWorkspace: (options?: { multiple?: boolean }) => Promise<FolderWorkspacePickResult>
   listFolderWorkspaceFiles: (rootPath: string) => Promise<FolderWorkspaceListResult>
   readFolderWorkspaceFile: (rootPath: string, filePath: string) => Promise<FolderWorkspaceReadResult>
   onFolderWorkspaceChanged: (callback: (event: FolderWorkspaceChangeEvent) => void) => () => void
@@ -1005,7 +1008,7 @@ export interface ElectronAPI {
 contextBridge.exposeInMainWorld('electronAPI', {
   // AI
   chat: (messages: ChatMessage[], providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => ipcRenderer.invoke('ai:chat', messages, providerId, modelId, reasoningStrength, agentId, groupId, channelBindingId, targetProjectId, activePageContext, folderWorkspaceRoot),
-  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent),
+  chatStream: (messages: ChatMessage[], sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => ipcRenderer.invoke('ai:chatStream', messages, sessionId, conversationId, providerId, modelId, targetProjectId, authMode, reasoningStrength, agentId, groupId, channelBindingId, activePageContext, temperature, folderWorkspaceRoot, computerUseEnabled, activeTerminalContext, activeCodeContext, codingWorkspaceRoot, persistentReasoning, approvalIntent),
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => ipcRenderer.invoke('ai:updateSessionAuthMode', sessionId, authMode),
   steerChatStream: (sessionId: string, text: string) => ipcRenderer.invoke('ai:steer', sessionId, text),
   stopChatStream: (sessionId: string) => ipcRenderer.invoke('ai:stopStream', sessionId),
@@ -1308,7 +1311,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cleanStorage: (targets: CleanupTarget[]) => ipcRenderer.invoke('storage:clean', targets),
   openStorageFolder: (folder?: string) => ipcRenderer.invoke('storage:openFolder', folder),
   getComputerUsePermissions: () => ipcRenderer.invoke('permissions:getComputerUse'),
+  refreshComputerUsePermissions: () => ipcRenderer.invoke('permissions:refreshComputerUse'),
   requestComputerUsePermissions: (target?: ComputerUsePermissionTarget) => ipcRenderer.invoke('permissions:requestComputerUse', target),
+  startComputerUseAppDrag: () => ipcRenderer.send('permissions:startComputerUseAppDrag'),
+  revealComputerUseApp: () => ipcRenderer.invoke('permissions:revealComputerUseApp'),
 
   // Process management
   getProcessSnapshot: () => ipcRenderer.invoke('process:getSnapshot'),
@@ -1540,7 +1546,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   exportDocumentEditCopy: (request: DocumentEditExportRequest) => ipcRenderer.invoke('document:exportEditCopy', request),
 
   // Folder workspace preview
-  pickFolderWorkspace: () => ipcRenderer.invoke('folderWorkspace:pickFolder'),
+  pickFolderWorkspace: (options) => ipcRenderer.invoke('folderWorkspace:pickFolder', options),
   listFolderWorkspaceFiles: (rootPath: string) => ipcRenderer.invoke('folderWorkspace:listFiles', rootPath),
   readFolderWorkspaceFile: (rootPath: string, filePath: string) => ipcRenderer.invoke('folderWorkspace:readFile', rootPath, filePath),
 

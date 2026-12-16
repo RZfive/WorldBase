@@ -24,7 +24,7 @@ export type StreamEvent =
   | { type: 'token'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool_start'; name: string; callId?: string; summary?: string; filePath?: string }
-  | { type: 'tool_end'; name: string; callId?: string; error?: string }
+  | { type: 'tool_end'; name: string; callId?: string; error?: string; detail?: string }
   | ProgressEvent
   | { type: 'coding_status'; status: CodingStatus }
   | { type: 'coding_diff'; diff: CodingDiffState }
@@ -71,6 +71,7 @@ export interface AIRequestOptions {
   agentId?: string | null
   targetProjectId?: string | null
   workspaceRoot?: string | null
+  additionalWorkspaceRoots?: string[]
   /** Enable the Rust coding verification gate for this run. */
   codingMode?: boolean
   planModeActive?: boolean
