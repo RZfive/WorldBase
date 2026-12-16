@@ -6,6 +6,7 @@ import test from 'node:test'
 import './register-ts-hooks.mjs'
 import {
   classifyWorkspaceFile,
+  listFolderWorkspaceFiles,
   readFolderWorkspaceFile,
   resolveAdditionalWorkspaceRoots
 } from '../src/main/folder-workspace/folder-workspace-fs.ts'
@@ -14,6 +15,39 @@ const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
   'base64'
 )
+
+test('listing app bundles distinguishes native executables from extensionless scripts without probing the whole tree', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-bundle-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const bundle = 'SwitchWan/app/bin/switchwan.app/Contents/MacOS'
+  const dir = path.join(root, bundle)
+  await fs.mkdir(dir, { recursive: true })
+  const binary = path.join(dir, 'switchwan')
+  const script = path.join(dir, 'launcher')
+  const text = '#!/bin/sh\necho hello\n'
+  await fs.writeFile(binary, Buffer.from('cffaedfe00000100', 'hex'))
+  await fs.truncate(binary, 9 * 1024 * 1024)
+  await fs.writeFile(script, text, { mode: 0o755 })
+  await fs.writeFile(path.join(dir, 'main.ts'), 'export const ok = true')
+  await fs.writeFile(path.join(root, 'README'), 'hello')
+  if (process.platform !== 'win32') {
+    await fs.writeFile(path.join(root, 'native'), Buffer.from('\x7fELF'), { mode: 0o755 })
+  }
+  const opens = t.mock.method(fs, 'open')
+  const tree = await listFolderWorkspaceFiles(root)
+  let entries = tree.entries
+  for (const name of bundle.split('/')) entries = entries.find(entry => entry.name === name).children
+  assert.equal(entries.find(entry => entry.name === 'switchwan').kind, 'binary')
+  assert.notEqual(entries.find(entry => entry.name === 'launcher').kind, 'binary')
+  const expected = [binary, script]
+  if (process.platform !== 'win32') {
+    assert.equal(tree.entries.find(entry => entry.name === 'native').kind, 'binary')
+    expected.push(path.join(root, 'native'))
+  }
+  assert.deepEqual(opens.mock.calls.map(call => call.arguments[0]).sort(), expected.sort())
+  assert.equal((await readFolderWorkspaceFile(root, bundle + '/launcher')).content, text)
+  await assert.rejects(readFolderWorkspaceFile(root, bundle + '/switchwan'), /Cannot preview binary file/)
+})
 
 test('only valid absolute additional directories are forwarded for an attached primary folder', async t => {
   const primary = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-folders-'))

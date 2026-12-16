@@ -31,6 +31,7 @@ const PROJECT_PACKAGE_INTROSPECTED_SCHEMA_PATH: &str = "database/introspected-sc
 const MAX_WORKSPACE_TREE_ENTRIES: usize = 5_000;
 const MAX_WORKSPACE_TREE_DEPTH: usize = 12;
 const MAX_WORKSPACE_PREVIEW_BYTES: u64 = 1024 * 1024;
+const WORKSPACE_HEADER_BYTES: usize = 4096;
 
 const WORKSPACE_IGNORED_DIRS: &[&str] = &[
     ".git",
@@ -753,6 +754,48 @@ fn workspace_file_kind(path: &str, size: u64) -> (&'static str, Option<&'static 
         return ("text", None, false);
     }
     ("unknown", None, false)
+}
+
+fn workspace_looks_binary(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(WORKSPACE_HEADER_BYTES)];
+    // Mach-O (including universal binaries) and ELF headers may precede the first NUL.
+    head.contains(&0)
+        || matches!(
+            head.get(..4),
+            Some(
+                b"\xfe\xed\xfa\xce"
+                    | b"\xce\xfa\xed\xfe"
+                    | b"\xfe\xed\xfa\xcf"
+                    | b"\xcf\xfa\xed\xfe"
+                    | b"\xca\xfe\xba\xbe"
+                    | b"\xbe\xba\xfe\xca"
+                    | b"\xca\xfe\xba\xbf"
+                    | b"\xbf\xba\xfe\xca"
+                    | b"\x7fELF"
+            )
+        )
+}
+
+/// Only sample unrecognized executables, never every file in a tree. A macOS
+/// bundle copied to another volume can lose its executable permission bits.
+fn workspace_executable_is_binary(path: &Path, metadata: &fs::Metadata) -> bool {
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = false;
+    if !executable && !path.parent().is_some_and(|p| p.ends_with("Contents/MacOS")) {
+        return false;
+    }
+    let mut head = [0; WORKSPACE_HEADER_BYTES];
+    fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .is_ok_and(|read| workspace_looks_binary(&head[..read]))
 }
 
 impl ProjectRuntime {
@@ -2023,8 +2066,17 @@ impl ProjectRuntime {
                     };
                     result.push(json!({ "name": name, "path": path, "type": "directory", "children": children }));
                 } else {
-                    let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-                    let (kind, language, _) = workspace_file_kind(&path, size);
+                    let metadata = entry.metadata().ok();
+                    let size = metadata.as_ref().map_or(0, fs::Metadata::len);
+                    let (mut kind, language, _) = workspace_file_kind(&path, size);
+                    if matches!(kind, "unknown" | "large")
+                        && language.is_none()
+                        && metadata
+                            .as_ref()
+                            .is_some_and(|meta| workspace_executable_is_binary(&entry.path(), meta))
+                    {
+                        kind = "binary";
+                    }
                     result.push(json!({ "name": name, "path": path, "type": "file", "size": size, "kind": kind, "language": language }));
                 }
             }
@@ -2058,7 +2110,7 @@ impl ProjectRuntime {
         let read = file.read(&mut bytes)?;
         bytes.truncate(read);
         anyhow::ensure!(
-            !bytes.iter().take(4096).any(|byte| *byte == 0),
+            !workspace_looks_binary(&bytes),
             "Cannot preview binary file: {file_path}"
         );
         let content = String::from_utf8_lossy(&bytes).into_owned();
@@ -2328,6 +2380,70 @@ mod tests {
         )
         .unwrap();
         project
+    }
+
+    #[test]
+    fn workspace_keeps_bundle_directories_but_skips_binary_executables_for_preview() {
+        let temporary = tempfile::tempdir().unwrap();
+        let runtime = ProjectRuntime::new(temporary.path().join("projects"));
+        let workspace = temporary.path().join("workspace");
+        let bundle = "SwitchWan/app/bin/switchwan.app/Contents/MacOS";
+        let macos = workspace.join(bundle);
+        fs::create_dir_all(&macos).unwrap();
+        let script = "#!/bin/sh\necho hello\n";
+        fs::write(macos.join("launcher"), script).unwrap();
+        fs::write(macos.join("switchwan"), b"\xcf\xfa\xed\xfe\x00\x00\x01\x00").unwrap();
+        // Check the same file after it grows past the regular preview limit.
+        for large in [false, true] {
+            if large {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(macos.join("switchwan"))
+                    .unwrap()
+                    .set_len(MAX_WORKSPACE_PREVIEW_BYTES + 1)
+                    .unwrap();
+            }
+            let tree = runtime.folder_workspace_list_for_ui(&workspace).unwrap();
+            let mut entries = &tree["entries"];
+            for name in bundle.split('/') {
+                assert_eq!(entries[0]["name"], name);
+                entries = &entries[0]["children"];
+            }
+            assert_eq!(entries[0]["name"], "launcher");
+            assert_ne!(entries[0]["kind"], "binary");
+            assert_eq!(entries[1]["name"], "switchwan");
+            assert_eq!(entries[1]["kind"], "binary");
+        }
+        assert_eq!(
+            runtime
+                .folder_workspace_read_for_ui(&workspace, &format!("{bundle}/launcher"))
+                .unwrap()["content"],
+            script
+        );
+        assert!(runtime
+            .folder_workspace_read_for_ui(&workspace, &format!("{bundle}/switchwan"))
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_distinguishes_executable_scripts_from_native_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let temporary = tempfile::tempdir().unwrap();
+        let runtime = ProjectRuntime::new(temporary.path().join("projects"));
+        for (name, data) in [
+            ("binary", &b"\x7fELF"[..]),
+            ("script", b"#!/usr/bin/env bash\n"),
+        ] {
+            let file = temporary.path().join(name);
+            fs::write(&file, data).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tree = runtime
+            .folder_workspace_list_for_ui(temporary.path())
+            .unwrap();
+        assert_eq!(tree["entries"][0]["kind"], "binary");
+        assert_ne!(tree["entries"][1]["kind"], "binary");
     }
 
     #[tokio::test]

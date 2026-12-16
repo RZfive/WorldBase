@@ -12,6 +12,7 @@ import { IMAGE_MIME_BY_EXTENSION, getImageMimeType } from '../../shared/image-fi
 
 const MAX_TREE_ENTRIES = 5000
 const MAX_TREE_DEPTH = 12
+const HEADER_BYTES = 4096
 // 预览读取上限：配合前端虚拟滚动，尽量把整个文件给到查看器（超大日志类
 // 文件仍截断，避免 IPC 与渲染内存爆炸）。
 const MAX_PREVIEW_BYTES = 8 * 1024 * 1024
@@ -302,12 +303,23 @@ export async function listFolderWorkspaceFiles (rootPath: string): Promise<Folde
       }
 
       let size = 0
+      let executable = false
       try {
-        size = (await fs.stat(resolveFolderWorkspacePath(resolvedRoot, relativePath))).size
+        const stat = await fs.stat(resolveFolderWorkspacePath(resolvedRoot, relativePath))
+        size = stat.size
+        executable = (stat.mode & 0o111) !== 0
       } catch {
         size = 0
       }
       const classification = classifyWorkspaceFile(relativePath, size)
+      // Bundle copies can lose the execute bit. Only probe unrecognized regular
+      // files in executable locations, never symlinks, pipes or a whole tree.
+      if (entry.isFile() && size > 0 && !classification.language &&
+          (classification.kind === 'unknown' || classification.kind === 'large') &&
+          (executable || /[\\/]Contents[\\/]MacOS$/.test(fullDir))) {
+        const sample = await readFileHead(path.join(fullDir, entry.name), size, HEADER_BYTES).catch(() => null)
+        if (sample && bufferLooksBinary(sample.buffer)) classification.kind = 'binary'
+      }
       entries.push({
         name: entry.name,
         path: relativePath,
@@ -337,16 +349,19 @@ export async function listFolderWorkspaceFiles (rootPath: string): Promise<Folde
   }
 }
 
+// Mach-O (including universal binaries) and ELF headers.
+const EXECUTABLE_HEADERS = new Set([
+  0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe,
+  0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca, 0x7f454c46
+])
+
 function bufferLooksBinary (buffer: Buffer): boolean {
-  const sampleLength = Math.min(buffer.length, 4096)
-  for (let i = 0; i < sampleLength; i++) {
-    if (buffer[i] === 0) return true
-  }
-  return false
+  return buffer.subarray(0, HEADER_BYTES).includes(0) ||
+    (buffer.length >= 4 && EXECUTABLE_HEADERS.has(buffer.readUInt32BE(0)))
 }
 
-async function readFileHead (filePath: string, size: number): Promise<{ buffer: Buffer; truncated: boolean }> {
-  const readSize = Math.min(size, MAX_PREVIEW_BYTES)
+async function readFileHead (filePath: string, size: number, limit = MAX_PREVIEW_BYTES): Promise<{ buffer: Buffer; truncated: boolean }> {
+  const readSize = Math.min(size, limit)
   if (readSize === 0) return { buffer: Buffer.alloc(0), truncated: false }
 
   const handle = await fs.open(filePath, 'r')

@@ -574,3 +574,200 @@ test('conversation workspace restores the preferred split independent of the cur
     assert.equal(buildCurrentWorkspaceState().width, expected)
   }
 })
+
+test('large source previews virtualize fixed rows, keep multiline tokens and anchor selection actions while scrolling', async t => {
+  const view = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const { state } = view.mount(component, { tab: { id: 'code', kind: 'folder' }, trackChatContext: false })
+  const lines = Array.from({ length: 100_000 }, (_, index) => 'const value = ' + index)
+  lines[0] = '<script setup lang="ts">'
+  lines[94] = '/* unchanged'
+  lines[96] = '<not-a-tag>'
+  lines[97] = '*/'
+  lines[99_999] = 'const end = true'
+  state.codePreviewRef = { scrollTop: 0, scrollLeft: 0, clientHeight: 440, clientWidth: 400 }
+  state.codeSelectionToolbarRef = { offsetWidth: 180, offsetHeight: 34 }
+  state.selectedFile = {
+    filePath: 'test.vue', language: 'vue', kind: 'code', content: lines.join('\n'), lineCount: lines.length
+  }
+  const frame = () => {
+    state.scheduleVirtualUpdate()
+    state.scheduleVirtualUpdate()
+    assert.equal(view.frames.size, 1)
+    const callbacks = [...view.frames.values()]
+    view.frames.clear()
+    callbacks.forEach(fn => fn())
+  }
+  const waitForColor = async (line, pattern) => {
+    const html = () => state.renderedRows.find(row => row.number === line)?.html ?? ''
+    for (let i = 0; i < 100 && !pattern.test(html()); i++) await new Promise(resolve => setTimeout(resolve, 5))
+    assert.match(html(), pattern)
+  }
+  await flush()
+  assert.equal(state.virtualScrollHeight, lines.length * 22)
+  assert.equal(state.renderedRows[0].number, 1)
+  assert.ok(state.renderedRows.length < 60)
+  state.selectCodeLine(13)
+  state.selectCodeLine(10)
+  await flush()
+  assert.equal(state.buildCodeSelectionTag(), '[[code:test.vue#L10-L13]]')
+  assert.ok(parseInt(state.codeSelectionToolbarStyle.top) + 34 <= 9 * 22)
+  state.codePreviewRef.scrollLeft = 550
+  state.codePreviewRef.scrollTop = 94 * 22
+  frame()
+  assert.ok(parseInt(state.codeSelectionToolbarStyle.left) >= 550)
+  assert.ok(parseInt(state.codeSelectionToolbarStyle.top) >= 94 * 22)
+  await waitForColor(97, /<span class="hljs-comment">&lt;not-a-tag&gt;<\/span>/)
+  const rows = state.renderedRows
+  state.codePreviewRef.scrollLeft = 600
+  frame()
+  assert.equal(state.renderedRows, rows, 'horizontal scrolling leaves syntax markup alone')
+  state.codePreviewRef.scrollTop = state.virtualScrollHeight - state.codePreviewRef.clientHeight
+  frame()
+  assert.equal(state.renderedRows.at(-1).number, lines.length)
+  assert.equal(state.renderedRows.at(-1).top, state.virtualScrollHeight - 22)
+  await waitForColor(lines.length, /hljs-keyword/)
+  assert.ok(state.renderedRows.length < 60)
+  state.selectedFile = { kind: 'code', filePath: 'generated.js', language: 'javascript', content: '<unsafe>'.repeat(2000) }
+  await flush()
+  assert.equal(state.codePreviewRef.scrollTop, 0)
+  assert.equal(state.codePreviewRef.scrollLeft, 0)
+  assert.equal(state.renderedRows.length, 1)
+  assert.equal(state.renderedRows[0].html, '&lt;unsafe&gt;'.repeat(2000))
+  state.selectedFile = { kind: 'text', filePath: 'events.log', content: '\n'.repeat(800_000) + 'last event' }
+  await flush()
+  assert.ok(state.virtualScrollHeight < 800_001 * 22)
+  state.codePreviewRef.scrollTop = state.virtualScrollHeight - state.codePreviewRef.clientHeight
+  frame()
+  assert.equal(state.renderedRows.at(-1).number, 800_001)
+  assert.equal(state.renderedRows.at(-1).html, 'last event')
+  assert.equal(state.renderedRows.at(-1).top + 22, state.virtualScrollHeight)
+})
+
+test('folder writes preserve unrelated selections and stale tree refreshes cannot reopen a previous file', async t => {
+  const view = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const entries = ['a.ts', 'b.ts'].map(path => ({ type: 'file', name: path, path, kind: 'code' }))
+  const listing = { entries, rootPath: '/repo', rootName: 'repo' }
+  const reads = []
+  let changed
+  let listings = 0
+  view.window.electronAPI = {
+    onFolderWorkspaceChanged (listener) { changed = listener },
+    async listFolderWorkspaceFiles () { listings++; return listing },
+    async readFolderWorkspaceFile (root, path) {
+      reads.push(path)
+      return { rootPath: root, filePath: path, kind: 'code', lineCount: 3, content: 'one\ntwo\nthree' }
+    }
+  }
+  const { state } = view.mount(component, { tab: { id: 'code', kind: 'folder' }, rootPath: '/repo', trackChatContext: false })
+  await state.handleTabActivated()
+  state.selectCodeLine(2)
+  changed({ action: 'updated', rootPath: '/repo', filePath: 'b.ts' })
+  changed({ action: 'created', rootPath: '/repo', filePath: 'c.ts' })
+  await state.refreshChangedWorkspace()
+  assert.equal(listings, 2)
+  assert.deepEqual(reads, ['a.ts'])
+  assert.equal(state.buildCodeSelectionTag(), '[[code:a.ts#L2]]')
+  changed({ action: 'updated', rootPath: '/repo', filePath: 'a.ts' })
+  await state.refreshChangedWorkspace()
+  assert.equal(listings, 2)
+  assert.deepEqual(reads, ['a.ts', 'a.ts'])
+  assert.equal(state.buildCodeSelectionTag(), '[[code:a.ts#L2]]')
+  const deferred = Promise.withResolvers()
+  view.window.electronAPI.listFolderWorkspaceFiles = () => deferred.promise
+  const refresh = state.refreshWorkspace()
+  await state.openFile(entries[1])
+  deferred.resolve(listing)
+  await refresh
+  assert.equal(state.selectedFile.filePath, 'b.ts')
+  assert.deepEqual(reads, ['a.ts', 'a.ts', 'b.ts'])
+})
+
+test('folder preview chooses source over bundles and recovers saved binary or missing paths without persisting them', async t => {
+  const view = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const binary = { type: 'file', kind: 'binary', name: 'switchwan', path: 'SwitchWan/app/bin/switchwan.app/Contents/MacOS/switchwan' }
+  const unknown = { type: 'file', kind: 'unknown', name: 'tool', path: 'tool' }
+  const source = { type: 'file', kind: 'code', language: 'swift', name: 'main.swift', path: 'src/main.swift' }
+  const entries = [binary, unknown, { type: 'file', kind: 'code', language: 'json', name: 'config.json', path: 'config.json' },
+    { type: 'directory', path: 'src', name: 'src', children: [source] }]
+  const reads = []
+  const saved = []
+  view.window.electronAPI = {
+    listFolderWorkspaceFiles: async () => ({ rootPath: '/repo', rootName: 'repo', entries }),
+    readFolderWorkspaceFile: async (rootPath, filePath) => {
+      reads.push(filePath)
+      if (filePath !== source.path) throw new Error("Error invoking remote method 'folderWorkspace:readFile': Error: Cannot preview binary file: " + filePath)
+      return { rootPath, filePath, kind: 'code', lineCount: 1, content: 'import Foundation' }
+    }
+  }
+  const { state } = view.mount(component, {
+    rootPath: '/repo', tab: { id: 'repo', kind: 'folder' }, trackChatContext: false,
+    onUpdateWorkspace: workspace => saved.push(workspace.activeFilePath)
+  })
+  for (const [path, expected] of [[undefined, [source.path]], [binary.path, [source.path]],
+    ['missing', [source.path]], [unknown.path, [unknown.path, source.path]]]) {
+    state.isTreeExpanded = false
+    reads.length = 0
+    await state.loadWorkspaceTree(path)
+    assert.deepEqual(reads, expected)
+    assert.equal(state.selectedFile.filePath, source.path)
+    assert.equal(saved.at(-1), source.path)
+    assert.equal(state.fileError, '')
+    assert.equal(state.isTreeExpanded, true)
+  }
+  state.toggleFileTree()
+  await state.refreshWorkspace()
+  assert.equal(state.isTreeExpanded, false, 'a normal refresh should respect the collapsed tree')
+  reads.length = 0
+  await state.openFile(binary)
+  assert.deepEqual(reads, [])
+  assert.match(state.fileError, /二进制/)
+  assert.equal(state.isTreeExpanded, true)
+  assert.equal(state.selectedPath, binary.path)
+  assert.equal(saved.at(-1), undefined)
+  await state.openFile(unknown)
+  assert.match(state.fileError, /二进制/)
+  assert.doesNotMatch(state.fileError, /folderWorkspace|Error invoking|readFile/)
+  assert.equal(saved.at(-1), undefined)
+  await state.openFile(source)
+  assert.equal(state.fileError, '')
+  assert.equal(state.selectedFile.filePath, source.path)
+})
+
+test('failed automatic previews stop after one fallback and a late failure cannot replace a manual file choice', async t => {
+  const view = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/tabs/FolderWorkspaceTab.vue', import.meta.url))
+  const entries = Array.from({ length: 200 }, (_, i) => ({ type: 'file', kind: 'unknown', name: String(i), path: String(i) }))
+  const reads = []
+  view.window.electronAPI = {
+    listFolderWorkspaceFiles: async () => ({ rootPath: '/repo', rootName: 'repo', entries }),
+    readFolderWorkspaceFile: async (_root, path) => {
+      reads.push(path)
+      throw new Error("Error invoking remote method 'folderWorkspace:readFile': ENOENT")
+    }
+  }
+  const { state } = view.mount(component, { rootPath: '/repo', tab: { id: 'repo', kind: 'folder' }, trackChatContext: false })
+  await state.loadWorkspaceTree('99')
+  assert.equal(reads.length, 2)
+  assert.equal(state.isTreeExpanded, true)
+  assert.equal(state.isLoadingFile, false)
+  assert.equal(state.currentActiveFilePath, null)
+  assert.ok(state.fileError)
+  assert.doesNotMatch(state.fileError, /Error|ENOENT|readFile/)
+  const late = Promise.withResolvers()
+  view.window.electronAPI.readFolderWorkspaceFile = async (rootPath, filePath) => {
+    reads.push(filePath)
+    if (filePath === '99') return late.promise
+    return { rootPath, filePath, kind: 'text', lineCount: 1, content: 'selected' }
+  }
+  const restoring = state.loadWorkspaceTree('99')
+  await flush()
+  await state.openFile(entries[42])
+  late.reject(new Error('Cannot preview binary file: 99'))
+  await restoring
+  assert.deepEqual(reads.slice(2), ['99', '42'])
+  assert.equal(state.selectedFile.filePath, '42')
+  assert.equal(state.fileError, '')
+})

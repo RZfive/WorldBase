@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChevronRight, FileCode2, FileText, Folder, Image as ImageIcon, Search, X } from '@lucide/vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
@@ -7,10 +8,10 @@ import UiSelectContent from '../../ui/select/SelectContent.vue'
 import UiSelectItem from '../../ui/select/SelectItem.vue'
 import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
 import UiSelectValue from '../../ui/select/SelectValue.vue'
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
-import 'highlight.js/styles/github-dark.css'
+import { highlightCodeBlock } from './code-highlight'
 import SidebarIcon from '../../chat/layout/SidebarIcon.vue'
 import { renderMarkdown } from '../../chat/markdown'
 import { folderDocumentExtension, folderDocumentReference, workspaceStore } from '../workspace-store'
@@ -59,7 +60,7 @@ const emit = defineEmits<{
   (e: 'openDocument', document: ConversationDocumentReference): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const searchListId = useId()
 const searchResultsRef = ref<HTMLElement | null>(null)
 const treeListRef = ref<HTMLElement | null>(null)
@@ -76,7 +77,9 @@ const folders = computed(() => props.rootPath && props.additionalRoots?.length
 const currentRootPath = ref<string | null>(previewRoot.value)
 const currentRootName = ref<string | null>(previewName.value)
 const currentActiveFilePath = ref<string | null>(props.activeFilePath || null)
-const fileTree = ref<WorkspaceEntry[]>([])
+// IPC replaces the whole immutable tree. Proxying thousands of entries would
+// slow down flattening/search and cannot improve invalidation granularity.
+const fileTree = shallowRef<WorkspaceEntry[]>([])
 const expandedDirs = ref<Set<string>>(new Set())
 const selectedFile = ref<WorkspaceReadResult | null>(null)
 const fileSearchQuery = ref('')
@@ -88,7 +91,8 @@ const isPickingFolder = ref(false)
 const isLoadingTree = ref(false)
 const isLoadingFile = ref(false)
 const workspaceError = ref('')
-const fileError = ref('')
+const failedPreview = ref<{ path: string; messageKey: string } | null>(null)
+const fileError = computed(() => failedPreview.value ? t(failedPreview.value.messageKey) : '')
 const svgPreviewMode = ref<'preview' | 'source'>('source')
 const promptedForOpen = ref(false)
 /** Mirrors onActivated/onDeactivated so cached (KeepAlive) tabs stay passive. */
@@ -98,10 +102,8 @@ let listedRoot = ''
 let treeRequest = 0
 let fileRequest = 0
 
-/**
- * 目录树默认收起：代码查看默认只显示单文件预览。仅当用户导入代码区
- * （选择文件夹）时自动展开；之后可随时用左上角按钮收起/再展开。
- */
+// A restored, valid preview can use the full width. New folders and failed
+// previews expose the file picker so the user can always choose another file.
 const isTreeExpanded = ref(false)
 
 function toggleFileTree (): void {
@@ -109,7 +111,6 @@ function toggleFileTree (): void {
 }
 
 let workspaceShortcutsBound = false
-let toolbarPositionFrame: number | null = null
 let workspaceChangeCleanup: (() => void) | null = null
 let workspaceRefreshTimer: number | null = null
 let pendingWorkspaceRefreshFilePath: string | null = null
@@ -149,7 +150,7 @@ const HIGHLIGHT_LANGUAGE_ALIASES: Record<string, string> = {
 
 const flatFileTree = computed(() => flattenFileTree(fileTree.value))
 const allFileEntries = computed(() => flattenAllFileTree(fileTree.value))
-const selectedPath = computed(() => currentActiveFilePath.value || selectedFile.value?.filePath || null)
+const selectedPath = computed(() => failedPreview.value?.path || currentActiveFilePath.value || selectedFile.value?.filePath || null)
 const lineCount = computed(() => selectedFile.value?.lineCount || 0)
 const showImagePreview = computed(() => {
   const file = selectedFile.value
@@ -215,7 +216,7 @@ watch(selectedFile, (file, previousFile) => {
       ? { lineCount: file.lineCount, truncated: file.truncated }
       : null
   }
-  resetCodeView()
+  resetCodeView(!!file && file.filePath === previousFile?.filePath && file.rootPath === previousFile?.rootPath)
 })
 
 // SVG 源码视图在首次渲染时可能被图片预览分支遮挡，切换回来需要重新计算
@@ -230,42 +231,45 @@ watch(svgPreviewMode, (mode) => {
     updateVirtualWindow()
   })
 })
-const codeSelectionLabel = computed(() => {
+const codeSelectionRange = computed(() => {
   const selection = normalizedCodeSelection.value
-  if (!selection || !selectedFile.value) return ''
-  const linePart = selection.start === selection.end
+  if (!selection) return ''
+  return selection.start === selection.end
     ? `L${selection.start}`
     : `L${selection.start}-L${selection.end}`
-  return `${selectedFile.value.filePath}#${linePart}`
 })
-// ── 大文件防卡死：虚拟滚动 + 懒高亮 ──
-// 代码行不换行（white-space: pre），行高恒定，因此只渲染可视区±过扫描的行，
-// 滚动容器用等高占位撑出真实滚动长度：全部内容都可通过滚动查看，不截断、
-// 不冻结。高亮按行懒计算并缓存；vue/svelte/astro 的嵌入式语言状态用检查点
-// 回放保证随机跳转时着色依然正确。超长行（压缩产物）跳过 token 着色只做
-// 转义——单行 hljs 数百 KB 会卡顿且着色无意义。
-const VIRTUAL_OVERSCAN = 12
-const STATE_CHECKPOINT_EVERY = 200
-const HLJS_MAX_LINE_CHARS = 50_000
-const HIGHLIGHT_CACHE_MAX = 20_000
+// Match the row height and the spacer exactly. One layout read per frame
+// covers scroll, tab reactivation, and workspace/viewport resizing.
+const ROW_HEIGHT = 22
+const OVERSCAN = 16
+const PAGE_LINES = 96
+const LOOKBACK_LINES = 32
+const MAX_BLOCK_CHARS = 16_384
+const MAX_LINE_CHARS = 8_192
+const MAX_CACHED_PAGES = 48
 const MARKDOWN_CHUNK_CHARS = 80_000
-const DEFAULT_ROW_HEIGHT = 19
+// Stay below Chromium's maximum layout dimension even for million-line logs.
+const MAX_SCROLL_HEIGHT = 16_000_000
 
-const renderedRows = ref<CodeLine[]>([])
-const virtualRowHeight = ref(DEFAULT_ROW_HEIGHT)
+const renderedRows = shallowRef<CodeLine[]>([])
 const markdownChunks = ref<string[]>([])
+const virtualRowCount = ref(0)
+const maxLineLength = ref(0)
+const virtualScrollHeight = computed(() => Math.min(MAX_SCROLL_HEIGHT, virtualRowCount.value * ROW_HEIGHT))
+const codeScrollStyle = computed(() => ({
+  '--code-row-height': `${ROW_HEIGHT}px`,
+  height: `${virtualScrollHeight.value}px`,
+  minWidth: `max(100%, calc(${maxLineLength.value}ch + 88px))`
+}))
 let sourceCodeLines: string[] = []
-let highlightCache = new Map<number, string>()
-let stateCheckpoints = new Map<number, TemplateHighlightState>()
+const highlightPages = new Map<number, string[]>()
+const templateStates: TemplateHighlightState[] = []
+let pendingHighlight = false
 let virtualScrollFrame: number | null = null
+let resizeObserver: ResizeObserver | null = null
 let markdownRenderToken = 0
 let markdownRenderTimer: number | null = null
-
-const virtualRowCount = computed(() => {
-  const file = selectedFile.value
-  return file && file.kind !== 'image' && !file.isMarkdown ? sourceCodeLines.length : 0
-})
-const virtualScrollHeight = computed(() => Math.round(virtualRowCount.value * virtualRowHeight.value))
+let scrollOffset = 0
 
 function stopPreviewRenderLoops (): void {
   markdownRenderToken += 1
@@ -279,123 +283,168 @@ function stopPreviewRenderLoops (): void {
   }
 }
 
-function resetCodeView (): void {
+function resetCodeView (preservePosition = false): void {
   stopPreviewRenderLoops()
   sourceCodeLines = []
-  highlightCache = new Map()
-  stateCheckpoints = new Map()
+  virtualRowCount.value = 0
+  maxLineLength.value = 0
+  highlightPages.clear()
+  templateStates.length = 0
   renderedRows.value = []
   markdownChunks.value = []
-  virtualRowHeight.value = DEFAULT_ROW_HEIGHT
   const file = selectedFile.value
-  if (!file) return
-  if (file.kind === 'image') return
+  if (!file || file.kind === 'image') return
   if (file.isMarkdown) {
     scheduleMarkdownRender()
     return
   }
   sourceCodeLines = file.content.split('\n')
-  // 内容替换后回到文件顶部，并立即计算首屏窗口。
+  let longest = 0
+  for (const line of sourceCodeLines) longest = Math.max(longest, line.length)
+  maxLineLength.value = longest
+  virtualRowCount.value = sourceCodeLines.length
   void nextTick(() => {
-    if (codePreviewRef.value) codePreviewRef.value.scrollTop = 0
+    const preview = codePreviewRef.value
+    if (preview && !preservePosition) {
+      preview.scrollTop = 0
+      preview.scrollLeft = 0
+    }
     updateVirtualWindow()
   })
 }
 
-/** 嵌入式语言状态机（vue/svelte/astro）在 lineIndex 行之前的状态；非模板语言无状态。 */
-function highlightStateAt (lineIndex: number, file: WorkspaceReadResult): TemplateHighlightState {
-  const fileLanguage = file.language?.trim().toLowerCase() || null
-  if (!fileLanguage || !isSingleFileTemplateLanguage(fileLanguage)) {
-    return { embeddedLanguage: null, inAstroFrontmatter: false }
-  }
-  const checkpoint = Math.floor(lineIndex / STATE_CHECKPOINT_EVERY) * STATE_CHECKPOINT_EVERY
-  let state: TemplateHighlightState = { embeddedLanguage: null, inAstroFrontmatter: false }
-  let start = 0
-  if (checkpoint > 0) {
-    const saved = stateCheckpoints.get(checkpoint)
-    if (saved) {
-      state = { ...saved }
-      start = checkpoint
+// Keep checkpoints per file. Jumping forward scans only unvisited
+// template lines, and revisiting a previous page is constant time.
+function templateStateAt (first: number, file: WorkspaceReadResult): TemplateHighlightState {
+  const initial = { embeddedLanguage: null, inAstroFrontmatter: false }
+  if (!isSingleFileTemplateLanguage(file.language || '')) return initial
+  if (!templateStates.length) templateStates.push(initial)
+  const page = Math.floor(first / PAGE_LINES)
+  const startPage = Math.min(page, templateStates.length - 1)
+  const state = { ...templateStates[startPage] }
+  for (let index = startPage * PAGE_LINES; index < first; index++) {
+    const text = sourceCodeLines[index]
+    if (text.includes('<') || (file.language === 'astro' && text.includes('---'))) {
+      getLineHighlightLanguage(text, file, state, index)
     }
-  }
-  for (let index = start; index < lineIndex; index++) {
-    // 仅推进状态机（正则扫描），不做 token 高亮；沿途补存检查点。
-    getLineHighlightLanguage(sourceCodeLines[index], file, state, index)
-    if ((index + 1) % STATE_CHECKPOINT_EVERY === 0 && !stateCheckpoints.has(index + 1)) {
-      stateCheckpoints.set(index + 1, { ...state })
-    }
+    if ((index + 1) % PAGE_LINES === 0) templateStates[(index + 1) / PAGE_LINES] = { ...state }
   }
   return state
 }
 
-/** 确保 [first, last) 区间的行高亮已缓存；返回后调用方直接取缓存。 */
-function ensureWindowHighlights (first: number, last: number, file: WorkspaceReadResult): void {
-  let index = first
-  while (index < last) {
-    if (highlightCache.has(index)) {
-      index += 1
+// Highlight a language run together so comments, strings and their nested
+// tokens continue over newlines. Include lookback at page boundaries, bound
+// every parser invocation, and leave generated/minified lines as plain text.
+async function highlightPage (page: number, file: WorkspaceReadResult): Promise<string[]> {
+  const start = page * PAGE_LINES
+  const first = Math.max(0, start - LOOKBACK_LINES)
+  const end = Math.min(sourceCodeLines.length, start + PAGE_LINES)
+  const state = templateStateAt(first, file)
+  const lines = sourceCodeLines.slice(first, end)
+  const languages = lines.map((text, index) => {
+    const language = getLineHighlightLanguage(text, file, state, first + index)
+    return text.length > MAX_LINE_CHARS ? null : resolveHighlightLanguage(language)
+  })
+  const result: string[] = []
+  for (let i = 0; i < lines.length;) {
+    if (selectedFile.value !== file) return []
+    const language = languages[i]
+    if (!language) {
+      result.push(escapeHtml(lines[i++]))
       continue
     }
-    let runEnd = index
-    while (runEnd < last && !highlightCache.has(runEnd)) runEnd += 1
-    let state = highlightStateAt(index, file)
-    for (; index < runEnd; index++) {
-      const text = sourceCodeLines[index]
-      const html = text.length > HLJS_MAX_LINE_CHARS
-        ? escapeHtml(text)
-        : highlightLineWithLanguage(text, getLineHighlightLanguage(text, file, state, index))
-      if ((index + 1) % STATE_CHECKPOINT_EVERY === 0 && !stateCheckpoints.has(index + 1)) {
-        stateCheckpoints.set(index + 1, { ...state })
-      }
-      highlightCache.set(index, html)
-      if (highlightCache.size > HIGHLIGHT_CACHE_MAX) {
-        // 简易淘汰：重访时按检查点重算即可，正确性不受影响。
-        const oldest = highlightCache.keys().next().value
-        if (oldest === undefined) break
-        highlightCache.delete(oldest)
-      }
+    let chars = lines[i].length
+    let j = i + 1
+    while (j < lines.length && languages[j] === language && chars + lines[j].length < MAX_BLOCK_CHARS) {
+      chars += lines[j++].length + 1
     }
+    const block = lines.slice(i, j)
+    try {
+      const html = await highlightCodeBlock(block.join('\n'), language)
+      result.push(...(html.length === block.length ? html : block.map(escapeHtml)))
+    } catch {
+      result.push(...block.map(escapeHtml))
+    }
+    i = j
+  }
+  return result.slice(start - first)
+}
+
+// Only one page can be in flight per view. Recompute the next task from
+// the current viewport rather than queuing every page passed during a fling.
+async function highlightVisiblePages (): Promise<void> {
+  if (pendingHighlight) return
+  pendingHighlight = true
+  try {
+    while (codePreviewRef.value && renderedRows.value.length) {
+      const file = selectedFile.value
+      if (!file?.language || !resolveHighlightLanguage(file.language)) return
+      const first = Math.floor((renderedRows.value[0].number - 1) / PAGE_LINES)
+      const last = Math.floor((renderedRows.value.at(-1)!.number - 1) / PAGE_LINES)
+      let page = first
+      while (page <= last && highlightPages.has(page)) page++
+      if (page > last) return
+      const html = await highlightPage(page, file)
+      if (selectedFile.value !== file) continue
+      highlightPages.set(page, html)
+      if (highlightPages.size > MAX_CACHED_PAGES) highlightPages.delete(highlightPages.keys().next().value!)
+      const start = page * PAGE_LINES
+      const rows = renderedRows.value
+      if (!rows.length || rows[0].number > start + PAGE_LINES || rows.at(-1)!.number <= start) continue
+      renderedRows.value = rows.map(row => {
+        const value = html[row.number - start - 1]
+        return value !== undefined && value !== row.html ? { ...row, html: value } : row
+      })
+    }
+  } finally {
+    pendingHighlight = false
   }
 }
 
 function updateVirtualWindow (): void {
   const preview = codePreviewRef.value
-  const file = selectedFile.value
-  if (!preview || !file || file.isMarkdown || sourceCodeLines.length === 0) {
-    renderedRows.value = []
-    return
-  }
-  const rowHeight = virtualRowHeight.value
-  const first = Math.max(0, Math.floor(preview.scrollTop / rowHeight) - VIRTUAL_OVERSCAN)
-  const last = Math.min(sourceCodeLines.length, Math.ceil((preview.scrollTop + preview.clientHeight) / rowHeight) + VIRTUAL_OVERSCAN)
-  ensureWindowHighlights(first, last, file)
+  const count = virtualRowCount.value
+  if (!preview || !count) return
+  const height = preview.clientHeight
+  const top = Math.max(0, preview.scrollTop)
+  const fullHeight = count * ROW_HEIGHT
+  const maxTop = virtualScrollHeight.value - height
+  scrollOffset = fullHeight > MAX_SCROLL_HEIGHT && maxTop > 0
+    ? Math.round((fullHeight - MAX_SCROLL_HEIGHT) * Math.min(1, top / maxTop)) : 0
+  const first = Math.max(0, Math.floor((top + scrollOffset) / ROW_HEIGHT) - OVERSCAN)
+  const last = Math.min(count, Math.ceil((top + scrollOffset + height) / ROW_HEIGHT) + OVERSCAN)
+  const previous = renderedRows.value
+  if (previous[0]?.number === first + 1 && previous.at(-1)?.number === last && previous[0].top === first * ROW_HEIGHT - scrollOffset) return
   const rows: CodeLine[] = []
+  const oldFirst = (previous[0]?.number ?? 0) - 1
   for (let index = first; index < last; index++) {
-    rows.push({
+    const old = previous[index - oldFirst]
+    const top = index * ROW_HEIGHT - scrollOffset
+    rows.push(old?.top === top ? old : {
       number: index + 1,
-      top: index * rowHeight,
-      html: highlightCache.get(index) ?? escapeHtml(sourceCodeLines[index])
+      top,
+      html: highlightPages.get(Math.floor(index / PAGE_LINES))?.[index % PAGE_LINES] ?? escapeHtml(sourceCodeLines[index])
     })
   }
   renderedRows.value = rows
-  // 用真实渲染的行高校准（首帧后字体/行高可能略不同于默认值）；校正后
-  // 重算一次窗口，让已渲染行的 top 与占位高度用同一行高。
-  const measured = preview.querySelector<HTMLElement>('.code-line')?.offsetHeight
-  if (measured && Math.abs(measured - rowHeight) > 0.5) {
-    virtualRowHeight.value = measured
-    scheduleVirtualUpdate()
-  }
+  void highlightVisiblePages()
 }
 
 function scheduleVirtualUpdate (): void {
-  // 用 0ms 定时器而非 rAF：窗口被遮挡时 rAF 不触发，滚动后会看到空白；
-  // setTimeout 在任何可见性下都可靠，scroll 事件本身已按帧合并。
   if (virtualScrollFrame !== null) return
-  virtualScrollFrame = window.setTimeout(() => {
+  virtualScrollFrame = window.requestAnimationFrame(() => {
     virtualScrollFrame = null
     updateVirtualWindow()
-  }, 0)
+    updateCodeSelectionToolbarPosition()
+  })
 }
+
+watch(codePreviewRef, preview => {
+  resizeObserver?.disconnect()
+  if (!preview || typeof ResizeObserver === 'undefined') return
+  resizeObserver = new ResizeObserver(scheduleVirtualUpdate)
+  resizeObserver.observe(preview)
+}, { flush: 'post' })
 
 /** Markdown 按空行 + 代码围栏边界切块，逐块渲染直到完整——不截断也不冻结。 */
 function scheduleMarkdownRender (): void {
@@ -428,19 +477,6 @@ function scheduleMarkdownRender (): void {
     markdownRenderTimer = window.setTimeout(step, 0)
   }
   step()
-}
-
-function highlightCodeLine (line: string, file: WorkspaceReadResult, state: TemplateHighlightState, index: number): string {
-  const language = getLineHighlightLanguage(line, file, state, index)
-  return highlightLineWithLanguage(line, language)
-}
-
-function highlightLineWithLanguage (line: string, language?: string | null): string {
-  const resolvedLanguage = resolveHighlightLanguage(language)
-  if (resolvedLanguage && hljs.getLanguage(resolvedLanguage)) {
-    return hljs.highlight(line, { language: resolvedLanguage, ignoreIllegals: true }).value
-  }
-  return escapeHtml(line)
 }
 
 function getLineHighlightLanguage (line: string, file: WorkspaceReadResult, state: TemplateHighlightState, index: number): string | null {
@@ -585,15 +621,25 @@ function getFileSearchScore (item: WorkspaceEntry, query: string): number {
   return 0
 }
 
-function findFirstPreviewableFile (items: WorkspaceEntry[]): WorkspaceEntry | null {
-  for (const item of items) {
-    if (item.type === 'file' && item.kind !== 'binary') return item
-    if (item.children?.length) {
-      const child = findFirstPreviewableFile(item.children)
-      if (child) return child
-    }
+// Use the existing listing, never probe every file over IPC. A source file
+// wins over config, assets, generated output and unknown extensionless files.
+function defaultPreview (exclude?: string): WorkspaceEntry | null {
+  let best: WorkspaceEntry | null = null
+  let bestRank = Infinity
+  for (const item of allFileEntries.value) {
+    if (item.type !== 'file' || item.kind === 'binary' || item.path === exclude) continue
+    let rank = 5
+    if (item.kind === 'code') rank = /^(json|ini|properties|yaml)$/.test(item.language || '') ? 1 : 0
+    else if (item.kind === 'markdown' || item.kind === 'text') rank = 2
+    else if (item.kind === 'svg' || item.kind === 'image') rank = 3
+    else if (item.kind === 'large' && item.language) rank = 4
+    if (/(?:\.(?:app|framework|bundle)\/|(?:^|\/)(?:bin|out|target)\/|\.min\.)/i.test(item.path)) rank += 6
+    if (rank >= bestRank) continue
+    best = item
+    bestRank = rank
+    if (rank === 0) break
   }
-  return null
+  return best
 }
 
 function expandAncestorsForPath (filePath: string): void {
@@ -606,9 +652,9 @@ function expandAncestorsForPath (filePath: string): void {
   expandedDirs.value = next
 }
 
-function expandTopLevelDirectories (): void {
+function expandTopLevelDirectories (entries: WorkspaceEntry[]): void {
   const next = new Set(expandedDirs.value)
-  for (const item of fileTree.value) {
+  for (const item of entries) {
     if (item.type === 'directory') next.add(item.path)
   }
   expandedDirs.value = next
@@ -656,6 +702,11 @@ function clearFileSearch (): void {
 function focusFileSearch (): void {
   fileSearchInputRef.value?.focus()
   fileSearchInputRef.value?.select()
+}
+
+function chooseAnotherFile (): void {
+  isTreeExpanded.value = true
+  void nextTick(focusFileSearch)
 }
 
 async function openSearchResult (item: WorkspaceEntry): Promise<void> {
@@ -737,37 +788,30 @@ function isSameRootPath (left?: string | null, right?: string | null): boolean {
   return normalizeRootPathKey(left) === normalizeRootPathKey(right)
 }
 
-function queueWorkspaceTreeRefresh (preferredFilePath?: string | null): void {
-  if (preferredFilePath) {
-    pendingWorkspaceRefreshFilePath = preferredFilePath
+async function refreshChangedWorkspace (): Promise<void> {
+  if (!isActiveTab.value) return
+  const path = currentActiveFilePath.value
+  const reloadCurrent = path && pendingWorkspaceRefreshFilePath === path
+  pendingWorkspaceRefreshFilePath = null
+  if (workspaceTreeDirty || !fileTree.value.length) {
+    workspaceTreeDirty = false
+    await loadWorkspaceTree(path, !reloadCurrent)
+  } else if (reloadCurrent) {
+    await restorePreview(path)
   }
-  workspaceTreeDirty = false
-
-  if (workspaceRefreshTimer !== null) return
-  workspaceRefreshTimer = window.setTimeout(() => {
-    workspaceRefreshTimer = null
-    const nextPreferredFilePath = pendingWorkspaceRefreshFilePath || currentActiveFilePath.value
-    pendingWorkspaceRefreshFilePath = null
-    void loadWorkspaceTree(nextPreferredFilePath)
-  }, 80)
 }
 
 function handleFolderWorkspaceChanged (event: FolderWorkspaceChangeEvent): void {
   if (!currentRootPath.value || !isSameRootPath(event.rootPath, currentRootPath.value)) return
-
-  const preferredFilePath = event.action === 'deleted'
-    ? currentActiveFilePath.value
-    : (currentActiveFilePath.value && currentActiveFilePath.value !== event.filePath ? currentActiveFilePath.value : event.filePath)
-
-  if (!isActiveTab.value) {
-    workspaceTreeDirty = true
-    if (preferredFilePath) {
-      pendingWorkspaceRefreshFilePath = preferredFilePath
-    }
-    return
-  }
-
-  queueWorkspaceTreeRefresh(preferredFilePath)
+  if (event.action !== 'updated') workspaceTreeDirty = true
+  // Ignore a write to another file. A tree change still refreshes the list,
+  // without rereading the selected file or moving its scroll and selection.
+  if (event.filePath === currentActiveFilePath.value) pendingWorkspaceRefreshFilePath = event.filePath
+  if ((!workspaceTreeDirty && !pendingWorkspaceRefreshFilePath) || !isActiveTab.value || workspaceRefreshTimer !== null) return
+  workspaceRefreshTimer = window.setTimeout(() => {
+    workspaceRefreshTimer = null
+    void refreshChangedWorkspace()
+  }, 80)
 }
 
 function bindWorkspaceChangeListener (): void {
@@ -776,16 +820,12 @@ function bindWorkspaceChangeListener (): void {
 }
 
 function buildCodeSelectionTag (): string {
-  const selection = normalizedCodeSelection.value
   const file = selectedFile.value
-  if (!selection || !file) return ''
-  const linePart = selection.start === selection.end
-    ? `L${selection.start}`
-    : `L${selection.start}-L${selection.end}`
+  if (!codeSelectionRange.value || !file) return ''
   const path = props.activeRootPath
     ? `${props.activeRootPath.replace(/[\\/]+$/, '')}/${file.filePath}`
     : file.filePath
-  return `[[code:${path}#${linePart}]]`
+  return `[[code:${path}#${codeSelectionRange.value}]]`
 }
 
 function resetCodeSelection (): void {
@@ -794,14 +834,13 @@ function resetCodeSelection (): void {
 }
 
 function selectCodeLine (lineNumber: number): void {
+  if (lineNumber < 1 || lineNumber > virtualRowCount.value) return
   if (!codeSelectionStart.value || codeSelectionEnd.value) {
     codeSelectionStart.value = lineNumber
     codeSelectionEnd.value = null
-    queueCodeSelectionToolbarPositionUpdate()
     return
   }
   codeSelectionEnd.value = lineNumber
-  queueCodeSelectionToolbarPositionUpdate()
 }
 
 function isCodeLineSelected (lineNumber: number): boolean {
@@ -826,94 +865,58 @@ function getCodeLineElementFromNode (node: Node | null): HTMLElement | null {
   return lineElement
 }
 
-function handleCodeTextSelection (): void {
-  const selection = window.getSelection()
-  const preview = codePreviewRef.value
-  const scroll = codeScrollRef.value
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !preview || !scroll) return
-  if (!preview.contains(selection.anchorNode) && !preview.contains(selection.focusNode)) return
+let dragStartLine: number | null = null
 
-  const range = selection.getRangeAt(0)
-  const selectedLines: number[] = []
-  for (const lineElement of Array.from(scroll.querySelectorAll<HTMLElement>('.code-line'))) {
-    try {
-      if (!range.intersectsNode(lineElement)) continue
-    } catch {
-      continue
+function startCodeTextSelection (event: MouseEvent): void {
+  const target = event.target
+  dragStartLine = event.button === 0 && target instanceof Element && target.closest('.code-line-content')
+    ? getLineNumberFromElement(getCodeLineElementFromNode(target))
+    : null
+}
+
+function handleCodeTextSelection (event: MouseEvent | TouchEvent): void {
+  // Native selection loses its original anchor when the first row scrolls
+  // out of the virtual window. Retain just its number for cross-page drags.
+  const anchor = dragStartLine
+  dragStartLine = null
+  if (anchor && event.type === 'mouseup' && event.target instanceof Node) {
+    const end = getLineNumberFromElement(getCodeLineElementFromNode(event.target))
+    if (end && end !== anchor) {
+      codeSelectionStart.value = anchor
+      codeSelectionEnd.value = end
+      return
     }
-    const lineNumber = getLineNumberFromElement(lineElement)
-    if (lineNumber) selectedLines.push(lineNumber)
   }
-
-  if (selectedLines.length > 0) {
-    codeSelectionStart.value = Math.min(...selectedLines)
-    codeSelectionEnd.value = Math.max(...selectedLines)
-    queueCodeSelectionToolbarPositionUpdate()
-    return
-  }
-
-  const anchorLine = getLineNumberFromElement(getCodeLineElementFromNode(selection.anchorNode))
-  const focusLine = getLineNumberFromElement(getCodeLineElementFromNode(selection.focusNode))
-  if (!anchorLine || !focusLine) return
-  codeSelectionStart.value = anchorLine
-  codeSelectionEnd.value = focusLine
-  queueCodeSelectionToolbarPositionUpdate()
+  const selection = window.getSelection()
+  const scroll = codeScrollRef.value
+  if (!selection || !selection.rangeCount || selection.isCollapsed || !scroll) return
+  const range = selection.getRangeAt(0)
+  const start = getLineNumberFromElement(getCodeLineElementFromNode(range.startContainer))
+  const end = getLineNumberFromElement(getCodeLineElementFromNode(range.endContainer))
+  if (!start || !end) return
+  codeSelectionStart.value = start
+  codeSelectionEnd.value = end
 }
 
 function updateCodeSelectionToolbarPosition (): void {
   const preview = codePreviewRef.value
-  const scroll = codeScrollRef.value
   const selection = normalizedCodeSelection.value
-  if (!preview || !scroll || !selection || selectedFile.value?.isMarkdown) return
-
-  const firstLine = scroll.querySelector<HTMLElement>(`.code-line[data-line-number="${selection.start}"]`)
-  if (!firstLine) return
-  const lastLine = scroll.querySelector<HTMLElement>(`.code-line[data-line-number="${selection.end}"]`) || firstLine
-
+  if (!preview || !selection) return
+  // An endpoint can be far outside the mounted window. Position against the
+  // logical range so scrolling through the middle still leaves actions in view.
   const toolbar = codeSelectionToolbarRef.value
-  const toolbarWidth = toolbar?.offsetWidth || 248
-  const toolbarHeight = toolbar?.offsetHeight || 34
-  const firstTop = firstLine.offsetTop
-  const lastBottom = lastLine.offsetTop + lastLine.offsetHeight
-  const selectionHeight = Math.max(firstLine.offsetHeight, lastBottom - firstTop)
-  const desiredTop = selectionHeight > toolbarHeight + 8
-    ? firstTop + 4
-    : firstTop + firstLine.offsetHeight + 4
-
-  const minTop = preview.scrollTop + 8
-  const maxTop = preview.scrollTop + preview.clientHeight - toolbarHeight - 8
-  const top = Math.max(minTop, Math.min(desiredTop, Math.max(minTop, maxTop)))
-  const gutterWidth = firstLine.querySelector<HTMLElement>('.line-number')?.offsetWidth || 58
-  const minLeft = preview.scrollLeft + 8
-  const preferredLeft = preview.scrollLeft + gutterWidth + 10
-  const maxLeft = preview.scrollLeft + preview.clientWidth - toolbarWidth - 12
-  const left = Math.max(minLeft, Math.min(preferredLeft, Math.max(minLeft, maxLeft)))
-
-  codeSelectionToolbarStyle.value = {
-    top: `${Math.round(top)}px`,
-    left: `${Math.round(left)}px`
+  const width = toolbar?.offsetWidth || 248
+  const height = toolbar?.offsetHeight || 34
+  const above = (selection.start - 1) * ROW_HEIGHT - scrollOffset - height - 6
+  const below = selection.end * ROW_HEIGHT - scrollOffset + 6
+  const min = preview.scrollTop + 8
+  const max = Math.max(min, preview.scrollTop + preview.clientHeight - height - 8)
+  const top = Math.max(min, Math.min(max, above >= min ? above : below))
+  const left = preview.scrollLeft + Math.max(8, Math.min(68, preview.clientWidth - width - 8))
+  const style = { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` }
+  if (style.top !== codeSelectionToolbarStyle.value.top || style.left !== codeSelectionToolbarStyle.value.left) {
+    codeSelectionToolbarStyle.value = style
   }
-}
-
-function queueCodeSelectionToolbarPositionUpdate (): void {
-  void nextTick(() => {
-    if (typeof window === 'undefined') {
-      updateCodeSelectionToolbarPosition()
-      return
-    }
-    if (toolbarPositionFrame !== null) {
-      window.cancelAnimationFrame(toolbarPositionFrame)
-    }
-    toolbarPositionFrame = window.requestAnimationFrame(() => {
-      toolbarPositionFrame = null
-      updateCodeSelectionToolbarPosition()
-    })
-  })
-}
-
-function handleCodePreviewScroll (): void {
-  scheduleVirtualUpdate()
-  updateCodeSelectionToolbarPosition()
 }
 
 function insertCodeSelectionTag (): void {
@@ -934,38 +937,62 @@ function unbindWorkspaceShortcuts (): void {
   workspaceShortcutsBound = false
 }
 
-async function loadWorkspaceTree (preferredFilePath?: string | null): Promise<void> {
+// The tree is a snapshot. A saved path may have disappeared, and even a
+// text-looking file can fail the binary check after the host reads its bytes.
+async function restorePreview (path?: string | null, keepPreview = false, fromListing = false): Promise<void> {
+  const tree = treeRequest
+  const preferred = findEntry(fileTree.value, path || null)
+  const usable = preferred?.type === 'file' && preferred.kind !== 'binary'
+  let candidate = usable ? preferred : defaultPreview()
+  if (!usable) isTreeExpanded.value = true
+  if (!candidate) {
+    fileRequest++
+    isLoadingFile.value = false
+    failedPreview.value = null
+    selectedFile.value = null
+    currentActiveFilePath.value = null
+    resetCodeSelection()
+    if (preferred && folderDocumentExtension(preferred)) highlightedDocument.value = preferred.path
+  } else {
+    if (keepPreview && candidate.path === selectedFile.value?.filePath) return
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (isTreeExpanded.value) expandAncestorsForPath(candidate.path)
+      const reading = openFile(candidate, { persist: false })
+      const currentRead = fileRequest
+      await reading
+      if (fileRequest !== currentRead || treeRequest !== tree) return
+      if (!failedPreview.value || attempt > 0) break
+      const fallback = defaultPreview(candidate.path)
+      if (!fallback) break
+      candidate = fallback
+    }
+  }
+  if (fromListing || currentActiveFilePath.value !== path) emitWorkspaceState()
+}
+
+async function loadWorkspaceTree (preferredFilePath?: string | null, keepPreview = false): Promise<void> {
   if (!currentRootPath.value || !window.electronAPI?.listFolderWorkspaceFiles) return
   const root = currentRootPath.value
   const request = ++treeRequest
-  isLoadingTree.value = true
+  const oldFileRequest = fileRequest
+  isLoadingTree.value = !fileTree.value.length
   workspaceError.value = ''
 
   try {
     const result = await window.electronAPI.listFolderWorkspaceFiles(root)
     if (request !== treeRequest || root !== currentRootPath.value) return
     listedRoot = result.rootPath
-    currentRootName.value = result.rootName
+    // A managed directory's disk name may be an internal project id.
+    currentRootName.value = previewName.value && previewName.value !== root ? previewName.value : result.rootName
+    if (!fileTree.value.length) expandTopLevelDirectories(result.entries)
     fileTree.value = result.entries
-    expandTopLevelDirectories()
-    const preferred = findEntry(result.entries, preferredFilePath || currentActiveFilePath.value)
-    const nextFile = preferred?.type === 'file' ? preferred : findFirstPreviewableFile(result.entries)
-    if (nextFile) {
-      await openFile(nextFile, { persist: false })
-    } else {
-      fileRequest++
-      isLoadingFile.value = false
-      fileError.value = ''
-      selectedFile.value = null
-      currentActiveFilePath.value = null
-      if (props.trackChatContext && result.entries.length > 0) isTreeExpanded.value = true
-    }
-    if (request === treeRequest && root === currentRootPath.value) emitWorkspaceState()
-  } catch (error) {
+    if (oldFileRequest !== fileRequest) return
+    isLoadingTree.value = false
+    await restorePreview(preferredFilePath || currentActiveFilePath.value, keepPreview, true)
+  } catch {
     if (request !== treeRequest || root !== currentRootPath.value) return
-    fileTree.value = []
-    selectedFile.value = null
-    workspaceError.value = (error as Error).message
+    isTreeExpanded.value = true
+    workspaceError.value = t('chatUi.sidebarWorkFolderError')
   } finally {
     if (request === treeRequest) isLoadingTree.value = false
   }
@@ -974,8 +1001,6 @@ async function loadWorkspaceTree (preferredFilePath?: string | null): Promise<vo
 async function chooseFolder (): Promise<void> {
   if (!window.electronAPI?.pickFolderWorkspace || isPickingFolder.value) return
   isPickingFolder.value = true
-  workspaceError.value = ''
-
   try {
     const multiple = props.trackChatContext && props.allowMultiSelect
     const result = await window.electronAPI.pickFolderWorkspace({ multiple })
@@ -988,8 +1013,8 @@ async function chooseFolder (): Promise<void> {
       ...(multiple ? { pickedRoots: result.rootPaths || [result.rootPath] } : {})
     })
     if (sameRoot) await refreshWorkspace()
-  } catch (error) {
-    workspaceError.value = (error as Error).message
+  } catch {
+    workspaceError.value = t('chatUi.sidebarWorkFolderError')
   } finally {
     isPickingFolder.value = false
   }
@@ -997,6 +1022,19 @@ async function chooseFolder (): Promise<void> {
 
 async function refreshWorkspace (): Promise<void> {
   await loadWorkspaceTree(currentActiveFilePath.value)
+}
+
+function showPreviewError (item: WorkspaceEntry, error?: unknown): void {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const binary = item.kind === 'binary' || /cannot preview binary file/i.test(message)
+  const messageKey = binary ? 'chatUi.sidebarWorkBinary' : /image is too large/i.test(message)
+    ? 'chatUi.sidebarWorkImageTooLarge' : 'chatUi.sidebarWorkReadError'
+  failedPreview.value = { path: item.path, messageKey }
+  selectedFile.value = null
+  // Only successful previews may be restored or sent to the assistant.
+  currentActiveFilePath.value = null
+  resetCodeSelection()
+  isTreeExpanded.value = true
 }
 
 async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }): Promise<void> {
@@ -1011,40 +1049,35 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
     const document = folderDocumentReference(listedRoot, item)
     if (document) {
       if (options?.persist !== false) emit('openDocument', document)
-      else if (!selectedFile.value) {
-        highlightedDocument.value = item.path
-        isTreeExpanded.value = true
-        fileError.value = ''
-      }
       return
     }
   }
-  if (!window.electronAPI?.readFolderWorkspaceFile) return
   const request = ++fileRequest
   const root = currentRootPath.value
-  if (item.kind === 'binary') {
+  if (item.kind === 'binary' || !window.electronAPI?.readFolderWorkspaceFile) {
     isLoadingFile.value = false
-    selectedFile.value = null
-    currentActiveFilePath.value = item.path
-    resetCodeSelection()
-    fileError.value = t('chatUi.sidebarWorkBinary')
+    showPreviewError(item)
     if (options?.persist !== false) emitWorkspaceState()
     return
   }
 
   isLoadingFile.value = true
-  fileError.value = ''
+  failedPreview.value = null
   currentActiveFilePath.value = item.path
-  resetCodeSelection()
+  if (item.path !== selectedFile.value?.filePath) resetCodeSelection()
   try {
     const result = await window.electronAPI.readFolderWorkspaceFile(root, item.path)
     if (request !== fileRequest || root !== currentRootPath.value) return
-    selectedFile.value = result
+    const previous = selectedFile.value
+    if (!previous || previous.filePath !== result.filePath || previous.content !== result.content || previous.kind !== result.kind ||
+        previous.imageDataUrl !== result.imageDataUrl || previous.size !== result.size || previous.truncated !== result.truncated) {
+      resetCodeSelection()
+      selectedFile.value = result
+    }
     if (options?.persist !== false) emitWorkspaceState()
   } catch (error) {
     if (request !== fileRequest || root !== currentRootPath.value) return
-    selectedFile.value = null
-    fileError.value = (error as Error).message
+    showPreviewError(item, error)
     if (options?.persist !== false) emitWorkspaceState()
   } finally {
     if (request === fileRequest) isLoadingFile.value = false
@@ -1068,8 +1101,9 @@ async function syncFromExternalProps (): Promise<void> {
     fileRequest++
     isLoadingFile.value = false
     isLoadingTree.value = false
-    fileError.value = ''
+    failedPreview.value = null
     workspaceError.value = ''
+    workspaceTreeDirty = false
     pendingWorkspaceRefreshFilePath = null
     resetCodeSelection()
     clearFileSearch()
@@ -1082,10 +1116,8 @@ async function syncFromExternalProps (): Promise<void> {
   }
   if (!isActiveTab.value || !rootPath) return
   if (activeFilePath && activeFilePath !== previousActiveFilePath && selectedFile.value?.filePath !== activeFilePath) {
-    const entry = findEntry(fileTree.value, activeFilePath)
-    if (entry?.type === 'file') {
-      await openFile(entry, { persist: false })
-    }
+    if (findEntry(fileTree.value, activeFilePath)) await restorePreview(activeFilePath)
+    else await loadWorkspaceTree(activeFilePath)
   }
 }
 
@@ -1101,21 +1133,17 @@ watch([searchResults, activeSearchIndex], () => {
   searchResultsRef.value?.children[activeSearchIndex.value]?.scrollIntoView({ block: 'nearest' })
 }, { flush: 'post' })
 
-watch(normalizedCodeSelection, (selection) => {
-  if (!selection) return
-  queueCodeSelectionToolbarPositionUpdate()
-}, { flush: 'post' })
+watch(normalizedCodeSelection, () => updateCodeSelectionToolbarPosition(), { flush: 'post' })
 
 async function handleTabActivated (): Promise<void> {
   if (isActiveTab.value) return
   isActiveTab.value = true
   bindWorkspaceShortcuts()
+  scheduleVirtualUpdate()
   bindWorkspaceChangeListener()
   await syncFromExternalProps()
-  if (currentRootPath.value && (workspaceTreeDirty || fileTree.value.length === 0)) {
-    workspaceTreeDirty = false
-    await loadWorkspaceTree(pendingWorkspaceRefreshFilePath || currentActiveFilePath.value)
-    pendingWorkspaceRefreshFilePath = null
+  if (currentRootPath.value && (workspaceTreeDirty || pendingWorkspaceRefreshFilePath || fileTree.value.length === 0)) {
+    await refreshChangedWorkspace()
     return
   }
   if (!currentRootPath.value && !promptedForOpen.value) {
@@ -1161,10 +1189,7 @@ onBeforeUnmount(() => {
     window.clearTimeout(workspaceRefreshTimer)
     workspaceRefreshTimer = null
   }
-  if (toolbarPositionFrame !== null) {
-    window.cancelAnimationFrame(toolbarPositionFrame)
-    toolbarPositionFrame = null
-  }
+  resizeObserver?.disconnect()
   workspaceChangeCleanup?.()
   workspaceChangeCleanup = null
 })
@@ -1190,9 +1215,11 @@ defineExpose({
       <div v-else class="workspace-body" :class="{ 'tree-collapsed': !isTreeExpanded }">
         <aside class="workspace-tree">
           <div class="tree-root" :title="currentRootPath || undefined">
+            <Folder aria-hidden="true" />
             <span class="tree-root-name">{{ currentRootName }}</span>
           </div>
           <div class="file-search">
+            <Search class="file-search-icon" aria-hidden="true" />
             <UiInput as-child><input
               ref="fileSearchInputRef"
               v-model="fileSearchQuery"
@@ -1206,7 +1233,7 @@ defineExpose({
               :placeholder="$t('chatUi.searchFilesPlaceholder')"
               @keydown="handleSearchKeydown"
             ></UiInput>
-            <UiButton variant="ghost" size="icon-sm" v-if="fileSearchQuery" class="file-search-clear" type="button" :title="$t('common.clear')" @click="clearFileSearch">×</UiButton>
+            <UiButton variant="ghost" size="icon-xs" v-if="fileSearchQuery" class="file-search-clear" type="button" :title="$t('common.clear')" @click="clearFileSearch"><X aria-hidden="true" /></UiButton>
           </div>
           <div v-if="hasFileSearch" :id="searchListId" ref="searchResultsRef" class="file-search-results" role="listbox" :aria-label="$t('chatUi.searchFilesPlaceholder')">
             <UiButton variant="secondary" size="sm"
@@ -1232,9 +1259,9 @@ defineExpose({
             </UiButton>
             <div v-if="searchResults.length === 0" class="file-search-empty">{{ $t('chatUi.noFileSearchMatches') }}</div>
           </div>
-          <div v-if="workspaceError" class="workspace-error inline">{{ workspaceError }}</div>
+          <div v-if="workspaceError && fileTree.length" class="workspace-error inline">{{ workspaceError }}</div>
           <div v-if="isLoadingTree" class="tree-loading">{{ $t('chatUi.loadingPlain') }}</div>
-          <div v-else-if="!hasFileSearch" ref="treeListRef" class="tree-list">
+          <div v-else-if="!hasFileSearch" ref="treeListRef" class="tree-list" v-memo="[flatFileTree, expandedDirs, selectedPath, trackChatContext, locale]">
             <UiButton variant="ghost" size="row"
               v-for="item in flatFileTree"
               :key="item.path"
@@ -1245,28 +1272,32 @@ defineExpose({
               :aria-current="selectedPath === item.path || undefined"
               :aria-label="trackChatContext && folderDocumentExtension(item) ? $t('chatUi.sidebarWorkOpenDocument', { name: item.name }) : undefined"
               type="button"
-              :style="{ paddingLeft: `${10 + Math.min(6, item.depth) * 14}px` }"
+              :style="{ paddingLeft: `${7 + Math.min(6, item.depth) * 13}px` }"
               :title="item.path"
               @pointerenter="highlightedDocument = item.path"
               @focus="highlightedDocument = item.path"
               @click="openFile(item)"
             >
-              <span class="tree-chevron" aria-hidden="true">
-                <template v-if="item.type === 'directory'">{{ expandedDirs.has(item.path) ? '▾' : '▸' }}</template>
+              <span class="tree-glyph" aria-hidden="true">
+                <ChevronRight v-if="item.type === 'directory'" class="tree-chevron" />
+                <ImageIcon v-else-if="item.kind === 'image' || item.kind === 'svg'" />
+                <FileCode2 v-else-if="item.language && item.kind !== 'markdown'" />
+                <FileText v-else />
               </span>
               <span class="tree-name">{{ item.name }}</span>
-              <span class="tree-badge">{{ getFileBadge(item) }}</span>
+              <span v-if="item.kind === 'binary' || item.kind === 'large'" class="tree-badge">{{ getFileBadge(item) }}</span>
             </UiButton>
-            <div v-if="flatFileTree.length === 0" class="tree-empty">{{ $t('chatUi.noPreviewableFiles') }}</div>
+            <div v-if="!workspaceError && flatFileTree.length === 0" class="tree-empty">{{ $t('chatUi.noPreviewableFiles') }}</div>
           </div>
         </aside>
 
         <main class="workspace-preview" :class="{ 'empty-preview': !selectedFile }">
           <div class="preview-header">
-            <UiButton variant="ghost" size="row"
+            <UiButton variant="ghost" size="icon-sm"
               class="workspace-icon-btn tree-toggle"
               :class="{ active: isTreeExpanded }"
               type="button"
+              :aria-label="isTreeExpanded ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
               :title="isTreeExpanded ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
               :aria-expanded="isTreeExpanded"
               @click="toggleFileTree"
@@ -1285,8 +1316,8 @@ defineExpose({
                 </UiSelectContent>
               </UiSelect>
               <span v-else-if="currentRootName" class="path-root" :title="currentRootPath || undefined">{{ currentRootName }}</span>
-              <span v-if="currentRootName && selectedFile" class="path-sep" aria-hidden="true">›</span>
-              <span v-if="selectedFile" class="path-file" :title="selectedFile.filePath">{{ selectedFile.filePath }}</span>
+              <ChevronRight v-if="currentRootName && selectedPath" class="path-sep" aria-hidden="true" />
+              <span v-if="selectedPath" class="path-file" :title="selectedPath"><bdi dir="ltr">{{ selectedPath }}</bdi></span>
             </div>
             <div
               v-if="selectedFile && selectedFile.kind === 'svg' && selectedFile.imageDataUrl"
@@ -1310,9 +1341,9 @@ defineExpose({
               </UiButton>
             </div>
             <div v-if="selectedFile" class="preview-meta">
-              <span>{{ formatFileSize(selectedFile.size) }}</span>
-              <span v-if="lineCount > 0">{{ $t('chatUi.lineCount', { count: lineCount }) }}</span>
-              <span v-if="selectedFile.truncated">{{ $t('chatUi.contentTruncated') }}</span>
+              <span class="preview-size">{{ formatFileSize(selectedFile.size) }}</span>
+              <span v-if="lineCount > 0" class="preview-lines">{{ $t('chatUi.lineCount', { count: lineCount.toLocaleString(locale) }) }}</span>
+              <span v-if="selectedFile.truncated" class="preview-truncated">{{ $t('chatUi.contentTruncated') }}</span>
             </div>
           </div>
 
@@ -1334,11 +1365,12 @@ defineExpose({
               v-else
               ref="codePreviewRef"
               class="code-preview"
-              @scroll="handleCodePreviewScroll"
+              @scroll.passive="scheduleVirtualUpdate"
+              @mousedown="startCodeTextSelection"
               @mouseup="handleCodeTextSelection"
               @touchend="handleCodeTextSelection"
             >
-              <div ref="codeScrollRef" class="code-scroll" :style="{ height: `${virtualScrollHeight}px` }">
+              <div ref="codeScrollRef" class="code-scroll" :style="codeScrollStyle">
                 <div
                   v-for="line in renderedRows"
                   :key="line.number"
@@ -1350,12 +1382,14 @@ defineExpose({
                   <UiButton variant="ghost" size="inline"
                     class="line-number"
                     type="button"
+                    :aria-pressed="isCodeLineSelected(line.number)"
+                    :aria-label="$t('chatUi.selectCodeLine', { line: line.number })"
                     :title="$t('chatUi.selectCodeLine', { line: line.number })"
                     @click="selectCodeLine(line.number)"
                   >
                     {{ line.number }}
                   </UiButton>
-                  <code class="code-line-content hljs" v-html="line.html || '&nbsp;'"></code>
+                  <code class="code-line-content" v-html="line.html || '&nbsp;'"></code>
                 </div>
               </div>
               <div
@@ -1364,18 +1398,32 @@ defineExpose({
                 class="code-selection-popover"
                 :style="codeSelectionToolbarStyle"
                 @mousedown.stop
+                @mouseup.stop
               >
-                <span class="code-selection-range" :title="codeSelectionLabel">{{ $t('chatUi.codeSelectionReady', { range: codeSelectionLabel }) }}</span>
+                <span class="code-selection-range" :title="`${selectedFile.filePath}#${codeSelectionRange}`">{{ $t('chatUi.codeSelectionReady', { range: codeSelectionRange }) }}</span>
                 <div class="code-selection-popover-actions">
-                  <UiButton variant="secondary" size="sm" class="code-selection-insert" type="button" @mousedown.prevent @click="insertCodeSelectionTag">{{ $t('chatUi.insertCodeSelectionTag') }}</UiButton>
-                  <UiButton variant="secondary" size="sm" class="code-selection-cancel" type="button" :title="$t('common.cancel')" @mousedown.prevent @click="resetCodeSelection">×</UiButton>
+                  <UiButton variant="default" size="xs" class="code-selection-insert" type="button" @mousedown.prevent @click="insertCodeSelectionTag">{{ $t('chatUi.insertCodeSelectionTag') }}</UiButton>
+                  <UiButton variant="ghost" size="icon-xs" class="code-selection-cancel" type="button" :title="$t('common.cancel')" @mousedown.prevent @click="resetCodeSelection"><X aria-hidden="true" /></UiButton>
                 </div>
               </div>
             </div>
           </template>
 
           <div v-else-if="isLoadingFile" class="preview-placeholder">{{ $t('chatUi.readingPlain') }}</div>
-          <div v-else-if="fileError" class="preview-error">{{ fileError }}</div>
+          <div v-else-if="workspaceError && !fileTree.length" class="preview-error" role="status">
+            <Folder aria-hidden="true" />
+            <span>{{ workspaceError }}</span>
+            <UiButton variant="secondary" size="sm" type="button" :disabled="isPickingFolder" @click="chooseFolder">
+              {{ $t('chatUi.workspaceOtherFolder') }}
+            </UiButton>
+          </div>
+          <div v-else-if="fileError" class="preview-error" role="status">
+            <FileText aria-hidden="true" />
+            <span>{{ fileError }}</span>
+            <UiButton variant="secondary" size="sm" type="button" @click="chooseAnotherFile">
+              {{ $t('chatUi.sidebarWorkChooseAnother') }}
+            </UiButton>
+          </div>
           <div v-else-if="suggestedDocument" class="document-intro" :data-doc="folderDocumentExtension(suggestedDocument)">
             <span class="document-intro-icon" aria-hidden="true">{{ folderDocumentExtension(suggestedDocument) }}</span>
             <strong :title="suggestedDocument.path">{{ suggestedDocument.name }}</strong>
@@ -1384,7 +1432,7 @@ defineExpose({
               {{ $t('chatUi.sidebarWorkView') }}
             </UiButton>
           </div>
-          <div v-else class="preview-placeholder">{{ $t('chatUi.selectFileToPreview') }}</div>
+          <div v-else class="preview-placeholder">{{ $t(isLoadingTree ? 'chatUi.loadingPlain' : 'chatUi.noPreviewableFiles') }}</div>
         </main>
       </div>
     </div>
@@ -1413,32 +1461,15 @@ defineExpose({
   flex-direction: column;
 }
 
-.workspace-icon-btn {
-  width: 32px;
-  height: 32px;
-  @apply cursor-pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.tree-toggle {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ui-radius-xs);
 }
 
-.workspace-icon-btn:hover {
-  @apply text-(--app-text-strong);
-}
-
-/* 左上角目录树开关：展开态用强调色标出当前树可见。 */
-.workspace-icon-btn.tree-toggle.active {
-  color: var(--app-accent-strong, var(--app-accent));
-}
-
-.workspace-icon-btn:disabled {
-  @apply cursor-not-allowed;
-  opacity: 0.45;
-}
-
-.workspace-icon-btn svg {
-  width: 17px;
-  height: 17px;
+.tree-toggle.active {
+  color: var(--ui-accent-ink);
+  background: var(--app-accent-soft);
 }
 
 .workspace-empty {
@@ -1466,6 +1497,8 @@ defineExpose({
 }
 
 .workspace-body {
+  --tree-width: clamp(188px, 28cqi, 282px);
+  --path-height: 40px;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -1475,20 +1508,20 @@ defineExpose({
 }
 
 .workspace-tree {
-  width: 280px;
-  flex: 0 0 280px;
+  width: var(--tree-width);
+  flex: 0 0 var(--tree-width);
   min-width: 0;
   display: flex;
   flex-direction: column;
   border-right: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
-  background: color-mix(in srgb, var(--app-panel) 74%, transparent);
+  background: color-mix(in srgb, var(--app-chat-canvas) 55%, var(--app-panel));
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0s;
 }
 
 /* 默认收起（tree-collapsed 由左上角开关控制）：代码查看只占满整行，
    目录树滑出视口左侧并从可聚焦树里移除；再点开关滑回。 */
 .tree-collapsed .workspace-tree {
-  margin-left: -281px;
+  margin-left: calc(-1 * var(--tree-width));
   opacity: 0;
   visibility: hidden;
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s;
@@ -1501,7 +1534,8 @@ defineExpose({
 
   .workspace-tree {
     width: 100%;
-    flex: 0 1 40%;
+    flex: 0 1 auto;
+    max-height: 40%;
     min-height: 0;
     border-right: 0;
     border-bottom: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
@@ -1512,26 +1546,34 @@ defineExpose({
     display: none;
   }
 
-  .workspace-body .preview-meta {
-    display: none;
+  .workspace-tree :is(.tree-list, .file-search-results) {
+    flex-basis: auto;
   }
 
-  .workspace-body .preview-header {
-    padding: 4px 6px;
-    gap: 5px;
+  .tree-root {
+    display: none;
   }
 }
 
 .tree-root {
-  flex: 0 0 auto;
-  /* 与右侧预览头同高(45px)且垂直居中：目录树展开时两侧的项目名行水平对齐。 */
-  min-height: 45px;
-  padding: 6px 12px;
-  display: flex;
+  flex: none;
+  height: var(--path-height);
+  padding: 0 14px;
   align-items: center;
-  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 72%, transparent);
-  @apply text-(--app-text-strong) text-ui-caption;
-  font-weight: 800;
+  gap: 7px;
+  border-bottom: 1px solid var(--ui-stroke);
+  @apply text-foreground text-ui-caption font-semibold;
+}
+
+@container folder-view (width > 620px) {
+  .tree-root { display: flex; }
+}
+
+.tree-root svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--ui-muted);
 }
 
 .tree-root-name {
@@ -1561,25 +1603,33 @@ defineExpose({
 
 .file-search {
   position: relative;
-  flex: 0 0 auto;
-  padding: 8px 8px 6px;
-  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
+  flex: none;
+  padding: 8px 9px 3px;
 }
 
 .file-search-input {
   width: 100%;
+  height: 30px;
+  padding: 0 24px 0 29px;
+  @apply text-ui-caption;
+}
+
+.file-search-icon {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  top: 16px;
+  left: 18px;
+  pointer-events: none;
+  color: var(--ui-muted);
 }
 
 .file-search-clear {
   position: absolute;
-  right: 14px;
-  top: 14px;
-  width: 20px;
-  @apply cursor-pointer;
-}
-
-.file-search-clear:hover {
-  @apply text-(--app-text-strong);
+  right: 13px;
+  top: 12px;
+  width: 22px;
+  height: 22px;
 }
 
 .file-search-results {
@@ -1587,10 +1637,6 @@ defineExpose({
   min-height: 0;
   overflow: auto;
   padding: 4px 6px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 62%, transparent);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--app-accent-soft) 20%, transparent), transparent 45%),
-    color-mix(in srgb, var(--app-panel-strong) 92%, transparent);
 }
 
 .file-search-result {
@@ -1674,10 +1720,14 @@ defineExpose({
 .tree-item {
   width: 100%;
   min-width: 0;
-  height: 30px;
+  height: 29px;
+  min-height: 0;
+  padding-block: 0;
+  padding-right: 7px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  border-radius: var(--ui-radius-xs);
   @apply cursor-pointer;
 }
 
@@ -1687,8 +1737,8 @@ defineExpose({
 
 .file-search-result.active,
 .tree-item.active {
-  background: color-mix(in srgb, var(--app-accent-soft) 56%, var(--app-panel));
-  box-shadow: inset 2px 0 var(--app-accent);
+  background: var(--app-accent-soft);
+  color: var(--ui-ink);
 }
 
 [data-doc^="DOC"] { --file-ink: #2464b8 }
@@ -1704,10 +1754,27 @@ defineExpose({
   font-weight: 700;
 }
 
-.tree-chevron {
-  width: 12px;
-  flex: 0 0 12px;
-  @apply text-muted-foreground text-ui-caption;
+.tree-glyph {
+  display: flex;
+  flex: none;
+  color: var(--ui-muted);
+}
+
+.tree-item .tree-glyph svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.65;
+}
+
+.tree-item.active .tree-glyph {
+  color: var(--ui-accent-ink);
+}
+
+.tree-item[aria-expanded="true"] .tree-chevron { transform: rotate(90deg); }
+
+.tree-item.directory, .tree-item.active {
+  font-weight: 550;
+  color: var(--ui-ink);
 }
 
 .tree-name {
@@ -1756,20 +1823,13 @@ defineExpose({
 }
 
 .workspace-preview {
+  container: file-view / inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #0b0f16;
-}
-
-.workspace-preview.empty-preview {
-  background: var(--app-panel);
-}
-
-.empty-preview .preview-header {
-  border-color: var(--app-border);
+  background: var(--app-chat-canvas);
 }
 
 .document-intro {
@@ -1810,87 +1870,101 @@ defineExpose({
 .document-intro > button { margin-top: 12px }
 
 .preview-header {
-  flex: 0 0 auto;
-  min-height: 45px;
+  flex: none;
+  height: var(--path-height);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px 6px 8px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-  @apply text-[#dbeafe];
+  gap: 9px;
+  padding: 0 15px 0 10px;
+  border-bottom: 1px solid var(--ui-stroke);
+  @apply text-foreground;
 }
 
 .preview-path {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   @apply text-ui-caption;
 }
 
-/* 项目/文件夹名作为面包屑第一级，收起目录树时也始终可见。 */
 .path-root {
   flex-shrink: 0;
-  max-width: 36%;
+  max-width: 32%;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap font-semibold text-muted-foreground;
+  @apply text-ellipsis whitespace-nowrap text-muted-foreground;
 }
 
 .path-sep {
-  flex-shrink: 0;
-  @apply text-(--app-text-faint);
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--ui-muted);
+  opacity: .75;
 }
 
+/* Keep the filename readable when only the tail of a deep path fits. */
 .path-file {
   min-width: 0;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap;
+  direction: rtl;
+  text-align: left;
+  @apply text-ellipsis whitespace-nowrap font-medium;
 }
 
 .preview-meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
-  @apply text-[#94a3b8] text-ui-caption;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  @apply text-muted-foreground text-ui-caption;
+}
+
+.preview-truncated { color: var(--app-warning-strong); }
+
+@container file-view (max-width: 540px) {
+  .preview-size { display: none; }
+  .preview-header { padding-inline: 8px 12px; gap: 6px; }
+}
+@container file-view (max-width: 410px) {
+  .preview-lines, .preview-path:has(.path-file) .path-root, .path-root + .path-sep { display: none; }
+  .preview-meta:not(:has(.preview-truncated)) { display: none; }
 }
 
 .preview-mode-toggle {
-  flex: 0 0 auto;
+  flex: none;
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  @apply rounded-[var(--ui-radius-sm)];
-  background: rgba(15, 23, 42, 0.72);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-field);
 }
 
 .preview-mode-toggle button {
-  @apply cursor-pointer;
-}
-
-.preview-mode-toggle button:hover {
-  @apply text-[#e2e8f0];
+  height: 24px;
+  padding-inline: 8px;
+  background: transparent;
+  @apply text-ui-caption text-muted-foreground;
 }
 
 .preview-mode-toggle button.active {
-  @apply text-[#e0f2fe];
+  background: var(--ui-surface);
+  color: var(--ui-ink);
 }
 
 .code-preview {
+  --code-canvas: var(--app-chat-canvas);
   position: relative;
   flex: 1;
-  width: 100%;
-  max-width: 100%;
   min-height: 0;
   min-width: 0;
   overflow: auto;
-  background: #0b0f16;
-  scrollbar-color: rgba(71, 85, 105, 0.86) rgba(15, 23, 42, 0.86);
-  scrollbar-width: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  background: var(--code-canvas);
 }
 
 .code-selection-popover {
@@ -1902,21 +1976,18 @@ defineExpose({
   align-items: center;
   gap: 8px;
   padding: 4px 5px 4px 10px;
-  border: 1px solid rgba(56, 189, 248, 0.34);
-  @apply rounded-sm;
-  background:
-    var(--ui-surface);
-  box-shadow: none;
-  @apply text-[#dbeafe];
-  backdrop-filter: none;
+  border: 1px solid var(--ui-stroke);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-shadow-floating);
+  color: var(--ui-ink);
 }
 
 .code-selection-range {
   min-width: 0;
-  max-width: 190px;
   overflow: hidden;
-  @apply text-ellipsis whitespace-nowrap text-[#bfdbfe] text-ui-caption;
-  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  @apply text-ellipsis whitespace-nowrap text-ui-caption font-medium;
 }
 
 .code-selection-popover-actions {
@@ -1926,108 +1997,126 @@ defineExpose({
   gap: 4px;
 }
 
-.code-selection-popover button {
-  @apply cursor-pointer;
-}
-
-.code-selection-cancel {
-  width: 24px;
-}
-
-.code-preview::-webkit-scrollbar {
-  width: 15px;
-  height: 15px;
-}
-
-.code-preview::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.86);
-}
-
-.code-preview::-webkit-scrollbar-thumb {
-  border: 3px solid rgba(15, 23, 42, 0.86);
-  @apply rounded-[999px]; corner-shape: round;
-  background: rgba(71, 85, 105, 0.9);
-  background-clip: padding-box;
-}
-
-.code-preview::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.96);
-  background-clip: padding-box;
-}
-
 .code-scroll {
-  /* 虚拟滚动的定位上下文：高度 = 总行数 × 行高（:style 绑定），
-     可视区之外的行不存在于 DOM。 */
+  /* Keep the row box and the virtual window on the same pixel grid. */
   position: relative;
-  display: inline-block;
-  width: max-content;
-  min-width: 100%;
+  display: block;
   margin: 0;
   padding: 0;
-  @apply text-[#e2e8f0];
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  @apply text-ui-caption;
-  line-height: 1.55;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-size: 13px;
+  font-variant-ligatures: none;
+  line-height: var(--code-row-height);
   white-space: pre;
-}
-
-.virtual-row {
-  position: absolute;
-  left: 0;
+  tab-size: 4;
+  color: var(--ui-ink);
 }
 
 .code-line {
+  --row-bg: var(--code-canvas);
+  position: absolute;
+  left: 0;
   display: flex;
   width: max-content;
   min-width: 100%;
+  height: var(--code-row-height);
+  line-height: inherit;
+  background: var(--row-bg);
 }
 
 .code-line:hover {
-  background: rgba(148, 163, 184, 0.06);
+  --row-bg: color-mix(in srgb, var(--ui-muted) 7%, var(--code-canvas));
 }
 
-.code-line.selected {
-  background: rgba(14, 165, 233, 0.16);
-}
-
+.code-line.selected,
 .code-line.pending {
-  background: rgba(245, 158, 11, 0.16);
+  --row-bg: color-mix(in srgb, var(--ui-accent-ink) 14%, var(--code-canvas));
 }
 
 .line-number {
-  font: inherit;
-  line-height: inherit;
-  background: var(--ui-canvas);
   position: sticky;
   left: 0;
   z-index: 2;
-  width: 58px;
-  min-height: 18.6px;
-  padding: 0 10px 0 8px;
-  border-right: 1px solid rgba(148, 163, 184, 0.16);
+  display: block;
+  flex: 0 0 58px;
+  height: var(--code-row-height);
+  min-height: 0;
+  padding: 0 11px 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: var(--row-bg);
+  transition: none;
+  color: color-mix(in srgb, var(--ui-muted) 80%, var(--code-canvas));
+  font: inherit;
+  font-size: 12px;
+  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: pre;
   user-select: none;
-  cursor: crosshair;
+  cursor: pointer;
 }
 
 .code-line:hover .line-number {
-  @apply text-[#93c5fd];
+  color: var(--ui-ink);
 }
 
-.code-line.selected .line-number {
-  @apply text-[#dbeafe];
+.line-number::after {
+  content: '';
+  position: absolute;
+  inset: 0 -8px 0 100%;
+  background: linear-gradient(to right, var(--row-bg), transparent);
+  pointer-events: none;
+}
+
+.code-line:is(.selected, .pending) .line-number {
+  box-shadow: inset 2px 0 var(--ui-accent-ink);
+  color: var(--ui-accent-ink);
+  font-weight: 600;
+}
+
+.line-number:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
 }
 
 .code-line-content {
-  flex: 0 0 auto;
+  flex: none;
   min-width: max-content;
-  min-height: 18.6px;
+  min-height: 0;
+  height: var(--code-row-height);
   display: block;
   padding: 0 18px 0 12px;
-  background: transparent;
   font: inherit;
   line-height: inherit;
   white-space: pre;
 }
+
+/* The workspace follows the window theme even when highlight.js's global
+   stylesheet is loaded for the standalone viewer. */
+.code-line-content :deep(.hljs-comment),
+.code-line-content :deep(.hljs-quote) { color: light-dark(#657386, #8899ae); }
+.code-line-content :deep(.hljs-keyword),
+.code-line-content :deep(.hljs-selector-tag),
+.code-line-content :deep(.hljs-doctag) { color: light-dark(#a52e65, #f58ba8); }
+.code-line-content :deep(.hljs-section),
+.code-line-content :deep(.hljs-title),
+.code-line-content :deep(.hljs-selector-class) { color: light-dark(#7143ae, #c4a1fa); }
+.code-line-content :deep(.hljs-string),
+.code-line-content :deep(.hljs-regexp),
+.code-line-content :deep(.hljs-addition) { color: light-dark(#147354, #83d6b0); }
+.code-line-content :deep(.hljs-attr),
+.code-line-content :deep(.hljs-number),
+.code-line-content :deep(.hljs-literal),
+.code-line-content :deep(.hljs-property),
+.code-line-content :deep(.hljs-variable),
+.code-line-content :deep(.hljs-attribute) { color: light-dark(#145eae, #85bfff); }
+.code-line-content :deep(.hljs-built_in),
+.code-line-content :deep(.hljs-type),
+.code-line-content :deep(.hljs-symbol) { color: light-dark(#95550c, #efbc82); }
+.code-line-content :deep(.hljs-tag),
+.code-line-content :deep(.hljs-name),
+.code-line-content :deep(.hljs-meta) { color: light-dark(#126c7b, #78ced4); }
 
 .image-preview {
   flex: 1;
@@ -2038,7 +2127,7 @@ defineExpose({
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background-color: #0b0f16;
+  background-color: var(--app-chat-canvas);
   background-image:
     linear-gradient(45deg, rgba(148, 163, 184, 0.09) 25%, transparent 25%),
     linear-gradient(-45deg, rgba(148, 163, 184, 0.09) 25%, transparent 25%),
@@ -2063,7 +2152,7 @@ defineExpose({
   min-height: 0;
   overflow: auto;
   padding: 18px 22px 28px;
-  background: color-mix(in srgb, var(--app-panel) 96%, #ffffff);
+  background: var(--app-chat-canvas);
   @apply text-foreground;
 }
 
@@ -2077,6 +2166,12 @@ defineExpose({
 }
 
 .preview-error {
-  color: var(--app-danger, #ef4444);
+  min-height: 0;
+  overflow: auto;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 12px;
+  text-align: center;
+  @apply text-muted-foreground text-ui-caption;
 }
 </style>
