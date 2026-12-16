@@ -12,8 +12,9 @@ const streamMessages = ref<ChatMessage[]>([{role:'assistant',id:'stream-regressi
   {id:'stream-answer',kind:'content',content:''}
 ]}]);
 function updateStreamAnswer(text:string, loading=true) {
-  streamMessages.value[0].content=text;
-  const block=streamMessages.value[0].blocks![1];
+  const answer=streamMessages.value.at(-1)!;
+  answer.content=text;
+  const block=answer.blocks![1];
   if(block.kind==='content') block.content=text;
   streamLoading.value=loading;
 }
@@ -304,6 +305,9 @@ onMounted(() => {
   Object.assign(window, {
     __businessTest: {
       updateStreamAnswer,
+      setChatHistory: (messages: ChatMessage[]) => {
+        streamMessages.value = [...messages, streamMessages.value.at(-1)!]
+      },
       setOfflineMemberOnline:(online:boolean)=>{rosterOnlinePeers.value=online?['peer-ui','peer-offline']:['peer-ui']},
       markdownStreaming:(value:boolean)=>{markdownStreaming.value=value},
       prepareBrowserNavigation,
@@ -394,7 +398,7 @@ onMounted(() => {
 });
 </script>
 <template>
-  <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" /></div>
+  <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh; display:flex; flex-direction:column"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" /></div>
   <div v-if="polishPage==='markdown'" class="markdown-fixture"><ContentBlock :block="{id:'markdown-showcase',kind:'content',content:markdownSample}" role="assistant" :message-index="0" :block-index="0" :is-streaming-block="markdownStreaming" :message-text="markdownSample" @open-mermaid-preview="code=>markdownPreview={code}" /><MermaidPreviewDialog :diagram="markdownPreview" @close="markdownPreview=null" /></div>
   <div v-else-if="polishPage==='outline'" class="polish-outline">
     <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>
@@ -477,6 +481,7 @@ onMounted(() => {
     <ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event"
       :workspace-folders="workspaceFolders" :project-group-names="projectGroupNames" @update-project-group-name="setProjectGroupName"
       @edit-workspace="(groupId, name, rootPath) => workspaceDraft = { groupId, name, rootPath }"
+      @rename-conversation="(id, title) => sidebarItems = sidebarItems.map(item => item.id === id ? { ...item, title } : item)"
       @delete-conversation="id => sidebarItems = sidebarItems.filter(item => item.id !== id)" />
     <WorkspaceFoldersDialog v-if="workspaceDraft" :name="workspaceDraft.name" :root-path="workspaceDraft.rootPath"
       :additional-roots="workspaceFolders[workspaceDraft.groupId] || []" @save="saveWorkspaceDraft" @close="workspaceDraft = undefined" />

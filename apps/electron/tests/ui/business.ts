@@ -2,10 +2,15 @@ import { createApp } from "vue";
 import "../../src/style.css";
 import "katex/dist/katex.min.css";
 import { i18n } from "../../src/renderer/i18n";
+import { applyThemePreference } from "../../src/renderer/utils/theme";
 import BusinessFixture from "./BusinessFixture.vue";
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../../src/shared/computer-use-permissions';
 import type { LocalCliRunOptions, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types';
 const writes: unknown[] = [];
+const shellProjects = [{ id: 'switchwan', name: 'SwitchWAN' }, { id: 'unavailable', name: 'Unavailable' }];
+const projectChats = shellProjects.map(({ id, name }) => ({
+  id: 'chat-' + id, projectId: id, title: name + ' 会话', updatedAt: '2026-12-15T10:00:00Z',
+}));
 // Keep system changes independent of opening a pane or dragging the app.
 const computerAccess = {
   screen: false, accessibility: false, requests: [] as ComputerUsePermissionTarget[],
@@ -154,6 +159,72 @@ i18n.global.locale.value = "zh-CN";
 const businessApp = createApp(BusinessFixture).use(i18n);
 businessApp.mount("#app");
 Object.assign(window, {
+  __applyWorkspaceTheme: applyThemePreference,
+  __mockProjectWorkspace() {
+    const rootPath = '/tmp/workspace-ui/projects/switchwan';
+    const rootName = 'switchwan';
+    const requests = { projects: [] as string[], reads: [] as string[], picks: 0 };
+    // Older indexes may list an extensionless executable before the source.
+    const executable = { type: 'file', kind: 'unknown', name: 'switchwan', path: 'switchwan' };
+    const source = { type: 'file', kind: 'code', language: 'typescript', name: 'main.ts', path: 'main.ts' };
+    Object.assign(window.electronAPI, {
+      getProjectWorkspaceRoot: async (projectId: string) => {
+        requests.projects.push(projectId);
+        return projectId === 'switchwan' ? { rootPath, rootName } : null;
+      },
+      pickFolderWorkspace: async () => {
+        requests.picks++;
+        return { canceled: true };
+      },
+      listFolderWorkspaceFiles: async (root: string) => {
+        if (root !== rootPath) throw new Error('Unexpected project root ' + root);
+        return { rootPath, rootName, entries: [executable, source], totalEntries: 2, truncated: false };
+      },
+      readFolderWorkspaceFile: async (root: string, filePath: string) => {
+        requests.reads.push(filePath);
+        if (root !== rootPath) throw new Error('Unexpected project root ' + root);
+        if (filePath === executable.path) {
+          throw new Error('Error invoking remote method: Cannot preview binary file: switchwan.app/Contents/MacOS/switchwan');
+        }
+        if (filePath !== source.path) throw new Error('Unexpected project file ' + filePath);
+        const content = 'export const switchWanEnabled = true';
+        return { ...source, rootPath, filePath, fileName: source.name, content, size: content.length,
+          lineCount: 1, isMarkdown: false, truncated: false };
+      },
+    });
+    return requests;
+  },
+  __mockWorkspaceFolder() {
+    const rootPath = '/tmp/workspace-ui/navigation';
+    const rootName = 'navigation';
+    const files = ['index.ts', 'virtualized-workspace-navigation.ts', 'types.ts'].map(name => ({
+      type: 'file', kind: 'code', language: 'typescript', name, path: 'src/' + name,
+    }));
+    const entries = [{ type: 'directory', name: 'src', path: 'src', children: files }];
+    Object.assign(window.electronAPI, {
+      pickFolderWorkspace: async () => ({ rootPath, rootName, canceled: false }),
+      listFolderWorkspaceFiles: async () => ({ rootPath, rootName, entries, totalEntries: 4, truncated: false }),
+      readFolderWorkspaceFile: async (root: string, filePath: string) => {
+        const file = files.find(entry => entry.path === filePath);
+        if (root !== rootPath || !file) throw new Error('Unexpected folder preview');
+        const lines = file === files[1]
+          ? Array.from({ length: 6400 }, (_, index) => [
+              '// Page ' + (index + 1),
+              'export function page' + (index + 1) + '(offset: number) {',
+              '  const width = 48',
+              '  const limit = ' + (index + 1) * 48,
+              '  const start = Math.max(0, offset)',
+              '  return { start, end: Math.min(start + width, limit) }',
+              '}',
+              '',
+            ]).flat()
+          : ['export const initialPage = 1'];
+        const content = lines.join('\n');
+        return { ...file, rootPath, filePath, fileName: file.name, content, size: content.length,
+          lineCount: lines.length, isMarkdown: false, truncated: false };
+      }
+    });
+  },
   __openEmbeddedPage: () => {
     openEmbeddedPage?.({ url: 'https://example.test/' });
     return Boolean(openEmbeddedPage);
@@ -162,6 +233,14 @@ Object.assign(window, {
     const { default: App } = await import("../../src/App.vue");
     localStorage.setItem("chat-conversation-sidebar-collapsed", "false");
     businessApp.unmount();
+    Object.assign(window.electronAPI, {
+      listProjects: async () => structuredClone(shellProjects),
+      listConversations: async () => structuredClone(projectChats),
+      getConversation: async (id: string) => {
+        const chat = projectChats.find(entry => entry.id === id);
+        return chat ? { ...chat, messages: [{ role: 'user', content: chat.title + '的历史消息' }] } : null;
+      },
+    });
     createApp(App).use(i18n).mount("#app");
   },
 });

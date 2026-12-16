@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { verifyChatMarkdown, verifyLongHistory } from "./verify-chat-markdown.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -743,6 +744,7 @@ try {
   }
   await evaluate(`document.documentElement.dataset.theme = 'light';
     document.querySelector('.settings-root').style.removeProperty('width')`);
+  await waitFor("document.querySelector('.settings-root:not(.compact)')");
   await clickElement("document.querySelector('[data-storage-view=apps]')");
   const storageApps = "document.querySelectorAll('.storage-panel .storage-app')";
   await waitFor(`${storageApps}.length === 2`);
@@ -1245,10 +1247,38 @@ try {
   await verifyGroupActions(projectRow, '.conv-group-btn');
   assert.ok(await evaluate(`(() => {
     const counts = Array.from(document.querySelectorAll('.conv-group-count'));
-    const projectCount = (${projectRow}).querySelector('.conv-group-count').getBoundingClientRect();
+    const count = (${projectRow}).querySelector('.conv-group-count');
+    const projectCount = count.getBoundingClientRect();
+    const code = count.querySelector('.conv-group-code').getBoundingClientRect();
     return counts.length > 1 && counts.every(count => Math.abs(count.getBoundingClientRect().right - projectCount.right) < 1)
-      && Array.from((${projectRow}).querySelectorAll('.conv-group-btn')).every(button => button.getBoundingClientRect().right <= projectCount.left);
-  })()`), 'group counts align at the right edge after the action buttons');
+      && getComputedStyle(count.querySelector('span')).opacity === '0'
+      && code.left < projectCount.right && code.right >= projectCount.right
+      && Array.from((${projectRow}).querySelectorAll(':scope > .conv-group-btn')).every(button => button.getBoundingClientRect().right <= Math.min(projectCount.left, code.left));
+  })()`), 'group counts align at the right edge and the code action replaces the hovered count without overlapping adjacent buttons');
+
+  const projectChat = `(${projectRow}).closest('.conv-group').querySelector('.conv-item')`;
+  const renameInput = `(${projectChat}).querySelector('.conv-title-rename-input')`;
+  const renameAction = "[...document.querySelectorAll('.conv-ctx-item')].find(button => button.textContent.trim() === '重命名')";
+  const editChatTitle = async text => {
+    await clickElement(projectChat, true, 'right');
+    await waitFor(renameAction);
+    await clickElement(renameAction, false);
+    await waitFor(`document.activeElement === ${renameInput}`);
+    await call('Input.insertText', { text });
+  };
+  await editChatTitle('  项目讨论  ');
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))");
+  assert.equal(await evaluate(`(${renameInput})?.value`), '  项目讨论  ');
+  await pressKey('Enter', 13);
+  await waitFor(`(${projectChat}).querySelector('.conv-title')?.textContent === '项目讨论'`);
+  await editChatTitle('取消改名');
+  await pressKey('Escape', 27);
+  await waitFor(`(${projectChat}).querySelector('.conv-title')?.textContent === '项目讨论'`);
+  await editChatTitle('版本计划');
+  await evaluate('document.activeElement.blur()');
+  await waitFor(`(${projectChat}).querySelector('.conv-title')?.textContent === '版本计划'`);
+  assert.equal(await evaluate(`(${projectRow}).querySelector('.conv-group-name').textContent`), 'Sidebar project');
+  console.log('Project conversations: inline rename supports IME, Enter, Escape and blur without renaming the project');
 
   const workspaceEdit = "document.querySelector('.conv-workspace-edit')";
   const folderGroup = `(${workspaceEdit}).closest('.conv-group')`;
@@ -2923,6 +2953,8 @@ try {
   await waitFor("document.querySelector('.streaming-fixture .message-output:not(.streaming) .chat-markdown')");
   assert.equal(await evaluate("window.__streamAnswerNode===document.querySelector('.streaming-fixture .chat-markdown')"),true,'settling keeps the answer mounted');
   console.log('Streaming answer: visible incremental text without a caret, stable DOM on completion passed');
+  await verifyChatMarkdown({ evaluate, waitFor, capturePolish });
+  await verifyLongHistory({ evaluate, waitFor });
   await evaluate("window.__businessTest.polish('group-header')");
   await waitFor("document.querySelector('.fixture-members .identity-card.list')");
   for (const theme of ['light','dark']) {
@@ -3088,7 +3120,7 @@ try {
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await waitFor("!document.querySelector('.mermaid-preview-dialog')");
   await evaluate('window.__businessTest.markdownStreaming(true)');
-  await waitFor("document.querySelector('.message-stream-preview') && !document.querySelector('.mermaid-diagram')");
+  await waitFor("document.querySelector('.message-output.streaming .mermaid-diagram-svg svg')");
   await evaluate('window.__businessTest.markdownStreaming(false)');
   await waitFor("document.querySelector('.mermaid-diagram-svg svg')");
   await call('Emulation.setDeviceMetricsOverride',{width:360,height:800,deviceScaleFactor:1,mobile:false});
@@ -3103,7 +3135,7 @@ try {
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await waitFor("!document.querySelector('.mermaid-preview-dialog')");
   await call('Emulation.clearDeviceMetricsOverride');
-  console.log('Markdown: reading typography, responsive tables, code copy, sanitized HTML, themed cached diagrams and streaming fallback passed');
+  console.log('Markdown: reading typography, responsive tables, code copy, sanitized HTML, themed cached diagrams and streaming diagrams passed');
   await evaluate("window.__businessTest.polish('outline-long')");
   await waitFor("document.querySelectorAll('.question-outline-item').length===40");
   assert.ok(await evaluate("[...document.querySelectorAll('.question-outline-item')].every(e=>e.getBoundingClientRect().height===16)"),'outline slots match the 16px pointer calculation');
@@ -3468,7 +3500,8 @@ try {
   if (windowsControlsScreenshot) {
     await evaluate("Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform: 'Windows' } })");
   }
-  await evaluate('window.__mountChatShell()');
+  // Keep the dynamic import alive while the settings fixture unmounts.
+  await evaluate('window.__chatShellReady = window.__mountChatShell()');
   await waitFor("document.querySelector('.app-root .dock-top > .dock-item')");
   await clickElement("document.querySelector('.app-root .dock-top > .dock-item')");
   await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
@@ -3609,6 +3642,307 @@ try {
   await evaluate("window.dispatchEvent(new Event('focus'))");
   assert.equal(await evaluate("window.__computerAccess.checks"), checksAfterClose, 'focus rechecks are scoped to open setup');
   console.log('Computer use: permission labels, targeted settings, app drag, Finder, rechecks, cancel and explicit enable passed');
+
+  // Drive the real workspace and both composers. Only the stream transport is simulated.
+  await evaluate(`(() => {
+    const listeners = new Map();
+    const runs = window.__chatRuns = [];
+    const saved = window.__savedChats = [];
+    Object.assign(window.electronAPI, {
+      saveConversation: async ({ messages, ...summary }) => {
+        saved.push(summary.id);
+        return { summary };
+      },
+      onStreamEvent(id, receive) {
+        listeners.set(id, receive);
+        return () => listeners.delete(id);
+      },
+      chatStream: (messages, id, conversationId, ...options) => new Promise(resolve => {
+        const run = { messages, id, conversationId, temporary: options.at(-1) === true, resolve };
+        runs.push(run);
+        const content = ['主聊天回复', '第一条侧聊回复', '第二条侧聊生成中'][runs.length - 1];
+        listeners.get(id)({ type: 'token', content });
+        if (runs.length === 3) return;
+        listeners.get(id)({ type: 'done', message: { role: 'assistant', content } });
+        resolve({ ok: true });
+      }),
+      stopChatStream: async id => {
+        const run = runs.find(run => run.id === id);
+        run.stopped = true;
+        run.resolve({ ok: true });
+        return { ok: true, stopped: true };
+      }
+    });
+  })()`);
+  const sendChatText = async (selector, text) => {
+    await clickElement(`document.querySelector('${selector} .chat-input textarea')`, false);
+    await call('Input.insertText', { text });
+    await pressKey('Enter', 13);
+  };
+  const sideChat = "document.querySelector('.side-chat')";
+  const sideInput = `${sideChat}?.querySelector('.chat-input textarea')`;
+  const tabs = "document.querySelectorAll('.chat-panel-workspace .workspace-tab')";
+  const sideOption = "[...document.querySelectorAll('.workspace-add-option')].find(button => button.textContent.trim() === '侧边聊天')";
+  const addSideChat = async count => {
+    await clickElement("document.querySelector('.chat-panel-workspace .workspace-add-btn')", false);
+    await waitFor(sideOption);
+    await clickElement(sideOption, false);
+    await waitFor(`${tabs}.length === ${count} && ${sideInput}?.value === ''`);
+    assert.ok(await evaluate(`!${sideChat}.querySelector('.workspace-panel, .header-workspace-toggle, .conv-sidebar')`));
+  };
+  const closeActiveTab = async () => {
+    const close = "document.querySelector('.chat-panel-workspace .workspace-tab.active .workspace-tab-close')";
+    await hoverElement(close, false);
+    await clickElement(close, false);
+  };
+  await sendChatText('.chat-shell-full .chat-main', '主聊天问题');
+  await waitFor("document.querySelector('.chat-main .chat-messages')?.textContent.includes('主聊天回复')");
+  await clickElement("document.querySelector('.chat-shell-full .header-workspace-toggle')");
+  await waitFor("document.querySelector('.chat-panel-workspace:not(.workspace-drawer-enter-active)')");
+  await waitFor("document.querySelector('.chat-panel-workspace .workspace-panel-empty')");
+  // Measure both sides of the breakpoint without persisting a new drawer width.
+  const entryLayouts = await evaluate(`(() => {
+    const empty = document.querySelector('.chat-panel-workspace .workspace-panel-empty');
+    const shell = empty.closest('.workspace-panel-shell');
+    const buttons = [...empty.querySelectorAll('.workspace-panel-empty-actions .workspace-panel-empty-btn')];
+    const original = shell.style.cssText;
+    const scrollTop = empty.scrollTop;
+    try {
+      return [456, 455, 300].map(width => {
+        shell.style.width = width + 'px';
+        shell.style.height = width === 300 ? '260px' : '800px';
+        empty.scrollTop = 0;
+        const bounds = empty.getBoundingClientRect();
+        const boxes = buttons.map(button => button.getBoundingClientRect());
+        const descriptions = buttons.map(button => {
+          const text = button.querySelector('.workspace-entry-description');
+          return text?.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ? text.textContent.trim() : '';
+        });
+        const rows = new Map();
+        for (const box of boxes) rows.set(box.top, (rows.get(box.top) || 0) + 1);
+        const fits = empty.scrollWidth <= empty.clientWidth && boxes.every(box =>
+          box.width > 0 && box.left >= bounds.left && box.right <= bounds.right);
+        empty.scrollTop = empty.scrollHeight;
+        const canScroll = ['auto', 'scroll'].includes(getComputedStyle(empty).overflowY)
+          && empty.scrollTop > 0 && boxes[0].top >= bounds.top
+          && buttons.at(-1).getBoundingClientRect().bottom <= bounds.bottom + 1;
+        return { width: bounds.width, rows: [...rows.values()], descriptions, fits, canScroll };
+      });
+    } finally {
+      shell.style.cssText = original;
+      empty.scrollTop = scrollTop;
+    }
+  })()`);
+  assert.deepEqual(entryLayouts.map(layout => layout.width), [456, 455, 300]);
+  for (const layout of entryLayouts) {
+    const details = JSON.stringify(layout);
+    assert.deepEqual(layout.rows, layout.width >= 456 ? [2, 2, 2] : [1, 1, 1, 1, 1, 1], details);
+    assert.equal(new Set(layout.descriptions).size, 6, details);
+    assert.ok(layout.descriptions.every(text => text && !text.startsWith('chatUi.')), details);
+    assert.ok(layout.fits, details);
+    if (layout.width === 300) assert.ok(layout.canScroll, details);
+  }
+  console.log('Workspace entries: six descriptions, two columns at 456px, one below and vertical scrolling at 300px passed');
+  await capturePolish('workspace-entries');
+  await addSideChat(1);
+  await sendChatText('.side-chat', '第一条侧聊问题');
+  await waitFor(`${sideChat}?.textContent.includes('第一条侧聊回复')`);
+  await clickElement(sideInput, false);
+  await call('Input.insertText', { text: '侧聊草稿' });
+  await addSideChat(2);
+  await sendChatText('.side-chat', '第二条侧聊问题');
+  await waitFor(`${sideChat}?.textContent.includes('第二条侧聊生成中')`);
+  const chatRuns = await evaluate('window.__chatRuns.map(({ messages, conversationId, temporary }) => ({ messages, conversationId, temporary }))');
+  assert.equal(new Set(chatRuns.map(run => run.conversationId)).size, 3);
+  for (const [index, question] of [[1, '第一条侧聊问题'], [2, '第二条侧聊问题']]) {
+    assert.equal(chatRuns[index].temporary, true);
+    assert.deepEqual(chatRuns[index].messages.map(message => message.content), ['主聊天问题', '主聊天回复', question]);
+  }
+  await clickElement(`${tabs}[0].querySelector('[role=tab]')`);
+  await waitFor(`${sideInput}?.value === '侧聊草稿' && ${sideChat}.textContent.includes('第一条侧聊回复')`);
+  assert.ok(await evaluate(`${tabs}[1].querySelector('.workspace-status.running') !== null`));
+  assert.equal(await evaluate("document.querySelector('.chat-main textarea').value"), '');
+  const workspaceViews = [];
+  const captureWorkspaceThemes = async view => {
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 8, y: 362 });
+    await evaluate('document.activeElement.blur()');
+    for (const theme of ['light', 'dark']) {
+      await evaluate(`window.__applyWorkspaceTheme('${theme}')`);
+      await pause(250);
+      await capturePolish(`${view}-${theme}`);
+      const layout = await evaluate(`(() => {
+        const bounds = selector => {
+          const { top, height } = document.querySelector(selector).getBoundingClientRect();
+          return { top, height };
+        };
+        // Resolve transparent children and color-mix() against their painted ancestors.
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        function color(selector, text = false) {
+          const element = document.querySelector(selector);
+          const layers = text ? [getComputedStyle(element).color] : [];
+          for (let node = element; node; node = node.parentElement) layers.unshift(getComputedStyle(node).backgroundColor);
+          ctx.clearRect(0, 0, 1, 1);
+          for (const layer of layers) {
+            ctx.fillStyle = layer;
+            ctx.fillRect(0, 0, 1, 1);
+          }
+          return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        }
+        const code = '.code-line:not(.selected) .code-line-content';
+        const gutter = '.code-line:not(.selected) .line-number';
+        return {
+          header: bounds('.chat-panel-title'), tabs: bounds('.workspace-tab-strip'),
+          main: color('.chat-main .chat-messages'), strip: color('.workspace-tab-strip'),
+          ...(document.querySelector('.side-chat') ? { side: color('.side-chat .chat-messages') } : {
+            code: color(code), gutter: color(gutter), text: color(code, true), number: color(gutter, true),
+            keyword: color(code + ' .hljs-keyword', true), selection: color('.code-line.selected .code-line-content'),
+          })
+        };
+      })()`);
+      workspaceViews.push({ theme, view, ...layout });
+    }
+    await evaluate("window.__applyWorkspaceTheme('light')");
+  };
+  await captureWorkspaceThemes('side-chat');
+  await clickElement(`${tabs}[1].querySelector('[role=tab]')`);
+  await waitFor(`${sideChat}?.textContent.includes('第二条侧聊生成中')`);
+  await closeActiveTab();
+  await waitFor(`window.__chatRuns[2].stopped && ${tabs}.length === 1 && ${sideInput}?.value === '侧聊草稿'`);
+  await addSideChat(2);
+  assert.equal(await evaluate(`${sideChat}.textContent.includes('第二条侧聊')`), false);
+  await closeActiveTab();
+  await waitFor(`${tabs}.length === 1`);
+
+  await call('Emulation.setDeviceMetricsOverride', { width: 1500, height: 850, deviceScaleFactor: 1, mobile: false });
+  await evaluate("window.__mockWorkspaceFolder(); document.querySelector('.workspace-resize-handle').focus()");
+  for (let step = 0; step < 9; step++) await pressKey('ArrowLeft', 37);
+  await clickElement("document.querySelector('.chat-panel-workspace .workspace-add-btn')", false);
+  const codeOption = "[...document.querySelectorAll('.workspace-add-option')].find(button => button.textContent.trim() === '代码')";
+  await waitFor(codeOption);
+  await clickElement(codeOption, false);
+  await waitFor("document.querySelector('.code-preview')?.textContent.includes('initialPage')");
+  await waitFor("document.querySelector('.workspace-tree').getAnimations().length === 0");
+  await clickElement("document.querySelector('.tree-item[title*=virtualized]')");
+  const codeLine = number => `document.querySelector('.code-line[data-line-number="${number}"]')`;
+  await waitFor(`${codeLine(2)}?.querySelector('.hljs-keyword') && ${codeLine(2)}.textContent.includes('page1(')`);
+  await clickElement(`${codeLine(10)}.querySelector('.line-number')`, false);
+  await waitFor(`${codeLine(10)}?.classList.contains('pending')`);
+  await clickElement(`${codeLine(13)}.querySelector('.line-number')`, false);
+  await waitFor("document.querySelectorAll('.code-line.selected').length === 4");
+  await captureWorkspaceThemes('workspace-code');
+  assert.ok(await evaluate(`(() => {
+    const toolbar = document.querySelector('.code-selection-popover').getBoundingClientRect();
+    return toolbar.bottom <= ${codeLine(10)}.getBoundingClientRect().top ||
+      toolbar.top >= ${codeLine(13)}.getBoundingClientRect().bottom;
+  })()`), 'the selection actions leave the selected code readable');
+  await clickElement("document.querySelector('.code-selection-cancel')", false);
+  for (const [position, number, token] of [[0.5, 25602, 'page3201('], [1, 51194, 'page6400('], [0, 2, 'page1(']]) {
+    await evaluate(`(() => { const preview = document.querySelector('.code-preview'); preview.scrollTop = preview.scrollHeight * ${position} })()`);
+    await waitFor(`${codeLine(number)}?.querySelector('.hljs-keyword') && ${codeLine(number)}.textContent.includes('${token}')`);
+    const windowed = await evaluate(`(() => {
+      const preview = document.querySelector('.code-preview');
+      const rows = Array.from(preview.querySelectorAll('.code-line'));
+      const row = ${codeLine(number)};
+      const rect = row.getBoundingClientRect();
+      const viewport = preview.getBoundingClientRect();
+      return { count: rows.length, number: row.querySelector('.line-number').textContent.trim(),
+        visible: rect.bottom > viewport.top && rect.top < viewport.bottom };
+    })()`);
+    assert.ok(windowed.count < 200 && windowed.visible && windowed.number === String(number), JSON.stringify(windowed));
+  }
+  await evaluate("document.querySelector('.chat-panel-workspace .workspace-resize-handle').focus()");
+  await pressKey('Home', 36);
+  await waitFor("document.querySelector('.code-preview').offsetWidth === 300");
+  await evaluate("document.querySelector('.code-preview').scrollLeft = 110");
+  await waitFor("document.querySelector('.code-preview').scrollLeft > 0");
+  assert.ok(await evaluate(`(() => {
+    const preview = document.querySelector('.code-preview').getBoundingClientRect();
+    const gutter = ${codeLine(2)}.querySelector('.line-number').getBoundingClientRect();
+    const path = document.querySelector('.workspace-preview .path-file').getBoundingClientRect();
+    return gutter.left === preview.left && path.right <= preview.right && path.width > 0;
+  })()`), 'a narrow preview pins the line numbers and keeps the file path inside the header');
+  await capturePolish('workspace-code-narrow');
+  await closeActiveTab();
+  await call('Emulation.clearDeviceMetricsOverride');
+  await waitFor(`${tabs}.length === 1 && ${sideInput}?.value === '侧聊草稿'`);
+  await closeActiveTab();
+  await waitFor(`!${sideChat} && !document.querySelector('.chat-panel-workspace')`);
+  assert.deepEqual(await evaluate('[...new Set(window.__savedChats)]'), [chatRuns[0].conversationId]);
+  assert.equal(await evaluate("document.querySelector('.chat-shell-full').textContent.includes('第一条侧聊')"), false);
+  console.log('Side chats: both tabs inherit main history, preserve independent replies and drafts, and close without leaking content');
+  for (const layout of workspaceViews) {
+    const { theme, header, tabs, main, strip, side, code, gutter, text, number, keyword, selection } = layout;
+    const describe = JSON.stringify(layout);
+    assert.deepEqual(tabs, header, describe);
+    assert.equal(header.height, 44, describe);
+    assert.deepEqual(strip, main, describe);
+    if (side) assert.deepEqual(side, main, describe);
+    const light = theme === 'light';
+    assert.ok(main.every(channel => light ? channel > 200 : channel < 90), describe);
+    if (code) {
+      assert.deepEqual(gutter, code, describe);
+      assert.ok(code.every(channel => light ? channel > 200 : channel < 90), describe);
+      assert.notDeepEqual(selection, code, describe);
+      const luminance = rgb => rgb.reduce((sum, channel, index) => {
+        const value = channel / 255;
+        const linear = value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+        return sum + linear * [0.2126, 0.7152, 0.0722][index];
+      }, 0);
+      const background = luminance(code);
+      for (const ink of [text, number, keyword]) {
+        const foreground = luminance(ink);
+        assert.ok((Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05) >= 3, describe);
+      }
+    }
+  }
+  console.log('Workspace: aligned headers and themed chat, code, selection and line numbers passed with 51,200 virtualized lines');
+
+  await evaluate('window.__projectRequests = window.__mockProjectWorkspace()');
+  await selectGrouping('按项目');
+  const browseProjectCode = async name => {
+    const row = `[...document.querySelectorAll('.chat-shell-full .conv-group-head-project')].find(row =>
+      row.querySelector('.conv-group-name')?.textContent.trim() === ${JSON.stringify(name)})`;
+    const action = `(${row})?.querySelector('.conv-group-code[aria-label="浏览代码"]')`;
+    await waitFor(action);
+    await hoverElement(row);
+    await waitFor(`getComputedStyle(${action}).pointerEvents !== 'none'`);
+    await clickElement(action, false);
+    await waitFor(`document.querySelector('.chat-main .chat-messages')?.textContent.includes(${JSON.stringify(name + ' 会话的历史消息')})`);
+    await waitFor("document.querySelector('.chat-panel-workspace:not(.workspace-drawer-enter-active)')");
+  };
+  await browseProjectCode('SwitchWAN');
+  const projectPreview = "document.querySelector('.code-preview')?.textContent.includes('switchWanEnabled')";
+  await waitFor(projectPreview);
+  assert.deepEqual(await evaluate('window.__projectRequests'), { projects: ['switchwan'], reads: ['main.ts'], picks: 0 },
+    'opening a managed project goes directly to its source without opening the picker or reading the executable');
+  await waitFor("document.querySelector('.workspace-tree').getAnimations().length === 0");
+  await clickElement("document.querySelector('.tree-item[title=switchwan]')");
+  await waitFor("document.querySelector('.preview-error')?.textContent.includes('二进制文件')");
+  assert.doesNotMatch(await evaluate("document.querySelector('.workspace-preview').textContent"), /Error invoking|Cannot preview|Contents\/MacOS/);
+  await clickElement("document.querySelector('.preview-error button')");
+  await waitFor("document.activeElement.matches('.file-search-input')");
+  await call('Input.insertText', { text: 'main.ts' });
+  await waitFor('document.querySelector(".file-search-result")');
+  await pressKey('Enter', 13);
+  await waitFor(`${projectPreview} && !document.querySelector('.preview-error')`);
+  await closeActiveTab();
+  await waitFor("!document.querySelector('.chat-panel-workspace')");
+  await clickElement("document.querySelector('.chat-shell-full .header-workspace-toggle')");
+  const projectEntry = "document.querySelector('.workspace-panel-empty-btn[data-kind=folder]')";
+  await waitFor(`${projectEntry}?.textContent.includes('浏览 SwitchWAN') && !document.querySelector('.workspace-drawer-enter-active')`);
+  await capturePolish('workspace-project-entries');
+  await clickElement("document.querySelector('.workspace-other-folder')");
+  await waitFor(`window.__projectRequests.picks === 1 && ${projectEntry}`);
+  await clickElement(projectEntry);
+  await waitFor(projectPreview);
+  await browseProjectCode('Unavailable');
+  await waitFor("window.__projectRequests.picks === 2 && document.querySelector('.workspace-empty .choose-folder-btn:not(:disabled)')");
+  assert.deepEqual(await evaluate('window.__projectRequests.projects'), ['switchwan', 'switchwan', 'unavailable']);
+  assert.equal(await evaluate("!!document.querySelector('.code-preview, .workspace-tree')"), false,
+    'a canceled picker in another project cannot expose the previous project files');
+  await closeActiveTab();
+  await waitFor("!document.querySelector('.chat-panel-workspace')");
+  console.log('Project code: project navigation, direct source preview, binary error recovery and missing-directory fallback passed');
 
   await evaluate(`new Promise((resolve, reject) => {
     const root = document.querySelector('.app-root');
