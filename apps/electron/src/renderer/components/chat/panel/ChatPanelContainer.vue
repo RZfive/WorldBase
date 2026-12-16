@@ -4,7 +4,7 @@ import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButtonGroup from '../../ui/button-group/ButtonGroup.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConversationSidebar from '../layout/ConversationSidebar.vue'
 import WorkspaceFoldersDialog from '../layout/WorkspaceFoldersDialog.vue'
@@ -17,7 +17,7 @@ import {
   useConversationProjectGroupNames,
   type SidebarProjectInfo
 } from '../layout/useConversationSidebarGrouping'
-import type { ConversationGroupingMode } from '../layout/ConversationSidebar.types'
+import type { ConversationGroupingMode, ConversationSidebarEntry } from '../layout/ConversationSidebar.types'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import MessageList from '../messages/MessageList.vue'
 import EmptyStateSuggestions from '../messages/EmptyStateSuggestions.vue'
@@ -33,6 +33,7 @@ import OnlineGroupAddAgentDialog from '../layout/OnlineGroupAddAgentDialog.vue'
 import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
+import { openWorkspaceFileKey, workspaceFilePath } from '../../workspace/workspace-file'
 import PinnedTodoPanel from '../layout/PinnedTodoPanel.vue'
 import AskUserPanel from '../layout/AskUserPanel.vue'
 import AuthPermissionPanel from '../layout/AuthPermissionPanel.vue'
@@ -932,6 +933,14 @@ const {
   projectGroupNames, setProjectGroupName, restoreProjectGroup, rememberProjectGroups,
   workspaceFolders, additionalRootsFor, setWorkspaceFolders, groupForPath
 } = useConversationProjectGroupNames(projectIndex)
+const workspaceProjectLabels = computed(() => new Map(projectIndex.value.map(({ id, name }) =>
+  [id, projectGroupNames.value[`proj:${id}`] || name] as const
+)))
+const codeProjectName = computed(() => {
+  if (workspaceStore.folderRootName.value) return workspaceStore.folderRootName.value
+  const projectId = currentCodeProject()
+  return projectId ? workspaceProjectLabels.value.get(projectId) : undefined
+})
 const editingWorkspace = ref<{ groupId: string; name: string; rootPath: string } | null>(null)
 
 // Keep the catalog alive even while the sidebar is collapsed, filtered or in
@@ -1046,6 +1055,26 @@ function handleOpenProject (projectId: string): void {
   if (!workspaceAvailable.value || isGroupConversation.value) newConversation()
   const name = projectIndex.value.find(project => project.id === projectId)?.name
   void openWorkspaceTab('project', { projectId, ...(name ? { name } : {}) })
+}
+
+async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, { kind: 'group' }>): Promise<void> {
+  const rootPath = group.workspaceRoot || group.project?.rootPath
+  if (!group.project && !rootPath) return
+  // Open the group's own conversation, never replace an unrelated chat's folder.
+  const item = group.items.find(item => item.id === currentConversationId.value) || group.items[0]
+  const navigation = item
+    ? loadConversation(item.id)
+    : startProjectConversation(group.project?.id ?? null, group.label, { rootPath })
+  const version = navigationVersion.value
+  await navigation
+  if (version !== navigationVersion.value || !workspaceAvailable.value || isGroupConversation.value) return
+  conversationSidebarRef.value?.revealGroup(group.groupId)
+  if (rootPath) {
+    await openWorkspaceTab('folder', rootPath === workspaceStore.folderRootPath.value
+      ? undefined : { rootPath, rootName: group.label })
+  } else {
+    await openWorkspaceTab('folder', { projectId: group.project?.id })
+  }
 }
 
 // ── Folder-mode housekeeping: attach creation + AI organize ────────────────
@@ -1555,6 +1584,29 @@ function folderPreviewPayload (
   return { ...payload, rootPath: primary, rootName: name, activeRootPath: payload.rootPath }
 }
 
+function currentCodeProject (): string | null {
+  if (isGroupConversation.value) return null
+  const owner = getConversationProject(currentConversationId.value) || targetProjectId.value
+  if (owner) return owner
+  const tab = getActiveWorkspaceTab()
+  return tab?.kind === 'project' && typeof tab.state?.projectId === 'string' ? tab.state.projectId : null
+}
+
+// Root lookup is lazy so listing projects does not bind a directory to chat.
+// A null result allows the normal folder picker. Undefined cancels a stale request.
+async function resolveCodeProject (projectId: string): Promise<ConversationFolderWorkspaceState | null | undefined> {
+  const version = navigationVersion.value
+  const owner = currentCodeProject()
+  const previousRoot = workspaceStore.folderRootPath.value
+  const project = projectIndex.value.find(project => project.id === projectId)
+  const root = project?.rootPath
+    ? { rootPath: project.rootPath, rootName: project.name }
+    : await window.electronAPI?.getProjectWorkspaceRoot?.(projectId).catch(() => null)
+  if (version !== navigationVersion.value || currentCodeProject() !== owner ||
+      previousRoot !== workspaceStore.folderRootPath.value || !workspaceAvailable.value) return
+  return root || null
+}
+
 async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>): Promise<void> {
   if (!workspaceAvailable.value) return
   const version = navigationVersion.value
@@ -1569,9 +1621,31 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
   }
 
   if (kind === 'folder') {
+    const explicitProject = typeof payload?.projectId === 'string' ? payload.projectId.trim() : ''
+    const projectId = explicitProject || (!workspaceStore.folderRootPath.value && currentCodeProject())
+    let chooseFolder = payload?.chooseFolder === true
+    if (!chooseFolder && !isGroupConversation.value && projectId && !(typeof payload?.rootPath === 'string' && payload.rootPath.trim())) {
+      const root = await resolveCodeProject(projectId)
+      if (root === undefined || version !== navigationVersion.value) return
+      if (root && root.rootPath !== workspaceStore.folderRootPath.value) {
+        payload = { ...payload, ...root }
+      } else if (!root && workspaceStore.folderRootPath.value) {
+        chooseFolder = true
+      }
+    }
+    if (chooseFolder) {
+      // Canceling must leave the start page or the current preview intact.
+      const previousRoot = workspaceStore.folderRootPath.value
+      const picked = await window.electronAPI?.pickFolderWorkspace({ multiple: !isGroupConversation.value }).catch(() => null)
+      if (!picked?.rootPath || picked.canceled || version !== navigationVersion.value ||
+          previousRoot !== workspaceStore.folderRootPath.value) return
+      if (!isGroupConversation.value) rememberPickedFolders(picked.rootPath, picked.rootName, picked.rootPaths)
+      payload = { rootPath: picked.rootPath, rootName: picked.rootName }
+    }
     if (payload && !isGroupConversation.value) {
       payload = folderPreviewPayload(payload, workspaceStore.folderRootPath.value, workspaceStore.folderRootName.value)
     }
+    const result = ensureWorkspaceTab('folder')
     if (payload && typeof payload.rootPath === 'string' && payload.rootPath.trim()) {
       updateFolderWorkspaceState({
         rootPath: payload.rootPath,
@@ -1580,7 +1654,7 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
         activeFilePath: typeof payload.activeFilePath === 'string' ? payload.activeFilePath : undefined
       })
     }
-    await revealWorkspaceTab(ensureWorkspaceTab('folder'))
+    await revealWorkspaceTab(result)
     return
   }
 
@@ -1704,16 +1778,12 @@ function getFileExtension (filePath: string): string {
   return dot >= 0 ? name.slice(dot).toLowerCase() : ''
 }
 
-function isAbsoluteFilePath (filePath: string): boolean {
-  return /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(filePath)
-}
-
-function joinFolderWorkspacePath (rootPath: string, relativePath: string): string {
-  const normalizedRelative = relativePath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\//, '')
-  const trimmedRoot = rootPath.replace(/[\\/]+$/, '')
-  if (!normalizedRelative || normalizedRelative === '.') return trimmedRoot
-  return `${trimmedRoot}/${normalizedRelative}`
-}
+// A diff may reference a file outside the workspace. Preserve its document
+// fallback without extending that behavior to paths in message text.
+provide(openWorkspaceFileKey, {
+  hasProject: () => Boolean(currentCodeProject()),
+  open: path => openChatDocument(path, true)
+})
 
 /**
  * Opens a document written during the conversation in a workspace tab.
@@ -1721,21 +1791,26 @@ function joinFolderWorkspacePath (rootPath: string, relativePath: string): strin
  * text. Rich document types open a document tab; other files inside the
  * conversation's folder workspace open the folder tab positioned at the file.
  */
-async function openChatDocument (rawPath: string): Promise<void> {
-  const trimmed = rawPath.trim()
-  if (!trimmed) return
-  const folderState = buildCurrentFolderWorkspaceState()
+async function openChatDocument (rawPath: string, allowExternal = false): Promise<void> {
+  let folderState = buildCurrentFolderWorkspaceState()
+  const projectId = currentCodeProject()
+  if (!folderState && projectId) {
+    const version = navigationVersion.value
+    const root = await resolveCodeProject(projectId)
+    if (root === undefined || version !== navigationVersion.value) return
+    folderState = root ?? undefined
+  }
   const rootPath = folderState?.rootPath?.trim() || ''
-  const absolutePath = isAbsoluteFilePath(trimmed)
-    ? trimmed.replace(/\\/g, '/')
-    : rootPath ? joinFolderWorkspacePath(rootPath, trimmed) : ''
+  const absolutePath = workspaceFilePath(rawPath, rootPath)
   if (!absolutePath) return
 
+  const roots = workspaceStore.folderRootPath.value ? workspaceStore.folderAdditionalRoots.value : additionalRootsFor(rootPath)
+  const location = workspaceFileLocation(rootPath, roots, absolutePath)
+  if (!location && !workspaceFilePath(rawPath)) return
   if (DOCUMENT_TAB_EXTENSIONS.has(getFileExtension(absolutePath))) {
     await openWorkspaceTab('document', { filePath: absolutePath })
     return
   }
-  const location = workspaceFileLocation(rootPath, workspaceStore.folderAdditionalRoots.value, absolutePath)
   if (location) {
     await openWorkspaceTab('folder', {
       rootPath,
@@ -1743,6 +1818,8 @@ async function openChatDocument (rawPath: string): Promise<void> {
       activeRootPath: location.rootPath === rootPath ? undefined : location.rootPath,
       activeFilePath: location.filePath
     })
+  } else if (allowExternal) {
+    await openWorkspaceTab('document', { filePath: absolutePath })
   }
 }
 
@@ -1866,15 +1943,19 @@ function closeWorkspaceTab (tabId: string): void {
   }
 }
 
+function rememberPickedFolders (rootPath: string, rootName?: string, roots?: string[]): void {
+  const key = groupForPath(rootPath)
+  restoreProjectGroup(key)
+  if (key.startsWith('ws:')) setProjectGroupName(key, projectGroupNames.value[key] || rootName || getFileNameFromPath(rootPath))
+  addPickedFolders(rootPath, roots)
+}
+
 function handleWorkspaceTabStateUpdate (tab: WorkspaceTabInstance, state: unknown): void {
   if (!workspaceAvailable.value || !workspaceStore.tabs.value.includes(tab)) return
   if (tab.kind === 'folder') {
     const folder = state as (ConversationFolderWorkspaceState & { pickedRoots?: string[] }) | null
     if (folder?.pickedRoots && !isGroupConversation.value) {
-      const key = groupForPath(folder.rootPath)
-      restoreProjectGroup(key)
-      if (key.startsWith('ws:')) setProjectGroupName(key, projectGroupNames.value[key] || folder.rootName)
-      addPickedFolders(folder.rootPath, folder.pickedRoots)
+      rememberPickedFolders(folder.rootPath, folder.rootName, folder.pickedRoots)
     }
     updateFolderWorkspaceState(folder)
     return
@@ -2308,6 +2389,7 @@ watch(
           @new-conversation-in-workspace="handleNewConversationInWorkspace"
           @add-project-folder="handleAddProjectFolder"
           @open-project="handleOpenProject"
+          @open-project-code="handleOpenProjectCode"
           @new-conversation-in-folder="handleNewConversationInFolder"
           @organize-conversations="handleOrganizeConversations"
         />
@@ -2783,6 +2865,8 @@ watch(
 
       <WorkspacePanel
         class="chat-panel-workspace"
+        :project-labels="workspaceProjectLabels"
+        :code-project-name="codeProjectName"
         :editable-folders="!isGroupConversation"
         :visible="workspaceVisible"
         :tabs="workspaceStore.tabs.value"

@@ -975,6 +975,7 @@ export interface ElectronAPI {
 
   // Folder workspace preview
   pickFolderWorkspace: (options?: { multiple?: boolean }) => Promise<FolderWorkspacePickResult>
+  getProjectWorkspaceRoot: (projectId: string) => Promise<{ rootPath: string; rootName: string } | null>
   listFolderWorkspaceFiles: (rootPath: string) => Promise<FolderWorkspaceListResult>
   readFolderWorkspaceFile: (rootPath: string, filePath: string) => Promise<FolderWorkspaceReadResult>
   onFolderWorkspaceChanged: (callback: (event: FolderWorkspaceChangeEvent) => void) => () => void
@@ -1547,6 +1548,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Folder workspace preview
   pickFolderWorkspace: (options) => ipcRenderer.invoke('folderWorkspace:pickFolder', options),
+  getProjectWorkspaceRoot: (projectId) => ipcRenderer.invoke('folderWorkspace:projectRoot', projectId),
   listFolderWorkspaceFiles: (rootPath: string) => ipcRenderer.invoke('folderWorkspace:listFiles', rootPath),
   readFolderWorkspaceFile: (rootPath: string, filePath: string) => ipcRenderer.invoke('folderWorkspace:readFile', rootPath, filePath),
 

@@ -410,6 +410,103 @@ test('background document drafts update the streaming conversation without takin
   assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/draft.md')
 })
 
+test('browse code opens a project in its own conversation and preserves the active file on repeat', async t => {
+  const project = { id: 'app', name: 'App' }
+  const chat = { ...records[0], id: 'app-chat', projectId: project.id, folderWorkspace: undefined }
+  const lookups = []
+  const { state } = await mountChat(t, {
+    listProjects: async () => [project],
+    listConversations: async () => [...records, chat],
+    getConversation: async id => id === chat.id ? chat : records.find(item => item.id === id),
+    getProjectWorkspaceRoot: async id => {
+      lookups.push(id)
+      return { rootPath: '/projects/app', rootName: 'App' }
+    },
+    saveConversation: async record => ({ summary: record })
+  })
+  await state.loadConversation('chat')
+  const group = { groupId: 'proj:app', label: 'App', project, items: [chat] }
+  assert.deepEqual(lookups, [])
+  await state.handleOpenProjectCode(group)
+  assert.equal(state.currentConversationId, chat.id)
+  assert.equal(state.targetProjectId, null)
+  assert.deepEqual(lookups, ['app'])
+  assert.equal(workspaceStore.folderRootPath.value, '/projects/app')
+  assert.equal(workspaceStore.tabs.value[0].title, 'App')
+  checkPanels(state, 'workspace')
+  await state.openChatDocument('src/app.ts')
+  await state.handleOpenProjectCode({ ...group, items: [{ id: 'older' }, chat] })
+  assert.equal(workspaceStore.folderActiveFilePath.value, 'src/app.ts')
+  assert.equal(workspaceStore.tabs.value.length, 1)
+  await state.loadConversation('chat')
+  assert.equal(workspaceStore.folderRootPath.value, '/personal')
+})
+
+test('code follows project ownership when unbound, respects manual roots and handles removed projects', async t => {
+  const custom = { id: 'local', name: 'Local', rootPath: '/local' }
+  const { state } = await mountChat(t, {
+    listCustomProjects: async () => [custom],
+    getProjectWorkspaceRoot: async () => null,
+    saveConversation: async record => ({ summary: record })
+  })
+  await state.startProjectConversation(custom.id, custom.name)
+  await state.openWorkspaceTab('folder')
+  assert.equal(workspaceStore.folderRootPath.value, '/local')
+  await state.openWorkspaceTab('folder', { rootPath: '/selected' })
+  await state.openWorkspaceTab('folder')
+  assert.equal(workspaceStore.folderRootPath.value, '/selected')
+  state.closeWorkspaceTab(workspaceStore.activeTabId.value)
+  await state.openWorkspaceTab('folder')
+  assert.equal(workspaceStore.folderRootPath.value, '/local')
+  await state.startProjectConversation('gone', 'Removed project')
+  await state.openWorkspaceTab('folder')
+  assert.equal(workspaceStore.folderRootPath.value, null)
+  assert.deepEqual(workspaceStore.tabs.value.map(tab => tab.kind), ['folder'])
+})
+
+test('project file links resolve lazily and a late project lookup cannot override another conversation', async t => {
+  const pending = Promise.withResolvers()
+  const { state, api } = await mountChat(t, {
+    getProjectWorkspaceRoot: () => pending.promise,
+    saveConversation: async record => ({ summary: record })
+  })
+  await state.startProjectConversation('old', 'Old')
+  const folder = state.openWorkspaceTab('folder')
+  const link = state.openChatDocument('src/main.ts')
+  await state.startProjectConversation('new', 'New')
+  api.getProjectWorkspaceRoot = async id => ({ rootPath: '/projects/' + id, rootName: id })
+  await state.openChatDocument('../outside.md')
+  await state.openChatDocument('/projects/other/src/main.ts')
+  assert.equal(workspaceStore.tabs.value.length, 0)
+  await state.openChatDocument('./src/main.ts')
+  pending.resolve({ rootPath: '/projects/old', rootName: 'Old' })
+  await Promise.all([folder, link])
+  assert.equal(workspaceStore.folderRootPath.value, '/projects/new')
+  assert.equal(workspaceStore.folderActiveFilePath.value, 'src/main.ts')
+  assert.equal(workspaceStore.tabs.value.length, 1)
+})
+
+test('the start page offers another folder without reassigning the project or opening a tab on cancel', async t => {
+  const project = { id: 'app-start', name: 'Example' }
+  const { state, api } = await mountChat(t, {
+    listProjects: async () => [project],
+    saveConversation: async record => ({ summary: record }),
+    pickFolderWorkspace: async () => ({ canceled: true })
+  })
+  await state.startProjectConversation(project.id, project.name)
+  assert.equal(state.codeProjectName, project.name)
+  await state.openWorkspaceTab('folder', { chooseFolder: true })
+  assert.equal(workspaceStore.tabs.value.length, 0)
+  api.pickFolderWorkspace = async () => ({
+    canceled: false, rootPath: '/selected', rootName: 'Selected', rootPaths: ['/selected', '/other']
+  })
+  await state.openWorkspaceTab('folder', { chooseFolder: true })
+  assert.equal(workspaceStore.folderRootPath.value, '/selected')
+  assert.deepEqual(workspaceStore.folderAdditionalRoots.value, ['/other'])
+  assert.equal(state.currentCodeProject(), project.id)
+  assert.equal(state.targetProjectId, null)
+})
+
 test('adding a folder from the sidebar opens an empty conversation in that project', async t => {
   const launchpadProjects = Promise.withResolvers()
   const folderPick = Promise.withResolvers()

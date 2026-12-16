@@ -62,6 +62,7 @@ label[for], label:has(input), [contenteditable='true'] {
 
 /* Flat UI surfaces: separate areas by tone; reserve a faint edge for popups. */
 :root {
+  --chat-toolbar-height: 44px;
   --ui-corner-shape: superellipse(1.5);
   --ui-corner-cutout: url('./renderer/assets/window-corner-cutout.svg');
   --ui-radius-xs: 6px;

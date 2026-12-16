@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ChevronDown, Ellipsis, FolderOpen, Plus, X } from '@lucide/vue'
+import ChatHeaderBackdrop from '../chat/layout/ChatHeaderBackdrop.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
@@ -18,6 +20,8 @@ import {
 const props = withDefaults(defineProps<{
   visible: boolean
   tabs: WorkspaceTabInstance[]
+  projectLabels?: ReadonlyMap<string, string>
+  codeProjectName?: string
   activeTabId?: string | null
   workspaceWidth?: number
   conversationId?: string | null
@@ -131,11 +135,19 @@ const activeTabProps = computed<Record<string, unknown>>(() => {
 const addableDefinitions = computed(() => {
   return listUserAddableWorkspaceTabDefinitions()
     .filter(definition => {
+      if (props.isolated && definition.kind === 'side-chat') return false
       if (props.addableKinds && !props.addableKinds.includes(definition.kind)) return false
       if (!definition.singleton) return true
       return !props.tabs.some(tab => tab.kind === definition.kind)
     })
 })
+
+const startEntries = computed(() => addableDefinitions.value.map(definition => ({
+  ...definition,
+  description: definition.kind === 'folder' && props.codeProjectName
+    ? t('chatUi.workspaceBrowseProject', { name: props.codeProjectName })
+    : definition.descriptionKey ? t(definition.descriptionKey) : ''
+})))
 
 const activeTabActions = computed(() => {
   const tab = activeTab.value
@@ -152,10 +164,30 @@ function getTabDefinition (tab: WorkspaceTabInstance) {
 }
 
 function getTabLabel (tab: WorkspaceTabInstance): string {
-  return tab.title || t(getTabDefinition(tab)?.titleKey || 'chatUi.workspaceTabUnknown')
+  // Tabs opened from tools or restored before the project index arrives
+  // may only carry an internal id. Keep any explicitly supplied title.
+  const projectId = tab.state?.projectId
+  if (tab.kind === 'project' && typeof projectId === 'string' && (!tab.title || tab.title === projectId)) {
+    const name = props.projectLabels?.get(projectId)
+    if (name && name !== projectId) return name
+  }
+  const label = tab.title || t(getTabDefinition(tab)?.titleKey || 'chatUi.workspaceTabUnknown')
+  return tab.kind === 'side-chat' && tab.state?.number ? `${label} ${tab.state.number}` : label
 }
 
+const tabStatuses = computed(() => {
+  const statuses = new Map<string, 'waiting' | 'running'>()
+  for (const tab of props.tabs) {
+    const status = getTabDefinition(tab)?.getStatus?.(tab.id)
+    if (status) statuses.set(tab.id, status)
+  }
+  return statuses
+})
+
 function getTabDetail (tab: WorkspaceTabInstance): string {
+  const status = tabStatuses.value.get(tab.id)
+  if (status) return t(status === 'waiting' ? 'chatUi.authReviewManual' : 'chatUi.runningShort')
+  if (tab.kind === 'side-chat') return getTabLabel(tab)
   const path = tab.state?.filePath || tab.state?.rootPath || tab.state?.cwd
   if (typeof path === 'string') return path
   const url = tab.state?.url
@@ -482,7 +514,12 @@ function bindTabsScrollObserver (): void {
   const el = tabsScrollRef.value
   if (!el) return
   tabsScrollObserver?.disconnect()
-  tabsScrollObserver = new ResizeObserver(() => updateTabsScrollState())
+  tabsScrollObserver = new ResizeObserver(() => {
+    // Cover divider drags, sidebar expansion and changes to the action buttons.
+    // An animated scroll here would keep restarting as the strip shrinks.
+    scrollActiveTabIntoView('instant')
+    updateTabsScrollState()
+  })
   tabsScrollObserver.observe(el)
 }
 
@@ -492,29 +529,29 @@ function unbindTabsScrollObserver (): void {
 }
 
 /** Scrolls the activated tab into view when the strip overflows. */
-async function scrollActiveTabIntoView (): Promise<void> {
-  await nextTick()
+function scrollActiveTabIntoView (behavior: ScrollBehavior = 'smooth'): void {
   const strip = tabsScrollRef.value
-  const activeEl = strip?.querySelector<HTMLElement>('.workspace-tab.active')
-  if (!strip || !activeEl) return
+  if (!strip || strip.scrollWidth <= strip.clientWidth) return
+  const activeEl = strip.querySelector<HTMLElement>('.workspace-tab.active')
+  if (!activeEl) return
   const stripRect = strip.getBoundingClientRect()
   const rect = activeEl.getBoundingClientRect()
   const start = rect.left - stripRect.left + strip.scrollLeft
   const end = start + rect.width
-  if (start - 12 < strip.scrollLeft) {
-    strip.scrollTo({ left: Math.max(0, start - 12), behavior: 'smooth' })
-  } else if (end + 12 > strip.scrollLeft + strip.clientWidth) {
-    strip.scrollTo({ left: Math.min(strip.scrollWidth - strip.clientWidth, end - strip.clientWidth + 12), behavior: 'smooth' })
+  const margin = Math.max(0, Math.min(TABS_FADE_WIDTH, (strip.clientWidth - rect.width) / 2))
+  if (start - margin < strip.scrollLeft) {
+    strip.scrollTo({ left: Math.max(0, start - margin), behavior })
+  } else if (end + margin > strip.scrollLeft + strip.clientWidth) {
+    strip.scrollTo({ left: Math.min(strip.scrollWidth - strip.clientWidth, end - strip.clientWidth + margin), behavior })
   }
 }
 
+// The tab strip only needs a new measurement when displayed items change,
+// not on every nested update to a document, browser or preview.
 watch(
-  () => props.tabs,
-  async () => {
-    await nextTick()
-    updateTabsScrollState()
-  },
-  { deep: true }
+  () => props.tabs.map(tab => [getTabLabel(tab), tabStatuses.value.get(tab.id), isWorkspaceTabDirty(tab.id)]),
+  updateTabsScrollState,
+  { flush: 'post' }
 )
 </script>
 
@@ -547,7 +584,8 @@ watch(
     ></div>
 
     <div class="workspace-panel-shell">
-      <header class="workspace-tab-strip" @keydown.esc="onMenuEscape">
+      <header class="workspace-tab-strip" :class="{ 'over-chat': activeTab?.kind === 'side-chat' }" @keydown.esc="onMenuEscape">
+        <ChatHeaderBackdrop v-if="activeTab?.kind === 'side-chat'" />
         <div
           ref="tabsScrollRef"
           class="workspace-tabs-scroll"
@@ -574,6 +612,7 @@ watch(
             >
               <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
               <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
+              <span v-if="tabStatuses.has(tab.id)" class="workspace-status" :class="tabStatuses.get(tab.id)"><span class="sr-only">{{ getTabDetail(tab) }}</span></span>
               <span v-if="isWorkspaceTabDirty(tab.id)" class="workspace-unsaved" :title="t('chatUi.sidebarWorkUnsaved')"><span class="sr-only">{{ t('chatUi.sidebarWorkUnsaved') }}</span></span>
             </UiButton>
             <UiButton variant="ghost" size="icon-xs"
@@ -583,7 +622,7 @@ watch(
               :tabindex="tab.id === activeTabId ? 0 : -1"
               :aria-label="t('chatUi.sidebarWorkClose', { name: getTabLabel(tab) })"
               @click.stop="closeTabs([tab])"
-            >×</UiButton>
+            ><X class="size-3.5" aria-hidden="true" /></UiButton>
           </div>
         </div>
 
@@ -596,9 +635,7 @@ watch(
             :aria-expanded="showSwitcher"
             @click="openSwitcher"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m6 9 6 6 6-6"/>
-            </svg>
+            <ChevronDown aria-hidden="true" />
           </UiButton>
           <template v-if="showSwitcher">
             <div class="workspace-add-backdrop" @click="dismissMenus"></div>
@@ -632,7 +669,7 @@ watch(
             </div>
           </template>
           <div class="workspace-add-wrap">
-            <UiButton variant="secondary" size="sm"
+            <UiButton variant="ghost" size="icon-sm"
               class="workspace-add-btn"
               type="button"
               :title="t('chatUi.addWorkspaceTab')"
@@ -640,7 +677,7 @@ watch(
               :aria-expanded="showAddMenu"
               :disabled="addableDefinitions.length === 0"
               @click="hideTabActionsNow(); showAddMenu = !showAddMenu"
-            >+</UiButton>
+            ><Plus aria-hidden="true" /></UiButton>
             <div v-if="showAddMenu" class="workspace-add-backdrop" @click="showAddMenu = false"></div>
             <div v-if="showAddMenu" class="workspace-add-menu">
               <UiButton variant="ghost" size="row"
@@ -657,6 +694,7 @@ watch(
           </div>
 
           <div
+            v-if="activeTabActions.length"
             class="workspace-actions-wrap"
             @mouseenter="openTabActions"
             @mouseleave="scheduleCloseTabActions"
@@ -667,12 +705,9 @@ watch(
               :title="t('chatUi.workspaceTabActions')"
               :aria-label="t('chatUi.workspaceTabActions')"
               :aria-expanded="showTabActions"
-              :disabled="activeTabActions.length === 0"
               @click="showTabActions = $event.detail > 0 || !showTabActions"
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/>
-              </svg>
+              <Ellipsis aria-hidden="true" />
             </UiButton>
             <div
               v-if="showTabActions"
@@ -691,12 +726,14 @@ watch(
             </div>
           </div>
 
-          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" :aria-label="t('chatUi.closeWorkspace')" @click="emit('close')">×</UiButton>
+          <UiButton variant="ghost" size="icon-sm" class="workspace-panel-close" type="button" :title="t('chatUi.closeWorkspace')" :aria-label="t('chatUi.closeWorkspace')" @click="emit('close')">
+            <X aria-hidden="true" />
+          </UiButton>
         </div>
       </header>
 
       <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
-        <KeepAlive :max="isolated ? 1 : undefined">
+        <KeepAlive :max="isolated ? 1 : undefined" exclude="SideChatTab">
           <component
             :is="activeTabComponent"
             v-if="visible && activeTab && activeTabComponent"
@@ -711,19 +748,40 @@ watch(
         </KeepAlive>
 
         <div v-if="!activeTab" class="workspace-panel-empty">
-          <div class="workspace-panel-empty-title">{{ t('chatUi.workspaceEmpty') }}</div>
-          <div class="workspace-panel-empty-actions">
-            <UiButton variant="secondary" size="sm"
-              v-for="definition in addableDefinitions"
-              :key="definition.kind"
-              class="workspace-panel-empty-btn"
-              type="button"
-              @click="handleAddTab(definition.kind)"
-            >
-              <svg class="workspace-panel-empty-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="definition.icon"></svg>
-              <span>{{ t(definition.titleKey) }}</span>
-            </UiButton>
-          </div>
+          <section class="workspace-start">
+            <div class="workspace-start-heading">
+              <h2 class="workspace-panel-empty-title">{{ t('chatUi.workspaceEmpty') }}</h2>
+              <UiButton
+                v-if="codeProjectName && startEntries.some(entry => entry.kind === 'folder')"
+                type="button" variant="ghost" size="xs"
+                class="workspace-other-folder"
+                @click="emit('addTab', 'folder', { chooseFolder: true })"
+              >
+                <FolderOpen aria-hidden="true" />
+                {{ t('chatUi.workspaceOtherFolder') }}
+              </UiButton>
+            </div>
+            <div class="workspace-panel-empty-actions">
+              <UiButton variant="secondary" size="row"
+                v-for="entry in startEntries"
+                :key="entry.kind"
+                class="workspace-panel-empty-btn"
+                type="button"
+                :data-kind="entry.kind"
+                :aria-label="t(entry.titleKey)"
+                :aria-description="entry.description"
+                @click="handleAddTab(entry.kind)"
+              >
+                <span class="workspace-entry-glyph">
+                  <svg class="workspace-panel-empty-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="entry.icon"></svg>
+                </span>
+                <span class="workspace-entry-copy">
+                  <span class="workspace-entry-label">{{ t(entry.titleKey) }}</span>
+                  <span v-if="entry.description" class="workspace-entry-description" :title="entry.description">{{ entry.description }}</span>
+                </span>
+              </UiButton>
+            </div>
+          </section>
         </div>
       </div>
     </div>
@@ -769,7 +827,7 @@ watch(
   height: 100%;
   /* The divider is drawn by .workspace-resize-handle (single 1px hairline that
      doubles as the drag affordance) instead of a border here. */
-  @apply [background:var(--app-panel)] text-foreground;
+  @apply [background:var(--app-chat-canvas)] text-foreground;
   overflow: hidden;
   transform-origin: right center;
 }
@@ -804,6 +862,7 @@ watch(
      Narrow enough (8px) to stay clear of the tab strip's 10px inset. */
   width: 8px;
   cursor: ew-resize;
+  outline: none;
   touch-action: none;
 }
 
@@ -812,13 +871,14 @@ watch(
   content: '';
   position: absolute;
   left: 0;
-  top: 0;
-  bottom: 0;
+  top: 10px;
+  bottom: 12px;
   width: 1px;
-  @apply [background:var(--app-border)];
+  background: color-mix(in srgb, var(--ui-muted) 15%, transparent);
   transition: width 0.14s ease, background 0.14s ease;
 }
 
+.workspace-panel-resizing .workspace-resize-handle::before,
 .workspace-resize-handle:hover::before,
 .workspace-resize-handle:focus-visible::before,
 .workspace-resize-handle:active::before {
@@ -843,19 +903,22 @@ watch(
   position: relative;
   z-index: 10;
   flex: 0 0 auto;
-  /* Mirrors ChatHeader's 49px so both top bars and their hairlines align
-     across the divider when the workspace is open. */
-  height: 49px;
+  height: var(--chat-toolbar-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding: 6px 8px 6px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
-  background: var(--app-panel-subtle);
+  padding: 0 12px;
+}
+
+/* Both transcripts scroll under the same fading toolbar. Other tab bodies
+   keep the whole toolbar height clear for their own controls. */
+.workspace-tab-strip.over-chat {
+  margin-bottom: calc(-1 * var(--chat-toolbar-height));
 }
 
 .workspace-tabs-scroll {
+  position: relative;
   min-width: 0;
   flex: 1;
   display: flex;
@@ -878,16 +941,16 @@ watch(
 
 .workspace-tab {
   flex: 0 0 auto;
-  max-width: min(206px, 100%);
+  max-width: min(100%, clamp(130px, 36cqi, 212px));
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 33px;
+  height: 30px;
   padding-right: 4px;
-  @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
   @apply text-muted-foreground cursor-pointer;
   user-select: none;
+  transition: background-color 130ms ease, color 130ms ease;
 }
 
 .workspace-tab .workspace-tab-trigger {
@@ -896,7 +959,7 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0 3px 0 9px;
+  padding: 0 2px 0 10px;
   height: 100%;
   appearance: none;
   border: 0;
@@ -906,27 +969,34 @@ watch(
 }
 
 .workspace-tab:hover {
-  background: color-mix(in srgb, var(--app-panel-muted) 72%, transparent);
+  background: color-mix(in srgb, var(--ui-ink) 5%, transparent);
   @apply text-foreground;
 }
 
 .workspace-tab.active {
-  border-color: color-mix(in srgb, var(--app-border) 84%, transparent);
-  background: var(--app-panel);
-  box-shadow: 0 1px 2px #00000008;
-  @apply text-(--app-text-strong);
+  background: var(--ui-field);
+  color: var(--ui-ink);
 }
 
-.workspace-tab:focus-within {
-  border-color: var(--app-accent);
+.workspace-tab.active .workspace-tab-icon {
+  color: var(--ui-accent-ink);
 }
 
-.workspace-unsaved {
+.workspace-tab:has(:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--ui-focus);
+}
+
+.workspace-unsaved,
+.workspace-status {
   width: 7px;
   height: 7px;
   flex: none;
   border-radius: 50%;
   background: var(--app-accent);
+}
+
+.workspace-status.waiting {
+  background: var(--app-warning-strong);
 }
 
 .workspace-tab-icon {
@@ -943,8 +1013,9 @@ watch(
 
 .workspace-tab-close {
   flex: 0 0 auto;
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--ui-radius-xs);
   opacity: 0;
   @apply cursor-pointer;
 }
@@ -955,20 +1026,34 @@ watch(
   opacity: 0.75;
 }
 
-.workspace-tab-close:hover {
+.workspace-tab .workspace-tab-close:hover {
   opacity: 1;
+  background: color-mix(in srgb, var(--ui-ink) 9%, transparent);
   @apply text-(--app-text-strong);
 }
 
 .workspace-tab-strip-actions {
+  isolation: isolate;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 2px;
 }
 
-.workspace-switch-btn {
-  width: 26px;
+.workspace-tab-strip-actions :is(.workspace-switch-btn, .workspace-add-btn, .workspace-actions-btn, .workspace-panel-close) {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--ui-radius-sm);
+}
+
+.workspace-tab-strip-actions button[aria-expanded="true"] {
+  color: var(--ui-ink);
+  background: var(--ui-field);
+}
+
+.workspace-add-wrap, .workspace-actions-wrap {
+  display: flex;
+  position: relative;
 }
 
 .workspace-switcher {
@@ -1039,26 +1124,6 @@ watch(
   .workspace-tab .workspace-tab-trigger { padding-left: 5px; gap: 4px }
 }
 
-.workspace-add-wrap,
-.workspace-actions-wrap {
-  position: relative;
-}
-
-.workspace-actions-btn {
-  width: 26px;
-  @apply cursor-pointer;
-  display: inline-flex;
-}
-
-.workspace-actions-btn:hover:not(:disabled) {
-  @apply text-(--app-text-strong);
-}
-
-.workspace-actions-btn:disabled {
-  @apply cursor-default;
-  opacity: 0.4;
-}
-
 .workspace-actions-menu {
   position: absolute;
   top: calc(100% + 6px);
@@ -1122,21 +1187,6 @@ watch(
   opacity: 0.4;
 }
 
-.workspace-add-btn {
-  width: 26px;
-  padding: 0;
-  @apply cursor-pointer;
-}
-
-.workspace-add-btn:hover:not(:disabled) {
-  @apply text-(--app-text-strong);
-}
-
-.workspace-add-btn:disabled {
-  @apply cursor-not-allowed;
-  opacity: 0.45;
-}
-
 .workspace-add-backdrop {
   position: fixed;
   inset: 0;
@@ -1172,11 +1222,6 @@ watch(
   @apply text-muted-foreground;
 }
 
-.workspace-panel-close {
-  width: 28px;
-  @apply cursor-pointer;
-}
-
 .workspace-actions-menu,
 .workspace-add-menu,
 .workspace-tab-context-menu {
@@ -1200,33 +1245,99 @@ watch(
 
 .workspace-panel-empty {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container: workspace-start / inline-size;
   display: flex;
   flex-direction: column;
+}
+
+.workspace-start {
+  flex: none;
+  width: min(100%, 552px);
+  margin: auto;
+  padding: 24px clamp(16px, 5cqi, 28px) 54px;
+}
+
+.workspace-start-heading {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
-  padding: 24px;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 0 2px 16px;
 }
 
 .workspace-panel-empty-title {
-  @apply text-muted-foreground text-ui-caption font-bold;
+  margin: 0;
+  line-height: 28px;
+  @apply text-ui-ink text-ui-section font-semibold;
+}
+
+.workspace-other-folder {
+  margin-inline: -8px;
+  @apply text-ui-accent;
 }
 
 .workspace-panel-empty-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .workspace-panel-empty-btn {
-  min-width: 200px;
-  display: inline-flex;
-  @apply cursor-pointer;
+  min-width: 0;
+  min-height: 72px;
+  gap: 12px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--ui-field) 74%, var(--ui-canvas));
+}
+
+.workspace-panel-empty-btn:is(:hover, :focus-visible) {
+  background: var(--ui-field-hover);
+}
+
+.workspace-entry-glyph {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  @apply rounded-[var(--ui-radius-sm)] bg-ui-surface text-ui-accent;
 }
 
 .workspace-panel-empty-icon {
-  width: 16px;
-  height: 16px;
-  @apply text-muted-foreground;
+  width: 20px;
+  height: 20px;
+}
+
+.workspace-entry-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.workspace-entry-label {
+  @apply text-ui-body font-semibold text-ui-ink;
+}
+
+.workspace-entry-description {
+  @apply truncate text-ui-caption text-ui-muted;
+}
+
+@container workspace-start (width < 456px) {
+  .workspace-start {
+    max-width: 380px;
+    padding-block: 16px 28px;
+  }
+  .workspace-panel-empty-actions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+  .workspace-panel-empty-btn {
+    min-height: 58px;
+    padding-block: 9px;
+  }
 }
 </style>

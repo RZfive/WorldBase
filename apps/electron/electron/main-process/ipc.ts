@@ -3751,6 +3751,26 @@ export function setupIPC (): void {
     }
   })
 
+  // Resolve on demand. A sidebar group id is not a filesystem path and may
+  // outlive a removed project or a disconnected registered folder.
+  ipcMain.handle('folderWorkspace:projectRoot', async (_event: IpcMainInvokeEvent, id: string) => {
+    const projectId = stringFromUnknown(id)
+    if (!projectId) return null
+    try {
+      const custom = mainState.customProjectStore?.list().find(project => project.id === projectId)
+      if (custom) {
+        return { rootPath: await assertFolderWorkspaceRoot(custom.rootPath), rootName: custom.name }
+      }
+      const client = await selectedRustProjectClient()
+      const project = await client.call<Record<string, unknown>>('project.get', { projectId })
+      if (project.kind === 'web') return null
+      const rootPath = await assertFolderWorkspaceRoot(projectFS._resolveProjectPath(projectId))
+      return { rootPath, rootName: stringFromUnknown(project.name) || getFolderWorkspaceRootName(rootPath) }
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle('folderWorkspace:listFiles', async (_event: IpcMainInvokeEvent, rootPath: string) => {
     const rustClient = await selectedRustProjectClient()
     if (rustClient) return await rustClient.call<Record<string, unknown>>('workspace.list', { rootPath })

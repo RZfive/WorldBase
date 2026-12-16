@@ -66,6 +66,7 @@ const emit = defineEmits<{
   (e: 'newConversationInWorkspace', rootPath: string, name: string): void
   (e: 'addProjectFolder'): void
   (e: 'openProject', projectId: string): void
+  (e: 'openProjectCode', group: SidebarGroup): void
   (e: 'newConversationInFolder', folderId: string): void
   (e: 'organizeConversations'): void
 }>()
@@ -355,6 +356,11 @@ const menuProjectGroup = computed(() => {
   return groupedEntries.value.find((entry): entry is SidebarGroup => entry.kind === 'group' && entry.groupId === state.groupId)
 })
 
+function browseProjectCode (group: SidebarGroup): void {
+  closeConversationMenu()
+  emit('openProjectCode', group)
+}
+
 function editWorkspace (group: SidebarGroup): void {
   const root = group.workspaceRoot || group.project?.rootPath
   closeConversationMenu()
@@ -397,7 +403,7 @@ const contextMenuStyle = computed(() => {
   const state = contextMenuState.value
   if (!state) return {}
   const menuWidth = 176
-  const menuHeight = { main: 172, projects: 220, projectGroup: 124 }[state.view]
+  const menuHeight = { main: 172, projects: 220, projectGroup: 158 }[state.view]
   const x = Math.max(6, Math.min(state.x, window.innerWidth - menuWidth - 8))
   const y = Math.max(6, Math.min(state.y, window.innerHeight - menuHeight - 8))
   return { left: `${x}px`, top: `${y}px` }
@@ -1003,7 +1009,18 @@ function cancelRenameConversation () {
                   >
                     <SidebarIcon name="plus" :size="11" />
                   </UiButton>
-                  <span class="conv-group-count">{{ entry.items.length }}</span>
+                  <span class="conv-group-count">
+                    <span>{{ entry.items.length }}</span>
+                    <UiButton v-if="entry.project || entry.workspaceRoot"
+                      type="button" variant="ghost" size="icon-xs"
+                      class="conv-group-btn conv-group-code"
+                      :title="$t('chatUi.browseProjectCode')"
+                      :aria-label="$t('chatUi.browseProjectCode')"
+                      @click.stop="browseProjectCode(entry)"
+                    >
+                      <SidebarIcon name="code" :size="14" />
+                    </UiButton>
+                  </span>
                 </div>
                 <div v-if="!entry.collapsed" class="conv-group-body">
                   <ConversationSidebarItemCard
@@ -1059,6 +1076,14 @@ function cancelRenameConversation () {
             </UiButton>
           </template>
           <template v-else-if="contextMenuState.view === 'projectGroup'">
+            <UiButton
+              v-if="menuProjectGroup && (menuProjectGroup.project || menuProjectGroup.workspaceRoot)"
+              variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem"
+              @click="browseProjectCode(menuProjectGroup)"
+            >
+              <SidebarIcon name="code" :size="13" />
+              {{ $t('chatUi.browseProjectCode') }}
+            </UiButton>
             <UiButton
               v-if="menuProjectGroup && (menuProjectGroup.workspaceRoot || menuProjectGroup.project?.rootPath)"
               variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem"
@@ -1511,11 +1536,23 @@ function cancelRenameConversation () {
 }
 
 .conv-group-count {
+  position: relative;
   flex-shrink: 0;
   min-width: 3ch;
   text-align: right;
   font-variant-numeric: tabular-nums;
   @apply text-ui-caption font-semibold text-(--app-text-faint);
+}
+
+.conv-group-head-project:is(:hover, :focus-within) .conv-group-count > span {
+  opacity: 0;
+}
+
+.conv-group-count .conv-group-code {
+  position: absolute;
+  right: -3px;
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .conv-group-btn {

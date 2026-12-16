@@ -29,6 +29,7 @@ const ICONS: Record<string, string> = {
   clock: '<circle cx="8" cy="8" r="5.4"/><path d="M8 5v3.1l2.1 1.3"/>',
   cube: '<path d="M8 1.8l5.2 3v6.4l-5.2 3-5.2-3V4.8z"/><path d="M2.8 4.8L8 7.8l5.2-3M8 7.8v6.4"/>',
   arrowUpRight: '<path d="M5.5 10.5L10.5 5.5M6.2 5.5h4.3v4.3"/>',
+  code: '<path d="M4.8 4.8 1.6 8l3.2 3.2m6.4-6.4L14.4 8l-3.2 3.2M9.3 2.8 6.7 13.2"/>',
   pencil: '<path d="M3 13l.7-2.8 6.8-6.8a1.1 1.1 0 0 1 1.6 0l.5.5a1.1 1.1 0 0 1 0 1.6L5.8 12.3z"/>',
   settings: '<path d="M2.5 4.6h11M2.5 8h11M2.5 11.4h11"/><circle cx="6.1" cy="4.6" r="1.3"/><circle cx="9.9" cy="8" r="1.3"/><circle cx="5.5" cy="11.4" r="1.3"/>',
   // three-dot overflow entry (group settings drawer); solid dots, so no stroke

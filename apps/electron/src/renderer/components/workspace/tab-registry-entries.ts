@@ -81,6 +81,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
   registerWorkspaceTab({
     kind: 'folder',
     titleKey: 'chatUi.workspaceTabFolder',
+    descriptionKey: 'chatUi.workspaceBrowseFolder',
     icon: FOLDER_ICON,
     singleton: true,
     minWidth: MIN_WORKSPACE_WIDTH,
@@ -135,6 +136,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
   registerWorkspaceTab({
     kind: 'browser',
     titleKey: 'chatUi.workspaceTabBrowser',
+    descriptionKey: 'chatUi.workspaceOpenBrowser',
     icon: BROWSER_ICON,
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
@@ -152,6 +154,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
   registerWorkspaceTab({
     kind: 'terminal',
     titleKey: 'chatUi.workspaceTabTerminal',
+    descriptionKey: 'chatUi.workspaceOpenTerminal',
     icon: TERMINAL_ICON,
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,
@@ -178,6 +181,7 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
   registerWorkspaceTab({
     kind: 'project',
     titleKey: 'chatUi.workspaceTabProject',
+    descriptionKey: 'chatUi.workspaceOpenApp',
     icon: PROJECT_APP_ICON,
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,

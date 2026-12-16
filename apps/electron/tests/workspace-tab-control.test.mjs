@@ -475,6 +475,18 @@ test('dirty markers survive a conversation switch and guard both foreground and 
   assert.equal(applyWorkspaceControlToSnapshot(snapshot, request).state, undefined)
 })
 
+test('project tab labels pick up the sidebar name when the catalog loads and retain explicit titles', async t => {
+  const environment = rendererFixture(t)
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/WorkspacePanel.vue', import.meta.url))
+  const tab = { id: 'app', kind: 'project', title: 'proj_disk_01', state: { projectId: 'proj_disk_01' } }
+  const { state, props } = environment.mount(component, { visible: false, tabs: [tab] })
+  assert.equal(state.getTabLabel(tab), 'proj_disk_01')
+  props.projectLabels = new Map([['proj_disk_01', '磁盘管家']])
+  assert.equal(state.getTabLabel(tab), '磁盘管家')
+  assert.equal(state.switcherItems[0].title, '磁盘管家')
+  assert.equal(state.getTabLabel({ ...tab, title: '自定义标题' }), '自定义标题')
+})
+
 test('workspace switcher filters paths, cancels a whole batch and reopens only local documents in the same conversation', async t => {
   const environment = rendererFixture(t)
   const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/WorkspacePanel.vue', import.meta.url))

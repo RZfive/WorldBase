@@ -12,6 +12,7 @@ import {
   type CodingDiagnostic,
   type CodingStatus,
 } from '../../../../shared/coding-status-types.js'
+import ChatHeaderBackdrop from './ChatHeaderBackdrop.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import type { ReasoningChoice, ReasoningStrength } from '../panel/types'
 import ProviderDropdown from './ProviderDropdown.vue'
@@ -299,9 +300,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="chat-header ui-window-drag">
-    <div class="header-backdrop" aria-hidden="true">
-      <span /><span /><span /><span />
-    </div>
+    <ChatHeaderBackdrop class="header-backdrop" />
     <div class="chat-header-copy">
       <!-- Agent capsule: a picker for new conversations, a subdued badge once
            the conversation is bound (design v1.7). -->
@@ -580,11 +579,11 @@ onBeforeUnmount(() => {
   container: chat-header / inline-size;
   anchor-scope: --coding-status-trigger;
   position: relative;
-  flex: 0 0 44px;
+  flex: 0 0 var(--chat-toolbar-height);
   width: 100%;
   z-index: 12;
-  height: 44px;
-  min-height: 44px;
+  height: var(--chat-toolbar-height);
+  min-height: var(--chat-toolbar-height);
   padding: 0 var(--chat-header-gutter);
   display: flex;
   align-items: center;
@@ -594,53 +593,6 @@ onBeforeUnmount(() => {
   background: transparent;
   border: 0;
   box-shadow: none;
-}
-
-/* Transparent blur layers affect the content behind the header, never its
-   text or controls. Overlapping masks taper the blur into the message list. */
-.header-backdrop {
-  position: absolute;
-  inset: 0 0 -18px;
-  z-index: 0;
-  pointer-events: none;
-}
-
-.header-backdrop > span {
-  position: absolute;
-  inset: 0;
-  background: transparent;
-  corner-shape: round;
-  mask-size: 100% 100%;
-  mask-repeat: no-repeat;
-  mask-mode: alpha;
-}
-
-.header-backdrop > span:nth-child(1) {
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 35%, transparent 75%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 35%, transparent 75%);
-}
-
-.header-backdrop > span:nth-child(2) {
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 55%, transparent 90%);
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 55%, transparent 90%);
-}
-
-.header-backdrop > span:nth-child(3) {
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 30%, #000 60%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 30%, #000 60%, transparent 100%);
-}
-
-.header-backdrop > span:nth-child(4) {
-  -webkit-backdrop-filter: blur(.5px);
-  backdrop-filter: blur(.5px);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 55%, #000 78%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 55%, #000 78%, transparent 100%);
 }
 
 /* Bound conversations drop the capsule chrome entirely — plain identity

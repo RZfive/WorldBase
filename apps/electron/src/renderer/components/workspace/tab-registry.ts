@@ -20,6 +20,8 @@ export interface WorkspaceTabDefinition {
   kind: string
   /** i18n key resolved for the tab strip label and the add-tab menu. */
   titleKey: string
+  /** Short description in the empty workspace. */
+  descriptionKey?: string
   /** Inline SVG inner markup (viewBox 0 0 24 24) for the tab icon. */
   icon: string
   /** true → at most one tab of this kind may exist at a time. */
@@ -34,6 +36,9 @@ export interface WorkspaceTabDefinition {
   maxWidth: number
   defaultWidth: number
   component: Component
+  /** Called only when the tab is discarded, including deletion of its owner. */
+  onClose?: (tabId: string) => void
+  getStatus?: (tabId: string) => 'waiting' | 'running' | undefined
   /**
    * Resolves the reactive prop bag bound to the tab body component. Reading
    * refs/computeds inside keeps the returned object reactive.

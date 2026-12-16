@@ -1653,6 +1653,7 @@ interface ElectronAPI {
 
   // Folder workspace preview
   pickFolderWorkspace: (options?: { multiple?: boolean }) => Promise<FolderWorkspacePickResult>
+  getProjectWorkspaceRoot: (projectId: string) => Promise<{ rootPath: string; rootName: string } | null>
   listCustomProjects: () => Promise<Array<{ id: string; name: string; rootPath: string; createdAt: string }>>
   addCustomProject: (rootPath: string, name?: string) => Promise<{ id: string; name: string; rootPath: string; createdAt: string } | null>
   removeCustomProject: (id: string) => Promise<boolean>
