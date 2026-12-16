@@ -131,6 +131,37 @@ test('a saved room approval keeps the coordinator text without rendering old app
   ])
 })
 
+test('review updates stay in queue order and only the host settles a competing manual decision', context => {
+  const previousWindow = globalThis.window
+  const submitted = []
+  globalThis.window = { electronAPI: { respondAuth: (...args) => submitted.push(args) } }
+  context.after(() => { globalThis.window = previousWindow })
+  const state = createChatAuthorizationState({
+    currentConversationId: ref('chat'), messages: ref([]),
+    activeStreamSessionIds: new Map([['chat', 'turn']]),
+    backgroundStreamMessages: new Map(),
+    pendingAuthRequestsByConversation: reactive(new Map()),
+    pendingSudoPasswordRequestsByConversation: new Map(),
+    pendingAskUserRequestsByConversation: new Map(),
+    unreadConversationIds: new Set()
+  })
+  const request = { requestId: 'first', sessionId: 'turn', reviewStatus: 'reviewing', title: 'Edit', detail: 'file' }
+  state.handleAuthRequest(request)
+  state.handleAuthRequest({ ...request, requestId: 'second' })
+  assert.equal(state.currentPendingAuthRequest.value.reviewStatus, 'reviewing')
+  state.handleAuthRequest({ ...request, reviewStatus: 'manual', detail: 'Confirm edit' })
+  assert.equal(state.currentPendingAuthCount.value, 2)
+  assert.deepEqual(state.currentPendingAuthRequest.value, {
+    ...request, conversationId: 'chat', reviewStatus: 'manual', detail: 'Confirm edit'
+  })
+  state.handleAuthResolution({ requestId: 'first', approved: false })
+  state.respondToAuthRequest('second', false)
+  assert.deepEqual(submitted, [['second', false]])
+  assert.equal(state.currentPendingAuthRequest.value.requestId, 'second')
+  state.handleAuthResolution({ requestId: 'second', approved: false })
+  assert.equal(state.currentPendingAuthCount.value, 0)
+})
+
 test('a room directory request enters the normal permission queue without altering the transcript', context => {
   const previousWindow = globalThis.window
   const submitted = []

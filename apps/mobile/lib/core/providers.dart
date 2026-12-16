@@ -323,6 +323,7 @@ class ChatSwitches {
     this.reasoningStrength = 'max',
     this.temperature,
     this.planMode = false,
+    this.reviewApprovals = false,
     this.budgetLimit,
   });
 
@@ -333,6 +334,9 @@ class ChatSwitches {
   /// 计划模式：Rust 侧拦截变更类工具（不隐藏工具目录）。
   final bool planMode;
 
+  /// 本机单聊的下一轮交给 Rust Harness 通过当前模型审批。
+  final bool reviewApprovals;
+
   /// 本次运行的费用上限（美元），每次 provider 调用后由 Rust 检查。
   final double? budgetLimit;
 
@@ -341,12 +345,14 @@ class ChatSwitches {
     String? reasoningStrength,
     double? temperature,
     bool? planMode,
+    bool? reviewApprovals,
     double? budgetLimit,
   }) => ChatSwitches(
     enableThinking: enableThinking ?? this.enableThinking,
     reasoningStrength: reasoningStrength ?? this.reasoningStrength,
     temperature: temperature ?? this.temperature,
     planMode: planMode ?? this.planMode,
+    reviewApprovals: reviewApprovals ?? this.reviewApprovals,
     budgetLimit: budgetLimit ?? this.budgetLimit,
   );
 
@@ -355,6 +361,7 @@ class ChatSwitches {
     reasoningStrength: reasoningStrength,
     temperature: value.clamp(0, 2).toDouble(),
     planMode: planMode,
+    reviewApprovals: reviewApprovals,
     budgetLimit: budgetLimit,
   );
 }
@@ -376,11 +383,15 @@ class ChatSwitchesNotifier extends Notifier<ChatSwitches> {
 
   void setPlanMode(bool value) => state = state.copyWith(planMode: value);
 
+  void setReviewApprovals(bool value) =>
+      state = state.copyWith(reviewApprovals: value);
+
   void setBudgetLimit(double? value) => state = ChatSwitches(
     enableThinking: state.enableThinking,
     reasoningStrength: state.reasoningStrength,
     temperature: state.temperature,
     planMode: state.planMode,
+    reviewApprovals: state.reviewApprovals,
     budgetLimit: value != null && value > 0 ? value : null,
   );
 }
@@ -991,6 +1002,10 @@ class ChatController extends Notifier<List<UiMessage>> {
         temperature: switches.temperature,
         contentParts: contentParts,
         planModeActive: switches.planMode,
+        // Attachment summaries and contents are context, never user intent.
+        approvalIntent: switches.reviewApprovals && !conversation.isGroup
+            ? normalized
+            : null,
         budgetLimit: switches.budgetLimit,
         // Only the user's words are eligible for memory. The Harness resolves
         // the bound agent, scope, steering and successful tool results per run.

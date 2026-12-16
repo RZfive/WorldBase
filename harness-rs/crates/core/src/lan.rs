@@ -1755,6 +1755,7 @@ mod tests {
             context: Default::default(),
             group_collaboration: None,
             subagent_nesting_depth: 0,
+            approval: None,
         };
         run.context.system_prompt_sections.push("private-system".into());
         let abort = run.abort.clone();

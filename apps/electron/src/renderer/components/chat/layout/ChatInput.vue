@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { ArrowUpRight, FileText, Folder, Quote, Send, X } from '@lucide/vue'
+import {
+  ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder, LockKeyhole,
+  Monitor, MonitorCheck, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
+} from '@lucide/vue'
+import Popover from '../../ui/popover/Popover.vue'
+import PopoverContent from '../../ui/popover/PopoverContent.vue'
+import PopoverTrigger from '../../ui/popover/PopoverTrigger.vue'
 import { useComposerCaret } from './useComposerCaret'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
@@ -15,10 +21,9 @@ import ImageLightbox from '../media/ImageLightbox.vue'
 import EmojiPicker from './EmojiPicker.vue'
 import { removeSelectionQuote, SELECTION_QUOTE_TAG_PATTERN } from '../panel/selection-quote-state'
 import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
-import type { GroupMentionHint } from '../panel/types'
+import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, PendingAttachment } from '../panel/types'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import type { GalleryImage } from '../types'
-import type { PendingAttachment } from '../panel/types'
 import { boundedAttachments } from '../panel/attachment-utils'
 
 interface DocumentTagChip {
@@ -52,8 +57,6 @@ interface WebQuoteChip {
   raw: string
 }
 
-type AIExecutionAuthMode = 'strict' | 'auto'
-
 interface MentionQueryState {
   start: number
   end: number
@@ -67,13 +70,13 @@ const props = defineProps<{
   isLoading: boolean
   isSending?: boolean
   pendingAuthCount?: number
+  authReviewStatus?: AuthRequestPayload['reviewStatus']
   pendingImages: Array<{ base64: string; mimeType: string }>
   pendingFiles: PendingAttachment[]
   isUploadingFiles: boolean
   uploadFeedback: string
   workspaceVisible: boolean
   authMode: AIExecutionAuthMode
-  planModeActive: boolean
   computerUseEnabled?: boolean
   /** null until the first macOS permission query lands; false gates the toggle. */
   computerUsePermissionGranted?: boolean | null
@@ -103,7 +106,6 @@ const emit = defineEmits<{
   (e: 'toggleWorkspace'): void
   (e: 'openProject', projectId: string): void
   (e: 'update:auth-mode', value: AIExecutionAuthMode): void
-  (e: 'togglePlanMode'): void
   (e: 'toggleComputerUse'): void
   (e: 'toggleSkillPicker'): void
   (e: 'selectAllSkills'): void
@@ -117,12 +119,19 @@ const DOCUMENT_TAG_PATTERN = /\[\[doc(?:file)?:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]
 const PROJECT_TAG_PATTERN = /\[\[project:([^\]|]+)(?:\|([^\]]*))?\]\]/g
 const CODE_TAG_PATTERN = /\[\[code:([^\]#|]+)#L(\d+)(?:-L?(\d+))?(?:\|([^\]]*))?\]\]/g
 
-// Fixed width of the teleported skills popover; the positioning computed
-// uses it to clamp the popover inside the viewport's right edge. Keep in
-// sync with the `.composer-skill-dropdown` width below.
-const COMPOSER_SKILL_DROPDOWN_WIDTH = 220
+const hasSkills = computed(() => !props.onlineGroupMode && Boolean(props.availableSkills?.length))
+const skillCount = computed(() => props.activeSkillIds?.size ?? 0)
+const skillButtonLabel = computed(() => skillCount.value
+  ? t('chatUi.selectedSkills', { count: skillCount.value })
+  : t('chatUi.skillsLabel'))
+
+function setSkillPickerOpen(open: boolean) {
+  if (open !== Boolean(props.showSkillPicker)) emit('toggleSkillPicker')
+}
 
 const inputFocused = ref(false)
+const isGroupChat = computed(() => Boolean(props.isGroupConversation || props.onlineGroupMode))
+const authPickerOpen = ref(false)
 const emojiPickerOpen = ref(false)
 let emojiSelection = { start: 0, end: 0 }
 function captureEmojiSelection() {
@@ -145,10 +154,13 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || hasMultilineDraft.value
+const composerExpanded = computed(() => composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
+  || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
   || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
+    setSkillPickerOpen(false)
+    authPickerOpen.value = false
     textareaRef.value?.blur()
     composerFocused.value = false
     inputFocused.value = false
@@ -165,6 +177,14 @@ function handleComposerFocusIn(event: FocusEvent) {
 function handleComposerFocusOut(event: FocusEvent) {
   if (!composerRootRef.value?.contains(event.relatedTarget as Node | null)
     || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar')) composerFocused.value = false
+}
+
+function handleToolbarPointerDown(event: PointerEvent) {
+  // The popovers live outside the composer. Put focus back before dismissal
+  // so the tools don't become inert between pointerdown and click.
+  if ((props.showSkillPicker || emojiPickerOpen.value || authPickerOpen.value) && !(event.target as Element).closest('[aria-expanded="true"]')) {
+    handleFocusComposerRequest()
+  }
 }
 
 function measureComposer() {
@@ -205,7 +225,6 @@ function openAttachmentPicker(event: MouseEvent) {
   const button = event.currentTarget as HTMLElement
   button.parentElement?.querySelector<HTMLInputElement>('input[type="file"]')?.click()
 }
-const composerSkillSelectorRef = ref<HTMLElement | null>(null)
 const pendingImageLightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const pendingImageLightboxActive = ref(false)
 const pendingImageGallery = computed<GalleryImage[]>(() =>
@@ -237,7 +256,10 @@ let injectFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const canSteer = computed(() => Boolean(props.isLoading && props.activeStreamSessionId &&
   !props.isGroupConversation && !props.onlineGroupMode && window.electronAPI?.steerChatStream))
 const canInject = computed(() => canSteer.value || Boolean(props.isGroupConversation && props.selectedGroupId && props.activeGroupSessionId && props.isLoading))
-watch(() => props.conversationId, () => {
+watch([() => props.conversationId, () => props.selectedGroupId, isGroupChat], () => {
+  emojiPickerOpen.value = false
+  authPickerOpen.value = false
+  setSkillPickerOpen(false)
   clearInjectFeedbackTimer()
   injectFeedback.value = 'idle'
 })
@@ -246,8 +268,7 @@ const messagePlaceholder = computed(() => {
   if (canInject.value) return t('chatUi.groupInjectPlaceholder')
   if (props.onlineGroupMode) return t('onlineGroups.messagePlaceholder')
   if (props.isGroupConversation) return t('chatUi.roomMessagePlaceholder')
-  const narrow = expandedComposerWidth.value > 0 && expandedComposerWidth.value < 480
-  return t(narrow ? 'chatUi.compactMessagePlaceholder' : 'chatUi.messagePlaceholder')
+  return t('chatUi.messagePlaceholder')
 })
 const canCompose = computed(() => (!props.isLoading || canInject.value) && !props.isUploadingFiles && !props.isSending)
 const inputContextMenu = reactive({
@@ -257,13 +278,36 @@ const inputContextMenu = reactive({
   copied: false
 })
 let inputContextMenuResetTimer: number | null = null
-// design v1.7: the auth pill reads its state without hover —
-// auto = green breathing dot, strict = amber; while an auth request is
-// pending in strict mode it says 等待授权 (waiting for authorization).
-const authModeLabel = computed(() => {
-  if ((props.pendingAuthCount || 0) > 0) return t('chatUi.waitingAuth')
-  return t(props.authMode === 'strict' ? 'chatUi.authModeStrict' : 'chatUi.authModeAuto')
-})
+const waitingForAuth = computed(() => (props.pendingAuthCount ?? 0) > 0 && props.authReviewStatus !== 'reviewing')
+const authModes = {
+  strict: { icon: ShieldCheck, label: 'chatUi.authModeStrict', hint: 'chatUi.strictAuthTooltip' },
+  review: { icon: Bot, label: 'chatUi.authModeReview', hint: 'chatUi.reviewAuthTooltip' },
+  auto: { icon: Zap, label: 'chatUi.authModeAuto', hint: 'chatUi.autoAuthTooltip' }
+} as const
+const currentAuthMode = computed(() => authModes[props.authMode] ?? authModes.strict)
+const authButtonLabel = computed(() => [
+  t('chatUi.authModeTitle'), t(currentAuthMode.value.label),
+  props.authReviewStatus === 'reviewing' ? t('chatUi.authReviewing')
+    : waitingForAuth.value ? t('chatUi.waitingAuthCount', { count: props.pendingAuthCount }) : ''
+].filter(Boolean).join(' · '))
+
+function focusCurrentAuthMode(event: Event) {
+  const selected = (event.target as HTMLElement).querySelector<HTMLElement>('[aria-pressed=true]')
+  if (!selected) return
+  event.preventDefault()
+  selected.focus()
+}
+
+function selectAuthMode(mode: AIExecutionAuthMode) {
+  if (!authPickerOpen.value) return
+  authPickerOpen.value = false
+  if (mode !== props.authMode) emit('update:auth-mode', mode)
+  nextTick(handleFocusComposerRequest)
+}
+
+const needsComputerPermission = computed(() => !props.computerUseEnabled && props.computerUsePermissionGranted === false)
+const computerUseHint = computed(() => t(needsComputerPermission.value ? 'chatUi.requestComputerPermission'
+  : props.computerUseEnabled ? 'chatUi.disableComputerUse' : 'chatUi.enableComputerUse'))
 const LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD = 2000
 const INPUT_CONTEXT_MENU_WIDTH = 128
 const INPUT_CONTEXT_MENU_HEIGHT = 112
@@ -372,6 +416,8 @@ const plainDraftText = computed(() => {
 const hasDraftContent = computed(() => {
   return draftWithoutProjects.value.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
 })
+const showMessageHint = computed(() => !isGroupChat.value && !props.isLoading &&
+  !plainDraftText.value && canCompose.value)
 watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
 const canSubmit = computed(() => canCompose.value && !isInjecting.value && (canInject.value
   ? Boolean(plainDraftText.value.trim())
@@ -513,31 +559,6 @@ const mentionDropdownStyle = computed<CSSProperties>(() => {
   }
 })
 
-// The skills popover is teleported to <body> so it can spread above the
-// conversation list without being clipped or z-trapped by the input card's
-// stacking context. Center it on the skills pill, then clamp it to the
-// viewport when the pill sits near either edge.
-const composerSkillDropdownStyle = computed<CSSProperties>(() => {
-  const trigger = composerSkillSelectorRef.value
-  if (!trigger) {
-    return {}
-  }
-
-  const rect = trigger.getBoundingClientRect()
-  const viewportPadding = 8
-  // The pill lives in the composer's bottom toolbar, so positioning the
-  // panel's bottom edge above it keeps it clear of the toolbar on any height.
-  const bottom = Math.max(viewportPadding, window.innerHeight - rect.top + 8)
-  const centeredLeft = rect.left + (rect.width - COMPOSER_SKILL_DROPDOWN_WIDTH) / 2
-  const maxLeft = window.innerWidth - COMPOSER_SKILL_DROPDOWN_WIDTH - viewportPadding
-  const left = Math.max(viewportPadding, Math.min(centeredLeft, maxLeft))
-
-  return {
-    bottom: `${bottom}px`,
-    left: `${left}px`
-  }
-})
-
 watch(mentionOptions, (options) => {
   if (options.length === 0) {
     activeMentionIndex.value = 0
@@ -560,11 +581,6 @@ watch(() => props.modelValue, () => {
     pendingSelection.value = null
     refreshMentionState(textarea.value)
   })
-})
-
-watch(() => props.selectedGroupId, () => {
-  injectFeedback.value = 'idle'
-  clearInjectFeedbackTimer()
 })
 
 watch([canCompose, () => props.groupMentionHints], scheduleMentionRefresh)
@@ -1031,7 +1047,7 @@ onUnmounted(() => {
   <div ref="composerRootRef" class="chat-input"
     :class="{ 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
     :data-composer-state="composerState"
-    :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px`, '--composer-reply-height': props.replyPreview ? '52px' : '0px' }"
+    :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px` }"
     @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
     <div ref="composerMeasureRef" class="composer-measure" aria-hidden="true"></div>
     <div class="composer-stage">
@@ -1056,18 +1072,13 @@ onUnmounted(() => {
     <!-- Unified input container -->
     <div
       class="input-container"
-      :class="{ focused: inputFocused, dragging: dragActive, busy: props.isLoading || props.isSending, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
+      :class="{ dragging: dragActive }"
       @click.self="handleFocusComposerRequest"
       @dragenter="handleDragEnter"
       @dragover="handleDragOver"
       @dragleave="handleDragLeave"
       @drop="handleDrop"
     >
-      <!-- Busy ring: a masked border ring whose rotating child carries the
-           comet arc of the theme accent — the website demo's flowing effect,
-           driven by a pure `transform` rotation so it animates on the
-           compositor instead of repainting a conic-gradient every frame. -->
-      <span class="input-ring" aria-hidden="true"></span>
       <!-- Image preview inside input -->
       <div v-if="props.pendingFiles.length > 0" class="file-preview-bar">
         <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
@@ -1130,6 +1141,8 @@ onUnmounted(() => {
           :value="plainDraftText"
           :class="{ busy: props.isLoading && !canInject }"
           :placeholder="messagePlaceholder"
+          :aria-label="messagePlaceholder"
+          :aria-description="showMessageHint ? t('chatUi.messageShortcuts') : undefined"
           :aria-busy="props.isLoading ? 'true' : 'false'"
           :aria-autocomplete="props.isGroupConversation ? 'list' : undefined"
           :aria-controls="showMentionDropdown ? mentionListId : undefined"
@@ -1148,6 +1161,7 @@ onUnmounted(() => {
           :wrap="composerState === 'compact' ? 'off' : 'soft'"
           rows="1"
         /></UiTextarea>
+        <span v-if="showMessageHint" class="message-hint" aria-hidden="true">{{ t('chatUi.messageShortcuts') }}</span>
         <div class="composer-caret-clip" aria-hidden="true"><span v-if="composerCaret" :key="composerCaret.revision" class="composer-caret" :style="{ left: `${composerCaret.x}px`, top: `${composerCaret.y}px` }" /></div>
       </div>
       <Teleport to="body">
@@ -1174,102 +1188,89 @@ onUnmounted(() => {
           </UiButton>
         </div></UiFloatingSurface>
       </Teleport>
-      <div class="input-actions" @click.self="handleFocusComposerRequest">
-        <!-- design v1.7: high-frequency actions stay icons and lead the row —
-             attachment / code workspace / document center. The agent switcher
-             lives in the header next to the agent name. -->
-        <div class="tooltip-container composer-attachment">
-          <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button" :disabled="props.isLoading || props.isUploadingFiles || props.isSending" :aria-label="$t('chatUi.addAttachment')" @click="openAttachmentPicker">
-            <svg class="size-[18px]" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 115.66 5.66l-9.2 9.2a2 2 0 01-2.82-2.83l8.49-8.48"/></svg>
+      <div class="input-actions" @pointerdown.capture="handleToolbarPointerDown" @click.self="handleFocusComposerRequest">
+        <div class="composer-attachment">
+          <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button"
+            :disabled="props.isLoading || props.isUploadingFiles || props.isSending"
+            :aria-label="t('chatUi.addAttachment')" :title="t('chatUi.addAttachment')" @click="openAttachmentPicker">
+            <Plus aria-hidden="true" />
           </UiButton>
           <UiInput as-child><input type="file" multiple hidden :disabled="props.isLoading || props.isUploadingFiles || props.isSending" @change="handleAttachmentSelection" /></UiInput>
-          <span class="tooltip-text">{{ $t('chatUi.addAttachment') }}</span>
         </div>
 
-        <EmojiPicker v-model:open="emojiPickerOpen" :disabled="!canCompose || caretComposing"
-          @capture-selection="captureEmojiSelection" @choose="insertEmoji"
-          @restore-focus="nextTick(() => textareaRef?.focus({ preventScroll: true }))" />
+        <div class="composer-tools" :inert="!composerExpanded" @click.self="handleFocusComposerRequest">
+          <EmojiPicker v-if="isGroupChat" v-model:open="emojiPickerOpen" :disabled="!canCompose || caretComposing" :side-offset="composerTextareaHeight + 10"
+            @capture-selection="captureEmojiSelection" @choose="insertEmoji"
+            @restore-focus="nextTick(() => textareaRef?.focus({ preventScroll: true }))" />
 
-        <!-- Readable state pills follow (design v1.7): 技能 / 计划 / 电脑使用 / 授权模式. -->
-        <div v-if="!props.onlineGroupMode && props.availableSkills && props.availableSkills.length > 0" ref="composerSkillSelectorRef" class="composer-skill-selector">
-            <UiButton variant="destructive" size="row"
-              class="action-btn state-pill skills-pill"
-              :title="$t('chatUi.skillsLabel')"
-              :class="{ active: (props.activeSkillIds?.size || 0) > 0 }"
-              type="button"
-              @click="emit('toggleSkillPicker')"
-            >
-              <span class="skills-pill-spark" aria-hidden="true">✦</span>
-              <span class="composer-action-label">{{ $t('chatUi.skillsLabel') }}</span>{{ (props.activeSkillIds?.size || 0) > 0 ? ` (${props.activeSkillIds?.size})` : '' }}
-            </UiButton>
-            <Teleport to="body">
-              <UiFloatingSurface v-if="props.showSkillPicker"><div  class="composer-skill-dropdown" :style="composerSkillDropdownStyle" @mousedown.stop.prevent @click.stop @contextmenu.prevent>
-              <div class="composer-skill-actions">
-                <UiButton variant="secondary" size="sm" type="button" :disabled="props.activeSkillIds?.size === props.availableSkills.length" @click="emit('selectAllSkills')">{{ $t('common.selectAll') }}</UiButton>
-                <UiButton variant="secondary" size="sm" type="button" :disabled="(props.activeSkillIds?.size || 0) === 0" @click="emit('clearSkills')">{{ $t('common.clear') }}</UiButton>
-              </div>
-              <UiButton variant="destructive" size="row"
-                v-for="skill in props.availableSkills"
-                :key="skill.id"
-                type="button"
-                class="composer-skill-option"
-                :class="{ selected: props.activeSkillIds?.has(skill.id) }"
-                @click="emit('toggleSkill', skill.id)"
-              >
-                <span class="composer-skill-check" aria-hidden="true">{{ props.activeSkillIds?.has(skill.id) ? '✓' : '' }}</span>
-                <span>{{ skill.name }}</span>
+          <span v-if="!props.onlineGroupMode" class="tool-separator" aria-hidden="true"></span>
+          <Popover v-if="hasSkills" :open="props.showSkillPicker" @update:open="setSkillPickerOpen">
+            <PopoverTrigger as-child>
+              <UiButton variant="ghost" size="sm" class="action-btn state-pill skills-pill" type="button"
+                :class="{ active: skillCount > 0 }" :aria-label="skillButtonLabel" :title="skillButtonLabel">
+                <Sparkles aria-hidden="true" />
+                <span class="composer-action-label">{{ t('chatUi.skillsLabel') }}</span>
+                <span v-if="skillCount" class="skill-count" aria-hidden="true">{{ skillCount }}</span>
               </UiButton>
-            </div></UiFloatingSurface>
-            </Teleport>
-          </div>
+            </PopoverTrigger>
+            <PopoverContent side="top" :side-offset="composerTextareaHeight + 12" :collision-padding="12" update-position-strategy="always"
+              class="composer-skill-dropdown z-[6000] flex w-[248px] max-h-[min(340px,var(--reka-popover-content-available-height))] flex-col p-1.5"
+              :aria-label="t('chatUi.skillsLabel')" @close-auto-focus.prevent @escape-key-down="nextTick(handleFocusComposerRequest)">
+              <div class="composer-skill-actions">
+                <strong>{{ t('chatUi.skillsLabel') }}</strong>
+                <UiButton variant="ghost" size="xs" type="button" :disabled="skillCount === props.availableSkills?.length"
+                  @click="emit('selectAllSkills')">{{ t('common.selectAll') }}</UiButton>
+                <UiButton variant="ghost" size="xs" type="button" :disabled="!skillCount"
+                  @click="emit('clearSkills')">{{ t('common.clear') }}</UiButton>
+              </div>
+              <div class="composer-skill-list">
+                <UiButton v-for="skill in props.availableSkills" :key="skill.id" variant="ghost" size="row"
+                  type="button" class="composer-skill-option" :aria-pressed="!!props.activeSkillIds?.has(skill.id)"
+                  @click="emit('toggleSkill', skill.id)">
+                  <span>{{ skill.name }}</span>
+                  <Check v-if="props.activeSkillIds?.has(skill.id)" aria-hidden="true" />
+                </UiButton>
+              </div>
+            </PopoverContent>
+          </Popover>
+
           <slot name="execution-controls">
-          <!-- Plan mode: readable text pill (design v1.7) -->
-          <div v-if="!props.isGroupConversation" class="tooltip-container">
-            <UiButton variant="ghost" size="row"
-              class="action-btn state-pill plan-mode-btn"
-              :class="{ active: props.planModeActive }"
-              type="button"
-              @click="emit('togglePlanMode')"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
-                <polyline points="3 6 4 7 6 5"/><polyline points="3 12 4 13 6 11"/><polyline points="3 18 4 19 6 17"/>
-              </svg>
-              <span class="composer-action-label">{{ $t('chatUi.planModeLabel') }}</span>
+            <UiButton v-if="!props.onlineGroupMode" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
+              type="button" :aria-pressed="!!props.computerUseEnabled" :aria-label="t('chatUi.computerUseAction')"
+              :aria-description="computerUseHint" :title="computerUseHint"
+              @mousedown.prevent @click="emit('toggleComputerUse')">
+              <MonitorCheck v-if="props.computerUseEnabled" aria-hidden="true" />
+              <Monitor v-else aria-hidden="true" />
+              <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
+              <LockKeyhole v-if="needsComputerPermission" class="permission-lock" aria-hidden="true" />
             </UiButton>
-            <span class="tooltip-text">{{ props.planModeActive ? $t('chatUi.exitPlanMode') : $t('chatUi.enterPlanMode') }}</span>
-          </div>
-          <div v-if="!props.onlineGroupMode" class="tooltip-container">
-            <UiButton variant="ghost" size="row"
-              class="action-btn state-pill computer-use-btn"
-              :class="{ active: props.computerUseEnabled, 'permission-locked': props.computerUsePermissionGranted === false }"
-              type="button"
-              :aria-pressed="props.computerUseEnabled === true"
-              :aria-label="props.computerUsePermissionGranted === false ? $t('chatUi.computerUsePermissionNeeded') : (props.computerUseEnabled ? $t('chatUi.disableComputerUse') : $t('chatUi.enableComputerUse'))"
-              @click="emit('toggleComputerUse')"
-            >
-              <span v-if="props.computerUseEnabled" class="pill-dot live" aria-hidden="true"></span>
-              <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path  d="M5.0000 4.0000L19.0000 4.0000L19.0000 4.0000L19.4740 4.0121L19.7691 4.0484L20.0140 4.1089L20.2251 4.1934L20.4080 4.3020L20.5653 4.4347L20.6980 4.5920L20.8066 4.7749L20.8911 4.9860L20.9516 5.2309L20.9879 5.5260L21.0000 6.0000L21.0000 15.0000L20.9879 15.4740L20.9516 15.7691L20.8911 16.0140L20.8066 16.2251L20.6980 16.4080L20.5653 16.5653L20.4080 16.6980L20.2251 16.8066L20.0140 16.8911L19.7691 16.9516L19.4740 16.9879L19.0000 17.0000L5.0000 17.0000L4.5260 16.9879L4.2309 16.9516L3.9860 16.8911L3.7749 16.8066L3.5920 16.6980L3.4347 16.5653L3.3020 16.4080L3.1934 16.2251L3.1089 16.0140L3.0484 15.7691L3.0121 15.4740L3.0000 15.0000L3.0000 6.0000L3.0121 5.5260L3.0484 5.2309L3.1089 4.9860L3.1934 4.7749L3.3020 4.5920L3.4347 4.4347L3.5920 4.3020L3.7749 4.1934L3.9860 4.1089L4.2309 4.0484L4.5260 4.0121L5.0000 4.0000Z" /><path d="M8 21h8M12 17v4"/><path d="m9 10 2 2 4-4"/></svg>
-              <span class="composer-action-label">{{ props.computerUseEnabled ? $t('chatUi.computerUseActiveLabel') : $t('chatUi.computerUseLabel') }}</span>
-            </UiButton>
-            <span class="tooltip-text">{{ props.computerUsePermissionGranted === false
-              ? $t('chatUi.computerUsePermissionNeeded')
-              : (props.computerUseEnabled ? $t('chatUi.disableComputerUse') : $t('chatUi.enableComputerUse')) }}</span>
-          </div>
-          <!-- Auth mode: breathing-dot pill (design v1.7 — auto green / strict amber,
-               等待授权 while a request is pending in strict mode). -->
-          <div v-if="!props.isGroupConversation" class="tooltip-container">
-            <UiButton variant="ghost" size="row"
-              class="action-btn state-pill auth-mode-btn"
-              :class="{ auto: props.authMode === 'auto', strict: props.authMode === 'strict' }"
-              type="button"
-              @click="emit('update:auth-mode', props.authMode === 'strict' ? 'auto' : 'strict')"
-            >
-              <span class="pill-dot" aria-hidden="true"></span>
-              {{ authModeLabel }}
-            </UiButton>
-            <span class="tooltip-text">{{ props.authMode === 'strict' ? $t('chatUi.strictAuthTooltip') : $t('chatUi.autoAuthTooltip') }}</span>
-          </div>
+            <Popover v-if="!isGroupChat" v-model:open="authPickerOpen">
+              <PopoverTrigger as-child>
+                <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button"
+                  :aria-label="authButtonLabel" :aria-description="t(currentAuthMode.hint)" :title="authButtonLabel">
+                  <Clock3 v-if="waitingForAuth" class="auth-pending" aria-hidden="true" />
+                  <component v-else :is="currentAuthMode.icon" aria-hidden="true" />
+                  <span class="auth-mode-label">{{ t(currentAuthMode.label) }}</span>
+                  <ChevronDown class="auth-mode-chevron" aria-hidden="true" />
+                </UiButton>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="end" :side-offset="composerTextareaHeight + 12" :collision-padding="12"
+                update-position-strategy="always" :aria-label="t('chatUi.authModeTitle')"
+                class="composer-auth-dropdown z-[6000] w-[320px] max-h-(--reka-popover-content-available-height) overflow-y-auto p-1.5"
+                @open-auto-focus="focusCurrentAuthMode" @close-auto-focus.prevent @escape-key-down="nextTick(handleFocusComposerRequest)">
+                <strong class="auth-mode-title">{{ t('chatUi.authModeTitle') }}</strong>
+                <UiButton v-for="(option, mode) in authModes" :key="mode" variant="ghost" size="row" type="button"
+                  class="auth-mode-option" :data-mode="mode" :aria-pressed="props.authMode === mode"
+                  @click="selectAuthMode(mode)">
+                  <component :is="option.icon" aria-hidden="true" />
+                  <span>
+                    <strong>{{ t(option.label) }}</strong>
+                    <span class="auth-mode-hint">{{ t(option.hint) }}</span>
+                  </span>
+                  <Check v-if="props.authMode === mode" aria-hidden="true" />
+                </UiButton>
+              </PopoverContent>
+            </Popover>
           </slot>
           <!-- In an online group this also names people: whoever is @-named
                sees it in the chat list. -->
@@ -1287,33 +1288,31 @@ onUnmounted(() => {
               @mousedown.prevent
               @click="insertTextIntoInput('@')"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M16 8v5a2 2 0 0 0 4 0v-1a8 8 0 1 0-3.2 6.4" />
-              </svg>
+              <AtSign aria-hidden="true" />
             </UiButton>
           </template>
-          <UiButton v-if="showSteerButton" variant="default" size="icon"
-            class="action-btn send-btn steer-btn" type="button"
-            :disabled="!canSubmit || caretComposing"
-            :title="$t('chatUi.steerSend')" :aria-label="$t('chatUi.steerSend')"
-            @mousedown.prevent @click="submitComposer"
-          >
-            <Send aria-hidden="true" />
-          </UiButton>
-          <UiButton variant="default" size="icon"
-            class="action-btn send-btn"
-            :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading, waitingAuth: (props.pendingAuthCount || 0) > 0 }"
-            type="button"
-            @mousedown="props.onlineGroupMode && $event.preventDefault()"
-            @click="handlePrimaryAction"
-            :disabled="props.isSending || (!props.isLoading && !canSubmit)"
-            :title="primaryActionLabel"
-            :aria-label="primaryActionLabel"
-          >
-            <svg v-if="!props.isLoading" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path  d="M7.0000 5.0000L17.0000 5.0000L17.0000 5.0000L17.4740 5.0121L17.7691 5.0484L18.0140 5.1089L18.2251 5.1934L18.4080 5.3020L18.5653 5.4347L18.6980 5.5920L18.8066 5.7749L18.8911 5.9860L18.9516 6.2309L18.9879 6.5260L19.0000 7.0000L19.0000 17.0000L18.9879 17.4740L18.9516 17.7691L18.8911 18.0140L18.8066 18.2251L18.6980 18.4080L18.5653 18.5653L18.4080 18.6980L18.2251 18.8066L18.0140 18.8911L17.7691 18.9516L17.4740 18.9879L17.0000 19.0000L7.0000 19.0000L6.5260 18.9879L6.2309 18.9516L5.9860 18.8911L5.7749 18.8066L5.5920 18.6980L5.4347 18.5653L5.3020 18.4080L5.1934 18.2251L5.1089 18.0140L5.0484 17.7691L5.0121 17.4740L5.0000 17.0000L5.0000 7.0000L5.0121 6.5260L5.0484 6.2309L5.1089 5.9860L5.1934 5.7749L5.3020 5.5920L5.4347 5.4347L5.5920 5.3020L5.7749 5.1934L5.9860 5.1089L6.2309 5.0484L6.5260 5.0121L7.0000 5.0000Z" /></svg>
-          </UiButton>
+        </div>
+        <UiButton v-if="showSteerButton" variant="default" size="icon"
+          class="action-btn send-btn steer-btn" type="button"
+          :disabled="!canSubmit || caretComposing"
+          :title="$t('chatUi.steerSend')" :aria-label="$t('chatUi.steerSend')"
+          @mousedown.prevent @click="submitComposer"
+        >
+          <ArrowUp aria-hidden="true" />
+        </UiButton>
+        <UiButton variant="default" size="icon"
+          class="action-btn send-btn"
+          :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading }"
+          type="button"
+          @mousedown="props.onlineGroupMode && $event.preventDefault()"
+          @click="handlePrimaryAction"
+          :disabled="props.isSending || (!props.isLoading && !canSubmit)"
+          :title="primaryActionLabel"
+          :aria-label="primaryActionLabel"
+        >
+          <Square v-if="props.isLoading" fill="currentColor" aria-hidden="true" />
+          <ArrowUp v-else aria-hidden="true" />
+        </UiButton>
       </div>
     </div>
     </div>
@@ -1372,133 +1371,28 @@ onUnmounted(() => {
 }
 
 .input-container {
-  /* Frosted glass per design doc: translucent panel over the message stream
-     + backdrop blur (plain see-through reads as a rendering bug). */
-  --chat-input-surface: color-mix(in srgb, var(--app-panel) 80%, transparent);
-  --chat-input-border: var(--app-input-border);
-  --chat-input-control-surface: color-mix(in srgb, var(--app-panel-muted) 84%, transparent);
-  --chat-input-control-border: var(--app-border-strong);
-  --chat-input-floating-surface: color-mix(in srgb, var(--app-panel-strong) 92%, white 8%);
-  --chat-input-hover-surface: var(--app-panel-muted);
-  --chat-input-disabled-surface: var(--app-panel-muted);
-  --chat-input-chip-remove-hover: rgba(255, 255, 255, 0.08);
-  --chat-input-shadow: 0 12px 32px rgba(28, 32, 60, 0.12);
-  --chat-input-focus-shadow: 0 0 0 2px var(--app-accent-soft);
-  --chat-input-busy-shadow: 0 0 0 1px rgba(91, 140, 255, 0.08), 0 18px 36px rgba(91, 140, 255, 0.08);
-  --chat-input-waiting-shadow: 0 0 0 1px rgba(245, 158, 11, 0.12), 0 18px 36px rgba(245, 158, 11, 0.12);
-  --chat-input-popover-shadow: 0 16px 36px rgba(0, 0, 0, 0.18);
-  --chat-input-radius: var(--ui-radius-card);
+  --chat-input-surface: color-mix(in srgb, var(--ui-composer) 94%, transparent);
+  --chat-input-control-surface: color-mix(in srgb, var(--ui-ink) 4%, transparent);
+  --chat-input-control-border: color-mix(in srgb, var(--ui-check-border) 24%, transparent);
+  --chat-input-chip-remove-hover: color-mix(in srgb, var(--ui-ink) 8%, transparent);
+  --composer-edge: color-mix(in srgb, var(--ui-check-border) 14%, transparent);
   position: relative;
   box-sizing: border-box;
-  @apply [background:var(--chat-input-surface)];
-  backdrop-filter: none;
-  border: 1px solid var(--chat-input-border);
-  border-radius: var(--chat-input-radius);
-  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
-  overflow: visible;
+  width: 100%;
+  background: var(--chat-input-surface);
+  backdrop-filter: blur(10px) saturate(1.06);
+  box-shadow: inset 0 0 0 1px var(--composer-edge);
+  border-radius: var(--ui-radius-card);
+  transition: box-shadow 180ms ease, background-color 180ms ease;
 }
 
-/* --- design v1.7 motion: while the agent works, a comet arc of the accent
-   flows around the composer's border — the website demo's flowing effect
-   (conic: 68% dark, then the accent rising into a bright head at 100%).
-   The demo drives it by animating a registered custom property into
-   `conic-gradient(from var(…))`, which repaints the whole border (and re-runs
-   the backdrop blur) every frame; here the same arc lives on a static sheet
-   rotated with `transform`, so the animation runs on the compositor and the
-   ring's raster is painted once. The masked band sits on the border line
-   (inset/padding 1px) and follows the card's rounded corners. */
-.input-ring {
-  position: absolute;
-  inset: -1px;
-  z-index: 0;
-  border-radius: inherit;
-  padding: 1px;
-  overflow: hidden;
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask-composite: exclude;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.24s ease;
-}
-
-.input-ring::before {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  /* A square wider than the composer's diagonal so rotation never exposes a corner. */
-  width: 240%;
-  aspect-ratio: 1 / 1;
-  /* The demo's comet: 68% of the lap dark, the accent rising over the last
-     third into a bright head at the leading edge; the tail trails
-     counter-clockwise of the head because the sheet spins clockwise. */
-  background: conic-gradient(
-    from 0deg,
-    transparent 0%,
-    transparent 68%,
-    var(--app-accent) 84%,
-    var(--app-accent-strong) 100%
-  );
-  transform: translate(-50%, -50%) rotate(0deg);
-}
-
-.input-container.busy .input-ring {
-  opacity: 1;
-}
-
-.input-container.busy .input-ring::before {
-  animation: input-ring-spin 3.6s linear infinite;
-}
-
-/* Waiting for authorization keeps the flow but tints it amber (状态即颜色). */
-.input-container.busy.waitingAuth .input-ring::before {
-  background: conic-gradient(
-    from 0deg,
-    transparent 0%,
-    transparent 68%,
-    var(--app-warning-strong) 84%,
-    var(--app-warning) 100%
-  );
-}
-
-@keyframes input-ring-spin {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to { transform: translate(-50%, -50%) rotate(360deg); }
-}
-
-:global(:root[data-theme='light'] .chat-input .input-container) {
-  --chat-input-border: var(--app-border);
-  --chat-input-control-surface: rgba(15, 23, 42, 0.035);
-  --chat-input-control-border: rgba(15, 23, 42, 0.11);
-  --chat-input-hover-surface: rgba(15, 23, 42, 0.055);
-  --chat-input-disabled-surface: rgba(15, 23, 42, 0.05);
-  --chat-input-chip-remove-hover: rgba(15, 23, 42, 0.08);
-  --chat-input-shadow: 0 18px 44px rgba(15, 23, 42, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  --chat-input-focus-shadow: 0 0 0 2px rgba(2, 132, 199, 0.14), 0 18px 44px rgba(15, 23, 42, 0.1);
-  --chat-input-busy-shadow: 0 0 0 1px rgba(2, 132, 199, 0.13), 0 18px 36px rgba(2, 132, 199, 0.08);
-  --chat-input-waiting-shadow: 0 0 0 1px rgba(245, 158, 11, 0.16), 0 18px 36px rgba(245, 158, 11, 0.1);
-  --chat-input-popover-shadow: 0 18px 42px rgba(15, 23, 42, 0.14);
-}
-
-.input-container.focused {
-  border-color: var(--app-accent);
+.input-container:focus-within {
+  --composer-edge: color-mix(in srgb, var(--ui-focus) 28%, transparent);
 }
 
 .input-container.dragging {
-  border-color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent) 8%, var(--chat-input-surface));
-}
-
-.input-container.busy {
-  border-color: color-mix(in srgb, var(--app-accent-glow) 72%, transparent);
-  box-shadow: none;
-}
-
-.input-container.waitingAuth {
-  border-color: rgba(245, 158, 11, 0.42);
-  background: color-mix(in srgb, rgb(245, 158, 11) 6%, var(--chat-input-surface));
+  --composer-edge: var(--ui-focus);
+  background: color-mix(in srgb, var(--ui-primary) 8%, var(--chat-input-surface));
 }
 
 .image-preview-bar {
@@ -1612,12 +1506,6 @@ onUnmounted(() => {
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-width: thin;
-}
-
-.textarea-shell {
-  position: relative;
-  z-index: 2;
-  overflow: visible;
 }
 
 .mention-dropdown {
@@ -1767,22 +1655,6 @@ onUnmounted(() => {
   background: var(--chat-input-chip-remove-hover);
 }
 
-.input-container textarea {
-  display: block;
-  width: 100%;
-  resize: none;
-  box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--app-scrollbar) transparent;
-}
-
-.input-container textarea::-webkit-scrollbar { width: 5px; }
-
-.input-container textarea.busy {
-  opacity: 0.8;
-  cursor: progress;
-}
-
 .chat-input-context-menu {
   position: fixed;
   z-index: 5000;
@@ -1802,205 +1674,6 @@ onUnmounted(() => {
   @apply cursor-not-allowed text-(--app-text-faint);
 }
 
-/* design v1.7: one left-flowing toolbar — high-frequency icons lead,
-   state pills follow, the send key is pushed to the far edge. */
-.input-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px 7px;
-  border-top: 1px solid var(--app-border);
-}
-
-.action-btn.room-mention-btn:hover:not(:disabled),
-.action-btn.room-mention-btn.active {
-  @apply text-(--app-accent-strong);
-}
-
-.chat-input .action-btn.room-mention-btn { width:36px; height:36px; min-height:36px; padding:0; }
-.chat-input .action-btn.room-mention-btn svg { width:20px; height:20px; stroke-width:1.8; }
-
-.action-btn.room-mention-btn:disabled {
-  @apply text-(--app-text-faint) cursor-not-allowed;
-}
-
-.plan-mode-btn.active {
-  @apply text-(--app-warning);
-}
-
-.plan-mode-btn.active:hover {
-  @apply text-(--app-warning-strong);
-}
-
-.auth-mode-btn.auto:hover {
-  @apply text-(--app-success);
-}
-
-/* design v1.7: auth pill = breathing dot, auto green / strict amber. */
-.auth-mode-btn .pill-dot {
-  animation: runtime-pulse 2s ease-in-out infinite;
-}
-
-.auth-mode-btn.strict .pill-dot {
-  @apply [background:var(--app-warning)];
-}
-
-.auth-mode-btn.strict:hover {
-  @apply text-(--app-warning-strong);
-}
-
-
-.composer-skill-selector {
-  position: relative;
-  flex: 0 0 auto;
-}
-
-.skills-pill {
-  width: auto;
-  min-width: 62px;
-}
-
-.skills-pill-spark {
-  @apply text-(--app-accent-strong) text-ui-caption;
-}
-
-.skills-pill.active {
-  @apply text-(--app-accent-strong);
-}
-
-.composer-skill-dropdown {
-  position: fixed;
-  z-index: 100;
-  width: 220px;
-  max-height: min(320px, 42vh);
-  overflow-y: auto;
-  padding: 6px;
-  border: 1px solid var(--app-border-strong);
-  @apply rounded-[var(--ui-radius-control)] [background:var(--app-panel-strong)];
-}
-
-.composer-skill-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 5px;
-  padding: 2px 2px 6px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.composer-skill-actions button,
-.composer-skill-option {
-  @apply cursor-pointer;
-}
-
-.composer-skill-actions button:disabled {
-  opacity: 0.45;
-  @apply cursor-not-allowed;
-}
-
-.composer-skill-option {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  padding: 7px 6px;
-}
-
-.composer-skill-option:hover,
-.composer-skill-option.selected {
-  @apply text-(--app-text-strong);
-}
-
-.composer-skill-check {
-  width: 15px;
-  @apply text-ui-accent font-bold text-center;
-}
-
-.action-btn {
-  display: flex;
-  width: 30px;
-  @apply cursor-pointer;
-  transition: none;
-  flex-shrink: 0;
-}
-
-.tooltip-container {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.tooltip-container .tooltip-text {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%) translateY(4px);
-  opacity: 0;
-  pointer-events: none;
-  @apply whitespace-nowrap;
-  padding: 5px 9px;
-  @apply rounded-sm text-ui-caption;
-  line-height: 1.3;
-  @apply text-(--app-text-soft) [background:var(--chat-input-floating-surface)];
-  border: 1px solid var(--chat-input-control-border);
-  transition: opacity 0.16s ease, transform 0.16s ease;
-  z-index: 10;
-}
-
-.tooltip-container:hover .tooltip-text,
-.tooltip-container:focus-within .tooltip-text {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
-.tooltip-text::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: -5px;
-  transform: translateX(-50%);
-  border: 5px solid transparent;
-  border-top-color: var(--chat-input-floating-surface);
-}
-
-.action-btn:hover { @apply text-foreground; }
-.action-btn.workspace-btn.active { @apply text-ui-accent; }
-.action-btn.upload-btn { @apply cursor-pointer; }
-
-/* Labeled state pills (design v1.7): plan / auth / computer-use read their
-   state without hover. */
-.action-btn.state-pill {
-  width: auto;
-}
-
-.action-btn.state-pill svg {
-  width: 13px;
-  height: 13px;
-}
-
-.pill-dot {
-  width: 6px;
-  height: 6px;
-  @apply rounded-[50%] [background:var(--app-success)]; corner-shape: round;
-  flex-shrink: 0;
-}
-
-.pill-dot.live {
-  background: #ffffff;
-  animation: runtime-pulse 1.2s ease-in-out infinite;
-}
-
-.plan-mode-btn.active {
-  @apply text-(--app-accent-strong);
-}
-/* macOS permission gate: grayed out until Screen Recording + Accessibility are granted. */
-.computer-use-btn.permission-locked { opacity: 0.38; @apply cursor-not-allowed; }
-.computer-use-btn.permission-locked:hover { @apply text-muted-foreground; }
-.action-btn.disabled {
-  opacity: 0.5;
-  @apply cursor-not-allowed;
-  pointer-events: none;
-}
-
 .upload-feedback {
   margin-top: 8px;
   padding: 0 4px;
@@ -2010,204 +1683,325 @@ onUnmounted(() => {
 
 .upload-feedback.room-inject-sent { @apply text-(--app-success); }
 
-.action-btn.send-btn > svg {
-  position: relative;
-  z-index: 2;
-}
-
-/* Gradient sheet: 220% wide so the signature gradient can swing across the
-   key. It is moved with `transform` (compositor-only) instead of animating
-   `background-position`, which repainted the button every frame. */
-
-/* Breathing halo: opacity/scale on a pre-rasterised ring instead of animating
-   `box-shadow`, which re-blurs the shadow on the CPU every frame. */
-
-/* Running: the icon becomes a stop square, the gradient flows and the glow
-   breathes (design v1.7 — 状态即形状). */
-
-/* Waiting for authorization tints the key amber and slows the breath. */
-
-@keyframes send-gradient-swing {
-  /* Sheet is 220% of the button; sliding by its extra width sweeps the gradient. */
-  0% { transform: translateX(0); }
-  50% { transform: translateX(-54.5%); }
-  100% { transform: translateX(0); }
-}
-
-@keyframes send-glow-pulse {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-
-@keyframes send-amber-glow-pulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  /* Reduced motion: freeze the comet into a static faint full ring so the
-     busy state still reads without anything flowing. */
-  .input-container.busy .input-ring::before {
-    animation: none;
-    background: conic-gradient(
-      from 0deg,
-      var(--app-accent),
-      var(--app-accent-strong) 25%,
-      var(--app-accent) 50%,
-      var(--app-accent-strong) 75%,
-      var(--app-accent)
-    );
-  }
-
-  .input-container.busy.waitingAuth .input-ring::before {
-    background: conic-gradient(
-      from 0deg,
-      var(--app-warning),
-      var(--app-warning-strong) 25%,
-      var(--app-warning) 50%,
-      var(--app-warning-strong) 75%,
-      var(--app-warning)
-    );
-  }
-}
-
-@keyframes runtime-pulse {
-  0%, 100% { transform: scale(0.9); opacity: 0.72; }
-  50% { transform: scale(1.2); opacity: 1; }
-}
-
-
-/* One quiet composer surface; the inner field never draws another ring. */
-.chat-input .input-container { --chat-input-surface:color-mix(in srgb,var(--ui-composer) 94%,transparent); border:0; background:var(--chat-input-surface); -webkit-backdrop-filter:blur(10px) saturate(1.06); backdrop-filter:blur(10px) saturate(1.06); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-check-border) 12%,transparent); border-radius: var(--ui-radius-card); }
-.chat-input .input-container.focused, .chat-input .input-container:focus-within { border:0; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-check-border) 12%,transparent); }
-.chat-input .input-ring { display:none; }
-.chat-input .input-container textarea { border:0; border-radius: 0; outline:none; box-shadow:none; background:transparent; padding:12px 14px; font-family:var(--font-ui); font-size:13px; line-height:20px; }
-.chat-input .input-container textarea:focus-visible, .chat-input .input-container textarea:hover { background:transparent; outline:none; box-shadow:none; }
-.chat-input .input-actions { border-top:0; background:transparent; padding:8px 10px; gap:8px; }
-.chat-input .action-btn.send-btn { width:32px; height:32px; min-height:32px; padding:0; margin-left:auto; border:0; border-radius: var(--ui-radius-control); transform:none; }
-.chat-input .action-btn.send-btn::before, .chat-input .action-btn.send-btn::after { display:none; }
-.chat-input .action-btn.send-btn:disabled { color:var(--ui-muted); background:var(--ui-field); opacity:.6; cursor:not-allowed; }
-.chat-input .action-btn.send-btn svg { width:18px; height:18px; }
-.chat-input .action-btn.upload-btn {width:36px;height:36px;min-height:36px;padding:0;align-items:center;justify-content:center;border-radius: var(--ui-radius-sm);}
-
-
-/* Compact -> focused -> multiline; dimensions ease without moving the dock. */
 .composer-reply-preview { height: 44px; margin: 8px 8px 0; box-sizing: border-box; }
 .composer-reply-preview > div {display:flex;flex:1;min-width:0;flex-direction:column;font-size:12px;}
 .composer-reply-preview span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ui-muted);}
-.chat-input .composer-stage {
-  container: composer / inline-size;
-  position: relative;
-  width: min(100%, 560px);
-  max-width: var(--composer-expanded-width, var(--chat-message-track-max, 1480px));
-  transition: width 680ms cubic-bezier(.16, 1, .3, 1), border-color 200ms ease, background-color 200ms ease;
-}
-.chat-input.is-expanded .composer-stage { width: var(--composer-expanded-width, 100%); }
-.chat-input .input-container { width: 100%; }
-.chat-input .action-btn.send-btn {
-  position:absolute; top:auto; bottom:6px; right:8px; z-index:3; margin-left:0;
-  transform:none;
-}
-.chat-input:not(.is-expanded) .action-btn.send-btn { transform:translateY(0); }
-.chat-input .action-btn.send-btn.stopping {
-  background:var(--ui-primary); color:white; border:0;
-}
-.chat-input .action-btn.send-btn.stopping:hover { background:var(--ui-primary); color:white; }
-.chat-input .action-btn.send-btn.stopping svg { width:18px; height:18px; }
-.chat-input .input-container textarea {
-  font-weight: 500;
-  min-height: 20px;
-  height: calc(var(--composer-textarea-height, 44px) - 24px);
-  padding: 0;
-  caret-color: var(--ui-primary);
-  max-height: none;
-  overflow-y: auto;
-  overflow-x: hidden;
-  transition: height 560ms cubic-bezier(.16, 1, .3, 1), padding-left 680ms cubic-bezier(.16, 1, .3, 1);
-}
-.chat-input .input-container textarea[wrap='off'] { white-space: pre; }
-.chat-input .textarea-shell { padding: 12px 14px; overflow: hidden; border-radius: inherit; }
-.chat-input .has-custom-caret textarea { caret-color: transparent; }
-.chat-input .composer-caret-clip { position:absolute; inset:12px 14px; overflow:hidden; pointer-events:none; }
-.chat-input .composer-caret { position:absolute; width:2px; height:18px; margin-left:-14px; margin-top:-12px; background:var(--ui-primary); border-radius:1px; animation:composer-caret-blink 1s step-end infinite; }
-@keyframes composer-caret-blink { 0%, 100% { opacity:1; } 50% { opacity:0; } }
-.chat-input .input-actions {
+
+/* Keep the measured text and the editable text on the same type scale. */
+.chat-input .input-container textarea,
+.chat-input .composer-measure {
   box-sizing: border-box;
-  height: 44px;
-  padding: 4px 54px;
-  transition: height 560ms cubic-bezier(.16, 1, .3, 1), padding-block 560ms cubic-bezier(.16, 1, .3, 1);
+  font: 500 13px/20px var(--font-ui);
+  border: 0;
 }
-/* The composer can be narrow on a wide monitor when a preview is open. */
-@container composer (max-width: 550px) {
-  .chat-input .input-actions { gap: 3px; padding-inline: 45px; }
-  .chat-input .state-pill { min-width: 30px; padding-inline: 6px; gap: 4px; }
-}
-@container composer (max-width: 455px) {
-  .chat-input .composer-action-label { @apply sr-only; }
-  .chat-input .state-pill svg { width: 16px; height: 16px; }
-}
-.chat-input .input-actions > :not(.composer-attachment):not(.send-btn) {
-  transition: opacity 240ms ease;
-}
-.chat-input:not(.is-expanded) .input-actions {
-  height: 0;
-  padding-block: 0;
-}
-.chat-input:not(.is-expanded) .input-actions > :not(.composer-attachment):not(.send-btn) {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-.chat-input .composer-attachment {
-  position: absolute;
-  top: auto;
-  bottom: 4px;
-  left: 8px;
-  z-index: 3;
-  transform: none;
-  transition: transform 560ms cubic-bezier(.16, 1, .3, 1);
-}
-.chat-input:not(.is-expanded) .composer-attachment { transform: translateY(0); }
-.chat-input:not(.is-expanded) .textarea-shell { padding-inline: 50px; }
-.chat-input:not(.is-expanded) .composer-caret-clip { right:50px; }
-.chat-input .action-btn.send-btn.steer-btn { right:46px; }
-.chat-input.has-steer .action-btn.send-btn.stopping { background:var(--ui-field); color:var(--ui-ink); }
-.chat-input.has-steer .input-actions { padding-right:86px; }
-.chat-input.has-steer:not(.is-expanded) .textarea-shell { padding-right:88px; }
-.chat-input.has-steer:not(.is-expanded) .composer-caret-clip { right:88px; }
-.chat-input .textarea-shell { transition: padding-inline 680ms cubic-bezier(.16, 1, .3, 1); }
 
 .chat-input .composer-measure {
-  font-weight: 500;
   position: fixed;
   top: 0;
   left: -10000px;
   visibility: hidden;
   pointer-events: none;
   min-height: 44px;
-  height: auto;
   padding: 12px 14px;
-  border: 0;
-  box-sizing: border-box;
-  font-family: var(--font-ui);
-  font-size: 13px;
-  line-height: 20px;
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
-.chat-input .action-btn.send-btn {
-  transition: transform 560ms cubic-bezier(.16, 1, .3, 1), background-color 420ms cubic-bezier(.16, 1, .3, 1), color 200ms ease, opacity 200ms ease;
+
+.composer-stage {
+  container: composer / inline-size;
+  --composer-motion: 420ms cubic-bezier(.22, 1, .36, 1);
+  --action-end: 48px;
+  width: min(100%, 560px);
+  max-width: min(100%, var(--composer-expanded-width, 100%));
+  transition: width var(--composer-motion);
 }
+
+.is-expanded .composer-stage { width: var(--composer-expanded-width, 100%); }
+.has-steer .composer-stage { --action-end: 86px; }
+
+.textarea-shell {
+  position: relative;
+  overflow: hidden;
+  padding: 12px 14px;
+  transition: padding-inline var(--composer-motion);
+}
+
+.chat-input:not(.is-expanded) .textarea-shell {
+  padding-inline: 50px calc(var(--action-end) + 2px);
+}
+
+.chat-input .input-container textarea {
+  display: block;
+  width: 100%;
+  min-height: 20px;
+  height: calc(var(--composer-textarea-height, 44px) - 24px);
+  padding: 0;
+  resize: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  caret-color: var(--ui-primary);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-scrollbar) transparent;
+  transition: height 260ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.input-container textarea[wrap='off'] { white-space: pre; }
+.input-container textarea.busy { cursor: progress; }
+.input-container textarea::placeholder { font-weight: 400; }
+.input-container textarea:focus::placeholder { text-indent: 3px; }
+.chat-input .input-container .has-custom-caret textarea { caret-color: transparent; }
+
+.composer-caret-clip { position: absolute; inset: 12px 14px; overflow: hidden; pointer-events: none; }
+.composer-caret {
+  position: absolute;
+  width: 2px;
+  height: 18px;
+  margin-left: -14px;
+  margin-top: -12px;
+  background: var(--ui-primary);
+  border-radius: 1px;
+  animation: composer-caret-blink 1s step-end infinite;
+}
+@keyframes composer-caret-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+
+.message-hint {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ui-muted);
+  transition: opacity 80ms ease;
+}
+
+@container composer (min-width: 480px) {
+  .is-expanded .message-hint {
+    opacity: 1;
+    transition: opacity 160ms ease 100ms;
+  }
+}
+
+/* The two fixed actions stay anchored throughout expansion. Only the middle
+   tools fade in, once the editor has moved clear of the bottom row. */
+.input-actions {
+  display: flex;
+  align-items: flex-end;
+  height: 0;
+  padding-inline: 46px var(--action-end);
+  transition: height var(--composer-motion);
+}
+
+.is-expanded .input-actions { height: 44px; }
+
+.composer-attachment {
+  position: absolute;
+  left: 8px;
+  bottom: 4px;
+  display: flex;
+}
+
+.composer-tools {
+  container: composer-tools / inline-size;
+  display: flex;
+  align-items: center;
+  gap: clamp(2px, .8cqi, 6px);
+  width: 100%;
+  height: 44px;
+  opacity: 0;
+  transform: translateY(5px);
+  visibility: hidden;
+  transition: opacity 80ms ease, transform 110ms ease, visibility 0s 110ms;
+}
+
+.is-expanded .composer-tools {
+  opacity: 1;
+  transform: translateY(0);
+  visibility: visible;
+  transition: opacity 170ms ease 70ms, transform 240ms ease-out 65ms, visibility 0s 60ms;
+}
+
+.tool-separator {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-inline: 3px;
+  background: var(--chat-input-control-border);
+}
+
+.input-actions .action-btn:not(.send-btn),
+.composer-tools :deep(.emoji-trigger) {
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-muted);
+}
+
+.input-actions .action-btn:not(.send-btn):hover,
+.composer-tools :deep(.emoji-trigger:hover) {
+  background-color: var(--ui-field-hover);
+  color: var(--ui-ink);
+}
+
+.input-actions .action-btn svg,
+.composer-tools :deep(.emoji-trigger svg) {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.8;
+}
+
+.input-actions .composer-attachment .upload-btn {
+  border: 4px solid transparent;
+  border-radius: 50%;
+  corner-shape: round;
+  background-clip: padding-box;
+  background-color: color-mix(in srgb, var(--ui-muted) 10%, transparent);
+}
+.input-actions .composer-attachment .upload-btn:hover {
+  background-color: var(--app-accent-wash);
+  color: var(--ui-accent-ink);
+}
+.input-actions .upload-btn svg { stroke-width: 2.3; }
+
+.input-actions .state-pill {
+  padding-inline: 9px;
+  gap: 6px;
+}
+
+.input-actions .state-pill svg { width: 16px; height: 16px; }
+.input-actions .state-pill .permission-lock { width: 12px; height: 12px; }
+.auth-mode-btn { margin-left: auto; min-width: 0; flex-shrink: 1; }
+.auth-mode-label { overflow: hidden; text-overflow: ellipsis; }
+.input-actions .state-pill .auth-mode-chevron { width: 13px; height: 13px; }
+.auth-mode-btn[data-state=open] .auth-mode-chevron { transform: rotate(180deg); }
+.auth-pending { color: var(--app-warning); }
+
+.auth-mode-title {
+  display: block;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-muted);
+}
+.auth-mode-option {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  align-items: start;
+  width: 100%;
+  padding: 9px 10px;
+  line-height: 20px;
+  color: var(--ui-ink);
+  outline-offset: -2px;
+}
+.auth-mode-option svg { margin-top: 2px; }
+.auth-mode-option strong { font-weight: 600; }
+.auth-mode-option[aria-pressed=true] {
+  color: var(--ui-accent-ink);
+  background-color: var(--app-accent-soft);
+}
+.auth-mode-hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.input-actions .action-btn:is(.active, [aria-pressed=true], [data-state=open]),
+.composer-tools :deep(.emoji-trigger[data-state=open]),
+.composer-skill-list .composer-skill-option[aria-pressed=true] {
+  color: var(--ui-accent-ink);
+  background: var(--app-accent-soft);
+}
+.input-actions .action-btn:is(.active, [aria-pressed=true], [data-state=open]):hover {
+  color: var(--ui-accent-ink);
+  background: var(--app-accent-wash);
+}
+
+.skill-count {
+  padding-inline: 4px;
+  min-width: 16px;
+  background: var(--ui-primary);
+  color: var(--app-on-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  border-radius: var(--ui-radius-xs);
+}
+
+/* Base breakpoints on space left after reserving attachment and send/stop. */
+@container composer-tools (max-width: 460px) {
+  .input-actions .state-pill { padding-inline: 6px; gap: 4px; }
+}
+
+@container composer-tools (max-width: 395px) {
+  .composer-action-label { display: none; }
+  .input-actions .state-pill { padding-inline: 8px; }
+  .input-actions .state-pill svg { width: 17px; height: 17px; }
+}
+
+@container composer-tools (max-width: 280px) {
+  .tool-separator, .skill-count, .permission-lock { display: none; }
+  .input-actions .state-pill { padding-inline: 7px; }
+}
+
+@container composer-tools (max-width: 190px) {
+  .auth-mode-label { display: none; }
+  .input-actions .state-pill { padding-inline: 5px; }
+}
+
+.input-actions .send-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  corner-shape: round;
+  transition: background-color 220ms ease, color 180ms ease;
+}
+
+.input-actions .send-btn svg { width: 19px; height: 19px; stroke-width: 2.2; }
+.input-actions .send-btn.stopping svg { width: 16px; height: 16px; }
+.input-actions .send-btn.steer-btn { right: 46px; }
+.input-actions .send-btn:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--ui-muted) 68%, var(--ui-composer));
+  background: color-mix(in srgb, var(--ui-muted) 10%, transparent);
+}
+.has-steer .input-actions .send-btn.stopping { background: var(--ui-field-hover); color: var(--ui-ink); }
+
+.composer-skill-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 6px 8px;
+  border-bottom: 1px solid var(--ui-stroke);
+}
+.composer-skill-actions strong { margin-right: auto; font-weight: 600; }
+.composer-skill-list { overflow-y: auto; overscroll-behavior: contain; padding-top: 4px; scrollbar-width: thin; }
+.composer-skill-option {
+  width: 100%;
+  justify-content: space-between;
+  padding: 7px 10px;
+  overflow-wrap: anywhere;
+}
+.composer-skill-option:focus-visible { outline-offset: -2px; }
+
 @media (prefers-reduced-motion: reduce) {
   .chat-input .composer-stage,
-  .chat-input .composer-stop,
   .chat-input .input-container,
   .chat-input .input-container textarea,
-  .chat-input .action-btn.send-btn,
   .chat-input .textarea-shell,
-  .chat-input .composer-attachment,
+  .chat-input .message-hint,
   .chat-input .input-actions,
-  .chat-input .input-actions > :not(.composer-attachment):not(.send-btn) { transition: none; }
-  .chat-input .composer-caret { animation:none; }
+  .chat-input .composer-tools,
+  .chat-input .action-btn.send-btn { transition: none; }
+  .chat-input .composer-caret { animation: none; }
 }
 </style>

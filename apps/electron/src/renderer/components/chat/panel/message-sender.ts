@@ -8,7 +8,8 @@ import {
   extractDocumentTagRefs,
   extractProjectTagRefs
 } from './attachment-utils'
-import { extractDocfileTagRefs } from '../../../../shared/document-context-tag.js'
+import { DOCFILE_TAG_PATTERN, extractDocfileTagRefs } from '../../../../shared/document-context-tag.js'
+import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
 import {
   getSelectionQuoteText,
@@ -311,6 +312,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
     let messageContent: ChatMessage['content']
     let text: string
+    // Replayed messages can already include file or page contents in their text.
+    // Only the fresh draft gives us an independent source of user intent.
+    let approvalIntent = ''
     const userBlocks: ChatMessageBlock[] = []
 
     if (prepared) {
@@ -322,6 +326,14 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     } else {
       const composerText = inputText.value.trim()
       if (!composerText && pendingImages.value.length === 0 && pendingFiles.value.length === 0) return
+      approvalIntent = composerText
+        .replace(PROJECT_TAG_PATTERN, '')
+        .replace(DOCUMENT_TAG_PATTERN, '')
+        .replace(DOCFILE_TAG_PATTERN, '')
+        .replace(CODE_TAG_PATTERN, '')
+        .replace(SELECTION_QUOTE_TAG_PATTERN, '')
+        .replace(WEB_QUOTE_TAG_PATTERN, '')
+        .trim()
 
       const attachments = boundedAttachments(pendingFiles.value, t('chatUi.attachmentExcerpt'))
       const filePrompt = buildUploadedFilesPrompt(attachments)
@@ -802,6 +814,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
         const chatMessages = JSON.parse(JSON.stringify(await buildOutgoingMessagesWithDocumentWorkspaceContext(targetMessages.slice(0, -1))))
         if (!ownsStream()) return
+        const background = backgroundStreamMessages.get(convId)
+        const groupId = background ? background.groupId : selectedGroupId.value
         const result = await window.electronAPI.chatStream(
           chatMessages,
           sessionId,
@@ -809,10 +823,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           shouldUseConversationProviderOverride.value ? (activeProviderId.value || undefined) : undefined,
           shouldUseConversationProviderOverride.value ? (selectedModel.value || undefined) : undefined,
           targetProjectId.value ?? undefined,
-          currentAuthMode.value,
+          normalizeAuthMode(background?.authMode ?? currentAuthMode.value, !!groupId),
           reasoningStrength.value,
           selectedAgentId.value || undefined,
-          selectedGroupId.value || undefined,
+          groupId || undefined,
           selectedChannelBindingId.value || undefined,
           getActivePageContext() ?? undefined,
           conversationTemperature.value ?? undefined,
@@ -821,7 +835,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           getActiveTerminalContext() ?? undefined,
           getActiveCodeContext() ?? undefined,
           sendOptions?.codingWorkspaceRoot ?? undefined,
-          shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined
+          shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined,
+          groupId ? undefined : approvalIntent
         )
 
         if (!ownsStream()) return

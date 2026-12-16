@@ -5,7 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:worldbase_mobile/app/host_bridge_ui.dart';
-import 'package:worldbase_mobile/core/harness_client.dart';
+import 'package:worldbase_mobile/core/providers.dart';
 
 class _RealHttpOverrides extends HttpOverrides {
   HttpClient createRealClient(SecurityContext? context) =>
@@ -46,6 +46,8 @@ class _FakeHarnessServer {
                   'availableTools': <dynamic>[],
                   'availableDomains': <dynamic>[],
                 }
+              : message['method'] == 'chat.send'
+              ? {'streamId': 'mobile-$id'}
               : <String, dynamic>{'ok': true},
         }),
       );
@@ -82,6 +84,57 @@ class _FakeHarnessServer {
 }
 
 void main() {
+  test(
+    'personal chat opts into Rust review only with the original user words',
+    () async {
+      final fake = await _FakeHarnessServer.start();
+      final client = HarnessClient.instance;
+      final container = ProviderContainer();
+      addTearDown(() async {
+        container.dispose();
+        client.dispose();
+        await fake.close();
+      });
+      client.configure(
+        host: '127.0.0.1',
+        port: fake.server.port,
+        authToken: 'mobile-test',
+      );
+      await client.connect();
+      const file = ChatAttachment(
+        id: 'a',
+        name: 'report.md',
+        fileType: 'md',
+        size: 12,
+        promptContent: 'Attachment body',
+      );
+      final chat = container.read(chatProvider.notifier);
+      final settings = container.read(chatSwitchesProvider.notifier);
+      Future<Map> send(String id, String text) async {
+        chat.selectConversationForTesting(id);
+        expect(await chat.send(text, attachments: const [file]), isTrue);
+        final request = fake.requests.last;
+        expect(request['method'], 'chat.send');
+        return request['params'] as Map;
+      }
+
+      final disabled = await send('strict', 'Summarize');
+      expect(disabled, isNot(contains('authMode')));
+      expect(disabled, isNot(contains('approvalIntent')));
+      settings.setReviewApprovals(true);
+      final reviewed = await send('review', 'Summarize');
+      expect(reviewed['text'], contains('Attachment body'));
+      expect(reviewed['authMode'], 'review');
+      expect(reviewed['approvalIntent'], 'Summarize');
+      final onlyFile = await send('attachment', '');
+      expect(onlyFile['authMode'], 'review');
+      expect(onlyFile['approvalIntent'], '');
+      final group = await send('group-room', 'Summarize');
+      expect(group, isNot(contains('authMode')));
+      expect(group, isNot(contains('approvalIntent')));
+    },
+  );
+
   group('page automation action normalization', () {
     test('normalizes canonical input and legacy value aliases', () {
       final canonical = normalizePageAutomationActions({
@@ -316,6 +369,48 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        void permissionUpdate(String id, int seq, String status) {
+          fake.emitEvent(
+            streamId: 'review-stream',
+            seq: seq,
+            kind: 'permission_request',
+            data: {
+              'requestId': id,
+              'toolName': 'edit_file',
+              'argsSummary': 'notes.md',
+              'managed': true,
+              'reviewStatus': status,
+            },
+          );
+        }
+
+        permissionUpdate('r1', 0, 'reviewing');
+        await settleSocketEvents();
+        expect(find.byType(ExecutionPermission), findsNothing);
+        fake.emitEvent(
+          streamId: 'review-stream',
+          seq: 1,
+          kind: 'permission_resolved',
+          data: {'requestId': 'r1', 'approved': true},
+        );
+        permissionUpdate('r2', 2, 'reviewing');
+        permissionUpdate('r2', 3, 'manual');
+        permissionUpdate('r2', 4, 'manual');
+        await settleSocketEvents();
+        expect(find.text('「edit_file」请求执行'), findsOneWidget);
+        fake.emitEvent(
+          streamId: 'review-stream',
+          seq: 5,
+          kind: 'permission_resolved',
+          data: {'requestId': 'r2', 'approved': false},
+        );
+        await settleSocketEvents();
+        expect(find.byType(ExecutionPermission), findsNothing);
+        expect(
+          fake.requests.where((message) => message['method'] == 'chat.respond'),
+          isEmpty,
+        );
+
         fake.emitEvent(
           streamId: 'ask-active',
           seq: 0,
@@ -446,6 +541,18 @@ void main() {
           fake.requests.where((request) => request['method'] == 'host.respond'),
           isEmpty,
         );
+
+        permissionUpdate('r3', 6, 'manual');
+        permissionUpdate('r3', 7, 'manual');
+        await settleSocketEvents();
+        await tester.tap(find.text('拒绝'));
+        await settleSocketEvents();
+        expect(find.byType(ExecutionPermission), findsNothing);
+        expect(fake.requests.last['method'], 'chat.respond');
+        expect(fake.requests.last['params'], {
+          'requestId': 'r3',
+          'allow': false,
+        });
       },
     );
 
@@ -511,14 +618,8 @@ void main() {
         final params = (responses.single['params'] as Map)
             .cast<String, dynamic>();
         expect(params['requestId'], 'document-open-direct-request');
-        expect(
-          params['result'],
-          containsPair('success', false),
-        );
-        expect(
-          params['result'],
-          containsPair('supported', false),
-        );
+        expect(params['result'], containsPair('success', false));
+        expect(params['result'], containsPair('supported', false));
       },
     );
   });

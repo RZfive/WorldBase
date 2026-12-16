@@ -824,6 +824,17 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
         _terminalStreams.contains(request.streamId)) {
       return;
     }
+    if (request.permission != null) {
+      bool duplicate(_QueuedHostDialog item) =>
+          item.permission != null &&
+          item.streamId == request.streamId &&
+          item.requestId == request.requestId;
+      final active = _activeDialog;
+      if ((active != null && duplicate(active)) ||
+          _dialogQueue.any(duplicate)) {
+        return;
+      }
+    }
     _dialogQueue.add(request);
     _drainDialogQueue();
   }
@@ -842,23 +853,27 @@ class _GlobalDialogHostState extends ConsumerState<GlobalDialogHost> {
   }
 
   void _handleEvent(EventFrame frame) {
-    if (frame.kind != 'done' && frame.kind != 'error') return;
     final streamId = frame.streamId;
     if (streamId.isEmpty) return;
-    _terminalStreams.add(streamId);
-    if (_terminalStreams.length > 512) {
-      _terminalStreams.remove(_terminalStreams.first);
+    final terminal = frame.kind == 'done' || frame.kind == 'error';
+    if (terminal) {
+      _terminalStreams.add(streamId);
+      if (_terminalStreams.length > 512) {
+        _terminalStreams.remove(_terminalStreams.first);
+      }
+    } else if (frame.kind != 'permission_resolved') {
+      return;
     }
 
-    for (final request in _dialogQueue) {
-      if (request.streamId == streamId) request.cancelled = true;
-    }
-    _dialogQueue.removeWhere((request) => request.streamId == streamId);
-
+    // A resolved permission does not end the stream or cancel its questions.
+    bool finished(_QueuedHostDialog request) =>
+        request.streamId == streamId &&
+        (terminal ||
+            (request.permission != null &&
+                request.requestId == frame.data['requestId']));
+    _dialogQueue.removeWhere(finished);
     final active = _activeDialog;
-    if (active != null && active.streamId == streamId) {
-      _cancelDialog(active);
-    }
+    if (active != null && finished(active)) _cancelDialog(active);
   }
 
   void _cancelDialog(_QueuedHostDialog request) {

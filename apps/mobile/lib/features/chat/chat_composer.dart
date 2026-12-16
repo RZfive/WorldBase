@@ -7,6 +7,7 @@ import '../../core/providers.dart';
 import '../common/model_picker.dart';
 import '../settings/provider_editor.dart';
 import 'chat_options.dart';
+import 'composer_actions.dart';
 import 'workbench_chrome.dart';
 
 Future<void> addChatProvider(BuildContext context, WidgetRef ref) async {
@@ -77,12 +78,13 @@ class ChatComposer extends ConsumerWidget {
           active?['name'] as String?,
         ].whereType<String>().where((s) => s.isNotEmpty).firstOrNull ??
         (config != null && providers.isEmpty ? '添加供应商' : '默认模型');
-    final mode = switches.planMode
-        ? '计划'
+    final hasOptions = switches.reviewApprovals || switches.enableThinking;
+    final mode = switches.reviewApprovals
+        ? '帮我审批'
         : switches.enableThinking
         ? '思考'
-        : '自动';
-    final settingsColor = mode == '自动' ? p.ink2 : iosBlue;
+        : '设置';
+    final settingsColor = hasOptions ? p.indigo : p.ink2;
 
     void models() {
       focusNode.unfocus();
@@ -121,8 +123,12 @@ class ChatComposer extends ConsumerWidget {
         final narrow = box.maxWidth < 350;
         final short = box.maxHeight < 152;
         final inline = box.maxHeight < 92;
-        final showLabels = !busy && box.maxWidth >= 380;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final showLabels = !busy && box.maxWidth >= 380 && scale < 1.3;
+        final showOptionLabel =
+            showLabels && (hasOptions || box.maxWidth >= 430);
+        final showToolLabel =
+            showLabels && (!switches.reviewApprovals || box.maxWidth >= 420);
         final input = CupertinoTextField(
           key: const ValueKey('local-input'),
           controller: controller,
@@ -170,37 +176,38 @@ class ChatComposer extends ConsumerWidget {
             );
           },
         );
-        final attach = WorkbenchButton(
-          label: '导入附件',
+        final attach = ComposerAttachmentButton(
+          key: const ValueKey('chat-attach'),
           onTap: busy || importing ? null : onAttach,
-          child: Icon(
-            CupertinoIcons.paperclip,
-            size: 20,
-            color: busy || importing ? p.ink3 : p.ink,
-          ),
         );
         final stop = WorkbenchButton(
           label: '停止本轮',
           onTap: onStop,
-          child: Icon(CupertinoIcons.stop_fill, size: 16, color: iosRed),
+          child: Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: p.ink),
+            child: Icon(CupertinoIcons.stop_fill, size: 15, color: p.cardBg),
+          ),
         );
         final actions = Row(
           children: [
             attach,
             WorkbenchButton(
+              key: const ValueKey('chat-tools'),
               label: '工具库',
               onTap: onTools,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(CupertinoIcons.square_grid_2x2, size: 17, color: p.ink),
-                  if (showLabels && scale < 1.3) ...[
+                  Icon(CupertinoIcons.sparkles, size: 19, color: p.ink2),
+                  if (showToolLabel) ...[
                     const SizedBox(width: 5),
                     Text(
                       '工具',
                       style: TextStyle(
                         fontSize: 13,
-                        color: p.ink,
+                        color: p.ink2,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -208,67 +215,46 @@ class ChatComposer extends ConsumerWidget {
                 ],
               ),
             ),
-            SizedBox(width: showLabels ? 12 : 2),
+            SizedBox(width: showToolLabel ? 8 : 2),
             Expanded(
               child: WorkbenchButton(
                 key: const ValueKey('chat-model-selector'),
                 label: '选择模型，$model',
                 onTap: models,
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 218),
-                  decoration: BoxDecoration(
-                    color: p.ink.withValues(alpha: .052),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          model,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: p.ink,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        CupertinoIcons.chevron_down,
-                        size: 11,
-                        color: p.ink2,
-                      ),
-                    ],
-                  ),
-                ),
+                child: _ModelLabel(model),
               ),
             ),
+            if (showOptionLabel) const SizedBox(width: 6),
             WorkbenchButton(
               key: const ValueKey('chat-options'),
-              label: '对话设置，$mode',
+              label: hasOptions ? '对话设置，$mode' : '对话设置',
               onTap: options,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: AnimatedContainer(
+                duration: workbenchMotion(context, 160),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                decoration: BoxDecoration(
+                  color: p.indigo.withValues(alpha: hasOptions ? .11 : 0),
+                  borderRadius: BorderRadius.circular(13),
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      CupertinoIcons.slider_horizontal_3,
-                      size: 16,
+                      switches.reviewApprovals
+                          ? CupertinoIcons.checkmark_shield
+                          : CupertinoIcons.slider_horizontal_3,
+                      size: 18,
                       color: settingsColor,
                     ),
-                    if (!narrow && !busy && scale < 1.3) ...[
+                    if (showOptionLabel) ...[
                       const SizedBox(width: 5),
                       Text(
                         mode,
-                        style: TextStyle(fontSize: 13, color: settingsColor),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: settingsColor,
+                        ),
                       ),
                     ],
                   ],
@@ -360,6 +346,54 @@ class ChatComposer extends ConsumerWidget {
           ),
         );
       },
+    );
+  }
+}
+
+class _ModelLabel extends StatelessWidget {
+  const _ModelLabel(this.model);
+
+  final String model;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 218),
+      decoration: BoxDecoration(
+        color: p.ink.withValues(alpha: .052),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // Keep the picker recognizable when Stop and Send share a narrow row.
+          final unit = MediaQuery.textScalerOf(context).scale(13);
+          final textWidth = box.maxWidth - 15;
+          if (textWidth < 2 * unit) {
+            return Icon(CupertinoIcons.cube, size: 17, color: p.ink2);
+          }
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  textWidth < 4 * unit ? '模型' : model,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: p.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(CupertinoIcons.chevron_down, size: 11, color: p.ink2),
+            ],
+          );
+        },
+      ),
     );
   }
 }

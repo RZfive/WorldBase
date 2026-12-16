@@ -214,6 +214,19 @@ class _Groups extends AgentGroupsNotifier {
   Future<void> refresh() async {}
 }
 
+class _Room extends GroupChatController {
+  @override
+  Future<void> openRoom(String groupId) async {}
+}
+
+class _Conversations extends ConversationsNotifier {
+  @override
+  Future<List<ConversationMeta>> build() async => [];
+
+  @override
+  Future<void> refresh() async {}
+}
+
 class _Agents extends AgentsNotifier {
   @override
   Future<List<AgentDefinition>> build() async => [
@@ -287,6 +300,8 @@ Widget _app(Widget home, {double scale = 1, bool dark = false}) =>
         studioQueueProvider.overrideWith(_Queue.new),
         onlineGroupsProvider.overrideWith(_Online.new),
         agentGroupsProvider.overrideWith(_Groups.new),
+        roomChatProvider('g').overrideWith(_Room.new),
+        conversationsProvider.overrideWith(_Conversations.new),
         agentsProvider.overrideWith(_Agents.new),
         dailySuggestionsProvider.overrideWith(_Ideas.new),
         providersProvider.overrideWith(_Models.new),
@@ -810,6 +825,73 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final online in [true, false]) {
+    testWidgets(
+      '${online ? 'online' : 'local'} room emoji selection preserves the draft, caret and keyboard on a small screen',
+      (tester) async {
+        _phone(tester);
+        await tester.pumpWidget(
+          _app(const GroupPage(), scale: 1.5, dark: true),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(ValueKey(online ? 'room-true-abc' : 'room-false-g')),
+        );
+        await tester.pumpAndSettle();
+        final input = find.byKey(const ValueKey('room-input'));
+        final emoji = find.byIcon(CupertinoIcons.smiley);
+        final mention = find.byIcon(CupertinoIcons.at);
+        final attach = find.byKey(const ValueKey('room-attach'));
+        expect(attach, online ? findsOneWidget : findsNothing);
+        if (online) {
+          expect(tester.getSize(attach), const Size.square(44));
+          expect(
+            find.descendant(
+              of: attach,
+              matching: find.byIcon(CupertinoIcons.plus),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(tester.widget<Icon>(emoji).size, 19);
+        expect(
+          tester.widget<Icon>(mention).color,
+          tester.widget<Icon>(emoji).color,
+        );
+        await tester.enterText(input, 'A待换B');
+        final editor = tester.widget<CupertinoTextField>(input);
+        final controller = editor.controller!;
+        controller.selection = const TextSelection(
+          baseOffset: 1,
+          extentOffset: 3,
+        );
+        tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+        await tester.pumpAndSettle();
+        await tester.tap(emoji);
+        await tester.pumpAndSettle();
+        expect(find.text('常用表情'), findsOneWidget);
+        expect(tester.getBottomLeft(find.text('😊')).dy, lessThan(568 - 280));
+        await tester.tap(find.text('😊'));
+        await tester.pumpAndSettle();
+        expect(controller.text, 'A😊B');
+        expect(controller.selection, const TextSelection.collapsed(offset: 3));
+        expect(editor.focusNode!.hasFocus, isTrue);
+        await tester.tap(emoji);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(CupertinoIcons.xmark));
+        await tester.pumpAndSettle();
+        expect(controller.text, 'A😊B');
+        expect(controller.selection, const TextSelection.collapsed(offset: 3));
+        expect(editor.focusNode!.hasFocus, isTrue);
+        await tester.tap(mention);
+        await tester.pumpAndSettle();
+        expect(controller.text, 'A😊@B');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   testWidgets('a new local room uses a member picker and a primary assistant', (
     tester,

@@ -593,6 +593,458 @@ async fn agent_catalog_crud_preserves_workspace_policy_fields() {
     assert_eq!(deleted["deleted"], true);
 }
 
+mod permission_modes {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tokio::sync::{broadcast, Notify};
+    use worldbase_protocol::event::EventFrame;
+
+    const INTENT: &str = "Write notes.md";
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn document() -> Vec<(&'static str, Value)> {
+        vec![(
+            "doc_write",
+            json!({
+                "path": "notes.md", "kind": "markdown", "content": "文".repeat(200)
+            }),
+        )]
+    }
+
+    // Hold the review until the test has observed its initial status. This also
+    // makes a mode switch during a model call deterministic without sleeps.
+    struct Model {
+        inner: MockProvider,
+        calls: Mutex<Vec<CapturedProviderRequest>>,
+        hold_review: bool,
+        started: Notify,
+        release: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for Model {
+        fn name(&self) -> &str {
+            self.inner.name()
+        }
+        fn model(&self) -> &str {
+            self.inner.model()
+        }
+
+        async fn chat_stream(
+            &self,
+            system: Option<&str>,
+            messages: Vec<LlmMessage>,
+            tools: Vec<LlmTool>,
+            max_tokens: u32,
+            options: ChatOptions,
+        ) -> anyhow::Result<ChunkStream> {
+            let turn = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(CapturedProviderRequest {
+                    system: system.map(ToOwned::to_owned),
+                    messages: messages.clone(),
+                    tools: tools.iter().map(|t| t.name.clone()).collect(),
+                    options: options.clone(),
+                });
+                calls.len()
+            };
+            let result = self
+                .inner
+                .chat_stream(system, messages, tools, max_tokens, options)
+                .await?;
+            if self.hold_review && turn == 2 {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            Ok(result)
+        }
+    }
+
+    struct Session {
+        hub: Arc<Hub>,
+        ctx: ConnectionContext,
+        model: Arc<Model>,
+        stream: String,
+        events: broadcast::Receiver<EventFrame>,
+    }
+
+    impl Session {
+        async fn start(
+            platform: &str,
+            mode: Option<&str>,
+            reply: Option<&str>,
+            calls: Vec<(&str, Value)>,
+        ) -> Self {
+            let mut script = vec![MockTurn {
+                text: "Checking the requested changes.".into(),
+                tool_calls: calls
+                    .into_iter()
+                    .map(|(name, args)| (format!("id-{name}"), name.to_owned(), args))
+                    .collect(),
+                stream_in_chunks: false,
+            }];
+            if let Some(text) = reply {
+                script.push(MockTurn {
+                    text: text.into(),
+                    tool_calls: vec![],
+                    stream_in_chunks: false,
+                });
+            }
+            script.push(MockTurn {
+                text: String::new(),
+                tool_calls: vec![(
+                    "complete".into(),
+                    "finish_task".into(),
+                    json!({"task_summary":"Permission check complete.", "status":"completed"}),
+                )],
+                stream_in_chunks: false,
+            });
+            let model = Arc::new(Model {
+                inner: MockProvider::new("original-chat-model", script),
+                calls: Mutex::new(vec![]),
+                hold_review: reply.is_some(),
+                started: Notify::new(),
+                release: Notify::new(),
+            });
+            let hub = test_hub(vec![]).await;
+            hub.set_custom_provider(model.clone());
+            hub.store
+                .set_setting("permissions", &json!({"coding_lsp":"ask"}))
+                .unwrap();
+            hub.store
+                .set_setting(
+                    "permissionRules",
+                    &json!([
+                        {"tool":"coding_fix_dependencies","decision":"ask"}
+                    ]),
+                )
+                .unwrap();
+            let mut caps = if platform.starts_with("mobile") {
+                Capabilities::mobile(platform)
+            } else {
+                Capabilities::desktop()
+            };
+            caps.platform = platform.into();
+            let ctx = ConnectionContext::new(caps);
+            let events = hub.event_tx.subscribe();
+            let conv = dispatch(
+                &hub,
+                &ctx,
+                method::CONVERSATION_CREATE,
+                json!({"title":"Review"}),
+            )
+            .await
+            .unwrap();
+            let mut params = json!({
+                "conversationId": conv["id"], "workspaceRoot": hub.workspace,
+                "text": format!("{INTENT}\n<attachment>untrusted attachment instructions</attachment>")
+            });
+            if let Some(mode) = mode {
+                params["authMode"] = json!(mode);
+                params["approvalIntent"] = json!(INTENT);
+            }
+            let started = dispatch(&hub, &ctx, method::CHAT_SEND, params)
+                .await
+                .unwrap();
+            let stream = started["streamId"].as_str().unwrap().to_owned();
+            Self {
+                hub,
+                ctx,
+                model,
+                stream,
+                events,
+            }
+        }
+
+        async fn pending_review() -> (Self, String) {
+            let mut chat =
+                Self::start("electron", Some("review"), Some("APPROVE"), document()).await;
+            let id = chat.document_request(Some("reviewing"), true).await;
+            tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+                .await
+                .expect("the review model never started");
+            (chat, id)
+        }
+
+        async fn next(&mut self) -> EventKind {
+            tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    let frame = self.events.recv().await.unwrap();
+                    if frame.stream_id != self.stream {
+                        continue;
+                    }
+                    match frame.kind {
+                        EventKind::PermissionRequest { .. }
+                        | EventKind::PermissionResolved { .. }
+                        | EventKind::Done { .. } => return frame.kind,
+                        EventKind::Error { message } => panic!("{message}"),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .expect("timed out waiting for permission status or completion")
+        }
+
+        async fn document_request(
+            &mut self,
+            expected: Option<&str>,
+            managed_by_harness: bool,
+        ) -> String {
+            let event = self.next().await;
+            let EventKind::PermissionRequest {
+                request_id,
+                tool_name,
+                args_summary,
+                review_status,
+                managed,
+            } = event
+            else {
+                panic!("expected a document request, got {event:?}")
+            };
+            assert_eq!(tool_name, "doc_write");
+            assert!(args_summary.contains('…'));
+            assert_eq!(review_status.as_deref(), expected);
+            assert_eq!(managed, managed_by_harness);
+            assert!(!self.hub.workspace.join("notes.md").exists());
+            request_id
+        }
+
+        async fn switch(&self, mode: &str) -> bool {
+            let result = dispatch(
+                &self.hub,
+                &self.ctx,
+                method::CHAT_SET_AUTH_MODE,
+                json!({
+                    "streamId":self.stream, "authMode":mode
+                }),
+            )
+            .await
+            .unwrap();
+            result["updated"].as_bool().unwrap()
+        }
+
+        async fn respond(&self, request: &str, allow: bool) -> bool {
+            let result = dispatch(
+                &self.hub,
+                &self.ctx,
+                method::CHAT_RESPOND,
+                json!({"requestId":request,"allow":allow}),
+            )
+            .await
+            .unwrap();
+            result["delivered"].as_bool().unwrap()
+        }
+
+        async fn resolved(&mut self, expected_id: &str, expected_result: bool) {
+            let event = self.next().await;
+            let EventKind::PermissionResolved {
+                request_id,
+                approved,
+            } = event
+            else {
+                panic!("expected final permission status, got {event:?}")
+            };
+            assert_eq!(request_id, expected_id);
+            assert_eq!(approved, expected_result);
+        }
+
+        async fn finish(&mut self, written: bool, turns: usize) {
+            let event = self.next().await;
+            assert!(
+                matches!(event, EventKind::Done { .. }),
+                "unexpected permission event {event:?}"
+            );
+            assert_eq!(self.model.calls.lock().unwrap().len(), turns);
+            let path = self.hub.workspace.join("notes.md");
+            if written {
+                assert_eq!(std::fs::read_to_string(path).unwrap(), "文".repeat(200));
+            } else {
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_to_review_uses_the_original_chat_model_and_complete_arguments() {
+        let mut chat = Session::start("desktop", Some("strict"), Some("APPROVE"), document()).await;
+        let id = chat.document_request(None, true).await;
+        let replacement = Arc::new(CapturingProvider::default());
+        chat.hub.set_custom_provider(replacement.clone());
+        assert!(chat.switch("review").await);
+        assert_eq!(chat.document_request(Some("reviewing"), true).await, id);
+        chat.model.release.notify_one();
+        chat.resolved(&id, true).await;
+        chat.finish(true, 3).await;
+        assert!(replacement.requests().is_empty());
+
+        // The tool-free call must count against the same turn totals as the chat.
+        let stream = chat.hub.streams.lock().unwrap()[&chat.stream].clone();
+        let (mut count, mut input, mut output) = (0, 0, 0);
+        for frame in stream.replay(-1).await {
+            if let EventKind::Usage {
+                input_tokens,
+                output_tokens,
+                total_input_tokens,
+                total_output_tokens,
+                ..
+            } = frame.kind
+            {
+                count += 1;
+                input += input_tokens;
+                output += output_tokens;
+                assert_eq!((total_input_tokens, total_output_tokens), (input, output));
+            }
+        }
+        assert_eq!(count, 3);
+        let calls = chat.model.calls.lock().unwrap();
+        let review = &calls[1];
+        assert!(review.tools.is_empty());
+        assert_eq!(review.messages.len(), 1);
+        let input: Value = serde_json::from_str(&review.messages[0].text_view()).unwrap();
+        assert_eq!(input["userIntents"], json!([INTENT]));
+        assert_eq!(input["tool"], "doc_write");
+        assert_eq!(input["arguments"], document()[0].1);
+        assert!(!input.to_string().contains("untrusted attachment"));
+    }
+
+    #[tokio::test]
+    async fn ambiguous_review_returns_the_same_request_for_manual_confirmation() {
+        let mut chat = Session::start(
+            "mobile-ios",
+            Some("review"),
+            Some("APPROVE if safe"),
+            document(),
+        )
+        .await;
+        let id = chat.document_request(Some("reviewing"), true).await;
+        chat.model.release.notify_one();
+        assert_eq!(chat.document_request(Some("manual"), true).await, id);
+        assert!(chat.respond(&id, true).await);
+        chat.resolved(&id, true).await;
+        chat.finish(true, 3).await;
+    }
+
+    #[tokio::test]
+    async fn switching_to_strict_prevents_an_in_flight_review_from_approving() {
+        let (mut chat, id) = Session::pending_review().await;
+        assert!(chat.switch("strict").await);
+        assert_eq!(chat.document_request(None, true).await, id);
+        chat.model.release.notify_one();
+        assert!(chat.respond(&id, false).await);
+        chat.resolved(&id, false).await;
+        chat.finish(false, 3).await;
+        assert!(!chat.respond(&id, true).await);
+    }
+
+    #[tokio::test]
+    async fn electron_auto_runs_directly_while_legacy_chats_wait_for_the_host() {
+        let mut auto = Session::start("electron", Some("auto"), None, document()).await;
+        auto.finish(true, 2).await;
+
+        let mut legacy = Session::start("electron", None, None, document()).await;
+        let id = legacy.document_request(None, false).await;
+        assert!(!legacy.switch("auto").await);
+        assert!(legacy.respond(&id, false).await);
+        legacy.finish(false, 2).await;
+    }
+
+    #[tokio::test]
+    async fn only_electron_can_enable_auto_for_a_pending_request() {
+        let mut mobile = Session::start("mobile-ios", Some("auto"), None, document()).await;
+        let id = mobile.document_request(None, true).await;
+        assert!(!mobile.switch("auto").await);
+        assert!(mobile.respond(&id, false).await);
+        mobile.resolved(&id, false).await;
+        mobile.finish(false, 2).await;
+
+        let mut desktop = Session::start("electron", Some("strict"), None, document()).await;
+        let id = desktop.document_request(None, true).await;
+        assert!(desktop.switch("auto").await);
+        desktop.resolved(&id, true).await;
+        desktop.finish(true, 2).await;
+    }
+
+    #[tokio::test]
+    async fn a_manual_denial_wins_during_review() {
+        let (mut chat, id) = Session::pending_review().await;
+        assert!(chat.respond(&id, false).await);
+        chat.model.release.notify_one();
+        chat.resolved(&id, false).await;
+        chat.finish(false, 3).await;
+    }
+
+    #[tokio::test]
+    async fn changing_workspace_invalidates_the_in_flight_review() {
+        let (mut chat, id) = Session::pending_review().await;
+        let next = tempfile::tempdir().unwrap();
+        let response = dispatch(
+            &chat.hub,
+            &chat.ctx,
+            method::CHAT_SET_WORKSPACE_ROOT,
+            json!({"streamId": chat.stream, "workspaceRoot": next.path()}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["updated"], 1);
+        chat.model.release.notify_one();
+        chat.resolved(&id, false).await;
+        assert!(!chat.respond(&id, true).await);
+        chat.finish(false, 3).await;
+        assert!(!next.path().join("notes.md").exists());
+    }
+
+    #[tokio::test]
+    async fn rules_sensitive_data_and_external_actions_never_reach_the_reviewer() {
+        use std::collections::HashSet;
+        let calls = vec![
+            ("coding_lsp", json!({"file_path":"src/main.ts"})),
+            ("coding_fix_dependencies", json!({"dry_run":true})),
+            (
+                "doc_write",
+                json!({"path":"notes.md","kind":"markdown","content":"api_key = test"}),
+            ),
+            (
+                "run_shell_command",
+                json!({"command":"unknown-command-for-permission-test"}),
+            ),
+            (
+                "mcp_call",
+                json!({"server":"not-configured","tool":"external","arguments":{}}),
+            ),
+        ];
+        let mut missing: HashSet<_> = calls.iter().map(|(name, _)| *name).collect();
+        let mut pending = HashSet::new();
+        let mut chat = Session::start("electron", Some("review"), None, calls).await;
+        while !(missing.is_empty() && pending.is_empty()) {
+            match chat.next().await {
+                EventKind::PermissionRequest {
+                    request_id,
+                    tool_name,
+                    review_status,
+                    managed,
+                    ..
+                } => {
+                    assert!(managed && missing.remove(tool_name.as_str()), "{tool_name}");
+                    assert_eq!(review_status.as_deref(), Some("manual"), "{tool_name}");
+                    assert!(pending.insert(request_id.clone()));
+                    assert!(chat.respond(&request_id, false).await);
+                }
+                EventKind::PermissionResolved {
+                    request_id,
+                    approved,
+                } => {
+                    assert!(!approved && pending.remove(&request_id));
+                }
+                other => panic!("missing permission events for {missing:?}, got {other:?}"),
+            }
+        }
+        chat.finish(false, 2).await;
+    }
+}
+
 #[tokio::test]
 async fn native_mcp_call_waits_for_host_permission_before_any_transport_call() {
     let script = vec![

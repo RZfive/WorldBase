@@ -141,7 +141,9 @@ pub async fn check_with_risk(
         match risk_gate(risk, auto_approve, interactive) {
             RiskGate::Allow => return true,
             RiskGate::Deny => return false,
-            RiskGate::Ask => return ask_host(hub, stream_id, tool_name, args, abort).await,
+            RiskGate::Ask => {
+                return ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::HumanOnly).await
+            }
             RiskGate::Proceed => {}
         }
     }
@@ -171,7 +173,7 @@ pub async fn check_with_risk(
                     if !interactive {
                         return false;
                     }
-                    ask_host(hub, stream_id, tool_name, args, abort).await
+                    ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
                 }
             }
         }
@@ -190,7 +192,7 @@ pub async fn check_with_risk(
                 if !interactive {
                     return false;
                 }
-                ask_host(hub, stream_id, tool_name, args, abort).await
+                ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
             }
         },
         _ if wait_only_write => true,
@@ -201,7 +203,15 @@ pub async fn check_with_risk(
             if !interactive {
                 return false;
             }
-            ask_host(hub, stream_id, tool_name, args, abort).await
+            let review_args = if policy == "ask" && configured.is_none() && risk.is_none() {
+                review_arguments(hub, stream_id, tool_name, args, workspace_root)
+            } else {
+                None
+            };
+            let ask = review_args
+                .map(AskPolicy::Reviewable)
+                .unwrap_or(AskPolicy::Standard);
+            ask_host(hub, stream_id, tool_name, args, abort, ask).await
         }
     }
 }
@@ -787,16 +797,214 @@ fn split_shell_segments(command: &str) -> Vec<String> {
     segments
 }
 
+const MAX_REVIEW_BYTES: usize = 8 * 1024;
+
+/// Only a managed root chat may delegate an ordinary default ask.
+fn review_arguments(
+    hub: &Hub,
+    stream_id: &str,
+    tool_name: &str,
+    args: &Value,
+    workspace_root: Option<&Path>,
+) -> Option<Value> {
+    if !args.is_object()
+        || !matches!(
+            tool_name,
+            "coding_edit"
+                | "coding_apply"
+                | "coding_verify"
+                | "coding_lsp"
+                | "coding_fix_dependencies"
+                | "doc_write"
+        )
+    {
+        return None;
+    }
+    let target_project = {
+        let runs = hub.runs.lock().ok()?;
+        let run = runs.get(stream_id)?;
+        run.approval.as_ref()?;
+        if run
+            .context
+            .custom_tools
+            .iter()
+            .any(|tool| tool.name == tool_name)
+        {
+            return None;
+        }
+        run.context.target_project_id.clone()
+    };
+    // Legacy per-tool overrides are resolved in agent::worldbase_policy_for,
+    // before the rule list checked by check_with_risk.
+    if hub
+        .store
+        .get_setting("permissions")
+        .ok()?
+        .is_some_and(|map| map.get(tool_name).is_some())
+    {
+        return None;
+    }
+    for key in ["project_id", "project"] {
+        if let Some(requested) = args.get(key) {
+            if requested.as_str()? != target_project.as_deref()? {
+                return None;
+            }
+        }
+    }
+    let root = if tool_name == "doc_write" {
+        // doc_write always resolves against ToolServices.workspace.
+        hub.workspace.clone()
+    } else if let Some(project_id) = target_project.as_deref() {
+        hub.projects.project_root(project_id).ok()?
+    } else {
+        workspace_root?.to_owned()
+    };
+    (root.is_absolute() && root.is_dir() && reviewable_arguments(tool_name, args, &root))
+        .then(|| args.clone())
+}
+
+/// Only relative, non-hidden paths within the active workspace. Reject even
+/// dangling symlinks so that a new document cannot follow one across roots.
+fn reviewable_path(root: &Path, value: &Value, create_only: bool) -> bool {
+    let Some(path) = value.as_str() else {
+        return false;
+    };
+    if path.trim() != path || path.contains(['\\', ':', '~']) || path.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let mut target = root.to_owned();
+    for part in path.split('/') {
+        if part == "." {
+            continue;
+        }
+        if part.is_empty() || part.starts_with('.') || part.trim() != part {
+            return false;
+        }
+        target.push(part);
+        match target.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => return false,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    target != root && (!create_only || matches!(target.try_exists(), Ok(false)))
+}
+
+fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
+    let Some(fields) = args.as_object() else {
+        return false;
+    };
+    // Refuse oversize JSON without allocating a second unbounded copy of it.
+    let mut bytes = [0_u8; MAX_REVIEW_BYTES];
+    let mut remaining = bytes.as_mut_slice();
+    if serde_json::to_writer(&mut remaining, args).is_err() {
+        return false;
+    }
+    let written = MAX_REVIEW_BYTES - remaining.len();
+    let Ok(serialized) = std::str::from_utf8(&bytes[..written]) else {
+        return false;
+    };
+    // Keep credentials, key material and sensitive file names out of review.
+    static SENSITIVE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)password|passwd|secret|credential|token|api[_-]?key|private[_ -]?key|",
+            r"authorization|bearer\s|cookie|id_(?:rsa|ed25519|ecdsa)|\.(?:env|pem|p12|pfx|key)\b|",
+            r"\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-z0-9_-]{12,}|密钥|私钥|密码|口令",
+        ))
+        .expect("permission review sensitive data pattern")
+    });
+    if SENSITIVE.is_match(serialized) {
+        return false;
+    }
+    let only = |keys: &[&str]| fields.keys().all(|k| keys.contains(&k.as_str()));
+    let path = |value: &Value| reviewable_path(root, value, false);
+    let paths = |value: &Value| value.as_array().is_some_and(|items| items.iter().all(path));
+    let edit = |item: &Value| {
+        let text = |key: &str| item[key].as_str().is_some_and(|s| !s.trim().is_empty());
+        path(&item["file_path"])
+            && item.get("depends_on").is_none_or(paths)
+            && match item["operation"].as_str() {
+                Some("replace" | "insert_after") => text("replacement"),
+                Some("rename") => text("new_name"),
+                _ => false,
+            }
+    };
+    match tool_name {
+        "coding_edit" => edit(args),
+        "coding_apply" => args["edits"]
+            .as_array()
+            .is_some_and(|items| (1..=32).contains(&items.len()) && items.iter().all(edit)),
+        "coding_verify" => {
+            only(&["project_id", "project", "changed_files", "files"])
+                && args.get("changed_files").is_none_or(paths)
+                && args.get("files").is_none_or(paths)
+        }
+        "coding_lsp" => {
+            only(&[
+                "project_id",
+                "project",
+                "file_path",
+                "language_id",
+                "timeout_ms",
+                "include_raw",
+            ]) && path(&args["file_path"])
+        }
+        "coding_fix_dependencies" => {
+            only(&[
+                "project_id",
+                "project",
+                "issues",
+                "package_manager_output",
+                "dry_run",
+                "confirm",
+            ]) && matches!(args.get("dry_run"), None | Some(Value::Bool(true)))
+                && matches!(args.get("confirm"), None | Some(Value::Bool(false)))
+        }
+        "doc_write" => {
+            let extension = args["path"]
+                .as_str()
+                .and_then(|p| Path::new(p).extension()?.to_str());
+            matches!(
+                (args["kind"].as_str(), extension),
+                (Some("markdown"), Some("md" | "markdown"))
+                    | (Some("text"), Some("txt"))
+                    | (Some("csv"), Some("csv"))
+                    | (Some("docx"), Some("docx"))
+                    | (Some("xlsx"), Some("xlsx"))
+                    | (Some("pptx"), Some("pptx"))
+            ) && reviewable_path(root, &args["path"], true)
+        }
+        _ => false,
+    }
+}
+
+enum AskPolicy {
+    // The application's capability contract requires a person even in Auto.
+    HumanOnly,
+    Standard,
+    Reviewable(Value),
+}
+
 async fn ask_host(
     hub: &Hub,
     stream_id: &str,
     tool_name: &str,
     args: &Value,
     abort: Option<&CancellationToken>,
+    policy: AskPolicy,
 ) -> bool {
     let request_id = uuid::Uuid::new_v4().to_string();
     let args_summary = summarize_args(args);
-
+    let managed = crate::approval_review::PendingReview::for_run(
+        hub,
+        stream_id,
+        matches!(policy, AskPolicy::HumanOnly),
+    );
+    if managed.as_ref().is_some_and(|pending| pending.auto()) {
+        return !abort.is_some_and(CancellationToken::is_cancelled);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
     hub.pending_permissions
         .lock()
@@ -807,6 +1015,25 @@ async fn ask_host(
         request_id: request_id.clone(),
     };
 
+    if let Some(pending) = managed {
+        let review_args = match policy {
+            AskPolicy::Reviewable(args) => Some(args),
+            _ => None,
+        };
+        return pending
+            .wait(
+                hub,
+                stream_id,
+                &request_id,
+                tool_name,
+                args_summary,
+                review_args,
+                rx,
+            )
+            .await
+            && !abort.is_some_and(CancellationToken::is_cancelled);
+    }
+
     // Publish through Hub so direct `tool.call` requests also get a registered
     // stream and monotonically increasing sequence numbers. Flutter dedupes
     // events by `(stream_id, seq)` and would otherwise drop the second ask.
@@ -814,6 +1041,8 @@ async fn ask_host(
         request_id: request_id.clone(),
         tool_name: tool_name.to_string(),
         args_summary: args_summary.clone(),
+        managed: false,
+        review_status: None,
     };
     hub.emit(stream_id, frame_kind).await;
 
@@ -889,12 +1118,107 @@ pub fn request_payload(request: &PermissionRequest) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_wait_only_terminal_write, path_args_inside_root, permission_rule_matches, risk_gate,
-        summarize_args, PermissionRule, RiskGate, SafetyLevel,
+        is_wait_only_terminal_write, path_args_inside_root, permission_rule_matches,
+        reviewable_arguments, risk_gate, summarize_args, PermissionRule, RiskGate, SafetyLevel,
+        MAX_REVIEW_BYTES,
     };
     use serde_json::json;
     use std::path::Path;
     use worldbase_protocol::types::CapabilityRisk;
+
+    #[test]
+    fn review_requires_complete_bounded_arguments_and_new_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let eligible = |args| reviewable_arguments("doc_write", &args, dir.path());
+        let mut args = json!({"kind": "text", "path": "docs/notes.txt", "content": ""});
+        let room = MAX_REVIEW_BYTES - args.to_string().len();
+        args["content"] = json!("a".repeat(room));
+        assert!(eligible(args.clone()));
+        args["content"] = json!("a".repeat(room + 1));
+        assert!(!eligible(args.clone()));
+        args["content"] = json!("文".repeat(room / 2));
+        assert!(!eligible(args.clone()));
+        args["content"] = json!("api_key = test");
+        assert!(!eligible(args.clone()));
+        assert!(!eligible(json!(["doc"])));
+        std::fs::write(dir.path().join("notes.txt"), "existing").unwrap();
+        for path in [
+            "notes.txt",
+            ".env",
+            "secrets.txt",
+            ".ssh/key.txt",
+            "../other.txt",
+            "/outside.txt",
+            r"C:\outside.txt",
+            "a/../../b.txt",
+            "script.sh",
+        ] {
+            assert!(
+                !eligible(json!({"kind": "text", "path": path, "content": "text"})),
+                "{path}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("link.txt"))
+                .unwrap();
+            assert!(!eligible(
+                json!({"kind": "text", "path": "link.txt", "content": "text"})
+            ));
+        }
+    }
+
+    #[test]
+    fn review_checks_every_edit_and_rejects_command_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let eligible = |name: &str, args| reviewable_arguments(name, &args, dir.path());
+        let edit = json!({
+            "file_path": "src/a.ts", "operation": "rename", "new_name": "display",
+            "selector": {"kind": "function", "name": "show"}
+        });
+        assert!(eligible("coding_edit", edit.clone()));
+        assert!(eligible("coding_apply", json!({"edits": [edit.clone()]})));
+        for unsafe_edit in [
+            json!({"file_path": "src/b.ts", "operation": "delete"}),
+            json!({"file_path": "../b.ts", "operation": "replace", "replacement": "text"}),
+            json!({"file_path": "b.ts", "operation": "replace", "replacement": " "}),
+            json!({"file_path": "b.ts", "operation": "rename", "new_name": "b", "depends_on": ["../c.ts"]}),
+        ] {
+            assert!(!eligible(
+                "coding_apply",
+                json!({"edits": [edit.clone(), unsafe_edit]})
+            ));
+        }
+        assert!(eligible("coding_lsp", json!({"file_path": "src/a.ts"})));
+        assert!(eligible(
+            "coding_verify",
+            json!({"changed_files": ["src/a.ts"]})
+        ));
+        assert!(eligible(
+            "coding_fix_dependencies",
+            json!({"dry_run": true})
+        ));
+        for (name, args) in [
+            ("coding_apply", json!({"edits": []})),
+            (
+                "coding_lsp",
+                json!({"file_path": "a.ts", "server_args": ["--help"]}),
+            ),
+            (
+                "coding_lsp",
+                json!({"file_path": "a.ts", "server_program": "custom"}),
+            ),
+            ("coding_verify", json!({"files": ["src/a.ts", ".env"]})),
+            ("coding_verify", json!({"command": "custom"})),
+            ("coding_fix_dependencies", json!({"dry_run": false})),
+            ("coding_fix_dependencies", json!({"confirm": true})),
+            ("run_shell_command", json!({"command": "custom"})),
+            ("computer_action", json!({"action": "click"})),
+            ("mcp_call", json!({})),
+        ] {
+            assert!(!eligible(name, args), "{name} should require manual review");
+        }
+    }
 
     #[test]
     fn capability_risk_never_auto_approves_destructive_or_external_effects() {

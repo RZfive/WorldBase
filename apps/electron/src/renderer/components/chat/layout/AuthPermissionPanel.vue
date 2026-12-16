@@ -22,6 +22,9 @@ const collapsed = ref(false)
 const { t } = useI18n()
 const translatedTitle = computed(() => translateAuthTitle(props.request.title, t))
 const translatedDetail = computed(() => translateAuthDetail(props.request.detail, t))
+const reviewing = computed(() => props.request.reviewStatus === 'reviewing')
+const statusLabel = computed(() => t(reviewing.value ? 'chatUi.authReviewing'
+  : props.request.reviewStatus === 'manual' ? 'chatUi.authReviewManual' : 'chatUi.waitingAuth'))
 
 // The attention-zone accordion owns expansion when wired up; follow it.
 watch(
@@ -57,20 +60,23 @@ function toggleCollapsed (): void {
 </script>
 
 <template>
-  <section class="auth-shell" :aria-label="$t('chatUi.pendingToolAuth')">
+  <section class="auth-shell" :class="{ reviewing }" :aria-label="$t('chatUi.pendingToolAuth')">
     <div class="auth-float" :class="{ expanded: !collapsed }">
       <Transition name="auth-expand">
         <div v-if="!collapsed" class="auth-detail">
           <div class="auth-detail-head">
-            <span>{{ $t('chatUi.operationAuth') }}</span>
+            <span v-if="reviewing" class="auth-review-hint">{{ t('chatUi.authReviewHint') }}</span>
+            <span v-else>{{ $t('chatUi.operationAuth') }}</span>
             <span v-if="props.pendingCount > 1">{{ $t('chatUi.pendingQueue', { count: props.pendingCount }) }}</span>
-            <span v-else>{{ $t('chatUi.waitingAuth') }}</span>
+            <span v-else-if="!reviewing">{{ statusLabel }}</span>
           </div>
 
           <div class="auth-detail-title">{{ translatedTitle }}</div>
           <pre class="auth-detail-body">{{ translatedDetail }}</pre>
 
-          <div class="auth-actions">
+          <!-- A review may finish between pointerdown and click. Never let
+               that click approve the next request in the queue. -->
+          <div :key="props.request.requestId" class="auth-actions">
             <UiButton variant="destructive" size="sm" class="auth-btn deny" type="button" @click="deny">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18"/>
@@ -94,7 +100,7 @@ function toggleCollapsed (): void {
         :aria-expanded="!collapsed"
         @click="toggleCollapsed"
       >
-        <span class="auth-strip-status">{{ $t('chatUi.waitingAuth') }}</span>
+        <span class="auth-strip-status">{{ statusLabel }}</span>
         <span class="auth-strip-title">{{ translatedTitle }}</span>
         <span v-if="props.pendingCount > 1" class="auth-strip-count">{{ props.pendingCount }}</span>
         <span class="auth-toggle" :class="{ collapsed }" aria-hidden="true">
@@ -166,26 +172,34 @@ function toggleCollapsed (): void {
   @apply cursor-pointer;
 }
 
-@keyframes auth-strip-pulse {
-  0%, 100% { box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16), 0 0 0 0 rgba(245, 158, 11, 0); }
-  50% { box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.16), 0 0 0 3px rgba(245, 158, 11, 0.16); }
-}
-
 .auth-strip-status {
   display: inline-flex;
   align-items: center;
   height: 22px;
   padding: 0 7px;
   @apply rounded-[var(--ui-radius-sm)];
-  border: 1px solid color-mix(in srgb, #f59e0b 36%, var(--app-border-strong));
-  background: rgba(245, 158, 11, 0.16);
-  @apply text-[#b45309] text-ui-caption;
-  font-weight: 800;
+  border: 1px solid color-mix(in srgb, var(--app-warning) 20%, var(--app-border-strong));
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+  @apply text-ui-caption;
+  font-weight: 600;
   @apply whitespace-nowrap;
 }
 
-:global(:root[data-theme='dark'] .auth-strip-status) {
-  @apply text-[#fbbf24];
+.reviewing .auth-strip-status {
+  background: var(--app-accent-soft);
+  color: var(--ui-accent-ink);
+}
+
+.reviewing .auth-strip-status,
+.reviewing .auth-detail {
+  border-color: color-mix(in srgb, var(--ui-accent-ink) 20%, var(--app-border-strong));
+}
+
+.auth-detail-head .auth-review-hint {
+  color: var(--ui-accent-ink);
+  font-weight: 500;
+  text-transform: none;
 }
 
 .auth-strip-title {
@@ -228,7 +242,7 @@ function toggleCollapsed (): void {
 
 .auth-detail {
   padding: 12px;
-  border: 1px solid color-mix(in srgb, #f59e0b 32%, var(--app-border-strong));
+  border: 1px solid color-mix(in srgb, var(--app-warning) 20%, var(--app-border-strong));
   @apply rounded-md [background:var(--app-panel)];
   overflow: hidden;
 }

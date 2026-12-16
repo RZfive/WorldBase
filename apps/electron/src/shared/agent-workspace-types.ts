@@ -107,6 +107,7 @@ export interface AuthRequestPayload {
   sessionId?: string
   title: string
   detail: string
+  reviewStatus?: 'reviewing' | 'manual'
   purpose?: RoomApprovalRequest['purpose'] | 'room_execution'
 }
 

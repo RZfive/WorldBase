@@ -403,7 +403,7 @@ class GlassToggle extends StatelessWidget {
   }
 }
 
-/// 渐变圆形发送键。
+/// 本机、协作和群聊共用的发送键。
 class DawnSendButton extends StatelessWidget {
   const DawnSendButton({required this.onTap, super.key});
 
@@ -424,12 +424,16 @@ class DawnSendButton extends StatelessWidget {
         height: 32,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: onTap == null ? p.ink : const Color(0xff087bff),
+          color: onTap == null ? p.ink.withValues(alpha: .065) : p.indigo,
         ),
         child: Icon(
           CupertinoIcons.arrow_up,
           size: 18,
-          color: onTap == null && p.isDark ? Colors.black : Colors.white,
+          color: onTap == null
+              ? p.ink3
+              : p.isDark
+              ? const Color(0xFF14161F)
+              : Colors.white,
         ),
       ),
     );

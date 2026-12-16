@@ -1,5 +1,6 @@
 import { ref, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
+import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import { generateId } from './message-blocks'
 import { ensureMessageIds } from './message-branching'
 import { rawOnlineGroupId } from './online-group-catalog'
@@ -198,7 +199,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       messages: messages.value,
       assistantIdx: messages.value.length - 1,
       targetProjectId: targetProjectId.value,
-      authMode: currentAuthMode.value,
+      authMode: normalizeAuthMode(currentAuthMode.value, !!groupId),
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,
@@ -366,7 +367,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       messages.value = room ? room.messages : ensureMessageIds(conversation.messages)
       inputText.value = parked?.input ?? ''
       targetProjectId.value = conversation.targetProjectId || null
-      currentAuthMode.value = conversation.authMode === 'auto' ? 'auto' : 'strict'
+      currentAuthMode.value = normalizeAuthMode(conversation.authMode, !!conversation.groupId)
       reasoningStrength.value = conversation.reasoningStrength || DEFAULT_REASONING_STRENGTH
       conversationPersistentReasoning.value = conversation.persistentReasoning ?? null
       conversationTemperature.value = typeof conversation.temperature === 'number' ? conversation.temperature : null

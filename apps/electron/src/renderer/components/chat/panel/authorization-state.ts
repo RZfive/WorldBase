@@ -64,9 +64,12 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
 
     const normalizedRequest = { ...request, conversationId }
     const currentRequests = getPendingAuthRequests(conversationId)
-    if (!currentRequests.some(item => item.requestId === normalizedRequest.requestId)) {
-      pendingAuthRequestsByConversation.set(conversationId, [...currentRequests, normalizedRequest])
-    }
+    // A model review can hand the same request back to the user. Keep its
+    // queue position while replacing the visible status and details.
+    const index = currentRequests.findIndex(item => item.requestId === request.requestId)
+    const nextRequests = [...currentRequests]
+    nextRequests[index < 0 ? nextRequests.length : index] = normalizedRequest
+    pendingAuthRequestsByConversation.set(conversationId, nextRequests)
     return normalizedRequest
   }
 
@@ -162,10 +165,12 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
   }
 
   function respondToAuthRequest (requestId: string, approved: boolean): void {
-    const isRoomApproval = [...pendingAuthRequestsByConversation.values()].some(requests => {
-      return requests.some(request => request.requestId === requestId && request.purpose !== undefined)
+    // Manual and model responses can race. Only the host knows which won.
+    const waitForHost = [...pendingAuthRequestsByConversation.values()].some(requests => {
+      return requests.some(request => request.requestId === requestId &&
+        (request.purpose !== undefined || request.reviewStatus !== undefined))
     })
-    if (!isRoomApproval) emitAuthResolution({ requestId, approved })
+    if (!waitForHost) emitAuthResolution({ requestId, approved })
     window.electronAPI?.respondAuth(requestId, approved)
   }
 

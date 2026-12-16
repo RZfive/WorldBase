@@ -21,6 +21,8 @@ pub const CHAT_RESUME: &str = "chat.resume";
 pub const CHAT_ABORT: &str = "chat.abort";
 /// 宿主应答权限询问。
 pub const CHAT_RESPOND: &str = "chat.respond";
+/// Update a live interactive chat, including its outstanding permission prompts.
+pub const CHAT_SET_AUTH_MODE: &str = "chat.setAuthMode";
 /// 更新进行中 run 的本地文件夹工作区根目录（如中途通过 open_workspace_tab 绑定）。
 pub const CHAT_SET_WORKSPACE_ROOT: &str = "chat.setWorkspaceRoot";
 
@@ -358,6 +360,7 @@ pub const ALL_METHODS: &[&str] = &[
     CHAT_RESUME,
     CHAT_ABORT,
     CHAT_RESPOND,
+    CHAT_SET_AUTH_MODE,
     CHAT_SET_WORKSPACE_ROOT,
     TOOL_LIST,
     TOOL_CALL,

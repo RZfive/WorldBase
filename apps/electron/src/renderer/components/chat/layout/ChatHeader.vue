@@ -339,6 +339,7 @@ onBeforeUnmount(() => {
           aria-haspopup="dialog"
           :aria-expanded="codingPopoverOpen"
           :aria-controls="codingPopoverOpen ? 'header-coding-popover' : undefined"
+          :aria-label="codingPillTitle"
           :title="codingPillTitle"
           @click.stop="toggleCodingPopover"
         >
@@ -575,14 +576,16 @@ onBeforeUnmount(() => {
 @reference '../../../../tailwind.css';
 
 .chat-header {
+  --chat-header-gutter: 15px;
   container: chat-header / inline-size;
+  anchor-scope: --coding-status-trigger;
   position: relative;
   flex: 0 0 44px;
   width: 100%;
   z-index: 12;
   height: 44px;
   min-height: 44px;
-  padding: 0 15px;
+  padding: 0 var(--chat-header-gutter);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -640,12 +643,6 @@ onBeforeUnmount(() => {
   mask-image: linear-gradient(to bottom, transparent 55%, #000 78%, transparent 100%);
 }
 
-.chat-header > .chat-header-copy,
-.chat-header > .header-controls {
-  position: relative;
-  z-index: 1;
-}
-
 /* Bound conversations drop the capsule chrome entirely — plain identity
    text. The pill look stays only on the new-conversation picker, where the
    capsule signals "this is a control you can change". */
@@ -686,6 +683,8 @@ onBeforeUnmount(() => {
 }
 
 .chat-header-copy {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   display: flex;
   align-items: center;
@@ -716,6 +715,7 @@ onBeforeUnmount(() => {
 }
 
 .header-controls {
+  z-index: 1;
   flex: 0 1 auto;
   display: flex;
   align-items: center;
@@ -816,13 +816,13 @@ onBeforeUnmount(() => {
 
 /* Compact coding-run pill: status at a glance, details in the popover. */
 .header-coding {
-  position: relative;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: min(260px, 32vw);
+  max-width: min(260px, 45cqi);
 }
 
 .header-coding-pill {
+  anchor-name: --coding-status-trigger;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -925,12 +925,18 @@ onBeforeUnmount(() => {
 }
 
 .header-coding-popover {
+  --coding-popover-width: min(340px, calc(100% - 2 * var(--chat-header-gutter)));
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  top: 100%;
+  right: var(--chat-header-gutter);
+  /* Align with the trigger when both edges fit within the chat header. */
+  right: clamp(
+    var(--chat-header-gutter),
+    anchor(--coding-status-trigger right, var(--chat-header-gutter)),
+    calc(100% - var(--coding-popover-width) - var(--chat-header-gutter))
+  );
   z-index: 60;
-  width: min(340px, calc(100vw - 32px));
-  max-width: min(360px, calc(100vw - 24px));
+  width: var(--coding-popover-width);
   max-height: min(70vh, calc(100vh - 70px));
   padding: 10px 12px;
   overflow-y: auto;
@@ -1123,6 +1129,15 @@ onBeforeUnmount(() => {
   opacity: 0.5;
 }
 
+@container chat-header (max-width: 530px) {
+  .header-coding-diff { display: none; }
+}
+
+@container chat-header (max-width: 360px) {
+  .header-coding-pill { gap: 4px; padding-inline: 7px; }
+  .header-coding-error-badge { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .header-coding-dot.is-pulsing {
     animation: none;
@@ -1130,36 +1145,6 @@ onBeforeUnmount(() => {
 
   .header-coding-caret {
     transition: none;
-  }
-}
-
-@media (max-width: 760px) {
-  .header-coding {
-    max-width: min(220px, 40vw);
-  }
-
-  .header-coding-diff {
-    display: none;
-  }
-
-  .header-coding-popover {
-    right: 0;
-    width: min(320px, calc(100vw - 20px));
-    max-width: calc(100vw - 20px);
-  }
-}
-
-@media (max-width: 480px) {
-  .header-coding {
-    max-width: min(150px, 46vw);
-  }
-
-  .header-coding-pill {
-    padding: 0 7px;
-  }
-
-  .header-coding-error-badge {
-    display: none;
   }
 }
 

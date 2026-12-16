@@ -65,6 +65,7 @@ export interface ActiveChatSession {
   senderId: number
   abortController: AbortController
   authMode: { current: AIExecutionAuthMode }
+  isGroup: boolean
 }
 
 export const projectWindows = new Map<string, BrowserWindow>()

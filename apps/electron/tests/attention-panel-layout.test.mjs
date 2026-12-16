@@ -6,6 +6,7 @@ import './register-ts-hooks.mjs'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const AskUserPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AskUserPanel.vue', import.meta.url))
+const AuthPermissionPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AuthPermissionPanel.vue', import.meta.url))
 const PinnedTodoPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/PinnedTodoPanel.vue', import.meta.url))
 const ChatInput = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatInput.vue', import.meta.url))
 const RoomLocalAgentDialog = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/RoomLocalAgentDialog.vue', import.meta.url))
@@ -329,6 +330,49 @@ test('each member Agent branch can collapse independently', async t => {
   assert.equal(state.isAgentBranchCollapsed('room:local'), false)
 })
 
+test('the approval panel shows model review, handoff and regular authorization without blocking intervention', async t => {
+  const fixture = rendererFixture(t)
+  const responses = []
+  const request = { requestId: 'request', title: 'Edit', detail: 'file' }
+  const panel = fixture.mount(AuthPermissionPanel, {
+    request: { ...request, reviewStatus: 'reviewing' },
+    pendingCount: 1,
+    onRespond: (...args) => responses.push(args)
+  })
+  assert.equal(panel.state.statusLabel, '模型审批中')
+  panel.state.deny()
+  assert.deepEqual(responses, [['request', false]])
+  panel.props.request = { ...request, reviewStatus: 'manual' }
+  assert.equal(panel.state.statusLabel, '需要你确认')
+  panel.props.request = { ...request, requestId: 'other' }
+  assert.equal(panel.state.statusLabel, '等待授权')
+})
+
+test('the composer keeps the chosen mode visible during review and cannot reuse an open picker in another chat', async t => {
+  const changes = []
+  const composer = rendererFixture(t).mount(ChatInput, {
+    modelValue: '', conversationId: 'chat', isLoading: false,
+    pendingImages: [], pendingFiles: [], isUploadingFiles: false,
+    uploadFeedback: '', workspaceVisible: false, authMode: 'review',
+    authReviewStatus: 'reviewing', pendingAuthCount: 1,
+    'onUpdate:authMode': mode => changes.push(mode)
+  })
+  assert.match(composer.state.authButtonLabel, /帮我审批.*模型审批中/)
+  assert.equal(composer.state.waitingForAuth, false)
+  composer.props.authReviewStatus = 'manual'
+  assert.equal(composer.state.waitingForAuth, true)
+  composer.state.authPickerOpen = true
+  assert.equal(composer.state.composerExpanded, true)
+  composer.props.conversationId = 'other'
+  await flush()
+  assert.equal(composer.state.authPickerOpen, false)
+  composer.state.selectAuthMode('auto')
+  assert.deepEqual(changes, [])
+  composer.state.authPickerOpen = true
+  composer.state.selectAuthMode('strict')
+  assert.deepEqual(changes, ['strict'])
+})
+
 test('the shared main button stops an active room while Enter sends a clarification', async t => {
   const fixture = rendererFixture(t)
   const actions = []
@@ -347,7 +391,6 @@ test('the shared main button stops an active room while Enter sends a clarificat
     uploadFeedback: '',
     workspaceVisible: false,
     authMode: 'strict',
-    planModeActive: false,
     isGroupConversation: true,
     selectedGroupId: 'room',
     activeGroupSessionId: 'run',
@@ -404,7 +447,7 @@ test('live chat sends a correction once, keeps Stop independent and protects new
   const props = {
     modelValue: '改成中文', conversationId: 'a', activeStreamSessionId: 'stream-a',
     isLoading: true, pendingImages: [], pendingFiles: [], isUploadingFiles: false,
-    uploadFeedback: '', workspaceVisible: false, authMode: 'strict', planModeActive: false,
+    uploadFeedback: '', workspaceVisible: false, authMode: 'strict',
     onStop: () => calls.push('stop'), onSend: () => calls.push('send'),
     'onUpdate:modelValue': value => calls.push(['draft', value])
   }

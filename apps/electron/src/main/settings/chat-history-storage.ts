@@ -2,7 +2,7 @@ import type { ConversationStorageDetails } from '../../shared/storage-management
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatMessage, Conversation, ConversationListEntry } from './chat-history.js'
-import { validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
+import { normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
 
 const CATALOG_FILE = 'catalog.json'
 
@@ -165,6 +165,8 @@ export class ChatHistoryStorage {
     try {
       const record = JSON.parse(fs.readFileSync(file, 'utf-8'))
       if (typeof record.updatedAt !== 'string') return null
+      // Unknown saved modes must not silently expose an older auto approval.
+      if (record.patch?.authMode != null) record.patch.authMode = normalizeAuthMode(record.patch.authMode)
       return { patch: validateConversationMetadata(record.patch), updatedAt: record.updatedAt }
     } catch { return null }
   }
@@ -180,6 +182,7 @@ export class ChatHistoryStorage {
     // Legacy fallback only when no patch ever wrote projectId — a patch may
     // have explicitly cleared it, and re-deriving would resurrect the value.
     if (!record || !('projectId' in record.patch)) withProjectFallback(value)
+    if (value.authMode !== undefined) value.authMode = normalizeAuthMode(value.authMode, !!value.groupId)
     return value
   }
 
@@ -410,8 +413,10 @@ export class ChatHistoryStorage {
       patch: { ...this.readMetadata(id)?.patch, ...patch },
       updatedAt: new Date().toISOString()
     }
-    this.writeAtomic(this.metadataPath(id), record)
     const updated = this.applyMetadata({ ...summary }, record)
+    // Persist a group downgrade so clearing groupId cannot revive a stale review mode.
+    if (updated.authMode && updated.authMode !== (record.patch.authMode ?? summary.authMode)) record.patch.authMode = updated.authMode
+    this.writeAtomic(this.metadataPath(id), record)
     this.summaries!.set(id, updated)
     this.writeCatalog()
     return updated

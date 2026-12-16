@@ -1,5 +1,5 @@
 import type { ComputedRef, Ref } from 'vue'
-import type { ConversationMetadataPatch } from '../../../../shared/conversation-metadata'
+import { normalizeAuthMode, type ConversationMetadataPatch } from '../../../../shared/conversation-metadata.js'
 import type { ComposerTranslation } from 'vue-i18n'
 import { getConversationTitleText } from './message-runtime'
 import {
@@ -66,7 +66,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
 
   function currentMetadata (): ConversationMetadataPatch {
     return {
-      authMode: currentAuthMode.value,
+      authMode: normalizeAuthMode(currentAuthMode.value, !!selectedGroupId.value),
       providerId: shouldUseConversationProviderOverride.value ? (activeProviderId.value || null) : null,
       selectedModel: shouldUseConversationProviderOverride.value ? (selectedModel.value || null) : null,
       reasoningStrength: reasoningStrength.value,

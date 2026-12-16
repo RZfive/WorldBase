@@ -7,6 +7,7 @@ import type {
   ChannelBinding
 } from '../../../../shared/agent-workspace-types.js'
 import type { ActivePageAutomationContext } from '../../../../shared/page-automation-types.js'
+import type { AIExecutionAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { GenerationCapabilities } from '../../../../shared/generation-models.js'
 import type { ActiveTerminalContext } from '../../../../shared/terminal-types.js'
 import type {
@@ -35,6 +36,7 @@ import type {
 } from '../types'
 
 export type {
+  AIExecutionAuthMode,
   AgentDefinition,
   AgentGroupDefinition,
   AgentGroupProgressSnapshot,
@@ -52,7 +54,6 @@ export type {
   WebSearchResultItem
 }
 
-export type AIExecutionAuthMode = 'strict' | 'auto'
 export type ReasoningStrength = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
 export type ReasoningChoice = ReasoningStrength | 'persistent'
 

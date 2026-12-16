@@ -71,25 +71,29 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
     final agents = ref.watch(agentsProvider);
     final existing = ref.watch(currentConversationProvider) != null;
     final controls = ref.read(chatSwitchesProvider.notifier);
-    Widget toggle(String title, bool value, ValueChanged<bool> onChanged) =>
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 11, 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(fontSize: 15, color: p.ink),
-                ),
-              ),
-              CupertinoSwitch(
-                value: value,
-                onChanged: onChanged,
-                activeTrackColor: p.indigo,
-              ),
-            ],
-          ),
-        );
+    Widget toggle(
+      String title,
+      bool value,
+      ValueChanged<bool> onChanged, {
+      Key? key,
+    }) => MergeSemantics(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 11, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(title, style: TextStyle(fontSize: 15, color: p.ink)),
+            ),
+            CupertinoSwitch(
+              key: key,
+              value: value,
+              onChanged: onChanged,
+              activeTrackColor: p.indigo,
+            ),
+          ],
+        ),
+      ),
+    );
     return WorkbenchSheet(
       title: '对话设置',
       shrink: true,
@@ -131,6 +135,7 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
               const SizedBox(height: 14),
             ],
             IosSection(
+              footer: '下轮发送时生效。启用后，当前对话模型会先审批工具操作。高风险或无法判断的操作仍需你确认。审批会增加模型用量。',
               children: [
                 toggle(
                   '深度思考',
@@ -149,7 +154,12 @@ class _ChatOptionsState extends ConsumerState<ChatOptions> {
                       _reasoningLevels[v.round().clamp(0, 3)],
                     ),
                   ),
-                toggle('计划模式', switches.planMode, controls.setPlanMode),
+                toggle(
+                  '帮我审批',
+                  switches.reviewApprovals,
+                  controls.setReviewApprovals,
+                  key: const ValueKey('chat-review-approvals'),
+                ),
               ],
             ),
             const SizedBox(height: 14),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Smile } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover'
@@ -6,7 +7,7 @@ import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { EMOJI_ENTRIES, EMOJI_GROUPS } from '../emoji'
 
-const props = defineProps<{ open: boolean; disabled?: boolean }>()
+const props = defineProps<{ open: boolean; disabled?: boolean; sideOffset: number }>()
 const emit = defineEmits<{ 'update:open': [open: boolean]; captureSelection: []; choose: [emoji: string]; restoreFocus: [] }>()
 const { locale } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))
@@ -51,18 +52,20 @@ function navigate(event: KeyboardEvent, index: number) {
     <Popover :open="open" @update:open="emit('update:open', $event)">
       <PopoverTrigger as-child>
         <UiButton variant="ghost" size="icon" class="emoji-trigger" :disabled="disabled" :aria-label="zh ? '表情' : 'Emoji'" :title="zh ? '表情' : 'Emoji'" @pointerdown="emit('captureSelection')" @keydown.enter="emit('captureSelection')" @keydown.space="emit('captureSelection')">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8 14.5a4.5 4.5 0 0 0 8 0M8.5 8.5h.01M15.5 8.5h.01" /></svg>
+          <Smile aria-hidden="true" />
         </UiButton>
       </PopoverTrigger>
-      <PopoverContent side="top" align="start" :side-offset="10" :collision-padding="12" class="emoji-picker" @close-auto-focus.prevent @escape-key-down="emit('restoreFocus')">
+      <PopoverContent side="top" align="start" update-position-strategy="always" :side-offset="sideOffset" :collision-padding="12"
+        class="emoji-picker z-[6000] flex w-[320px] max-h-[var(--reka-popover-content-available-height)] flex-col p-3"
+        @close-auto-focus.prevent @escape-key-down="emit('restoreFocus')">
         <div class="emoji-picker-title">{{ zh ? '表情' : 'Emoji' }}<span>{{ entries.length }}</span></div>
         <UiInput as-child><input v-model="query" type="search" class="emoji-search" :placeholder="zh ? '搜索表情…' : 'Search emoji…'" :aria-label="zh ? '搜索表情' : 'Search emoji'" @keydown.down.prevent="grid?.querySelector('button')?.focus()" /></UiInput>
         <div class="emoji-categories" role="group" :aria-label="zh ? '表情分类' : 'Emoji categories'">
-          <button type="button" :aria-pressed="category === 'recent' && !query" @click="category = 'recent'; query = ''">{{ zh ? '最近' : 'Recent' }}</button>
-          <button v-for="group in EMOJI_GROUPS" :key="group.id" type="button" :aria-pressed="category === group.id && !query" @click="category = group.id; query = ''">{{ zh ? group.zh : group.en }}</button>
+          <UiButton variant="ghost" size="inline" type="button" :aria-pressed="category === 'recent' && !query" @click="category = 'recent'; query = ''">{{ zh ? '最近' : 'Recent' }}</UiButton>
+          <UiButton variant="ghost" size="inline" v-for="group in EMOJI_GROUPS" :key="group.id" type="button" :aria-pressed="category === group.id && !query" @click="category = group.id; query = ''">{{ zh ? group.zh : group.en }}</UiButton>
         </div>
         <div ref="grid" class="emoji-grid" :aria-label="zh ? '选择表情' : 'Choose emoji'">
-          <button v-for="(entry, index) in entries" :key="entry.emoji" type="button" :aria-label="zh ? entry.zh : entry.en" :title="zh ? entry.zh : entry.en" :data-emoji="entry.emoji" @mousedown.prevent @keydown="navigate($event, index)" @click="choose(entry.emoji)">{{ entry.emoji }}</button>
+          <UiButton variant="ghost" size="inline" v-for="(entry, index) in entries" :key="entry.emoji" type="button" :aria-label="zh ? entry.zh : entry.en" :title="zh ? entry.zh : entry.en" :data-emoji="entry.emoji" @mousedown.prevent @keydown="navigate($event, index)" @click="choose(entry.emoji)">{{ entry.emoji }}</UiButton>
         </div>
         <p v-if="!entries.length" class="emoji-empty" role="status">{{ query ? (zh ? '没有找到表情' : 'No emoji found') : (zh ? '还没有最近使用的表情' : 'No recent emoji yet') }}</p>
       </PopoverContent>
@@ -71,9 +74,9 @@ function navigate(event: KeyboardEvent, index: number) {
 </template>
 
 <style scoped>
-.emoji-trigger { width:36px; height:36px; min-height:36px; padding:0; }
-.emoji-trigger svg { width:20px; height:20px; }
-.emoji-picker { width:320px; max-width:calc(100vw - 24px); padding:12px; z-index:6000; }
+@reference '../../../../tailwind.css';
+
+.composer-emoji { @apply flex; }
 .emoji-picker-title { display:flex; align-items:center; justify-content:space-between; font-weight:600; margin-bottom:10px; }
 .emoji-picker-title span { color:var(--ui-muted); font-size:11px; font-weight:400; }
 .emoji-search { width:100%; }

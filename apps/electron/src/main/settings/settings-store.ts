@@ -127,7 +127,7 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 export type LanguagePreference = 'zh-CN' | 'en-US' | 'system'
 
 export const DEFAULT_LANGUAGE_PREFERENCE: LanguagePreference = 'system'
-export type AIExecutionAuthMode = 'strict' | 'auto'
+export type { AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
 
 export interface AIExecutionPreferences {
   notifyOnTaskComplete: boolean

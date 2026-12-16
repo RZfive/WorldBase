@@ -95,7 +95,7 @@ import ProjectAppearanceDialog from '../../src/renderer/components/launchpad/Pro
 import UiIconPicker from '../../src/renderer/components/ui/icon/UiIconPicker.vue';
 import OnlineGroupSettingsDialog from '../../src/renderer/components/chat/layout/OnlineGroupSettingsDialog.vue';
 import type { OnlineGroup, OnlineGroupIdentity } from '../../src/shared/online-group-types';
-import type { ReasoningChoice, ReasoningStrength } from '../../src/renderer/components/chat/panel/types';
+import type { AIExecutionAuthMode, ReasoningChoice, ReasoningStrength } from '../../src/renderer/components/chat/panel/types';
 import MultiSelectDropdown from '../../src/renderer/components/settings/MultiSelectDropdown.vue';
 import TitleBar from '../../src/renderer/components/app/TitleBar.vue';
 import DockBar from '../../src/renderer/components/app/DockBar.vue';
@@ -152,6 +152,11 @@ const tuningTemperature = ref<number | null>(null);
 const openedProject = ref('');
 const uploadBusy = ref(false);
 const composerLoading = ref(false);
+const composerGroup = ref<'local' | 'online'>();
+const composerAuth = ref<AIExecutionAuthMode>('auto');
+const computerAccessRequested = ref(false);
+const composerSkillPicker = ref(false);
+const composerSkills = ref(new Set<string>());
 const attachmentNames = ref<string[]>([]);
 const composerImages=ref<Array<{mimeType:string;base64:string}>>([]);
 const composerFiles=ref<Array<{id:string;name:string;filePath:string;fileType:string;fileSizeLabel:string;promptContent:string}>>([]);
@@ -236,6 +241,8 @@ onMounted(() => {
         composerFiles.value=mode==='mixed'?[{id:'ui-doc',name:'notes.md',filePath:'',fileType:'text',fileSizeLabel:'1 KB',promptContent:'notes'}]:[];
       },
       events: () => ({...events.value}),
+      computerAccessRequested: () => computerAccessRequested.value,
+      setComposerGroup: (group?: 'local' | 'online') => { composerGroup.value = group },
       loading: (value: boolean) => { composerLoading.value = value },
       addReportTool: () => { reportMessages.value[0].blocks?.push(reportToolBlock('write-report')); },
       finishReport: () => {
@@ -324,7 +331,7 @@ onMounted(() => {
   </div>
   <div v-else-if="polishPage==='group-messages'" class="group-messages-fixture chat-main">
     <MessageList ref="groupMessageList" :messages="groupMessages" :is-loading="false" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :group-mode="messageGroupMode" :readonly="true" @mention-author="message=>groupComposer?.insertMention('@'+message.speakerName)" @react-message="fixtureReact" @reply-message="message=>{groupReply={author:message.speakerName||'',text:getMessageReplyText(message)}}" @read-online-messages="ids=>visibleReadIds=ids" />
-    <div class="fixture-bottom-dock"><ChatInput ref="groupComposer" :online-group-mode="true" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" /></div>
+    <div class="fixture-bottom-dock"><ChatInput ref="groupComposer" :online-group-mode="true" @send="sendPopMessage" v-model="draft" :reply-preview="groupReply" @cancel-reply="groupReply=null" :is-loading="false" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="false" upload-feedback="" :workspace-visible="false" auth-mode="strict" /></div>
   </div>
   <div v-else-if="polishPage === 'report-output'" class="group-messages-fixture chat-main">
     <MessageList :messages="reportMessages" :is-loading="reportLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" @open-file-path="openedReportFile = $event" />
@@ -350,7 +357,7 @@ onMounted(() => {
       :reasoning-strength="tuningLevel" :persistent-reasoning="tuningPersistent"
       @update:reasoning-strength="changeTuningLevel" v-model:temperature="tuningTemperature" />
     <ChatInput v-model="draft" :is-loading="false" :pending-images="[]" :pending-files="[]" :is-uploading-files="false"
-      upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false"
+      upload-feedback="" :workspace-visible="false" auth-mode="strict"
       @open-project="openedProject = $event" />
   </div>
   <div v-else-if="polishPage === 'workspace-motion'" class="workspace-motion" :class="{open:drawerOpen}">
@@ -373,7 +380,14 @@ onMounted(() => {
     <div class="polish-sidebar"><ConversationSidebarItemCard :item="sidebarItem" variant="conversation" compact show-pin show-delete @pin="events.pin++" @delete="events.delete++" /></div>
     <Input variant="search" v-model="search" placeholder="搜索任务名称或指令" aria-label="测试搜索" />
     <ChatHeader context-label="测试对话" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="workspaceOpen" @toggle-workspace="workspaceOpen = !workspaceOpen" />
-    <ChatInput v-model="draft" :is-loading="composerLoading" :active-stream-session-id="composerLoading ? 'live-chat' : undefined" :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false" auth-mode="strict" :plan-mode-active="false" @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
+    <ChatInput v-model="draft" :is-loading="composerLoading" :active-stream-session-id="composerLoading ? 'live-chat' : undefined"
+      :is-group-conversation="!!composerGroup" :online-group-mode="composerGroup === 'online'" :selected-group-id="composerGroup"
+      :pending-images="composerImages" :pending-files="composerFiles" :is-uploading-files="uploadBusy" upload-feedback="" :workspace-visible="false"
+      v-model:auth-mode="composerAuth" :computer-use-permission-granted="false" @toggle-computer-use="computerAccessRequested = true"
+      :available-skills="[{ id: 'review', name: '代码审查' }]" :active-skill-ids="composerSkills"
+      :show-skill-picker="composerSkillPicker" @toggle-skill-picker="composerSkillPicker = !composerSkillPicker"
+      @toggle-skill="id => composerSkills.has(id) ? composerSkills.delete(id) : composerSkills.add(id)"
+      @send="events.send++" @stop="events.stop++" @add-attachments="files => attachmentNames = files.map(file => file.name)" />
   </div>
   <div v-else-if="polishPage === 'sidebar-group'" class="polish-sidebar" style="width:280px"><ConversationSidebarItemCard :item="{...sidebarItem,id:'fixture-group',title:'来聊天了',groupType:'online',humanCount:5,agentCount:4,subtitle:'5 位真人 · 4 个 Agent'}" variant="group" /></div>
   <div v-else-if="polishPage === 'sidebar'" class="polish-full-sidebar"><ConversationSidebar :agent-items="[]" :group-items="[]" :show-online-groups="true" :long-term-goal-items="[]" :conversation-items="sidebarItems" :project-items="[sidebarProject]" :conversation-list-loaded="true" :grouping-mode="groupingMode" @update:grouping-mode="groupingMode = $event" /></div>

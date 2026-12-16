@@ -48,7 +48,8 @@ import { validateAiBrowserTarget } from '../../src/shared/web-target-validation.
 import type { WorkspaceTabControlRequest } from '../../src/shared/workspace-control-types.js'
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types.js'
-import { mainState } from './state.js'
+import { activeChatSessions, mainState } from './state.js'
+import { waitForToolAuthorization } from '../../src/main/ai-host/agent/tools/user-auth.js'
 import { controlDesktopBot, desktopTaskRows } from './task-link.js'
 import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
@@ -1372,67 +1373,40 @@ function normalizeRustScheduleTask (task: Record<string, unknown>): ScheduledTas
 async function handleRustPermissionRequest (request: RustPermissionRequest): Promise<boolean> {
   const win = getActiveAiRequestWindow()
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || request.signal?.aborted) return false
-  return await new Promise((resolve) => {
-    let settled = false
-    const finish = (approved: boolean) => {
-      if (settled) return
-      settled = true
-      ipcMain.removeListener('auth:response', onResponse)
-      win.removeListener('closed', onWindowClosed)
-      request.signal?.removeEventListener('abort', onWindowClosed)
-      clearInterval(authModePoll)
-      try {
-        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-          win.webContents.send('auth:resolved', { requestId: request.requestId, approved })
-        }
-      } catch {
-        // The window disappeared while the request was settling.
-      }
-      resolve(approved)
-    }
-    const onResponse = (event: Electron.IpcMainEvent, payload: { requestId?: string; approved?: boolean }) => {
-      if (event.sender !== win.webContents || payload?.requestId !== request.requestId) return
-      finish(payload.approved === true)
-    }
-    // Closing the window is a cancellation, not a timeout: nobody can answer
-    // the dialog anymore, so release the waiting tool instead of blocking the
-    // run forever. A live window waits for the user indefinitely.
-    const onWindowClosed = () => finish(false)
-    // Switching the session to auto-approve while this dialog is already open
-    // must settle the pending request too, matching the legacy Node auth flow.
-    const authModePoll = setInterval(() => {
-      if (mainState.rustHarness?.isSessionAutoApproved(request.sessionId)) finish(true)
-    }, 200)
-    ipcMain.on('auth:response', onResponse)
-    win.once('closed', onWindowClosed)
-    request.signal?.addEventListener('abort', onWindowClosed, { once: true })
-    try {
-      win.webContents.send('auth:request', {
-        requestId: request.requestId,
-        conversationId: request.conversationId,
-        sessionId: request.sessionId,
-        title: 'Rust harness permission',
-        detail: `${request.toolName}: ${request.argsSummary}`
-      })
-    } catch {
-      finish(false)
-      return
-    }
-    if (isBotWorkspaceId(request.conversationId) && !win.isFocused() &&
-      mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
-      const bot = mainState.longTermGoalService?.getGoal(request.conversationId.slice('bot:'.length))
-      if (bot?.scheduleTaskId) {
-        // Keep arguments on the in-app approval card, off the lock screen.
-        try {
-          showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), request.toolName, () => {
-            if (settled) return
-            focusMainWindow(win)
-            const report = mainState.scheduledTaskService?.listAllReports()
-              .find(item => item.taskId === bot.scheduleTaskId && item.status === 'running')
-            if (report) win.webContents.send('scheduler:reportRequested', report)
-          })
-        } catch (error) {
-          console.warn('[bot] Could not display permission notification:', error)
+  const session = activeChatSessions.get(request.sessionId)
+  if (session && (session.senderId !== win.webContents.id || session.conversationId !== request.conversationId)) return false
+  return await waitForToolAuthorization({
+    win,
+    request: {
+      requestId: request.requestId,
+      conversationId: request.conversationId,
+      sessionId: request.sessionId,
+      title: t('mainDialog.permissionToolAuthTitle', { toolName: request.toolName }),
+      detail: request.argsSummary,
+      reviewStatus: request.reviewStatus
+    },
+    signal: request.signal,
+    // A managed run resolves its own requests, including mid-turn mode changes.
+    onStatus: request.onStatus,
+    mode: request.managed ? undefined : () =>
+      session?.authMode.current ?? (mainState.rustHarness?.isSessionAutoApproved(request.sessionId) ? 'auto' : 'strict'),
+    onWaiting: pending => {
+      if (isBotWorkspaceId(request.conversationId) && !win.isFocused() &&
+        mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
+        const bot = mainState.longTermGoalService?.getGoal(request.conversationId.slice('bot:'.length))
+        if (bot?.scheduleTaskId) {
+          // Keep arguments on the in-app approval card, off the lock screen.
+          try {
+            showAppNotification(t('mainDialog.botWaitingNotificationTitle', { title: bot.title }), request.toolName, () => {
+              if (!pending()) return
+              focusMainWindow(win)
+              const report = mainState.scheduledTaskService?.listAllReports()
+                .find(item => item.taskId === bot.scheduleTaskId && item.status === 'running')
+              if (report) win.webContents.send('scheduler:reportRequested', report)
+            })
+          } catch (error) {
+            console.warn('[bot] Could not display permission notification:', error)
+          }
         }
       }
     }

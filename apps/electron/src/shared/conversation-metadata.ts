@@ -1,6 +1,14 @@
+export type AIExecutionAuthMode = 'strict' | 'review' | 'auto'
+
+/** Only direct conversations have one model responsible for reviewing actions. */
+export function normalizeAuthMode (value: unknown, isGroup = false): AIExecutionAuthMode {
+  if (value === 'auto' || (value === 'review' && !isGroup)) return value
+  return 'strict'
+}
+
 /** A small metadata-only update. Null explicitly clears a saved override. */
 export interface ConversationMetadataPatch {
-  authMode?: 'strict' | 'auto' | null
+  authMode?: AIExecutionAuthMode | null
   providerId?: string | null
   selectedModel?: string | null
   reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | null
@@ -23,7 +31,7 @@ export function validateConversationMetadata (input: unknown): ConversationMetad
     const valid = STRING_FIELDS.has(key)
       ? value === null || (typeof value === 'string' && value.length <= 2048)
       : key === 'authMode'
-        ? value === null || value === 'strict' || value === 'auto'
+        ? value === null || value === normalizeAuthMode(value)
         : key === 'reasoningStrength'
           ? value === null || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value as string)
           : key === 'temperature'

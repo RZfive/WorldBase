@@ -86,6 +86,8 @@ export interface AIRequestOptions {
   hostConversationId?: string
   hostSessionId?: string
   authMode?: AIExecutionAuthMode
+  /** Direct chat only. Empty means there is no independent text to review. */
+  approvalIntent?: string
   getAuthMode?: () => AIExecutionAuthMode
   aiLogger?: AILogSessionLogger
   activeSkillContents?: string[]

@@ -86,6 +86,48 @@ impl ChatSteering {
     }
 }
 
+/// The agent and tool-free reviews share one running cost and token count.
+/// Provider usage is stored once per call, and the same totals reach the UI.
+#[derive(Default)]
+pub(crate) struct RunUsage {
+    pub cost: f64,
+    input: u64,
+    output: u64,
+}
+
+impl RunUsage {
+    pub(crate) fn record(
+        &mut self,
+        hub: &Hub,
+        conversation_id: &str,
+        entry: Option<&worldbase_protocol::types::ProviderEntry>,
+        provider: &dyn worldbase_providers::Provider,
+        model: &str,
+        usage: &worldbase_providers::TokenUsage,
+    ) -> worldbase_protocol::event::EventKind {
+        let (cost, input) = hub.record_model_usage(Some(conversation_id), entry, model, usage);
+        self.cost += cost;
+        self.input += input;
+        self.output += usage.output_tokens;
+        worldbase_protocol::event::EventKind::Usage {
+            provider_id: entry.map(|e| e.id.clone()),
+            provider_name: entry
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| provider.name().to_owned()),
+            model: model.to_owned(),
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_creation_tokens: usage.cache_creation_tokens,
+            input_includes_cache_read: usage.input_includes_cache_read,
+            cost,
+            total_cost: self.cost,
+            total_input_tokens: self.input,
+            total_output_tokens: self.output,
+        }
+    }
+}
+
 /// 一次 chat 运行的句柄（用于 abort 与事件续传）。
 pub struct RunHandle {
     pub conversation_id: String,
@@ -110,6 +152,8 @@ pub struct RunHandle {
     /// Internal depth for Rust-native `spawn_subagents` recursion. Root runs
     /// start at zero and spawned children are capped in core.
     pub subagent_nesting_depth: u8,
+    /// Interactive root chats can delegate permission decisions to the harness.
+    pub approval: Option<crate::approval_review::ApprovalSession>,
 }
 
 pub struct Hub {

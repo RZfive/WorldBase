@@ -2,7 +2,7 @@ import { callRelay } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
+import { normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
 import type { ComputerUsePermissionTarget } from '../../src/shared/computer-use-permissions.js'
 import fs from 'node:fs/promises'
@@ -1799,19 +1799,20 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: string, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => {
     const sender = event.sender
     const senderWindow = getSenderWindow(event) || getMainWindow()
     const channel = `ai:stream-event:${sessionId}`
     const abortController = new AbortController()
-    const authModeRef: { current: AIExecutionAuthMode } = { current: authMode === 'auto' ? 'auto' : 'strict' }
+    const authModeRef = { current: normalizeAuthMode(authMode, !!groupId) }
     // Register before any asynchronous context resolution so a stop request
     // arriving immediately after invocation can always find this stream.
     const activeSession = {
       conversationId,
       senderId: sender.id,
       abortController,
-      authMode: authModeRef
+      authMode: authModeRef,
+      isGroup: !!groupId
     }
     activeChatSessions.set(sessionId, activeSession)
     const executionPreferences = settingsStore!.getAIExecutionPreferences()
@@ -2075,6 +2076,9 @@ export function setupIPC (): void {
         const requestOptions = {
           agentId: runtimeContext.agent?.id || agentId,
           conversationId,
+          hostConversationId: conversationId,
+          // A missing original draft must not be reconstructed from attachments or tool output.
+          approvalIntent: typeof approvalIntent === 'string' ? approvalIntent : '',
           sessionId,
           targetProjectId: runtimeContext.effectiveTargetProjectId,
           workspaceRoot: effectiveWorkspaceRoot,
@@ -2170,18 +2174,15 @@ export function setupIPC (): void {
     return { ok: true }
   })
 
-  ipcMain.handle('ai:updateSessionAuthMode', async (_event: IpcMainInvokeEvent, sessionId: string, authMode: AIExecutionAuthMode) => {
-    // Session ownership is more reliable than the current global preference:
-    // a user can switch back to TS while an existing Rust stream is still
-    // running.  Keep authorization updates flowing to that stream.
-    const sessionState = activeChatSessions.get(sessionId)
-    if (sessionState) sessionState.authMode.current = authMode
-    const rustUpdated = mainState.rustHarness?.hasSession(sessionId) === true
-    if (rustUpdated) {
-      mainState.rustHarness?.setSessionAuthMode(sessionId, authMode)
-    }
-    if (!rustUpdated && !sessionState) {
+  ipcMain.handle('ai:updateSessionAuthMode', async (event: IpcMainInvokeEvent, sessionId: string, authMode: AIExecutionAuthMode) => {
+    const session = activeChatSessions.get(sessionId)
+    if (!session || session.senderId !== event.sender.id || session.abortController.signal.aborted) {
       return { ok: true, updated: false }
+    }
+    const next = normalizeAuthMode(authMode, session.isGroup)
+    session.authMode.current = next
+    if (mainState.rustHarness?.hasSession(sessionId)) {
+      await mainState.rustHarness.setSessionAuthMode(sessionId, next)
     }
     return { ok: true, updated: true }
   })

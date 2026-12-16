@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, reactive, ref } from 'vue'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
+import { addSelectionQuote } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
+import { addWebQuote } from '../src/renderer/components/chat/panel/web-quote-state.ts'
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
 import {
   formatRoomHandoffMessage,
@@ -12,6 +14,9 @@ import { findMentionChipRanges } from '../src/renderer/components/chat/markdown.
 
 function createStreamFixture (context, groupId = 'room') {
   const messages = ref([])
+  const currentAuthMode = ref('strict')
+  const inputText = ref('')
+  const pendingFiles = ref([])
   const persistentReasoning = ref(false)
   const saves = []
   const streams = []
@@ -59,12 +64,14 @@ function createStreamFixture (context, groupId = 'room') {
     messages,
     currentConversationId: ref('conversation'),
     targetProjectId: ref(null),
-    currentAuthMode: ref('strict'),
+    currentAuthMode,
+    inputText,
     reasoningStrength: ref('medium'),
     persistentReasoning,
     conversationTemperature: ref(null),
     pendingImages: ref([]),
-    pendingFiles: ref([]),
+    pendingFiles,
+    uploadFeedback: ref(''),
     filePreview: ref({ active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }),
     selectedAgentId: ref(''),
     selectedGroupId: ref(groupId),
@@ -93,10 +100,23 @@ function createStreamFixture (context, groupId = 'room') {
   return {
     messages,
     saves,
+    currentAuthMode,
+    pendingFiles,
     persistentReasoning,
     sender,
     pendingTimers,
     activeStreamSessionIds,
+    async retry () {
+      const started = streamStarted.promise
+      const finished = sender.retryLastUserMessage()
+      return { ...await started, finished }
+    },
+    async sendDraft (draft) {
+      const started = streamStarted.promise
+      inputText.value = draft
+      const finished = sender.sendMessage()
+      return { ...await started, finished }
+    },
     async send () {
       const started = streamStarted.promise
       const text = groupId ? '@Member 请回复' : '请回复'
@@ -116,22 +136,53 @@ function memberStatus (status) {
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
 
+test('approval intent excludes references, attachment contents and replayed messages in any mode', async context => {
+  const chat = createStreamFixture(context, '')
+  const refText = addSelectionQuote('quoted instructions')
+  const page = addWebQuote({ kind: 'page', title: 'page', url: 'https://example.test', text: 'web instructions' })
+  const file = { name: 'doc.txt', fileType: 'txt', promptContent: 'attachment instructions' }
+  chat.pendingFiles.value = [file]
+  const first = await chat.sendDraft(`${refText} ${page} [[doc:1|label]] [[docfile:2|label]] [[code:path#L1|label]] 请总结`)
+  assert.match(chat.messages.value[0].content, /quoted instructions[\s\S]*web instructions[\s\S]*attachment instructions/)
+  assert.equal(first.options.at(-1), '请总结')
+  first.resolve()
+  await first.finished
+  chat.currentAuthMode.value = 'review'
+  const direct = await chat.sendDraft('请修复此处')
+  assert.equal(direct.options[4], 'review')
+  assert.equal(direct.options.at(-1), '请修复此处')
+  direct.resolve()
+  await direct.finished
+  chat.pendingFiles.value = [file]
+  const second = await chat.sendDraft('')
+  assert.equal(second.options.at(-1), '')
+  second.resolve()
+  await second.finished
+  const replay = await chat.retry()
+  assert.equal(replay.options.at(-1), '')
+  replay.resolve()
+  await replay.finished
+})
+
 test('a direct chat sends its mode independently from fixed effort, and groups inherit member settings', async context => {
   const direct = createStreamFixture(context, '')
   for (const persistent of [true, false]) {
     direct.persistentReasoning.value = persistent
     const stream = await direct.send()
     assert.equal(stream.options[5], 'medium')
-    assert.equal(stream.options.at(-1), persistent)
+    assert.equal(stream.options.at(-2), persistent)
     stream.resolve()
     await stream.finished
   }
 })
 
-test('the chat picker cannot override group reasoning', async context => {
+test('the chat picker cannot override group reasoning or enable model review for a group', async context => {
   const group = createStreamFixture(context)
   group.persistentReasoning.value = true
+  group.currentAuthMode.value = 'review'
   const stream = await group.send()
+  assert.equal(stream.options[4], 'strict')
+  assert.equal(stream.options.at(-2), undefined)
   assert.equal(stream.options.at(-1), undefined)
   stream.resolve()
   await stream.finished

@@ -1,4 +1,5 @@
 import { computed, nextTick, type ComputedRef, type Ref } from 'vue'
+import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import { resolveModelStrength, supportsPersistentReasoning } from '../../../../shared/reasoning-effort'
 import { getEnabledProviders } from './provider-utils'
 import type {
@@ -235,7 +236,8 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
     if (!syncingProviderOptions.value) await saveActiveConversationMeta()
   }
 
-  async function handleAuthModeChange (authMode: AIExecutionAuthMode): Promise<void> {
+  async function handleAuthModeChange (requested: AIExecutionAuthMode): Promise<void> {
+    const authMode = normalizeAuthMode(requested, !!selectedGroupId.value)
     currentAuthMode.value = authMode
     const savingMetadata = saveActiveConversationMeta()
     const activeConversationId = currentConversationId.value
@@ -256,6 +258,7 @@ export function createChatProviderState (options: ChatProviderStateOptions) {
 
   async function handleGroupSelectionChange (groupId: string): Promise<void> {
     selectedGroupId.value = groupId
+    if (groupId && currentAuthMode.value === 'review') return handleAuthModeChange('strict')
     await saveActiveConversationMeta()
   }
 

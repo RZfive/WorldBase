@@ -1405,6 +1405,155 @@ test('Rust-native dynamic MCP permission requests are answered through the Elect
   ])
 })
 
+function permissionClient (onPermissionRequest) {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {}, onPermissionRequest })
+  client.start = async () => {}
+  client.syncSettings = async () => {}
+  client.ensureConversation = async () => {}
+  client.request = async (_method, { conversationId }) => ({ streamId: conversationId })
+  return client
+}
+
+test('only direct chats pass the original intent to Rust and synchronize live modes in order', async () => {
+  const client = permissionClient()
+  const sent = []
+  const updates = []
+  const gate = Promise.withResolvers()
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    sent.push(params)
+    if (params.conversationId === 'chat') await client.setSessionAuthMode('s', 'review')
+    return { streamId: params.conversationId }
+  }
+  client.callRunning = async (method, params) => {
+    assert.equal(method, 'chat.setAuthMode')
+    updates.push(params)
+    if (params.authMode === 'auto') await gate.promise
+    return { updated: true }
+  }
+  const starting = client.chatStream('s', 'chat', 'injected context', {
+    hostConversationId: 'chat', authMode: 'auto', approvalIntent: ''
+  })
+  await client.setSessionAuthMode('s', 'strict')
+  await starting
+  assert.equal(sent[0].authMode, 'strict')
+  assert.equal(sent[0].approvalIntent, '')
+  assert.deepEqual(updates, [{ streamId: 'chat', authMode: 'review' }])
+
+  const first = client.setSessionAuthMode('s', 'auto')
+  await new Promise(resolve => setImmediate(resolve))
+  const second = client.setSessionAuthMode('s', 'strict')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(updates.length, 2, 'the previous update is in flight')
+  gate.resolve()
+  await Promise.all([first, second])
+  assert.deepEqual(updates.slice(1), [{ streamId: 'chat', authMode: 'auto' }, { streamId: 'chat', authMode: 'strict' }])
+
+  await client.chatStream('canvas', 'canvas', 'test', { hostConversationId: 'canvas', authMode: 'auto' })
+  await client.chatStream('nested', 'nested', 'test', { approvalIntent: 'text', authMode: 'review' })
+  for (const params of sent.slice(1)) {
+    assert.equal(Object.hasOwn(params, 'authMode'), false)
+    assert.equal(Object.hasOwn(params, 'approvalIntent'), false)
+    await client.setSessionAuthMode(params.conversationId, 'auto')
+  }
+  assert.equal(updates.length, 3)
+})
+
+test('mode sync tolerates a legacy harness but stops a managed run on transport failure', async () => {
+  for (const legacy of [true, false]) {
+    const client = permissionClient()
+    const calls = []
+    client.callRunning = async method => {
+      calls.push(method)
+      if (method === 'chat.setAuthMode') throw Object.assign(new Error('failed to update'), { code: legacy ? -32601 : -32603 })
+    }
+    await client.chatStream('s', 'chat', 'text', { hostConversationId: 'chat', approvalIntent: 'text', authMode: 'auto' })
+    const pending = client.setSessionAuthMode('s', 'strict')
+    if (legacy) {
+      await pending
+      await client.setSessionAuthMode('s', 'review')
+      assert.equal(client.isSessionAutoApproved('s'), false)
+      assert.deepEqual(calls, ['chat.setAuthMode'])
+    } else {
+      await assert.rejects(pending, /failed to update/)
+      assert.deepEqual(calls, ['chat.setAuthMode', 'chat.abort'])
+    }
+  }
+})
+
+test('the Rust facade passes user intent separately from the expanded model message', async () => {
+  const client = createNativeToolClient()
+  client.chatStream = async (_session, _conversation, text, options, frame) => {
+    assert.equal(text, 'original and document')
+    assert.equal(options.approvalIntent, 'original')
+    assert.equal(options.authMode, 'review')
+    assert.equal(options.hostConversationId, 'personal')
+    frame({ kind: 'done' })
+    return { streamId: 'personal-stream' }
+  }
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  for await (const _event of engine.chatStream([{ role: 'user', content: 'original and document' }], undefined, {
+    hostConversationId: 'personal', approvalIntent: 'original', authMode: 'strict', getAuthMode: () => 'review'
+  })) {}
+})
+
+test('managed requests reuse a single card and never echo a Rust resolution, even in auto mode', async () => {
+  const requests = []
+  const statuses = []
+  const replies = []
+  const client = permissionClient(async request => {
+    requests.push(request)
+    if (request.requestId === 'human') return false
+    return await new Promise(resolve => request.onStatus(status => {
+      statuses.push(status)
+      if (status.approved !== undefined) resolve(status.approved)
+    }))
+  })
+  const frame = { streamId: 'chat', kind: 'permission_request', managed: true, requestId: 'review', toolName: 'write_file' }
+  client.request = async () => {
+    client.handleEvent({ ...frame, reviewStatus: 'reviewing' })
+    return { streamId: 'chat' }
+  }
+  client.callRunning = async (method, params) => { replies.push({ method, params }) }
+  await client.chatStream('s', 'chat', 'write', { hostConversationId: 'chat', authMode: 'auto', approvalIntent: 'write' })
+  client.handleEvent({ ...frame, reviewStatus: 'manual' })
+  client.handleEvent({ ...frame, kind: 'permission_resolved', approved: true })
+  client.handleEvent({ ...frame, requestId: 'human' })
+  await new Promise(resolve => setImmediate(resolve))
+  client.handleEvent({ ...frame, requestId: 'human', reviewStatus: 'manual' })
+  client.handleEvent({ ...frame, requestId: 'human', kind: 'permission_resolved', approved: false })
+  assert.equal(client.managedPermissions.size, 0)
+  assert.deepEqual(requests.map(r => [r.requestId, r.managed, r.reviewStatus]), [
+    ['review', true, 'reviewing'], ['human', true, undefined]
+  ])
+  assert.deepEqual(statuses, [{ reviewStatus: 'manual' }, { approved: true }])
+  assert.deepEqual(replies, [{ method: 'chat.respond', params: { requestId: 'human', allow: false } }])
+})
+
+test('managed requests close on stop, terminal frames and harness exit without late replies', async () => {
+  for (const end of ['stop', 'done', 'error', 'dispose', 'exit']) {
+    const statuses = []
+    const client = permissionClient(request => new Promise(resolve => request.onStatus(status => {
+      statuses.push(status)
+      resolve(true)
+    })))
+    const calls = []
+    client.callRunning = async method => { calls.push(method) }
+    await client.chatStream('s', 'chat', 'write', { hostConversationId: 'chat', approvalIntent: 'write' })
+    client.handleEvent({ streamId: 'chat', kind: 'permission_request', managed: true, requestId: 'pending' })
+    if (end === 'stop') await client.stopSession('s')
+    else if (end === 'dispose') client.dispose()
+    else if (end === 'exit') client.handleExit(new Error('exited'))
+    else client.handleEvent({ streamId: 'chat', kind: end })
+    client.handleEvent({ streamId: 'chat', kind: 'permission_resolved', requestId: 'pending', approved: true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(statuses, [{ approved: false }], end)
+    assert.deepEqual(calls, end === 'stop' ? ['chat.abort'] : [], end)
+    assert.equal(client.managedPermissions.size, 0, end)
+    assert.equal(client.backlog.size, 0, end)
+  }
+})
+
 test('late host and permission replies cannot restart an exited Rust harness', async () => {
   let releasePermission
   const client = new RustHarnessClient({

@@ -73,6 +73,7 @@ Map<String, dynamic> buildChatSendParams({
   bool? webSearch,
   List<Map<String, dynamic>> contentParts = const [],
   bool planModeActive = false,
+  String? approvalIntent,
   double? budgetLimit,
   List<Map<String, String>> memoryScopes = const [],
   String? localMemoryText,
@@ -96,6 +97,12 @@ Map<String, dynamic> buildChatSendParams({
     // 本机对话只传用户原文，由 Rust 决定记忆范围。一次性调用默认不启用记忆。
     // allowedToolNames 为空时采用 Harness 的默认工具策略。
     'planModeActive': planModeActive,
+    // Empty intent is intentional for an attachment-only message. Null means
+    // the user did not opt in to model review for this turn.
+    if (approvalIntent != null) ...{
+      'authMode': 'review',
+      'approvalIntent': approvalIntent,
+    },
     'budgetLimit': ?budgetLimit,
     if (localMemoryText == null) 'memoryScopes': memoryScopes,
     'localMemoryText': ?localMemoryText,
@@ -2119,6 +2126,12 @@ class HarnessClient {
     _allFramesCtrl.add(frame);
 
     if (frame.kind == 'permission_request') {
+      // Rust owns the decision while it is reviewing. A manual handoff uses
+      // the same request ID. Legacy requests still need the user's answer.
+      if (frame.data['managed'] == true &&
+          frame.data['reviewStatus'] == 'reviewing') {
+        return;
+      }
       _permissionsCtrl.add(
         PendingPermission(
           streamId: frame.streamId,
@@ -2276,6 +2289,7 @@ class HarnessClient {
     bool? webSearch,
     List<Map<String, dynamic>> contentParts = const [],
     bool planModeActive = false,
+    String? approvalIntent,
     double? budgetLimit,
     List<Map<String, String>> memoryScopes = const [],
     String? localMemoryText,
@@ -2293,6 +2307,7 @@ class HarnessClient {
       webSearch: webSearch,
       contentParts: contentParts,
       planModeActive: planModeActive,
+      approvalIntent: approvalIntent,
       budgetLimit: budgetLimit,
       memoryScopes: memoryScopes,
       localMemoryText: localMemoryText,

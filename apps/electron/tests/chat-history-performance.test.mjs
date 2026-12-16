@@ -72,6 +72,51 @@ test('fixed reasoning on an opted-in model survives navigation and metadata save
   assert.equal(fixture.conversationPersistentReasoning.value, null)
 })
 
+test('review mode follows the direct conversation through a live update, a restart and a background stream', async t => {
+  const dir = temporary(t)
+  let history = new ChatHistoryStorage(dir)
+  history.save(record('alpha'))
+  history.save({ ...record('beta'), groupId: 'room', authMode: 'review' })
+  const updates = []
+  const fixture = chatFixture(t, {
+    getConversation: async id => history.get(id),
+    updateConversationMetadata: async (id, patch) => ({ summary: history.updateMetadata(id, patch) }),
+    updateChatSessionAuthMode: async (...args) => { updates.push(args) }
+  })
+  fixture.activeStreamSessionIds.set('alpha', 'stream')
+  await fixture.providersState.handleAuthModeChange('review')
+  assert.deepEqual(updates, [['stream', 'review']])
+  history = new ChatHistoryStorage(dir)
+  assert.equal(history.list().find(item => item.id === 'alpha').authMode, 'review')
+  fixture.navigation.newConversation()
+  assert.equal(fixture.currentAuthMode.value, 'strict')
+  await fixture.navigation.loadConversation('alpha')
+  assert.equal(fixture.currentAuthMode.value, 'review')
+  fixture.streamingConversationIds.add('alpha')
+  await fixture.navigation.loadConversation('beta')
+  assert.equal(fixture.currentAuthMode.value, 'strict')
+  await fixture.providersState.handleAuthModeChange('review')
+  assert.equal(history.get('beta').authMode, 'strict')
+  await fixture.navigation.loadConversation('alpha')
+  assert.equal(fixture.currentAuthMode.value, 'review')
+  await fixture.providersState.handleGroupSelectionChange('room')
+  assert.equal(fixture.currentAuthMode.value, 'strict')
+  assert.deepEqual(updates.at(-1), ['stream', 'strict'])
+})
+
+test('unknown stored modes fall back to strict and clearing a group cannot revive review mode', t => {
+  const dir = temporary(t)
+  const store = new ChatHistoryStorage(dir)
+  assert.equal(store.save({ ...record('alpha'), authMode: 'unknown' }).authMode, 'strict')
+  store.save({ ...record('beta'), authMode: 'auto' })
+  fs.writeFileSync(path.join(dir, 'conversations', 'metadata', 'beta.json'), JSON.stringify({ updatedAt: date, patch: { authMode: 'unknown' } }))
+  assert.equal(store.get('beta').authMode, 'strict')
+  store.updateMetadata('alpha', { authMode: 'review' })
+  assert.equal(store.updateMetadata('alpha', { groupId: 'room' }).authMode, 'strict')
+  assert.equal(store.updateMetadata('alpha', { groupId: null }).authMode, 'strict')
+  assert.equal(store.get('alpha').authMode, 'strict')
+})
+
 test('provider/model switches send metadata only: no history serialization or catalog/list refresh', async t => {
   const patches = []
   const failHeavyWork = () => { throw new Error('Heavy history work on selection') }
@@ -261,9 +306,11 @@ test('leaving a streaming chat keeps references without serializing, and backgro
 
 
 test('catalog rows never include message payloads and restart reads catalog instead of histories', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(date) })
   const dir = temporary(t)
   const first = new ChatHistoryStorage(dir)
   first.save({ ...record('alpha'), messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'last' }] })
+  t.mock.timers.tick(1)
   first.save({ ...record('beta'), messages: [{ role: 'user', content: 'beta' }] })
   const catalogPath = path.join(dir, 'conversations', 'catalog.json')
   assert.ok(fs.existsSync(catalogPath))

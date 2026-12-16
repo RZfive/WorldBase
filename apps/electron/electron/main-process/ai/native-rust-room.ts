@@ -55,7 +55,7 @@ export interface NativeRoomInput {
     | 'memoryEmbedding'
     | 'computerUseEnabled'
   > & {
-    getAuthMode?: () => 'strict' | 'auto'
+    getAuthMode?: AIRequestOptions['getAuthMode']
     hostConversationId?: string
   }
   onMembershipChanged?: (group: AgentGroupDefinition) => void

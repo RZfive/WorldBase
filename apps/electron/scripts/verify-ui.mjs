@@ -24,6 +24,7 @@ const server = await createServer({
     entries: [
       "tests/ui/fixture.html",
       "tests/ui/business.html",
+      "preview-chat.html",
       "preview-ui.html",
     ],
   },
@@ -528,6 +529,39 @@ try {
   console.log(
     "Component catalog: light/dark rendering, switch, tabs, inventory search and standard dialog passed",
   );
+  await call('Page.navigate', { url: `http://127.0.0.1:${port}/preview-chat.html?coding=1` });
+  const codingPill = "document.querySelector('.header-coding-pill')";
+  const codingPopover = "document.querySelector('.header-coding-popover')";
+  await waitFor(codingPill);
+  await evaluate(`
+    Object.assign(document.querySelector('.preview-chat').style, { minWidth: '0', flex: '0 0 360px' });
+    document.querySelector('.preview-workspace').style.flex = '1';
+  `);
+  await clickElement(codingPill, false);
+  await waitFor(codingPopover);
+  for (const width of [360, 640, 360]) {
+    const layout = await evaluate(`(() => {
+      const chat = document.querySelector('.preview-chat');
+      chat.style.flexBasis = '${width}px';
+      const header = chat.querySelector('.chat-header').getBoundingClientRect();
+      const trigger = ${codingPill};
+      const popover = ${codingPopover};
+      const panel = popover.getBoundingClientRect();
+      const action = popover.querySelector('.header-coding-action');
+      const button = action.getBoundingClientRect();
+      const hit = document.elementFromPoint(button.left + button.width / 2, button.top + button.height / 2);
+      return {
+        triggerFits: trigger.scrollWidth <= trigger.clientWidth,
+        insideColumn: panel.left >= header.left && panel.right <= header.right && panel.top >= header.bottom,
+        actionVisible: action.contains(hit),
+      };
+    })()`);
+    assert.deepEqual(layout, { triggerFits: true, insideColumn: true, actionVisible: true }, `coding progress stays usable in a ${width}px chat column`);
+  }
+  await clickElement(`${codingPopover}.querySelector('.header-coding-action')`, false);
+  await waitFor(`!${codingPopover}`);
+  console.log('Coding progress: panel and actions stay within the chat column while resizing');
+
   await call("Page.navigate", {
     url: `http://127.0.0.1:${port}/tests/ui/business.html`,
   });
@@ -1007,6 +1041,7 @@ try {
   await waitFor("Boolean(document.querySelector('.polish-components textarea'))");
   const attachmentButton=await evaluate(`(() => {const b=document.querySelector('button.upload-btn');return {size:[b.offsetWidth,b.offsetHeight],label:!!b.getAttribute('aria-label'),tabIndex:b.tabIndex,icon:b.querySelector('svg').getBoundingClientRect().width}})()`);
   assert.deepEqual(attachmentButton,{size:[36,36],label:true,tabIndex:0,icon:18});
+  assert.ok(await evaluate("document.querySelector('button.upload-btn .lucide-plus')"));
   await call('Page.enable');
   await call('Page.setInterceptFileChooserDialog',{enabled:true});
   await evaluate("document.querySelector('button.upload-btn').focus()");
@@ -1067,12 +1102,62 @@ try {
   assert.deepEqual(searchGeometry,{height:36,within:true,background:'rgba(0, 0, 0, 0)',border:'0px'});
   const capturePolish=async name=>{if(process.argv.includes('--screenshots')){await pause(220);const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(`/tmp/worldbase-polish-${name}.png`,Buffer.from(shot.data,'base64'))}};
   await capturePolish('composer-and-groups');
+  assert.ok(await evaluate("document.querySelector('.skills-pill[data-variant=ghost]').textContent.includes('技能')"));
+  await clickElement("document.querySelector('.skills-pill')", false);
+  await waitFor("document.querySelector('.composer-skill-dropdown .composer-skill-option[data-variant=ghost]')?.getBoundingClientRect().top > 0");
+  assert.ok(await evaluate("document.querySelector('.composer-skill-dropdown').getBoundingClientRect().bottom <= document.querySelector('.chat-input textarea').getBoundingClientRect().top"), 'skill menu leaves the draft visible');
+  await clickElement("document.querySelector('.composer-skill-option')", false);
+  await waitFor("document.querySelector('.composer-skill-option[aria-pressed=true]')");
+  await pressKey('Escape', 27);
+  await waitFor("!document.querySelector('.composer-skill-dropdown') && document.activeElement.matches('.chat-input textarea')");
+  await clickElement("document.querySelector('.skills-pill')", false);
+  await waitFor("document.querySelector('.composer-skill-dropdown')?.contains(document.activeElement)");
+  assert.equal(await evaluate("!!document.querySelector('.chat-input .plan-mode-btn')"), false);
+  await clickElement("document.querySelector('.computer-use-btn')", false);
+  await waitFor("!document.querySelector('.composer-skill-dropdown')");
+  assert.ok(await evaluate("window.__businessTest.computerAccessRequested()"), 'missing permissions still allow opening setup');
+  const openApprovalPicker = async (selected) => {
+    await clickElement("document.querySelector('.auth-mode-btn')", false);
+    await waitFor(`document.activeElement.matches('.auth-mode-option[data-mode=${selected}][aria-pressed=true]') &&
+      document.querySelector('.composer-auth-dropdown').getAnimations().every(a => a.playState !== 'running')`);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.auth-mode-option')].map(option => option.dataset.mode)"), ['strict','review','auto']);
+    assert.equal(await evaluate("document.querySelectorAll('.auth-mode-option[aria-pressed=true]').length"), 1);
+  };
+  const checkApprovalMode = async (label) => {
+    await waitFor("!document.querySelector('.composer-auth-dropdown') && document.activeElement.matches('.chat-input textarea')");
+    assert.equal(await evaluate("document.querySelector('.auth-mode-btn').textContent.trim()"), label);
+  };
+  await openApprovalPicker('auto');
+  assert.match(await evaluate("document.querySelector('.auth-mode-option[data-mode=review]').textContent"), /当前对话模型.*风险.*确认.*模型用量/);
+  await pressKey('Escape', 27);
+  await checkApprovalMode('自动执行');
+  for (const [current, next, label] of [['auto', 'review', '帮我审批'], ['review', 'strict', '手动确认'], ['strict', 'auto', '自动执行']]) {
+    await openApprovalPicker(current);
+    if (current === 'review') await capturePolish('composer-approval');
+    await clickElement(`document.querySelector('.auth-mode-option[data-mode=${next}]')`, false);
+    await checkApprovalMode(label);
+  }
+
+  // A workspace can leave only 360px for chat, including the composer gutters.
+  const checkNarrowTools = async (endButtons) => {
+    const selectors = ['.upload-btn', '.skills-pill', '.computer-use-btn', '.auth-mode-btn', ...endButtons];
+    assert.ok(await evaluate(`(() => {
+      const card = document.querySelector('.input-container').getBoundingClientRect();
+      const boxes = ${JSON.stringify(selectors)}.map(selector => document.querySelector(selector).getBoundingClientRect());
+      return card.width === 328 && boxes.every((box, i) => box.width > 0 && box.right <= card.right &&
+        box.left >= (i ? boxes[i-1].right : card.left) && box.top < boxes[0].bottom && box.bottom > boxes[0].top);
+    })()`), 'composer actions fit in one row without overlapping');
+  };
+  await evaluate("document.querySelector('.chat-input').style.width = '360px'");
+  await waitFor("document.querySelector('.input-container').clientWidth === 328");
+  await checkNarrowTools(['.send-btn']);
   await evaluate("window.__businessTest.setDraft('');window.__businessTest.loading(true)");
   await waitFor("document.querySelector('.composer-stop') && document.querySelector('.chat-input textarea').placeholder.includes('补充')");
   await evaluate("document.querySelector('.chat-input textarea').focus()");
   await call('Input.insertText', {text:'改用中文'});
   await waitFor("document.querySelector('.steer-btn:not(:disabled)')");
   await pause(740);
+  await checkNarrowTools(['.steer-btn', '.composer-stop']);
   assert.equal(await evaluate(`(() => {
     const send = document.querySelector('.steer-btn').getBoundingClientRect();
     const stop = document.querySelector('.composer-stop').getBoundingClientRect();
@@ -2622,6 +2707,7 @@ try {
   assert.ok(expandedWidth>compactComposer.width+100);
   assert.ok(expansionFrames.some(f=>f.width>compactComposer.width+2&&f.width<expandedWidth-2));
   assert.equal(await evaluate("document.querySelector('.chat-input').dataset.composerState"),'focused');
+  assert.ok(await evaluate("document.querySelector('.composer-tools:not([inert])').checkVisibility({opacityProperty:true,visibilityProperty:true})"));
   assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),20);
   const disabledSendBg=await evaluate("getComputedStyle(document.querySelector('.send-btn')).backgroundColor");
   await call('Input.insertText',{text:'短文本'});await pause(60);
@@ -2660,6 +2746,7 @@ try {
   assert.ok(Math.abs(await evaluate("document.querySelector('.input-container').getBoundingClientRect().width")-expandedWidth)<1);
   await evaluate("window.__businessTest.setDraft('短文本')");
   await waitFor("document.querySelector('.chat-input').dataset.composerState==='compact'");await pause(760);
+  assert.ok(await evaluate("document.querySelector('.composer-tools').inert"), 'collapsed tools leave the tab order');
   assert.ok(Math.abs(await evaluate("document.querySelector('.input-container').getBoundingClientRect().width")-compactComposer.width)<1);
   assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),20);
   await evaluate("window.__businessTest.setDraft('第一行\\n第二行')");
@@ -2667,6 +2754,7 @@ try {
   assert.equal(await evaluate("document.querySelector('.chat-input textarea').getBoundingClientRect().height"),40);
   await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.input-container')).transitionDuration"),'0s');
+  assert.ok(await evaluate("[...document.querySelectorAll('.composer-stage, .input-actions, .composer-tools, .textarea-shell')].every(e => getComputedStyle(e).transitionDuration === '0s')"));
   await call('Emulation.setEmulatedMedia',{features:[]});
   await evaluate("window.__businessTest.setDraft('');window.__businessTest.loading(true)");
   await waitFor("document.querySelector('.chat-input').dataset.composerState==='compact' && document.querySelector('.composer-stop')");
@@ -2683,6 +2771,9 @@ try {
   console.log('Composer states: stable content, continuous attachment, padded editor, custom caret and IME, nonlinear expansion, persistent internal send/stop button and stop action passed');
   await clickElement("document.querySelector('.chat-input textarea')");
   await pause(760);
+  assert.equal(await evaluate("!!document.querySelector('.emoji-trigger')"), false, 'personal chats have no emoji button');
+  await evaluate("window.__businessTest.setComposerGroup('local')");
+  await waitFor("document.querySelector('.emoji-trigger') && !document.querySelector('.auth-mode-btn')");
   await evaluate("window.__businessTest.setDraft('AB')");
   await evaluate("document.querySelector('.chat-input textarea').setSelectionRange(1,1)");
   await clickElement("document.querySelector('.emoji-trigger')");
@@ -2694,14 +2785,19 @@ try {
   await waitFor("document.querySelector('.chat-input textarea').value==='A😊B' && !document.querySelector('.emoji-picker')");
   assert.equal(await evaluate("document.querySelector('.chat-input textarea').selectionStart"),3,'emoji inserts at the saved UTF-16 caret offset');
   assert.ok(await evaluate("localStorage.getItem('worldbase:emoji:recent:v1').includes('😊')"));
+  await evaluate("window.__businessTest.setComposerGroup('online')");
+  await waitFor("document.querySelector('.emoji-trigger') && !document.querySelector('.skills-pill, .auth-mode-btn')");
   await clickElement("document.querySelector('.emoji-trigger')");
   await waitFor("document.querySelector('.emoji-picker')");
   assert.equal(await evaluate("document.querySelector('.emoji-grid button').dataset.emoji"),'😊','recent emoji appears first on reopening');
   await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
   await waitFor("!document.querySelector('.emoji-picker')");
   await waitFor("document.activeElement===document.querySelector('.chat-input textarea')");
-  await evaluate("window.__businessTest.setDraft('')");
-  console.log('Emoji picker: search, saved selection insertion, recent storage and Escape focus restore passed');
+  await clickElement("document.querySelector('.emoji-trigger')");
+  await waitFor("document.querySelector('.emoji-picker input') === document.activeElement");
+  await evaluate("window.__businessTest.setComposerGroup();window.__businessTest.setDraft('')");
+  await waitFor("!document.querySelector('.emoji-trigger, .emoji-picker') && document.querySelector('.chat-input[data-composer-state=compact]')");
+  console.log('Group-only emoji picker: search, insertion, recents, Escape and switching to a personal chat passed');
   await evaluate("window.__businessTest.polish('group-header')");
   await waitFor("document.querySelector('.group-header-fixture .group-section-heading')");
   const compactHeader=await evaluate(`(()=>{const h=document.querySelector('.fixture-chat-header'),m=document.querySelector('.fixture-members'),s=m.querySelector('.group-members-scroll');return {top:h.getBoundingClientRect().top,header:h.getBoundingClientRect().height,memberHeading:m.querySelector('.group-section-heading').getBoundingClientRect().height,topPadding:getComputedStyle(s).paddingTop,filter:getComputedStyle(h).transform,layers:[...h.querySelectorAll('.header-backdrop span')].every(e=>getComputedStyle(e).maskImage.includes('rgba(0, 0, 0, 0)'))}})()`);

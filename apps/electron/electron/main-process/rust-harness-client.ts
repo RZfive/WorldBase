@@ -8,6 +8,7 @@ import readline from 'node:readline'
 import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-store.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
+import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
 import { languageModels } from '../../src/shared/generation-models.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
@@ -111,10 +112,25 @@ export interface RustHostRequest {
   signal?: AbortSignal
 }
 
+export interface RustPermissionStatus {
+  reviewStatus?: 'reviewing' | 'manual'
+  approved?: boolean
+}
+
+interface ManagedPermission {
+  sessionId: string
+  listener?: (status: RustPermissionStatus) => void
+  latest?: RustPermissionStatus
+}
+
 export interface RustPermissionRequest {
   requestId: string
   toolName: string
   argsSummary: string
+  /** Rust owns the decision. The host presents one card for the request's lifetime. */
+  managed?: boolean
+  reviewStatus?: RustPermissionStatus['reviewStatus']
+  onStatus?: (listener: (status: RustPermissionStatus) => void) => void
   sessionId: string
   conversationId?: string
   signal?: AbortSignal
@@ -197,7 +213,8 @@ export interface RustChatOptions {
   agentId?: string
   hostConversationId?: string
   abortSignal?: AbortSignal
-  authMode?: 'strict' | 'auto'
+  authMode?: AIExecutionAuthMode
+  approvalIntent?: string
   history?: RustSyncMessage[]
   contentParts?: unknown
   systemPromptSections?: string[]
@@ -266,7 +283,7 @@ export interface RustNativeGroupRoundOptions {
   memberIds?: string[]
   memberRequests?: Record<string, string>
   recordMessage?: boolean
-  authMode?: 'strict' | 'auto'
+  authMode?: AIExecutionAuthMode
   context?: RustChatOptions
   customToolDefinitions?: RustCustomToolDefinition[]
   /** Build isolated Electron handlers lazily for each Rust member stream. */
@@ -370,12 +387,15 @@ export class RustHarnessClient {
   private readonly startingSessions = new Set<string>()
   private readonly stopRequested = new Set<string>()
   private readonly handlers = new Map<string, (frame: RustEventFrame) => void>()
-  private readonly sessionAuthModes = new Map<string, 'strict' | 'auto'>()
+  private readonly sessionAuthModes = new Map<string, AIExecutionAuthMode>()
+  private readonly managedPermissions = new Map<string, ManagedPermission>()
   /** Electron stream session -> chat conversation id, for UI host request routing. */
   private readonly sessionToConversation = new Map<string, string>()
   private readonly sessionHostContexts = new Map<string, {
     conversationId: string
     signal?: AbortSignal
+    /** Only direct chat has a Rust-side mode to synchronize. */
+    authSync?: Promise<void>
     runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
   }>()
   private readonly backlog = new Map<string, RustEventFrame[]>()
@@ -990,13 +1010,14 @@ export class RustHarnessClient {
     } catch (error) {
       this.startingSessions.delete(sessionId)
       this.stopRequested.delete(sessionId)
+      this.sessionAuthModes.delete(sessionId)
       throw error
     }
     // An authorization-mode update can arrive while startup is still in
     // progress. Preserve that update instead of overwriting it with the mode
     // captured when the renderer initially invoked chatStream.
     if (!this.sessionAuthModes.has(sessionId)) {
-      this.sessionAuthModes.set(sessionId, options?.authMode === 'auto' ? 'auto' : 'strict')
+      this.sessionAuthModes.set(sessionId, normalizeAuthMode(options?.authMode))
     }
     const handler = (frame: RustEventFrame) => onEvent ? onEvent(frame) : this.options.onEvent(sessionId, frame)
     this.handlers.set(sessionId, handler)
@@ -1005,6 +1026,7 @@ export class RustHarnessClient {
       this.sessionHostContexts.set(sessionId, {
         conversationId: options.hostConversationId,
         signal: options.abortSignal,
+        authSync: options.approvalIntent !== undefined ? Promise.resolve() : undefined,
         runInContext: AsyncLocalStorage.snapshot()
       })
     }
@@ -1036,9 +1058,13 @@ export class RustHarnessClient {
         : options?.memoryEmbedding
       const enableThinking = options?.enableThinking
       const reasoningEffort = enableThinking === false ? undefined : options?.reasoningEffort
+      const authMode = this.sessionAuthModes.get(sessionId) ?? 'strict'
       const result = await this.request<{ streamId?: string; stream_id?: string }>('chat.send', {
         conversationId,
         text,
+        ...(options?.hostConversationId && options.approvalIntent !== undefined
+          ? { authMode, approvalIntent: options.approvalIntent }
+          : {}),
         agentId: options?.agentId || null,
         providerId: options?.providerId || null,
         model: options?.model || null,
@@ -1080,10 +1106,16 @@ export class RustHarnessClient {
         // requests are answered too, instead of only reaching the renderer.
         for (const frame of queued) this.handleEvent(frame)
       }
-      if (this.stopRequested.delete(sessionId) && this.sessionToStream.has(sessionId)) {
-        try {
+      try {
+        // An edit while chat.send was in flight had no stream id to target.
+        const liveMode = this.sessionAuthModes.get(sessionId)
+        if (this.stopRequested.has(sessionId) && this.sessionToStream.has(sessionId)) {
           await this.call('chat.abort', { streamId })
-        } catch (error) {
+        } else if (liveMode && liveMode !== authMode) {
+          await this.setSessionAuthMode(sessionId, liveMode)
+        }
+      } catch (error) {
+        if (this.sessionToStream.get(sessionId) === streamId) {
           // The stream already exists, so surface a terminal error instead of
           // letting IPC fall back and send the user's prompt a second time.
           handler({
@@ -1113,6 +1145,7 @@ export class RustHarnessClient {
   }
 
   async stopSession (sessionId: string): Promise<boolean> {
+    this.cancelManagedPermissions(sessionId)
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId) {
       if (!this.startingSessions.has(sessionId)) return false
@@ -1125,13 +1158,37 @@ export class RustHarnessClient {
     for (const memberStreamId of this.nativeGroupMemberStreams.get(sessionId) || []) {
       this.nativeGroupMemberTools.get(memberStreamId)?.controller.abort(new Error(USER_ABORT_MESSAGE))
     }
-    if (this.startingSessions.has(sessionId)) this.stopRequested.add(sessionId)
+    if (this.startingSessions.has(sessionId) || this.sessionHostContexts.get(sessionId)?.authSync) this.stopRequested.add(sessionId)
     await this.callRunning('chat.abort', { streamId })
     return true
   }
 
-  setSessionAuthMode (sessionId: string, authMode: 'strict' | 'auto'): void {
-    this.sessionAuthModes.set(sessionId, authMode)
+  async setSessionAuthMode (sessionId: string, authMode: AIExecutionAuthMode): Promise<void> {
+    const next = normalizeAuthMode(authMode, this.nativeGroups.has(sessionId))
+    this.sessionAuthModes.set(sessionId, next)
+    const context = this.sessionHostContexts.get(sessionId)
+    const streamId = this.sessionToStream.get(sessionId)
+    if (!streamId || !context?.authSync) return
+    // Serialize changes per run, skipping superseded modes before dispatch.
+    // A late write must never target a new run or restart a stopped process.
+    context.authSync = context.authSync.catch(() => {}).then(async () => {
+      if (!context.authSync || this.sessionHostContexts.get(sessionId) !== context || context.signal?.aborted ||
+          this.stopRequested.has(sessionId) || this.sessionAuthModes.get(sessionId) !== next) return
+      try {
+        await this.callRunning('chat.setAuthMode', { streamId, authMode: next })
+      } catch (error) {
+        // Legacy harnesses still ask the host to decide every permission.
+        if ((error as RustHarnessRpcError)?.code === -32601) {
+          context.authSync = undefined
+          return
+        }
+        if (this.sessionHostContexts.get(sessionId) !== context || this.stopRequested.has(sessionId)) return
+        // The run might otherwise continue with a more permissive policy.
+        await this.stopSession(sessionId).catch(() => {})
+        throw error
+      }
+    })
+    await context.authSync
   }
 
   /**
@@ -1378,6 +1435,7 @@ export class RustHarnessClient {
    */
   dispose (): void {
     this.disposed = true
+    this.cancelManagedPermissions()
     this.reader?.close()
     this.reader = null
     const child = this.child
@@ -1765,6 +1823,9 @@ export class RustHarnessClient {
     const nativeGroupSession = directSessionId ? null : this.nativeGroupSessionForMemberStream(frame.streamId)
     const sessionId = directSessionId || nativeGroupSession
     if (!sessionId) {
+      // Managed permission frames have no consumer after their stream ends.
+      if (!this.startingSessions.size && (frame.kind === 'permission_resolved' ||
+        (frame.kind === 'permission_request' && frame.managed === true))) return
       // Direct document/workbench RPCs can ask the host to perform a shell
       // operation without first creating a chat session. They still arrive as
       // regular `host_request` events, so dispatch them before the session
@@ -1788,8 +1849,14 @@ export class RustHarnessClient {
           groupMemberStreamId: frame.streamId
         }
       : frame
+    if (frame.kind === 'permission_resolved') {
+      this.updateManagedPermission(sessionId, String(frame.requestId || ''), { approved: frame.approved === true })
+      return
+    }
+    // Status changes belong to the existing card, not a new progress item.
+    const permissionUpdate = frame.kind === 'permission_request' && this.managedPermissions.has(String(frame.requestId || ''))
     const handler = this.handlers.get(sessionId)
-    if (handler) {
+    if (handler && !permissionUpdate) {
       try {
         handler(routedFrame)
       } catch (error) {
@@ -1847,25 +1914,77 @@ export class RustHarnessClient {
     return null
   }
 
+  private updateManagedPermission (sessionId: string, requestId: string, status: RustPermissionStatus): void {
+    const pending = this.managedPermissions.get(requestId)
+    if (!pending || pending.sessionId !== sessionId) return
+    // Delete first: notifying the host may settle its pending reply.
+    if (status.approved !== undefined) this.managedPermissions.delete(requestId)
+    pending.latest = status
+    try {
+      pending.listener?.(status)
+    } catch (error) {
+      console.warn('[rust-harness] Permission status listener failed:', error)
+    }
+  }
+
+  private cancelManagedPermissions (sessionId?: string): void {
+    for (const [requestId, pending] of this.managedPermissions) {
+      if (sessionId === undefined || sessionId === pending.sessionId) {
+        this.updateManagedPermission(pending.sessionId, requestId, { approved: false })
+      }
+    }
+  }
+
   private async handlePermissionRequest (frame: RustEventFrame, sessionId: string): Promise<void> {
     const requestId = String(frame.requestId || '')
     if (!requestId) return
+    const reviewStatus: RustPermissionStatus['reviewStatus'] =
+      frame.reviewStatus === 'reviewing' || frame.reviewStatus === 'manual' ? frame.reviewStatus : undefined
+    if (this.managedPermissions.has(requestId)) {
+      this.updateManagedPermission(sessionId, requestId, { reviewStatus })
+      return
+    }
+    const context = this.sessionHostContexts.get(sessionId)
+    const pending: ManagedPermission | undefined = frame.managed === true ? { sessionId } : undefined
+    if (pending) {
+      if (this.stopRequested.has(sessionId) || context?.signal?.aborted) return
+      this.managedPermissions.set(requestId, pending)
+    }
+    let allow = false
     try {
-      const context = this.sessionHostContexts.get(sessionId)
       const ask = () => this.options.onPermissionRequest?.({
         requestId,
         toolName: String(frame.toolName || ''),
         argsSummary: String(frame.argsSummary || ''),
+        ...(pending ? {
+          managed: true,
+          reviewStatus,
+          onStatus: (listener: (status: RustPermissionStatus) => void) => {
+            pending.listener = listener
+            if (pending.latest) listener(pending.latest)
+          }
+        } : {}),
         sessionId,
         ...(context ? { conversationId: context.conversationId, signal: context.signal } : {})
       })
-      const allow = context?.signal?.aborted ? false : this.sessionAuthModes.get(sessionId) === 'auto'
-        ? true
-        : await (context ? context.runInContext(ask) : ask())
+      allow = !context?.signal?.aborted && (
+        (!pending && this.sessionAuthModes.get(sessionId) === 'auto') ||
+        Boolean(await (context ? context.runInContext(ask) : ask()))
+      )
+    } catch (error) {
+      console.warn('[rust-harness] Failed to present permission request:', error)
+    }
+    // Keep the ID until Rust confirms the decision. A review status emitted
+    // while a human reply is in flight must not open a second card.
+    if (pending && this.managedPermissions.get(requestId) !== pending) return
+    try {
       // A permission dialog may resolve after the run has been cancelled or
       // the process has exited. Replies belong only to the current process.
-      await this.callRunning('chat.respond', { requestId, allow: Boolean(allow) && !context?.signal?.aborted })
+      await this.callRunning('chat.respond', { requestId, allow: allow && !context?.signal?.aborted })
     } catch (error) {
+      if (pending && this.managedPermissions.get(requestId) === pending) {
+        this.updateManagedPermission(sessionId, requestId, { approved: false })
+      }
       // The associated stream will receive the transport failure through
       // handleExit. Avoid an unhandled rejection from this event callback.
       console.warn('[rust-harness] Failed to answer permission request:', error)
@@ -1996,6 +2115,7 @@ export class RustHarnessClient {
    */
   private handleExit (error: Error, child?: ChildProcessWithoutNullStreams): void {
     if (this.child) this.child = null
+    this.cancelManagedPermissions()
     this.reader?.close()
     this.reader = null
     for (const [id, request] of this.pending) {
@@ -2037,6 +2157,7 @@ export class RustHarnessClient {
   }
 
   private completeSession (sessionId: string, streamId = this.sessionToStream.get(sessionId)): void {
+    this.cancelManagedPermissions(sessionId)
     this.sessionToStream.delete(sessionId)
     if (streamId) this.streamToSession.delete(streamId)
     this.handlers.delete(sessionId)

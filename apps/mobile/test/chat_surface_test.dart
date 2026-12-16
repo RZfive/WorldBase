@@ -13,6 +13,7 @@ import 'package:worldbase_mobile/core/ios_ui.dart';
 import 'package:worldbase_mobile/core/markdown_renderer.dart';
 import 'package:worldbase_mobile/core/providers.dart';
 import 'package:worldbase_mobile/features/chat/chat_tab.dart';
+import 'package:worldbase_mobile/features/chat/chat_composer.dart';
 import 'package:worldbase_mobile/features/chat/chat_transcript.dart';
 
 class _TestAgentsNotifier extends AgentsNotifier {
@@ -90,6 +91,76 @@ Widget _home({bool dark = false, bool paged = false}) => ProviderScope(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets(
+    'composer icons retain touch targets and actions in both themes',
+    (tester) async {
+      final input = TextEditingController();
+      final focus = FocusNode();
+      addTearDown(input.dispose);
+      addTearDown(focus.dispose);
+      final actions = <String>[];
+      for (final dark in [false, true]) {
+        input.clear();
+        await tester.pumpWidget(
+          ProviderScope(
+            retry: (_, _) => null,
+            overrides: [providersProvider.overrideWith(_EmptyProviders.new)],
+            child: MaterialApp(
+              theme: dark ? buildDawnDarkTheme() : buildIosTheme(),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 393,
+                    child: ChatComposer(
+                      controller: input,
+                      focusNode: focus,
+                      onAttach: () => actions.add('attach'),
+                      onTools: () => actions.add('tools'),
+                      onSend: () => actions.add('send'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final attach = find.byKey(const ValueKey('chat-attach'));
+        final tools = find.byKey(const ValueKey('chat-tools'));
+        final send = find.byType(DawnSendButton);
+        final controls = [
+          attach,
+          tools,
+          find.byKey(const ValueKey('chat-model-selector')),
+          find.byKey(const ValueKey('chat-options')),
+          send,
+        ];
+        final row = tester.getCenter(attach).dy;
+        for (final control in controls) {
+          expect(
+            tester.getSize(control).shortestSide,
+            greaterThanOrEqualTo(44),
+          );
+          expect(tester.getCenter(control).dy, closeTo(row, 1));
+        }
+        final palette = DawnPalette.of(tester.element(send));
+        Icon arrow() =>
+            tester.widget<Icon>(find.byIcon(CupertinoIcons.arrow_up));
+        expect(arrow().color, palette.ink3);
+        await tester.tap(send);
+        await tester.tap(attach);
+        await tester.tap(tools);
+        await tester.enterText(find.byKey(const ValueKey('local-input')), '你好');
+        await tester.pumpAndSettle();
+        expect(arrow().color, isNot(palette.ink3));
+        await tester.tap(send);
+        expect(actions, ['attach', 'tools', 'send']);
+        actions.clear();
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
   testWidgets(
     'a running chat can send a correction and retain a failed draft',
     (tester) async {
@@ -227,6 +298,48 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'review is opt-in and keeps the settings button usable on narrow screens',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(393, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(_home());
+      await tester.pumpAndSettle();
+      final options = find.byKey(const ValueKey('chat-options'));
+      final toggle = find.byKey(const ValueKey('chat-review-approvals'));
+      final shield = find.descendant(
+        of: options,
+        matching: find.byIcon(CupertinoIcons.checkmark_shield),
+      );
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      expect(find.text('计划模式'), findsNothing);
+      expect(find.textContaining('下轮发送时生效'), findsOneWidget);
+      expect(tester.widget<CupertinoSwitch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(shield, findsOneWidget);
+      expect(find.text('帮我审批'), findsOneWidget);
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      await tester.pumpAndSettle();
+      expect(shield, findsOneWidget);
+      expect(find.text('帮我审批'), findsNothing);
+      expect(tester.getSize(options).shortestSide, greaterThanOrEqualTo(44));
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CupertinoSwitch>(toggle).value, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(shield, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('chat home stays clean and drawer fits a narrow screen', (
     tester,
   ) async {
@@ -243,7 +356,16 @@ void main() {
     expect(find.text('帮我写一封得体的请假邮件'), findsNothing);
     expect(find.text('看看今天的日程,留个喘息的空档'), findsNothing);
     expect(find.text('用大白话解释「量子纠缠」'), findsNothing);
-    expect(find.byIcon(CupertinoIcons.paperclip), findsOneWidget);
+    final attach = find.byKey(const ValueKey('chat-attach'));
+    expect(tester.getSize(attach), const Size.square(44));
+    expect(
+      find.descendant(of: attach, matching: find.byIcon(CupertinoIcons.plus)),
+      findsOneWidget,
+    );
+    expect(find.byIcon(CupertinoIcons.paperclip), findsNothing);
+    expect(find.byIcon(CupertinoIcons.smiley), findsNothing);
+    expect(find.byIcon(CupertinoIcons.sparkles), findsOneWidget);
+    expect(find.byIcon(CupertinoIcons.arrow_up), findsOneWidget);
     expect(find.byKey(const ValueKey('chat-model-selector')), findsOneWidget);
     expect(find.text('本机'), findsOneWidget);
     expect(find.text('协作'), findsOneWidget);

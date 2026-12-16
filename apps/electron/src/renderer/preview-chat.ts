@@ -11,6 +11,7 @@ import AuthPermissionPanel from './components/chat/layout/AuthPermissionPanel.vu
 import AskUserPanel from './components/chat/layout/AskUserPanel.vue'
 import { createAttentionAccordion, type AttentionPanelId } from './components/chat/panel/attention-accordion'
 import type { ChatMessage } from './components/chat/types'
+import type { AIExecutionAuthMode } from './components/chat/panel/types'
 import type { CodingDiffState, CodingStatus } from '../shared/coding-status-types.js'
 import { sharedChatPanelState } from './components/chat/panel/shared-state'
 import type { AgentSidebarItem, ConversationSidebarItem, GroupSidebarItem, LongTermGoalSidebarItem } from './components/chat/layout/ConversationSidebar.types'
@@ -123,6 +124,7 @@ const blockedCodingStatus: CodingStatus = {
 const App = defineComponent({
   setup () {
     const text = ref('')
+    const authMode = ref<AIExecutionAuthMode>('strict')
     // ?busy=1 renders the running state (runtime bar + amber/stop key),
     // ?auth=1 additionally shows the auth strip in the attention zone —
     // handy for eyeballing the attention-zone anchoring against the
@@ -177,7 +179,9 @@ const App = defineComponent({
           ]}],expanded:accordion.expandedPanel.value==='ask',onToggle:()=>accordion.togglePanel('ask'),onSubmit:()=>{},onCancel:()=>{}})] : [])
         ]),
         h(ChatInput,{
-          modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading,pendingAuthCount:auth?1:0,pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,authMode:'strict',planModeActive:false,computerUseEnabled:false,computerUsePermissionGranted:true,availableSkills:[{id:'s1',name:'网页开发'},{id:'s2',name:'代码审查'}],activeSkillIds:new Set(['s1']),showSkillPicker:false,isGroupConversation:false,onSend:()=>{},onStop:()=>{},onAddAttachments:()=>{},onRemoveImage:()=>{},onRemoveFile:()=>{},onToggleWorkspace:()=>{},'onUpdate:authMode':()=>{},onTogglePlanMode:()=>{},onToggleComputerUse:()=>{},onToggleSkillPicker:()=>{},onSelectAllSkills:()=>{},onClearSkills:()=>{},onToggleSkill:()=>{}
+          modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading,pendingAuthCount:auth?1:0,pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,
+          authMode:authMode.value, 'onUpdate:auth-mode':(mode:AIExecutionAuthMode)=>authMode.value=mode,
+          computerUseEnabled:false,computerUsePermissionGranted:true,availableSkills:[{id:'s1',name:'网页开发'},{id:'s2',name:'代码审查'}],activeSkillIds:new Set(['s1']),showSkillPicker:false,isGroupConversation:false,onSend:()=>{},onStop:()=>{},onAddAttachments:()=>{},onRemoveImage:()=>{},onRemoveFile:()=>{},onToggleWorkspace:()=>{},onToggleComputerUse:()=>{},onToggleSkillPicker:()=>{},onSelectAllSkills:()=>{},onClearSkills:()=>{},onToggleSkill:()=>{}
         })
         ])
       ]),

@@ -298,13 +298,28 @@ pub struct ActiveSurfaceContext {
     pub code: Option<String>,
 }
 
-/// Ephemeral execution context passed by an Electron host for one agent run.
+/// Per-run handling of interactive permission prompts. A missing mode keeps
+/// the traditional host-managed contract for existing clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    Strict,
+    Review,
+    Auto,
+}
+
+/// Ephemeral execution context passed by a host for one agent run.
 /// It is intentionally separate from the persisted conversation and agent
 /// definition: settings, group state and a selected folder can change between
 /// turns without mutating the reusable agent record.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRunContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_mode: Option<AuthMode>,
+    /// User-authored task only. Never fall back to a prompt enriched with attachments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_intent: Option<String>,
     #[serde(default)]
     pub active_surface: ActiveSurfaceContext,
     /// Per-run prompt additions supplied by Electron's agent/group/memory

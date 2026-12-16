@@ -7098,7 +7098,13 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
         context.workspace_root = Some(path.to_string_lossy().into_owned());
     }
     // Caller-owned streams (group members and subagents) have separate routing.
-    let steering = if stream_id.is_none() && group_collaboration.is_none() {
+    let root = stream_id.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
+    let approval = crate::approval_review::ApprovalSession::from_context(
+        &mut context,
+        root && interactive,
+        &capabilities.platform,
+    );
+    let steering = if root {
         Arc::new(ChatSteering::open())
     } else {
         Default::default()
@@ -7130,6 +7136,7 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
             context: context.clone(),
             group_collaboration,
             subagent_nesting_depth,
+            approval,
         },
     );
 
@@ -7329,6 +7336,7 @@ async fn prepare_scheduled_run(
             context,
             group_collaboration: None,
             subagent_nesting_depth: 0,
+            approval: None,
         },
     );
     let abort = hub
@@ -8509,6 +8517,21 @@ async fn run_chat_inner(
             return Err(error);
         }
     };
+    let run_usage = Arc::new(std::sync::Mutex::new(crate::hub::RunUsage::default()));
+    if let Some(approval) = hub
+        .runs
+        .lock()
+        .unwrap()
+        .get_mut(&stream_id)
+        .and_then(|run| run.approval.as_mut())
+    {
+        approval.bind_model(
+            provider.clone(),
+            provider_entry.clone(),
+            run_usage.clone(),
+            context.budget_limit,
+        );
+    }
     let enable_thinking = context.enable_thinking.unwrap_or_else(|| {
         provider_entry
             .as_ref()
@@ -8796,9 +8819,6 @@ async fn run_chat_inner(
     let result: std::result::Result<String, anyhow::Error>;
     let mut last_iteration_fingerprint: Option<String> = None;
     let mut duplicate_iterations = 0usize;
-    let mut total_cost = 0.0f64;
-    let mut total_input_tokens = 0u64;
-    let mut total_output_tokens = 0u64;
     let mut finish_task_state = FinishTaskState::default();
     let mut coding_state = context.coding_mode.then(|| {
         let mut state = CodingState::new(CodingPolicy {
@@ -9112,6 +9132,7 @@ async fn run_chat_inner(
         }
         segment_iterations += 1;
         if let Some(limit) = context.budget_limit {
+            let total_cost = run_usage.lock().unwrap().cost;
             if limit.is_finite() && limit > 0.0 && total_cost >= limit {
                 let message = format!(
                     "预算上限已达到（已用 {total_cost:.6} / 上限 {limit:.6}），已停止下一轮模型调用。"
@@ -9544,39 +9565,16 @@ async fn run_chat_inner(
                         stop_reason = reason;
                         // 用量记账（成本按供应商模型单价换算）
                         let model_name = model_override.as_deref().unwrap_or(provider.model());
-                        let (cost, input) = hub.record_model_usage(
-                            Some(&conversation_id),
+                        let event = run_usage.lock().unwrap().record(
+                            &hub,
+                            &conversation_id,
                             provider_entry.as_ref(),
+                            provider.as_ref(),
                             model_name,
                             &usage,
                         );
-                        total_cost += cost;
-                        total_input_tokens += input;
-                        total_output_tokens += usage.output_tokens;
                         token_estimator.calibrate_from_actual(request_estimate, usage.input_tokens);
-                        publish(
-                            &hub,
-                            &channel,
-                            &stream_id,
-                            EventKind::Usage {
-                                provider_id: provider_entry.as_ref().map(|entry| entry.id.clone()),
-                                provider_name: provider_entry
-                                    .as_ref()
-                                    .map(|entry| entry.name.clone())
-                                    .unwrap_or_else(|| provider.name().to_string()),
-                                model: model_name.to_string(),
-                                input_tokens: usage.input_tokens,
-                                output_tokens: usage.output_tokens,
-                                cache_read_tokens: usage.cache_read_tokens,
-                                cache_creation_tokens: usage.cache_creation_tokens,
-                                input_includes_cache_read: usage.input_includes_cache_read,
-                                cost,
-                                total_cost,
-                                total_input_tokens,
-                                total_output_tokens,
-                            },
-                        )
-                        .await;
+                        publish(&hub, &channel, &stream_id, event).await;
                         assistant = Some(msg);
                         break;
                     }

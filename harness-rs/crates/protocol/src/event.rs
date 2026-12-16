@@ -64,6 +64,15 @@ pub enum EventKind {
         request_id: String,
         tool_name: String,
         args_summary: String,
+        /// Managed requests can receive status updates under the same ID.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        managed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_status: Option<String>,
+    },
+    PermissionResolved {
+        request_id: String,
+        approved: bool,
     },
     /// 本轮完整助手消息。`content` 是可检索文本视图，`parts` 保留图片输出
     /// 以及 Anthropic continuation 所需的 provider-private thinking blocks。
@@ -149,6 +158,7 @@ impl EventKind {
             EventKind::ToolCall { .. } => "tool_call",
             EventKind::ToolResult { .. } => "tool_result",
             EventKind::PermissionRequest { .. } => "permission_request",
+            EventKind::PermissionResolved { .. } => "permission_resolved",
             EventKind::AssistantMessage { .. } => "assistant_message",
             EventKind::GroupMessage { .. } => "group_message",
             EventKind::GroupMemberFailed { .. } => "group_member_failed",
@@ -289,6 +299,39 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_updates_keep_legacy_request_shape() {
+        let mut wire = serde_json::json!({
+            "kind": "permission_request",
+            "requestId": "request",
+            "toolName": "doc_write",
+            "argsSummary": "path=notes.md"
+        });
+        let event: EventKind = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            event,
+            EventKind::PermissionRequest {
+                managed: false,
+                review_status: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(event).unwrap(), wire);
+
+        wire["managed"] = Value::Bool(true);
+        wire["reviewStatus"] = Value::String("reviewing".into());
+        let event: EventKind = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(
+            event,
+            EventKind::PermissionRequest {
+                managed: true,
+                review_status: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(event).unwrap(), wire);
+    }
 
     #[test]
     fn seq_monotonic_and_replay() {

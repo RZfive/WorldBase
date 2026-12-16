@@ -14,6 +14,7 @@ import '../../core/online_groups.dart';
 import '../../core/providers.dart';
 import '../../core/workbench.dart';
 import 'chat_transcript.dart';
+import 'composer_actions.dart';
 import 'room_setup.dart';
 import 'workbench_tools.dart';
 
@@ -180,6 +181,50 @@ class _RoomChatState extends ConsumerState<RoomChat>
       selection: TextSelection.collapsed(offset: start + value.length),
     );
     _focus.requestFocus();
+  }
+
+  Future<void> _chooseEmoji() async {
+    final before = _input.value;
+    final wasFocused = _focus.hasFocus;
+    _focus.unfocus();
+    final emoji = await showWorkbenchForm<String>(
+      context: context,
+      builder: (ctx) => WorkbenchSheet(
+        title: '常用表情',
+        shrink: true,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              for (final symbol
+                  in '😊😂🥰👍❤️🎉👏🙌🙏🤝👌💪🤔😅🥹😭😮😎✅💡✨🔥🚀🌹'
+                      .characters)
+                CupertinoButton(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size.square(48),
+                  onPressed: () => Navigator.pop(ctx, symbol),
+                  child: Text(
+                    symbol,
+                    style: const TextStyle(fontSize: 26),
+                    semanticsLabel: '插入 $symbol',
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    // Losing focus to the sheet can clear a selection on mobile.
+    if (_input.text == before.text && before.selection.isValid) {
+      _input.selection = before.selection;
+    }
+    if (emoji != null) {
+      _insert(emoji);
+    } else if (wasFocused) {
+      _focus.requestFocus();
+    }
   }
 
   Future<void> _send() async {
@@ -827,22 +872,26 @@ class _RoomChatState extends ConsumerState<RoomChat>
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 if (room.online)
-                                  WorkbenchButton(
-                                    label: '添加附件',
+                                  ComposerAttachmentButton(
+                                    key: const ValueKey('room-attach'),
                                     onTap: draft.submitting ? null : _attach,
-                                    child: Icon(
-                                      CupertinoIcons.paperclip,
-                                      color: p.ink,
-                                      size: 19,
-                                    ),
                                   ),
+                                WorkbenchButton(
+                                  label: '插入表情',
+                                  onTap: draft.submitting ? null : _chooseEmoji,
+                                  child: Icon(
+                                    CupertinoIcons.smiley,
+                                    size: 19,
+                                    color: p.ink2,
+                                  ),
+                                ),
                                 WorkbenchButton(
                                   label: '提及成员',
                                   onTap: () => _insert('@'),
                                   child: Icon(
                                     CupertinoIcons.at,
                                     size: 19,
-                                    color: p.indigo,
+                                    color: p.ink2,
                                   ),
                                 ),
                                 Expanded(
@@ -869,26 +918,29 @@ class _RoomChatState extends ConsumerState<RoomChat>
                                     ),
                                   ),
                                 ),
-                                SizedBox.square(
-                                  dimension: 44,
-                                  child: Center(
-                                    child: draft.submitting
-                                        ? const CupertinoActivityIndicator(
-                                            radius: 8,
-                                          )
-                                        : ValueListenableBuilder(
-                                            valueListenable: _input,
-                                            builder: (_, v, _) =>
-                                                DawnSendButton(
-                                                  onTap:
-                                                      v.text.trim().isEmpty &&
-                                                          draft.file == null
-                                                      ? null
-                                                      : _send,
-                                                ),
-                                          ),
+                                if (draft.submitting)
+                                  const SizedBox.square(
+                                    dimension: 44,
+                                    child: Center(
+                                      child: CupertinoActivityIndicator(
+                                        radius: 8,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  ValueListenableBuilder(
+                                    valueListenable: _input,
+                                    builder: (_, v, _) => Semantics(
+                                      label: '发送群消息',
+                                      child: DawnSendButton(
+                                        onTap:
+                                            v.text.trim().isEmpty &&
+                                                draft.file == null
+                                            ? null
+                                            : _send,
+                                      ),
+                                    ),
                                   ),
-                                ),
                               ],
                             ),
                           ],

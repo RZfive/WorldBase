@@ -134,6 +134,7 @@ pub async fn dispatch(
         CHAT_RESUME => chat_resume(hub, params).await,
         CHAT_ABORT => chat_abort(hub, params),
         CHAT_RESPOND => chat_respond(hub, params),
+        CHAT_SET_AUTH_MODE => chat_set_auth_mode(hub, params),
         CHAT_SET_WORKSPACE_ROOT => chat_set_workspace_root(hub, params),
 
         TOOL_LIST => Ok(json!({
@@ -1021,9 +1022,15 @@ fn chat_steer(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     if p.stream_id.trim().is_empty() || text.is_empty() || text.len() > 64 * 1024 {
         return Err(params_err("streamId and 1–65536 bytes of text are required"));
     }
-    let runs = hub.runs.lock().unwrap();
-    let queued = runs.get(&p.stream_id).is_some_and(|run| {
-        !run.abort.is_cancelled() && run.steering.enqueue(text.to_owned())
+    let mut runs = hub.runs.lock().unwrap();
+    let queued = runs.get_mut(&p.stream_id).is_some_and(|run| {
+        if run.abort.is_cancelled() || !run.steering.enqueue(text.to_owned()) {
+            return false;
+        }
+        if let Some(approval) = run.approval.as_mut() {
+            approval.steer(text);
+        }
+        true
     });
     Ok(json!({ "queued": queued }))
 }
@@ -1050,6 +1057,19 @@ fn chat_respond(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     Ok(json!({ "delivered": delivered }))
 }
 
+fn chat_set_auth_mode(hub: &Hub, params: Value) -> Result<Value, ErrorObject> {
+    let stream_id = required_string_param(&params, &["streamId"], "streamId")?;
+    let mode: AuthMode = serde_json::from_value(params["authMode"].clone())
+        .map_err(|_| params_err("invalid authMode"))?;
+    let runs = hub.runs.lock().unwrap();
+    let updated = runs
+        .get(stream_id)
+        .filter(|run| !run.abort.is_cancelled())
+        .and_then(|run| run.approval.as_ref())
+        .is_some_and(|approval| approval.set_mode(mode));
+    Ok(json!({ "updated": updated }))
+}
+
 fn chat_set_workspace_root(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let stream_id = optional_string_param(&params, &["streamId", "stream_id"])?;
     let conversation_id = optional_string_param(&params, &["conversationId", "conversation_id"])?;
@@ -1071,6 +1091,9 @@ fn chat_set_workspace_root(hub: &Arc<Hub>, params: Value) -> Result<Value, Error
             || (stream_id.is_none()
                 && conversation_id.as_deref() == Some(run.conversation_id.as_str()));
         if matches {
+            if let Some(approval) = &run.approval {
+                approval.invalidate_pending();
+            }
             run.context.workspace_root = Some(canonical_str.clone());
             updated += 1;
         }
@@ -3956,6 +3979,7 @@ fn group_message(
                 context: run_context.clone(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                approval: None,
             },
         );
     }
@@ -7152,6 +7176,7 @@ mod tests {
                 context: ChatRunContext::default(),
                 group_collaboration: None,
                 subagent_nesting_depth: 0,
+                approval: None,
             },
         );
 

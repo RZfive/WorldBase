@@ -379,6 +379,7 @@ export class RustHarnessEngine implements AIHarness {
         hostConversationId: options?.hostConversationId,
         abortSignal: options?.abortSignal,
         authMode: options?.getAuthMode?.() || options?.authMode,
+        approvalIntent: options?.approvalIntent,
         history,
         contentParts: pending.content,
         systemPromptSections,

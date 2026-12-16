@@ -10,8 +10,10 @@ void main() {
     expect(container.read(chatSwitchesProvider).enableThinking, isFalse);
     expect(container.read(chatSwitchesProvider).reasoningStrength, 'max');
     expect(container.read(chatSwitchesProvider).temperature, isNull);
+    expect(container.read(chatSwitchesProvider).reviewApprovals, isFalse);
 
     final notifier = container.read(chatSwitchesProvider.notifier);
+    notifier.setReviewApprovals(true);
     notifier.setEnableThinking(true);
     notifier.setReasoningStrength('low');
     notifier.setTemperature(3);
@@ -22,8 +24,11 @@ void main() {
 
     notifier.setReasoningStrength('unsupported');
     notifier.setTemperature(-1);
+    notifier.setBudgetLimit(1);
 
     expect(container.read(chatSwitchesProvider).reasoningStrength, 'low');
     expect(container.read(chatSwitchesProvider).temperature, 0);
+    expect(container.read(chatSwitchesProvider).reviewApprovals, isTrue);
+    expect(container.read(chatSwitchesProvider).planMode, isFalse);
   });
 }
