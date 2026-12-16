@@ -1032,10 +1032,10 @@ onUnmounted(() => {
       </Teleport>
     </div>
     <Transition name="return-bottom">
-      <button v-if="!atBottom && viewportVisible" type="button" class="return-bottom-button" :class="{ 'has-new-messages': newMessageCount > 0 }" :aria-label="newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : $t('chatUi.backToBottom')" @click="returnToBottom">
+      <UiButton variant="ghost" size="inline" v-if="!atBottom && viewportVisible" type="button" class="return-bottom-button" :class="{ 'has-new-messages': newMessageCount > 0 }" :aria-label="newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : $t('chatUi.backToBottom')" @click="returnToBottom">
         <UiIcon name="arrow-down-to-line" />
         <span class="return-bottom-label"><span aria-live="polite">{{ newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : '' }}</span></span>
-      </button>
+      </UiButton>
     </Transition>
   </div>
 </template>
@@ -1243,16 +1243,14 @@ onUnmounted(() => {
 
 @media (max-width: 860px) {
   .chat-messages {
-    padding: calc(var(--chat-header-inset, 0px) + 20px) 16px 24px;
+    padding: calc(var(--chat-header-inset, 0px) + 20px) 16px calc(var(--chat-input-card-inset, 12px) + 12px);
   }
 
   .empty-state-card {
     width: min(100%, 640px);
   }
 }
-</style>
 
-<style scoped>
 .return-bottom-button { position:absolute; bottom:calc(var(--chat-input-card-inset, 100px) + 12px); right:24px; z-index:8; display:flex; align-items:center; justify-content:center; gap:0; min-width:36px; height:36px; padding:0 9px; border:1px solid color-mix(in srgb,var(--ui-muted) 12%,transparent); border-radius:18px; background:var(--ui-surface); color:var(--ui-accent-ink); cursor:pointer; box-shadow:0 2px 8px rgb(0 0 0 / 5%); transition:padding 440ms cubic-bezier(.22,1,.36,1), background 160ms ease; }
 .return-bottom-button :deep(svg) { width:18px; height:18px; flex-shrink:0; }
 .return-bottom-label { display:grid; grid-template-columns:0fr; opacity:0; transition:grid-template-columns 440ms cubic-bezier(.22,1,.36,1), opacity 220ms ease, margin 440ms cubic-bezier(.22,1,.36,1); margin-left:0; }

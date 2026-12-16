@@ -1,6 +1,7 @@
 import { computed, reactive, ref } from 'vue'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { loadCodingState } from './coding-status-storage'
+import { clearSteeringQueue } from './steering-queue'
 import type { CodingDiffState, CodingStatus } from '../../../../shared/coding-status-types.js'
 import type {
   AgentDefinition,
@@ -133,6 +134,7 @@ export const sharedChatPanelLifecycle = {
 }
 
 export function cleanupSharedChatPanelResources (): void {
+  clearSteeringQueue()
   for (const cleanup of sharedChatPanelState.activeCleanups.values()) cleanup()
   sharedChatPanelState.activeCleanups.clear()
   sharedChatPanelState.activeStreamSessionIds.clear()

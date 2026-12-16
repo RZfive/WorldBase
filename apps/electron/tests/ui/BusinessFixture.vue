@@ -83,6 +83,7 @@ import LocalGroupSettingsDialog from '../../src/renderer/components/chat/layout/
 import OnlineGroupAddAgentDialog from '../../src/renderer/components/chat/layout/OnlineGroupAddAgentDialog.vue';
 import type { LocalAgentProfile } from '../../src/shared/local-agent-types';
 import type { AgentDefinition, AgentGroupDefinition } from '../../src/shared/agent-workspace-types';
+import { confirmSteering, finishSteering } from '../../src/renderer/components/chat/panel/steering-queue'
 import MessageList from '../../src/renderer/components/chat/messages/MessageList.vue';
 import type { ChatMessage, ChatMessageBlock } from '../../src/renderer/components/chat/types';
 import ChatInput from '../../src/renderer/components/chat/layout/ChatInput.vue';
@@ -305,6 +306,8 @@ onMounted(() => {
   Object.assign(window, {
     __businessTest: {
       updateStreamAnswer,
+      confirmClarification: (text: string) => confirmSteering('live-chat', text),
+      finishClarifications: () => finishSteering('live-chat'),
       setChatHistory: (messages: ChatMessage[]) => {
         streamMessages.value = [...messages, streamMessages.value.at(-1)!]
       },

@@ -1,15 +1,14 @@
-import { createApp, computed, defineComponent, h, ref } from 'vue'
+import { createApp, defineComponent, h, ref } from 'vue'
 import '../style.css'
 import { i18n } from './i18n'
 import ConversationSidebar from './components/chat/layout/ConversationSidebar.vue'
 import ChatHeader from './components/chat/layout/ChatHeader.vue'
 import MessageList from './components/chat/messages/MessageList.vue'
 import ChatInput from './components/chat/layout/ChatInput.vue'
-import PinnedTodoPanel from './components/chat/layout/PinnedTodoPanel.vue'
+import { acknowledgeSteering, beginSteering } from './components/chat/panel/steering-queue'
+import { useChatDock } from './components/chat/layout/useChatDock'
+import ChatAttentionPanel from './components/chat/layout/ChatAttentionPanel.vue'
 import CodingDiffTab from './components/workspace/tabs/CodingDiffTab.vue'
-import AuthPermissionPanel from './components/chat/layout/AuthPermissionPanel.vue'
-import AskUserPanel from './components/chat/layout/AskUserPanel.vue'
-import { createAttentionAccordion, type AttentionPanelId } from './components/chat/panel/attention-accordion'
 import type { ChatMessage } from './components/chat/types'
 import type { AIExecutionAuthMode } from './components/chat/panel/types'
 import type { CodingDiffState, CodingStatus } from '../shared/coding-status-types.js'
@@ -151,34 +150,39 @@ const App = defineComponent({
     // the header); default is a bound conversation (subdued agent badge).
     const isNew = params.get('new') === '1'
     const isLoading = busy || auth || codingLoading
-    // Same one-expanded-at-a-time accordion as ChatPanelContainer.
-    const pendingAttentionPanels = computed<AttentionPanelId[]>(() => {
-      const ids: AttentionPanelId[] = []
-      if (auth) ids.push('auth')
-      if (ask) ids.push('ask')
-      ids.push('todo')
-      return ids
-    })
-    const accordion = createAttentionAccordion(
-      () => pendingAttentionPanels.value,
-      () => `${auth ? 'r1' : '-'}|${ask ? 'q1' : '-'}|todo`
-    )
+    const dock = useChatDock()
+    const sudo = params.get('sudo') === '1'
+    if (params.get('queue') === '1') {
+      for (const text of ['先测长对话的滚动帧率，再对比内存占用。', '补一份窄屏测试结果。']) {
+        acknowledgeSteering(beginSteering(previewConversationId, 'preview-stream', text), true)
+      }
+    }
     return () => h('div',{class:'preview-shell'},[
       h(ConversationSidebar,{agentItems,groupItems,longTermGoalItems:goalItems,conversationItems,conversationListLoaded:true,onNewConversation:()=>{},onToggleCollapse:()=>{},onSelectConversation:()=>{},onOpenAgent:()=>{},onOpenGroup:()=>{},onOpenLongTermGoal:()=>{},onNewLongTermGoal:()=>{},onDeleteLongTermGoal:()=>{},onDeleteConversation:()=>{},onRenameConversation:()=>{}}),
       h('main',{class:'preview-chat'},[
         h(ChatHeader,{contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,showAgentSelector:isNew,availableAgents:[{id:'a1',name:'前端工程师',icon:'🤖'},{id:'a2',name:'文案作者',icon:'✍️'}],selectedAgentId:'',codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},'onUpdate:selectedAgentId':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
         h(MessageList,{messages,isLoading,filePreview:{active:false,filePath:'',lineCount:0,added:0,removed:0},assistantName:'前端工程师'}),
-        h('div',{class:'preview-dock'},[
+        h('div',{class:'preview-dock',ref:dock},[
         h('div',{class:'preview-attention'},[
-          h(PinnedTodoPanel,{items:[{id:1,title:'定位表格渲染瓶颈',status:'completed'},{id:2,title:'实现虚拟滚动窗口',status:'in-progress'},{id:3,title:'补充性能回归数据',status:'not-started'}],isLoading:true,expanded:accordion.expandedPanel.value==='todo',onToggle:()=>accordion.togglePanel('todo')}),
-          ...(auth ? [h(AuthPermissionPanel,{request:{requestId:'r1',title:'运行命令',detail:'local_run_command · 只读'},pendingCount:1,expanded:accordion.expandedPanel.value==='auth',onToggle:()=>accordion.togglePanel('auth'),onRespond:()=>{}})] : []),
-          ...(ask ? [h(AskUserPanel,{requests:[{requestId:'q1',questions:[
-            {id:'q-1',question:'接下来您想对壁纸项目做什么?',options:['继续完善 PPT','做一个壁纸展示网站','暂时不需要']},
-            {id:'q-2',question:'您更偏好哪种壁纸风格作为主打方向?',options:['偏简约清新风','偏国潮/插画风']},
-            {id:'q-3',question:'下个月的更新频率?',options:['每周一次','每月一次','不定期']}
-          ]}],expanded:accordion.expandedPanel.value==='ask',onToggle:()=>accordion.togglePanel('ask'),onSubmit:()=>{},onCancel:()=>{}})] : [])
+          h(ChatAttentionPanel, {
+            authRequest: auth ? { requestId: 'r1', title: '运行命令', detail: 'pnpm run test:ui', reviewStatus: 'manual' } : null,
+            authCount: 2,
+            sudoRequest: sudo ? { requestId: 's1', command: '查看系统诊断信息' } : null,
+            items: [
+              { id: 1, title: '定位表格渲染瓶颈', status: 'completed' },
+              { id: 2, title: '实现虚拟滚动窗口', status: 'in-progress' },
+              { id: 3, title: '补充性能回归数据', status: 'not-started' }
+            ],
+            requests: ask ? [{ requestId: 'q1', questions: [
+              { id: 'q-1', question: '优先优化哪部分内容？', options: ['长对话滚动', '图表加载', '代码块高亮'] },
+              { id: 'q-2', question: '希望在哪种设备上测试？', options: ['桌面端', '移动端'] },
+              { id: 'q-3', question: '测试时使用哪种主题？', options: ['跟随系统', '深色', '浅色'] }
+            ] }] : [],
+            isLoading: true, onSubmit: () => {}, onCancel: () => {}
+          })
         ]),
         h(ChatInput,{
+          conversationId: previewConversationId,
           modelValue:text.value,'onUpdate:modelValue':(v:string)=>text.value=v,isLoading,pendingAuthCount:auth?1:0,pendingImages:[],pendingFiles:[],isUploadingFiles:false,uploadFeedback:'',workspaceVisible:false,
           authMode:authMode.value, 'onUpdate:auth-mode':(mode:AIExecutionAuthMode)=>authMode.value=mode,
           computerUseEnabled:false,computerUsePermissionGranted:true,availableSkills:[{id:'s1',name:'网页开发'},{id:'s2',name:'代码审查'}],activeSkillIds:new Set(['s1']),showSkillPicker:false,isGroupConversation:false,onSend:()=>{},onStop:()=>{},onAddAttachments:()=>{},onRemoveImage:()=>{},onRemoveFile:()=>{},onToggleWorkspace:()=>{},onToggleComputerUse:()=>{},onToggleSkillPicker:()=>{},onSelectAllSkills:()=>{},onClearSkills:()=>{},onToggleSkill:()=>{}
@@ -199,5 +203,5 @@ const App = defineComponent({
 const app=createApp(App); app.use(i18n); app.mount('#app')
 
 const style=document.createElement('style'); style.textContent=`
-html,body,#app{height:100%;overflow:hidden}.preview-shell{display:flex;height:100%;background:var(--app-main-surface)}.preview-shell>.conv-sidebar{width:224px;flex:0 0 224px}.preview-chat{--chat-message-gutter:clamp(24px,4vw,64px);--chat-message-track-max:980px;--chat-user-message-max:680px;--chat-user-bubble-max:540px;--chat-event-card-max:100%;--chat-input-gutter:16px;position:relative;display:flex;flex:1;min-width:640px;min-height:0;flex-direction:column;overflow:hidden;background:var(--app-chat-canvas)}.preview-dock{position:absolute;left:0;right:0;bottom:0;z-index:7;display:flex;flex-direction:column;width:100%;pointer-events:none}.preview-attention{position:relative;width:calc(100% - 32px);overflow:visible;margin:0 auto 8px;padding:0;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}.preview-attention>*{flex:0 0 auto;width:100%;pointer-events:auto}.preview-workspace{display:flex;flex:0 0 min(460px,42vw);min-width:0;flex-direction:column;border-left:1px solid var(--app-border);background:var(--app-panel)}.preview-workspace-tabs{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--app-border)}.preview-workspace-tabs button{appearance:none;border:1px solid var(--app-border);border-radius:999px; corner-shape: round;background:var(--app-panel-muted);color:var(--app-text-muted);padding:3px 9px;font:inherit;font-size:.7rem;cursor:pointer}.preview-workspace-tabs button.active{border-color:var(--app-accent);color:var(--app-accent)}.preview-workspace-tabs button:focus-visible{outline:2px solid var(--app-accent);outline-offset:1px}.preview-workspace-body{flex:1;min-width:0;min-height:0;overflow:hidden}
+html,body,#app{height:100%;overflow:hidden}.preview-shell{display:flex;height:100%;background:var(--app-main-surface)}.preview-shell>.conv-sidebar{width:224px;flex:0 0 224px}.preview-chat{--chat-message-gutter:clamp(24px,4vw,64px);--chat-message-track-max:980px;--chat-user-message-max:680px;--chat-user-bubble-max:540px;--chat-event-card-max:100%;--chat-input-gutter:16px;position:relative;display:flex;flex:1;min-width:640px;min-height:0;flex-direction:column;overflow:hidden;background:var(--app-chat-canvas)}.preview-dock{position:absolute;left:0;right:0;bottom:0;z-index:9;display:flex;flex-direction:column;width:100%;pointer-events:none}.preview-attention{position:relative;width:calc(100% - 32px);overflow:visible;margin:0 auto 8px;padding:0;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none}.preview-attention>*{flex:0 0 auto}.preview-dock>.chat-input{pointer-events:auto}.preview-workspace{display:flex;flex:0 0 min(460px,42vw);min-width:0;flex-direction:column;border-left:1px solid var(--app-border);background:var(--app-panel)}.preview-workspace-tabs{display:flex;gap:6px;padding:8px 10px;border-bottom:1px solid var(--app-border)}.preview-workspace-tabs button{appearance:none;border:1px solid var(--app-border);border-radius:999px; corner-shape: round;background:var(--app-panel-muted);color:var(--app-text-muted);padding:3px 9px;font:inherit;font-size:.7rem;cursor:pointer}.preview-workspace-tabs button.active{border-color:var(--app-accent);color:var(--app-accent)}.preview-workspace-tabs button:focus-visible{outline:2px solid var(--app-accent);outline-offset:1px}.preview-workspace-body{flex:1;min-width:0;min-height:0;overflow:hidden}
 `; document.head.appendChild(style)

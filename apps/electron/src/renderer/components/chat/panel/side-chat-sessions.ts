@@ -6,6 +6,7 @@ import { createChatAuthorizationState } from './authorization-state'
 import { createChatMessageBranching } from './message-branching'
 import { createChatMessageSender, releaseDraftQuotes, type ChatMessageSenderOptions } from './message-sender'
 import { sharedChatPanelState as shared } from './shared-state'
+import { clearConversationSteering } from './steering-queue'
 import type { AIExecutionAuthMode, ChatMessage, PendingAttachment, PendingImage } from './types'
 
 interface SideChatHost {
@@ -55,6 +56,7 @@ export function disposeSideChat (tabId: string): void {
   const state = sessions.get(tabId)
   if (!state) return
   sessions.delete(tabId)
+  clearConversationSteering(tabId)
   // Revoke ownership synchronously, including pending attachment/preflight
   // reads. Never let a late event or stop acknowledgement recreate the tab.
   const sessionId = shared.activeStreamSessionIds.get(tabId)

@@ -6,6 +6,7 @@ import { ensureMessageIds } from './message-branching'
 import { rawOnlineGroupId } from './online-group-catalog'
 import { getPinnedAgentConversation, getPinnedGroupConversation } from './provider-utils'
 import { DEFAULT_REASONING_STRENGTH } from './shared-state'
+import { clearConversationSteering } from './steering-queue'
 import {
   activateWorkspaceTab,
   applyFolderWorkspaceState,
@@ -451,6 +452,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       else resetCurrentRoomMessages()
     }
     for (const id of ids) {
+      clearConversationSteering(id)
       recentRooms.delete(id)
       discardSideChatTabs(parkedViews.get(id)?.sideChats)
       parkedViews.delete(id)
@@ -466,6 +468,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     const isRoom = Boolean(conversations.value.find(conversation => conversation.id === conversationId)?.groupId ||
       (currentConversationId.value === conversationId && selectedGroupId.value))
     if (!await deleteSavedConversation(conversationId, source)) return false
+    clearConversationSteering(conversationId)
     recentRooms.delete(conversationId)
     if (!isRoom) conversationTargets.delete(conversationId)
     backgroundStreamMessages.delete(conversationId)

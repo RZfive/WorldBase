@@ -1,0 +1,217 @@
+<script setup lang="ts">
+import AskUserPanel, { type AskUserPanelRequest } from './AskUserPanel.vue'
+import PinnedTodoPanel from './PinnedTodoPanel.vue'
+import AuthPermissionPanel from './AuthPermissionPanel.vue'
+import SudoPasswordPanel from './SudoPasswordPanel.vue'
+import { createAttentionAccordion, type AttentionPanelId } from '../panel/attention-accordion'
+import type { AskUserAnswerPayload, AuthRequestPayload, SudoPasswordRequestPayload, TodoItem } from '../panel/types'
+
+const props = defineProps<{
+  authRequest?: AuthRequestPayload | null
+  authCount?: number
+  sudoRequest?: SudoPasswordRequestPayload | null
+  sudoCount?: number
+  requests: AskUserPanelRequest[]
+  items: TodoItem[]
+  isLoading: boolean
+}>()
+
+const emit = defineEmits<{
+  respondAuth: [requestId: string, approved: boolean]
+  respondSudoPassword: [requestId: string, password: string | null]
+  submit: [requestId: string, answers: AskUserAnswerPayload[]]
+  cancel: [requestId: string]
+}>()
+
+const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
+  const ids: AttentionPanelId[] = []
+  if (props.authRequest) ids.push('auth')
+  if (props.sudoRequest) ids.push('sudo')
+  if (props.requests.length) ids.push('ask')
+  if (props.items.length) ids.push('todo')
+  return ids
+}, () => JSON.stringify([
+  props.authRequest?.requestId, props.authRequest?.reviewStatus, props.sudoRequest?.requestId,
+  props.requests.map(request => request.requestId), Boolean(props.items.length)
+]))
+</script>
+
+<template>
+  <!-- The controls stay mounted when switching details so a new approval
+       or a manual review handoff never discards an unfinished answer. -->
+  <div v-if="authRequest || sudoRequest || requests.length || items.length" class="task-panel">
+    <AuthPermissionPanel
+      v-if="authRequest"
+      :request="authRequest"
+      :pending-count="authCount ?? 1"
+      :expanded="expandedPanel === 'auth'"
+      @toggle="togglePanel('auth')"
+      @respond="(id, approved) => emit('respondAuth', id, approved)"
+    />
+    <SudoPasswordPanel
+      v-if="sudoRequest"
+      :request="sudoRequest"
+      :pending-count="sudoCount ?? 1"
+      :expanded="expandedPanel === 'sudo'"
+      @toggle="togglePanel('sudo')"
+      @respond="(id, password) => emit('respondSudoPassword', id, password)"
+    />
+    <AskUserPanel
+      v-if="requests.length"
+      :requests="requests"
+      :expanded="expandedPanel === 'ask'"
+      @toggle="togglePanel('ask')"
+      @submit="(id, answers) => emit('submit', id, answers)"
+      @cancel="id => emit('cancel', id)"
+    />
+    <PinnedTodoPanel
+      v-if="items.length"
+      :items="items"
+      :is-loading="isLoading"
+      :expanded="expandedPanel === 'todo'"
+      @toggle="togglePanel('todo')"
+    />
+  </div>
+</template>
+
+<style scoped>
+@reference '../../../../tailwind.css';
+
+.task-panel {
+  --strip-height: 40px;
+  --separator: color-mix(in srgb, var(--ui-check-border) 16%, transparent);
+  container: task / inline-size;
+  width: min(100%, 560px, var(--chat-message-track-max, 980px));
+  min-width: 0;
+  margin-inline: auto;
+  display: grid;
+  /* Unused auto tracks collapse to zero. The highest priority request
+     keeps its label while all secondary controls share the same row. */
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  grid-template-rows: auto var(--strip-height);
+  overflow: hidden;
+  pointer-events: auto;
+  border-radius: var(--ui-radius-card);
+  background: var(--ui-composer);
+  box-shadow: inset 0 0 0 1px var(--separator), 0 3px 12px rgb(0 0 0 / 7%);
+}
+
+.task-panel :deep(.task-strip) {
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 13px;
+  gap: 9px;
+  border-radius: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  @apply text-ui-caption text-muted-foreground;
+}
+
+.task-panel :deep(.task-strip:hover),
+.task-panel :deep(.task-strip[aria-expanded=true]) {
+  background: color-mix(in srgb, var(--ui-accent-ink) 8%, transparent);
+  color: var(--ui-accent-ink);
+}
+
+.task-panel :deep(.task-strip:focus-visible) {
+  outline: 2px solid var(--ui-accent-ink);
+  outline-offset: -3px;
+  border-radius: var(--ui-radius-card);
+}
+
+.task-panel :deep(.strip-title) {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--app-text-strong);
+}
+
+.task-panel :deep(.strip-chevron) {
+  transition: transform 180ms ease;
+}
+
+.task-panel :deep([aria-expanded=true] .strip-chevron) {
+  transform: rotate(180deg);
+}
+
+.task-panel :deep(section:not(:first-child) .task-strip) {
+  position: relative;
+  gap: 7px;
+}
+
+.task-panel :deep(section:not(:first-child) .task-strip)::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  height: 18px;
+  border-left: 1px solid var(--separator);
+}
+
+.task-panel :deep(section:not(:first-child) .task-strip[aria-expanded=true]) {
+  box-shadow: inset 0 2px var(--ui-accent-ink);
+}
+
+.task-panel :deep(section:not(:first-child) .strip-chevron),
+.task-panel :deep(section:not(:first-child) .strip-title),
+.task-panel :deep(section:not(:first-child) .todo-strip-status) {
+  display: none;
+}
+
+@container task (max-width: 460px) {
+  .task-panel :deep(section:not(:first-child) .task-strip) { padding: 0 9px; gap: 5px; }
+  .task-panel :deep(section:first-child .task-strip) { padding: 0 10px; gap: 6px; }
+}
+
+.task-panel :deep(.task-detail) {
+  grid-area: 1 / 1 / 2 / -1;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--chat-detail-limit, none);
+  min-width: 0;
+  border-bottom: 1px solid var(--separator);
+}
+
+/* Reveal from the fixed control row. Only one detail contributes to layout,
+   even while Vue is finishing the previous detail's leave transition. */
+.task-panel:has(.task-strip[aria-expanded=true]) :deep(.task-expand-leave-active) {
+  display: none;
+}
+
+.task-panel :deep(.task-expand-leave-active) {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .task-panel :deep(.task-expand-enter-active),
+  .task-panel :deep(.task-expand-leave-active) {
+    transition: opacity 160ms ease, transform 160ms ease;
+  }
+
+  .task-panel :deep(.task-expand-enter-from),
+  .task-panel :deep(.task-expand-leave-to) {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  .task-panel:has(.task-expand-enter-active):not(:has(.task-expand-leave-active)) {
+    animation: reveal 160ms ease-out;
+  }
+
+  .task-panel:not(:has(.task-strip[aria-expanded=true])):has(.task-expand-leave-active) {
+    animation: reveal 160ms ease-in reverse both;
+  }
+}
+
+@keyframes reveal {
+  from { clip-path: inset(calc(100% - var(--strip-height)) 0 0 round var(--ui-radius-card)); }
+  to { clip-path: inset(0 round var(--ui-radius-card)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-panel :deep(.strip-chevron) { transition: none; }
+}
+</style>

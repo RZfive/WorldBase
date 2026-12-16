@@ -34,13 +34,10 @@ import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
 import { openWorkspaceFileKey, workspaceFilePath } from '../../workspace/workspace-file'
-import PinnedTodoPanel from '../layout/PinnedTodoPanel.vue'
-import AskUserPanel from '../layout/AskUserPanel.vue'
-import AuthPermissionPanel from '../layout/AuthPermissionPanel.vue'
-import SudoPasswordPanel from '../layout/SudoPasswordPanel.vue'
+import { useChatDock } from '../layout/useChatDock'
+import ChatAttentionPanel from '../layout/ChatAttentionPanel.vue'
 import LongTermGoalPanel from '../layout/LongTermGoalPanel.vue'
 import { useChatPanel } from './useChatPanel'
-import { createAttentionAccordion, type AttentionPanelId } from './attention-accordion'
 import {
   dailySuggestionSnapshot,
   dismissDailySuggestion,
@@ -725,6 +722,7 @@ const workspaceDefinition = computed(() => {
 const workspaceLayout = computed(() => workspaceWidths(
   workspaceStore.width.value, chatPanelWidth.value, workspaceDefinition.value
 ))
+const chatDock = useChatDock()
 let chatPanelObserver: ResizeObserver | null = null
 watch(chatPanelRef, (element) => {
   chatPanelObserver?.disconnect()
@@ -773,33 +771,6 @@ onMounted(() => {
     planModeActive.value = active
   }) ?? null
 })
-
-// Attention-zone accordion: instead of stacking every pending capsule
-// expanded — which pushed the pile arbitrarily far up the message list —
-// exactly one panel shows its detail (highest-priority actionable request
-// by default, or the one the user picked on its strip) and the rest stay
-// collapsed. Any new request id surfaces again by clearing the pick.
-const pendingAttentionPanels = computed<AttentionPanelId[]>(() => {
-  const ids: AttentionPanelId[] = []
-  if (currentPendingAuthRequest.value) ids.push('auth')
-  if (currentSudoPasswordRequest.value) ids.push('sudo')
-  if (currentAskUserRequests.value.length > 0) ids.push('ask')
-  if (activeTodoItems.value.length > 0) ids.push('todo')
-  return ids
-})
-const attentionSignature = computed(() => [
-  currentPendingAuthRequest.value?.requestId ?? '-',
-  currentSudoPasswordRequest.value?.requestId ?? '-',
-  currentAskUserRequests.value.map(request => request.requestId).join(',') || '-',
-  activeTodoItems.value.length > 0 ? 'todo' : '-'
-].join('|'))
-const { expandedPanel: expandedAttentionPanel, togglePanel: toggleAttentionPanel } =
-  createAttentionAccordion(
-    () => pendingAttentionPanels.value,
-    () => attentionSignature.value
-  )
-
-
 
 onBeforeUnmount(() => {
   chatPanelObserver?.disconnect()
@@ -2585,27 +2556,16 @@ watch(
         >
           <template #attention>
             <div v-if="currentPendingAuthRequest || currentSudoPasswordRequest || currentAskUserRequests.length" class="chat-attention-zone" aria-live="polite">
-              <AuthPermissionPanel
-                v-if="currentPendingAuthRequest"
-                :request="currentPendingAuthRequest"
-                :pending-count="currentPendingAuthCount"
-                :expanded="expandedAttentionPanel === 'auth'"
-                @toggle="toggleAttentionPanel('auth')"
-                @respond="respondToAuthRequest"
-              />
-              <SudoPasswordPanel
-                v-if="currentSudoPasswordRequest"
-                :request="currentSudoPasswordRequest"
-                :pending-count="currentPendingSudoPasswordCount"
-                :expanded="expandedAttentionPanel === 'sudo'"
-                @toggle="toggleAttentionPanel('sudo')"
-                @respond="respondToSudoPasswordRequest"
-              />
-              <AskUserPanel
-                v-if="currentAskUserRequests.length"
+              <ChatAttentionPanel
+                :auth-request="currentPendingAuthRequest"
+                :auth-count="currentPendingAuthCount"
+                :sudo-request="currentSudoPasswordRequest"
+                :sudo-count="currentPendingSudoPasswordCount"
+                @respond-auth="respondToAuthRequest"
+                @respond-sudo-password="respondToSudoPasswordRequest"
                 :requests="currentAskUserRequests"
-                :expanded="expandedAttentionPanel === 'ask'"
-                @toggle="toggleAttentionPanel('ask')"
+                :items="[]"
+                :is-loading="isLoading"
                 @submit="respondToAskUserRequest"
                 @cancel="(requestId) => respondToAskUserRequest(requestId, null)"
               />
@@ -2671,44 +2631,22 @@ watch(
             </template>
           </MessageList>
 
-          <div class="chat-bottom-dock" :inert="!conversationReady">
+          <div ref="chatDock" class="chat-bottom-dock" :inert="!conversationReady">
             <div class="chat-attention-zone" aria-live="polite">
-            <!-- design v1.7 stacking priority: auth > ask > todo (auth on top). -->
-            <AuthPermissionPanel
-              v-if="currentPendingAuthRequest"
-              :request="currentPendingAuthRequest"
-              :pending-count="currentPendingAuthCount"
-              :expanded="expandedAttentionPanel === 'auth'"
-              @toggle="toggleAttentionPanel('auth')"
-              @respond="respondToAuthRequest"
-            />
-
-            <SudoPasswordPanel
-              v-if="currentSudoPasswordRequest"
-              :request="currentSudoPasswordRequest"
-              :pending-count="currentPendingSudoPasswordCount"
-              :expanded="expandedAttentionPanel === 'sudo'"
-              @toggle="toggleAttentionPanel('sudo')"
-              @respond="respondToSudoPasswordRequest"
-            />
-
-            <AskUserPanel
-              v-if="currentAskUserRequests.length > 0"
-              :requests="currentAskUserRequests"
-              :expanded="expandedAttentionPanel === 'ask'"
-              @toggle="toggleAttentionPanel('ask')"
-              @submit="(requestId, answers) => respondToAskUserRequest(requestId, answers)"
-              @cancel="(requestId) => respondToAskUserRequest(requestId, null)"
-            />
-
-            <PinnedTodoPanel
-              v-if="activeTodoItems.length > 0"
-              :items="activeTodoItems"
-              :is-loading="isLoading"
-              :expanded="expandedAttentionPanel === 'todo'"
-              @toggle="toggleAttentionPanel('todo')"
-            />
-          </div>
+              <ChatAttentionPanel
+                :auth-request="currentPendingAuthRequest"
+                :auth-count="currentPendingAuthCount"
+                :sudo-request="currentSudoPasswordRequest"
+                :sudo-count="currentPendingSudoPasswordCount"
+                @respond-auth="respondToAuthRequest"
+                @respond-sudo-password="respondToSudoPasswordRequest"
+                :requests="currentAskUserRequests"
+                :items="activeTodoItems"
+                :is-loading="isLoading"
+                @submit="respondToAskUserRequest"
+                @cancel="id => respondToAskUserRequest(id, null)"
+              />
+            </div>
 
           <div v-if="backgroundComputerUseId && (!workspaceVisible || backgroundComputerUseId !== workspaceStore.activeTabId.value)" class="computer-use-background" role="status">
             <span>{{ t('computerPermissions.background') }}</span>
@@ -3386,7 +3324,7 @@ watch(
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 7;
+  z-index: 9;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -3394,7 +3332,7 @@ watch(
   pointer-events: none;
 }
 
-.chat-bottom-dock > * {
+.chat-bottom-dock > :not(.chat-attention-zone) {
   pointer-events: auto;
 }
 
@@ -3411,15 +3349,6 @@ watch(
 .computer-use-background span { flex: 1; color: var(--ui-accent-ink); }
 
 .chat-attention-zone {
-  /*
-   * Attention panels used to be absolutely positioned above the composer.
-   * That made their measured height and the scroll viewport disagree: a
-   * streaming reflow could put message text behind the panels or the input.
-   * Keep the zone in normal flow so an expanded request always consumes real
-   * vertical space.
-   */
-  /* The dock floats over the message list. Its changing height must not
-     alter the message list's stable bottom inset. */
   position: relative;
   width: calc(100% - (var(--chat-input-gutter, 16px) * 2));
   /* Each attention card owns its scroll viewport. The zone itself must not
@@ -3434,10 +3363,10 @@ watch(
   pointer-events: none;
 }
 
+.chat-attention-zone:empty { display: none; }
+
 .chat-attention-zone > * {
   flex: 0 0 auto;
-  width: 100%;
-  pointer-events: auto;
 }
 
 .conversation-detail-state {

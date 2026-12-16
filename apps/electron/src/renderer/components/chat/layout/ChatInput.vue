@@ -19,6 +19,8 @@ import { findGroupMentionQuery, normalizeMentionToken } from '../../../../shared
 import { copyTextToClipboard } from '../export-utils'
 import ImageLightbox from '../media/ImageLightbox.vue'
 import EmojiPicker from './EmojiPicker.vue'
+import SteeringQueue from './SteeringQueue.vue'
+import { acknowledgeSteering, beginSteering, dismissSteering, steeringItems, type SteeringEntry } from '../panel/steering-queue'
 import { removeSelectionQuote, SELECTION_QUOTE_TAG_PATTERN } from '../panel/selection-quote-state'
 import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
 import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, PendingAttachment } from '../panel/types'
@@ -175,12 +177,12 @@ defineExpose({ insertMention, focus: handleFocusComposerRequest })
 const composerState = computed(() => composerExpanded.value ? hasMultilineDraft.value ? 'multiline' : 'focused' : 'compact')
 
 function handleComposerFocusIn(event: FocusEvent) {
-  if (!(event.target as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar')) composerFocused.value = true
+  if (!(event.target as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar, .steering-queue')) composerFocused.value = true
 }
 
 function handleComposerFocusOut(event: FocusEvent) {
   if (!composerRootRef.value?.contains(event.relatedTarget as Node | null)
-    || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar')) composerFocused.value = false
+    || (event.relatedTarget as HTMLElement | null)?.closest('.composer-stop, .project-tag-bar, .steering-queue')) composerFocused.value = false
 }
 
 function handleToolbarPointerDown(event: PointerEvent) {
@@ -254,9 +256,9 @@ const activeMentionIndex = ref(0)
 const mentionListId = useId()
 let mentionRefreshFrame = 0
 const pendingSelection = ref<{ start: number; end: number } | null>(null)
-const injectFeedback = ref<'idle' | 'sent' | 'failed'>('idle')
-const isInjecting = ref(false)
-let injectFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+const steeringSessionId = computed(() => props.isGroupConversation ? props.activeGroupSessionId : props.activeStreamSessionId)
+const queuedClarifications = computed(() => steeringItems(props.conversationId, steeringSessionId.value))
+const isInjecting = computed(() => queuedClarifications.value.some(entry => entry.status === 'submitting'))
 const canSteer = computed(() => Boolean(props.isLoading && props.activeStreamSessionId &&
   !props.isGroupConversation && !props.onlineGroupMode && window.electronAPI?.steerChatStream))
 const canInject = computed(() => canSteer.value || Boolean(props.isGroupConversation && props.selectedGroupId && props.activeGroupSessionId && props.isLoading))
@@ -264,8 +266,6 @@ watch([() => props.conversationId, () => props.selectedGroupId, isGroupChat], ()
   emojiPickerOpen.value = false
   authPickerOpen.value = false
   setSkillPickerOpen(false)
-  clearInjectFeedbackTimer()
-  injectFeedback.value = 'idle'
 })
 const messagePlaceholder = computed(() => {
   if (canSteer.value) return t('chatUi.steerPlaceholder')
@@ -441,57 +441,42 @@ const primaryActionLabel = computed(() => t(props.isLoading
   : props.isSending ? 'onlineGroups.sending'
   : props.isUploadingFiles ? 'chatUi.processingFiles' : 'chatUi.send'))
 
-function clearInjectFeedbackTimer (): void {
-  if (injectFeedbackTimer !== null) {
-    clearTimeout(injectFeedbackTimer)
-    injectFeedbackTimer = null
+function restoreSteering (entry: SteeringEntry) {
+  if (entry.status !== 'failed') return
+  const text = plainDraftText.value
+  if (text.trim() !== entry.content) {
+    emit('update:modelValue', buildTaggedDraftValue([text, entry.content].filter(Boolean).join('\n')))
   }
-}
-
-function scheduleInjectFeedbackReset (delay: number): void {
-  clearInjectFeedbackTimer()
-  injectFeedbackTimer = setTimeout(() => {
-    injectFeedback.value = 'idle'
-    injectFeedbackTimer = null
-  }, delay)
+  dismissSteering(entry)
+  void nextTick(handleFocusComposerRequest)
 }
 
 async function submitInjection (): Promise<void> {
   if (isInjecting.value) return
   const conversationId = props.conversationId
   const groupId = props.selectedGroupId
-  const steer = canSteer.value
-  const sessionId = steer ? props.activeStreamSessionId : props.activeGroupSessionId
+  const sessionId = steeringSessionId.value
   const draft = props.modelValue
   const content = plainDraftText.value.trim()
   if (!sessionId || !content || !window.electronAPI) return
-  const stillCurrent = () => {
-    const current = steer ? props.activeStreamSessionId : props.activeGroupSessionId
-    return props.conversationId === conversationId && groupId === props.selectedGroupId && (!current || current === sessionId)
-  }
-  isInjecting.value = true
-  clearInjectFeedbackTimer()
-  injectFeedback.value = 'idle'
+
+  // Register before IPC. Delivery on the event stream may precede its reply.
+  const retry = queuedClarifications.value.find(item => item.status === 'failed' && item.content === content)
+  if (retry) dismissSteering(retry)
+  const entry = beginSteering(conversationId, sessionId, content)
+  let accepted = false
   try {
-    const sent = steer
-      ? (await window.electronAPI.steerChatStream(sessionId, content))?.queued
-      : groupId && (await window.electronAPI.injectGroupClarification(sessionId, groupId, content))?.injected
-    if (!stillCurrent()) return
-    if (sent) {
-      injectFeedback.value = 'sent'
-      if (props.modelValue === draft) emit('update:modelValue', buildTaggedDraftValue(''))
-      scheduleInjectFeedbackReset(2500)
-    } else {
-      injectFeedback.value = 'failed'
-      scheduleInjectFeedbackReset(3500)
-    }
+    accepted = canSteer.value
+      ? Boolean((await window.electronAPI.steerChatStream(sessionId, content))?.queued)
+      : Boolean(groupId && (await window.electronAPI.injectGroupClarification(sessionId, groupId, content))?.injected)
   } catch {
-    if (stillCurrent()) {
-      injectFeedback.value = 'failed'
-      scheduleInjectFeedbackReset(3500)
-    }
-  } finally {
-    isInjecting.value = false
+    // Keep the original draft and a recoverable row on transport failure.
+  }
+  acknowledgeSteering(entry, accepted)
+  const current = steeringSessionId.value
+  if (accepted && props.conversationId === conversationId && props.selectedGroupId === groupId
+    && (!current || current === sessionId) && props.modelValue === draft) {
+    emit('update:modelValue', buildTaggedDraftValue(''))
   }
 }
 
@@ -1053,7 +1038,6 @@ onUnmounted(() => {
   if (mentionRefreshFrame) window.cancelAnimationFrame(mentionRefreshFrame)
   window.removeEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
   hideInputContextMenu()
-  clearInjectFeedbackTimer()
 })
 </script>
 
@@ -1093,6 +1077,12 @@ onUnmounted(() => {
       @dragleave="handleDragLeave"
       @drop="handleDrop"
     >
+      <SteeringQueue
+        v-if="queuedClarifications.length"
+        :key="conversationId || steeringSessionId"
+        :items="queuedClarifications"
+        @restore="restoreSteering"
+      />
       <!-- Image preview inside input -->
       <div v-if="props.pendingFiles.length > 0" class="file-preview-bar">
         <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
@@ -1353,9 +1343,6 @@ onUnmounted(() => {
         </UiButton>
       </div></UiFloatingSurface>
     </Teleport>
-    <div v-if="injectFeedback !== 'idle'" class="upload-feedback" :class="{ 'room-inject-sent': injectFeedback === 'sent' }" role="status">
-      {{ $t(injectFeedback === 'sent' ? 'chatUi.groupInjectSent' : 'chatUi.groupInjectFailed') }}
-    </div>
     <div v-if="props.uploadFeedback" class="upload-feedback" role="status">{{ props.uploadFeedback }}</div>
     <Teleport to="body">
       <ImageLightbox
@@ -1698,7 +1685,6 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 
-.upload-feedback.room-inject-sent { @apply text-(--app-success); }
 
 .composer-reply-preview { height: 44px; margin: 8px 8px 0; box-sizing: border-box; }
 .composer-reply-preview > div {display:flex;flex:1;min-width:0;flex-direction:column;font-size:12px;}

@@ -563,6 +563,88 @@ try {
   await waitFor(`!${codingPopover}`);
   console.log('Coding progress: panel and actions stay within the chat column while resizing');
 
+  await call('Page.navigate', { url: `http://127.0.0.1:${port}/preview-chat.html?busy=1&ask=1` });
+  await waitFor("document.querySelector('.task-panel .ask-strip[aria-expanded=true]') && document.querySelector('.task-panel .todo-strip[aria-expanded=false]') && document.querySelectorAll('.task-panel .ask-custom-input').length === 3");
+  assert.equal(await evaluate("document.querySelectorAll('.task-panel').length"), 1);
+  const checkTaskLayout = async (narrow) => {
+    const layout = await evaluate(`(() => {
+      const panel = document.querySelector('.task-panel');
+      const card = panel.getBoundingClientRect();
+      const ask = panel.querySelector('.ask-strip').getBoundingClientRect();
+      const todo = panel.querySelector('.todo-strip').getBoundingClientRect();
+      const chat = document.querySelector('.preview-chat').getBoundingClientRect();
+      const composer = document.querySelector('.composer-stage').getBoundingClientRect();
+      const pixel = document.createElement('canvas').getContext('2d');
+      pixel.fillStyle = getComputedStyle(panel).backgroundColor;
+      pixel.fillRect(0, 0, 1, 1);
+      return {
+        opaque: pixel.getImageData(0, 0, 1, 1).data[3] === 255,
+        oneRow: ask.width > 0 && todo.width > 0 && Math.abs(ask.top - todo.top) < 1 &&
+          Math.abs(ask.bottom - todo.bottom) < 1 && (ask.right <= todo.left || todo.right <= ask.left),
+        fits: card.left >= chat.left && card.right <= chat.right && panel.scrollWidth <= panel.clientWidth + 1,
+        aligned: Math.abs(card.left - composer.left) < 1 && Math.abs(card.right - composer.right) < 1,
+      };
+    })()`);
+    assert.deepEqual(layout, { opaque: true, oneRow: true, fits: true, aligned: true },
+      `questions and progress share an opaque row aligned with the composer in ${narrow ? 'a 360px' : 'a wide'} chat`);
+  };
+  await checkTaskLayout(false);
+
+  // Answer different questions so the custom answer does not replace the option.
+  const firstOption = "document.querySelector('.task-panel .ask-option')";
+  const secondInput = "document.querySelectorAll('.task-panel .ask-custom-input')[1]";
+  await clickElement(firstOption);
+  await waitFor(`${firstOption}.classList.contains('active')`);
+  await clickElement(secondInput);
+  await waitFor(`document.activeElement === ${secondInput}`);
+  await call('Input.insertText', { text: '保留这份草稿' });
+  await waitFor(`${secondInput}.value === '保留这份草稿'`);
+
+  const toggleTaskDetail = async (strip, expanded) => {
+    await clickElement(`document.querySelector('.task-panel .${strip}-strip')`, false);
+    await waitFor(`document.querySelector('.task-panel .ask-strip[aria-expanded=${expanded === 'ask'}]') &&
+      document.querySelector('.task-panel .todo-strip[aria-expanded=${expanded === 'todo'}]')`);
+    const visibleDetails = `[...document.querySelectorAll('.task-panel .task-detail')]
+      .filter(e => e.offsetHeight > 0).map(e => e.closest('section').classList[0].split('-')[0])`;
+    // Inspect layout before the exiting detail has finished its transition.
+    if (expanded) assert.deepEqual(await evaluate(visibleDetails), [expanded], 'switching never stacks two details');
+    await waitFor("!document.querySelector('.task-panel .task-expand-enter-active, .task-panel .task-expand-leave-active')");
+    assert.deepEqual(await evaluate(visibleDetails), expanded ? [expanded] : []);
+    if (!expanded) assert.ok(await evaluate("Math.abs(document.querySelector('.task-panel').offsetHeight - document.querySelector('.task-panel .ask-strip').offsetHeight) <= 1"), 'collapse leaves only the controls');
+  };
+  await toggleTaskDetail('todo', 'todo');
+  await toggleTaskDetail('ask', 'ask');
+  await toggleTaskDetail('ask', null);
+  await toggleTaskDetail('ask', 'ask');
+  assert.ok(await evaluate(`${firstOption}.classList.contains('active') && ${secondInput}.value === '保留这份草稿'`),
+    'switching and collapsing preserve the selected option and the other question’s draft');
+
+  await evaluate("Object.assign(document.querySelector('.preview-chat').style, { minWidth: '0', flex: '0 0 360px' })");
+  await waitFor("document.querySelector('.preview-chat').clientWidth === 360 && !document.querySelector('.composer-stage').getAnimations().length");
+  await checkTaskLayout(true);
+  assert.ok(await evaluate(`(() => {
+    const scroll = document.querySelector('.task-panel .ask-scroll');
+    scroll.scrollTop = scroll.scrollHeight;
+    return ['auto', 'scroll'].includes(getComputedStyle(scroll).overflowY) && scroll.scrollTop > 0;
+  })()`), 'all questions are reachable by scrolling inside the narrow panel');
+  await call('Page.navigate', { url: 'http://127.0.0.1:' + port + '/preview-chat.html?busy=1&auth=1&sudo=1&ask=1' });
+  await waitFor("document.querySelector('.auth-strip[aria-expanded=true]') && document.querySelector('.auth-btn.allow')");
+  await evaluate("Object.assign(document.querySelector('.preview-chat').style, { minWidth: '0', flex: '0 0 360px' })");
+  await waitFor("document.querySelector('.preview-chat').clientWidth === 360 && !document.querySelector('.composer-stage').getAnimations().length");
+  await checkTaskLayout(true);
+  assert.ok(await evaluate(`(() => {
+    const strips = [...document.querySelectorAll('.task-strip')];
+    return strips.length === 4 && strips.every((strip) =>
+      strip.offsetTop === strips[0].offsetTop && strip.offsetWidth > 30 && strip.scrollWidth <= strip.clientWidth + 1);
+  })()`), 'approval, password, questions and progress fit in one narrow row');
+  await toggleTaskDetail('sudo', 'sudo');
+  assert.ok(await evaluate("document.querySelector('.sudo-password-input').type === 'password' && document.querySelector('.sudo-btn.confirm').disabled"));
+  await toggleTaskDetail('ask', 'ask');
+  await toggleTaskDetail('auth', 'auth');
+  assert.ok(await evaluate("document.querySelector('.auth-strip-count').textContent === '2' && document.querySelector('.auth-btn.deny')"));
+  await waitFor("document.querySelector('.message-stream').getBoundingClientRect().bottom <= document.querySelector('.task-panel').getBoundingClientRect().top");
+  console.log('Task panel: shared control row, approval priority, exclusive details, retained drafts and narrow scrolling passed');
+
   await call("Page.navigate", {
     url: `http://127.0.0.1:${port}/tests/ui/business.html`,
   });
@@ -1179,8 +1261,19 @@ try {
   await waitFor("!document.querySelector('.chat-input textarea').value && document.querySelector('.composer-stop')");
   assert.deepEqual(await evaluate("window.__businessWrites.pop()"), {sessionId:'live-chat',text:'只写一段'});
   assert.deepEqual(await evaluate('window.__businessTest.events()'), {pin:1,delete:1,send:1,stop:0});
-  await evaluate("window.__businessTest.loading(false)");
-  console.log('Live chat: click and Enter both steer the same stream without stopping it');
+  await waitFor("document.querySelector('.queue-state.queued') && document.querySelector('.queue-count')?.textContent.includes('2')");
+  assert.equal(await evaluate("document.querySelector('.queue-preview').textContent"), '改用中文');
+  await clickElement("document.querySelector('.queue-toggle')", false);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.queue-content')].map(item => item.textContent)"), ['改用中文', '只写一段']);
+  assert.ok(await evaluate("!document.querySelector('.queue-restore')"), 'accepted entries cannot be silently cancelled');
+  await evaluate("window.__businessTest.confirmClarification('改用中文')");
+  await waitFor("document.querySelectorAll('.queue-content').length === 1 && document.querySelector('.queue-content').textContent === '只写一段'");
+  await evaluate("window.__businessTest.setDraft('保留草稿');window.__businessTest.finishClarifications()");
+  await waitFor("document.querySelector('.queue-state.failed') && document.querySelector('.queue-restore')");
+  await clickElement("document.querySelector('.queue-restore')", false);
+  await waitFor("!document.querySelector('.steering-queue') && document.querySelector('.chat-input textarea').value === '保留草稿\\n只写一段'");
+  await evaluate("window.__businessTest.setDraft('');window.__businessTest.loading(false)");
+  console.log('Live chat: queued clarifications stay visible until confirmed and undelivered text can be restored');
 
   await evaluate(`(() => {
     localStorage.setItem('conversation-sidebar-layout', JSON.stringify({

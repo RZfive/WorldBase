@@ -3,13 +3,9 @@ import { MessagesSquare } from '@lucide/vue'
 import { computed, inject, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
-import AskUserPanel from '../../chat/layout/AskUserPanel.vue'
-import AuthPermissionPanel from '../../chat/layout/AuthPermissionPanel.vue'
-import SudoPasswordPanel from '../../chat/layout/SudoPasswordPanel.vue'
-import PinnedTodoPanel from '../../chat/layout/PinnedTodoPanel.vue'
+import ChatAttentionPanel from '../../chat/layout/ChatAttentionPanel.vue'
 import ChatInput from '../../chat/layout/ChatInput.vue'
 import MessageList from '../../chat/messages/MessageList.vue'
-import { createAttentionAccordion, type AttentionPanelId } from '../../chat/panel/attention-accordion'
 import { getLatestVisibleTodoItems } from '../../chat/panel/message-runtime'
 import { addSelectionQuote } from '../../chat/panel/selection-quote-state'
 import { sharedChatPanelState as shared } from '../../chat/panel/shared-state'
@@ -34,18 +30,6 @@ const {
 const composer = ref<InstanceType<typeof ChatInput> | null>(null)
 const showSkillPicker = ref(false)
 const activeTodoItems = computed(() => getLatestVisibleTodoItems(messages.value, isLoading.value))
-const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
-  const ids: AttentionPanelId[] = []
-  if (currentPendingAuthRequest.value) ids.push('auth')
-  if (currentSudoPasswordRequest.value) ids.push('sudo')
-  if (currentAskUserRequests.value.length) ids.push('ask')
-  if (activeTodoItems.value.length) ids.push('todo')
-  return ids
-}, () => [
-  currentPendingAuthRequest.value?.requestId, currentSudoPasswordRequest.value?.requestId,
-  ...currentAskUserRequests.value.map(request => request.requestId)
-].join('|'))
-
 function addToContext (text: string) {
   inputText.value = [inputText.value.trimEnd(), addSelectionQuote(text)].filter(Boolean).join(' ')
   void nextTick(() => composer.value?.focus())
@@ -77,17 +61,11 @@ function openLink (url: string) {
     </MessageList>
 
     <div class="side-chat-attention" aria-live="polite">
-      <AuthPermissionPanel v-if="currentPendingAuthRequest"
-        :request="currentPendingAuthRequest" :pending-count="currentPendingAuthCount"
-        :expanded="expandedPanel === 'auth'" @toggle="togglePanel('auth')" @respond="respondToAuthRequest" />
-      <SudoPasswordPanel v-if="currentSudoPasswordRequest"
-        :request="currentSudoPasswordRequest" :pending-count="currentPendingSudoPasswordCount"
-        :expanded="expandedPanel === 'sudo'" @toggle="togglePanel('sudo')" @respond="respondToSudoPasswordRequest" />
-      <AskUserPanel v-if="currentAskUserRequests.length"
-        :requests="currentAskUserRequests" :expanded="expandedPanel === 'ask'" @toggle="togglePanel('ask')"
+      <ChatAttentionPanel :requests="currentAskUserRequests" :items="activeTodoItems" :is-loading="isLoading"
+        :auth-request="currentPendingAuthRequest" :auth-count="currentPendingAuthCount"
+        :sudo-request="currentSudoPasswordRequest" :sudo-count="currentPendingSudoPasswordCount"
+        @respond-auth="respondToAuthRequest" @respond-sudo-password="respondToSudoPasswordRequest"
         @submit="respondToAskUserRequest" @cancel="id => respondToAskUserRequest(id, null)" />
-      <PinnedTodoPanel v-if="activeTodoItems.length"
-        :items="activeTodoItems" :is-loading="isLoading" :expanded="expandedPanel === 'todo'" @toggle="togglePanel('todo')" />
     </div>
 
     <ChatInput

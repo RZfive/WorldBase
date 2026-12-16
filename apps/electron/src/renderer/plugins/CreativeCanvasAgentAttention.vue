@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { canvasWorkspaceId, type CanvasAgentTodo } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
-import AuthPermissionPanel from '../components/chat/layout/AuthPermissionPanel.vue'
-import AskUserPanel from '../components/chat/layout/AskUserPanel.vue'
-import PinnedTodoPanel from '../components/chat/layout/PinnedTodoPanel.vue'
-import { createAttentionAccordion, type AttentionPanelId } from '../components/chat/panel/attention-accordion'
+import ChatAttentionPanel from '../components/chat/layout/ChatAttentionPanel.vue'
 import { sharedChatPanelState } from '../components/chat/panel/shared-state'
 import type { AskUserAnswerPayload } from '../components/chat/panel/types'
 
@@ -12,13 +9,6 @@ const props = defineProps<{ projectId: string; todos: CanvasAgentTodo[]; running
 const conversationId = computed(() => canvasWorkspaceId(props.projectId))
 const authRequests = computed(() => sharedChatPanelState.pendingAuthRequestsByConversation.get(conversationId.value) ?? [])
 const questions = computed(() => sharedChatPanelState.pendingAskUserRequestsByConversation.get(conversationId.value) ?? [])
-const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
-  const panels: AttentionPanelId[] = []
-  if (authRequests.value.length) panels.push('auth')
-  if (questions.value.length) panels.push('ask')
-  if (props.todos.length) panels.push('todo')
-  return panels
-}, () => JSON.stringify([authRequests.value.map(request => request.requestId), questions.value.map(request => request.requestId), Boolean(props.todos.length)]))
 
 function respondToQuestion (requestId: string, answers: AskUserAnswerPayload[] | null) {
   const remaining = questions.value.filter(request => request.requestId !== requestId)
@@ -34,16 +24,13 @@ function respondToAuth (requestId: string, approved: boolean) {
 
 <template>
   <div v-if="authRequests.length || questions.length || todos.length" class="canvas-agent-attention" aria-live="polite">
-    <AuthPermissionPanel v-if="authRequests[0]" :request="authRequests[0]" :pending-count="authRequests.length"
-      :expanded="expandedPanel === 'auth'" @toggle="togglePanel('auth')"
-      @respond="respondToAuth" />
-    <AskUserPanel v-if="questions.length" :requests="questions" :expanded="expandedPanel === 'ask'"
-      @toggle="togglePanel('ask')" @submit="respondToQuestion" @cancel="id => respondToQuestion(id, null)" />
-    <PinnedTodoPanel v-if="todos.length" :items="todos" :is-loading="running"
-      :expanded="expandedPanel === 'todo'" @toggle="togglePanel('todo')" />
+    <ChatAttentionPanel :requests="questions" :items="todos" :is-loading="running"
+      :auth-request="authRequests[0]" :auth-count="authRequests.length" @respond-auth="respondToAuth"
+      @submit="respondToQuestion" @cancel="id => respondToQuestion(id, null)" />
   </div>
 </template>
 
 <style scoped>
-.canvas-agent-attention { display: grid; flex: none; gap: 4px; --chat-message-gutter: 0px; }
+@reference '../../tailwind.css';
+.canvas-agent-attention { @apply grid flex-none min-w-0; grid-template-columns: minmax(0, 1fr); }
 </style>

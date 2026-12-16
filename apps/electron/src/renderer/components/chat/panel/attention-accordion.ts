@@ -7,11 +7,8 @@ export type AttentionPanelId = 'auth' | 'sudo' | 'ask' | 'todo'
 const AUTO_EXPAND_PRIORITY: AttentionPanelId[] = ['auth', 'sudo', 'ask']
 
 /**
- * One-expanded-at-a-time state for the chat-attention-zone (design v1.7:
- * auth / sudo / ask / todo capsules). Instead of stacking every pending
- * panel expanded — which pushed the pile arbitrarily far up the message
- * list — exactly one panel shows its detail and the rest stay as collapsed
- * strips.
+ * One detail at a time for the shared approval, password, question and
+ * progress controls. A new actionable request takes priority over progress.
  *
  * `pending` lists the panel ids currently mounted, `signature` must change
  * whenever that set or any request id inside it changes; a signature change

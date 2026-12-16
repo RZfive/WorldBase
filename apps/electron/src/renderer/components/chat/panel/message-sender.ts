@@ -11,6 +11,7 @@ import {
 import { DOCFILE_TAG_PATTERN, extractDocfileTagRefs } from '../../../../shared/document-context-tag.js'
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
+import { confirmSteering, finishSteering } from './steering-queue'
 import {
   getSelectionQuoteText,
   removeSelectionQuote,
@@ -259,6 +260,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
   }
 
   function releaseStreamSession (convId: string, sessionId: string): void {
+    finishSteering(sessionId)
     const cleanup = activeCleanups.get(sessionId)
     if (cleanup) {
       cleanup()
@@ -705,6 +707,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
             if (event.type === 'thinking' && event.content) {
               enqueueThinkingText(event.content)
             } else if (event.type === 'steered' && event.content) {
+              confirmSteering(sessionId, event.content)
               appendCorrection(event.content)
             } else if (event.type === 'reset') {
               pendingThinkingText = ''
@@ -791,6 +794,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               upsertGroupProgressBlock(assistantMessage, event.groupProgress)
             } else if (event.type === 'group_user_injection' && event.injection) {
               flushPendingStreamText()
+              confirmSteering(sessionId, event.injection.content)
               appendGroupUserInjectionBlock(assistantMessage, event.injection)
             } else if (event.type === 'group_peer_message' && event.peerMessage) {
               flushPendingStreamText()

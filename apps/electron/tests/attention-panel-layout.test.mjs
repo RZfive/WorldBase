@@ -6,6 +6,8 @@ import './register-ts-hooks.mjs'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 const AskUserPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AskUserPanel.vue', import.meta.url))
+const ChatAttentionPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatAttentionPanel.vue', import.meta.url))
+const SudoPasswordPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/SudoPasswordPanel.vue', import.meta.url))
 const AuthPermissionPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/AuthPermissionPanel.vue', import.meta.url))
 const PinnedTodoPanel = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/PinnedTodoPanel.vue', import.meta.url))
 const ChatInput = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ChatInput.vue', import.meta.url))
@@ -47,6 +49,56 @@ test('attention cards expand while their scroll belongs to the card body', async
   assert.match(cssRule(todoPanel, '.todo-scroll'), /overflow-y:\s*auto/)
   assert.match(cssRule(authPanel, '.auth-detail-body'), /overflow-y:\s*auto/)
   assert.match(cssRule(sudoPanel, '.sudo-detail-body'), /overflow-y:\s*auto/)
+})
+
+test('approvals and manual handoffs surface ahead of an unfinished answer or progress', async t => {
+  const panel = rendererFixture(t).mount(ChatAttentionPanel, {
+    authRequest: null, sudoRequest: null, isLoading: true,
+    requests: [{ requestId: 'question', questions: [{ id: 'q', question: 'Target?', options: [] }] }],
+    items: [{ id: 1, title: 'Check the build', status: 'in-progress' }]
+  })
+  assert.equal(panel.state.expandedPanel, 'ask')
+  panel.state.togglePanel('todo')
+  assert.equal(panel.state.expandedPanel, 'todo')
+  panel.props.authRequest = { requestId: 'auth', title: 'Build', detail: 'pnpm build', reviewStatus: 'reviewing' }
+  await flush()
+  assert.equal(panel.state.expandedPanel, 'auth')
+  panel.state.togglePanel('ask')
+  assert.equal(panel.state.expandedPanel, 'ask')
+  panel.props.authRequest = { ...panel.props.authRequest, reviewStatus: 'manual' }
+  await flush()
+  assert.equal(panel.state.expandedPanel, 'auth')
+  panel.props.sudoRequest = { requestId: 'password', command: 'Inspect' }
+  panel.props.authRequest = null
+  await flush()
+  assert.equal(panel.state.expandedPanel, 'sudo')
+  panel.props.sudoRequest = null
+  await flush()
+  assert.equal(panel.state.expandedPanel, 'ask')
+  panel.props.requests = []
+  await flush()
+  assert.equal(panel.state.expandedPanel, null)
+})
+
+test('a password cannot be reused after hiding the prompt or changing requests', async t => {
+  const responses = []
+  const panel = rendererFixture(t).mount(SudoPasswordPanel, {
+    request: { requestId: 'one', command: 'Inspect' }, expanded: true, pendingCount: 2,
+    onRespond: (...args) => responses.push(args)
+  })
+  panel.state.passwordInput = 'example'
+  panel.props.expanded = false
+  await flush()
+  assert.equal(panel.state.passwordInput, '')
+  panel.props.expanded = true
+  await flush()
+  panel.state.passwordInput = 'example'
+  panel.props.request = { requestId: 'two', command: 'Inspect' }
+  await flush()
+  panel.state.confirm()
+  assert.deepEqual(responses, [])
+  panel.state.cancel()
+  assert.deepEqual(responses, [['two', null]])
 })
 
 test('ask user and todo panels honor controlled expansion', async t => {
@@ -460,10 +512,11 @@ test('live chat sends a correction once, keeps Stop independent and protects new
   composer.state.submitComposer()
   composer.state.handlePrimaryAction()
   assert.deepEqual(calls, [['stream-a', '改成中文'], 'stop'])
+  assert.equal(composer.state.queuedClarifications[0].status, 'submitting')
   composer.props.modelValue = '下一条'
   reply.resolve({ queued: true })
   await flush()
-  assert.equal(composer.state.injectFeedback, 'sent')
+  assert.deepEqual(composer.state.queuedClarifications.map(item => item.status), ['queued'])
   assert.equal(calls.length, 2)
   composer.state.submitComposer()
   await flush()
@@ -472,7 +525,7 @@ test('live chat sends a correction once, keeps Stop independent and protects new
   fixture.window.electronAPI.steerChatStream = async () => ({ queued: false })
   composer.state.submitComposer()
   await flush()
-  assert.equal(composer.state.injectFeedback, 'failed')
+  assert.deepEqual(composer.state.queuedClarifications.map(item => item.status), ['queued', 'queued', 'failed'])
   assert.equal(calls.length, 4)
   fixture.window.electronAPI.steerChatStream = async () => ({ queued: true })
   composer.state.submitComposer()
@@ -480,5 +533,5 @@ test('live chat sends a correction once, keeps Stop independent and protects new
   composer.props.activeStreamSessionId = 'stream-b'
   await flush()
   assert.equal(calls.length, 4)
-  assert.equal(composer.state.injectFeedback, 'idle')
+  assert.deepEqual(composer.state.queuedClarifications, [])
 })
