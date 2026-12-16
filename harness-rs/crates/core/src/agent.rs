@@ -6762,20 +6762,20 @@ fn skill_catalog_entries(hub: &Hub) -> Vec<SkillCatalogEntry> {
         .list()
         .unwrap_or_default()
         .into_iter()
-        .filter(|skill| !skill.instructions.trim().is_empty())
-        .map(|skill| {
+        .filter_map(|skill| {
+            let instructions = hub.skills.prompt_content(&skill)?;
             let description = if skill.description.trim().is_empty() {
                 skill.when_to_use.clone().unwrap_or_default()
             } else {
                 skill.description.clone()
             };
-            SkillCatalogEntry {
+            Some(SkillCatalogEntry {
                 source: format!("skill:{}", skill.name),
                 name: skill.name,
                 description,
                 tags: skill.allowed_tools,
-                instructions: skill.instructions,
-            }
+                instructions,
+            })
         })
         .collect()
 }
@@ -6909,29 +6909,20 @@ fn apply_persisted_agent_context(
     if agent.skill_ids.is_empty() {
         return;
     }
-    let skills = match hub.skills.list() {
+    let skills = match hub.skills.active_instructions(&agent.skill_ids) {
         Ok(skills) => skills,
         Err(error) => {
             tracing::warn!(agent_id = %agent.id, %error, "failed to load persisted agent skills");
             return;
         }
     };
-    let by_name = skills
-        .into_iter()
-        .map(|skill| (skill.name, skill.instructions))
-        .collect::<std::collections::HashMap<_, _>>();
-    for skill_id in &agent.skill_ids {
-        let Some(instructions) = by_name.get(skill_id) else {
-            continue;
-        };
-        let instructions = instructions.trim();
-        if !instructions.is_empty()
-            && !context
-                .active_skill_contents
-                .iter()
-                .any(|known| known.trim() == instructions)
+    for instructions in skills {
+        if !context
+            .active_skill_contents
+            .iter()
+            .any(|known| known.trim() == instructions)
         {
-            context.active_skill_contents.push(instructions.to_string());
+            context.active_skill_contents.push(instructions);
         }
     }
 }

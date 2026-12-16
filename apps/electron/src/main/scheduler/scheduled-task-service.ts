@@ -945,7 +945,7 @@ export class ScheduledTaskService {
     try {
       signal.throwIfAborted()
       const activeSkillContents = task.selectedSkillIds
-        .map(skillId => this.options.skillStore?.get(skillId)?.content || '')
+        .map(skillId => this.options.skillStore?.getPromptContent(skillId) || '')
         .filter(Boolean)
 
       const resolvedPrompt = this.options.resolveTaskPrompt?.(task)

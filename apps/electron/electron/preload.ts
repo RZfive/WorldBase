@@ -1,3 +1,4 @@
+import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -911,8 +912,9 @@ export interface ElectronAPI {
   onLongTermGoalRunProgress: (callback: (payload: { goalId: string; run: LongTermGoalRun }) => void) => () => void
 
   // Skills
-  listSkills: () => Promise<Array<{ id: string; name: string; description: string; fileCount: number; files: Array<{ relativePath: string; type: string; size: number }>; scripts: Array<{ relativePath: string; language: string }>; tools: string[]; createdAt: string; updatedAt: string }>>
-  importSkills: () => Promise<Array<{ id: string; name: string; description: string }>>
+  listSkills: () => Promise<SkillInfo[]>
+  importSkills: (kind: 'file' | 'folder') => Promise<SkillImportResult>
+  revealSkill: (id: string) => Promise<boolean>
   importSkillContent: (name: string, content: string, description?: string) => Promise<{ id: string; name: string }>
   deleteSkill: (id: string) => Promise<boolean>
   setActiveSkills: (skillIds: string[]) => Promise<{ success: boolean; count: number }>
@@ -1452,7 +1454,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Skills
   listSkills: () => ipcRenderer.invoke('skills:list'),
-  importSkills: () => ipcRenderer.invoke('skills:import'),
+  importSkills: (kind) => ipcRenderer.invoke('skills:import', kind),
+  revealSkill: (id) => ipcRenderer.invoke('skills:reveal', id),
   importSkillContent: (name: string, content: string, description?: string) => ipcRenderer.invoke('skills:importContent', name, content, description),
   deleteSkill: (id: string) => ipcRenderer.invoke('skills:delete', id),
   setActiveSkills: (skillIds: string[]) => ipcRenderer.invoke('skills:setActive', skillIds),

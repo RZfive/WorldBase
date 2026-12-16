@@ -63,7 +63,13 @@ impl Tool for SkillRunTool {
             .skills
             .get(name)?
             .ok_or_else(|| anyhow::anyhow!("skill not found: {name}"))?;
-        Ok(render_skill(&skill, &input))
+        let mut result = render_skill(&skill, &input);
+        if result.get("instructions").is_some() {
+            if let Some(dir) = services.skills.files_dir(&skill) {
+                result["files_path"] = json!(dir);
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -256,6 +262,34 @@ mod tests {
             result["instructions"],
             "Ship 42. Notes: true. Keep ${unknown}."
         );
+    }
+
+    #[tokio::test]
+    async fn run_skill_resolves_package_files_from_the_entry_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("skills");
+        let files = root.join("skill_report/files");
+        std::fs::create_dir_all(files.join("references")).unwrap();
+        std::fs::write(
+            files.join("SKILL.md"),
+            "---\nname: report\n---\nUse references/template.md",
+        )
+        .unwrap();
+        std::fs::write(files.join("references/template.md"), "# Template").unwrap();
+        std::fs::write(
+            root.join("skill_report/meta.json"),
+            r#"{"id":"skill_report","name":"report","entryFile":"SKILL.md"}"#,
+        )
+        .unwrap();
+        let services = services(temp.path(), &root);
+        let result = SkillRunTool
+            .execute(json!({"skill_name":"report"}), &services)
+            .await
+            .unwrap();
+        assert_eq!(result["instructions"], "Use references/template.md");
+        let base = Path::new(result["files_path"].as_str().unwrap());
+        assert_eq!(base, files);
+        assert!(base.join("references/template.md").is_file());
     }
 
     #[tokio::test]

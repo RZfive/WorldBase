@@ -76,7 +76,7 @@ function fixture (t, ...steps) {
     bot = new LongTermGoalService({
       aiEngine, store: new LongTermGoalStore(root), scheduledTaskService: scheduler,
       buildBotCapabilities: createBotCapabilities({ registry: {}, userDataPath: root, webPolicy: 'browser policy' }),
-      skillStore: { get: id => ({ content: 'skill-' + id }) }
+      skillStore: { getPromptContent: id => 'skill-' + id }
     })
     bot.start()
     t.after(() => scheduler.dispose())

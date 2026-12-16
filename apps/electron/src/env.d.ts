@@ -1081,21 +1081,8 @@ interface ProcessManagerSnapshot {
   fetchedAt: string
 }
 
-interface SkillInfo {
-  id: string
-  name: string
-  description: string
-  /** Number of files in the skill package */
-  fileCount: number
-  /** File type breakdown */
-  files: Array<{ relativePath: string; type: string; size: number }>
-  /** Executable scripts detected */
-  scripts: Array<{ relativePath: string; language: string }>
-  /** Tools/capabilities provided by this skill */
-  tools: string[]
-  createdAt: string
-  updatedAt: string
-}
+type SkillInfo = import('./shared/skill-types.js').SkillInfo
+type SkillImportResult = import('./shared/skill-types.js').SkillImportResult
 
 type ScheduledTaskStatus = 'idle' | 'running' | 'retrying' | 'completed' | 'failed'
 type ScheduledTaskRunStatus = 'running' | 'retrying' | 'completed' | 'failed'
@@ -1598,7 +1585,8 @@ interface ElectronAPI {
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>
-  importSkills: () => Promise<Array<{ id: string; name: string; description: string }>>
+  importSkills: (kind: 'file' | 'folder') => Promise<SkillImportResult>
+  revealSkill: (id: string) => Promise<boolean>
   importSkillContent: (name: string, content: string, description?: string) => Promise<{ id: string; name: string }>
   deleteSkill: (id: string) => Promise<boolean>
   setActiveSkills: (skillIds: string[]) => Promise<{ success: boolean; count: number }>

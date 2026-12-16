@@ -36,7 +36,6 @@ import { getHarnessRecoveryAnchor, restoreLostHarnessMessages } from '../../src/
 import { buildStudioImageUrl } from '../../src/main/settings/image-library-store.js'
 import type { ImageLibraryData, ImageLibraryEntry, ImageLibraryFolderCard, ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery } from '../../src/main/settings/image-library-store.js'
 import type { ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../../src/shared/image-studio-types.js'
-import type { Skill } from '../../src/main/settings/skill-store.js'
 import type { ScheduledTaskDefinition } from '../../src/main/settings/scheduled-task-store.js'
 import type { UsageRecord, UsageSummary } from '../../src/main/settings/usage-store.js'
 import type { BotCreationOptions, LongTermGoalSaveInput, LongTermGoalStreamEvent } from '../../src/shared/long-term-goal-types.js'
@@ -4542,34 +4541,30 @@ export function setupIPC (): void {
   })
 
   // --- Skill management ---
-  ipcMain.handle('skills:list', async () => {
-    const skills = skillStore!.list()
-    return skills.map(s => ({
-      id: s.id,
-      name: s.name,
-      description: s.description,
-      fileCount: s.files.length,
-      files: s.files,
-      scripts: s.scripts,
-      tools: s.tools,
-      createdAt: s.createdAt,
-      updatedAt: s.updatedAt
-    }))
+  ipcMain.handle('skills:list', () => skillStore.list().map(({ content, ...skill }) => ({
+    ...skill, fileCount: skill.files.length
+  })))
+
+  ipcMain.handle('skills:import', async (_event, kind: 'file' | 'folder' = 'file') => {
+    const folder = kind === 'folder'
+    const result = await dialog.showOpenDialog(getMainWindow()!, {
+      title: t(folder ? 'mainDialog.importSkillFolderTitle' : 'mainDialog.importSkillTitle'),
+      filters: folder ? undefined : [{
+        name: t('mainDialog.skillFileFilterName'),
+        extensions: ['md', 'markdown', 'mdx', 'txt', 'yaml', 'yml', 'zip', 'skill']
+      }],
+      properties: [folder ? 'openDirectory' : 'openFile', 'multiSelections']
+    })
+    const report = await skillStore.importPaths(result.canceled ? [] : result.filePaths)
+    if (report.imported.length) broadcastToAppWindows('skills:changed', { action: 'imported', count: report.imported.length })
+    return report
   })
 
-  ipcMain.handle('skills:import', async () => {
-    const result = await dialog.showOpenDialog(getMainWindow()!, {
-      title: t('mainDialog.importSkillTitle'),
-      filters: [{ name: t('mainDialog.skillFileFilterName'), extensions: ['md', 'txt', 'zip'] }],
-      properties: ['openFile', 'openDirectory', 'multiSelections']
-    })
-    if (result.canceled || result.filePaths.length === 0) return []
-    const imported: Skill[] = []
-    for (const filePath of result.filePaths) {
-      imported.push(await skillStore!.importFromFile(filePath))
-    }
-    if (imported.length > 0) broadcastToAppWindows('skills:changed', { action: 'imported', count: imported.length })
-    return imported
+  ipcMain.handle('skills:reveal', (_event, id: string) => {
+    const entry = skillStore.getEntryPath(id)
+    if (!entry) return false
+    shell.showItemInFolder(entry)
+    return true
   })
 
   ipcMain.handle('skills:importContent', async (_event: IpcMainInvokeEvent, name: string, content: string, description?: string) => {
@@ -4587,8 +4582,8 @@ export function setupIPC (): void {
   ipcMain.handle('skills:setActive', async (_event: IpcMainInvokeEvent, skillIds: string[]) => {
     const contents: string[] = []
     for (const id of skillIds) {
-      const skill = skillStore!.get(id)
-      if (skill) contents.push(skill.content)
+      const content = skillStore.getPromptContent(id)
+      if (content) contents.push(content)
     }
     mainState.rustHarnessEngine?.setActiveSkills(contents)
     return { success: true, count: contents.length }

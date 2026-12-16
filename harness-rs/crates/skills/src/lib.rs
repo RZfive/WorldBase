@@ -1,4 +1,4 @@
-//! Skill registry for native YAML files and Markdown files with YAML frontmatter.
+//! Skill registry for native files, SKILL.md packages and Electron installations.
 //!
 //! Skill directories are `~/.the-world/skills/` and the workspace-local
 //! `.worldbase/skills/`. Later directories override earlier skills with the
@@ -8,6 +8,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use worldbase_protocol::types::{SkillArgument, SkillContext, SkillDescriptor};
+
+mod package;
+use package::Installation;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +25,7 @@ struct SkillSource {
     arguments: Option<Vec<SkillArgumentSource>>,
     #[serde(
         default,
+        deserialize_with = "deserialize_tools",
         alias = "allowed_tools",
         alias = "allowed-tools",
         alias = "tools"
@@ -41,6 +45,42 @@ struct SkillArgumentSource {
     description: String,
     #[serde(default, deserialize_with = "deserialize_boolish")]
     required: bool,
+}
+
+/// The Agent Skills string form separates tools by spaces. Keep arguments
+/// inside a selector such as `Bash(git status:*)` together.
+pub fn parse_allowed_tools(value: &str) -> Vec<String> {
+    let mut depth = 0usize;
+    value
+        .split(|ch: char| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0 && (ch.is_whitespace() || ch == ',')
+        })
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn deserialize_tools<'de, D>(deserializer: D) -> std::result::Result<Option<Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Tools {
+        Names(Vec<String>),
+        Text(String),
+    }
+    Ok(
+        Option::<Tools>::deserialize(deserializer)?.map(|tools| match tools {
+            Tools::Names(names) => names,
+            Tools::Text(text) => parse_allowed_tools(&text),
+        }),
+    )
 }
 
 fn deserialize_boolish<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
@@ -86,10 +126,8 @@ impl SkillRegistry {
         dirs
     }
 
-    /// Scan all configured directories. Later directories and later sorted
-    /// files replace an earlier skill with the same declared name.
-    pub fn list(&self) -> Result<Vec<SkillDescriptor>> {
-        let mut out: Vec<SkillDescriptor> = Vec::new();
+    fn installations(&self) -> Result<Vec<Installation>> {
+        let mut out = Vec::new();
         for dir in &self.dirs {
             if !dir.is_dir() {
                 continue;
@@ -97,15 +135,12 @@ impl SkillRegistry {
             let mut entries: Vec<_> = std::fs::read_dir(dir)?
                 .filter_map(|entry| entry.ok())
                 .map(|entry| entry.path())
-                .filter(|path| path.is_file() && supported_skill_file(path))
                 .collect();
             entries.sort();
             for path in entries {
-                match Self::load_one(&path) {
-                    Ok(skill) => {
-                        out.retain(|known| known.name != skill.name);
-                        out.push(skill);
-                    }
+                match Installation::load(&path) {
+                    Ok(Some(installation)) => out.push(installation),
+                    Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(path = %path.display(), %error, "skip invalid skill file");
                     }
@@ -115,8 +150,86 @@ impl SkillRegistry {
         Ok(out)
     }
 
+    /// Later directories and later sorted files override the same declared
+    /// name. Keep exact installation IDs available for persisted selections.
+    pub fn list(&self) -> Result<Vec<SkillDescriptor>> {
+        let mut out: Vec<SkillDescriptor> = Vec::new();
+        for installation in self.installations()? {
+            out.retain(|known| known.name != installation.skill.name);
+            out.push(installation.skill);
+        }
+        Ok(out)
+    }
+
     pub fn get(&self, name: &str) -> Result<Option<SkillDescriptor>> {
-        Ok(self.list()?.into_iter().find(|skill| skill.name == name))
+        let entries = self.installations()?;
+        Ok(entries
+            .iter()
+            .rev()
+            .find(|entry| entry.skill.name == name)
+            .or_else(|| entries.iter().rev().find(|entry| entry.id() == name))
+            .map(|entry| entry.skill.clone()))
+    }
+
+    /// Electron persists installation IDs, while native callers persist names.
+    pub fn active_instructions(&self, ids: &[String]) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = self.installations()?;
+        Ok(ids
+            .iter()
+            .filter_map(|id| {
+                // A plain filename identical to the declared name still
+                // participates in workspace name overrides.
+                let entry = entries
+                    .iter()
+                    .find(|entry| entry.id() == id && entry.skill.name != *id)
+                    .or_else(|| entries.iter().rev().find(|entry| entry.skill.name == *id))?;
+                self.prompt_content(&entry.skill)
+            })
+            .collect())
+    }
+
+    /// Keep selection, scheduling and tool catalog discovery consistent.
+    pub fn prompt_content(&self, skill: &SkillDescriptor) -> Option<String> {
+        let instructions = skill.instructions.trim();
+        if instructions.is_empty() {
+            return None;
+        }
+        Some(match self.files_dir(skill) {
+            Some(dir) => format!("[Skill directory: {}]\n{instructions}", dir.display()),
+            None => instructions.to_owned(),
+        })
+    }
+
+    /// Relative references are resolved from the entry file or, for native
+    /// YAML installs, from the adjacent package directory.
+    pub fn files_dir(&self, skill: &SkillDescriptor) -> Option<PathBuf> {
+        let path = Path::new(&skill.path);
+        let parent = path.parent()?;
+        if self.dirs.iter().any(|dir| dir == parent) {
+            package::native_files_dir(path)
+        } else if path.file_name().is_some_and(|name| name == "meta.json") {
+            Some(parent.join("files"))
+        } else {
+            Some(parent.to_path_buf())
+        }
+    }
+
+    pub fn delete(&self, name: &str) -> Result<bool> {
+        let Some(entry) = self
+            .installations()?
+            .into_iter()
+            .rev()
+            .find(|entry| entry.skill.name == name)
+        else {
+            return Ok(false);
+        };
+        if entry.source.parent() != self.dirs.first().map(PathBuf::as_path) {
+            return Ok(false);
+        }
+        entry.delete()
     }
 
     /// Save a skill in the first configured directory. The default registry
@@ -139,7 +252,7 @@ impl SkillRegistry {
             .and_then(|extension| extension.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if matches!(extension.as_str(), "md" | "markdown" | "mdx") {
+        if matches!(extension.as_str(), "md" | "markdown" | "mdx" | "txt") {
             parse_markdown_skill(&raw, path)
         } else {
             parse_yaml_skill(&raw, path)
@@ -186,17 +299,16 @@ fn parse_markdown_skill(raw: &str, path: &Path) -> Result<SkillDescriptor> {
     Ok(build_descriptor(body.to_string(), source, path, heading))
 }
 
-fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
-    let rest = raw
-        .strip_prefix("---\r\n")
-        .or_else(|| raw.strip_prefix("---\n"))?;
+/// Split a complete YAML frontmatter block from its Markdown body.
+pub fn split_frontmatter(raw: &str) -> Option<(&str, &str)> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let (marker, rest) = raw.split_once('\n')?;
+    if marker.trim_end() != "---" {
+        return None;
+    }
     let mut offset = 0;
     for segment in rest.split_inclusive('\n') {
-        let without_newline = segment.strip_suffix('\n').unwrap_or(segment);
-        let line = without_newline
-            .strip_suffix('\r')
-            .unwrap_or(without_newline);
-        if line == "---" {
+        if segment.trim_end() == "---" {
             return Some((&rest[..offset], &rest[offset + segment.len()..]));
         }
         offset += segment.len();

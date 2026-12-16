@@ -22,7 +22,7 @@ export const settingsGroups = [
       { id: 'providers', label: 'settings.nav.providers', icon: 'layers', terms: '模型服务 供应商 提供商 密钥 接口 定价 预算 推理 思考 嵌入 model provider api key base url pricing budget reasoning embedding' },
       { id: 'agent-workspace', label: 'settings.nav.agentWorkspace', icon: 'bot', terms: 'agent 工作台 智能体 助手 新建 角色 模板 提示词 agent workspace assistant template prompt' },
       { id: 'memory', label: 'settings.nav.memory', icon: 'brain', terms: '记忆 语义 向量 索引 整理 memory semantic index embedding' },
-      { id: 'skills', label: 'settings.nav.skills', icon: 'puzzle', terms: '技能 导入技能 技能包 skill zip' },
+      { id: 'skills', label: 'settings.nav.skills', icon: 'puzzle', terms: '技能 安装技能 导入技能 技能包 文件夹 skill zip folder install' },
       { id: 'mcp', label: 'settings.nav.mcp', icon: 'plug', terms: 'mcp 管理 服务器 工具 资源 server tools resources stdio sse' },
       { id: 'applications', label: 'settings.nav.applications', icon: 'box', terms: '应用能力 插件 授权 审计 application access permissions plugins audit' }
     ]

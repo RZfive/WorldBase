@@ -1,42 +1,17 @@
 import fs from 'node:fs'
-import fsPromises from 'node:fs/promises'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { parse as parseYaml } from 'yaml'
 import { t } from '../i18n/main-i18n.js'
+import type { SkillFile, SkillImportResult, SkillInfo } from '../../shared/skill-types.js'
+import { copySkillPackage, ignoreSkillFile, readSkillPackages, safeSkillPath, type SkillPackage } from './skill-package.js'
 
-export interface SkillFile {
-  /** Relative path within the skill package */
-  relativePath: string
-  /** File type category */
-  type: 'markdown' | 'script' | 'config' | 'code' | 'other'
-  /** File size in bytes */
-  size: number
-}
-
-export interface SkillScript {
-  /** Relative path to the script */
-  relativePath: string
-  /** Script language/runtime (sh, py, js, etc.) */
-  language: string
-}
-
-export interface Skill {
-  id: string
-  name: string
-  description: string
-  /** Primary markdown content used for prompt injection */
+export interface Skill extends Omit<SkillInfo, 'fileCount'> {
   content: string
-  /** All files in this skill package */
-  files: SkillFile[]
-  /** Executable scripts detected in the skill */
-  scripts: SkillScript[]
-  /** Tools/capabilities provided by this skill (parsed from frontmatter) */
-  tools: string[]
-  createdAt: string
-  updatedAt: string
 }
 
-const SKILL_ARCHIVE_EXTENSION = '.zip'
-const PRIMARY_SKILL_FILE_NAMES = ['readme.md', 'skill.md', 'index.md', 'main.md']
+const FLAT_EXTENSIONS = ['.yaml', '.yml', '.md', '.markdown', '.mdx']
 const TEXT_FILE_EXTENSIONS = new Set([
   '.md', '.markdown', '.mdx', '.txt',
   '.json', '.yaml', '.yml', '.toml', '.ini',
@@ -60,566 +35,299 @@ const SCRIPT_EXTENSIONS: Record<string, string> = {
   '.php': 'php'
 }
 
-/** Strip surrounding quotes (single/double) from a simple YAML scalar value. */
-function stripYamlQuotes (value: string): string {
-  if (value.length >= 2) {
-    const first = value[0]
-    const last = value[value.length - 1]
-    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-      return value.slice(1, -1)
-    }
-  }
-  return value
+function text (value: unknown) {
+  return typeof value === 'string' ? value.trim() : ''
 }
 
-/**
- * SkillStore — 管理用户导入的 AI Skill
- * 支持单文件（md/txt）、zip 压缩包和文件夹导入。
- * Skill 数据保存到 userData/skills/<id>/ 目录，
- * 其中 meta.json 为元信息，files/ 为技能包文件副本。
- */
+function parseSkill (content: string, fallback: string, yaml = false) {
+  const raw = content.replace(/^\uFEFF/, '')
+  const frontmatter = raw.match(/^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?:\r?\n|$)/m)
+  const header = yaml ? raw : frontmatter?.index === 0 ? frontmatter[1] : ''
+  let fields: Record<string, unknown> = {}
+  if (header) {
+    try {
+      const parsed = parseYaml(header, { maxAliasCount: 50, logLevel: 'error' })
+      if (parsed && typeof parsed === 'object') fields = parsed
+    } catch {
+      throw new Error(t('mainDialog.skillBadYaml'))
+    }
+  }
+  const instructions = yaml
+    ? text(fields.instructions ?? fields.content)
+    : raw.slice(frontmatter?.index === 0 ? frontmatter[0].length : 0).trim()
+  const name = text(fields.name) || instructions.match(/^#+[ \t]+(.+)$/m)?.[1].trim() || fallback
+  const description = text(fields.description) || instructions.split('\n').map(line => line.trim())
+    .find(line => line && !line.startsWith('#'))?.slice(0, 200) || ''
+  const allowed = fields.allowedTools ?? fields['allowed-tools'] ?? fields.allowed_tools ?? fields.tools
+  const tools = Array.isArray(allowed) ? allowed.map(text).filter(Boolean)
+    : text(allowed).match(/(?:[^,()\s]+|\([^)]*\))+/g) || []
+  return { name, description, tools, instructions }
+}
+
+function fileInfo (relativePath: string, size: number): SkillFile {
+  const ext = path.extname(relativePath).toLowerCase()
+  const type = ['.md', '.markdown', '.mdx', '.txt'].includes(ext) ? 'markdown'
+    : SCRIPT_EXTENSIONS[ext] ? 'script'
+      : ['.json', '.yaml', '.yml', '.toml', '.ini'].includes(ext) ? 'config'
+        : TEXT_FILE_EXTENSIONS.has(ext) ? 'code' : 'other'
+  return { relativePath, size, type }
+}
+
+function scriptsFor (files: SkillFile[]) {
+  return files.filter(file => file.type === 'script').map(({ relativePath }) => ({
+    relativePath, language: SCRIPT_EXTENSIONS[path.extname(relativePath).toLowerCase()]
+  }))
+}
+
+function stat (file: string) {
+  return fs.lstatSync(file, { throwIfNoEntry: false })
+}
+
+// Never follow a link in an installed entry path read from metadata.
+function installedFile (root: string, relative: string) {
+  if (!safeSkillPath(relative) || !stat(root)?.isDirectory()) return null
+  let file = root
+  for (const part of relative.split('/')) {
+    file = path.join(file, part)
+    if (stat(file)?.isSymbolicLink()) return null
+  }
+  return stat(file)?.isFile() ? file : null
+}
+
+function installedFiles (root: string, result: SkillFile[] = [], prefix = ''): SkillFile[] {
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (ignoreSkillFile(entry.name)) continue
+    const file = path.join(root, entry.name)
+    const relative = prefix + entry.name
+    if (entry.isDirectory()) installedFiles(file, result, relative + '/')
+    else if (entry.isFile()) result.push(fileInfo(relative, fs.statSync(file).size))
+  }
+  return result
+}
+
+function primaryFile (files: SkillFile[]) {
+  return files.filter(file => /(^|\/)skill\.md$/i.test(file.relativePath))
+    .sort((a, b) => a.relativePath.split('/').length - b.relativePath.split('/').length)[0]?.relativePath
+}
+
+interface Installation {
+  skill: Skill
+  // Folder containing the package, before resolving legacy nested entries.
+  root?: string
+  entry?: string
+  source: string
+}
+
 export class SkillStore {
   private dir: string
 
   constructor (userDataPath: string) {
     this.dir = path.join(userDataPath, 'skills')
-    if (!fs.existsSync(this.dir)) {
-      fs.mkdirSync(this.dir, { recursive: true })
-    }
+    fs.mkdirSync(this.dir, { recursive: true })
   }
 
-  /** List all imported skills (returns metadata only, no full content). */
   list (): Skill[] {
-    const entries = fs.readdirSync(this.dir, { withFileTypes: true })
-    const skills: Skill[] = []
-    for (const entry of entries) {
-      // Support legacy .json files
-      if (entry.isFile() && entry.name.endsWith('.json')) {
-        try {
-          const raw = fs.readFileSync(path.join(this.dir, entry.name), 'utf-8')
-          const legacy = JSON.parse(raw) as Record<string, unknown>
-          skills.push(this.migrateLegacySkill(legacy))
-        } catch { /* skip corrupted files */ }
-        continue
-      }
-      // New directory-based skills
-      if (entry.isDirectory()) {
-        const metaPath = path.join(this.dir, entry.name, 'meta.json')
-        if (!fs.existsSync(metaPath)) continue
-        try {
-          const raw = fs.readFileSync(metaPath, 'utf-8')
-          skills.push(JSON.parse(raw) as Skill)
-        } catch { /* skip corrupted */ }
-      }
-      // Flat single-file skills written by the Rust harness's native
-      // install_skill (userData/skills/<id>.yaml|.md|.markdown|.mdx).
-      if (entry.isFile() && /\.(yaml|yml|md|markdown|mdx)$/.test(entry.name)) {
-        const skill = this.loadFlatSkillFile(path.join(this.dir, entry.name))
-        if (skill) skills.push(skill)
+    const ids = new Set<string>()
+    for (const entry of fs.readdirSync(this.dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.endsWith('.files')) ids.add(entry.name)
+      if (entry.isFile() && [...FLAT_EXTENSIONS, '.json'].includes(path.extname(entry.name))) {
+        ids.add(path.parse(entry.name).name)
       }
     }
-    return skills.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return Array.from(ids, id => this.get(id)).filter((s): s is Skill => !!s)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
-  /** Parse a flat native-harness skill file into the panel Skill shape. */
-  private loadFlatSkillFile (filePath: string): Skill | null {
-    try {
-      const content = fs.readFileSync(filePath, 'utf-8')
-      const baseName = path.basename(filePath).replace(/\.(yaml|yml|md|markdown|mdx)$/i, '')
-      // Rust native installs write plain YAML (name/description/instructions),
-      // not markdown frontmatter — read the name/description fields directly.
-      let yamlName = ''
-      let yamlDescription = ''
-      if (/\.(yaml|yml)$/i.test(filePath)) {
-        yamlName = (content.match(/^name:\s*(.+?)\s*$/m)?.[1] || '').replace(/^["']+|["']+$/g, '')
-        yamlDescription = (content.match(/^description:\s*(.+?)\s*$/m)?.[1] || '').replace(/^["']+|["']+$/g, '')
-      }
-      const { name, description, tools } = this.parseSkillMeta(content, yamlName || baseName)
-      const stat = fs.statSync(filePath)
-      const id = baseName
-      return {
-        id,
-        name,
-        description: yamlDescription || description,
-        content,
-        files: [{
-          relativePath: path.basename(filePath),
-          type: 'markdown',
-          size: stat.size
-        }],
-        scripts: [],
-        tools,
-        createdAt: stat.birthtime.toISOString(),
-        updatedAt: stat.mtime.toISOString()
-      }
-    } catch { return null }
-  }
-
-  /** Get a single skill by ID. */
   get (id: string): Skill | null {
-    // Try new format first
-    const metaPath = path.join(this.dir, id, 'meta.json')
-    if (fs.existsSync(metaPath)) {
-      try {
-        const raw = fs.readFileSync(metaPath, 'utf-8')
-        return JSON.parse(raw) as Skill
-      } catch { return null }
+    return this.resolve(id)?.skill ?? null
+  }
+
+  getSkillFilesDir (id: string): string | null {
+    const found = this.resolve(id)
+    return found?.root && found.entry ? path.dirname(found.entry) : found?.root ?? null
+  }
+
+  getEntryPath (id: string): string | null {
+    return this.resolve(id)?.entry ?? null
+  }
+
+  // Keep the original document on disk. Only send instructions and the
+  // relative path base to the model, never inline every reference or script.
+  getPromptContent (id: string): string {
+    const found = this.resolve(id)
+    if (!found) return ''
+    const { skill, root, entry, source } = found
+    const yaml = /\.ya?ml$/i.test(source) || /\.ya?ml$/i.test(skill.entryFile || '')
+    let instructions: string
+    try {
+      const content = entry && path.basename(source) === 'meta.json' ? fs.readFileSync(entry, 'utf-8') : skill.content
+      instructions = parseSkill(content, skill.name, yaml).instructions
+    } catch {
+      // Older versions accepted malformed headers. Keep existing chats usable.
+      instructions = skill.content.trim()
     }
-    // Fallback to legacy .json
-    const legacyPath = path.join(this.dir, `${id}.json`)
-    if (fs.existsSync(legacyPath)) {
-      try {
-        const raw = fs.readFileSync(legacyPath, 'utf-8')
-        return this.migrateLegacySkill(JSON.parse(raw))
-      } catch { return null }
-    }
-    // Native harness installs are flat single files (<id>.yaml|.md|...)
-    for (const extension of ['.yaml', '.yml', '.md', '.markdown', '.mdx']) {
-      const flatPath = path.join(this.dir, `${id}${extension}`)
-      if (fs.existsSync(flatPath)) {
-        return this.loadFlatSkillFile(flatPath)
+    if (!instructions || !root) return instructions
+    const base = entry ? path.dirname(entry) : root
+    return '[Skill directory: ' + base + ']\n' + instructions
+  }
+
+  private resolve (id: string): Installation | null {
+    if (typeof id !== 'string' || id.startsWith('.') || id.endsWith('.files') || id.includes('/') || !safeSkillPath(id)) return null
+    try {
+      const folder = path.join(this.dir, id)
+      if (stat(folder)?.isDirectory()) {
+        const direct = fs.readdirSync(folder).find(file => file.toLowerCase() === 'skill.md')
+        if (direct && installedFile(folder, direct)) return this.loadNative(id, path.join(folder, direct), folder, true)
+        const source = path.join(folder, 'meta.json')
+        if (stat(source)?.isFile()) return this.loadManaged(id, source)
       }
-    }
+      const legacy = folder + '.json'
+      if (stat(legacy)?.isFile()) {
+        const raw = JSON.parse(fs.readFileSync(legacy, 'utf-8'))
+        return { source: legacy, skill: {
+          id, name: text(raw.name), description: text(raw.description), content: String(raw.content || ''),
+          files: [], scripts: [], tools: [], createdAt: text(raw.createdAt), updatedAt: text(raw.updatedAt)
+        } }
+      }
+      for (const ext of FLAT_EXTENSIONS) {
+        const source = folder + ext
+        if (stat(source)?.isFile()) {
+          const root = folder + '.files'
+          return this.loadNative(id, source, stat(root)?.isDirectory() ? root : undefined)
+        }
+      }
+    } catch { /* A corrupt installation must not hide the rest of the library. */ }
     return null
   }
 
-  /** Get the directory where a skill's files are stored. */
-  getSkillFilesDir (id: string): string | null {
-    const filesDir = path.join(this.dir, id, 'files')
-    return fs.existsSync(filesDir) ? filesDir : null
-  }
-
-  /** Import a skill from a file path (md/txt/zip) or directory path. */
-  async importFromFile (filePath: string): Promise<Skill> {
-    const stat = await fsPromises.stat(filePath)
-    if (stat.isDirectory()) {
-      return this.importFromDirectory(filePath)
-    }
-
-    const ext = path.extname(filePath).toLowerCase()
-    const baseName = path.basename(filePath, path.extname(filePath))
-
-    if (ext === SKILL_ARCHIVE_EXTENSION) {
-      return this.importFromArchive(filePath, baseName)
-    }
-
-    // Single file import
-    const fileContent = await fsPromises.readFile(filePath, 'utf-8')
-    const { name, description, tools } = this.parseSkillMeta(fileContent, baseName)
-    const id = this.createSkillId(baseName)
-    const skillDir = this.ensureSkillDir(id)
-    const filesDir = path.join(skillDir, 'files')
-    fs.mkdirSync(filesDir, { recursive: true })
-
-    // Copy the file
-    const destFileName = path.basename(filePath)
-    await fsPromises.copyFile(filePath, path.join(filesDir, destFileName))
-
-    const fileInfo: SkillFile = {
-      relativePath: destFileName,
-      type: this.classifyFile(destFileName),
-      size: stat.size
-    }
-
-    return this.saveSkillMeta(id, {
-      name,
-      description,
-      content: fileContent,
-      files: [fileInfo],
-      scripts: this.detectScripts([fileInfo]),
-      tools
-    })
-  }
-
-  /** Import a skill from raw content.
-   *
-   * `name` is an optional explicit display name (e.g. the install_skill `name`
-   * argument). When empty, the skill's frontmatter `name` / heading is used.
-   */
-  importFromContent (name: string, content: string, description?: string): Skill {
-    const explicitName = typeof name === 'string' ? name.trim() : ''
-    const fallbackName = explicitName || 'Imported Skill'
-    const meta = this.parseSkillMeta(content, fallbackName, explicitName)
-    const id = this.createSkillId(meta.name || fallbackName)
-    const skillDir = this.ensureSkillDir(id)
-    const filesDir = path.join(skillDir, 'files')
-    fs.mkdirSync(filesDir, { recursive: true })
-
-    // Save content as a markdown file
-    const fileName = `${this.sanitizeFileName(meta.name || fallbackName)}.md`
-    fs.writeFileSync(path.join(filesDir, fileName), content, 'utf-8')
-
-    const fileInfo: SkillFile = {
-      relativePath: fileName,
-      type: 'markdown',
-      size: Buffer.byteLength(content, 'utf-8')
-    }
-
-    return this.saveSkillMeta(id, {
-      name: meta.name,
-      description: description || meta.description,
-      content,
-      files: [fileInfo],
-      scripts: [],
-      tools: meta.tools
-    })
-  }
-
-  /** Delete a skill by ID. */
-  delete (id: string): boolean {
-    // Try new directory format
-    const skillDir = path.join(this.dir, id)
-    if (fs.existsSync(skillDir) && fs.statSync(skillDir).isDirectory()) {
-      fs.rmSync(skillDir, { recursive: true, force: true })
-      return true
-    }
-    // Fallback: legacy .json
-    const legacyPath = path.join(this.dir, `${id}.json`)
-    if (fs.existsSync(legacyPath)) {
-      fs.unlinkSync(legacyPath)
-      return true
-    }
-    return false
-  }
-
-  /** Import a skill from a directory. */
-  private async importFromDirectory (dirPath: string): Promise<Skill> {
-    const baseName = path.basename(dirPath)
-    const id = this.createSkillId(baseName)
-    const skillDir = this.ensureSkillDir(id)
-    const filesDir = path.join(skillDir, 'files')
-
-    // Recursively copy all files
-    const allFiles = await this.copyDirectoryContents(dirPath, filesDir)
-
-    // Find primary markdown for content
-    const primaryFile = this.pickPrimaryFile(allFiles)
-    let primaryContent = ''
-    if (primaryFile) {
-      primaryContent = await fsPromises.readFile(path.join(filesDir, primaryFile.relativePath), 'utf-8')
-    }
-
-    const { name, description, tools } = this.parseSkillMeta(primaryContent, baseName)
-    const scripts = this.detectScripts(allFiles)
-
-    return this.saveSkillMeta(id, {
-      name,
-      description,
-      content: primaryContent,
-      files: allFiles,
-      scripts,
-      tools
-    })
-  }
-
-  /** Import a skill from a zip archive, preserving all files. */
-  private async importFromArchive (filePath: string, baseName: string): Promise<Skill> {
-    const JSZip = (await import('jszip')).default
-    const archive = await JSZip.loadAsync(await fsPromises.readFile(filePath))
-    const id = this.createSkillId(baseName)
-    const skillDir = this.ensureSkillDir(id)
-    const filesDir = path.join(skillDir, 'files')
-    fs.mkdirSync(filesDir, { recursive: true })
-
-    const allFiles: SkillFile[] = []
-
-    const entries = Object.values(archive.files)
-      .filter(entry => !entry.dir)
-      .filter(entry => {
-        const normalized = entry.name.replace(/\\/g, '/')
-        const entryBaseName = path.posix.basename(normalized)
-        return !/^__macosx\//i.test(normalized) && entryBaseName !== '.DS_Store' && !entryBaseName.startsWith('._')
-      })
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-
-    if (entries.length === 0) {
-      throw new Error(t('mainDialog.skillArchiveEmpty'))
-    }
-
-    // Strip common root folder prefix
-    const stripped = this.stripCommonPrefix(entries.map(e => e.name))
-
-    for (let i = 0; i < entries.length; i++) {
-      const entry = entries[i]
-      const relativePath = stripped[i]
-      const destPath = path.join(filesDir, relativePath)
-
-      // Ensure parent directory exists
-      const parentDir = path.dirname(destPath)
-      if (!fs.existsSync(parentDir)) {
-        fs.mkdirSync(parentDir, { recursive: true })
+  private loadManaged (id: string, source: string): Installation | null {
+    const skill: Skill = JSON.parse(fs.readFileSync(source, 'utf-8'))
+    if (skill.id !== id || !text(skill.name) || typeof skill.content !== 'string' || !Array.isArray(skill.files)) return null
+    skill.description = text(skill.description)
+    skill.createdAt = text(skill.createdAt)
+    skill.updatedAt = text(skill.updatedAt) || skill.createdAt
+    skill.tools = Array.isArray(skill.tools) ? skill.tools.map(text).filter(Boolean) : []
+    skill.files = skill.files.filter(file => text(file?.relativePath) && safeSkillPath(file.relativePath))
+      .map(file => fileInfo(file.relativePath, Number.isFinite(file.size) ? file.size : 0))
+    skill.scripts = scriptsFor(skill.files)
+    const root = path.join(path.dirname(source), 'files')
+    const legacyEntry = !skill.entryFile && primaryFile(skill.files)
+    skill.entryFile ||= legacyEntry || (skill.files.length === 1 ? skill.files[0].relativePath : undefined)
+    const entry = skill.entryFile ? installedFile(root, skill.entryFile) : null
+    // Older imports sometimes cached README.md instead of SKILL.md.
+    if (legacyEntry && entry) {
+      const content = fs.readFileSync(entry, 'utf-8')
+      if (content !== skill.content) {
+        const { name, description, tools } = parseSkill(content, skill.name)
+        Object.assign(skill, { name, description, tools, content })
       }
-
-      // Write file content (binary safe)
-      const content = await entry.async('nodebuffer')
-      await fsPromises.writeFile(destPath, content)
-
-      allFiles.push({
-        relativePath,
-        type: this.classifyFile(relativePath),
-        size: content.length
-      })
     }
-
-    // Find primary markdown for content
-    const primaryFile = this.pickPrimaryFile(allFiles)
-    let primaryContent = ''
-    if (primaryFile) {
-      const primaryPath = path.join(filesDir, primaryFile.relativePath)
-      primaryContent = await fsPromises.readFile(primaryPath, 'utf-8')
-    }
-
-    const { name, description, tools } = this.parseSkillMeta(primaryContent, baseName)
-    const scripts = this.detectScripts(allFiles)
-
-    return this.saveSkillMeta(id, {
-      name,
-      description,
-      content: primaryContent,
-      files: allFiles,
-      scripts,
-      tools
-    })
+    return { skill, source, root: stat(root)?.isDirectory() ? root : undefined, entry: entry || undefined }
   }
 
-  /** Extract name, description, and tools from markdown skill content.
-   *
-   * Name resolution priority:
-   *   1. `explicitName` (caller-provided display name, e.g. install_skill `name` arg)
-   *   2. `name` field in the YAML frontmatter (the canonical skill name)
-   *   3. first markdown heading
-   *   4. `fallbackName` (file base name / default placeholder)
-   *
-   * Reading the frontmatter `name` keeps the stored/displayed name consistent
-   * with the SkillEngine's parser (which uses frontmatter `name`); otherwise
-   * agent-installed skills that declare their real name in frontmatter but use
-   * a generic `# Skill` heading would display "Skill" instead of the real name.
-   */
-  private parseSkillMeta (content: string, fallbackName: string, explicitName?: string): { name: string; description: string; tools: string[] } {
-    const providedName = typeof explicitName === 'string' ? explicitName.trim() : ''
-    let name = providedName || fallbackName
-    let description = ''
-    const tools: string[] = []
+  private loadNative (id: string, source: string, root?: string, readOnly = false): Installation {
+    const content = fs.readFileSync(source, 'utf-8')
+    const { name, description, tools } = parseSkill(content, id, /\.ya?ml$/i.test(source))
+    const info = fs.statSync(source)
+    const files = root ? installedFiles(root) : [fileInfo(path.basename(source), info.size)]
+    const entryFile = primaryFile(files) || (files.length === 1 ? files[0].relativePath : undefined)
+    const entry = root ? entryFile && installedFile(root, entryFile) : source
+    return { source, root, entry: entry || undefined, skill: {
+      id, name, description, tools, content, files, entryFile, scripts: scriptsFor(files), readOnly,
+      createdAt: info.birthtime.toISOString(), updatedAt: info.mtime.toISOString()
+    } }
+  }
 
-    if (!content) return { name, description, tools }
-
-    // Fields parsed from YAML frontmatter (if present)
-    let frontmatterName = ''
-    let frontmatterDescription = ''
-    let bodyText = content
-
-    // Parse YAML frontmatter for name/description/tools
-    const trimmed = content.replace(/^\uFEFF/, '')
-    if (trimmed.startsWith('---')) {
-      const endIndex = trimmed.indexOf('\n---', 3)
-      if (endIndex >= 0) {
-        const yamlBlock = trimmed.slice(4, endIndex)
-        bodyText = trimmed.slice(endIndex + 4)
-        // Extract the canonical name declared in frontmatter
-        const nameMatch = yamlBlock.match(/^name:\s*(.+?)\s*$/m)
-        if (nameMatch) frontmatterName = stripYamlQuotes(nameMatch[1].trim())
-        // Extract description declared in frontmatter
-        const descMatch = yamlBlock.match(/^description:\s*(.+?)\s*$/m)
-        if (descMatch) frontmatterDescription = stripYamlQuotes(descMatch[1].trim())
-        // Extract tool names from allowedTools or tools field
-        const toolsMatch = yamlBlock.match(/(?:allowedTools|tools):\s*\n((?:\s+-\s+.+\n?)+)/m)
-        if (toolsMatch) {
-          const toolLines = toolsMatch[1].match(/^\s+-\s+(.+)$/gm)
-          if (toolLines) {
-            for (const line of toolLines) {
-              const m = line.match(/^\s+-\s+(.+)$/)
-              if (m) tools.push(m[1].trim())
-            }
+  // Resolve all packages in each selection independently. A failed package
+  // never hides already committed successes from the renderer.
+  async importPaths (paths: string[]): Promise<SkillImportResult> {
+    const result: SkillImportResult = { imported: [], errors: [] }
+    function failed (source: string, error: unknown) {
+      result.errors.push({ source, message: error instanceof Error ? error.message : String(error) })
+    }
+    for (const file of paths) {
+      const label = path.basename(file)
+      try {
+        const source = await readSkillPackages(file, this.dir)
+        try {
+          for (const pkg of source.packages) {
+            try {
+              const { id, name, description } = await this.install(file, pkg)
+              result.imported.push({ id, name, description })
+            } catch (error) { failed(pkg.root ? label + '/' + pkg.root : label, error) }
           }
-        }
-        // Also try inline form: tools: [a, b, c]
-        const inlineMatch = yamlBlock.match(/(?:allowedTools|tools):\s*\[([^\]]+)\]/)
-        if (inlineMatch) {
-          const items = inlineMatch[1].split(',').map(s => s.trim()).filter(Boolean)
-          tools.push(...items)
-        }
-      }
+        } finally { source.close?.() }
+      } catch (error) { failed(label, error) }
     }
-
-    // Frontmatter name is canonical \u2014 use it unless the caller explicitly named the skill.
-    if (!providedName && frontmatterName) {
-      name = frontmatterName
-    }
-    if (frontmatterDescription) {
-      description = frontmatterDescription
-    }
-
-    // A heading may still supply the name when neither an explicit name nor a
-    // frontmatter name is available (e.g. plain markdown files without frontmatter).
-    const allowHeadingName = !providedName && !frontmatterName
-
-    // Iterate only the body (frontmatter already stripped) so frontmatter lines
-    // are never mistaken for a heading or description.
-    for (const line of bodyText.split('\n')) {
-      const lineTrimmed = line.trim()
-      if (!lineTrimmed) continue
-      // First heading is the name (only when no explicit/frontmatter name)
-      if (allowHeadingName && (!name || name === fallbackName)) {
-        const headingMatch = lineTrimmed.match(/^#+\s+(.+)$/)
-        if (headingMatch) {
-          name = headingMatch[1].trim()
-          continue
-        }
-      }
-      // First non-empty, non-heading line is the description (only if not already set from frontmatter)
-      if (!lineTrimmed.startsWith('#') && !description) {
-        description = lineTrimmed.substring(0, 200)
-        break
-      }
-    }
-
-    return { name: name || fallbackName, description, tools }
+    return result
   }
 
-  private createSkillId (value: string): string {
-    return 'skill_' + value
-      .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fff]/g, '_')
-      .replace(/_+/g, '_')
-      .replace(/^_|_$/g, '')
-      .substring(0, 40) +
-      '_' + Date.now().toString(36)
+  async importFromFile (file: string): Promise<Skill> {
+    const source = await readSkillPackages(file, this.dir)
+    try {
+      if (source.packages.length !== 1) throw new Error(t('mainDialog.skillMultiple'))
+      return await this.install(file, source.packages[0])
+    } finally { source.close?.() }
   }
 
-  private ensureSkillDir (id: string): string {
-    const skillDir = path.join(this.dir, id)
-    if (!fs.existsSync(skillDir)) {
-      fs.mkdirSync(skillDir, { recursive: true })
+  private async install (source: string, pkg: SkillPackage): Promise<Skill> {
+    const stage = await fsp.mkdtemp(path.join(this.dir, '.import-'))
+    try {
+      const root = path.join(stage, 'files')
+      const copied = await copySkillPackage(pkg, root)
+      const files = copied.map(file => fileInfo(file.relativePath, file.size))
+      const content = await fsp.readFile(path.join(root, pkg.entryFile), 'utf-8')
+      const fallback = path.posix.basename(pkg.root) || path.parse(source).name
+      const skill = this.create(fallback, content, pkg.entryFile, files)
+      await fsp.writeFile(path.join(stage, 'meta.json'), JSON.stringify(skill))
+      await fsp.rename(stage, path.join(this.dir, skill.id))
+      return skill
+    } catch (error) {
+      await fsp.rm(stage, { recursive: true, force: true })
+      throw error
     }
-    return skillDir
   }
 
-  private saveSkillMeta (id: string, data: {
-    name: string
-    description: string
-    content: string
-    files: SkillFile[]
-    scripts: SkillScript[]
-    tools: string[]
-  }): Skill {
+  importFromContent (name: string, content: string, description?: string): Skill {
+    const skill = this.create('Imported Skill', content, 'SKILL.md', [fileInfo('SKILL.md', Buffer.byteLength(content))], name, description)
+    const dir = path.join(this.dir, skill.id)
+    fs.mkdirSync(dir)
+    try {
+      fs.mkdirSync(path.join(dir, 'files'))
+      fs.writeFileSync(path.join(dir, 'files', 'SKILL.md'), content)
+      fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(skill))
+      return skill
+    } catch (error) {
+      fs.rmSync(dir, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  private create (fallback: string, content: string, entryFile: string, files: SkillFile[], name?: string, description?: string): Skill {
+    const meta = parseSkill(content, fallback, /\.ya?ml$/i.test(entryFile))
+    if (!meta.instructions || content.includes('\0')) throw new Error(t('mainDialog.skillEmpty'))
     const timestamp = new Date().toISOString()
-    const skill: Skill = {
-      id,
-      name: data.name,
-      description: data.description,
-      content: data.content,
-      files: data.files,
-      scripts: data.scripts,
-      tools: data.tools,
-      createdAt: timestamp,
-      updatedAt: timestamp
-    }
-
-    const metaPath = path.join(this.dir, id, 'meta.json')
-    fs.writeFileSync(metaPath, JSON.stringify(skill, null, 2), 'utf-8')
-    return skill
-  }
-
-  private classifyFile (relativePath: string): SkillFile['type'] {
-    const ext = path.extname(relativePath).toLowerCase()
-    if (ext === '.md' || ext === '.markdown' || ext === '.mdx' || ext === '.txt') return 'markdown'
-    if (SCRIPT_EXTENSIONS[ext]) return 'script'
-    if (['.json', '.yaml', '.yml', '.toml', '.ini'].includes(ext)) return 'config'
-    if (TEXT_FILE_EXTENSIONS.has(ext)) return 'code'
-    return 'other'
-  }
-
-  private detectScripts (files: SkillFile[]): SkillScript[] {
-    return files
-      .filter(f => f.type === 'script')
-      .map(f => ({
-        relativePath: f.relativePath,
-        language: SCRIPT_EXTENSIONS[path.extname(f.relativePath).toLowerCase()] || 'unknown'
-      }))
-  }
-
-  private pickPrimaryFile (files: SkillFile[]): SkillFile | null {
-    if (files.length === 0) return null
-    // Prefer primary named markdown files
-    const mdFiles = files.filter(f => f.type === 'markdown')
-    for (const primaryName of PRIMARY_SKILL_FILE_NAMES) {
-      const found = mdFiles.find(f => path.basename(f.relativePath).toLowerCase() === primaryName)
-      if (found) return found
-    }
-    // Any markdown file
-    if (mdFiles.length > 0) return mdFiles[0]
-    // Any text file
-    return files[0]
-  }
-
-  private async copyDirectoryContents (srcDir: string, destDir: string, relativeTo?: string): Promise<SkillFile[]> {
-    if (!fs.existsSync(destDir)) {
-      fs.mkdirSync(destDir, { recursive: true })
-    }
-    const root = relativeTo || srcDir
-    const allFiles: SkillFile[] = []
-    const entries = await fsPromises.readdir(srcDir, { withFileTypes: true })
-
-    for (const entry of entries) {
-      // Skip hidden files and macOS metadata
-      if (entry.name.startsWith('.') || entry.name === '__MACOSX') continue
-
-      const srcPath = path.join(srcDir, entry.name)
-      const destPath = path.join(destDir, entry.name)
-      const relativePath = path.relative(root, srcPath).replace(/\\/g, '/')
-
-      if (entry.isDirectory()) {
-        const subFiles = await this.copyDirectoryContents(srcPath, destPath, root)
-        allFiles.push(...subFiles)
-      } else {
-        await fsPromises.copyFile(srcPath, destPath)
-        const stat = await fsPromises.stat(destPath)
-        allFiles.push({
-          relativePath,
-          type: this.classifyFile(entry.name),
-          size: stat.size
-        })
-      }
-    }
-
-    return allFiles
-  }
-
-  private stripCommonPrefix (paths: string[]): string[] {
-    if (paths.length <= 1) return paths.map(p => p.replace(/\\/g, '/'))
-    const normalized = paths.map(p => p.replace(/\\/g, '/'))
-    const parts = normalized[0].split('/')
-    let prefixLen = 0
-    for (let i = 0; i < parts.length - 1; i++) {
-      const prefix = parts.slice(0, i + 1).join('/') + '/'
-      if (normalized.every(p => p.startsWith(prefix))) {
-        prefixLen = prefix.length
-      } else {
-        break
-      }
-    }
-    return normalized.map(p => p.slice(prefixLen) || path.posix.basename(p))
-  }
-
-  private sanitizeFileName (name: string): string {
-    return name
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      .replace(/_+/g, '_')
-      .substring(0, 50)
-  }
-
-  /** Convert a legacy flat JSON skill to the new format. */
-  private migrateLegacySkill (raw: Record<string, unknown>): Skill {
+    const slug = (text(name) || meta.name).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '_').slice(0, 40)
     return {
-      id: String(raw.id || ''),
-      name: String(raw.name || ''),
-      description: String(raw.description || ''),
-      content: String(raw.content || ''),
-      files: [],
-      scripts: [],
-      tools: [],
-      createdAt: String(raw.createdAt || ''),
-      updatedAt: String(raw.updatedAt || '')
+      id: 'skill_' + slug + '_' + randomUUID(), name: text(name) || meta.name,
+      description: text(description) || meta.description, tools: meta.tools,
+      content, entryFile, files, scripts: scriptsFor(files), createdAt: timestamp, updatedAt: timestamp
     }
+  }
+
+  delete (id: string): boolean {
+    const found = this.resolve(id)
+    if (!found || found.skill.readOnly) return false
+    const { source, root } = found
+    if (path.basename(source) === 'meta.json' && path.dirname(source) !== this.dir) {
+      if (root) fs.rmSync(root, { recursive: true, force: true })
+      fs.unlinkSync(source)
+      const dir = path.dirname(source)
+      if (!fs.readdirSync(dir).length) fs.rmdirSync(dir)
+    } else {
+      fs.unlinkSync(source)
+      if (root && /_[0-9a-f]{8}\.yaml$/i.test(source)) fs.rmSync(root, { recursive: true, force: true })
+    }
+    return true
   }
 }

@@ -2183,11 +2183,15 @@ fn skill_run(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         }));
     }
     let instructions = substitute_skill_arguments(&skill.instructions, &arguments);
-    Ok(json!({
+    let mut result = json!({
         "skill": skill.name,
         "context": skill.context.as_str(),
         "instructions": instructions,
-    }))
+    });
+    if let Some(dir) = hub.skills.files_dir(&skill) {
+        result["files_path"] = json!(dir);
+    }
+    Ok(result)
 }
 
 fn substitute_skill_arguments(
@@ -6530,12 +6534,7 @@ fn parse_skill_arguments(params: &Value) -> Result<Vec<SkillArgument>, ErrorObje
 
 fn skill_delete(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let name = required_string_param(&params, &["name", "skill_name"], "name")?;
-    let skills = hub.skills.list().map_err(internal)?;
-    let Some(skill) = skills.iter().find(|s| s.name == name) else {
-        return Ok(json!({ "deleted": false }));
-    };
-    let path = std::path::Path::new(&skill.path);
-    let deleted = std::fs::remove_file(path).is_ok();
+    let deleted = hub.skills.delete(name).map_err(internal)?;
     Ok(json!({ "deleted": deleted }))
 }
 

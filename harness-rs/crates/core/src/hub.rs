@@ -811,13 +811,10 @@ impl Hub {
     /// 定时任务（计划触发或立即执行）运行上下文：任务保存的 Skill 内容、
     /// MCP 白名单与工具权限模式。
     pub fn scheduled_task_context(&self, entry: &ScheduleEntry) -> ChatRunContext {
-        let active_skill_contents = entry
-            .selected_skill_ids
-            .iter()
-            .filter_map(|skill_id| self.skills.get(skill_id).ok().flatten())
-            .map(|skill| skill.instructions)
-            .filter(|instructions| !instructions.trim().is_empty())
-            .collect();
+        let active_skill_contents = self
+            .skills
+            .active_instructions(&entry.selected_skill_ids)
+            .unwrap_or_default();
         ChatRunContext {
             active_skill_contents,
             // 无人值守运行：执行报告只回传 finish_task 的 task_summary（及

@@ -104,10 +104,8 @@ export function resolveSkillContentsByIds (skillIds?: string[]): string[] {
 
   const contents: string[] = []
   for (const skillId of skillIds) {
-    const skill = mainState.skillStore.get(skillId)
-    if (skill?.content?.trim()) {
-      contents.push(skill.content)
-    }
+    const content = mainState.skillStore.getPromptContent(skillId)
+    if (content) contents.push(content)
   }
 
   return mergeUniqueStrings(contents)

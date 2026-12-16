@@ -5424,29 +5424,6 @@ fn skill_file_slug(name: &str) -> String {
     }
 }
 
-fn markdown_frontmatter(content: &str) -> (Option<Value>, &str) {
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let Some(rest) = content.strip_prefix("---") else {
-        return (None, content);
-    };
-    let Some(rest) = rest
-        .strip_prefix("\r\n")
-        .or_else(|| rest.strip_prefix('\n'))
-    else {
-        return (None, content);
-    };
-    let Some(end) = rest.find("\n---") else {
-        return (None, content);
-    };
-    let yaml = rest[..end].trim();
-    let body = rest[end + 4..]
-        .strip_prefix("\r\n")
-        .or_else(|| rest[end + 4..].strip_prefix('\n'))
-        .unwrap_or(&rest[end + 4..])
-        .trim();
-    (serde_yaml::from_str(yaml).ok(), body)
-}
-
 fn first_markdown_heading(content: &str) -> Option<&str> {
     content.lines().find_map(|line| {
         let line = line.trim();
@@ -5515,9 +5492,13 @@ fn metadata_arguments(metadata: Option<&Value>) -> Vec<SkillArgument> {
 }
 
 fn metadata_allowed_tools(metadata: Option<&Value>) -> Vec<String> {
-    ["allowedTools", "allowed_tools", "allowed-tools", "tools"]
+    let tools = ["allowedTools", "allowed_tools", "allowed-tools", "tools"]
         .iter()
-        .find_map(|key| metadata.and_then(|value| value.get(*key)))
+        .find_map(|key| metadata.and_then(|value| value.get(*key)));
+    if let Some(Value::String(tools)) = tools {
+        return worldbase_skills::parse_allowed_tools(tools);
+    }
+    tools
         .and_then(Value::as_array)
         .map(|tools| {
             tools
@@ -5536,22 +5517,43 @@ fn normalize_skill_content_with_metadata(
     explicit_name: Option<&str>,
     explicit_description: Option<&str>,
     fallback_name: &str,
+    yaml_file: bool,
 ) -> Result<NormalizedSkillContent> {
-    let content = content.trim();
+    let content = content.trim().trim_start_matches('\u{feff}');
     anyhow::ensure!(!content.is_empty(), "skill content is empty");
+    anyhow::ensure!(!content.contains('\0'), "skill content must be text");
 
     // Native YAML skill files can be imported without first converting them to
     // markdown. Markdown uses the same frontmatter fields as Electron.
-    let yaml_document = serde_yaml::from_str::<Value>(content)
-        .ok()
-        .filter(|value| value.get("instructions").and_then(Value::as_str).is_some());
-    let (frontmatter, body) = markdown_frontmatter(content);
-    let metadata = yaml_document.as_ref().or(frontmatter.as_ref());
+    let (frontmatter, body) = match worldbase_skills::split_frontmatter(content) {
+        Some((yaml, body)) if !yaml_file => (
+            Some(serde_yaml::from_str::<Value>(yaml).context("invalid Skill frontmatter")?),
+            body,
+        ),
+        _ => (None, content),
+    };
+    let yaml_document = if frontmatter.is_none() {
+        serde_yaml::from_str::<Value>(content).ok().filter(|value| {
+            value.get("instructions").and_then(Value::as_str).is_some()
+                || (yaml_file && value.get("content").and_then(Value::as_str).is_some())
+        })
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        !yaml_file || yaml_document.is_some(),
+        "YAML skill requires instructions"
+    );
+    let metadata = frontmatter.as_ref().or(yaml_document.as_ref());
     let metadata_name = metadata_string(metadata, &["name"]);
     let instructions = yaml_document
         .as_ref()
-        .and_then(|value| value.get("instructions"))
-        .and_then(Value::as_str)
+        .and_then(|value| {
+            value
+                .get("instructions")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("content").and_then(Value::as_str))
+        })
         .unwrap_or(body)
         .trim();
     anyhow::ensure!(!instructions.is_empty(), "skill instructions are empty");
@@ -5600,12 +5602,30 @@ fn normalize_skill_content(
         explicit_name,
         explicit_description,
         fallback_name,
+        false,
     )?;
     Ok((
         normalized.name,
         normalized.description,
         normalized.instructions,
     ))
+}
+
+fn ignored_skill_entry(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        ".git"
+            | ".hg"
+            | ".svn"
+            | "__pycache__"
+            | "__macosx"
+            | ".ds_store"
+            | "node_modules"
+            | ".venv"
+            | ".env"
+    ) || name.starts_with("._")
+        || (name.starts_with(".env.") && name != ".env.example")
 }
 
 fn copy_skill_directory(
@@ -5618,7 +5638,7 @@ fn copy_skill_directory(
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
+        if file_type.is_symlink() || ignored_skill_entry(&entry.file_name()) {
             continue;
         }
         let target = destination.join(entry.file_name());
@@ -5636,9 +5656,6 @@ fn copy_skill_directory(
                 "skill package exceeds {} bytes",
                 MAX_SKILL_IMPORT_BYTES
             );
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
             std::fs::copy(entry.path(), target)?;
         }
     }
@@ -5658,9 +5675,17 @@ fn extract_skill_archive(source: &Path, destination: &Path) -> Result<()> {
         let Some(relative) = entry.enclosed_name() else {
             anyhow::bail!("skill archive contains an unsafe path");
         };
-        if relative
-            .components()
-            .any(|component| component.as_os_str() == "__MACOSX")
+        anyhow::ensure!(
+            !relative
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+                && !entry.name().contains(['\\', ':']),
+            "skill archive contains an unsafe path"
+        );
+        if entry.is_symlink()
+            || relative
+                .components()
+                .any(|part| ignored_skill_entry(part.as_os_str()))
         {
             continue;
         }
@@ -5678,49 +5703,105 @@ fn extract_skill_archive(source: &Path, destination: &Path) -> Result<()> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut output = std::fs::File::create(target)?;
-        std::io::copy(&mut entry, &mut output)?;
+        let mut output = std::fs::File::create_new(target)?;
+        let expected = entry.size();
+        let written = std::io::copy(
+            &mut std::io::Read::take(&mut entry, expected + 1),
+            &mut output,
+        )?;
+        anyhow::ensure!(written == expected, "invalid skill archive entry size");
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode().filter(|mode| mode & 0o111 != 0) {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(std::fs::Permissions::from_mode(0o600 | (mode & 0o111)))?;
+        }
     }
     Ok(())
 }
 
-fn skill_text_file(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("md" | "markdown" | "mdx" | "txt" | "yaml" | "yml")
-    )
+fn yaml_skill_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
 }
 
-fn find_primary_skill_file(root: &Path) -> Result<PathBuf> {
-    fn visit(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-        for entry in std::fs::read_dir(root)? {
+fn skill_document(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["md", "markdown", "mdx", "txt"]
+            .iter()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+    })
+}
+
+/// Stop at the first SKILL.md on each branch. Examples nested inside a package
+/// belong to that package, while sibling packages require an explicit choice.
+fn find_primary_skill_file(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut package = None;
+    let mut files = Vec::new();
+    let mut visited = 0;
+    while let Some(directory) = pending.pop() {
+        let mut children = Vec::new();
+        let mut found = false;
+        for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                visit(&entry.path(), files)?;
-            } else if file_type.is_file() && skill_text_file(&entry.path()) {
+            if ignored_skill_entry(&entry.file_name()) {
+                continue;
+            }
+            visited += 1;
+            anyhow::ensure!(
+                visited <= MAX_WORKSPACE_TREE_ENTRIES,
+                "too many entries to search, specify a single Skill directory"
+            );
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                children.push(entry.path());
+            } else if kind.is_file() {
+                if entry.file_name().eq_ignore_ascii_case("skill.md") {
+                    anyhow::ensure!(
+                        package.is_none(),
+                        "multiple SKILL.md packages found, specify a single Skill directory"
+                    );
+                    package = Some((directory.clone(), entry.path()));
+                    found = true;
+                    continue;
+                }
                 files.push(entry.path());
             }
         }
-        Ok(())
+        if !found {
+            pending.extend(children);
+        }
     }
-    let mut files = Vec::new();
-    visit(root, &mut files)?;
-    files.sort();
-    const PRIMARY_NAMES: &[&str] = &["skill.md", "readme.md", "index.md", "main.md"];
-    files
+    if let Some(package) = package {
+        return Ok(package);
+    }
+
+    // Legacy packages allow a conventional entry name or a single document
+    // at the common root. Never promote an arbitrary nested configuration.
+    let first = files.first().context("empty skill package")?;
+    let common = first
+        .ancestors()
+        .skip(1)
+        .find(|dir| files.iter().all(|file| file.starts_with(dir)))
+        .unwrap_or(root);
+    let docs: Vec<_> = files
         .iter()
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| PRIMARY_NAMES.contains(&name.to_ascii_lowercase().as_str()))
+        .filter(|file| {
+            file.parent() == Some(common)
+                && (skill_document(file) || (files.len() == 1 && yaml_skill_file(file)))
         })
-        .cloned()
-        .or_else(|| files.into_iter().next())
-        .ok_or_else(|| anyhow::anyhow!("skill package contains no readable skill file"))
+        .collect();
+    let entry = ["readme.md", "index.md", "main.md"]
+        .iter()
+        .find_map(|name| {
+            docs.iter().copied().find(|file| {
+                file.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+        })
+        .or_else(|| (docs.len() == 1).then(|| docs[0]))
+        .context("no clear skill entry, specify a directory containing SKILL.md")?;
+    Ok((common.to_owned(), entry.clone()))
 }
 
 #[async_trait]
@@ -5729,10 +5810,10 @@ impl Tool for InstallSkillTool {
         "install_skill"
     }
     fn description(&self) -> &str {
-        "Install a Skill into the app from raw markdown/text content or from a local file path (md, txt, zip, or directory). After user approval, the skill is saved locally and can be activated immediately for the current conversation."
+        "Install one Skill from markdown/text, a local file, a directory or a ZIP/.skill archive. For a Skill with scripts, references or assets, provide the directory containing SKILL.md or its archive. After user approval, the skill is saved locally and can be activated immediately for the current conversation."
     }
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"name":{"type":"string","description":"Optional display name for the Skill. If omitted, the skill title/frontmatter is used when available."},"content":{"type":"string","description":"Full skill markdown/text content to install. Either content or file_path must be provided."},"file_path":{"type":"string","description":"Absolute path to a local skill file (.md, .txt, .zip) or directory to import. Either content or file_path must be provided."},"description":{"type":"string","description":"Optional short description override."},"activate_now":{"type":"boolean","description":"Whether to register the installed skill into the current conversation immediately. Defaults to true."}}})
+        json!({"type":"object","properties":{"name":{"type":"string","description":"Optional display name for the Skill. If omitted, the skill title/frontmatter is used when available."},"content":{"type":"string","description":"Full skill markdown/text content to install. Either content or file_path must be provided."},"file_path":{"type":"string","description":"Absolute path to one Skill directory, archive (.zip, .skill), or single file (.md, .txt, .yaml). Either content or file_path must be provided."},"description":{"type":"string","description":"Optional short description override."},"activate_now":{"type":"boolean","description":"Whether to register the installed skill into the current conversation immediately. Defaults to true."}}})
     }
     fn electron_native(&self) -> bool {
         true
@@ -5741,6 +5822,20 @@ impl Tool for InstallSkillTool {
         "ask"
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        Self::install(
+            input,
+            &worldbase_skills::worldbase_default_skills_dir(),
+            &services.skills,
+        )
+    }
+}
+
+impl InstallSkillTool {
+    fn install(
+        input: Value,
+        dir: &Path,
+        skills: &worldbase_skills::SkillRegistry,
+    ) -> Result<Value> {
         let inline_content = input
             .get("content")
             .or_else(|| input.get("instructions"))
@@ -5758,56 +5853,65 @@ impl Tool for InstallSkillTool {
             "Either content or file_path is required to install a skill."
         );
 
-        let dir = worldbase_skills::worldbase_default_skills_dir();
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(dir)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".import-")
+            .tempdir_in(dir)?;
         let mut imported_files = None;
-        let (raw_content, fallback_name) = if let Some(source) = source_path {
+        let (raw_content, fallback_name, yaml_file) = if let Some(source) = source_path {
             let source = source.canonicalize()?;
-            let fallback = source
-                .file_stem()
-                .or_else(|| source.file_name())
-                .and_then(|name| name.to_str())
-                .unwrap_or("Imported Skill")
-                .to_string();
-            let staging = dir.join(format!(".import-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&staging)?;
-            let import_result = if source.is_dir() {
-                let mut files = 0;
-                let mut bytes = 0;
-                copy_skill_directory(&source, &staging, &mut files, &mut bytes)
+            let files = staging.path().join("files");
+            std::fs::create_dir(&files)?;
+            let (package, primary, name_source) = if source.is_dir() {
+                anyhow::ensure!(
+                    !dir.canonicalize()?.starts_with(&source),
+                    "select a Skill directory outside the install destination's ancestors"
+                );
+                let (root, entry) = find_primary_skill_file(&source)?;
+                copy_skill_directory(&root, &files, &mut 0, &mut 0)?;
+                let primary = files.join(entry.strip_prefix(&root)?);
+                (files, primary, root)
             } else if source
                 .extension()
                 .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+                .is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("zip") || extension.eq_ignore_ascii_case("skill")
+                })
             {
-                extract_skill_archive(&source, &staging)
+                extract_skill_archive(&source, &files)?;
+                let (package, primary) = find_primary_skill_file(&files)?;
+                let name_source = package.strip_prefix(&files)?.to_owned();
+                (package, primary, name_source)
             } else {
-                anyhow::ensure!(source.is_file(), "skill source is not a file or directory");
+                anyhow::ensure!(
+                    source.is_file() && (skill_document(&source) || yaml_skill_file(&source)),
+                    "unsupported Skill file"
+                );
                 let metadata = std::fs::metadata(&source)?;
                 anyhow::ensure!(
                     metadata.len() <= MAX_SKILL_IMPORT_BYTES,
                     "skill file exceeds {} bytes",
                     MAX_SKILL_IMPORT_BYTES
                 );
-                std::fs::copy(
-                    &source,
-                    staging.join(source.file_name().unwrap_or_default()),
-                )?;
-                Ok(())
+                let primary = files.join(source.file_name().unwrap_or_default());
+                std::fs::copy(&source, &primary)?;
+                (files, primary, PathBuf::new())
             };
-            if let Err(error) = import_result {
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(error);
-            }
-            let primary = find_primary_skill_file(&staging)?;
+            let fallback = name_source
+                .file_name()
+                .or_else(|| source.file_stem())
+                .and_then(|name| name.to_str())
+                .unwrap_or("Imported Skill")
+                .to_string();
             let content = std::fs::read_to_string(&primary)
                 .with_context(|| format!("read imported skill {}", primary.display()))?;
-            imported_files = Some(staging);
-            (content, fallback)
+            imported_files = Some(package);
+            (content, fallback, yaml_skill_file(&primary))
         } else {
             (
                 inline_content.unwrap_or_default().to_string(),
                 "Imported Skill".into(),
+                false,
             )
         };
 
@@ -5818,6 +5922,7 @@ impl Tool for InstallSkillTool {
             explicit_name,
             explicit_description,
             &fallback_name,
+            yaml_file,
         )?;
         let name = normalized.name.clone();
         let id = format!(
@@ -5840,22 +5945,31 @@ impl Tool for InstallSkillTool {
             value.insert("allowedTools".into(), json!(normalized.allowed_tools));
         }
         value.insert("context".into(), json!(normalized.context.as_str()));
-        std::fs::write(&path, serde_yaml::to_string(&value)?)?;
-        let files_path = if let Some(staging) = imported_files {
+        // Publish the YAML registration only once the resources are in place.
+        let mut manifest = tempfile::NamedTempFile::new_in(staging.path())?;
+        serde_yaml::to_writer(&mut manifest, &value)?;
+        let files_path = if let Some(files) = imported_files {
             let destination = dir.join(format!("{id}.files"));
-            if let Err(error) = std::fs::rename(&staging, &destination) {
-                let _ = std::fs::remove_file(&path);
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(error.into());
-            }
+            std::fs::rename(files, &destination)?;
             Some(destination)
         } else {
             None
         };
-        let installed = services
-            .skills
-            .get(&name)?
-            .ok_or_else(|| anyhow::anyhow!("installed skill was not visible in the registry"))?;
+        let installed = (|| {
+            manifest.persist_noclobber(&path)?;
+            let registration = skills
+                .get(&id)
+                .and_then(|skill| skill.context("installed skill was not visible in the registry"));
+            if registration.is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+            registration
+        })()
+        .inspect_err(|_| {
+            if let Some(files) = &files_path {
+                let _ = std::fs::remove_dir_all(files);
+            }
+        })?;
         let activate = input
             .get("activate_now")
             .and_then(Value::as_bool)
@@ -5888,6 +6002,181 @@ impl Tool for InstallSkillTool {
 #[cfg(test)]
 mod install_skill_tests {
     use super::*;
+    use std::fs;
+    use std::io::Write;
+    use worldbase_skills::SkillRegistry;
+
+    fn install(source: &Path, dir: &Path) -> Result<Value> {
+        InstallSkillTool::install(
+            json!({ "file_path": source }),
+            dir,
+            &SkillRegistry::new(vec![dir.to_owned()]),
+        )
+    }
+
+    #[test]
+    fn installs_only_the_skill_root_with_its_nested_resources() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("repo");
+        let root = source.join(".agents/skills/weekly");
+        let dir = temp.path().join("skills");
+        fs::create_dir_all(root.join("scripts/utils")).unwrap();
+        fs::create_dir_all(root.join("references/example")).unwrap();
+        fs::write(source.join("README.md"), "# Repository").unwrap();
+        fs::write(root.join("README.md"), "# Readme").unwrap();
+        fs::write(root.join("SKILL.md"), "---\nname: weekly\nallowed-tools: Bash(git log:*) read_file, write_file\n---\nRun scripts/utils/report.py").unwrap();
+        fs::write(root.join("scripts/utils/report.py"), "print(1)").unwrap();
+        fs::write(root.join("references/example/SKILL.md"), "# Example").unwrap();
+        fs::write(root.join(".env.local"), "ignored").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, root.join("loop")).unwrap();
+
+        let installed = install(&source, &dir).unwrap();
+        let id = installed["installed"]["id"].as_str().unwrap();
+        let files = dir.join(format!("{id}.files"));
+        assert!(dir.join(format!("{id}.yaml")).is_file());
+        assert_eq!(installed["installed"]["files_path"], json!(files));
+        assert_eq!(
+            fs::read_to_string(files.join("README.md")).unwrap(),
+            "# Readme"
+        );
+        assert!(files.join("SKILL.md").is_file());
+        assert!(files.join("scripts/utils/report.py").is_file());
+        assert!(files.join("references/example/SKILL.md").is_file());
+        assert!(!files.join(".env.local").exists());
+        assert!(!files.join("loop").exists());
+        let registry = SkillRegistry::new(vec![dir]);
+        let skills = registry.list().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].name, "weekly");
+        assert_eq!(skills[0].instructions, "Run scripts/utils/report.py");
+        assert_eq!(
+            skills[0].allowed_tools,
+            ["Bash(git log:*)", "read_file", "write_file"]
+        );
+    }
+
+    #[test]
+    fn installs_wrapped_zip_and_skill_archives_without_losing_binary_assets() {
+        for extension in ["zip", "skill"] {
+            let temp = tempfile::tempdir().unwrap();
+            let source = temp.path().join(format!("package.{extension}"));
+            let dir = temp.path().join("skills");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("README.md", opts).unwrap();
+            zip.write_all(b"# Top").unwrap();
+            zip.start_file("wrapper/inner/SKILL.md", opts).unwrap();
+            zip.write_all(b"# Package\nUse assets/binary/data.bin")
+                .unwrap();
+            zip.start_file("wrapper/inner/assets/binary/data.bin", opts)
+                .unwrap();
+            zip.write_all(&[0xff, 0x00, 0x80]).unwrap();
+            zip.finish().unwrap();
+
+            let result = install(&source, &dir).unwrap();
+            assert_eq!(result["installed"]["name"], "Package");
+            let files = Path::new(result["installed"]["files_path"].as_str().unwrap());
+            assert!(files.join("SKILL.md").is_file());
+            assert!(!files.join("README.md").exists());
+            assert_eq!(
+                fs::read(files.join("assets/binary/data.bin")).unwrap(),
+                [0xff, 0x00, 0x80]
+            );
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_broken_packages_and_cleans_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("bundle");
+        let dir = temp.path().join("skills");
+        for name in ["one", "two"] {
+            fs::create_dir_all(source.join(name)).unwrap();
+            fs::write(source.join(name).join("SKILL.md"), "# Valid").unwrap();
+        }
+        assert!(install(&source, &dir)
+            .unwrap_err()
+            .to_string()
+            .contains("multiple SKILL.md"));
+        fs::write(source.join("SKILL.md"), "   ").unwrap();
+        assert!(install(&source, &dir).is_err());
+        fs::write(source.join("SKILL.md"), "---\nname: [bad\n---\nRun").unwrap();
+        assert!(install(&source, &dir).is_err());
+        fs::write(source.join("SKILL.md"), "# Valid").unwrap();
+        assert!(InstallSkillTool::install(
+            json!({"file_path": source}),
+            &dir,
+            &SkillRegistry::new(vec![])
+        )
+        .is_err());
+        fs::File::create(source.join("big"))
+            .unwrap()
+            .set_len(MAX_SKILL_IMPORT_BYTES + 1)
+            .unwrap();
+        assert!(install(&source, &dir)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds"));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn keeps_legacy_document_packages_but_rejects_auxiliary_yaml() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("legacy");
+        let dir = temp.path().join("skills");
+        fs::create_dir_all(root.join("agents")).unwrap();
+        fs::write(root.join("agents/openai.yaml"), "interface: {}").unwrap();
+        assert!(install(&root, &dir).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::write(root.join("README.md"), "# Legacy").unwrap();
+        let result = install(&root, &dir).unwrap();
+        assert_eq!(result["installed"]["name"], "Legacy");
+        let files = Path::new(result["installed"]["files_path"].as_str().unwrap());
+        assert!(files.join("agents/openai.yaml").is_file());
+    }
+
+    #[test]
+    fn rejects_unsafe_archive_paths_before_publishing() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("invalid.skill");
+        let dir = temp.path().join("skills");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("SKILL.md", opts).unwrap();
+        zip.write_all(b"# Example").unwrap();
+        zip.start_file("../escaped", opts).unwrap();
+        zip.write_all(b"invalid").unwrap();
+        zip.finish().unwrap();
+        assert!(install(&source, &dir)
+            .unwrap_err()
+            .to_string()
+            .contains("unsafe path"));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn preserves_single_file_and_inline_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("single.txt");
+        let dir = temp.path().join("skills");
+        fs::write(&source, "Use this.").unwrap();
+        let single = install(&source, &dir).unwrap();
+        assert_eq!(single["installed"]["name"], "single");
+        let files = Path::new(single["installed"]["files_path"].as_str().unwrap());
+        assert_eq!(fs::read_dir(files).unwrap().count(), 1);
+        let inline = InstallSkillTool::install(
+            json!({"content": "# Inline\nHello", "activate_now": false}),
+            &dir,
+            &SkillRegistry::new(vec![dir.clone()]),
+        )
+        .unwrap();
+        assert_eq!(inline["installed"]["name"], "Inline");
+        assert!(inline["installed"]["files_path"].is_null());
+        assert_eq!(inline["activation"]["activated"], false);
+    }
 
     #[test]
     fn derives_skill_metadata_from_markdown_frontmatter() {
@@ -5938,6 +6227,7 @@ mod install_skill_tests {
             None,
             None,
             "fallback",
+            false,
         )
         .unwrap();
 

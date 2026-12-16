@@ -107,7 +107,7 @@ test('a manual Bot run forwards its execution context, locks permissions and per
   let abortSignal
   const tool = { definition: { name: 'delegate' }, handler: async () => 'delegated' }
   const { dir, service, task, tick } = fixture(t, {
-    skillStore: { get: () => ({ content: 'design skill' }) },
+    skillStore: { getPromptContent: () => 'design skill' },
     resolveTaskOptions: (_task, signal) => {
       abortSignal = signal
       return {

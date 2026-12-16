@@ -2851,8 +2851,8 @@ export class LongTermGoalService {
     if (!this.options.skillStore || goal.selectedSkillIds.length === 0) return []
     const contents: string[] = []
     for (const skillId of goal.selectedSkillIds) {
-      const skill = this.options.skillStore.get(skillId)
-      if (skill?.content) contents.push(skill.content)
+      const content = this.options.skillStore.getPromptContent(skillId)
+      if (content) contents.push(content)
     }
     return contents
   }
