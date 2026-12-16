@@ -7,8 +7,9 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provi
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../message-utils'
 import { copyTextToClipboard } from '../export-utils'
-import type { ChatMessage, ChatMessageBlock, GalleryImage, FilePreviewState, MessageAnnotation, MessageAnnotationLocator, QuestionAnnotationNavigationEntry, QuestionNavigationEntry } from '../types'
+import type { ChatMessage, GalleryImage, FilePreviewState, MessageAnnotation, MessageAnnotationLocator, QuestionAnnotationNavigationEntry, QuestionNavigationEntry } from '../types'
 import MessageRow from './MessageRow.vue'
+import { SHORT_HISTORY_LIMIT, useMessageWindow } from './message-window'
 import { messageBubbleContext } from './message-bubble-context'
 import ImageLightbox from '../media/ImageLightbox.vue'
 import MermaidPreviewDialog from '../media/MermaidPreviewDialog.vue'
@@ -30,8 +31,8 @@ const props = defineProps<{
 }>()
 
 // Group histories arrive either with the first render or in a later snapshot.
-// Keep the full array for reads, attachments and replies, but mount the newest
-// rows first. Appends must never push already mounted rows out of the list.
+// Keep the full array for reads, attachments and replies. After the newest
+// batch mounts, the window below takes over for particularly large histories.
 const GROUP_MESSAGE_BATCH_SIZE = 36
 const firstMessageIndex = ref(0)
 watch([() => props.groupMode, () => props.messages.length], ([group, count], [wasGroup, previousCount]) => {
@@ -53,6 +54,8 @@ function continuesMessage (message: ChatMessage, previous?: ChatMessage): boolea
   return message.role === 'user'
 }
 
+// Logical row order and absolute indices remain available for navigation.
+// mountedHistory selects the smaller set that gets Vue components.
 const renderedMessages = computed(() => {
   const start = firstMessageIndex.value
   const rows = start ? props.messages.slice(start) : props.messages
@@ -86,11 +89,11 @@ const enteringMessageIds = ref(new Set<string>())
 const seenMessageIds = new Set(props.messages.flatMap(message => message.id ? [message.id] : []))
 provide(messageBubbleContext, {played: new Set<string>(), lastStartedAt: -Infinity})
 watch(() => props.messages.map(message => message.id), (ids, previous) => {
-  const entering = new Set([...enteringMessageIds.value].filter(id => ids.includes(id)))
+  const entering = new Set<string>()
   // Compare identities, not the previous tail: LAN reconciliation can reorder rows.
   const historyLoad = previous.length === 0 && ids.length > 2 && !props.isLoading
   for (const id of ids) {
-    if (id && !seenMessageIds.has(id) && !historyLoad) entering.add(id)
+    if (id && (enteringMessageIds.value.has(id) || (!seenMessageIds.has(id) && !historyLoad))) entering.add(id)
     if (id) seenMessageIds.add(id)
   }
   enteringMessageIds.value = entering
@@ -108,14 +111,23 @@ const collapsedThinking = reactive<Record<string, boolean>>({})
  * these paths — a mention is only clickable when it points at a file the AI
  * actually wrote here, never at arbitrary text.
  */
-const writtenFilePaths = computed<string[]>(() => {
-  const paths = new Set<string>()
-  for (const message of props.messages) {
-    for (const block of (message.blocks || []) as ChatMessageBlock[]) {
-      if (block.kind === 'file_preview' && block.filePath.trim()) paths.add(block.filePath.trim())
-    }
+function collectWrittenFiles (paths: Set<string>, message: ChatMessage): void {
+  for (const block of message.blocks || []) {
+    if (block.kind === 'file_preview' && block.filePath.trim()) paths.add(block.filePath.trim())
   }
-  return Array.from(paths)
+}
+// A new tool or content block in the live turn should only scan that turn.
+const earlierWrittenFiles = computed(() => {
+  const paths = new Set<string>()
+  for (let i = 0; i < props.messages.length - 1; i++) collectWrittenFiles(paths, props.messages[i])
+  return paths
+})
+const writtenFilePaths = computed<string[]>(previous => {
+  const paths = new Set(earlierWrittenFiles.value)
+  const last = props.messages.at(-1)
+  if (last) collectWrittenFiles(paths, last)
+  const next = Array.from(paths)
+  return previous?.length === next.length && previous.every((path, i) => path === next[i]) ? previous : next
 })
 provide('chatWrittenFilePaths', writtenFilePaths)
 provide('chatMentionNames', computed(() => props.mentionNames || []))
@@ -123,7 +135,6 @@ const activeMermaidPreview = ref<{ code: string } | null>(null)
 const scrollTop = ref(0)
 const viewportVisible = ref(false)
 const autoStickEnabled = ref(true)
-const nearBottom = ref(true)
 const atBottom = ref(true)
 const newMessageCount = ref(0)
 const selectionCopyMenu = reactive({ visible: false, text: '', x: 0, y: 0, copied: false })
@@ -147,8 +158,15 @@ let selectionCopyResetTimer: number | null = null
 let bottomScrollScheduled = false
 let jumpHighlightTimer: number | null = null
 const highlightedMessageKey = ref<string | null>(null)
+const historyWindow = useMessageWindow({
+  history: renderedMessages,
+  container: messagesContainer,
+  follow: autoStickEnabled,
+  editingId: () => props.editingMessageId,
+  setScrollTop: setContainerScrollTop
+})
+const { origin: historyOrigin, mounted: mountedHistory, enabled: windowed, measureRow: vMeasureRow } = historyWindow
 
-const AUTO_SCROLL_THRESHOLD = 96
 const RESTORE_AUTO_SCROLL_THRESHOLD = 4
 const SELECTION_COPY_MENU_WIDTH = 112
 const SELECTION_COPY_MENU_HEIGHT = 40
@@ -172,30 +190,28 @@ const latestAssistantMessageIndex = computed(() => {
 })
 
 const questionEntries = computed<QuestionNavigationEntry[]>(() => {
-  const entries = props.messages
-    .map((message, messageIndex) => ({ message, messageIndex }))
-    .filter(({ message }) => message.role === 'user')
-    .map(({ message, messageIndex }) => ({
-      key: message.id || `question-${messageIndex}`,
-      messageIndex,
-      excerpt: getContentExcerpt(message.content, 120),
-      annotations: [] as QuestionAnnotationNavigationEntry[]
-    }))
-
-  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
-    const entry = entries[entryIndex]
-    const endIndex = entries[entryIndex + 1]?.messageIndex ?? props.messages.length
-    for (let messageIndex = entry.messageIndex + 1; messageIndex < endIndex; messageIndex++) {
-      const message = props.messages[messageIndex]
-      if (message?.role !== 'assistant' || !message.annotations?.length) continue
-      entry.annotations.push(...message.annotations.map(annotation => ({
-        id: annotation.id,
+  const entries: QuestionNavigationEntry[] = []
+  let annotations: QuestionAnnotationNavigationEntry[] | undefined
+  props.messages.forEach((message, messageIndex) => {
+    if (message.role === 'user') {
+      annotations = []
+      entries.push({
+        key: message.id || `question-${messageIndex}`,
         messageIndex,
-        excerpt: getAnnotationExcerpt(annotation),
-        status: getAnnotationStatus(annotation)
-      })))
+        excerpt: getContentExcerpt(message.content, 120),
+        annotations
+      })
+    } else if (annotations && message.role === 'assistant' && message.annotations) {
+      for (const annotation of message.annotations) {
+        annotations.push({
+          id: annotation.id,
+          messageIndex,
+          excerpt: getAnnotationExcerpt(annotation),
+          status: getAnnotationStatus(annotation)
+        })
+      }
     }
-  }
+  })
   return entries
 })
 
@@ -546,14 +562,6 @@ function hasVisibleViewport (): boolean {
   return Boolean(element && element.clientHeight > 0 && element.clientWidth > 0 && document.visibilityState !== 'hidden')
 }
 
-function isNearBottom (element: HTMLElement): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight <= AUTO_SCROLL_THRESHOLD
-}
-
-function isAtBottom (element: HTMLElement): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight <= RESTORE_AUTO_SCROLL_THRESHOLD
-}
-
 function syncViewportState (): void {
   const element = messagesContainer.value
   if (!element || !hasVisibleViewport()) {
@@ -561,9 +569,9 @@ function syncViewportState (): void {
     return
   }
   viewportVisible.value = true
-  scrollTop.value = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
-  nearBottom.value = isNearBottom(element)
-  atBottom.value = isAtBottom(element)
+  const end = element.scrollHeight - element.clientHeight
+  scrollTop.value = Math.max(0, Math.min(element.scrollTop, end))
+  atBottom.value = end - scrollTop.value <= RESTORE_AUTO_SCROLL_THRESHOLD
   if (atBottom.value) newMessageCount.value = 0
 }
 
@@ -578,10 +586,7 @@ function setContainerScrollTop (element: HTMLElement, top: number): void {
   if (!hasVisibleViewport()) return
   markProgrammaticScroll()
   element.scrollTop = top
-  scrollTop.value = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
-  nearBottom.value = isNearBottom(element)
-  atBottom.value = isAtBottom(element)
-  if (atBottom.value) newMessageCount.value = 0
+  syncViewportState()
 }
 
 function flushScrollToBottom (): void {
@@ -589,7 +594,6 @@ function flushScrollToBottom (): void {
   const element = messagesContainer.value
   if (!element || !hasVisibleViewport()) return
   setContainerScrollTop(element, element.scrollHeight)
-  nearBottom.value = true
   atBottom.value = true
   newMessageCount.value = 0
   autoStickEnabled.value = true
@@ -598,6 +602,7 @@ function flushScrollToBottom (): void {
 function scrollToBottom (): void {
   if (!hasVisibleViewport() || bottomScrollScheduled) return
   bottomScrollScheduled = true
+  historyWindow.tail()
   nextTick(() => {
     if (!bottomScrollScheduled) return
     // Commit the bottom seek after Vue patches, before paint. Deferring a
@@ -613,7 +618,11 @@ function prependGroupHistory (): void {
   const element = messagesContainer.value
   const anchor = autoStickEnabled.value ? null : messageStream.value?.querySelector<HTMLElement>('[data-message-index]')
   const previousTop = anchor?.getBoundingClientRect().top ?? 0
-  firstMessageIndex.value = Math.max(0, firstMessageIndex.value - GROUP_MESSAGE_BATCH_SIZE)
+  // Once the window handles mounting, restore the remaining logical rows in
+  // one step. Idle work must not repeatedly remap a growing group history.
+  firstMessageIndex.value = props.messages.length > SHORT_HISTORY_LIMIT
+    ? 0
+    : Math.max(0, firstMessageIndex.value - GROUP_MESSAGE_BATCH_SIZE)
   void nextTick(() => {
     if (!element || messagesContainer.value !== element) return
     // Native scroll anchoring is disabled on this container. Preserve the
@@ -709,23 +718,25 @@ onUnmounted(()=>{clearInterval(readReportTimer);clearTimeout(pendingReadReport);
 watch(()=>props.messages,()=>{void nextTick(reportVisibleOnlineMessages)},{flush:'post'})
 
 function handleScroll (): void {
-  scheduleVisibleReadReport()
+  if (hasOnlineMessages.value) scheduleVisibleReadReport()
   hideSelectionCopyMenu()
   hideSelectionToolbar()
   const element = messagesContainer.value
   if (!element) return
   if (!viewportVisible.value) {
     syncViewportState()
+    historyWindow.refresh()
     return
   }
-  const logicalTop = Math.max(0, Math.min(element.scrollTop, element.scrollHeight - element.clientHeight))
-  const movingUp = logicalTop < scrollTop.value
+  const previousTop = scrollTop.value
   syncViewportState()
   // Layout reconciliation and our own bottom-seek can also emit scroll events.
   // Only a genuine manual upward scroll releases the bottom lock.
-  if (programmaticScrollFrameId != null || bottomScrollScheduled) return
-  if (isAtBottom(element)) autoStickEnabled.value = true
-  else if (movingUp) autoStickEnabled.value = false
+  if (programmaticScrollFrameId == null && !bottomScrollScheduled) {
+    if (atBottom.value) autoStickEnabled.value = true
+    else if (scrollTop.value < previousTop) autoStickEnabled.value = false
+  }
+  historyWindow.refresh()
 }
 
 function handleWheel (event: WheelEvent): void {
@@ -744,16 +755,18 @@ function jumpToMessageIndex (payload: { messageIndex: number; annotationId?: str
   const element = messagesContainer.value
   const message = props.messages[index]
   if (!element || !message) return
-  if (index < firstMessageIndex.value) {
+  if (index < firstMessageIndex.value || historyWindow.reveal(index)) {
     autoStickEnabled.value = false
     bottomScrollScheduled = false
-    firstMessageIndex.value = index
+    if (index < firstMessageIndex.value) firstMessageIndex.value = props.messages.length > SHORT_HISTORY_LIMIT ? 0 : index
     void nextTick(() => jumpToMessageIndex(payload))
     return
   }
   const target = element.querySelector<HTMLElement>(`[data-message-index="${index}"]`)
   if (!target) return
   autoStickEnabled.value = false
+  bottomScrollScheduled = false
+  historyWindow.measureForJump()
   const topInset = Number.parseFloat(getComputedStyle(element).scrollPaddingTop) || 24
   setContainerScrollTop(element, Math.max(0, target.offsetTop - topInset))
   highlightedMessageKey.value = getMessageKey(message, index)
@@ -864,6 +877,7 @@ onMounted(() => {
       const keepAtBottom = autoStickEnabled.value
       syncViewportState()
       if (keepAtBottom) scrollToBottom()
+      else historyWindow.refresh()
     })
     containerObserver.observe(messagesContainer.value)
     if(messageStream.value) containerObserver.observe(messageStream.value)
@@ -927,9 +941,14 @@ onUnmounted(() => {
         <div v-if="props.messages.length > 0" class="message-date-divider" aria-hidden="true">
           <span>{{ dateAnchorLabel }}</span>
         </div>
-        <div
-          v-for="({ msg, index, continuation }, offset) in renderedMessages"
+        <div v-if="windowed" ref="historyOrigin" class="message-spacer" aria-hidden="true"></div>
+        <template
+          v-for="{ msg, index, continuation, space } in mountedHistory.rows"
           :key="getMessageKey(msg, index)"
+        >
+        <div v-if="space" class="message-spacer" :style="{ height: space + 'px' }" aria-hidden="true"></div>
+        <div
+          v-measure-row="windowed"
           class="message-item"
           :data-message-index="index"
           :data-message-id="msg.id || null"
@@ -938,7 +957,7 @@ onUnmounted(() => {
           <MessageRow
             :msg="msg"
             :continuation="continuation"
-            :joins-next="Boolean(renderedMessages[offset + 1]?.continuation)"
+            :joins-next="Boolean(renderedMessages[index - firstMessageIndex + 1]?.continuation)"
             :animate-entrance="Boolean(msg.id && enteringMessageIds.has(msg.id)) || (props.isLoading && props.messages.length <= 2 && msg.role === 'user')"
             :index="index"
             :is-loading="props.isLoading"
@@ -969,6 +988,8 @@ onUnmounted(() => {
             @open-file-path="(filePath) => emit('openFilePath', filePath)"
           />
         </div>
+        </template>
+        <div v-if="mountedHistory.after" class="message-spacer" :style="{ height: mountedHistory.after + 'px' }" aria-hidden="true"></div>
       </div>
 
       <Teleport to="body">
@@ -1100,10 +1121,10 @@ onUnmounted(() => {
 }
 
 .message-item.with-leading-gap {
-  margin-top: 15px;
+  padding-top: 15px;
 }
 
-.message-item.message-continuation { margin-top: 6px; }
+.message-item.message-continuation { padding-top: 6px; }
 .message-item:last-child > :deep(.message-row) { padding-bottom:0; }
 
 .message-item.jump-highlight {

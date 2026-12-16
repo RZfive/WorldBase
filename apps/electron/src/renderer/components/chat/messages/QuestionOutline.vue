@@ -14,6 +14,11 @@ const emit = defineEmits<{
 // passed to CSS so gaps/padding and pointer hit testing cannot drift apart.
 const ROW_HEIGHT = 16
 const LIST_PADDING = 8
+const LIST_INSET = 6
+// At most 29 slots fit the 460px dock. Move in batches so scrolling a single
+// row does not recycle buttons, with at least a few spare rows at either edge.
+const WINDOW_SIZE = 48
+const WINDOW_STEP = 8
 const MAX_SCALE = 1.9
 const INFLUENCE_RADIUS = 2.5
 const TOOLTIP_WIDTH = 260
@@ -24,6 +29,24 @@ const listRef = ref<HTMLElement | null>(null)
 const tooltipRef = ref<HTMLElement | null>(null)
 const hoverPosition = ref<number | null>(null)
 const selectedKey = ref<string | null>(null)
+let selectedIndex = -1
+const focusedIndex = ref<number | null>(null)
+const windowStart = ref(0)
+const virtual = computed(() => props.questions.length > WINDOW_SIZE)
+const renderedRows = computed(() => {
+  const count = props.questions.length
+  const start = Math.max(0, Math.min(windowStart.value, count - WINDOW_SIZE))
+  const end = Math.min(count, start + WINDOW_SIZE)
+  const rows = props.questions.slice(start, end).map((question, offset) => ({ question, index: start + offset }))
+  // Keep the native focus owner mounted if the user scrolls the rail with
+  // the mouse, including when focus is on the annotation inside the button.
+  const index = focusedIndex.value
+  if (index != null && index < count) {
+    if (index < start) rows.unshift({ question: props.questions[index], index })
+    if (index >= end) rows.push({ question: props.questions[index], index })
+  }
+  return rows
+})
 const canScrollUp = ref(false)
 const canScrollDown = ref(false)
 const tooltipPosition = ref({ left: 0, top: 0, width: TOOLTIP_WIDTH })
@@ -57,22 +80,25 @@ function questionLineStyle (question: QuestionNavigationEntry, index: number): R
   }
 }
 
-function updateTooltipPosition (): void {
+function updateTooltipPosition (bounds?: DOMRect): void {
   const index = hoveredIndex.value
   const question = hoveredQuestion.value
-  const button = index == null ? null : listRef.value?.children[index]
-  if (disposed || !button || !question) return
-  const rect = button.getBoundingClientRect()
+  const list = listRef.value
+  if (disposed || !list || index == null || !question) return
+  const rect = bounds ?? list.getBoundingClientRect()
+  // Row indices stay absolute when the window moves; no DOM lookup or layout
+  // read of a button that might still be waiting for the next Vue patch.
+  const center = rect.top + LIST_PADDING + (index + 0.5) * ROW_HEIGHT - list.scrollTop
   const width = Math.min(TOOLTIP_WIDTH, Math.max(0, window.innerWidth - TOOLTIP_MARGIN * 2))
   const height = tooltipRef.value?.offsetHeight || 80
   // Anchor to the enlarged mark, not the wide button. `left` is already the
   // popup's left edge; CSS must NOT subtract another 100% of its width.
-  const lineLeft = rect.right - lineWidth(question) * dockScale(index!)
+  const lineLeft = rect.right - LIST_INSET - lineWidth(question) * dockScale(index)
   const left = lineLeft - width - TOOLTIP_GAP
-  const preferredLeft = left >= TOOLTIP_MARGIN ? left : rect.right + TOOLTIP_GAP
+  const preferredLeft = left >= TOOLTIP_MARGIN ? left : rect.right - LIST_INSET + TOOLTIP_GAP
   tooltipPosition.value = {
     left: Math.max(TOOLTIP_MARGIN, Math.min(preferredLeft, window.innerWidth - width - TOOLTIP_MARGIN)),
-    top: Math.max(TOOLTIP_MARGIN, Math.min(rect.top + rect.height / 2 - height / 2, window.innerHeight - height - TOOLTIP_MARGIN)),
+    top: Math.max(TOOLTIP_MARGIN, Math.min(center - height / 2, window.innerHeight - height - TOOLTIP_MARGIN)),
     width
   }
 }
@@ -85,7 +111,7 @@ function flushPointerPosition (): void {
   // O(1) geometry: no query/measurement of the conversation or every mark.
   const position = (pointerY - rect.top + list.scrollTop - LIST_PADDING) / ROW_HEIGHT - 0.5
   hoverPosition.value = Math.min(props.questions.length - 1, Math.max(0, position))
-  updateTooltipPosition()
+  updateTooltipPosition(rect)
 }
 
 function schedulePointerPosition (): void {
@@ -94,7 +120,7 @@ function schedulePointerPosition (): void {
 }
 
 function handlePointerMove (event: PointerEvent): void {
-  if (event.pointerType === 'touch') return
+  if (event.pointerType === 'touch' || pointerY === event.clientY) return
   pointerY = event.clientY
   schedulePointerPosition()
 }
@@ -107,6 +133,7 @@ function clearHover (): void {
 }
 
 function handleFocus (index: number): void {
+  focusedIndex.value = index
   // Pointer-induced focus must not snap a fractional Dock position to a row.
   if (pointerY != null) return
   hoverPosition.value = index
@@ -114,52 +141,96 @@ function handleFocus (index: number): void {
 }
 
 function handleFocusOut (event: FocusEvent): void {
-  if (pointerY != null || (event.relatedTarget && listRef.value?.contains(event.relatedTarget as Node))) return
+  if (event.relatedTarget && listRef.value?.contains(event.relatedTarget as Node)) return
+  focusedIndex.value = null
+  if (pointerY == null) clearHover()
+}
+
+function handleKeydown (event: KeyboardEvent, index: number): void {
+  const list = listRef.value
+  if (!list || event.altKey || event.ctrlKey || event.metaKey) return
+  const last = props.questions.length - 1
+  let target: number
+  let annotation = false
+  switch (event.key) {
+    case 'ArrowUp': target = Math.max(0, index - 1); break
+    case 'ArrowDown': target = Math.min(last, index + 1); break
+    case 'Home': target = 0; break
+    case 'End': target = last; break
+    case 'Tab': {
+      // Native Tab works within the window. Bridge its edge only when the
+      // adjacent button is missing, preserving annotation and exit tab stops.
+      const onAnnotation = event.target !== event.currentTarget
+      if (event.shiftKey ? onAnnotation : !onAnnotation && props.questions[index].annotations?.length) return
+      target = index + (event.shiftKey ? -1 : 1)
+      if (target < 0 || target > last || (target >= windowStart.value && target < windowStart.value + WINDOW_SIZE)) return
+      annotation = event.shiftKey && Boolean(props.questions[target].annotations?.length)
+      break
+    }
+    default: return
+  }
+  event.preventDefault()
   clearHover()
+  const top = LIST_PADDING + target * ROW_HEIGHT
+  if (top < list.scrollTop) list.scrollTop = top - LIST_PADDING
+  else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) list.scrollTop = top + ROW_HEIGHT + LIST_PADDING - list.clientHeight
+  syncOutlineViewport()
+  nextTick(() => {
+    const button = list.querySelector<HTMLElement>(`[data-question-index="${target}"]`)
+    const focusTarget = annotation ? button?.querySelector<HTMLElement>('.question-outline-annotation') : button
+    if (focusTarget === document.activeElement) handleFocus(target)
+    else focusTarget?.focus({ preventScroll: true })
+  })
 }
 
 // The rail hides its scrollbar, so edge gradients are the only cue that rows
 // extend beyond the visible dock.
 const SCROLL_FADE_EPSILON = 2
 
-function updateScrollFades (): void {
+function syncOutlineViewport (): void {
   const list = listRef.value
   if (!list || props.questions.length === 0) {
+    windowStart.value = 0
     canScrollUp.value = false
     canScrollDown.value = false
     return
   }
+  const first = Math.floor((list.scrollTop - LIST_PADDING) / ROW_HEIGHT)
+  const start = (Math.floor(first / WINDOW_STEP) - 1) * WINDOW_STEP
+  windowStart.value = Math.max(0, Math.min(start, props.questions.length - WINDOW_SIZE))
   canScrollUp.value = list.scrollTop > SCROLL_FADE_EPSILON
   canScrollDown.value = list.scrollTop + list.clientHeight < list.scrollHeight - SCROLL_FADE_EPSILON
 }
 
 // The v-if on the dock recreates the list element, so re-target the observer
 // whenever questions render.
-function syncScrollFadeObserver (): void {
+function syncViewportObserver (): void {
   const list = listRef.value
-  if (!listResizeObserver) listResizeObserver = new ResizeObserver(updateScrollFades)
+  if (!listResizeObserver) listResizeObserver = new ResizeObserver(syncOutlineViewport)
   if (list !== observedList) {
     if (observedList) listResizeObserver.unobserve(observedList)
     observedList = list
     if (list) listResizeObserver.observe(list)
   }
-  updateScrollFades()
+  syncOutlineViewport()
 }
 
 function handleListScroll (): void {
-  updateScrollFades()
+  syncOutlineViewport()
   if (pointerY != null) schedulePointerPosition()
-  else updateTooltipPosition()
+  else if (hoveredIndex.value != null && listRef.value) {
+    const top = LIST_PADDING + hoveredIndex.value * ROW_HEIGHT - listRef.value.scrollTop
+    if (top + ROW_HEIGHT <= 0 || top >= listRef.value.clientHeight) clearHover()
+    else updateTooltipPosition()
+  }
 }
 
-function selectQuestion (question: QuestionNavigationEntry): void {
+function selectQuestion (question: QuestionNavigationEntry, index: number, annotation?: QuestionAnnotationNavigationEntry): void {
+  selectedIndex = index
   selectedKey.value = question.key
-  emit('jump', { messageIndex: question.messageIndex })
-}
-
-function selectAnnotation (question: QuestionNavigationEntry, annotation: QuestionAnnotationNavigationEntry): void {
-  selectedKey.value = question.key
-  emit('jump', { messageIndex: annotation.messageIndex, annotationId: annotation.id })
+  emit('jump', annotation
+    ? { messageIndex: annotation.messageIndex, annotationId: annotation.id }
+    : { messageIndex: question.messageIndex })
 }
 
 function annotationStatus (annotation: QuestionAnnotationNavigationEntry): string {
@@ -168,15 +239,22 @@ function annotationStatus (annotation: QuestionAnnotationNavigationEntry): strin
 
 // Re-measure the single popup after its text renders, for correct edge clamping.
 watch(hoveredQuestion, () => { nextTick(updateTooltipPosition) })
-watch(() => props.questions, () => {
-  if (selectedKey.value && !props.questions.some(question => question.key === selectedKey.value)) selectedKey.value = null
+watch([() => props.questions, () => props.questions.length], (_, [previous]) => {
+  if (selectedKey.value && props.questions[selectedIndex]?.key !== selectedKey.value) {
+    selectedIndex = props.questions.findIndex(question => question.key === selectedKey.value)
+    if (selectedIndex < 0) selectedKey.value = null
+  }
+  const focus = focusedIndex.value
+  if (focus != null && (!props.questions[focus] || props.questions[focus].key !== previous[focus]?.key)) {
+    focusedIndex.value = null
+  }
   if (pointerY != null) nextTick(schedulePointerPosition)
-  else clearHover()
-  nextTick(syncScrollFadeObserver)
+  else if (focusedIndex.value == null) clearHover()
+  nextTick(syncViewportObserver)
 })
 
 onMounted(() => {
-  syncScrollFadeObserver()
+  syncViewportObserver()
   window.addEventListener('resize', clearHover)
   window.addEventListener('blur', clearHover)
   document.addEventListener('visibilitychange', clearHover)
@@ -199,7 +277,7 @@ onBeforeUnmount(() => {
     v-if="props.questions.length > 0"
     class="question-outline"
     :class="{ 'fade-top': canScrollUp, 'fade-bottom': canScrollDown }"
-    :style="{ '--question-row-height': `${ROW_HEIGHT}px`, '--question-list-padding': `${LIST_PADDING}px` }"
+    :style="{ '--question-row-height': `${ROW_HEIGHT}px`, '--question-list-padding': `${LIST_PADDING}px`, '--question-list-inset': `${LIST_INSET}px` }"
     aria-label="Conversation questions"
     @pointerenter="handlePointerMove"
     @pointermove="handlePointerMove"
@@ -207,17 +285,22 @@ onBeforeUnmount(() => {
     @pointercancel="clearHover"
     @focusout="handleFocusOut"
   >
-    <div ref="listRef" class="question-outline-list" @scroll.passive="handleListScroll">
+    <div ref="listRef" class="question-outline-list" :class="{ virtual }"
+      :style="virtual ? { '--question-list-height': `${props.questions.length * ROW_HEIGHT}px` } : undefined"
+      @scroll.passive="handleListScroll">
       <button
-        v-for="(question, index) in props.questions"
+        v-for="{ question, index } in renderedRows"
         :key="question.key"
         class="question-outline-item"
+        :data-question-index="index"
+        :style="virtual ? { top: `${LIST_PADDING + index * ROW_HEIGHT}px` } : undefined"
         :class="{ hovered: hoveredIndex === index, selected: hoveredIndex == null && selectedKey === question.key }"
         type="button"
         :aria-label="question.excerpt || `Question ${index + 1}`"
         :aria-current="selectedKey === question.key ? 'true' : undefined"
-        @focus="handleFocus(index)"
-        @click="selectQuestion(question)"
+        @focusin="handleFocus(index)"
+        @keydown="handleKeydown($event, index)"
+        @click="selectQuestion(question, index)"
       >
         <span class="question-outline-line" :style="questionLineStyle(question, index)" />
         <span
@@ -227,9 +310,9 @@ onBeforeUnmount(() => {
           role="button"
           tabindex="0"
           :aria-label="`${question.annotations.length} annotations`"
-          @click.stop="selectAnnotation(question, question.annotations[0])"
-          @keydown.enter.stop="selectAnnotation(question, question.annotations[0])"
-          @keydown.space.prevent.stop="selectAnnotation(question, question.annotations[0])"
+          @click.stop="selectQuestion(question, index, question.annotations[0])"
+          @keydown.enter.prevent.stop="selectQuestion(question, index, question.annotations[0])"
+          @keydown.space.prevent.stop="selectQuestion(question, index, question.annotations[0])"
         >
           <span class="question-outline-annotation-dot" aria-hidden="true"></span>
           <span v-if="question.annotations.length > 1" class="question-outline-annotation-count">{{ question.annotations.length }}</span>
@@ -292,6 +375,7 @@ onBeforeUnmount(() => {
 .question-outline::after {
   content: '';
   position: absolute;
+  z-index: 1;
   left: 0;
   right: 0;
   height: var(--question-fade-height);
@@ -318,7 +402,7 @@ onBeforeUnmount(() => {
 .question-outline-list {
   width: 100%;
   min-height: 0;
-  padding: var(--question-list-padding) 6px;
+  padding: var(--question-list-padding) var(--question-list-inset);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -333,6 +417,21 @@ onBeforeUnmount(() => {
 
 .question-outline-list::-webkit-scrollbar {
   display: none;
+}
+
+.question-outline-list.virtual {
+  position: relative;
+  overflow-anchor: none;
+}
+
+.question-outline-list.virtual::before {
+  content: '';
+  flex: 0 0 var(--question-list-height);
+}
+
+.question-outline-list.virtual .question-outline-item {
+  position: absolute;
+  right: var(--question-list-inset);
 }
 
 .question-outline-item {

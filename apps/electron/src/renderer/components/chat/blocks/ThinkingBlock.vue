@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type Directive } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
+import { useThinkingWindow } from './thinking-window'
 import { formatElapsedDuration } from '../message-utils'
 import type { ChatMessageBlock } from '../types'
 
@@ -22,20 +23,8 @@ const { t, locale } = useI18n()
 const SEGMENT_TARGET_CHARS = 2200
 // Merge a few neighboring markdown blocks together so the viewport still scrolls naturally.
 const SEGMENT_BLOCK_LIMIT = 6
-// Render a small buffer above/below the viewport to avoid blank gaps while scrolling.
-const SEGMENT_OVERSCAN = 2
-// Approximate markdown slice height before ResizeObserver measurements arrive.
-const SEGMENT_ESTIMATED_HEIGHT = 220
 // Keep reopened fenced-code slices large enough to remain readable after wrapper overhead is added back.
 const MIN_FENCE_CONTENT_CHARS = 400
-
-const viewportRef = ref<HTMLElement | null>(null)
-const viewportScrollTop = ref(0)
-const viewportHeight = ref(0)
-const savedViewportScrollTop = ref(0)
-const measuredSegmentHeights = reactive<Record<number, number>>({})
-const segmentObservers = new Map<number, ResizeObserver>()
-let viewportObserver: ResizeObserver | null = null
 
 const thinkingCharacterCount = computed(() => {
   return t('chatUi.characterCount', { count: props.block.text.length.toLocaleString(locale.value) })
@@ -80,11 +69,6 @@ const doneElapsedLabel = computed(() => {
   if (endedAt - startedAt < 1000) return ''
   return formatElapsedDuration((endedAt - startedAt) / 1000, t)
 })
-
-interface ThinkingSegment {
-  id: string
-  text: string
-}
 
 function normalizeNewlines (text: string): string {
   return text.replace(/\r\n?/g, '\n')
@@ -155,7 +139,7 @@ function splitOversizedBlock (block: string, maxChars: number): string[] {
   return chunks
 }
 
-function splitThinkingSegments (text: string): ThinkingSegment[] {
+function splitThinkingSegments (text: string): string[] {
   const normalized = normalizeNewlines(text).trim()
   if (!normalized) return []
 
@@ -193,18 +177,13 @@ function splitThinkingSegments (text: string): ThinkingSegment[] {
 
   pushCurrentBlock()
 
-  const segments: ThinkingSegment[] = []
+  const segments: string[] = []
   let buffer: string[] = []
   let bufferLength = 0
 
   const pushBuffer = () => {
     const value = buffer.join('\n\n').trim()
-    if (value) {
-      segments.push({
-        id: `segment-${segments.length}`,
-        text: value
-      })
-    }
+    if (value) segments.push(value)
     buffer = []
     bufferLength = 0
   }
@@ -228,153 +207,46 @@ function splitThinkingSegments (text: string): ThinkingSegment[] {
   return segments
 }
 
-const thinkingSegments = computed(() => splitThinkingSegments(props.block.text))
-const shouldUseSegmentWindow = computed(() => thinkingSegments.value.length > 1)
+const { scrollTop, viewportHeight, setHeight, visible } = useThinkingWindow(() => {
+  const text = props.block.text
+  const parts = splitThinkingSegments(text)
+  // Keep original indentation and line breaks for single-block Markdown.
+  return parts.length > 1 ? parts : [text]
+}, renderMarkdown)
 
-function syncViewportMetrics (): void {
-  if (!viewportRef.value) return
-  viewportScrollTop.value = viewportRef.value.scrollTop
-  savedViewportScrollTop.value = viewportScrollTop.value
-  viewportHeight.value = viewportRef.value.clientHeight
+function measure (element: HTMLElement, height: number): void {
+  const index = element.dataset.segmentIndex
+  if (index == null) viewportHeight.value = height
+  else setHeight(Number(index), Math.max(1, Math.ceil(height)))
 }
 
-function getSegmentHeight (index: number): number {
-  return measuredSegmentHeights[index] ?? SEGMENT_ESTIMATED_HEIGHT
-}
-
-function getSegmentExtent (index: number): number {
-  return getSegmentHeight(index) + (index > 0 ? 16 : 0)
-}
-
-function getOffsetBefore (index: number): number {
-  let total = 0
-  for (let i = 0; i < index; i++) total += getSegmentExtent(i)
-  return total
-}
-
-const visibleRange = computed(() => {
-  const segmentCount = thinkingSegments.value.length
-  if (!shouldUseSegmentWindow.value || segmentCount === 0) {
-    return { start: 0, end: segmentCount - 1 }
-  }
-
-  const viewportBottom = viewportScrollTop.value + Math.max(viewportHeight.value, 1)
-  let start = 0
-  let offset = 0
-
-  while (start < segmentCount) {
-    const nextOffset = offset + getSegmentExtent(start)
-    if (nextOffset >= viewportScrollTop.value) break
-    offset = nextOffset
-    start += 1
-  }
-
-  let end = start
-  let visibleBottom = offset
-  while (end < segmentCount && visibleBottom < viewportBottom) {
-    visibleBottom += getSegmentExtent(end)
-    end += 1
-  }
-
-  return {
-    start: Math.max(0, start - SEGMENT_OVERSCAN),
-    end: Math.min(segmentCount - 1, Math.max(start, end - 1) + SEGMENT_OVERSCAN)
-  }
-})
-
-const visibleSegments = computed(() => {
-  if (visibleRange.value.end < visibleRange.value.start) return []
-  return thinkingSegments.value
-    .slice(visibleRange.value.start, visibleRange.value.end + 1)
-    .map((segment, offset) => ({
-      ...segment,
-      index: visibleRange.value.start + offset
-    }))
-})
-
-const totalSegmentHeight = computed(() => getOffsetBefore(thinkingSegments.value.length))
-const topSpacerHeight = computed(() => getOffsetBefore(visibleRange.value.start))
-const bottomSpacerHeight = computed(() => {
-  if (visibleRange.value.end < visibleRange.value.start) return 0
-  return Math.max(0, totalSegmentHeight.value - getOffsetBefore(visibleRange.value.end + 1))
-})
-
-function updateMeasuredHeight (index: number, height: number): void {
-  const nextHeight = Math.max(Math.ceil(height), 1)
-  if (measuredSegmentHeights[index] === nextHeight) return
-  measuredSegmentHeights[index] = nextHeight
-}
-
-function cleanupSegmentObserver (index: number): void {
-  const observer = segmentObservers.get(index)
-  if (!observer) return
-  observer.disconnect()
-  segmentObservers.delete(index)
-}
-
-function setSegmentRef (index: number, element: Element | null): void {
-  cleanupSegmentObserver(index)
-  if (!(element instanceof HTMLElement)) return
-
-  updateMeasuredHeight(index, element.offsetHeight)
-  if (typeof ResizeObserver === 'undefined') return
-
-  const observer = new ResizeObserver(entries => {
-    const entry = entries[0]
-    if (entry) updateMeasuredHeight(index, entry.contentRect.height)
-  })
-  observer.observe(element)
-  segmentObservers.set(index, observer)
-}
-
-function resetSegmentMeasurements (): void {
-  Object.keys(measuredSegmentHeights).forEach(key => delete measuredSegmentHeights[Number(key)])
-  segmentObservers.forEach(observer => observer.disconnect())
-  segmentObservers.clear()
-}
-
-function bindViewportObserver (element: HTMLElement | null): void {
-  viewportObserver?.disconnect()
-  viewportObserver = null
-  if (typeof ResizeObserver === 'undefined' || !element) return
-  viewportObserver = new ResizeObserver(() => {
-    syncViewportMetrics()
-  })
-  viewportObserver.observe(element)
-}
-
-watch(
-  () => props.isCollapsed,
-  (collapsed) => {
-    if (!collapsed) {
-      nextTick(() => {
-        if (viewportRef.value) viewportRef.value.scrollTop = savedViewportScrollTop.value
-        syncViewportMetrics()
-      })
+// One observer per expanded thought. Directive hooks only run when a row
+// enters or leaves the window, never on timer ticks or overlapping updates.
+let observer: ResizeObserver | undefined
+const vMeasureThinking: Directive<HTMLElement> = {
+  mounted (element) {
+    if (element.dataset.segmentIndex == null && scrollTop.value > 0) {
+      element.scrollTop = scrollTop.value
+      scrollTop.value = element.scrollTop
     }
+    if (typeof ResizeObserver === 'undefined') {
+      measure(element, element.clientHeight)
+      return
+    }
+    observer ??= new ResizeObserver(entries => {
+      for (const entry of entries) measure(entry.target as HTMLElement, entry.contentRect.height)
+    })
+    observer.observe(element)
+  },
+  beforeUnmount (element) {
+    observer?.unobserve(element)
   }
-)
+}
+onBeforeUnmount(() => observer?.disconnect())
 
-watch(thinkingSegments, () => {
-  resetSegmentMeasurements()
-  nextTick(syncViewportMetrics)
-})
-
-watch(viewportRef, (element) => {
-  bindViewportObserver(element)
-  nextTick(syncViewportMetrics)
-})
-
-onMounted(() => {
-  bindViewportObserver(viewportRef.value)
-  syncViewportMetrics()
-})
-
-onBeforeUnmount(() => {
-  viewportObserver?.disconnect()
-  viewportObserver = null
-  resetSegmentMeasurements()
-})
+function onScroll (event: Event): void {
+  scrollTop.value = (event.currentTarget as HTMLElement).scrollTop
+}
 </script>
 
 <template>
@@ -395,33 +267,18 @@ onBeforeUnmount(() => {
     <div class="thinking-body-wrapper" :class="{ collapsed: props.isCollapsed }">
       <div class="thinking-body">
         <div v-if="!props.isCollapsed" class="thinking-body-inner">
-          <div
-            v-if="shouldUseSegmentWindow"
-            ref="viewportRef"
-            class="thinking-segment-viewport"
-            @scroll.passive="syncViewportMetrics"
-          >
-            <div v-if="topSpacerHeight > 0" class="thinking-segment-spacer" :style="{ height: `${topSpacerHeight}px` }" aria-hidden="true" />
-
+          <div v-measure-thinking class="thinking-segment-viewport" @scroll.passive="onScroll">
+            <div v-if="visible.top > 0" class="thinking-segment-spacer" :style="{ height: `${visible.top}px` }" aria-hidden="true" />
             <div
-              v-for="segment in visibleSegments"
-              :key="segment.id"
-              :ref="(element) => setSegmentRef(segment.index, element as Element | null)"
+              v-for="segment in visible.segments"
+              :key="segment.index"
+              v-measure-thinking
+              :data-segment-index="segment.index"
               class="thinking-segment message-event-body markdown-body"
               :class="{ 'with-leading-gap': segment.index > 0 }"
-              v-html="renderMarkdown(segment.text)"
+              v-html="segment.html"
             ></div>
-
-            <div v-if="bottomSpacerHeight > 0" class="thinking-segment-spacer" :style="{ height: `${bottomSpacerHeight}px` }" aria-hidden="true" />
-          </div>
-
-          <div
-            v-else
-            ref="viewportRef"
-            class="thinking-segment-viewport"
-            @scroll.passive="syncViewportMetrics"
-          >
-            <div class="thinking-segment message-event-body markdown-body" v-html="renderMarkdown(props.block.text)"></div>
+            <div v-if="visible.bottom > 0" class="thinking-segment-spacer" :style="{ height: `${visible.bottom}px` }" aria-hidden="true" />
           </div>
         </div>
       </div>

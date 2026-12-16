@@ -146,15 +146,16 @@ test('workspace resizing starts at the visible divider, restores the split on gr
   assert.equal(fixture.document.body.style.cursor, 'crosshair')
 })
 
-test('message list renders the complete selected conversation without virtual row ranges', async t => {
+test('message list keeps all logical rows while mounting only the latest window', async t => {
   const fixture = rendererFixture(t)
   const messages = history('complete', 1200)
   const mounted = fixture.mount(MessageList, props(messages))
   assert.equal(mounted.props.messages.length, 1200)
   assert.equal(mounted.state.renderedMessages.length, 1200)
-  assert.equal(mounted.state.virtualRows, undefined)
-  assert.equal(mounted.state.messageOffsets, undefined)
-  assert.equal(mounted.state.minimapRows, undefined)
+  assert.ok(mounted.state.mountedHistory.rows.length < 50)
+  assert.equal(mounted.state.mountedHistory.rows.at(-1).index, 1199)
+  assert.ok(mounted.state.mountedHistory.rows[0].space > 0)
+  assert.equal(mounted.state.questionEntries.length, 600)
   mounted.state.messagesContainer = viewport()
   mounted.state.syncViewportState()
   mounted.state.messagesContainer.scrollTop = 5000
@@ -288,7 +289,7 @@ test('switching the selected history clears gallery state and keeps the new full
   assert.equal(mounted.state.gallerySnapshot, null)
   assert.equal(mounted.state.attachmentPreviewUrl, null)
   assert.equal(mounted.props.messages.length, 90)
-  assert.equal(mounted.state.virtualRows, undefined)
+  assert.equal(mounted.state.mountedHistory.rows.length, 90)
 })
 
 test('a refreshed group history keeps the open preview when messages overlap', async t => {
@@ -324,7 +325,7 @@ test('legacy histories at the same array positions do not share a preview', asyn
   assert.equal(mounted.state.galleryActive, false)
 })
 
-test('sticky scrolling follows appended messages without height estimation or anchor compensation', async t => {
+test('short histories follow new messages without placeholder space', async t => {
   const fixture = rendererFixture(t)
   const mounted = fixture.mount(MessageList, props(history('stream', 3)))
   const element = viewport()
@@ -334,6 +335,7 @@ test('sticky scrolling follows appended messages without height estimation or an
   mounted.props.messages = history('stream', 6)
   await flush()
   assert.equal(mounted.state.autoStickEnabled, true)
-  assert.equal(mounted.state.measuredMessageHeights, undefined)
-  assert.equal(mounted.state.pendingAnchorDelta, undefined)
+  assert.equal(mounted.state.windowed, false)
+  assert.ok(mounted.state.mountedHistory.rows.every(row => row.space === 0))
+  assert.equal(mounted.state.mountedHistory.after, 0)
 })
