@@ -532,7 +532,6 @@ fn compaction_window(
 
 async fn build_compaction_candidate(
     provider: &dyn Provider,
-    conversation_id: &str,
     previous: Option<&CompactionCheckpoint>,
     ledger: &RunStateLedger,
     source: &[SourcedLlmMessage],
@@ -566,7 +565,8 @@ async fn build_compaction_candidate(
     let summary_output_budget = budget.summary_budget_tokens.clamp(512, 2_048) as u32;
     let generation = generate_checkpoint(
         provider,
-        Some(conversation_id),
+        // A summary is a separate model task, possibly concurrent with chat.
+        None,
         previous,
         &summary_source,
         ledger,
@@ -634,7 +634,7 @@ async fn compact_context_now(
             let summary_output_budget = budget.summary_budget_tokens.clamp(512, 2_048) as u32;
             generate_checkpoint(
                 provider,
-                Some(conversation_id),
+                None,
                 previous,
                 &summary_source,
                 ledger,
@@ -1855,9 +1855,14 @@ async fn memory_prompt_sections(
         memory_types: Vec::new(),
         limit: Some(40),
     };
-    let mut entries = match hub.store.recall_workspace_memories(&options) {
-        Ok(entries) => entries,
-        Err(_) => Vec::new(),
+    // Empty queries mean "browse" for the explicit search tool. Do not
+    // silently browse project/agent memories on attachment-only turns.
+    let mut entries = if options.query.as_deref().unwrap_or("").trim().is_empty() {
+        Vec::new()
+    } else {
+        hub.store
+            .recall_workspace_memories(&options)
+            .unwrap_or_default()
     };
 
     // The query is embedded once. Use the same generation and vector for KNN
@@ -2215,8 +2220,10 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct RetryProvider {
         calls: std::sync::atomic::AtomicUsize,
+        mixed_response: bool,
     }
 
     #[async_trait::async_trait]
@@ -2239,9 +2246,14 @@ mod tests {
         ) -> Result<ChunkStream> {
             let attempt = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if attempt == 0 {
+                let failure = if self.mixed_response {
+                    worldbase_providers::sse::ResponseIdMismatch.into()
+                } else {
+                    anyhow::anyhow!("transient stream failure")
+                };
                 return Ok(Box::pin(futures::stream::iter([
                     Ok(StreamChunk::TextDelta("partial".into())),
-                    Err(anyhow::anyhow!("transient stream failure")),
+                    Err(failure),
                 ])));
             }
             Ok(Box::pin(futures::stream::iter([Ok(
@@ -2512,6 +2524,26 @@ mod tests {
 
     #[tokio::test]
     async fn interrupted_provider_stream_retries_from_the_same_checkpoint() {
+        let events = run_interrupted_stream(false).await;
+        assert!(events.iter().any(|event| matches!(event, EventKind::Reset)));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, EventKind::Done { .. })));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, EventKind::Error { .. })));
+    }
+
+    #[tokio::test]
+    async fn mixed_relay_response_is_discarded_without_retry_or_persistence() {
+        let events = run_interrupted_stream(true).await;
+        assert!(matches!(
+            events.as_slice(),
+            [.., EventKind::Reset, EventKind::Error { .. }]
+        ));
+    }
+
+    async fn run_interrupted_stream(mixed_response: bool) -> Vec<EventKind> {
         let workspace =
             std::env::temp_dir().join(format!("worldbase-retry-protocol-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&workspace).unwrap();
@@ -2524,13 +2556,15 @@ mod tests {
             .unwrap()
             .id;
         let hub = Hub::new(workspace, store).unwrap();
-        hub.set_custom_provider(Arc::new(RetryProvider {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        }));
+        let provider = Arc::new(RetryProvider {
+            mixed_response,
+            ..Default::default()
+        });
+        hub.set_custom_provider(provider.clone());
         let mut receiver = hub.event_tx.subscribe();
         let run = start_chat(
             hub.clone(),
-            conversation_id,
+            conversation_id.clone(),
             "retry this stream".into(),
             vec![],
             Capabilities::desktop(),
@@ -2561,13 +2595,12 @@ mod tests {
         .await
         .expect("retry protocol test timed out");
 
-        assert!(events.iter().any(|event| matches!(event, EventKind::Reset)));
-        assert!(events
-            .iter()
-            .any(|event| matches!(event, EventKind::Done { .. })));
-        assert!(!events
-            .iter()
-            .any(|event| matches!(event, EventKind::Error { .. })));
+        if mixed_response {
+            assert_eq!(provider.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            let messages = hub.store.list_messages(&conversation_id, 10).unwrap();
+            assert!(messages.iter().all(|message| message.role == Role::User));
+        }
+        events
     }
 
     fn request_nudges(request: &ProtocolRequest) -> Vec<String> {
@@ -3716,7 +3749,8 @@ mod tests {
         hub.store
             .ingest_workspace_memories(&serde_json::json!({
                 "scopes": [{"scopeType":"user", "scopeId":"local-user"}],
-                "userMessages": ["我喜欢吃苹果。"]
+                "sourceConversationId": "conversation-a",
+                "userMessages": ["我喜欢吃苹果。\n项目 A 的私密代号 AX123。"]
             }))
             .unwrap();
         for i in 0..140 {
@@ -3759,8 +3793,26 @@ mod tests {
         );
         assert!(prompt.contains("\"user_evidence_excerpt\""));
         assert!(
+            !prompt.contains("AX123"),
+            "unrelated text must stay in conversation A"
+        );
+        assert!(
             prompt.contains("A prior failed search is not proof that a personal fact is absent")
         );
+    }
+
+    #[tokio::test]
+    async fn empty_memory_query_does_not_browse_unrelated_conversations() {
+        let hub = memory_prompt_test_hub();
+        save_memory_entry(
+            &hub,
+            serde_json::json!({
+                "id":"unrelated", "scopeType":"agent", "scopeId":"agent_default",
+                "title":"Project name", "summary":"AX123", "memoryType":"knowledge"
+            }),
+        );
+        let prompt = memory_prompt_sections(&hub, &memory_prompt_context(""), None).await;
+        assert!(prompt.is_empty());
     }
 
     #[tokio::test]
@@ -4418,9 +4470,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_checkpoint_failure_uses_deterministic_ledger_fallback() {
-        let provider = RetryProvider {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-        };
+        let provider = RetryProvider::default();
         let abort = CancellationToken::new();
         let messages = vec![
             LlmMessage::text(LlmRole::User, format!("goal {}", "x".repeat(30_000))),
@@ -9091,7 +9141,8 @@ async fn run_chat_inner(
     let track_b_extractor = provider_entry.is_some().then(|| {
         std::sync::Arc::new(crate::context::track_b::TrackBExtractor::new(
             provider.clone(),
-            Some(conversation_id.clone()),
+            // Background evidence extraction must not join the live chat on a relay.
+            None,
             crate::context::track_b::DEFAULT_TRACK_B_TIMEOUT,
             1,
         ))
@@ -9613,12 +9664,10 @@ async fn run_chat_inner(
                 let estimator = token_estimator;
                 let budget = token_budget;
                 let version = current_version.clone();
-                let conversation_id_for_task = conversation_id.clone();
                 let abort_for_task = abort.clone();
                 candidate_task = Some(tokio::spawn(async move {
                     let candidate = build_compaction_candidate(
                         provider.as_ref(),
-                        &conversation_id_for_task,
                         previous.as_ref(),
                         &ledger_for_candidate,
                         &source,
@@ -9860,6 +9909,14 @@ async fn run_chat_inner(
                         break;
                     }
                     Err(e) => {
+                        if e.is::<worldbase_providers::sse::ResponseIdMismatch>() {
+                            // Discard displayed deltas and do not replay this
+                            // prompt to a relay returning inconsistent output.
+                            partial.clear();
+                            publish(&hub, &channel, &stream_id, EventKind::Reset).await;
+                            stream_error = Some(e.to_string());
+                            break 'attempts;
+                        }
                         stream_error = Some(e.to_string());
                         break;
                     }

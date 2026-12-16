@@ -432,6 +432,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_search_never_returns_another_turn_alongside_a_shared_preference() {
+        let workspace = std::env::temp_dir().join(format!("wb-memory-{}", uuid::Uuid::new_v4()));
+        let store = std::sync::Arc::new(
+            worldbase_memory::Store::open(&workspace.join("app.sqlite")).unwrap(),
+        );
+        let mut legacy = entry_fixture();
+        legacy.memory_type = "user_trait".into();
+        legacy.source_conversation_id = Some("a".into());
+        legacy.source_text = Some("我偏好深色主题。\nAX123 项目代号。".into());
+        store.save_workspace_memory(&legacy).unwrap();
+        let mut services = tool_services(
+            store,
+            vec![worldbase_protocol::types::MemorySearchScopeEntry {
+                scope_type: "user".into(),
+                scope_id: "local-user".into(),
+            }],
+        );
+        services.conversation_id = Some("b".into());
+        for query in ["深色", "", "unknown"] {
+            let result = MemorySearchTool
+                .execute(json!({ "query": query }), &services)
+                .await
+                .unwrap();
+            assert_eq!(result["hits"][0]["source_text"], "我偏好深色主题。");
+            assert!(!result.to_string().contains("AX123"));
+        }
+        std::fs::remove_dir_all(&workspace).ok();
+    }
+
+    #[tokio::test]
     async fn memory_search_tool_filters_by_run_scopes() {
         let workspace =
             std::env::temp_dir().join(format!("wb-memory-scope-{}", uuid::Uuid::new_v4()));

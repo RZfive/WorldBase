@@ -10,6 +10,11 @@ use worldbase_protocol::types::{WorkspaceMemoryEntry, WorkspaceMemorySearchOptio
 
 const MAX_QUERY_CHARS: usize = 512;
 const MAX_TERMS: usize = 32;
+// Legacy sources can contain unrelated private text. Match their fact fields
+// only, including in FTS. The local settings catalog can search raw evidence.
+const LEGACY_EVIDENCE: &str = r#"(e.memory_type = 'user_trait' OR
+    (e.memory_type = 'knowledge' AND instr(e.tags_json, '"knowledge"') > 0
+    AND instr(e.tags_json, '"insight"') > 0))"#;
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f)
@@ -210,7 +215,11 @@ impl Store {
         if options.scopes.is_empty() {
             return Ok(Vec::new());
         }
-        self.search_workspace_memories_inner(options, true)
+        Ok(self
+            .search_workspace_memories_inner(options, true)?
+            .into_iter()
+            .filter_map(super::ingest::for_recall)
+            .collect())
     }
 
     fn search_workspace_memories_inner(
@@ -290,14 +299,17 @@ impl Store {
             );
             for (needle, bonus) in needles {
                 let parameter = bind(needle);
-                for (column, weight) in [
-                    ("e.title", 3),
-                    ("e.summary", 5),
-                    ("COALESCE(e.details, '')", 1),
-                    ("e.tags_json", 2),
-                    ("COALESCE(e.source_text, '')", 1),
+                for (column, weight, evidence) in [
+                    ("e.title", 3, false),
+                    ("e.summary", 5, false),
+                    ("COALESCE(e.details, '')", 1, true),
+                    ("e.tags_json", 2, false),
+                    ("COALESCE(e.source_text, '')", 1, true),
                 ] {
-                    let hit = format!("instr(lower({column}), {parameter}) > 0");
+                    let mut hit = format!("instr(lower({column}), {parameter}) > 0");
+                    if recall && evidence {
+                        hit = format!("(NOT {LEGACY_EVIDENCE} AND {hit})");
+                    }
                     rank.push(format!(
                         "CASE WHEN {hit} THEN {} ELSE 0 END",
                         weight * bonus
@@ -312,10 +324,15 @@ impl Store {
                     .collect::<Vec<_>>()
                     .join(" OR ");
                 // MATCH takes the actual FTS table name, not its SQL alias.
-                fts_filter = Some(format!(
+                let fts_hit = format!(
                     "e.id IN (SELECT id FROM memory_entries_fts WHERE memory_entries_fts MATCH {})",
                     bind(expression)
-                ));
+                );
+                fts_filter = Some(if recall {
+                    format!("(NOT {LEGACY_EVIDENCE} AND {fts_hit})")
+                } else {
+                    fts_hit
+                });
             }
         }
         let fetch = |use_fts: bool| -> Result<Vec<WorkspaceMemoryEntry>> {
@@ -387,6 +404,7 @@ impl Store {
         let limit = limit.clamp(1, 100);
         let scope_ids: Vec<&str> = scopes
             .iter()
+            .filter(|scope| scope.scope_type.trim() == "user")
             .map(|scope| scope.scope_id.trim())
             .filter(|id| !id.is_empty())
             .collect();
@@ -423,16 +441,12 @@ impl Store {
                 .iter()
                 .map(|term| {
                     let parameter = bind(term);
-                    [
-                        "e.title",
-                        "e.summary",
-                        "e.tags_json",
-                        "COALESCE(e.source_text, '')",
-                    ]
-                    .iter()
-                    .map(|column| format!("instr(lower({column}), {parameter}) > 0"))
-                    .collect::<Vec<_>>()
-                    .join(" OR ")
+                    format!(
+                        "instr(lower(e.title), {parameter}) > 0 OR \
+                         instr(lower(e.summary), {parameter}) > 0 OR \
+                         instr(lower(e.tags_json), {parameter}) > 0 OR \
+                         (NOT {LEGACY_EVIDENCE} AND instr(lower(e.source_text), {parameter}) > 0)"
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(" OR ");
@@ -450,7 +464,11 @@ impl Store {
             params_from_iter(values.iter()),
             Self::row_to_workspace_memory,
         )?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(super::ingest::for_recall)
+            .collect())
     }
 }
 

@@ -63,7 +63,10 @@ function resolveRustMemoryScopes (input: {
 }): Array<{ scopeType: AgentMemoryScope; scopeId: string }> {
   const enabled = new Set(input.enabledScopeTypes || ['user', 'agent', 'project', 'group', 'channel'])
   const scopes: Array<{ scopeType: AgentMemoryScope; scopeId: string }> = []
-  if (enabled.has('user')) scopes.push({ scopeType: 'user', scopeId: input.userId?.trim() || 'local-user' })
+  // Only the local application may omit an identity. A channel without a
+  // reliable sender ID has no personal memory scope.
+  const userId = input.userId === undefined ? 'local-user' : input.userId?.trim()
+  if (enabled.has('user') && userId) scopes.push({ scopeType: 'user', scopeId: userId })
   if (input.agent && enabled.has('agent')) scopes.push({ scopeType: 'agent', scopeId: input.agent.id })
   if (input.group && enabled.has('group')) scopes.push({ scopeType: 'group', scopeId: input.group.id })
   if (input.channelBinding && enabled.has('channel')) scopes.push({ scopeType: 'channel', scopeId: input.channelBinding.id })
@@ -323,7 +326,7 @@ function selectLanguageProvider (config: AIProvidersConfig): AIProvider | undefi
     candidates.find(provider => provider.id === config.activeProviderId) || candidates[0]
 }
 
-export async function resolveAgentRuntimeContext (input: {
+export function resolveAgentRuntimeContext (input: {
   messages: Array<{ role: string; content: MessageContent }>
   agentId?: string
   groupId?: string
@@ -333,21 +336,25 @@ export async function resolveAgentRuntimeContext (input: {
   requestedTargetProjectId?: string
   requestedReasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
   requestedTemperature?: number
-  userId?: string
-}): Promise<ResolvedAgentRuntimeContext> {
+  userId?: string | null
+}): ResolvedAgentRuntimeContext {
   const group = input.groupId ? mainState.agentGroupStore?.get(input.groupId) || null : null
   const channelBinding = input.channelBindingId ? mainState.channelBindingStore?.get(input.channelBindingId) || null : null
-  const explicitAgent = input.agentId ? mainState.agentStore?.get(input.agentId) || null : null
-  const fallbackAgentId = channelBinding?.defaultAgentId || group?.coordinatorAgentId
-  const agent = explicitAgent || (fallbackAgentId ? mainState.agentStore?.get(fallbackAgentId) || null : null)
+  if (input.channelBindingId && !channelBinding) throw new Error(t('mainDialog.imBindingMissing'))
+  const agentId = input.agentId || channelBinding?.defaultAgentId || group?.coordinatorAgentId
+  const agent = agentId ? mainState.agentStore?.get(agentId) || null : null
+  if (agentId && !agent) throw new Error(t('mainDialog.groupProgressAgentNotFound', { id: agentId }))
+  if (input.groupId && !group) throw new Error(t('mainDialog.roomNotFound'))
   const effectiveTargetProjectId = input.requestedTargetProjectId ?? channelBinding?.targetProjectId ?? null
   const effectiveReasoningStrength = input.requestedReasoningStrength || agent?.reasoningStrength || 'medium'
+  const providerId = input.requestedProviderId || agent?.providerId
   const providerConfig = resolveProviderConfig(
-    input.requestedProviderId || agent?.providerId,
+    providerId,
     input.requestedModelId || agent?.modelId,
     effectiveReasoningStrength,
     input.requestedTemperature
   )
+  if (providerId && providerConfig?.providerId !== providerId) throw new Error(t('mainDialog.providerNotFound'))
   const memoryScopeTypes = resolveAgentMemoryScopes(agent, group)
   const memoryScopes = resolveRustMemoryScopes({
     agent,

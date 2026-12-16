@@ -73,7 +73,7 @@ fn projection(e: &Entry) -> Value {
         "importance":e.importance,"confidence":e.confidence,
         "updatedAt":e.updated_at, "lastUsedAt":e.last_used_at,
     });
-    if let Some(details) = &e.details {
+    if let Some(details) = worldbase_memory::model_memory_details(e) {
         value["details"] = Value::String(details.chars().take(320).collect());
     }
     value

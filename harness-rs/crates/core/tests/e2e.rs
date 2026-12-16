@@ -2364,6 +2364,124 @@ async fn dispatch(
 }
 
 #[tokio::test]
+async fn concurrent_chats_on_one_openai_relay_keep_history_streams_and_replay_separate() {
+    use serde_json::json;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    hub.store
+        .set_setting(
+            "providers",
+            &json!({
+                "activeProviderId": "relay",
+                "providers": [{
+                    "id": "relay", "name": "Relay", "apiProtocol": "openai-chat",
+                    "baseUrl": format!("http://{}/v1", listener.local_addr().unwrap()),
+                    "apiKey": "shared-test-key", "activeModel": "shared-model",
+                    "models": [{"id": "shared-model"}]
+                }]
+            }),
+        )
+        .unwrap();
+    // Match the public prefix and tool call ID. Only the private arguments,
+    // results and subsequent turns distinguish the two transcripts.
+    let chats = ["cobalt-174", "amber-352"];
+    for id in chats {
+        let history = json!({
+            "id": id, "messages": [
+                {"role": "user", "content": "Inspect my notes"},
+                {"role": "assistant", "content": "", "toolCalls": [{
+                    "id": "call_0", "name": "read_file", "args": {"path": format!("{id}.txt")}
+                }]},
+                {"role": "user", "content": "", "toolResults": [{
+                    "toolCallId": "call_0", "name": "read_file",
+                    "content": format!("private-{id}"), "isError": false
+                }]},
+                {"role": "assistant", "content": format!("history-{id}")}
+            ]
+        });
+        dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history)
+            .await
+            .unwrap();
+    }
+
+    let mut events = hub.event_tx.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        for turn in 1..=2 {
+            let mut streams = Vec::new();
+            for id in chats {
+                let params = json!({
+                    "conversationId": id, "text": format!("question-{turn}-{id}")
+                });
+                let sent = dispatch(&hub, &ctx, method::CHAT_SEND, params).await.unwrap();
+                streams.push(sent["streamId"].as_str().unwrap().to_owned());
+            }
+            assert_ne!(streams[0], streams[1]);
+
+            // Hold both requests open, then finish them in reverse order.
+            let mut pending = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = read_http_json_request(&mut socket).await;
+                let messages = body["messages"].as_array().unwrap();
+                let question = &messages.last().unwrap()["content"];
+                let index = chats.iter()
+                    .position(|id| *question == format!("question-{turn}-{id}"))
+                    .expect("unexpected current user message");
+                let id = chats[index];
+                assert!(!body.to_string().contains(chats[1 - index]));
+                assert!(messages.iter().any(|m| m["content"] == "Inspect my notes"));
+                assert!(messages.iter().any(|m| m["content"] == format!("history-{id}")));
+                assert!(messages.iter().any(|m| {
+                    m["tool_call_id"] == "call_0" && m["content"] == format!("private-{id}")
+                }));
+                if turn == 2 {
+                    assert!(messages.iter().any(|m| m["content"] == format!("answer-1-{id}")));
+                }
+                pending.push((id, socket));
+            }
+            assert_ne!(pending[0].0, pending[1].0);
+            for (id, socket) in &mut pending {
+                let data = json!({"choices":[{"delta":{"content":format!("answer-{turn}-{id}")}}]});
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {data}\n\n"
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            for (_, mut socket) in pending.into_iter().rev() {
+                socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+            }
+
+            let mut answers = [String::new(), String::new()];
+            let mut finished = [false; 2];
+            while !finished.iter().all(|done| *done) {
+                let frame = events.recv().await.unwrap();
+                let index = streams.iter().position(|s| *s == frame.stream_id).unwrap();
+                match frame.kind {
+                    EventKind::Delta { text } => answers[index].push_str(&text),
+                    EventKind::Done { .. } => finished[index] = true,
+                    EventKind::Error { message } => panic!("relay chat failed: {message}"),
+                    _ => {}
+                }
+            }
+            for (index, id) in chats.iter().enumerate() {
+                let expected = format!("answer-{turn}-{id}");
+                assert_eq!(answers[index], expected);
+                let params = json!({"streamId": streams[index], "afterSeq": -1});
+                let replay = dispatch(&hub, &ctx, method::CHAT_RESUME, params).await.unwrap();
+                let replay = replay["events"].to_string();
+                assert!(replay.contains(&expected));
+                assert!(!replay.contains(chats[1 - index]));
+                let saved = hub.store.list_messages(id, 100).unwrap();
+                assert_eq!(saved.last().unwrap().content, expected);
+                assert!(!json!(saved).to_string().contains(chats[1 - index]));
+            }
+        }
+    }).await.expect("both relay conversations should finish");
+}
+
+#[tokio::test]
 async fn chat_flow_with_tool_call_end_to_end() {
     let script = vec![
         // 第一轮：调用 read_file
@@ -3846,6 +3964,110 @@ async fn conversation_sync_replaces_host_history_without_duplicates() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["content"], "旧问题");
     assert_eq!(rows[1]["content"], "旧回答");
+}
+
+#[tokio::test]
+async fn conversation_checkpoints_follow_sync_edits_and_forks() {
+    use serde_json::json;
+    use worldbase_core::context::{
+        load_checkpoint, persist_compaction, CompactionCheckpoint, RunStateLedger,
+    };
+
+    let hub = test_hub(vec![]).await;
+    let ctx = ConnectionContext::new(Capabilities::desktop());
+    let id = "checkpoint-source";
+    let save = |conversation_id: &str| {
+        let rows = hub.store.list_messages(conversation_id, 10).unwrap();
+        let checkpoint = CompactionCheckpoint {
+            id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.into(),
+            summary: "private summary".into(),
+            last_summarized_message_id: rows[0].id,
+            first_kept_message_id: rows[1].id,
+            ..Default::default()
+        };
+        let ledger = RunStateLedger::new("private ledger");
+        persist_compaction(&hub.store, &checkpoint, &ledger, "test", 0, 0, 0).unwrap();
+    };
+    let latest = |id: &str| hub.store.latest_compaction_checkpoint(id).unwrap();
+    let mut history = json!({
+        "id": id, "authoritative": true, "messages": [
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "reply"}
+        ]
+    });
+    dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history.clone())
+        .await
+        .unwrap();
+    save(id);
+    save(id); // Invalidating only the newest summary could reveal an older one.
+    let checkpoint = latest(id).unwrap();
+    history["messages"][0]["parts"] = json!([{"type":"text", "text":"old"}]);
+    dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history.clone())
+        .await
+        .unwrap();
+    history["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"role":"user", "content":"next"}));
+    dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history.clone())
+        .await
+        .unwrap();
+    let rows = hub.store.list_messages(id, 10).unwrap();
+    assert_eq!(rows[0].id, checkpoint.last_summarized_message_id);
+    assert_eq!(rows[1].id, checkpoint.first_kept_message_id);
+    assert_eq!(latest(id), Some(checkpoint.clone()));
+    assert!(load_checkpoint(&hub.store, id).is_some());
+
+    let mut fork = json!({"conversationId": id, "messageId": rows[2].id, "mode":"fork"});
+    let branch = dispatch(&hub, &ctx, method::CONVERSATION_FORK, fork.clone())
+        .await
+        .unwrap();
+    let branch_id = branch["conversationId"].as_str().unwrap();
+    assert!(latest(branch_id).is_none());
+    assert_eq!(latest(id), Some(checkpoint.clone()));
+    save(branch_id);
+    fork["mode"] = json!("inplace");
+    fork["newText"] = json!("edited");
+    dispatch(&hub, &ctx, method::CONVERSATION_FORK, fork)
+        .await
+        .unwrap();
+    assert!(
+        latest(id).is_none(),
+        "editing the final message must invalidate the ledger even without truncation"
+    );
+
+    save(id);
+    let truncate = json!({
+        "conversationId": id, "messageId": rows[2].id, "mode": "inplace", "beforeAnchor": true
+    });
+    dispatch(&hub, &ctx, method::CONVERSATION_FORK, truncate)
+        .await
+        .unwrap();
+    assert!(latest(id).is_none());
+
+    save(id);
+    history["messages"][0]["parts"] = json!([{"type":"image_url","image_url":{"url":"new"}}]);
+    dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history.clone())
+        .await
+        .unwrap();
+    assert!(
+        latest(id).is_none(),
+        "changed attachment with identical text"
+    );
+    save(id);
+    history["messages"] = json!([]);
+    dispatch(&hub, &ctx, method::CONVERSATION_SYNC, history)
+        .await
+        .unwrap();
+    assert!(latest(id).is_none());
+    assert!(
+        latest(branch_id).is_some(),
+        "unrelated branch lost its summary"
+    );
+    // Simulate an old installation retaining a summary after a full reset.
+    hub.store.save_compaction_checkpoint(&checkpoint).unwrap();
+    assert!(load_checkpoint(&hub.store, id).is_none());
 }
 
 #[tokio::test]

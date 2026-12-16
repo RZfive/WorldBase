@@ -8,7 +8,7 @@ use super::{
 use anyhow::{bail, Context, Result};
 #[cfg(test)]
 use futures::stream::StreamExt;
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{header::HeaderMap, Client, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
@@ -621,9 +621,8 @@ impl OpenAIProvider {
         &self,
         url: Url,
         mut body: Value,
-        session_id: Option<&str>,
+        headers: HeaderMap,
     ) -> Result<Response> {
-        let headers = crate::http::session_headers(&url, session_id)?;
         // Compatibility gateways frequently reject one OpenAI extension while
         // supporting the rest of chat/completions. Prefer an explicitly named
         // optional field. Some gateways instead return the generic
@@ -724,11 +723,18 @@ impl OpenAIProvider {
         Ok(input)
     }
 
-    async fn post_image_json(&self, label: &str, url: Url, body: &Value) -> Result<Value> {
+    async fn post_image_json(
+        &self,
+        label: &str,
+        url: Url,
+        body: &Value,
+        headers: &HeaderMap,
+    ) -> Result<Value> {
         let response = crate::http::send_with_retry_timeout(label, IMAGE_REQUEST_TIMEOUT, || {
             self.client
                 .post(url.clone())
                 .bearer_auth(&self.api_key)
+                .headers(headers.clone())
                 .json(body)
                 .timeout(IMAGE_REQUEST_TIMEOUT)
         })
@@ -749,6 +755,7 @@ impl OpenAIProvider {
         system: Option<&str>,
         messages: &[LlmMessage],
         include_tool: bool,
+        headers: &HeaderMap,
     ) -> Result<(LlmMessage, TokenUsage)> {
         let mut body = json!({
             "model": self.model,
@@ -763,6 +770,7 @@ impl OpenAIProvider {
                 "openai image /responses",
                 crate::urls::responses_url(&self.base_url)?,
                 &body,
+                headers,
             )
             .await?;
         Ok((responses_message(&value), response_usage(&value)))
@@ -771,6 +779,7 @@ impl OpenAIProvider {
     async fn generations_image_completion(
         &self,
         messages: &[LlmMessage],
+        headers: &HeaderMap,
     ) -> Result<(LlmMessage, TokenUsage)> {
         let prompt = messages
             .iter()
@@ -793,6 +802,7 @@ impl OpenAIProvider {
                 "openai image /images/generations",
                 crate::urls::image_generations_url(&self.base_url)?,
                 &body,
+                headers,
             )
             .await?;
         Ok((generations_message(&value), response_usage(&value)))
@@ -802,6 +812,7 @@ impl OpenAIProvider {
         &self,
         system: Option<&str>,
         messages: &[LlmMessage],
+        headers: &HeaderMap,
     ) -> Result<(LlmMessage, TokenUsage)> {
         let wire = self.wire_messages(system, messages);
         let mut body = json!({
@@ -818,6 +829,7 @@ impl OpenAIProvider {
                 "openai image /chat/completions",
                 crate::urls::chat_completions_url(&self.base_url)?,
                 &body,
+                headers,
             )
             .await?;
         Ok((chat_image_message(&value), response_usage(&value)))
@@ -827,15 +839,16 @@ impl OpenAIProvider {
         &self,
         system: Option<&str>,
         messages: &[LlmMessage],
+        headers: &HeaderMap,
     ) -> Result<(LlmMessage, TokenUsage)> {
         if is_dedicated_image_model(&self.model) {
-            if let Ok(completion) = self.generations_image_completion(messages).await {
+            if let Ok(completion) = self.generations_image_completion(messages, headers).await {
                 return Ok(completion);
             }
         }
 
         let mut responses_error = match self
-            .responses_image_completion(system, messages, true)
+            .responses_image_completion(system, messages, true, headers)
             .await
         {
             Ok(completion) => return Ok(completion),
@@ -843,7 +856,7 @@ impl OpenAIProvider {
         };
         if should_retry_image_response_without_tool(&responses_error.to_string()) {
             match self
-                .responses_image_completion(system, messages, false)
+                .responses_image_completion(system, messages, false, headers)
                 .await
             {
                 Ok(completion) => return Ok(completion),
@@ -852,13 +865,13 @@ impl OpenAIProvider {
         }
 
         if should_fallback_from_responses(&responses_error.to_string()) {
-            if let Ok(completion) = self.generations_image_completion(messages).await {
+            if let Ok(completion) = self.generations_image_completion(messages, headers).await {
                 return Ok(completion);
             }
-            return self.chat_image_completion(system, messages).await;
+            return self.chat_image_completion(system, messages, headers).await;
         }
 
-        if let Ok(completion) = self.generations_image_completion(messages).await {
+        if let Ok(completion) = self.generations_image_completion(messages, headers).await {
             return Ok(completion);
         }
         Err(responses_error)
@@ -1123,7 +1136,7 @@ mod tests {
             }],
         }];
         let (message, _) = provider
-            .chat_image_completion(Some("stable"), &incomplete)
+            .chat_image_completion(Some("stable"), &incomplete, &HeaderMap::new())
             .await
             .unwrap();
         server.await.unwrap();
@@ -1589,11 +1602,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
+            let mut route = None;
             for attempt in 0..3 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_http_request(&mut socket).await;
                 let request = String::from_utf8_lossy(&request);
                 let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                let session = head
+                    .lines()
+                    .find(|line| line.starts_with("x-session-id:"))
+                    .unwrap();
+                assert_eq!(route.get_or_insert_with(|| session.to_string()), session);
                 let body: Value = serde_json::from_str(body).unwrap();
                 match attempt {
                     0 => {
@@ -1689,8 +1708,13 @@ impl Provider for OpenAIProvider {
         _max_tokens: u32,
         options: ChatOptions,
     ) -> Result<ChunkStream> {
+        let url = crate::urls::chat_completions_url(&self.base_url)?;
+        let headers =
+            crate::http::chat_session_headers(&url, &self.api_key, options.session_id.as_deref())?;
         if is_image_output_model(&self.model, self.image_generation) {
-            let (assistant, usage) = self.image_response_completion(system, &messages).await?;
+            let (assistant, usage) = self
+                .image_response_completion(system, &messages, &headers)
+                .await?;
             return Ok(Box::pin(futures::stream::iter([Ok(
                 StreamChunk::Completed {
                     stop_reason: "stop".into(),
@@ -1700,10 +1724,7 @@ impl Provider for OpenAIProvider {
             )])));
         }
         let body = self.request_body(system, &messages, &tools, &options);
-        let url = crate::urls::chat_completions_url(&self.base_url)?;
-        let resp = self
-            .send_compatible_request(url, body, options.session_id.as_deref())
-            .await?;
+        let resp = self.send_compatible_request(url, body, headers).await?;
 
         let bytes: crate::http::ByteStream = Box::pin(resp.bytes_stream());
         let state = ChatCompletionsState::new(replays_reasoning_content(&self.model));
@@ -1758,6 +1779,7 @@ impl Provider for OpenAIProvider {
 
 #[derive(Default)]
 struct ChatCompletionsState {
+    identity: super::sse::ResponseIdentity,
     text: String,
     reasoning: Option<String>,
     tool_calls: BTreeMap<usize, (String, String, String)>, // index → (id, name, args_acc)
@@ -1847,6 +1869,12 @@ impl ChatCompletionsState {
                 return;
             }
         };
+        if let Err(error) = self.identity.observe(payload["id"].as_str()) {
+            self.queue.clear();
+            self.queue.push_back(Err(error.into()));
+            self.finished = true;
+            return;
+        }
         if let Some(u) = payload.get("usage") {
             self.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(self.input_tokens);
             self.output_tokens = u["completion_tokens"]

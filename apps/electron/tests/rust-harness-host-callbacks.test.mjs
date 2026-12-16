@@ -1414,6 +1414,20 @@ function permissionClient (onPermissionRequest) {
   return client
 }
 
+test('duplicate session and stream IDs cannot replace another live chat handler', async () => {
+  const client = permissionClient()
+  const seen = []
+  const first = client.chatStream('session-a', 'a', 'hello', {}, frame => seen.push(frame.text))
+  await assert.rejects(client.chatStream('session-a', 'b', 'wrong'), /duplicate chat session/)
+  await first
+  await assert.rejects(client.chatStream('session-a', 'b', 'wrong'), /duplicate chat session/)
+  client.request = async () => ({ streamId: 'a' })
+  await assert.rejects(client.chatStream('session-b', 'b', 'wrong'), /duplicate stream/)
+  client.handleEvent({ streamId: 'a', kind: 'delta', text: 'first only' })
+  assert.deepEqual(seen, ['first only'])
+  assert.equal(client.hasSession('session-b'), false)
+})
+
 test('only direct chats pass the original intent to Rust and synchronize live modes in order', async () => {
   const client = permissionClient()
   const sent = []
@@ -2276,6 +2290,12 @@ test('memory embedding config survives both facade and actual chat.send serializ
   assert.deepEqual(captured[0].memoryScopes, [{ scopeType: 'user', scopeId: 'local-user' }])
   await engine.chat([{ role: 'user', content: 'hi' }], {})
   assert.equal(Object.hasOwn(captured[1], 'memoryEmbedding'), false)
+  const augmented = '我的偏好？\n\n附件：项目私密代号 AX123'
+  await engine.chat([{ role: 'user', content: augmented }], { memoryQuery: '我的偏好？', memoryEmbedding })
+  assert.equal(captured[2].text, augmented)
+  assert.equal(captured[2].memoryQuery, '我的偏好？')
+  await engine.chat([{ role: 'user', content: augmented }], { memoryQuery: '', memoryEmbedding })
+  assert.equal(captured[3].memoryQuery, null, 'attachment-only turns have no memory query')
 })
 
 test('disabling memory while a chat is preparing cannot re-enable a stale embedding snapshot', async () => {

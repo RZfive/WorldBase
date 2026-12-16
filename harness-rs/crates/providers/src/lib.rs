@@ -163,7 +163,8 @@ pub struct LlmTool {
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {
     /// Stable conversation identity for provider routing; stays the same
-    /// across turns, tool continuations, retries and context summaries.
+    /// across turns, tool continuations and retries. Independent helper
+    /// requests leave this unset so a relay can give each its own route.
     pub session_id: Option<String>,
     pub temperature: Option<f32>,
     /// Reasoning controls are opt-in. An effort value can remain selected in

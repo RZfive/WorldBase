@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use worldbase_protocol::types::{
-    ChatMessage, ConversationMeta, MemoryCompactionPlan, MemoryCompactionResult,
+    ChatContentPart, ChatMessage, ConversationMeta, MemoryCompactionPlan, MemoryCompactionResult,
     MemoryCompactionStatus, MemoryEntry, Role, ScheduleEntry, ToolCallRecord, ToolResultRecord,
     WorkspaceMemoryEntry, WorkspaceMemorySearchOptions,
 };
@@ -30,6 +30,7 @@ mod vector;
 pub use compaction::MemoryCompactionJob;
 pub use compaction_metrics::CompactionMetricRecord;
 pub use context_store::StoredCompactionCheckpoint;
+pub use ingest::model_memory_details;
 pub use search::{is_personal_memory_query, merge_memory_recall, personal_profile_category_terms};
 pub use transcript_store::TranscriptHit;
 
@@ -112,6 +113,22 @@ fn role_to_str(r: Role) -> &'static str {
         Role::Assistant => "assistant",
         Role::System => "system",
     }
+}
+
+/// Host snapshots may omit database IDs and timestamps, and represent the
+/// same plain text in either `content` or a single matching text block.
+fn same_transcript_message(stored: &ChatMessage, incoming: &ChatMessage) -> Result<bool> {
+    fn payload(message: &ChatMessage) -> serde_json::Result<Vec<u8>> {
+        let parts = match message.parts.as_slice() {
+            [ChatContentPart::Text { text }] if text == &message.content => &[][..],
+            parts => parts,
+        };
+        serde_json::to_vec(&(parts, &message.tool_calls, &message.tool_results))
+    }
+
+    Ok(stored.role == incoming.role
+        && stored.content == incoming.content
+        && payload(stored)? == payload(incoming)?)
 }
 
 /// Older gateways emitted tool calls without ids. OpenAI-compatible APIs
@@ -1679,16 +1696,33 @@ impl Store {
     pub fn replace_messages(&self, conversation_id: &str, messages: &[ChatMessage]) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
+        // Preserve row IDs referenced by compaction and transcript anchors.
+        // Only a real rewrite removes rows and invalidates checkpoints.
+        let mut preserved = 0;
+        let mut last_id = 0;
+        {
+            let mut stmt =
+                tx.prepare("SELECT * FROM messages WHERE conversation_id = ?1 ORDER BY id")?;
+            let rows = stmt.query_map(params![conversation_id], Self::row_to_message)?;
+            for (stored, incoming) in rows.zip(messages) {
+                let stored = stored?;
+                if !same_transcript_message(&stored, incoming)? {
+                    break;
+                }
+                preserved += 1;
+                last_id = stored.id;
+            }
+        }
         tx.execute(
-            "DELETE FROM messages WHERE conversation_id = ?1",
-            params![conversation_id],
+            "DELETE FROM messages WHERE conversation_id = ?1 AND id > ?2",
+            params![conversation_id, last_id],
         )?;
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO messages (conversation_id, role, content, parts_json, tool_calls_json, tool_results_json, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
-            for msg in messages {
+            for msg in &messages[preserved..] {
                 let ts = msg.created_at.clone().unwrap_or_else(now_ts);
                 stmt.execute(params![
                     conversation_id,
@@ -1990,19 +2024,7 @@ impl Store {
         // Embedding document + job enqueue share this exact transaction so a
         // crash can never leave the main record and its retrieval projection
         // inconsistent (design §10.1). The vector write itself stays async.
-        let embedding_text = Self::build_embedding_text(
-            &normalized.title,
-            &normalized.summary,
-            // Raw user evidence remains local/searchable. For extracted
-            // preferences, embed the short fact, not the entire source message.
-            if normalized.memory_type == "user_trait" && normalized.source_text.is_some() {
-                None
-            } else {
-                normalized.details.as_deref()
-            },
-            &normalized.tags,
-            None,
-        );
+        let embedding_text = Self::memory_embedding_text(&normalized);
         Self::sync_embedding_document_in_tx(
             &tx,
             embedding_store::EMBEDDING_SOURCE_MEMORY,
@@ -2209,34 +2231,38 @@ impl Store {
 
         if allow("allowUserTraits") {
             for message in &user_messages {
-                for fact in ingest::explicit_preferences(message) {
+                for (fact, evidence) in ingest::explicit_preferences(message) {
                     push_entry(
                         user_scope.clone(),
                         "user_trait",
                         fact.chars().take(60).collect(),
                         fact,
-                        Some(message.clone()),
+                        Some(evidence.to_owned()),
                         vec!["preference".into(), "user-stated".into()],
                         0.85,
                         0.95,
                     );
                 }
-                if regex::Regex::new(r"(?i)(以后|今后|默认|始终).{0,12}(中文|Chinese)")
-                    .unwrap()
-                    .is_match(message)
+                // These rules infer a preference from keywords. They do not
+                // locate a verbatim user statement that is safe to share.
+                if regex::Regex::new(
+                    r"(?i)(以后|今后|默认|始终)[^。.!！？?\r\n]{0,12}(中文|Chinese)",
+                )
+                .unwrap()
+                .is_match(message)
                 {
                     push_entry(
                         user_scope.clone(),
                         "user_trait",
                         "偏好使用中文".into(),
                         "用户偏好默认使用中文沟通和输出。".into(),
-                        Some(message.clone()),
+                        None,
                         vec!["language".into(), "preference".into()],
                         0.85,
                         0.85,
                     );
                 }
-                if regex::Regex::new(r"(?i)(先.*方案.*再.*(写|改)代码|先规划后执行|先出方案)")
+                if regex::Regex::new(r"(?i)(先[^。.!！？?\r\n]*方案[^。.!！？?\r\n]*再[^。.!！？?\r\n]*(写|改)代码|先规划后执行|先出方案)")
                     .unwrap()
                     .is_match(message)
                 {
@@ -2245,7 +2271,7 @@ impl Store {
                         "user_trait",
                         "偏好先方案后执行".into(),
                         "用户偏好先看方案或规划，再进入实现。".into(),
-                        Some(message.clone()),
+                        None,
                         vec!["workflow".into(), "planning".into()],
                         0.85,
                         0.85,

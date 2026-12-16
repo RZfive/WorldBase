@@ -4,7 +4,8 @@ import './register-ts-hooks.mjs'
 import {
   chunkMemoryEntriesForAiCompaction,
   extractJsonObjectCandidate,
-  parseMemoryCompactionPlan
+  parseMemoryCompactionPlan,
+  serializeMemoryEntryForAi
 } from '../electron/main-process/ai/memory-compaction-plan.ts'
 import { MEMORY_AI_COMPACTION_CHUNK_SIZE } from '../electron/main-process/constants.ts'
 
@@ -27,6 +28,13 @@ function makeEntry (id, overrides = {}) {
     useCount: 0
   }
 }
+
+test('compaction excludes legacy transcript copies and preserves curated details', () => {
+  const entry = { ...makeEntry('fact', { scopeType: 'agent' }), details: 'private text', sourceText: 'private source' }
+  const legacy = serializeMemoryEntryForAi({ ...entry, tags: ['knowledge', 'insight'] })
+  assert.doesNotMatch(JSON.stringify(legacy), /private/)
+  assert.equal(serializeMemoryEntryForAi(entry).details, 'private text')
+})
 
 test('extractJsonObjectCandidate finds JSON in plain text, fences, and surrounding prose', () => {
   assert.deepEqual(JSON.parse(extractJsonObjectCandidate('{"deleteIds":[]}')), { deleteIds: [] })

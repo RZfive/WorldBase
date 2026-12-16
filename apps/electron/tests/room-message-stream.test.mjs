@@ -4,6 +4,7 @@ import { computed, reactive, ref } from 'vue'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
 import { applyFolderWorkspaceState, resetWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
 import { addSelectionQuote } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
+import { acknowledgeSteering, beginSteering, clearSteeringQueue, steeringItems } from '../src/renderer/components/chat/panel/steering-queue.ts'
 import { addWebQuote } from '../src/renderer/components/chat/panel/web-quote-state.ts'
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
 import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
@@ -14,7 +15,7 @@ import {
 } from '../src/shared/group-mentions.ts'
 import { findMentionChipRanges } from '../src/renderer/components/chat/markdown.ts'
 
-function createStreamFixture (context, groupId = 'room') {
+function createStreamFixture (context, groupId = 'room', surfaces = {}) {
   const messages = ref([])
   const currentConversationId = ref('conversation')
   const activeComputerUseConversationId = ref(null)
@@ -45,10 +46,10 @@ function createStreamFixture (context, groupId = 'room') {
         events.set(sessionId, callback)
         return () => events.delete(sessionId)
       },
-      chatStream (_messages, sessionId, ...options) {
+      chatStream (outgoing, sessionId, ...options) {
         const result = Promise.withResolvers()
         const emit = events.get(sessionId)
-        streams.push({ emit, options, resolve: roomReplies => result.resolve({ ok: true, roomReplies }), reject: result.reject })
+        streams.push({ emit, options, outgoing, resolve: roomReplies => result.resolve({ ok: true, roomReplies }), reject: result.reject })
         streamStarted.resolve(streams.at(-1))
         streamStarted = Promise.withResolvers()
         return result.promise
@@ -62,10 +63,10 @@ function createStreamFixture (context, groupId = 'room') {
     for (const stream of streams) stream.resolve()
     globalThis.window = previousWindow
   })
-  const sender = createChatMessageSender({
+  const options = {
     t: key => key,
-    getActivePageContext: () => null,
-    getActiveTerminalContext: () => null,
+    getActivePageContext: () => surfaces.page ?? null,
+    getActiveTerminalContext: () => surfaces.terminal ?? null,
     getActiveCodeContext: () => null,
     messages,
     currentConversationId,
@@ -107,8 +108,11 @@ function createStreamFixture (context, groupId = 'room') {
     },
     resetTransientStreamState: () => {},
     clearPendingAskUserRequests: () => {}
-  })
+  }
+  const sender = createChatMessageSender(options)
   return {
+    options,
+    nextStream: () => streamStarted.promise,
     messages,
     inputText,
     currentConversationId,
@@ -151,6 +155,85 @@ function memberStatus (status) {
 }
 
 const roomDone = { type: 'done', message: { role: 'assistant', content: '' } }
+
+function openDocument (id) {
+  workspaceStore.tabs.value = [{ id, kind: 'document', state: { filePath: `/${id}.pdf` } }]
+  workspaceStore.activeTabId.value = id
+  workspaceStore.visible.value = true
+}
+
+test('switching chats during document lookup keeps the original relay, assistant and tool context', async context => {
+  const page = { appId: 'page-a', url: 'https://a.example' }
+  const terminal = { sessionId: 'terminal-a', cwd: '/a' }
+  const chat = createStreamFixture(context, '', { page, terminal })
+  context.after(resetWorkspaceState)
+  const lookup = Promise.withResolvers()
+  window.electronAPI.listDocuments = () => lookup.promise
+  const { options } = chat
+  options.activeProviderId.value = 'relay-a'
+  options.selectedModel.value = 'model-a'
+  options.selectedAgentId.value = 'agent-a'
+  options.conversationTemperature.value = 0.1
+  options.persistentReasoning.value = true
+  openDocument('private-a')
+  chat.inputText.value = 'question-a'
+  const first = chat.sender.sendMessage()
+  const original = chat.messages.value
+  options.backgroundStreamMessages.set('conversation', { messages: original, authMode: 'review', groupId: null })
+  chat.currentConversationId.value = 'conversation-b'
+  chat.messages.value = []
+  chat.currentAuthMode.value = 'auto'
+  options.activeProviderId.value = 'relay-b'
+  options.selectedModel.value = 'model-b'
+  options.selectedAgentId.value = 'agent-b'
+  options.selectedChannelBindingId.value = 'channel-b'
+  options.conversationTemperature.value = 0.9
+  options.persistentReasoning.value = false
+  options.reasoningStrength.value = 'high'
+  page.appId = 'page-b'
+  terminal.sessionId = 'terminal-b'
+  resetWorkspaceState()
+  const b = await chat.sendDraft('question-b')
+  assert.equal(b.options[0], 'conversation-b')
+  assert.equal(b.options[1], 'relay-b')
+  assert.deepEqual(b.outgoing, [{ role: 'user', content: 'question-b' }])
+  const started = chat.nextStream()
+  lookup.resolve([])
+  const a = await started
+  const { options: params, outgoing: messages } = a
+  assert.deepEqual(params.slice(0, 9), ['conversation', 'relay-a', 'model-a', undefined, 'review', 'medium', 'agent-a', undefined, undefined])
+  assert.equal(params[9].appId, 'page-a')
+  assert.equal(params[10], 0.1)
+  assert.equal(params[13].sessionId, 'terminal-a')
+  assert.equal(params[16], true)
+  assert.match(messages[0].content, /currently has a document tab open/)
+  assert.match(messages[0].content, /private-a\.pdf/)
+  assert.equal(messages.at(-1).content, 'question-a')
+  b.emit({ type: 'token', content: 'answer-b' })
+  a.emit({ type: 'token', content: 'answer-a' })
+  a.resolve()
+  b.resolve()
+  await Promise.all([first, b.finished])
+  assert.deepEqual(original.map(message => message.content), ['question-a', 'answer-a'])
+  assert.deepEqual(chat.messages.value.map(message => message.content), ['question-b', 'answer-b'])
+})
+
+test('retry captures the original document bindings before waiting for the replacement save', async context => {
+  const chat = createStreamFixture(context, '')
+  context.after(resetWorkspaceState)
+  chat.messages.value = [{ role: 'user', id: 'original', content: 'question-a' }]
+  openDocument('private-a')
+  const sending = chat.retry()
+  chat.currentConversationId.value = 'conversation-b'
+  chat.messages.value = []
+  openDocument('private-b')
+  const stream = await sending
+  assert.equal(stream.options[0], 'conversation')
+  assert.match(stream.outgoing[0].content, /private-a\.pdf/)
+  assert.doesNotMatch(JSON.stringify(stream.outgoing), /private-b/)
+  stream.resolve()
+  await stream.finished
+})
 
 test('a direct turn snapshots all workspace folders before navigation and retry uses current selections', async context => {
   const chat = createStreamFixture(context, '')
@@ -386,6 +469,28 @@ test('concurrent calls and late file previews stay in one group without phantom 
   assert.deepEqual(summarizeWork(saved[0].groupEntries).counts, summary.value.counts)
 })
 
+test('rejected relay output is discarded from the live bubble and final save', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  stream.emit({ type: 'token', content: 'Confirmed turn.' })
+  stream.emit({ type: 'tool_start', name: 'read_file', callId: 'first' })
+  stream.emit({ type: 'tool_end', name: 'read_file', callId: 'first' })
+  stream.emit({ type: 'thinking', content: 'untrusted reasoning' })
+  stream.emit({ type: 'token', content: 'untrusted text' })
+  for (const callback of [...fixture.pendingTimers.values()]) callback()
+  assert.match(fixture.messages.value[1].content, /untrusted/)
+  stream.emit({ type: 'token', content: 'untrusted buffered text' })
+  stream.emit({ type: 'reset' })
+  stream.emit({ type: 'error', error: 'Inconsistent response ID' })
+  stream.resolve()
+  await stream.finished
+  for (const message of [fixture.messages.value[1], fixture.saves.at(-1)[1]]) {
+    assert.equal(message.content, 'Confirmed turn.')
+    assert.equal(message.toolRuns.length, 1)
+    assert.doesNotMatch(JSON.stringify(message), /untrusted/)
+  }
+})
+
 test('the room activity stays in one disclosure above the final answer', async context => {
   const fixture = createStreamFixture(context)
   const stream = await fixture.send()
@@ -520,6 +625,43 @@ test('corrections split the assistant bubble in stream order without ending or r
   assert.equal(fixture.activeStreamSessionIds.size, 0)
   stream.emit({ type: 'steered', content: 'late' })
   assert.equal(fixture.messages.value.length, 5)
+})
+
+test('background stream confirmations move only delivered corrections into history and keep stopped ones recoverable', async t => {
+  t.after(clearSteeringQueue)
+  const fixture = createStreamFixture(t, '')
+  const stream = await fixture.send()
+  const session = fixture.activeStreamSessionIds.get('conversation')
+  const delivered = beginSteering('conversation', session, '中文')
+  const waiting = beginSteering('conversation', session, '未送达')
+  acknowledgeSteering(waiting, true)
+  fixture.currentConversationId.value = 'another'
+  stream.emit({ type: 'steered', content: '中文' })
+  assert.equal(acknowledgeSteering(delivered, true), false)
+  assert.deepEqual(steeringItems('conversation', session), [waiting])
+  await fixture.sender.stopCurrentStream('conversation')
+  assert.equal(waiting.status, 'failed')
+  assert.deepEqual(steeringItems('another'), [])
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1).filter(message => message.role === 'user')
+  assert.equal(saved.filter(message => message.content === '中文').length, 1)
+  assert.ok(!saved.some(message => message.content === '未送达'))
+})
+
+test('a group clarification leaves the waiting list only when the room posts its injection block', async t => {
+  t.after(clearSteeringQueue)
+  const fixture = createStreamFixture(t)
+  const stream = await fixture.send()
+  const session = fixture.activeStreamSessionIds.get('conversation')
+  const entry = beginSteering('conversation', session, '补充背景')
+  acknowledgeSteering(entry, true)
+  assert.equal(steeringItems('conversation', session).length, 1)
+  stream.emit({ type: 'group_user_injection', injection: { id: 'i', groupId: 'room', content: entry.content } })
+  assert.deepEqual(steeringItems('conversation', session), [])
+  assert.ok(fixture.messages.value.at(-1).blocks.some(block => block.kind === 'group_user_injection'))
+  stream.resolve()
+  await stream.finished
 })
 
 test('a later opt-in cannot change a submitted request and only an opted-in stream owns computer use', async context => {

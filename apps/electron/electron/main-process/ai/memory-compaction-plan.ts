@@ -140,6 +140,10 @@ export function mergeMemoryCompactionPlans (plans: MemoryCompactionPlan[]): Memo
 }
 
 export function serializeMemoryEntryForAi (entry: MemoryEntry): Record<string, unknown> {
+  // Mirror Rust's model_memory_details. Older automatic entries may contain
+  // verbatim chat turns in the details field.
+  const legacyTranscript = (entry.memoryType === 'knowledge' && entry.tags.includes('knowledge') && entry.tags.includes('insight')) ||
+    (entry.memoryType === 'user_trait' && (entry.sourceText != null || entry.tags.includes('preference')))
   return {
     id: entry.id,
     scope: `${entry.scopeType}/${entry.scopeId}`,
@@ -147,7 +151,7 @@ export function serializeMemoryEntryForAi (entry: MemoryEntry): Record<string, u
     pinned: entry.pinned,
     title: truncateSectionText(entry.title, 90),
     summary: truncateSectionText(entry.summary, 240),
-    details: entry.details ? truncateSectionText(entry.details, 320) : undefined,
+    details: !legacyTranscript && entry.details ? truncateSectionText(entry.details, 320) : undefined,
     tags: entry.tags.slice(0, 10),
     importance: Number(entry.importance.toFixed(2)),
     confidence: Number(entry.confidence.toFixed(2)),

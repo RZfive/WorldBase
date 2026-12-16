@@ -392,7 +392,7 @@ export class RustHarnessEngine implements AIHarness {
         targetProjectId: options?.targetProjectId === undefined ? this.defaultTargetProjectId : options.targetProjectId,
         codingMode: codingModeEnabled,
         memoryScopes: options?.memoryScopes,
-        memoryQuery: textFromContent(pending.content),
+        memoryQuery: options?.memoryQuery ?? textFromContent(pending.content),
         memoryEmbedding: options?.memoryEmbedding,
         allowedMcpServerIds: options?.allowedMcpServerIds,
         enableThinking: effectiveConfig.enableThinking,

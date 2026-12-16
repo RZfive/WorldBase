@@ -1733,7 +1733,7 @@ export function setupIPC (): void {
     const folderWorkspaceResolution = await resolveFolderWorkspaceRootForRequest(folderWorkspaceRoot)
     const resolvedFolderWorkspaceRoot = folderWorkspaceResolution.root
     const folderWorkspacePromptSection = buildInvalidWorkspaceRootPromptSection(folderWorkspaceResolution)
-    const runtimeContext = await resolveAgentRuntimeContext({
+    const runtimeContext = resolveAgentRuntimeContext({
       messages,
       agentId,
       groupId,
@@ -1743,7 +1743,6 @@ export function setupIPC (): void {
       requestedTargetProjectId: targetProjectId,
       requestedReasoningStrength: reasoningStrength
     })
-    if (groupId && !runtimeContext.group) throw new Error(t('mainDialog.roomNotFound'))
     const activeSurface = activeSurfaceContext(activePageContext, activeTerminalContext)
     const rustHarness = await startSelectedRustHarness()
     const requestWindow = getSenderWindow(event) || getMainWindow()
@@ -1814,6 +1813,19 @@ export function setupIPC (): void {
     }
     const sender = event.sender
     const senderWindow = getSenderWindow(event) || getMainWindow()
+    if (!sessionId?.trim() || activeChatSessions.has(sessionId)) throw new Error('Invalid or duplicate chat session ID')
+    // Resolve the route before registration and before any workspace I/O.
+    const runtimeContext = resolveAgentRuntimeContext({
+      messages,
+      agentId,
+      groupId,
+      channelBindingId,
+      requestedProviderId: providerId,
+      requestedModelId: modelId,
+      requestedTargetProjectId: targetProjectId,
+      requestedReasoningStrength: reasoningStrength,
+      requestedTemperature: temperature
+    })
     const channel = `ai:stream-event:${sessionId}`
     const abortController = new AbortController()
     const authModeRef = { current: normalizeAuthMode(authMode, !!groupId) }
@@ -1844,17 +1856,6 @@ export function setupIPC (): void {
       : !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
           codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
         )
-    const runtimeContext = await resolveAgentRuntimeContext({
-      messages,
-      agentId,
-      groupId,
-      channelBindingId,
-      requestedProviderId: providerId,
-      requestedModelId: modelId,
-      requestedTargetProjectId: targetProjectId,
-      requestedReasoningStrength: reasoningStrength,
-      requestedTemperature: temperature
-    })
     // Work mode (coding/document/chat) is selected by the model through
     // select_work_mode. The renderer's regex may suggest a coding root, but it
     // never pre-arms the coding gate for the run.
@@ -1865,7 +1866,11 @@ export function setupIPC (): void {
     const rustHarness = await startSelectedRustHarness()
     const conversationTitle = getConversationTitleFromMessages(messages)
     const executedToolNames: string[] = []
-    const userMessages = [getLastUserMessageText(messages)]
+    // Only the original draft is user-authored. A replay or attachment-only
+    // request has no independent text. Never learn preferences from files,
+    // page selections or references that the renderer added to the prompt.
+    const draftText = typeof approvalIntent === 'string' ? approvalIntent : ''
+    const userMessages = draftText ? [draftText] : []
     const aiLogger = !sideChat && executionPreferences.enableAiLogging && aiLogStore && conversationId
       ? aiLogStore.createSessionLogger({
           conversationId,
@@ -2040,7 +2045,6 @@ export function setupIPC (): void {
           ? abortController.signal.reason
           : new Error(USER_ABORT_MESSAGE)
       }
-      if (groupId && !runtimeContext.group) throw new Error(t('mainDialog.roomNotFound'))
       const group = runtimeContext.group
       if (group) {
         const replies = await runWithAiRequestWindow(senderWindow, async () => {
@@ -2099,7 +2103,7 @@ export function setupIPC (): void {
           conversationId,
           hostConversationId: conversationId,
           // A missing original draft must not be reconstructed from attachments or tool output.
-          approvalIntent: typeof approvalIntent === 'string' ? approvalIntent : '',
+          approvalIntent: draftText,
           sessionId,
           targetProjectId: runtimeContext.effectiveTargetProjectId,
           workspaceRoot: effectiveWorkspaceRoot,
@@ -2125,7 +2129,7 @@ export function setupIPC (): void {
           // Rust-side semantic recall needs scopes + query + embedding config;
           // the TS engine ignores these fields.
           memoryScopes: runtimeContext.memoryScopes,
-          memoryQuery: getLastUserMessageText(messages),
+          memoryQuery: draftText,
           memoryEmbedding: runtimeContext.memoryEmbedding
         }
         // The iterator already yields progress, files, web results and todos

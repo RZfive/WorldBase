@@ -102,6 +102,8 @@ export interface AIRequestOptions {
   deniedToolNames?: string[]
   /** Resolved scopes for Rust-owned memory retrieval. */
   memoryScopes?: MemorySearchScope[]
+  /** A supplied empty draft prevents searching by attachment or replay text. */
+  memoryQuery?: string
   /** Per-request embedding config for Rust-side semantic recall. */
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   customTools?: CustomToolRegistration[]

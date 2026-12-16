@@ -405,6 +405,7 @@ enum BlockAcc {
 }
 
 struct StreamState {
+    identity: super::sse::ResponseIdentity,
     bytes: crate::http::ByteStream,
     parser: SseParser,
     blocks: BTreeMap<usize, BlockAcc>,
@@ -529,6 +530,14 @@ impl StreamState {
                 return;
             }
         };
+        for id in [&payload["message"]["id"], &payload["message_id"]] {
+            if let Err(error) = self.identity.observe(id.as_str()) {
+                self.queue.clear();
+                self.queue.push_back(Err(error.into()));
+                self.finished = true;
+                return;
+            }
+        }
         match payload["type"].as_str().unwrap_or("") {
             "content_block_start" => {
                 let Some(index) = payload["index"]
@@ -686,7 +695,8 @@ impl Provider for AnthropicProvider {
         let mut body =
             self.request_body_with_mode(system, &messages, &tools, max_tokens, &options, mode);
         let url = crate::urls::anthropic_messages_url(&self.base_url, DEFAULT_BASE_URL)?;
-        let headers = crate::http::session_headers(&url, options.session_id.as_deref())?;
+        let headers =
+            crate::http::chat_session_headers(&url, &self.api_key, options.session_id.as_deref())?;
         let mut resp = self.send_messages(&url, &headers, &body).await?;
 
         let status = resp.status();
@@ -726,6 +736,7 @@ impl Provider for AnthropicProvider {
         }
 
         let state = StreamState {
+            identity: Default::default(),
             bytes: Box::pin(resp.bytes_stream()),
             parser: SseParser::new(),
             blocks: BTreeMap::new(),

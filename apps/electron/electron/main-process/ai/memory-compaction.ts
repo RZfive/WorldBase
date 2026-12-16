@@ -91,7 +91,8 @@ function buildMemoryCompactionMessages (entries: MemoryEntry[], index: number, t
 
 async function requestMemoryCompactionPlanChunkWithEngine (engine: AIExecutionEngine, entries: MemoryEntry[], index: number, total: number, selection?: MemoryCompactionModelSelection): Promise<MemoryCompactionPlan> {
   const providerConfig = resolveProviderConfig(selection?.providerId, selection?.modelId, 'low')
-  if (!providerConfig?.apiKey || !providerConfig.baseUrl || !providerConfig.model) {
+  if (!providerConfig?.apiKey || !providerConfig.baseUrl || !providerConfig.model ||
+    (selection?.providerId && selection.providerId !== providerConfig.providerId)) {
     throw new Error(t('mainDialog.memoryCompactionProviderIncomplete'))
   }
   const messages = buildMemoryCompactionMessages(entries, index, total)

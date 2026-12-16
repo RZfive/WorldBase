@@ -1000,7 +1000,7 @@ function trimDocumentWorkspaceContextValue (value: string, maxLength = 240): str
   return `${normalized.slice(0, maxLength)}...[truncated ${normalized.length - maxLength} chars]`
 }
 
-async function buildDocumentWorkspaceContextPrompt (): Promise<string | null> {
+export function captureDocumentWorkspaceContext () {
   const documentTabs = getDocumentTabs()
   const activeTab = getActiveWorkspaceTab()
   const activeFilePath = activeTab && activeTab.kind === 'document' ? getDocumentTabFilePath(activeTab) : null
@@ -1010,6 +1010,12 @@ async function buildDocumentWorkspaceContextPrompt (): Promise<string | null> {
       fileName: typeof tab.state?.fileName === 'string' ? tab.state.fileName : undefined
     }))
   )
+  return { documents, activeFilePath, visible: workspaceStore.visible.value }
+}
+
+async function buildDocumentWorkspaceContextPrompt (
+  { documents, activeFilePath, visible }: ReturnType<typeof captureDocumentWorkspaceContext>
+): Promise<string | null> {
   if (documents.length === 0) return null
 
   const importedSummaries = new Map<string, DocumentSummaryDTO>()
@@ -1026,7 +1032,7 @@ async function buildDocumentWorkspaceContextPrompt (): Promise<string | null> {
 
   const lines = [
     '## Document workspace context',
-    activeFilePath && workspaceStore.visible.value
+    activeFilePath && visible
       ? '- The user currently has a document tab open in this conversation.'
       : '- This conversation has document workspace files bound from an earlier workspace state.',
     '- If the user asks about "the document", "the opened file", "the workbench document", or similar phrasing, treat the files below as the relevant document context.',
@@ -1064,10 +1070,11 @@ async function buildDocumentWorkspaceContextPrompt (): Promise<string | null> {
 }
 
 export async function buildOutgoingMessagesWithDocumentWorkspaceContext (
-  sourceMessages: ChatMessage[]
+  sourceMessages: ChatMessage[],
+  context: ReturnType<typeof captureDocumentWorkspaceContext>
 ): Promise<Array<{ role: string; content: MessageContent }>> {
   const outgoingMessages = buildOutgoingChatMessages(sourceMessages)
-  const documentContextPrompt = await buildDocumentWorkspaceContextPrompt()
+  const documentContextPrompt = await buildDocumentWorkspaceContextPrompt(context)
   if (!documentContextPrompt) return outgoingMessages
 
   const insertIndex = Math.max(outgoingMessages.length - 1, 0)

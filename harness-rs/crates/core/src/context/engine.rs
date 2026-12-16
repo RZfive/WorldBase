@@ -83,6 +83,17 @@ pub fn load_checkpoint(
     conversation_id: &str,
 ) -> Option<(CompactionCheckpoint, Option<RunStateLedger>)> {
     let stored = store.latest_compaction_checkpoint(conversation_id).ok()??;
+    // Older authoritative syncs replaced every row without retiring the
+    // previous summary. Do not replay it against a different transcript.
+    // A zero boundary denotes an empty side of the compaction window.
+    for anchor in [
+        stored.last_summarized_message_id,
+        stored.first_kept_message_id,
+    ] {
+        if anchor != 0 {
+            store.get_message(conversation_id, anchor).ok()??;
+        }
+    }
     let knowledge_gaps = serde_json::from_str(&stored.knowledge_gaps_json).unwrap_or_default();
     let ledger = serde_json::from_str(&stored.ledger_json).ok();
     Some((

@@ -259,6 +259,14 @@ async fn twelve_memories_reach_an_active_index_through_the_real_http_adapter() {
             )
             .unwrap();
     }
+    // A pre-upgrade projection can still be queued with raw source content.
+    let mut legacy = store
+        .get_embedding_document("memory", "fact-1")
+        .unwrap()
+        .unwrap();
+    legacy.embedding_text.push_str(" Private AX123");
+    legacy.content_hash = "stale".into();
+    store.upsert_embedding_document(&legacy).unwrap();
     let queue = MemoryEmbeddingQueue::new(store.clone());
     queue
         .set_config(Some(MemoryEmbeddingRuntimeConfig {
@@ -274,6 +282,12 @@ async fn twelve_memories_reach_an_active_index_through_the_real_http_adapter() {
         }))
         .await;
     assert_eq!(queue.drain_once().await, 12);
+    assert!(!server
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.to_string().contains("AX123")));
     let status = queue.index_status().await.unwrap();
     assert_eq!(status["state"], "ready", "{status}");
     assert_eq!(status["documents"]["indexed"], 12);

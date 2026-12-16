@@ -405,7 +405,7 @@ impl OpenAIResponsesProvider {
         mut body: Value,
         session_id: Option<&str>,
     ) -> Result<Response> {
-        let headers = crate::http::session_headers(&url, session_id)?;
+        let headers = crate::http::chat_session_headers(&url, &self.api_key, session_id)?;
         let rejected = self.rejected_optional_parameters.lock().unwrap().clone();
         if let Some(object) = body.as_object_mut() {
             for key in rejected {
@@ -466,7 +466,7 @@ impl OpenAIResponsesProvider {
         mut body: Value,
         session_id: Option<&str>,
     ) -> Result<(Response, BackgroundResponse)> {
-        let headers = crate::http::session_headers(&url, session_id)?;
+        let headers = crate::http::chat_session_headers(&url, &self.api_key, session_id)?;
         let initial_gateway_request =
             url.host_str() != Some("api.openai.com") && body.get("previous_response_id").is_none();
         let mut omit_extras = self.omit_persistent_extras.load(Ordering::Relaxed);
@@ -648,6 +648,7 @@ impl Provider for OpenAIResponsesProvider {
 
         // 累积状态：output_text 增量 + 按 item_id 的 function_call 参数分片。
         struct StreamState {
+            identity: super::sse::ResponseIdentity,
             bytes: crate::http::ByteStream,
             parser: SseParser,
             text: String,
@@ -802,6 +803,16 @@ impl Provider for OpenAIResponsesProvider {
                     }
                 };
                 let event = payload["type"].as_str().unwrap_or(event);
+                // Check before advancing the resume cursor, consuming final
+                // tool calls, or retaining an ID for persistent reasoning.
+                for id in [&payload["response"]["id"], &payload["response_id"]] {
+                    if let Err(error) = self.identity.observe(id.as_str()) {
+                        self.queue.clear();
+                        self.queue.push_back(Err(error.into()));
+                        self.finished = true;
+                        return;
+                    }
+                }
                 if let Some(background) = &mut self.background {
                     if !background.observe(event, &payload) {
                         return;
@@ -958,6 +969,7 @@ impl Provider for OpenAIResponsesProvider {
         }
 
         let state = StreamState {
+            identity: Default::default(),
             bytes: Box::pin(resp.bytes_stream()),
             parser: SseParser::new(),
             text: String::new(),

@@ -1007,6 +1007,7 @@ export class RustHarnessClient {
   }
 
   async chatStream (sessionId: string, conversationId: string, text: string, options?: RustChatOptions, onEvent?: (frame: RustEventFrame) => void): Promise<{ streamId: string }> {
+    if (!sessionId.trim() || this.hasSession(sessionId)) throw new Error('Invalid or duplicate chat session ID')
     this.startingSessions.add(sessionId)
     this.stopRequested.delete(sessionId)
     try {
@@ -1098,13 +1099,14 @@ export class RustHarnessClient {
         planModeActive: options?.planModeActive === true,
         budgetLimit: normalizeBudgetLimit(options?.budgetLimit),
         memoryScopes: Array.isArray(options?.memoryScopes) ? options.memoryScopes : [],
-        memoryQuery: normalizeOptionalString(options?.memoryQuery || text),
+        memoryQuery: normalizeOptionalString(options?.memoryQuery ?? text),
         ...(memoryEmbedding ? { memoryEmbedding } : {}),
         computerUseEnabled: options?.computerUseEnabled === true,
         autoApprovePermissions: options?.autoApprovePermissions === true
       })
       const streamId = result.streamId || result.stream_id
       if (!streamId) throw new Error('Rust harness did not return a stream id')
+      if (this.streamToSession.has(streamId)) throw new Error('Rust harness returned a duplicate stream ID')
       this.streamToSession.set(streamId, sessionId)
       this.sessionToStream.set(sessionId, streamId)
       const queued = this.backlog.get(streamId)

@@ -553,11 +553,18 @@ impl Hub {
         if provider_id.is_none() && model.is_none() {
             return self.provider_for_agent(None);
         }
-        let providers = self.providers_config();
-        let entry = provider_id
-            .and_then(|pid| providers.providers.iter().find(|p| p.id == pid))
-            .cloned()
-            .or_else(|| self.active_provider_entry());
+        // A deleted or not-yet-synced route must not send this transcript
+        // through whichever other provider happens to be active.
+        let entry = match provider_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => Some(
+                self.providers_config()
+                    .providers
+                    .into_iter()
+                    .find(|entry| entry.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("未找到所选供应商，请重新选择后再发送。"))?,
+            ),
+            None => self.active_provider_entry(),
+        };
         match entry {
             Some(mut entry) => {
                 if let Some(m) = model {
@@ -591,23 +598,13 @@ impl Hub {
         if let Some(p) = self.custom_provider.lock().unwrap().clone() {
             return Ok((p, None, agent.and_then(|a| a.model_id.clone())));
         }
-        let providers = self.providers_config();
         if let Some(agent) = agent {
-            if let Some(pid) = &agent.provider_id {
-                if let Some(entry) = providers.providers.iter().find(|p| &p.id == pid) {
-                    let mut entry = entry.clone();
-                    if let Some(model) = &agent.model_id {
-                        if !model.is_empty() {
-                            entry.active_model = model.clone();
-                        }
-                    }
-                    let model = Some(entry.active_model.clone());
-                    return Ok((
-                        worldbase_providers::create_provider_from_entry(&entry)?,
-                        Some(entry),
-                        model,
-                    ));
-                }
+            if let Some(pid) = agent
+                .provider_id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+            {
+                return self.provider_by_ids(Some(pid), agent.model_id.as_deref());
             }
         }
         let entry = self.active_provider_entry();
@@ -901,6 +898,33 @@ impl worldbase_tools::host_bridge::HostChannel for Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_bound_relay_never_falls_back_to_another_provider() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub = Hub::new(temp.path().to_owned(), store).unwrap();
+        hub.store
+            .set_setting(
+                "providers",
+                &serde_json::json!({
+                    "activeProviderId": "other",
+                    "providers": [{ "id": "other", "name": "Other", "apiKey": "test",
+                        "baseUrl": "https://other.invalid/v1", "activeModel": "model" }]
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            hub.provider_by_ids(None, None).unwrap().1.unwrap().id,
+            "other"
+        );
+        assert!(hub.provider_by_ids(Some("deleted"), Some("model")).is_err());
+        let agent = serde_json::from_value(serde_json::json!({
+            "id": "assistant", "name": "Assistant", "providerId": "deleted"
+        }))
+        .unwrap();
+        assert!(hub.provider_for_agent(Some(&agent)).is_err());
+    }
 
     #[test]
     fn mcp_server_selection_matches_node_empty_list_semantics() {

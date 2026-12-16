@@ -137,6 +137,33 @@ async fn pipeline_indexes_saves_and_recalls_semantically() {
 }
 
 #[tokio::test]
+async fn semantic_recall_exposes_only_evidence_for_the_shared_preference() {
+    std::env::set_var("WORLDBASE_FAKE_EMBEDDING", "1");
+    let dir = temp_dir();
+    let store = Arc::new(Store::open(&dir.join("app.sqlite")).unwrap());
+    let mut legacy = workspace_entry("pref", "饮食", "用户喜欢吃苹果");
+    legacy.memory_type = "user_trait".into();
+    legacy.source_text = Some("我喜欢吃苹果。\n项目代号 AX123。".into());
+    store.save_workspace_memory(&legacy).unwrap();
+    let queue = MemoryEmbeddingQueue::new(store.clone());
+    queue.set_config(Some(fake_config())).await;
+    assert!(queue.drain_once().await >= 1);
+    let generation = store.active_embedding_generation().unwrap().unwrap();
+    let hits = store
+        .recall_semantic_entries(
+            &FakeEmbeddingProvider::new(64),
+            &generation.id,
+            "吃苹果",
+            &["user:local-user".into()],
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(hits[0].source_text.as_deref(), Some("我喜欢吃苹果。"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn queue_does_nothing_without_config() {
     let dir = temp_dir();
     let store = Arc::new(Store::open(&dir.join("app.sqlite")).expect("open store"));

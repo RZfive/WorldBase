@@ -32,6 +32,9 @@ fn projections_filter_protected_entries_and_keep_batches_scoped_and_bounded() {
     assert_eq!(value["title"].as_str().unwrap().chars().count(), 90);
     assert!(value.get("details").is_none());
     assert!(!value.to_string().contains("private evidence"));
+    item.tags = vec!["knowledge".into(), "insight".into()];
+    item.details = Some("legacy transcript".into());
+    assert!(projection(&item).get("details").is_none());
 }
 
 #[test]

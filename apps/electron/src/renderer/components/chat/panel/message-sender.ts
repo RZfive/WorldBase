@@ -59,6 +59,7 @@ import {
 import {
   buildCurrentFolderWorkspaceState,
   buildOutgoingMessagesWithDocumentWorkspaceContext,
+  captureDocumentWorkspaceContext,
   workspaceStore
 } from '../../workspace/workspace-store'
 import { codingStatusForCancelledRun, type CodingDiffState, type CodingStatus } from '../../../../shared/coding-status-types.js'
@@ -236,11 +237,14 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
   // and approvals, but never write messages or coding checkpoints to disk.
   const doSaveConversation = mainThread ? async () => {} : options.saveConversation
 
-  function outgoingMessages (turn: ChatMessage[]) {
-    if (!mainThread) return buildOutgoingMessagesWithDocumentWorkspaceContext(turn)
+  function captureOutgoingMessages (turn: ChatMessage[]) {
+    if (!mainThread) {
+      const context = captureDocumentWorkspaceContext()
+      return () => buildOutgoingMessagesWithDocumentWorkspaceContext(turn, context)
+    }
     // A still-running main turn may end in an empty assistant placeholder.
     const messages = buildOutgoingChatMessages([...mainThread.value, ...turn])
-    return messages.filter(message => message.role !== 'assistant' || message.content.length > 0)
+    return () => messages.filter(message => message.role !== 'assistant' || message.content.length > 0)
   }
 
   const getAssistantStopCopy = (): AssistantStopCopy => ({
@@ -438,12 +442,29 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
     const convId = currentConversationId.value || generateId()
     currentConversationId.value = convId
-    // Take the binding before document preparation or an edit may yield to
-    // navigation. A background send must never pick up the next chat's roots.
+    // Saving a replacement and resolving documents can both outlive navigation.
+    // A background turn must keep the originating chat's route and surfaces.
     const rootPath = buildCurrentFolderWorkspaceState()?.rootPath
     const additionalRoots = [...workspaceStore.folderAdditionalRoots.value]
     const activeCode = getActiveCodeContext()
-    const runTargetProjectId = targetProjectId.value
+    const page = getActivePageContext()
+    const terminal = getActiveTerminalContext()
+    const override = shouldUseConversationProviderOverride.value
+    const groupId = selectedGroupId.value || undefined
+    const run = {
+      providerId: override ? activeProviderId.value || undefined : undefined,
+      model: override ? selectedModel.value || undefined : undefined,
+      projectId: targetProjectId.value ?? undefined,
+      authMode: currentAuthMode.value,
+      reasoningStrength: reasoningStrength.value,
+      agentId: selectedAgentId.value || undefined,
+      channelBindingId: selectedChannelBindingId.value || undefined,
+      page: page ? { ...page } : undefined,
+      temperature: conversationTemperature.value ?? undefined,
+      terminal: terminal ? { ...terminal } : undefined,
+      codingWorkspaceRoot: sendOptions?.codingWorkspaceRoot ?? undefined,
+      persistentReasoning: override ? persistentReasoning.value : undefined
+    }
 
     messages.value.push({
       role: 'user',
@@ -481,6 +502,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const ownsStream = () => activeStreamSessionIds.get(convId) === sessionId
     let roomReplyCount = 0
     let contentAccum = ''
+    let confirmedContent = ''
     const toolRuns: ToolRun[] = []
     const runningCalls = new Map<string, ToolRun>()
     let pendingThinkingText = ''
@@ -605,6 +627,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       }, newAssistant())
       assistantMessage = targetMessages[targetMessages.length - 1]
       contentAccum = ''
+      confirmedContent = ''
       toolRuns.length = 0
       const background = backgroundStreamMessages.get(convId)
       if (background) background.assistantIdx = targetMessages.length - 1
@@ -694,9 +717,11 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     // in the sidebar while the response is still streaming, not only after the
     // run finishes. The empty assistant placeholder is excluded from this save;
     // the stream's final save owns the assistant turn.
-    const firstSave = doSaveConversation(convId, targetMessages.slice(0, -1))
+    const submittedMessages = targetMessages.slice(0, -1)
+    const firstSave = doSaveConversation(convId, submittedMessages)
 
     try {
+      const outgoingMessages = captureOutgoingMessages(submittedMessages)
       if (window.electronAPI) {
         const cleanup = window.electronAPI.onStreamEvent(sessionId, (event) => {
           if (!ownsStream()) return
@@ -711,7 +736,18 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               appendCorrection(event.content)
             } else if (event.type === 'reset') {
               pendingThinkingText = ''
-              if (assistantMessage.roomReplyStatus) {
+              if (!groupId) {
+                // A rejected stream can already have reached the render and
+                // autosave timers. Roll back only the unconfirmed model turn.
+                clearPendingStreamFlush()
+                pendingContentText = ''
+                const blocks = ensureBlocks(assistantMessage)
+                for (let i = blocks.length - 1; i >= 0 && blocks[i].kind !== 'tool'; i--) {
+                  if (blocks[i].kind === 'content' || blocks[i].kind === 'thinking') blocks.splice(i, 1)
+                }
+                assistantMessage.content = confirmedContent
+                assistantMessage.thinking = ''
+              } else if (assistantMessage.roomReplyStatus) {
                 for (const block of ensureBlocks(assistantMessage)) {
                   if (block.kind === 'thinking' && block.endedAt == null) block.text = ''
                 }
@@ -807,6 +843,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               persistCodingState(convId)
             } else if (event.type === 'tool_start' && event.name) {
               flushPendingStreamText()
+              confirmedContent = contentAccum
               closeOpenThinkingBlocks(assistantMessage)
               const toolRun = createToolRun(event.name, event.filePath)
               if (event.summary) toolRun.summary = event.summary
@@ -874,33 +911,33 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           }
           if (!ownsStream()) return
         }
-        // For an in-memory turn capture both history and model settings
-        // synchronously, before the user can switch the main conversation.
-        const outgoing = outgoingMessages(targetMessages.slice(0, -1))
+        const outgoing = outgoingMessages()
         const chatMessages = JSON.parse(JSON.stringify(Array.isArray(outgoing) ? outgoing : await outgoing))
         if (!ownsStream() || (useComputer && activeComputerUseConversationId.value !== convId)) return
-        const background = backgroundStreamMessages.get(convId)
-        const groupId = background ? background.groupId : selectedGroupId.value
+        // Authorization can change during preparation, but only for this chat.
+        const authMode = currentConversationId.value === convId
+          ? currentAuthMode.value
+          : backgroundStreamMessages.get(convId)?.authMode ?? run.authMode
         const result = await window.electronAPI.chatStream(
           chatMessages,
           sessionId,
           convId,
-          shouldUseConversationProviderOverride.value ? (activeProviderId.value || undefined) : undefined,
-          shouldUseConversationProviderOverride.value ? (selectedModel.value || undefined) : undefined,
-          runTargetProjectId ?? undefined,
-          normalizeAuthMode(background?.authMode ?? currentAuthMode.value, !!groupId),
-          reasoningStrength.value,
-          selectedAgentId.value || undefined,
-          groupId || undefined,
-          selectedChannelBindingId.value || undefined,
-          getActivePageContext() ?? undefined,
-          conversationTemperature.value ?? undefined,
+          run.providerId,
+          run.model,
+          run.projectId,
+          normalizeAuthMode(authMode, !!groupId),
+          run.reasoningStrength,
+          run.agentId,
+          groupId,
+          run.channelBindingId,
+          run.page,
+          run.temperature,
           rootPath && !groupId && additionalRoots.length ? { rootPath, additionalRoots } : rootPath,
           useComputer,
-          getActiveTerminalContext() ?? undefined,
+          run.terminal,
           activeCode ?? undefined,
-          sendOptions?.codingWorkspaceRoot ?? undefined,
-          shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined,
+          run.codingWorkspaceRoot,
+          run.persistentReasoning,
           groupId ? undefined : approvalIntent,
           ...(mainThread ? [true] as const : [])
         )
@@ -909,7 +946,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         for (const reply of result?.roomReplies?.slice(roomReplyCount) || []) appendRoomReply(reply)
         finishStream()
       } else {
-        const chatMessages = JSON.parse(JSON.stringify(await outgoingMessages(targetMessages.slice(0, -1))))
+        const chatMessages = JSON.parse(JSON.stringify(await outgoingMessages()))
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

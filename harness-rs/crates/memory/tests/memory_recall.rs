@@ -141,7 +141,7 @@ fn recall_enforces_scopes_and_lifecycle_but_catalog_can_inspect_inactive_entries
 #[test]
 fn ingest_preserves_explicit_user_evidence_and_does_not_learn_a_failed_recall() {
     let f = Fixture::new();
-    let evidence = "我喜欢吃苹果。\n我不喜欢吃香蕉。";
+    let evidence = "我喜欢吃苹果。\n项目 A 的私密代号 AX123。\n我不喜欢吃香蕉。";
     let result = f.store.ingest_workspace_memories(&json!({
         "scopes": [{"scopeType":"user", "scopeId":"local-user"}, {"scopeType":"agent", "scopeId":"agent_default"}],
         "userMessages": [evidence], "sourceConversationId": "source-conversation",
@@ -149,9 +149,10 @@ fn ingest_preserves_explicit_user_evidence_and_does_not_learn_a_failed_recall() 
     })).unwrap();
     assert_eq!(result.len(), 2);
     assert!(result.iter().all(|entry| entry.details.is_none()));
-    assert!(result
-        .iter()
-        .all(|e| e.memory_type == "user_trait" && e.source_text.as_deref() == Some(evidence)));
+    assert!(result.iter().all(|e| e.memory_type == "user_trait"));
+    assert_eq!(result[0].source_text.as_deref(), Some("我喜欢吃苹果。"));
+    assert_eq!(result[1].source_text.as_deref(), Some("我不喜欢吃香蕉。"));
+    assert!(f.query("AX123", 10).is_empty());
     assert_eq!(
         f.query("我喜欢吃什么", 1)[0]
             .source_conversation_id
@@ -176,6 +177,125 @@ fn ingest_preserves_explicit_user_evidence_and_does_not_learn_a_failed_recall() 
         "userMessages": ["我喜欢吃什么"], "toolNames": ["memory_search"],
         "finalAssistantText": "通过 memory_search 检索记忆，确认没有任何饮食喜好记录。"
     })).unwrap().is_empty());
+}
+
+#[test]
+fn preferences_never_carry_unrelated_sentences_into_shared_memory() {
+    let f = Fixture::new();
+    let entries = f
+        .store
+        .ingest_workspace_memories(&json!({
+            "scopes": [{"scopeType":"user", "scopeId":"local-user"}],
+            "userMessages": [
+                "以后用中文。项目私密代号 AX123。",
+                "先出方案再写代码，项目私密代号 AX123。",
+                "请记住：我喜欢喝茶. Private AX123",
+                "我喜欢读书\r项目私密代号 AX123"
+            ]
+        }))
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(!serde_json::to_string(&entries).unwrap().contains("AX123"));
+}
+
+#[test]
+fn legacy_evidence_is_scoped_to_one_fact_for_search_and_pinned_recall() {
+    let f = Fixture::new();
+    let original = "我喜欢吃苹果。\nAX123 私密代号。\n我喜欢吃香蕉。";
+    let mut entry = f.save("legacy", "用户喜欢吃苹果", "user");
+    entry.memory_type = "user_trait".into();
+    entry.source_text = Some(original.into());
+    entry.pinned = true;
+    f.store.save_workspace_memory(&entry).unwrap();
+
+    assert!(f.query("AX123", 10).is_empty());
+    let hits = f.query("苹果", 10);
+    assert_eq!(hits[0].source_text.as_deref(), Some("我喜欢吃苹果。"));
+    let pinned = f
+        .store
+        .recall_user_scope_facts(&user_scope(), &[], true, 4)
+        .unwrap();
+    assert_eq!(pinned[0].source_text, hits[0].source_text);
+    let unrelated = f
+        .store
+        .recall_user_scope_facts(&user_scope(), &["香蕉"], false, 4)
+        .unwrap();
+    assert!(unrelated.is_empty());
+    let mut malformed = entry.clone();
+    malformed.id = "legacy-ambiguous".into();
+    malformed.tags = vec!["user-stated".into()];
+    malformed.summary = "用户喜欢吃梨. AX123".into();
+    malformed.source_text = Some("我喜欢吃梨. AX123".into());
+    f.store.save_workspace_memory(&malformed).unwrap();
+    assert!(f.query("AX123", 10).is_empty());
+    let projection = f
+        .store
+        .get_embedding_document("memory", &malformed.id)
+        .unwrap()
+        .unwrap();
+    assert!(!projection.embedding_text.contains("AX123"));
+    // The local settings panel can still inspect the original record.
+    assert_eq!(
+        f.store
+            .get_workspace_memory("legacy")
+            .unwrap()
+            .unwrap()
+            .source_text
+            .as_deref(),
+        Some(original)
+    );
+}
+
+#[test]
+fn legacy_im_messages_cannot_supply_local_profile_facts() {
+    let f = Fixture::new();
+    let mut entry = f.save("im-fact", "用户喜欢吃苹果", "user");
+    entry.memory_type = "user_trait".into();
+    entry.source_session_id = Some("im_binding_message".into());
+    entry.source_text = Some("我喜欢吃苹果。".into());
+    entry.pinned = true;
+    f.store.save_workspace_memory(&entry).unwrap();
+    assert!(f.query("", 10).is_empty());
+    assert!(f
+        .store
+        .recall_user_scope_facts(&user_scope(), &[], true, 4)
+        .unwrap()
+        .is_empty());
+    let doc = f
+        .store
+        .get_embedding_document("memory", &entry.id)
+        .unwrap()
+        .unwrap();
+    assert!(!doc.embedding_text.contains("苹果"));
+    assert!(f.store.get_workspace_memory(&entry.id).unwrap().is_some());
+
+    // A newly scoped IM memory remains available to its actual sender.
+    entry.scope_id = "im-specific-sender".into();
+    f.store.save_workspace_memory(&entry).unwrap();
+    let mut sender = options("苹果", 10);
+    sender.scopes[0].scope_id = entry.scope_id.clone();
+    assert_eq!(f.store.recall_workspace_memories(&sender).unwrap().len(), 1);
+    assert!(f.query("", 10).is_empty());
+}
+
+#[test]
+fn legacy_auto_knowledge_does_not_share_the_user_turn_or_assistant_transcript() {
+    let f = Fixture::new();
+    let mut entry = f.save("legacy-insight", "项目需要 SQLite", "agent");
+    entry.source_text = Some("项目代号 AX123。".into());
+    entry.details = Some("项目代号 AX123。项目需要 SQLite。".into());
+    entry.tags = vec!["knowledge".into(), "insight".into()];
+    f.store.save_workspace_memory(&entry).unwrap();
+    let hits = f.query("SQLite", 10);
+    assert_eq!(hits[0].summary, "项目需要 SQLite");
+    assert!(hits[0].source_text.is_none() && hits[0].details.is_none());
+    assert!(f.query("AX123", 10).is_empty());
+    let doc = f
+        .store
+        .get_embedding_document("memory", &entry.id)
+        .unwrap()
+        .unwrap();
+    assert!(!doc.embedding_text.contains("AX123"));
 }
 
 #[test]

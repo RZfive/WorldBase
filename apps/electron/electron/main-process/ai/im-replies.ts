@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { MessageContent } from '../../../src/main/ai-harness/contracts.js'
 import type { AgentDefinition, ChannelBinding, ChannelEvent } from '../../../src/shared/agent-workspace-types.js'
 import { mainState } from '../state.js'
@@ -6,6 +6,14 @@ import { getMessageText } from '../chat-message-utils.js'
 import { resolveAgentRuntimeContext } from './agent-context.js'
 import { formatRoomReplies, runNativeRoom } from './native-rust-room.js'
 import { startSelectedRustHarness } from './selected-execution-engine.js'
+
+function externalMemoryUser (binding: ChannelBinding, event: ChannelEvent): string | null {
+  const sender = event.senderId?.trim()
+  // The connector parsers supply these labels when a sender is missing.
+  if (!sender || sender === 'external-user' || sender === `${binding.connectorType}-user`) return null
+  const identity = [binding.connectorType, binding.id, event.channelId, event.threadId || '', sender]
+  return `im-${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`
+}
 
 export async function generateImGatewayReply (binding: ChannelBinding, event: ChannelEvent): Promise<string | null> {
   // Rust is the only execution backend.
@@ -24,8 +32,9 @@ export async function generateImGatewayReply (binding: ChannelBinding, event: Ch
       ].join('\n')
     }
   ]
-  const runtimeContext = await resolveAgentRuntimeContext({
+  const runtimeContext = resolveAgentRuntimeContext({
     messages,
+    userId: externalMemoryUser(binding, event),
     agentId: binding.defaultAgentId,
     groupId: binding.boundGroupId,
     channelBindingId: binding.id,

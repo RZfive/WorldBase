@@ -1,11 +1,13 @@
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
+use hmac::{Hmac, Mac};
 use reqwest::{
     header::{HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT},
     Client, RequestBuilder, Response, StatusCode, Url,
 };
 use std::pin::Pin;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,6 +51,46 @@ pub(crate) fn session_headers(url: &Url, session_id: Option<&str>) -> Result<Hea
         HeaderValue::from_str(&session).context("invalid provider session ID")?,
     );
     headers.insert(USER_AGENT, HeaderValue::from_static(CLIENT_USER_AGENT));
+    Ok(headers)
+}
+
+/// Compatible relays can otherwise derive affinity from the shared system
+/// prompt and first turn. Keep the route stable only for this process,
+/// endpoint, credential and conversation. Never expose a local ID to a relay.
+pub(crate) fn chat_session_headers(
+    url: &Url,
+    api_key: &str,
+    session_id: Option<&str>,
+) -> Result<HeaderMap> {
+    if matches!(
+        url.host_str(),
+        Some("opencode.ai" | "api.openai.com" | "api.anthropic.com")
+    ) {
+        return session_headers(url, session_id);
+    }
+    static ROUTING_KEY: LazyLock<uuid::Uuid> = LazyLock::new(uuid::Uuid::new_v4);
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(ROUTING_KEY.as_bytes())
+        .expect("HMAC accepts any key length");
+    let standalone;
+    let id = match session_id.filter(|value| !value.trim().is_empty()) {
+        Some(id) => id,
+        None => {
+            standalone = uuid::Uuid::new_v4().to_string();
+            &standalone
+        }
+    };
+    for part in [url.as_str(), api_key, id] {
+        mac.update(&(part.len() as u64).to_be_bytes());
+        mac.update(part.as_bytes());
+    }
+    let mut value = HeaderValue::from_str(&format!("{:x}", mac.finalize().into_bytes()))?;
+    value.set_sensitive(true);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-session-id", value);
+    headers.insert(
+        reqwest::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
     Ok(headers)
 }
 
@@ -183,6 +225,29 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    #[test]
+    fn relay_route_is_opaque_and_scoped_to_the_endpoint_and_credential() {
+        let route = |url: &str, key: &str| {
+            chat_session_headers(&Url::parse(url).unwrap(), key, Some("private-session")).unwrap()
+        };
+        let url = "https://relay.example/api/chat/completions";
+        let headers = route(url, "key-a");
+        let session = &headers["x-session-id"];
+        assert!(session.is_sensitive());
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_ne!(session, &route(url, "key-b")["x-session-id"]);
+        assert_ne!(
+            session,
+            &route("https://relay.example/other", "key-a")["x-session-id"]
+        );
+        assert_ne!(
+            session,
+            &route("https://other.example/api/chat/completions", "key-a")["x-session-id"]
+        );
+        assert!(route("https://api.openai.com/v1/responses", "key-a").is_empty());
+        assert!(route("https://api.anthropic.com/v1/messages", "key-a").is_empty());
     }
 
     #[test]

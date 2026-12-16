@@ -41,6 +41,20 @@ pub(crate) fn migrate_context_store(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_compaction_checkpoints_conversation_created
             ON compaction_checkpoints(conversation_id, created_at DESC);
 
+        -- The ledger can reference turns after the summary boundary too.
+        -- Invalidate every snapshot of the changed transcript in the same
+        -- statement as the edit, leaving other conversations and metrics alone.
+        CREATE TRIGGER IF NOT EXISTS checkpoint_message_deleted AFTER DELETE ON messages BEGIN
+            DELETE FROM compaction_checkpoints WHERE conversation_id = OLD.conversation_id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS checkpoint_message_edited AFTER UPDATE ON messages
+        WHEN OLD.content IS NOT NEW.content OR OLD.role IS NOT NEW.role
+          OR OLD.parts_json IS NOT NEW.parts_json OR OLD.tool_calls_json IS NOT NEW.tool_calls_json
+          OR OLD.tool_results_json IS NOT NEW.tool_results_json
+        BEGIN
+            DELETE FROM compaction_checkpoints WHERE conversation_id = OLD.conversation_id;
+        END;
+
         CREATE TABLE IF NOT EXISTS compaction_metrics (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,

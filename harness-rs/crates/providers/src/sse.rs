@@ -9,6 +9,39 @@ pub struct SseEvent {
     pub data: String,
 }
 
+/// Only response-level identifiers belong here. Output items and tool calls
+/// have independent IDs that may legitimately interleave in one response.
+#[derive(Default)]
+pub(crate) struct ResponseIdentity(Option<String>);
+
+#[derive(Debug)]
+pub struct ResponseIdMismatch;
+
+impl std::fmt::Display for ResponseIdMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "模型服务在同一条流中返回了不同的回复 ID，已停止接收。请检查供应商或中转站的会话隔离。",
+        )
+    }
+}
+
+impl std::error::Error for ResponseIdMismatch {}
+
+impl ResponseIdentity {
+    pub(crate) fn observe(&mut self, id: Option<&str>) -> Result<(), ResponseIdMismatch> {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            // Compatible SSE servers may omit the ID on some or all events.
+            return Ok(());
+        };
+        match &self.0 {
+            Some(expected) if expected != id => return Err(ResponseIdMismatch),
+            None => self.0 = Some(id.to_owned()),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct SseParser {
     buf: Vec<u8>,

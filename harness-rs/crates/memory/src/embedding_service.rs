@@ -132,7 +132,7 @@ impl MemoryEmbeddingQueue {
             self.promote_generation_if_ready(&generation.id).await;
             return Ok(0);
         }
-        let documents = self.store.get_embedding_documents_by_ids(
+        let documents = self.store.prepare_embedding_batch(
             &jobs
                 .iter()
                 .map(|job| job.document_id.clone())
@@ -155,7 +155,7 @@ impl MemoryEmbeddingQueue {
                 "canceled",
                 job.attempts,
                 None,
-                Some("memory was deleted"),
+                Some("memory was deleted or changed"),
             )?;
         }
         if pending.is_empty() {

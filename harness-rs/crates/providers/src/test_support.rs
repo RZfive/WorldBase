@@ -1,4 +1,4 @@
-//! HTTP-level regression checks shared by the three OpenCode adapters.
+//! HTTP-level regression checks shared by the three chat adapters.
 
 use crate::{ChatOptions, LlmMessage, LlmRole, Provider, StreamChunk};
 use futures::StreamExt;
@@ -126,4 +126,132 @@ pub(crate) async fn assert_opencode_sessions(
     );
     assert_eq!(sessions[3], "conversation-fork");
     assert!(uuid::Uuid::parse_str(&sessions[4]).is_ok());
+}
+
+fn relay_providers(base_url: String) -> [Box<dyn Provider>; 3] {
+    [
+        Box::new(crate::OpenAIProvider::new(
+            "test-key".into(),
+            "chat".into(),
+            Some(base_url.clone()),
+        )),
+        Box::new(crate::OpenAIResponsesProvider::new(
+            "test-key".into(),
+            "chat".into(),
+            Some(base_url.clone()),
+        )),
+        Box::new(
+            crate::AnthropicProvider::new("test-key".into(), "chat".into(), Some(base_url))
+                .unwrap(),
+        ),
+    ]
+}
+
+async fn relay_stream(provider: &dyn Provider, session: Option<&str>) -> crate::ChunkStream {
+    provider
+        .chat_stream(
+            Some("shared system"),
+            vec![LlmMessage::text(LlmRole::User, "same opening message")],
+            Vec::new(),
+            16,
+            ChatOptions {
+                session_id: session.map(str::to_owned),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn reply(socket: &mut TcpStream, status: &str, data: &str) {
+    socket.write_all(format!(
+        "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{data}", data.len()
+    ).as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn relay_separates_identical_prompts_and_anonymous_calls_but_keeps_retries() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let providers = relay_providers(format!("http://{}/v1", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let mut sessions = Vec::new();
+        for index in 0..18 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (head, body) = read_request(&mut socket).await;
+            assert!(!head.contains("private-") && !body.contains("private-"));
+            assert!(!head.contains("x-opencode-session"));
+            sessions.push(header(&head, "x-session-id").unwrap_or_default().to_owned());
+            if index % 6 == 0 {
+                reply(&mut socket, "503 Service Unavailable", "").await;
+                continue;
+            }
+            let data = match index / 6 {
+                0 => "data: [DONE]\n\n",
+                1 => "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+                _ => "data: {\"type\":\"message_stop\"}\n\n",
+            };
+            reply(&mut socket, "200 OK", data).await;
+        }
+        sessions
+    });
+    for provider in providers {
+        for id in [
+            Some("private-a"),
+            Some("private-b"),
+            Some("private-a"),
+            None,
+            None,
+        ] {
+            let mut stream = relay_stream(provider.as_ref(), id).await;
+            assert!(matches!(
+                stream.next().await.unwrap().unwrap(),
+                StreamChunk::Completed { .. }
+            ));
+        }
+    }
+    let sessions = server.await.unwrap();
+    for ids in sessions.chunks_exact(6) {
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[3]);
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), 4);
+    }
+}
+
+#[tokio::test]
+async fn relay_rejects_changed_response_id_before_emitting_unrelated_output() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let providers = relay_providers(format!("http://{}/v1", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        for events in [
+            [
+                r#"{"id":"chat_a","choices":[{"delta":{}}]}"#,
+                r#"{"id":"chat_b","choices":[{"delta":{"content":"wrong"}}]}"#,
+                "[DONE]",
+            ],
+            [
+                r#"{"type":"response.created","response":{"id":"resp_a"}}"#,
+                r#"{"type":"response.completed","response":{"id":"resp_b","output":[{"type":"function_call","call_id":"wrong","name":"lookup","arguments":"{}"}]}}"#,
+                "[DONE]",
+            ],
+            [
+                r#"{"type":"message_start","message":{"id":"msg_a"}}"#,
+                r#"{"type":"message_start","message":{"id":"msg_b"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        ] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            let data = events.map(|event| format!("data: {event}\n\n")).concat();
+            reply(&mut socket, "200 OK", &data).await;
+        }
+    });
+    for provider in providers {
+        let mut stream = relay_stream(provider.as_ref(), Some("private-a")).await;
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert!(!error.to_string().contains("wrong"));
+        assert!(stream.next().await.is_none());
+    }
+    server.await.unwrap();
 }

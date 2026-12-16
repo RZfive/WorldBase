@@ -120,6 +120,28 @@ pub(crate) fn document_id_for(source_type: &str, source_id: &str) -> String {
 }
 
 impl Store {
+    pub(crate) fn memory_embedding_text(
+        entry: &worldbase_protocol::types::WorkspaceMemoryEntry,
+    ) -> String {
+        // Keep the derived document address stable without indexing any
+        // sender-controlled content from an incorrectly attributed IM turn.
+        if super::ingest::legacy_im_entry(entry) {
+            return Self::build_embedding_text("user", "", None, &[], None);
+        }
+        // Old generated titles/summaries can themselves span two sentences.
+        // For an unverified preference only its generic category is indexable.
+        if entry.memory_type == "user_trait" && super::ingest::for_recall(entry.clone()).is_none() {
+            return Self::build_embedding_text("", "", None, &entry.tags, None);
+        }
+        Self::build_embedding_text(
+            &entry.title,
+            &entry.summary,
+            super::model_memory_details(entry),
+            &entry.tags,
+            None,
+        )
+    }
+
     /// 共享记忆主库的文件路径（`agent-memory/memory.sqlite`）。
     pub fn memory_database_file(&self) -> std::path::PathBuf {
         self.memory_path.clone()
@@ -456,6 +478,50 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// A saved projection may have been queued by an older build which
+    /// embedded private transcript details. Rebuild from the source on the
+    /// last local step before sending a batch, including retries and reindexes.
+    pub(crate) fn prepare_embedding_batch(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<EmbeddingDocumentRow>> {
+        let documents = self.get_embedding_documents_by_ids(ids)?;
+        let mut prepared = Vec::with_capacity(documents.len());
+        for mut document in documents {
+            if document.source_type == EMBEDDING_SOURCE_MEMORY {
+                let Some(entry) = self.get_workspace_memory(&document.source_id)? else {
+                    continue;
+                };
+                if entry.scope_type != document.scope_type || entry.scope_id != document.scope_id {
+                    continue;
+                }
+                let text = Self::memory_embedding_text(&entry);
+                if text != document.embedding_text {
+                    let hash = content_hash_of(&text);
+                    let updated = self.memory_conn.lock().unwrap().execute(
+                        "UPDATE embedding_documents SET embedding_text = ?1, content_hash = ?2
+                         WHERE id = ?3 AND content_hash = ?4 AND scope_type = ?5 AND scope_id = ?6",
+                        params![
+                            text,
+                            hash,
+                            document.id,
+                            document.content_hash,
+                            entry.scope_type,
+                            entry.scope_id
+                        ],
+                    )?;
+                    if updated == 0 {
+                        continue;
+                    }
+                    document.embedding_text = text;
+                    document.content_hash = hash;
+                }
+            }
+            prepared.push(document);
+        }
+        Ok(prepared)
+    }
+
     pub fn upsert_embedding_document(&self, document: &EmbeddingDocumentRow) -> Result<()> {
         self.memory_conn.lock().unwrap().execute(
             r#"
@@ -713,17 +779,7 @@ impl Store {
             rows
         };
         for entry in missing {
-            let text = Self::build_embedding_text(
-                &entry.title,
-                &entry.summary,
-                if entry.memory_type == "user_trait" && entry.source_text.is_some() {
-                    None
-                } else {
-                    entry.details.as_deref()
-                },
-                &entry.tags,
-                None,
-            );
+            let text = Self::memory_embedding_text(&entry);
             Self::sync_embedding_document_in_tx(
                 &tx,
                 EMBEDDING_SOURCE_MEMORY,
@@ -834,7 +890,7 @@ impl Store {
             if let Some(entry) = self.get_workspace_memory(source_id)? {
                 // Scope may have changed since this vector was indexed.
                 if scope_keys.contains(&format!("{}:{}", entry.scope_type, entry.scope_id)) {
-                    entries.push(entry);
+                    entries.extend(super::ingest::for_recall(entry));
                 }
             }
         }
