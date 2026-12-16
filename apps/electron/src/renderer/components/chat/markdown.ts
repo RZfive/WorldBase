@@ -1,15 +1,65 @@
 import { setCodeCopyState, setCodeLanguageLabel } from './markdown-code-controls'
 import hljs from 'highlight.js'
 import katex from 'katex'
-import { marked } from 'marked'
+import { Marked, Tokenizer, type Token } from 'marked'
 
-marked.setOptions({
+// Only change Marked's delimiter mask. Offsets, escaped punctuation, code
+// spans, URLs and the actual text used for copying remain untouched.
+const marked = new Marked({
   breaks: true,
-  gfm: true
-})
-
-marked.use({
+  gfm: true,
+  hooks: {
+    emStrongMask (src) {
+      if (!/[*_~]/.test(src)) return src
+      // In Chinese, a label often touches the next word: **能确定：**应用…
+      return src.replace(/(?:[，。！？；：、·…）》」』】”’]|(?<=\p{sc=Han})[:;!?)\]"'.,])[ \t]*(?=(?:\*{1,3}|~~|__)[\p{L}\p{N}])/gu,
+        match => 'a'.repeat(match.length))
+    }
+  },
+  tokenizer: {
+    emStrong (src, masked, prev = '') {
+      if (!/\p{sc=Han}/u.test(prev) || !/^(?:\*{1,3}|__)[“‘【「（《『]/.test(src)) return false
+      return Tokenizer.prototype.emStrong.call(this, src, masked, '')
+    }
+  },
   extensions: [
+    // Recognize math before Markdown treats backslashes as escapes or
+    // multiplication/indices as emphasis. Code spans and fences stay opaque.
+    {
+      name: 'mathBlock',
+      level: 'block',
+      tokenizer (src) {
+        const open = /^ {0,3}(\$\$|\\\[)[ \t]*\n/.exec(src)
+        if (!open) return
+        const close = open[1] === '$$' ? /^ {0,3}\$\$[ \t]*$/m : /^ {0,3}\\\][ \t]*$/m
+        const body = src.slice(open[0].length)
+        const end = close.exec(body)
+        if (!end) return
+        return { type: 'mathBlock', raw: src.slice(0, open[0].length + end.index + end[0].length), text: body.slice(0, end.index) }
+      },
+      renderer (token) {
+        return `<div class="md-math-display">${escapeHtml(token.text)}</div>`
+      }
+    },
+    {
+      name: 'mathInline',
+      level: 'inline',
+      start (src) { return src.search(/\$|\\[[(]/) },
+      tokenizer (src) {
+        if (this.lexer.state.inRawBlock) return
+        const open = /^(\$\$?|\\[[(])/.exec(src)?.[0]
+        if (!open) return
+        const close = open === '\\[' ? '\\]' : open === '\\(' ? '\\)' : open
+        const end = open === '$' ? findInlineDollarClosing(src, 1) : findClosingToken(src, close, open.length)
+        if (end < 0) return
+        const text = src.slice(open.length, end)
+        if (!text.trim() || (open === '$' && (text.includes('\n') || (/^\d/.test(text) && /\s$/.test(text))))) return
+        return { type: 'mathInline', raw: src.slice(0, end + close.length), text, display: open === '$$' || open === '\\[' }
+      },
+      renderer (token) {
+        return `<span class="md-math-${token.display ? 'display' : 'inline'}">${escapeHtml(token.text)}</span>`
+      }
+    },
     {
       name: 'highlight',
       level: 'inline',
@@ -44,16 +94,25 @@ marked.use({
     }
   ],
   renderer: {
-    code ({ text, lang }) {
-      const language = lang?.trim().toLowerCase()
+    code ({ text, lang, raw }) {
+      const language = lang?.trim().split(/\s+/, 1)[0]?.toLowerCase()
+      // Marked has already removed blockquote and list prefixes. Its code
+      // token also covers an unfinished fence at the end of a stream.
+      const fence = lang && /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1]
+      const closing = fence && /\n {0,3}(`{3,}|~{3,})[ \t]*\n?$/.exec(raw)?.[1]
+      const complete = !!fence && !!closing && closing.startsWith(fence)
+      const diagramClass = language !== 'mermaid' ? '' : complete ? ' md-diagram-ready' : ' md-diagram-pending'
       const hasLanguage = !!language && hljs.getLanguage(language)
-      const highlighted = hasLanguage
+      // Keep a growing large fence readable without re-highlighting the entire
+      // program on every token. Finish highlighting on closure or stream end.
+      const deferHighlight = !complete && text.length > 4096 && 'streaming' in this.options && this.options.streaming
+      const highlighted = hasLanguage && !deferHighlight
         ? hljs.highlight(text, { language, ignoreIllegals: true }).value
         : escapeHtml(text)
       const languageLabel = `<div class="markdown-code-header"><span class="markdown-code-language">${escapeHtml(language || 'text')}</span></div>`
 
       return [
-        '<div class="markdown-code-block">',
+        `<div class="markdown-code-block${diagramClass}">`,
         languageLabel,
         `<div class="markdown-code-viewport"><pre><code class="hljs${hasLanguage ? ` language-${escapeHtmlAttr(language)}` : ''}">${highlighted}</code></pre></div>`,
         '</div>'
@@ -120,12 +179,9 @@ interface RenderMarkdownOptions {
   codeCopyLabel?: string
   footnotes?: Map<string, FootnoteDefinition>
   enableFootnotes?: boolean
+  footnotePrefix?: string
+  streaming?: boolean
   mentionNames?: readonly string[]
-}
-
-interface ExtractedDisplayMath {
-  text: string
-  expressions: Map<string, string>
 }
 
 function canCloseFenceMarker (marker: string, fenceMarker: string): boolean {
@@ -178,7 +234,7 @@ function sanitizeNode (node: Element): void {
 }
 
 function sanitizeUrlValue (attrName: string, value: string): string | null {
-  const trimmed = value.trim()
+  const trimmed = value.trim().replace(/[\t\n\r]/g, '')
   if (!trimmed) return null
   if (/^\s*(javascript|vbscript):/i.test(trimmed)) return null
   if (attrName === 'href' && /^\s*data:/i.test(trimmed)) return null
@@ -220,82 +276,6 @@ function findInlineDollarClosing (text: string, startIndex: number): number {
     searchIndex = foundIndex + 1
   }
   return -1
-}
-
-type MathSegment =
-  | { type: 'text'; value: string }
-  | { type: 'math'; value: string; displayMode: boolean }
-
-function tokenizeMath (text: string): MathSegment[] {
-  const segments: MathSegment[] = []
-  let cursor = 0
-  let textStart = 0
-
-  const pushText = (endIndex: number) => {
-    if (endIndex > textStart) segments.push({ type: 'text', value: text.slice(textStart, endIndex) })
-  }
-
-  while (cursor < text.length) {
-    let openToken = ''
-    let closeToken = ''
-    let displayMode = false
-    let closeIndex = -1
-
-    if (text.startsWith('$$', cursor) && !isEscaped(text, cursor)) {
-      openToken = '$$'
-      closeToken = '$$'
-      displayMode = true
-      closeIndex = findClosingToken(text, closeToken, cursor + openToken.length)
-    } else if (text.startsWith('\\[', cursor) && !isEscaped(text, cursor)) {
-      openToken = '\\['
-      closeToken = '\\]'
-      displayMode = true
-      closeIndex = findClosingToken(text, closeToken, cursor + openToken.length)
-    } else if (text.startsWith('\\(', cursor) && !isEscaped(text, cursor)) {
-      openToken = '\\('
-      closeToken = '\\)'
-      closeIndex = findClosingToken(text, closeToken, cursor + openToken.length)
-    } else if (text[cursor] === '$' && text[cursor + 1] !== '$' && !isEscaped(text, cursor)) {
-      openToken = '$'
-      closeToken = '$'
-      closeIndex = findInlineDollarClosing(text, cursor + openToken.length)
-    }
-
-    if (!openToken || closeIndex === -1) {
-      cursor += 1
-      continue
-    }
-
-    const formula = text.slice(cursor + openToken.length, closeIndex)
-    const isInlineDollar = openToken === '$'
-    if (!formula.trim() || (isInlineDollar && formula.includes('\n'))) {
-      cursor += openToken.length
-      continue
-    }
-
-    pushText(cursor)
-    segments.push({ type: 'math', value: formula, displayMode })
-    cursor = closeIndex + closeToken.length
-    textStart = cursor
-  }
-
-  pushText(text.length)
-  return segments
-}
-
-function shouldRenderMath (text: string): boolean {
-  return text.includes('$') || text.includes('\\(') || text.includes('\\[')
-}
-
-function shouldSkipMathNode (node: Node): boolean {
-  let current = node.parentElement
-  while (current) {
-    const tag = current.tagName.toLowerCase()
-    if (['code', 'pre', 'kbd', 'samp', 'var', 'script', 'style', 'textarea'].includes(tag)) return true
-    if (current.classList.contains('katex')) return true
-    current = current.parentElement
-  }
-  return false
 }
 
 function shouldSkipMentionNode (node: Node): boolean {
@@ -351,13 +331,12 @@ function renderMentionChips (root: Element, names: readonly string[] | undefined
   const textNodes: Text[] = []
   let currentNode = walker.nextNode()
   while (currentNode) {
-    if (!shouldSkipMentionNode(currentNode)) textNodes.push(currentNode as Text)
+    if (/[@＠]/.test(currentNode.nodeValue || '') && !shouldSkipMentionNode(currentNode)) textNodes.push(currentNode as Text)
     currentNode = walker.nextNode()
   }
 
   for (const textNode of textNodes) {
     const value = textNode.nodeValue || ''
-    if (!value.includes('@') && !value.includes('＠')) continue
     const ranges = findMentionChipRanges(value, names)
     if (ranges.length === 0) continue
     const fragment = doc.createDocumentFragment()
@@ -453,68 +432,6 @@ function normalizeMathExpression (doc: Document, expression: string, displayMode
     .join('\n')
 }
 
-function extractDisplayMathBlocks (text: string): ExtractedDisplayMath {
-  const lines = text.split(/\r?\n/)
-  const keptLines: string[] = []
-  const expressions = new Map<string, string>()
-
-  let inFence = false
-  let fenceMarker = ''
-
-  for (let index = 0; index < lines.length;) {
-    const line = lines[index]
-    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]
-      if (!inFence) {
-        inFence = true
-        fenceMarker = marker
-      } else if (canCloseFenceMarker(marker, fenceMarker)) {
-        inFence = false
-        fenceMarker = ''
-      }
-
-      keptLines.push(line)
-      index += 1
-      continue
-    }
-
-    if (!inFence) {
-      const delimiterMatch = line.match(/^ {0,3}(\$\$|\\\[)\s*$/)
-      if (delimiterMatch) {
-        const delimiter = delimiterMatch[1]
-        const closePattern = delimiter === '$$' ? /^ {0,3}\$\$\s*$/ : /^ {0,3}\\\]\s*$/
-        const expressionLines: string[] = []
-        index += 1
-
-        while (index < lines.length && !closePattern.test(lines[index])) {
-          expressionLines.push(lines[index])
-          index += 1
-        }
-
-        if (index < lines.length) {
-          const placeholder = `CHATMATHBLOCK${expressions.size}TOKEN`
-          expressions.set(placeholder, expressionLines.join('\n'))
-          keptLines.push(placeholder)
-          index += 1
-          continue
-        }
-
-        keptLines.push(line, ...expressionLines)
-        break
-      }
-    }
-
-    keptLines.push(line)
-    index += 1
-  }
-
-  return {
-    text: keptLines.join('\n'),
-    expressions
-  }
-}
-
 function extractFootnotes (text: string): { text: string, footnotes: Map<string, FootnoteDefinition> } {
   const lines = text.split(/\r?\n/)
   const keptLines: string[] = []
@@ -531,7 +448,7 @@ function extractFootnotes (text: string): { text: string, footnotes: Map<string,
       if (!inFence) {
         inFence = true
         fenceMarker = marker
-      } else if (canCloseFenceMarker(marker, fenceMarker)) {
+      } else if (canCloseFenceMarker(marker, fenceMarker) && line.trim() === marker) {
         inFence = false
         fenceMarker = ''
       }
@@ -576,7 +493,7 @@ function extractFootnotes (text: string): { text: string, footnotes: Map<string,
   }
 
   return {
-    text: keptLines.join('\n').replace(/\n{3,}/g, '\n\n'),
+    text: keptLines.join('\n'),
     footnotes
   }
 }
@@ -617,30 +534,20 @@ function shouldSkipFootnoteNode (node: Node): boolean {
   return false
 }
 
-function createFootnoteSlug (id: string): string {
-  const slug = id
-    .trim()
-    .replace(/[^\w-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase()
-  return slug || 'note'
-}
-
-function createFootnoteReference (doc: Document, id: string, number: number): HTMLElement {
-  const slug = createFootnoteSlug(id)
+function createFootnoteReference (doc: Document, slug: string, number: number, first: boolean): HTMLElement {
   const sup = doc.createElement('sup')
   sup.className = 'md-footnote-ref'
 
   const link = doc.createElement('a')
   link.href = `#fn-${slug}`
-  link.id = `fnref-${slug}`
+  if (first) link.id = `fnref-${slug}`
   link.textContent = String(number)
 
   sup.appendChild(link)
   return sup
 }
 
-function renderInlineFootnoteReferences (root: Element, footnotes: Map<string, FootnoteDefinition>): string[] {
+function renderInlineFootnoteReferences (root: Element, footnotes: Map<string, FootnoteDefinition>, prefix: string): string[] {
   const doc = root.ownerDocument
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const textNodes: Text[] = []
@@ -671,12 +578,14 @@ function renderInlineFootnoteReferences (root: Element, footnotes: Map<string, F
         continue
       }
 
-      if (!numbers.has(segment.id)) {
+      const first = !numbers.has(segment.id)
+      if (first) {
         numbers.set(segment.id, order.length + 1)
         order.push(segment.id)
       }
 
-      fragment.appendChild(createFootnoteReference(doc, segment.id, numbers.get(segment.id)!))
+      const number = numbers.get(segment.id)!
+      fragment.appendChild(createFootnoteReference(doc, prefix + number, number, first))
     }
 
     parent.replaceChild(fragment, textNode)
@@ -685,7 +594,7 @@ function renderInlineFootnoteReferences (root: Element, footnotes: Map<string, F
   return order
 }
 
-function appendFootnotesSection (root: Element, orderedIds: string[], footnotes: Map<string, FootnoteDefinition>): void {
+function appendFootnotesSection (root: Element, orderedIds: string[], footnotes: Map<string, FootnoteDefinition>, prefix: string): void {
   if (!orderedIds.length) return
 
   const doc = root.ownerDocument
@@ -702,7 +611,7 @@ function appendFootnotesSection (root: Element, orderedIds: string[], footnotes:
     const definition = footnotes.get(id)
     if (!definition) continue
 
-    const slug = createFootnoteSlug(id)
+    const slug = prefix + (index + 1)
     const item = doc.createElement('li')
     item.id = `fn-${slug}`
     item.innerHTML = renderMarkdownInternal(definition.content, {
@@ -736,135 +645,50 @@ function appendFootnotesSection (root: Element, orderedIds: string[], footnotes:
   root.appendChild(section)
 }
 
-function renderFootnotes (root: Element, footnotes: Map<string, FootnoteDefinition>): void {
+function renderFootnotes (root: Element, footnotes: Map<string, FootnoteDefinition>, prefix = ''): void {
   if (!footnotes.size) return
-  const orderedIds = renderInlineFootnoteReferences(root, footnotes)
-  appendFootnotesSection(root, orderedIds, footnotes)
+  const orderedIds = renderInlineFootnoteReferences(root, footnotes, prefix)
+  appendFootnotesSection(root, orderedIds, footnotes, prefix)
 }
 
-type DisplayMathPlaceholderSegment =
-  | { type: 'text'; value: string }
-  | { type: 'math'; placeholder: string }
-
-function tokenizeDisplayMathPlaceholders (text: string, expressions: Map<string, string>): DisplayMathPlaceholderSegment[] {
-  const segments: DisplayMathPlaceholderSegment[] = []
-  const matcher = /CHATMATHBLOCK\d+TOKEN/g
-  let lastIndex = 0
-
-  for (const match of text.matchAll(matcher)) {
-    const matchIndex = match.index ?? -1
-    const placeholder = match[0]
-    if (matchIndex === -1 || !expressions.has(placeholder)) continue
-
-    if (matchIndex > lastIndex) segments.push({ type: 'text', value: text.slice(lastIndex, matchIndex) })
-    segments.push({ type: 'math', placeholder })
-    lastIndex = matchIndex + placeholder.length
-  }
-
-  if (lastIndex === 0) return [{ type: 'text', value: text }]
-  if (lastIndex < text.length) segments.push({ type: 'text', value: text.slice(lastIndex) })
-
-  return segments
-}
-
-function renderDisplayMathPlaceholders (root: Element, expressions: Map<string, string>): void {
-  if (!expressions.size) return
-
-  const doc = root.ownerDocument
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  const textNodes: Text[] = []
-
-  let currentNode = walker.nextNode()
-  while (currentNode) {
-    const value = currentNode.nodeValue || ''
-    if (value.includes('CHATMATHBLOCK')) textNodes.push(currentNode as Text)
-    currentNode = walker.nextNode()
-  }
-
-  for (const textNode of textNodes) {
-    const parent = textNode.parentNode
-    if (!parent) continue
-
-    const segments = tokenizeDisplayMathPlaceholders(textNode.nodeValue || '', expressions)
-    if (!segments.some(segment => segment.type === 'math')) continue
-
-    const fragment = doc.createDocumentFragment()
-    for (const segment of segments) {
-      if (segment.type === 'text') {
-        if (segment.value) fragment.appendChild(doc.createTextNode(segment.value))
-        continue
-      }
-
-      appendKatex(fragment, doc, expressions.get(segment.placeholder) || '', true)
-    }
-
-    parent.replaceChild(fragment, textNode)
-  }
-}
-
-function renderMathInNode (root: Element): void {
-  const doc = root.ownerDocument
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  const textNodes: Text[] = []
-
-  let currentNode = walker.nextNode()
-  while (currentNode) {
-    if (!shouldSkipMathNode(currentNode)) {
-      const value = currentNode.nodeValue || ''
-      if (value.trim() && shouldRenderMath(value)) textNodes.push(currentNode as Text)
-    }
-    currentNode = walker.nextNode()
-  }
-
-  for (const textNode of textNodes) {
-    const parent = textNode.parentNode
-    if (!parent) continue
-
-    const segments = tokenizeMath(textNode.nodeValue || '')
-    if (!segments.some(segment => segment.type === 'math')) continue
-
-    const fragment = doc.createDocumentFragment()
-    for (const segment of segments) {
-      if (segment.type === 'text') {
-        fragment.appendChild(doc.createTextNode(segment.value))
-        continue
-      }
-      appendKatex(fragment, doc, segment.value, segment.displayMode)
-    }
-
-    parent.replaceChild(fragment, textNode)
-  }
-}
-
-function sanitizeHtmlInternal (html: string, renderMath: boolean): string {
-  const parser = new DOMParser()
-  const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html')
-  const root = doc.body.firstElementChild
-  if (!root) return ''
-
+// Parse fragments in an inert document. A stray </div> in a model reply
+// cannot close an outer wrapper and silently discard the rest of the reply.
+function sanitizeFragment (html: string): HTMLDivElement {
+  const root = document.createElement('template').content.ownerDocument.createElement('div')
+  root.innerHTML = html
   sanitizeNode(root)
-  if (renderMath) renderMathInNode(root)
-  return root.innerHTML
+  return root
 }
 
-function renderMarkdownInternal (text: string, options: RenderMarkdownOptions = {}): string {
-  if (!text) return ''
+export interface MarkdownDiagram {
+  target: HTMLElement
+  code: string
+}
 
-  const shouldExtractFootnotes = options.enableFootnotes !== false
-  const extracted = shouldExtractFootnotes ? extractFootnotes(text) : { text, footnotes: options.footnotes || new Map() }
-  const extractedDisplayMath = extractDisplayMathBlocks(extracted.text)
-  const raw = marked.parse(extractedDisplayMath.text, { async: false }) as string
-
-  const parser = new DOMParser()
-  const doc = parser.parseFromString(`<div>${raw}</div>`, 'text/html')
-  const root = doc.body.firstElementChild
-  if (!root) return ''
-
-  sanitizeNode(root)
-  renderDisplayMathPlaceholders(root, extractedDisplayMath.expressions)
-  renderMathInNode(root)
-  if (shouldExtractFootnotes) renderFootnotes(root, extracted.footnotes)
-  renderMentionChips(root, options.mentionNames)
+function renderTokens (tokens: Token[], options: RenderMarkdownOptions, diagrams?: MarkdownDiagram[]): HTMLDivElement {
+  const parserOptions = { ...marked.defaults, streaming: options.streaming }
+  const raw = marked.parser(tokens, parserOptions)
+  const root = sanitizeFragment(raw)
+  const doc = root.ownerDocument
+  if (raw.includes('md-math-')) {
+    for (const element of root.querySelectorAll('.md-math-inline, .md-math-display')) {
+      const fragment = doc.createDocumentFragment()
+      appendKatex(fragment, doc, element.textContent || '', element.classList.contains('md-math-display'))
+      element.replaceWith(fragment)
+    }
+  }
+  if (options.footnotes && options.enableFootnotes !== false) renderFootnotes(root, options.footnotes, options.footnotePrefix)
+  if (options.mentionNames?.length && /[@＠]/.test(raw)) renderMentionChips(root, options.mentionNames)
+  if (diagrams && raw.includes('md-diagram-ready')) {
+    for (const block of root.querySelectorAll('.markdown-code-block.md-diagram-ready')) {
+      const code = block.querySelector('pre code')?.textContent?.trim()
+      if (!code) continue
+      const target = doc.createElement('div')
+      target.className = 'markdown-mermaid'
+      block.replaceWith(target)
+      diagrams.push({ code, target })
+    }
+  }
   // Generated controls are added after sanitization; raw Markdown cannot add
   // executable handlers. Text nodes preserve escaping and annotation offsets.
   for (const label of root.querySelectorAll<HTMLElement>('.markdown-code-header > .markdown-code-language')) {
@@ -888,13 +712,98 @@ function renderMarkdownInternal (text: string, options: RenderMarkdownOptions = 
     frame.appendChild(table)
   }
 
-  return root.innerHTML
+  return root
+}
+
+function prepareMarkdown (text: string, options: RenderMarkdownOptions) {
+  if (options.enableFootnotes !== false && text.includes('[^')) {
+    const extracted = extractFootnotes(text)
+    return { tokens: marked.lexer(extracted.text), options: { ...options, footnotes: extracted.footnotes } }
+  }
+  return { tokens: marked.lexer(text), options }
+}
+
+function renderMarkdownInternal (text: string, options: RenderMarkdownOptions = {}): string {
+  if (!text) return ''
+  const prepared = prepareMarkdown(text, options)
+  return renderTokens(prepared.tokens, prepared.options).innerHTML
 }
 
 export function sanitizeHtml (html: string): string {
-  return sanitizeHtmlInternal(html, false)
+  return sanitizeFragment(html).innerHTML
 }
 
 export function renderMarkdown (text: string, options: Pick<RenderMarkdownOptions, 'mentionNames' | 'codeCopyLabel'> = {}): string {
   return renderMarkdownInternal(text, options)
+}
+
+interface StreamPrefix {
+  source: string
+  lastNode: ChildNode
+  settings: string
+  diagrams: MarkdownDiagram[]
+}
+
+/**
+ * A view owns only its current stream prefix. A blank line alone doesn't
+ * finish a list: wait for the lexer to start another top-level block before
+ * committing it. A later reference definition can change earlier links, so
+ * those documents and multi-block HTML must be parsed as a whole.
+ */
+export function createMarkdownView () {
+  let prefix: StreamPrefix | undefined
+  return function update (
+    body: HTMLElement,
+    text: string,
+    options: RenderMarkdownOptions & { diagrams: boolean; onFragment: (root: HTMLElement) => void }
+  ): MarkdownDiagram[] {
+    const settings = JSON.stringify([options.codeCopyLabel, options.mentionNames, options.diagrams])
+    const canSplit = !text.includes(']:') && !text.includes('\r')
+    const reuse = canSplit && prefix && prefix.settings === settings &&
+      prefix.lastNode.parentNode === body && text.startsWith(prefix.source) ? prefix : undefined
+    const start = reuse?.source.length || 0
+    const prepared = prepareMarkdown(text.slice(start), options)
+    const tokens = prepared.tokens
+    const diagrams = reuse?.diagrams.slice() || []
+    const append = (blocks: Token[]) => {
+      if (!blocks.length) return
+      const root = renderTokens(blocks, prepared.options, options.diagrams ? diagrams : undefined)
+      options.onFragment(root)
+      while (root.firstChild) fragment.appendChild(root.firstChild)
+    }
+
+    const fragment = body.ownerDocument.createDocumentFragment()
+    prefix = undefined
+    let split = 0
+    if (options.streaming && canSplit) {
+      let end = start
+      let offset = start
+      let blockType = ''
+      for (let i = 0; i < tokens.length - 1; i++) {
+        const { type, raw } = tokens[i]
+        if (type !== 'code' && type !== 'mathBlock' && /<\/?[a-z!]|\$\$|\\\[/i.test(raw)) break
+        if (type !== 'space') blockType = type
+        if (!text.startsWith(raw, offset)) break
+        offset += raw.length
+        if (text.startsWith('\n\n', offset - 2) && tokens[i + 1].type !== 'space') {
+          // A partial '2' after a blank line can still become '2. …'
+          // and extend the previous list when the next chunk arrives.
+          if (blockType === 'list' && !text.includes('\n', offset)) break
+          split = i + 1
+          end = offset
+        }
+      }
+      append(tokens.slice(0, split))
+      const lastNode = fragment.lastChild || reuse?.lastNode
+      if (lastNode) prefix = { source: text.slice(0, end), lastNode, settings, diagrams: diagrams.slice() }
+    }
+    append(tokens.slice(split))
+    if (reuse) {
+      while (body.lastChild && body.lastChild !== reuse.lastNode) body.lastChild.remove()
+      body.appendChild(fragment)
+    } else {
+      body.replaceChildren(fragment)
+    }
+    return diagrams
+  }
 }

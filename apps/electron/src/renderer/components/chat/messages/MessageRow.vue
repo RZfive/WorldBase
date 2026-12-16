@@ -314,7 +314,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
                   :message-index="props.index"
                   :block-index="segment.blockIndex"
                   :is-streaming-block="segment.blockIndex === streamingContentBlockIndex"
-                  :message-text="messageText"
+                  :message-text="isHumanMessage ? messageText : ''"
                   :annotations="props.msg.annotations"
                   @open-lightbox="(mi, bi, pi) => emit('openLightbox', mi, bi, pi)"
                   @open-mermaid-preview="(code) => emit('openMermaidPreview', code)"

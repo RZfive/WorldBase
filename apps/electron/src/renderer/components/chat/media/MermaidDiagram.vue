@@ -1,22 +1,35 @@
-<script setup lang="ts">
-import { Maximize2 } from '@lucide/vue'
-import languageIcons from '../code-language-icons.json'
-import UiButton from '../../ui/button/Button.vue'
-import { ref, watch, onMounted, onBeforeUnmount, useId, nextTick } from "vue";
-import { useI18n } from "vue-i18n";
-import { getCachedMermaid, renderMermaid, currentMermaidTheme, type MermaidRender } from "../mermaid";
+<script lang="ts">
+import { createSharedComposable, useMutationObserver } from '@vueuse/core'
+import { ref } from 'vue'
+import { currentMermaidTheme, type MermaidRender } from '../mermaid'
+
+const useMermaidTheme = createSharedComposable(() => {
+  const theme = ref(currentMermaidTheme())
+  if (typeof document !== 'undefined') {
+    useMutationObserver(document.documentElement, () => { theme.value = currentMermaidTheme() },
+      { attributes: true, attributeFilter: ['data-theme'] })
+  }
+  return theme
+})
 
 // Each rendered SVG carries internal ids (markers, gradients, scoped <style>) derived
 // from its root diagram id. When the same cached diagram is injected into more than one
 // place at once (e.g. an inline copy plus the preview dialog), duplicate ids in the DOM
 // collide. Rewrite the baked id to a fresh per-instance value on every injection.
-const mermaidInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-let mermaidInstanceSeq = 0;
+let mermaidInstanceSeq = 0
 
 function namespaceMermaid(render: MermaidRender): string {
-  const unique = `${render.id}-${mermaidInstanceId}-i${mermaidInstanceSeq++}`;
-  return render.svg.split(render.id).join(unique);
+  return render.svg.replaceAll(render.id, `${render.id}-i${mermaidInstanceSeq++}`)
 }
+</script>
+
+<script setup lang="ts">
+import { Maximize2 } from '@lucide/vue'
+import languageIcons from '../code-language-icons.json'
+import UiButton from '../../ui/button/Button.vue'
+import { watch, nextTick } from "vue";
+import { useI18n } from "vue-i18n";
+import { getCachedMermaid, renderMermaid } from "../mermaid";
 
 const props = withDefaults(
   defineProps<{
@@ -44,14 +57,7 @@ function openPreview(): void {
   emit("openPreview");
 }
 
-const theme = ref(currentMermaidTheme());
-let themeObserver: MutationObserver | null = null;
-let renderVersion = 0;
-onMounted(() => {
-  themeObserver = new MutationObserver(() => { theme.value = currentMermaidTheme() });
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-});
-onBeforeUnmount(() => { renderVersion++; themeObserver?.disconnect() });
+const theme = useMermaidTheme();
 const drawing = ref<HTMLElement | null>(null);
 const svgMarkup = ref("");
 watch(svgMarkup, async () => {
@@ -63,9 +69,8 @@ const renderError = ref("");
 const isRendering = ref(false);
 const { t } = useI18n();
 
-async function renderDiagram() {
-  const version = ++renderVersion;
-  const code = props.code.trim();
+watch([() => props.code, theme], async ([source, activeTheme], _, onCleanup) => {
+  const code = source.trim();
   renderError.value = "";
 
   if (!code) {
@@ -77,7 +82,7 @@ async function renderDiagram() {
 
   // Cache hit: paint at the final height synchronously so a recycled row never
   // resizes after the virtual list has measured it.
-  const cached = getCachedMermaid(code, theme.value);
+  const cached = getCachedMermaid(code, activeTheme);
   if (cached) {
     svgMarkup.value = namespaceMermaid(cached);
     isRendering.value = false;
@@ -86,26 +91,21 @@ async function renderDiagram() {
 
   svgMarkup.value = "";
   isRendering.value = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  onCleanup(() => controller.abort());
   try {
-    const render = await renderMermaid(code, theme.value);
-    if (version !== renderVersion) return;
+    const render = await renderMermaid(code, activeTheme, signal);
+    if (signal.aborted) return;
     svgMarkup.value = namespaceMermaid(render);
   } catch (error) {
-    if (version !== renderVersion) return;
+    if (signal.aborted) return;
     renderError.value =
       error instanceof Error ? error.message : t("chatUi.mermaidRenderFailed");
   } finally {
-    if (version === renderVersion) isRendering.value = false;
+    if (!signal.aborted) isRendering.value = false;
   }
-}
-
-watch(
-  [() => props.code, theme],
-  () => {
-    void renderDiagram();
-  },
-  { immediate: true },
-);
+}, { immediate: true });
 </script>
 
 <template>

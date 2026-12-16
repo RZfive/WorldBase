@@ -50,6 +50,10 @@ const emojiCluster = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Exte
 
 /** Count complete emoji clusters, not UTF-16 units; mixed text stays normal. */
 export function emojiOnlyCount(text: string): number {
-  const clusters = Array.from(segmenter.segment(text.trim()), item => item.segment).filter(item => !/^\s+$/u.test(item))
-  return clusters.length > 0 && clusters.length <= 6 && clusters.every(item => emojiCluster.test(item)) ? clusters.length : 0
+  let count = 0
+  for (const { segment } of segmenter.segment(text)) {
+    if (/^\s+$/u.test(segment)) continue
+    if (!emojiCluster.test(segment) || ++count > 6) return 0
+  }
+  return count
 }

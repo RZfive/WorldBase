@@ -4,6 +4,8 @@ import { superellipseRectPath } from '../../lib/superellipse-icon'
  * edge attachment points intact. Decisions, circles and other semantic shapes
  * retain Mermaid's own geometry. Explicit node attributes/styles are preserved. */
 export function presentMermaidSvg(svg: string): string {
+  // Sequence, pie and other non-flowchart diagrams usually need no rewriting.
+  if (!svg.includes('label-container') || !svg.includes('<rect')) return svg
   // Mermaid's foreignObject labels contain HTML void tags such as <br>.
   // XML parsing rejects those otherwise-valid diagrams; the browser's HTML
   // parser correctly switches namespaces inside SVG foreignObject content.
@@ -32,5 +34,5 @@ export function presentMermaidSvg(svg: string): string {
     }
     rect.replaceWith(path)
   }
-  return new XMLSerializer().serializeToString(root)
+  return origin ? svg : new XMLSerializer().serializeToString(root)
 }

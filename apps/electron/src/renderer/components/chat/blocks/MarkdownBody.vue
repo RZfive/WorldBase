@@ -1,17 +1,41 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount } from 'vue'
+import { onBeforeUnmount, ref, useId, watchPostEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { renderMarkdown } from '../markdown'
+import { createMarkdownView, type MarkdownDiagram } from '../markdown'
+import { preloadMermaid } from '../mermaid'
 import { setCodeCopyState } from '../markdown-code-controls'
 import { copyTextToClipboard } from '../export-utils'
-import { vStableImages } from '../media/image-stability'
+import { stabilizeMarkdownImages } from '../media/image-stability'
 
-const props = defineProps<{ text: string; mentionNames?: readonly string[] }>()
+const props = defineProps<{
+  text: string
+  mentionNames?: readonly string[]
+  streaming?: boolean
+  diagrams?: boolean
+}>()
+const emit = defineEmits<{ (e: 'diagrams', diagrams: MarkdownDiagram[]): void }>()
 const { t } = useI18n()
-const html = computed(() => renderMarkdown(props.text, {
-  mentionNames: props.mentionNames,
-  codeCopyLabel: t('chatUi.copy')
-}))
+const body = ref<HTMLElement>()
+const update = createMarkdownView()
+const footnotePrefix = useId() + '-'
+let hasDiagrams = false
+watchPostEffect(() => {
+  if (!body.value) return
+  const diagrams = update(body.value, props.text, {
+    mentionNames: /[@＠]/.test(props.text) ? props.mentionNames : undefined,
+    codeCopyLabel: t('chatUi.copy'),
+    footnotePrefix,
+    streaming: props.streaming,
+    diagrams: props.diagrams,
+    onFragment (root) {
+      if (props.diagrams && props.streaming && root.querySelector('.md-diagram-pending')) preloadMermaid()
+      if (root.getElementsByTagName('img').length) stabilizeMarkdownImages(root)
+    }
+  })
+  if (diagrams.length || hasDiagrams) emit('diagrams', diagrams)
+  hasDiagrams = diagrams.length > 0
+})
+
 const resetTimers = new Set<ReturnType<typeof setTimeout>>()
 const scrollTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
 function handleScroll(event: Event): void {
@@ -52,5 +76,5 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="markdown-body chat-markdown" v-html="html" v-stable-images @click="handleClick" @scroll.capture.passive="handleScroll" />
+  <div ref="body" class="markdown-body chat-markdown" @click="handleClick" @scroll.capture.passive="handleScroll" />
 </template>

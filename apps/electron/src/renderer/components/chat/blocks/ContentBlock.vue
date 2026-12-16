@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import UiIcon from '../../ui/icon/UiIcon.vue'
-import MarkdownBody from './MarkdownBody.vue'
+import MessageMarkdown from './MessageMarkdown.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
+import MessageSelectionQuote from '../messages/MessageSelectionQuote.vue'
+import { splitSentSelectionQuotes, type SentSelectionQuote } from '../panel/selection-quote-state'
 import { emojiOnlyCount } from '../emoji'
 import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
 import { getContentParts, hasRenderableContent, collapseWhitespace } from '../message-utils'
-import { splitMarkdownWithMermaid, type MarkdownSegment } from '../mermaid'
 import {
   buildAssistantExportBaseName,
   copyTextToClipboard,
@@ -17,8 +18,7 @@ import {
   messageContentToMarkdown,
   renderElementToPngDataUrl
 } from '../export-utils'
-import type { AnnotationAnchor, ChatMessageBlock, MessageAnnotation, MessageAnnotationLocator } from '../types'
-import MermaidDiagram from '../media/MermaidDiagram.vue'
+import type { AnnotationAnchor, ChatContentPart, ChatMessageBlock, MessageAnnotation, MessageAnnotationLocator } from '../types'
 import { vStableImage } from '../media/image-stability'
 
 type ExportKind = 'md' | 'image' | 'copy'
@@ -36,6 +36,18 @@ const props = defineProps<{
   messageText: string
   annotations?: MessageAnnotation[]
 }>()
+
+// Keep the original part indexes for lightbox navigation and the original
+// content for copy, editing, and model requests.
+const contentParts = computed<Array<ChatContentPart & { quotes?: SentSelectionQuote[] }>>(() => {
+  const parts = getContentParts(props.block.content)
+  if (props.role !== 'user' || props.bubbleOutgoing === false) return parts
+  return parts.map(part => {
+    if (part.type !== 'text' || !part.text) return part
+    const split = splitSentSelectionQuotes(part.text, props.messageText)
+    return split ? { ...part, ...split } : part
+  })
+})
 
 const emojiCount = computed(() => {
   if (props.role !== 'user') return 0
@@ -100,14 +112,6 @@ const exportStateLabelKeys: Record<ExportKind, Record<ExportState, string>> = {
 const canExport = computed(() => {
   return props.role === 'assistant' && !props.isStreamingBlock && hasRenderableContent(props.block.content)
 })
-
-function getTextSegments (text?: string) {
-  return splitMarkdownWithMermaid(text || '')
-}
-
-function getMermaidPreviewText (code: string): string {
-  return `\`\`\`mermaid\n${code}\n\`\`\``
-}
 
 function getExportState (kind: ExportKind): ExportState {
   return exportStateRefs[kind].value
@@ -493,6 +497,7 @@ function getAnnotationEndRect (annotationId: string): DOMRect | null {
 }
 
 function handleAnnotationMouseOver (event: MouseEvent): void {
+  if (!props.annotations?.length) return
   const target = event.target as HTMLElement | null
   const mark = target?.closest('.chat-annotation-mark') as HTMLElement | null
   if (!mark) return
@@ -523,6 +528,7 @@ function handleAnnotationMouseOver (event: MouseEvent): void {
 }
 
 function handleAnnotationMouseLeave (): void {
+  if (!activeAnnotationId.value) return
   if (annotationHideTimer != null) window.clearTimeout(annotationHideTimer)
   annotationHideTimer = window.setTimeout(() => {
     hideAnnotationBubble()
@@ -689,11 +695,19 @@ function applyWrittenFileLinks (): void {
   let current = walker.nextNode() as Text | null
   while (current) {
     const parent = current.parentElement
-    const inside = parent?.closest('a, pre, .chat-annotation-mark, [data-file-path], script, style')
+    const inside = parent?.closest('a, pre, .chat-annotation-mark, .markdown-mermaid, .message-selection-quote, [data-file-path], script, style')
     if (!inside) nodes.push(current)
     current = walker.nextNode() as Text | null
   }
   for (const node of nodes) linkifyWrittenFilePathsInNode(node, matches)
+}
+
+let decorated = false
+function scheduleContentDecorations (): void {
+  const hasDecorations = !props.isStreamingBlock && Boolean(props.annotations?.length || writtenFilePaths.value.length)
+  if (!hasDecorations && !decorated) return
+  nextTick(applyContentDecorations)
+  decorated = hasDecorations
 }
 
 function applyContentDecorations (): void {
@@ -713,14 +727,10 @@ const annotationsRevision = computed(() => {
 
 watch(
   [annotationsRevision, () => props.isStreamingBlock, () => props.block.content, writtenFileRevision],
-  () => {
-    nextTick(applyContentDecorations)
-  }
+  scheduleContentDecorations
 )
 
-onMounted(() => {
-  nextTick(applyContentDecorations)
-})
+onMounted(scheduleContentDecorations)
 
 onBeforeUnmount(() => {
   if (annotationHideTimer != null) window.clearTimeout(annotationHideTimer)
@@ -745,38 +755,21 @@ onBeforeUnmount(() => {
     <template v-if="hasRenderableContent(props.block.content)">
       <div class="message-content-body">
         <template
-          v-for="(part, partIndex) in getContentParts(props.block.content)"
+          v-for="(part, partIndex) in contentParts"
           :key="`${props.block.id}-${partIndex}`"
         >
-          <div
+          <MessageSelectionQuote
+            v-for="(quote, quoteIndex) in part.quotes"
+            :key="quoteIndex"
+            :quote="quote"
+          />
+          <MessageMarkdown
             v-if="part.type === 'text' && part.text"
-            class="message-text-group"
-          >
-            <template
-              v-for="(segment, segmentIndex) in getTextSegments(part.text)"
-              :key="`${props.block.id}-${partIndex}-${segmentIndex}`"
-            >
-              <MarkdownBody
-                v-if="segment.type === 'markdown'"
-                class="message-text"
-                :text="segment.text"
-                :mention-names="chatMentionNames"
-              />
-
-              <MermaidDiagram
-                v-else-if="!props.isStreamingBlock"
-                class="message-mermaid-card"
-                :code="segment.text"
-                previewable
-                @open-preview="emit('openMermaidPreview', segment.text)"
-              />
-
-              <pre
-                v-else
-                class="message-stream-preview"
-              >{{ getMermaidPreviewText(segment.text) }}</pre>
-            </template>
-          </div>
+            :text="part.text"
+            :streaming="props.isStreamingBlock"
+            :mention-names="chatMentionNames"
+            @open-preview="emit('openMermaidPreview', $event)"
+          />
 
           <UiButton variant="ghost" size="row"
             v-else-if="part.type === 'image_url' && part.image_url?.url"
@@ -891,52 +884,14 @@ onBeforeUnmount(() => {
   margin-top: 12px;
 }
 
-.message-text + .message-text {
-  margin-top: 10px;
+.message-content-body > .message-selection-quote + * {
+  margin-top: 6px;
 }
 
 .message-text-group {
   width: 100%;
   min-width: 0;
   max-width: 100%;
-}
-
-.message-text {
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.message-text-group > * + * {
-  margin-top: 12px;
-}
-
-.message-text-group + .message-image-card,
-.message-image-card + .message-text,
-.message-image-card + .message-image-card,
-.message-image-card + .message-text-group,
-.message-text-group + .message-text-group {
-  margin-top: 12px;
-}
-
-.message-stream-preview {
-  margin: 0;
-  padding: 12px 14px;
-  @apply rounded-[var(--ui-radius-card)];
-  border: 1px solid var(--app-border-strong);
-  background: color-mix(in srgb, var(--app-panel-muted) 78%, transparent);
-  @apply text-foreground;
-  font-family: inherit;
-  @apply text-ui-caption;
-  line-height: 1.58;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.message-mermaid-card {
-  width: 100%;
 }
 
 .message-image-card {
@@ -1127,10 +1082,5 @@ onBeforeUnmount(() => {
   overflow-y: auto;
 }
 
-@media (max-width: 860px) {
-  .message-mermaid-card {
-    width: 100%;
-  }
-}
 </style>
 

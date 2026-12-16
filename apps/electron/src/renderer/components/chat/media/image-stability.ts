@@ -86,14 +86,8 @@ function stabilizeAll (root: HTMLElement, reserveWidth: boolean): void {
   root.querySelectorAll('img').forEach(img => stabilizeImage(img, reserveWidth))
 }
 
-/** For containers whose HTML is set via v-html (markdown bodies). */
-export const vStableImages: Directive<HTMLElement> = {
-  mounted (el) {
-    stabilizeAll(el, true)
-  },
-  updated (el) {
-    stabilizeAll(el, true)
-  }
+export function stabilizeMarkdownImages (root: HTMLElement): void {
+  stabilizeAll(root, true)
 }
 
 /** For a single image element with a CSS-defined width (image cards). */
