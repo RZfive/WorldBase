@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   CodingDiffChange,
@@ -8,6 +8,7 @@ import type {
   CodingDiffState
 } from '../../../../shared/coding-status-types.js'
 import { sharedChatPanelState } from '../../chat/panel/shared-state'
+import { openWorkspaceFileKey, workspaceFilePath } from '../workspace-file'
 import { ensureWorkspaceTab, workspaceStore } from '../workspace-store'
 
 const props = defineProps<{
@@ -119,32 +120,18 @@ function scrollDiffToTop (): void {
 
 watch(activeIndex, scrollDiffToTop)
 
-function isAbsolutePath (filePath: string): boolean {
-  return /^(?:[A-Za-z]:[\\/]|\/)/.test(filePath)
-}
+const openWorkspaceFile = inject(openWorkspaceFileKey, null)
+const activeFilePath = computed(() => {
+  const path = activeFile.value?.filePath?.trim() || ''
+  return workspaceFilePath(path, workspaceStore.folderRootPath.value) || (openWorkspaceFile?.hasProject() ? path : '')
+})
 
-/** Relative harness paths resolve against the conversation's folder root. */
-function resolveFilePath (filePath: string): string {
-  const trimmed = filePath.trim()
-  if (!trimmed) return ''
-  if (isAbsolutePath(trimmed)) return trimmed
-  const root = workspaceStore.folderRootPath.value?.trim()
-  if (!root) return ''
-  return `${root.replace(/[\\/]+$/, '')}/${trimmed.replace(/^[\\/]+/, '')}`
-}
-
-const canOpenActiveFile = computed(() => Boolean(activeFile.value && resolveFilePath(activeFile.value.filePath)))
-
-function getFileName (filePath: string): string {
-  const segments = filePath.split(/[\\/]/).filter(Boolean)
-  return segments[segments.length - 1] || filePath
-}
-
-function openActiveFile (): void {
-  if (!activeFile.value) return
-  const filePath = resolveFilePath(activeFile.value.filePath)
+async function openActiveFile (): Promise<void> {
+  const filePath = activeFilePath.value
   if (!filePath) return
-  ensureWorkspaceTab('document', { filePath, fileName: getFileName(filePath) })
+  if (openWorkspaceFile) return openWorkspaceFile.open(filePath)
+  // The standalone diff preview has no chat panel to own a folder tab.
+  ensureWorkspaceTab('document', { filePath, fileName: filePath.split('/').pop() })
   workspaceStore.visible.value = true
 }
 
@@ -163,6 +150,7 @@ interface ChangeView {
   rows: DiffRow[]
   additions: number
   deletions: number
+  numberWidth: string
 }
 
 /** Guard the O(n*m) LCS table; larger hunks fall back to a coarse replacement. */
@@ -206,23 +194,7 @@ function diffRowsForMiddle (
 ): DiffRow[] {
   const beforeLength = before.length
   const afterLength = after.length
-  if (beforeLength === 0) {
-    return after.map((text, index) => ({
-      kind: 'added' as const,
-      oldNumber: null,
-      newNumber: newOffset + index + 1,
-      text
-    }))
-  }
-  if (afterLength === 0) {
-    return before.map((text, index) => ({
-      kind: 'removed' as const,
-      oldNumber: oldOffset + index + 1,
-      newNumber: null,
-      text
-    }))
-  }
-  if ((beforeLength + 1) * (afterLength + 1) > MAX_DIFF_MATRIX_CELLS) {
+  if (!beforeLength || !afterLength || (beforeLength + 1) * (afterLength + 1) > MAX_DIFF_MATRIX_CELLS) {
     return coarseRows(before, after, oldOffset, newOffset)
   }
 
@@ -273,6 +245,7 @@ function diffRowsForMiddle (
 function buildUnifiedRows (beforeText: string, afterText: string): DiffRow[] {
   const before = splitDiffLines(beforeText)
   const after = splitDiffLines(afterText)
+  if (!before.length || !after.length) return coarseRows(before, after, 0, 0)
 
   let prefix = 0
   while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) {
@@ -287,16 +260,20 @@ function buildUnifiedRows (beforeText: string, afterText: string): DiffRow[] {
     suffix += 1
   }
 
-  const rows: DiffRow[] = []
-  for (let index = 0; index < prefix; index += 1) {
-    rows.push({ kind: 'context', oldNumber: index + 1, newNumber: index + 1, text: before[index] })
-  }
-  rows.push(...diffRowsForMiddle(
+  const middle = diffRowsForMiddle(
     before.slice(prefix, before.length - suffix),
     after.slice(prefix, after.length - suffix),
     prefix,
     prefix
-  ))
+  )
+  // Large added files can exceed the engine's argument limit for push(...rows).
+  const rows: DiffRow[] = prefix === 0 ? middle : []
+  for (let index = 0; index < prefix; index += 1) {
+    rows.push({ kind: 'context', oldNumber: index + 1, newNumber: index + 1, text: before[index] })
+  }
+  if (prefix) {
+    for (const row of middle) rows.push(row)
+  }
   for (let index = 0; index < suffix; index += 1) {
     const oldIndex = before.length - suffix + index
     const newIndex = after.length - suffix + index
@@ -322,6 +299,7 @@ function toChangeView (change: CodingDiffChange, index: number): ChangeView {
     if (row.kind === 'added') additions += 1
     else if (row.kind === 'removed') deletions += 1
   }
+  const lastLine = Math.max(rows.length - additions, rows.length - deletions)
   return {
     key: changeKey(change, index),
     operation: change.operation,
@@ -329,7 +307,8 @@ function toChangeView (change: CodingDiffChange, index: number): ChangeView {
     endByte: change.endByte,
     rows,
     additions,
-    deletions
+    deletions,
+    numberWidth: `${Math.max(3, String(lastLine).length)}ch`
   }
 }
 
@@ -339,19 +318,19 @@ const changeViews = computed<ChangeView[]>(() => {
   return file.changes.map(toChangeView)
 })
 
-function formatByteRange (change: CodingDiffChange): string {
+function formatByteRange (change: ChangeView): string {
   if (change.startByte == null) return ''
   return `${change.startByte}–${change.endByte ?? change.startByte}`
 }
 
-function buildDiffText (file: CodingDiffFile): string {
-  const lines: string[] = [file.filePath]
-  file.changes.forEach((change, index) => {
+function buildDiffText (filePath: string, changes: ChangeView[]): string {
+  const lines: string[] = [filePath]
+  changes.forEach((change, index) => {
     const range = formatByteRange(change)
     const header = range ? `# ${change.operation} ${range}` : `# ${change.operation}`
     lines.push('')
-    lines.push(file.changes.length > 1 ? `${header} (${index + 1}/${file.changes.length})` : header)
-    for (const row of buildUnifiedRows(change.before, change.after)) {
+    lines.push(changes.length > 1 ? `${header} (${index + 1}/${changes.length})` : header)
+    for (const row of change.rows) {
       lines.push(`${COPY_PREFIX[row.kind]}${row.text}`)
     }
   })
@@ -402,7 +381,7 @@ function copyActivePath (): void {
 
 function copyActiveDiff (): void {
   if (!activeFile.value) return
-  void copyText(buildDiffText(activeFile.value), 'diff')
+  void copyText(buildDiffText(activeFile.value.filePath, changeViews.value), 'diff')
 }
 
 onBeforeUnmount(() => {
@@ -458,8 +437,8 @@ function selectFile (index: number): void {
             <UiButton variant="ghost" size="icon-sm"
               type="button"
               class="file-action"
-              :disabled="!canOpenActiveFile"
-              :title="canOpenActiveFile ? t('chatUi.codingOpenFile') : t('chatUi.codingOpenFileUnavailable')"
+              :disabled="!activeFilePath"
+              :title="activeFilePath ? t('chatUi.codingOpenFile') : t('chatUi.codingOpenFileUnavailable')"
               :aria-label="t('chatUi.codingOpenFile')"
               @click="openActiveFile"
             >
@@ -513,6 +492,7 @@ function selectFile (index: number): void {
         <article
           v-for="change in changeViews"
           :key="change.key"
+          v-memo="[change]"
           class="change-block"
         >
           <div class="change-meta">
@@ -528,6 +508,7 @@ function selectFile (index: number): void {
 
           <div
             class="change-diff"
+            :style="{ '--line-number-width': change.numberWidth }"
             role="group"
             tabindex="0"
             :aria-label="`${change.operation}${change.startByte != null ? ` · ${change.startByte}–${change.endByte ?? change.startByte}` : ''}`"
@@ -870,7 +851,7 @@ function selectFile (index: number): void {
 }
 
 .diff-line-number {
-  width: 38px;
+  width: calc(var(--line-number-width) + 14px);
   padding-right: 7px;
   @apply text-right;
 }
@@ -879,10 +860,9 @@ function selectFile (index: number): void {
   border-right: 1px solid var(--app-border);
 }
 
-.diff-line.added .diff-gutter,
-.diff-line.removed .diff-gutter {
+.diff-line.added .diff-marker,
+.diff-line.removed .diff-marker {
   @apply text-inherit;
-  opacity: 0.72;
 }
 
 .diff-text {
