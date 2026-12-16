@@ -9,6 +9,7 @@ import UiSelectItem from '../../ui/select/SelectItem.vue'
 import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
 import UiSelectValue from '../../ui/select/SelectValue.vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
 import { highlightCodeBlock } from './code-highlight'
@@ -61,7 +62,10 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const fileTreeId = useId()
 const searchListId = useId()
+const workspaceViewRef = ref<HTMLElement | null>(null)
+const treeToggleRef = ref<InstanceType<typeof UiButton> | null>(null)
 const searchResultsRef = ref<HTMLElement | null>(null)
 const treeListRef = ref<HTMLElement | null>(null)
 const fileSearchInputRef = ref<HTMLInputElement | null>(null)
@@ -102,12 +106,36 @@ let listedRoot = ''
 let treeRequest = 0
 let fileRequest = 0
 
-// A restored, valid preview can use the full width. New folders and failed
-// previews expose the file picker so the user can always choose another file.
+// Keep the docked tree preference while the narrow drawer opens on demand.
 const isTreeExpanded = ref(false)
+const isTreeDrawerMode = ref(false)
+const isTreeDrawerOpen = ref(false)
+const isFileTreeVisible = computed(() => isTreeDrawerMode.value ? isTreeDrawerOpen.value : isTreeExpanded.value)
+
+useResizeObserver(workspaceViewRef, ([entry]) => {
+  const { width } = entry.contentRect
+  if (width === 0) return
+  isTreeDrawerMode.value = width <= 620
+  if (!isTreeDrawerMode.value && isTreeDrawerOpen.value) {
+    isTreeExpanded.value = true
+    isTreeDrawerOpen.value = false
+  }
+})
+
+function closeFileTreeDrawer (): void {
+  if (!isTreeDrawerOpen.value) return
+  isTreeDrawerOpen.value = false
+  treeToggleRef.value?.$el.focus()
+}
 
 function toggleFileTree (): void {
-  isTreeExpanded.value = !isTreeExpanded.value
+  if (!isTreeDrawerMode.value) {
+    isTreeExpanded.value = !isTreeExpanded.value
+  } else if (isTreeDrawerOpen.value) {
+    closeFileTreeDrawer()
+  } else {
+    chooseAnotherFile()
+  }
 }
 
 let workspaceShortcutsBound = false
@@ -705,14 +733,15 @@ function focusFileSearch (): void {
 }
 
 function chooseAnotherFile (): void {
-  isTreeExpanded.value = true
+  if (isTreeDrawerMode.value) isTreeDrawerOpen.value = true
+  else isTreeExpanded.value = true
   void nextTick(focusFileSearch)
 }
 
 async function openSearchResult (item: WorkspaceEntry): Promise<void> {
   expandAncestorsForPath(item.path)
-  await openFile(item)
   clearFileSearch()
+  await openFile(item)
 }
 
 function handleSearchKeydown (event: KeyboardEvent): void {
@@ -745,14 +774,18 @@ function handleSearchKeydown (event: KeyboardEvent): void {
 }
 
 function handleWorkspaceKeydown (event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing) return
   const target = event.target as HTMLElement | null
+  if (event.key === 'Escape' && isTreeDrawerOpen.value && target && workspaceViewRef.value?.contains(target)) {
+    event.preventDefault()
+    closeFileTreeDrawer()
+    return
+  }
   const isTyping = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable
   if (isTyping) return
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'p') {
     event.preventDefault()
-    // 文件搜索框在目录树里：收起状态下先展开树再聚焦搜索。
-    if (!isTreeExpanded.value) isTreeExpanded.value = true
-    void nextTick(() => focusFileSearch())
+    chooseAnotherFile()
   }
 }
 
@@ -1043,6 +1076,7 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
     return
   }
   if (!currentRootPath.value) return
+  if (options?.persist !== false) closeFileTreeDrawer()
   // Only a user gesture may switch pages. Folder restore and background tree
   // refresh must not open an Office document or overwrite the selected code.
   if (props.trackChatContext) {
@@ -1155,6 +1189,7 @@ async function handleTabActivated (): Promise<void> {
 function handleTabDeactivated (): void {
   if (!isActiveTab.value) return
   isActiveTab.value = false
+  isTreeDrawerOpen.value = false
   promptedForOpen.value = false
   unbindWorkspaceShortcuts()
 }
@@ -1202,7 +1237,7 @@ defineExpose({
 </script>
 
 <template>
-  <div class="folder-workspace-tab">
+  <div ref="workspaceViewRef" class="folder-workspace-tab">
     <div class="workspace-shell">
       <div v-if="!currentRootPath" class="workspace-empty">
         <div class="workspace-empty-title">{{ $t('chatUi.noWorkspaceSelected') }}</div>
@@ -1212,8 +1247,9 @@ defineExpose({
         <div v-if="workspaceError" class="workspace-error">{{ workspaceError }}</div>
       </div>
 
-      <div v-else class="workspace-body" :class="{ 'tree-collapsed': !isTreeExpanded }">
-        <aside class="workspace-tree">
+      <div v-else class="workspace-body" :class="{ 'tree-collapsed': !isFileTreeVisible, 'tree-drawer-mode': isTreeDrawerMode }">
+        <div v-if="isTreeDrawerOpen" class="tree-drawer-backdrop" aria-hidden="true" @click="closeFileTreeDrawer"></div>
+        <aside :id="fileTreeId" class="workspace-tree" :inert="!isFileTreeVisible">
           <div class="tree-root" :title="currentRootPath || undefined">
             <Folder aria-hidden="true" />
             <span class="tree-root-name">{{ currentRootName }}</span>
@@ -1293,13 +1329,14 @@ defineExpose({
 
         <main class="workspace-preview" :class="{ 'empty-preview': !selectedFile }">
           <div class="preview-header">
-            <UiButton variant="ghost" size="icon-sm"
+            <UiButton ref="treeToggleRef" variant="ghost" size="icon-sm"
               class="workspace-icon-btn tree-toggle"
-              :class="{ active: isTreeExpanded }"
+              :class="{ active: isFileTreeVisible }"
               type="button"
-              :aria-label="isTreeExpanded ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
-              :title="isTreeExpanded ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
-              :aria-expanded="isTreeExpanded"
+              :aria-label="isFileTreeVisible ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
+              :title="isFileTreeVisible ? $t('chatUi.collapseFileTree') : $t('chatUi.expandFileTree')"
+              :aria-expanded="isFileTreeVisible"
+              :aria-controls="fileTreeId"
               @click="toggleFileTree"
             >
               <SidebarIcon name="panel" :size="14" />
@@ -1443,7 +1480,7 @@ defineExpose({
 @reference '../../../../tailwind.css';
 
 .folder-workspace-tab {
-  container: folder-view / inline-size;
+  container-type: inline-size;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -1502,8 +1539,8 @@ defineExpose({
   flex: 1;
   min-height: 0;
   display: flex;
-  /* 收起时目录树整列滑出左侧，需要裁掉越界部分。 */
   position: relative;
+  isolation: isolate;
   overflow: hidden;
 }
 
@@ -1518,8 +1555,6 @@ defineExpose({
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0s;
 }
 
-/* 默认收起（tree-collapsed 由左上角开关控制）：代码查看只占满整行，
-   目录树滑出视口左侧并从可聚焦树里移除；再点开关滑回。 */
 .tree-collapsed .workspace-tree {
   margin-left: calc(-1 * var(--tree-width));
   opacity: 0;
@@ -1527,46 +1562,57 @@ defineExpose({
   transition: margin-left 0.22s ease, opacity 0.18s ease, visibility 0s linear 0.22s;
 }
 
-@container folder-view (max-width: 620px) {
-  .workspace-body {
-    flex-direction: column;
-  }
+.tree-drawer-mode {
+  --tree-width: min(300px, 84%);
+}
 
-  .workspace-tree {
-    width: 100%;
-    flex: 0 1 auto;
-    max-height: 40%;
-    min-height: 0;
-    border-right: 0;
-    border-bottom: 1px solid color-mix(in srgb, var(--app-border) 82%, transparent);
+.tree-drawer-mode .workspace-preview {
+  position: relative;
+  z-index: 0;
+}
+
+.tree-drawer-backdrop {
+  position: absolute;
+  z-index: 1;
+  inset: var(--path-height) 0 0;
+  background: rgb(0 0 0 / 22%);
+}
+
+.tree-drawer-mode .workspace-tree {
+  position: absolute;
+  z-index: 2;
+  inset: var(--path-height) auto 0 0;
+  margin-left: 0;
+  background: var(--app-panel);
+  box-shadow: var(--ui-shadow-floating);
+  transition: transform 0.22s ease, visibility 0s linear;
+}
+
+.tree-drawer-mode.tree-collapsed .workspace-tree {
+  transform: translateX(-100%);
+  opacity: 1;
+  transition: transform 0.22s ease, visibility 0s linear 0.22s;
+}
+
+.tree-drawer-mode .tree-root {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-body .workspace-tree {
     transition: none;
-  }
-
-  .tree-collapsed .workspace-tree {
-    display: none;
-  }
-
-  .workspace-tree :is(.tree-list, .file-search-results) {
-    flex-basis: auto;
-  }
-
-  .tree-root {
-    display: none;
   }
 }
 
 .tree-root {
   flex: none;
+  display: flex;
   height: var(--path-height);
   padding: 0 14px;
   align-items: center;
   gap: 7px;
   border-bottom: 1px solid var(--ui-stroke);
   @apply text-foreground text-ui-caption font-semibold;
-}
-
-@container folder-view (width > 620px) {
-  .tree-root { display: flex; }
 }
 
 .tree-root svg {
