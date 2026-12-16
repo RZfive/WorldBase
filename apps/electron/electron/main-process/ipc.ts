@@ -2,7 +2,7 @@ import { callRelay } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
+import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
 import { registerComputerUsePermissionIpc } from './permissions/computer-use-ipc.js'
 import fs from 'node:fs/promises'
@@ -110,6 +110,13 @@ function getAgentWorkspaceToolDescription (name: string, fallback: string): stri
   const key = AGENT_WORKSPACE_TOOL_DESCRIPTION_KEYS[name]
   return key ? t(key) : fallback
 }
+
+const SIDE_CHAT_PROMPT = [
+  'This is a temporary, independent side chat. Treat the main conversation as background only.',
+  'Follow the latest side-chat request without resuming the main task.',
+  'You cannot open or operate desktop workspace tabs, the active page, or the terminal panel.',
+  'Use project file and command tools directly when needed.'
+].join(' ')
 
 interface FolderWorkspaceRootResolution {
   root: string | null
@@ -1798,7 +1805,13 @@ export function setupIPC (): void {
   })
 
   // AI chat streaming — pushes events to renderer via per-session channel
-  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string) => {
+  ipcMain.handle('ai:chatStream', async (event: IpcMainInvokeEvent, messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean) => {
+    if (sideChat) {
+      // The tab ID is the authorization/UI route, never a saved conversation.
+      if (!isSideChatId(conversationId)) throw new Error('Invalid side chat ID')
+      groupId = undefined
+      channelBindingId = undefined
+    }
     const sender = event.sender
     const senderWindow = getSenderWindow(event) || getMainWindow()
     const channel = `ai:stream-event:${sessionId}`
@@ -1826,9 +1839,11 @@ export function setupIPC (): void {
     const additionalWorkspaceRoots = !groupId && !resolvedCodingWorkspaceRoot && binding
       ? await resolveAdditionalWorkspaceRoots(resolvedFolderWorkspaceRoot, binding.additionalRoots)
       : []
-    const workspacePromptSection = !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
-      codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
-    )
+    const workspacePromptSection = sideChat
+      ? SIDE_CHAT_PROMPT
+      : !effectiveWorkspaceRoot && buildInvalidWorkspaceRootPromptSection(
+          codingWorkspaceResolution.invalidRequestedRoot ? codingWorkspaceResolution : folderWorkspaceResolution
+        )
     const runtimeContext = await resolveAgentRuntimeContext({
       messages,
       agentId,
@@ -1846,12 +1861,12 @@ export function setupIPC (): void {
     const activeCode = activeCodeContext && additionalWorkspaceRoots.includes(activeCodeContext.rootPath)
       ? { ...activeCodeContext, filePath: path.join(activeCodeContext.rootPath, activeCodeContext.filePath) }
       : activeCodeContext?.rootPath === effectiveWorkspaceRoot ? activeCodeContext : undefined
-    const activeSurface = activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
+    const activeSurface = sideChat ? undefined : activeSurfaceContext(activePageContext, activeTerminalContext, activeCode)
     const rustHarness = await startSelectedRustHarness()
     const conversationTitle = getConversationTitleFromMessages(messages)
     const executedToolNames: string[] = []
     const userMessages = [getLastUserMessageText(messages)]
-    const aiLogger = executionPreferences.enableAiLogging && aiLogStore && conversationId
+    const aiLogger = !sideChat && executionPreferences.enableAiLogging && aiLogStore && conversationId
       ? aiLogStore.createSessionLogger({
           conversationId,
           title: conversationTitle,
@@ -2014,6 +2029,11 @@ export function setupIPC (): void {
       flushBufferedTextEvents()
       sendEventToRenderer(event)
     }
+    const cancelSideChat = () => abortController.abort(new Error(USER_ABORT_MESSAGE))
+    if (sideChat) {
+      if (sender.isDestroyed()) cancelSideChat()
+      else sender.once('destroyed', cancelSideChat)
+    }
     try {
       if (abortController.signal.aborted) {
         throw abortController.signal.reason instanceof Error
@@ -2073,6 +2093,8 @@ export function setupIPC (): void {
 
       await runWithAiRequestWindow(senderWindow, async () => {
         const requestOptions = {
+          sideChat,
+          ...(sideChat ? { planModeActive: false } : {}),
           agentId: runtimeContext.agent?.id || agentId,
           conversationId,
           hostConversationId: conversationId,
@@ -2116,7 +2138,7 @@ export function setupIPC (): void {
             executedToolNames.push(streamEvent.name)
           }
 
-          if (streamEvent.type === 'done') {
+          if (!sideChat && streamEvent.type === 'done') {
             notifyAiTaskStatus(executionPreferences, messages, 'completed')
             aiLogger?.finish('completed', streamEvent.message)
 
@@ -2148,12 +2170,14 @@ export function setupIPC (): void {
       flushBufferedTextEvents()
       const errorMessage = (err as Error).message
       const finalStatus = errorMessage === USER_ABORT_MESSAGE ? 'stopped' : 'failed'
-      notifyAiTaskStatus(
-        executionPreferences,
-        messages,
-        finalStatus,
-        errorMessage === USER_ABORT_MESSAGE ? t('mainDialog.userAbortedTask') : errorMessage
-      )
+      if (!sideChat) {
+        notifyAiTaskStatus(
+          executionPreferences,
+          messages,
+          finalStatus,
+          errorMessage === USER_ABORT_MESSAGE ? t('mainDialog.userAbortedTask') : errorMessage
+        )
+      }
       aiLogger?.logError('stream', err as Error, { sessionId, conversationId })
       aiLogger?.finish(finalStatus)
       if (!sender.isDestroyed()) {
@@ -2162,6 +2186,7 @@ export function setupIPC (): void {
           : { type: 'error', error: errorMessage })
       }
     } finally {
+      if (sideChat) sender.removeListener('destroyed', cancelSideChat)
       flushBufferedTextEvents()
       if (activeChatSessions.get(sessionId)?.abortController === abortController) {
         activeChatSessions.delete(sessionId)

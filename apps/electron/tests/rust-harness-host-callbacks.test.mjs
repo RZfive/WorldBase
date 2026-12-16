@@ -2146,6 +2146,64 @@ test('Rust history sync keeps only exactly paired tool calls and does not duplic
   ])
 })
 
+test('side chats send history inline, isolate approvals and cancel only their own stream', async () => {
+  const calls = []
+  const callbacks = []
+  const replies = []
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: os.tmpdir(), onEvent () {},
+    onHostRequest: request => { callbacks.push(request); return { answers: [] } },
+    onPermissionRequest: request => { callbacks.push(request); return false }
+  })
+  client.start = client.syncSettings = async () => {}
+  client.ensureConversation = client.syncConversationHistory = async () => assert.fail('side chat was persisted')
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    calls.push(params)
+    return { streamId: 'rust-' + params.conversationId }
+  }
+  client.respondHost = async (requestId, result) => replies.push({ requestId, result })
+  client.callRunning = async (method, params) => replies.push({ method, params })
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const controller = new AbortController()
+  const first = engine.chat([
+    { role: 'user', content: 'main question' },
+    { role: 'assistant', content: 'main answer' },
+    { role: 'user', content: 'side question' }
+  ], {
+    sessionId: 'session-a', sideChat: true, conversationId: 'side-chat-a', hostConversationId: 'side-chat-a',
+    abortSignal: controller.signal, approvalIntent: 'side question', authMode: 'strict', workspaceRoot: '/project'
+  })
+  const second = engine.chat([{ role: 'user', content: 'unrelated question' }], {
+    sessionId: 'session-b', sideChat: true, conversationId: 'side-chat-b', hostConversationId: 'side-chat-b'
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 2)
+  const a = calls.find(call => call.conversationId === 'side-chat-a')
+  assert.equal(a.text, 'side question')
+  assert.equal(a.workspaceRoot, '/project')
+  assert.equal(a.approvalIntent, 'side question')
+  assert.deepEqual(a.sideChatHistory.map(message => message.content), ['main question', 'main answer'])
+  assert.deepEqual(calls.find(call => call.conversationId === 'side-chat-b').sideChatHistory, [])
+  const streamId = 'rust-side-chat-a'
+  client.handleEvent({ streamId, kind: 'host_request', requestId: 'ask', requestKind: 'ask_user', payload: {} })
+  client.handleEvent({ streamId, kind: 'host_request', requestId: 'draft', requestKind: 'document.draftStaged', payload: {} })
+  client.handleEvent({ streamId, kind: 'permission_request', requestId: 'auth', toolName: 'run_shell_command' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(callbacks.map(request => request.requestId), ['ask', 'auth'])
+  assert.ok(callbacks.every(request => request.conversationId === 'side-chat-a' && request.signal === controller.signal))
+  assert.equal(callbacks[1].sessionId, 'session-a')
+  assert.deepEqual(replies.find(reply => reply.requestId === 'draft').result, { success: false })
+  controller.abort(new Error('tab closed'))
+  assert.deepEqual(replies.filter(reply => reply.method === 'chat.abort'), [{ method: 'chat.abort', params: { streamId } }])
+  client.handleEvent({ streamId, kind: 'done', stopReason: 'aborted' })
+  client.handleEvent({ streamId: 'rust-side-chat-b', kind: 'assistant_message', content: 'second answer' })
+  client.handleEvent({ streamId: 'rust-side-chat-b', kind: 'done' })
+  await assert.rejects(first, /tab closed/)
+  assert.equal((await second).content, 'second answer')
+  assert.equal(client.sessionHostContexts.size, 0)
+})
+
 test('Rust history sync sends an explicit authoritative empty reset', async () => {
   const calls = []
   const client = new RustHarnessClient({

@@ -1,5 +1,10 @@
 export type AIExecutionAuthMode = 'strict' | 'review' | 'auto'
 
+/** Temporary workspace tab ids also route approvals and questions. */
+export function isSideChatId (id?: string | null): boolean {
+  return id?.startsWith('side-chat-') === true
+}
+
 /** Only direct conversations have one model responsible for reviewing actions. */
 export function normalizeAuthMode (value: unknown, isGroup = false): AIExecutionAuthMode {
   if (value === 'auto' || (value === 'review' && !isGroup)) return value

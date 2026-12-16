@@ -379,6 +379,7 @@ export class RustHarnessEngine implements AIHarness {
         authMode: options?.getAuthMode?.() || options?.authMode,
         approvalIntent: options?.approvalIntent,
         history,
+        sideChat: options?.sideChat,
         contentParts: pending.content,
         systemPromptSections,
         activeSurface: options?.activeSurface,
@@ -553,7 +554,7 @@ export class RustHarnessEngine implements AIHarness {
     const name = stringValue(frame.name)
     if (!name || frame.isError === true) return
     const result = parseToolResult(frame.content)
-    if (planModeExitedAfterNativeResult(name, result)) {
+    if (!context.sideChat && planModeExitedAfterNativeResult(name, result)) {
       // Plan mode ends with the model's own exit_plan_mode, not only with the
       // UI toggle. Clear the run default so later turns keep mutating tools
       // unblocked, and let the shell update the toggle it renders.

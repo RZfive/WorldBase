@@ -57,6 +57,7 @@ import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-ty
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
 import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
 import { TEXT_DOCUMENT_EXTENSIONS } from '../../../../shared/text-document.js'
+import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { workspaceFileLocation } from '../../../../shared/workspace-folders.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
@@ -2168,6 +2169,10 @@ watch(
   () => props.workspaceTabRequest,
   (request) => {
     if (!request || typeof request.kind !== 'string') return
+    if (request.kind === 'side-chat' || isSideChatId(request.conversationId)) {
+      emit('workspaceTabRequestConsumed')
+      return
+    }
     if (request.conversationId && request.conversationId !== currentConversationId.value) {
       handleBackgroundWorkspaceTabRequest(request.conversationId, request.kind, request.payload)
     } else {
@@ -2183,7 +2188,7 @@ watch(
 // width animation and last-tab panel collapse stay identical.
 function resolveWorkspaceTabControlTarget (request: WorkspaceTabControlRequest): WorkspaceTabInstance | null {
   if (request.tabId) {
-    return workspaceStore.tabs.value.find(tab => tab.id === request.tabId) || null
+    return workspaceStore.tabs.value.find(tab => tab.kind !== 'side-chat' && tab.id === request.tabId) || null
   }
   const match: Record<string, unknown> = {}
   if (request.url) match.url = request.url
@@ -2246,7 +2251,9 @@ watch(
       ? control.conversationId
       : null
     let response: WorkspaceTabControlResponseEnvelope
-    if (backgroundId) {
+    if (isSideChatId(control.conversationId)) {
+      response = { requestId, ok: false, error: 'Side chats do not have workspace controls.' }
+    } else if (backgroundId) {
       try {
         response = { requestId, ok: true, result: handleBackgroundWorkspaceControl(backgroundId, control) }
       } catch (error) {
@@ -2282,6 +2289,7 @@ watch([currentConversationId, currentCodingDiff], ([conversationId, diff], [prev
   if (autoFocusedCodingDiffAt.has(conversationId)) return
   autoFocusedCodingDiffAt.set(conversationId, diff.updatedAt)
   ensureCodingDiffTab(conversationId)
+  if (workspaceVisible.value && getActiveWorkspaceTab()?.kind === 'side-chat') return
   const diffTab = findWorkspaceTabs('coding-diff', { conversationId })[0]
   if (diffTab) activateWorkspaceTab(diffTab.id)
   void openWorkspace()
@@ -2294,6 +2302,10 @@ watch(
   (request) => {
     if (!request?.payload) return
     const { conversationId, filePath } = request.payload
+    if (isSideChatId(conversationId)) {
+      emit('workspaceDraftRequestConsumed')
+      return
+    }
     stageWorkspaceDocumentDraft(request.payload)
     if (conversationId && conversationId !== currentConversationId.value) {
       handleBackgroundWorkspaceTabRequest(conversationId, 'document', { filePath })
@@ -2698,7 +2710,7 @@ watch(
             />
           </div>
 
-          <div v-if="backgroundComputerUseId" class="computer-use-background" role="status">
+          <div v-if="backgroundComputerUseId && (!workspaceVisible || backgroundComputerUseId !== workspaceStore.activeTabId.value)" class="computer-use-background" role="status">
             <span>{{ t('computerPermissions.background') }}</span>
             <UiButton type="button" variant="ghost" size="xs" @click="loadConversation(backgroundComputerUseId)">
               {{ t('computerPermissions.returnToChat') }}
@@ -3334,7 +3346,7 @@ watch(
 }
 
 .chat-panel-title + .chat-main {
-  --chat-header-inset: 44px;
+  --chat-header-inset: var(--chat-toolbar-height);
   grid-row: 1 / -1;
 }
 

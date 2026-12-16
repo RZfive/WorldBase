@@ -1,5 +1,6 @@
 import { computed, type Ref } from 'vue'
 import { isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
+import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { emitAuthResolution, type AuthResolutionPayload } from '../../../utils/auth-events'
 import type {
   AskUserAnswerPayload,
@@ -35,7 +36,12 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
   } = options
 
   function resolveConversationId (request: { conversationId?: string; sessionId?: string }): string | null {
-    if (request.conversationId) return request.conversationId
+    // A closed tab has no UI to answer late host requests. A Rust question
+    // may carry the native stream id rather than the renderer session id.
+    if (request.conversationId) {
+      if (isSideChatId(request.conversationId) && !activeStreamSessionIds.has(request.conversationId)) return null
+      return request.conversationId
+    }
     if (!request.sessionId) return null
 
     for (const [conversationId, activeSessionId] of activeStreamSessionIds.entries()) {
@@ -138,9 +144,13 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
         window.electronAPI?.respondAuth(request.requestId, false)
         return
       }
-      if (conversationId !== currentConversationId.value) unreadConversationIds.add(conversationId)
+      if (conversationId !== currentConversationId.value && !isSideChatId(conversationId)) unreadConversationIds.add(conversationId)
     }
     if (!trackPendingAuthRequest(request)) {
+      if (isSideChatId(request.conversationId)) {
+        window.electronAPI?.respondAuth(request.requestId, false)
+        return
+      }
       console.warn('[chat] Ignoring auth request that could not be routed to a conversation', request)
     }
   }
@@ -186,7 +196,8 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
   }
 
   function resolveAskUserConversationId (request: AskUserRequestPayload): string | null {
-    return resolveConversationId(request) || currentConversationId.value || null
+    if (request.conversationId || request.sessionId) return resolveConversationId(request)
+    return currentConversationId.value
   }
 
   function handleAskUserRequest (request: AskUserRequestPayload): void {
@@ -201,7 +212,7 @@ export function createChatAuthorizationState (options: ChatAuthorizationStateOpt
     if (!currentRequests.some(item => item.requestId === normalizedRequest.requestId)) {
       pendingAskUserRequestsByConversation.set(conversationId, [...currentRequests, normalizedRequest])
     }
-    if (currentConversationId.value !== conversationId && !isCanvasWorkspaceId(conversationId)) unreadConversationIds.add(conversationId)
+    if (currentConversationId.value !== conversationId && !isCanvasWorkspaceId(conversationId) && !isSideChatId(conversationId)) unreadConversationIds.add(conversationId)
   }
 
   /** The host settled the tool call without this panel's answers (abort,

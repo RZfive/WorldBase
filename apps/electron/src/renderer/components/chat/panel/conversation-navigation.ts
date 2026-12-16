@@ -1,19 +1,24 @@
 import { ref, type ComputedRef, type Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
-import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { isSideChatId, normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import { generateId } from './message-blocks'
 import { ensureMessageIds } from './message-branching'
 import { rawOnlineGroupId } from './online-group-catalog'
 import { getPinnedAgentConversation, getPinnedGroupConversation } from './provider-utils'
 import { DEFAULT_REASONING_STRENGTH } from './shared-state'
 import {
+  activateWorkspaceTab,
   applyFolderWorkspaceState,
   applyWorkspaceState,
   buildCurrentDocumentWorkspaceState,
   buildCurrentFolderWorkspaceState,
   buildCurrentWorkspaceState,
+  discardSideChatTabs,
   ensureWorkspaceTab,
+  parkSideChatTabs,
+  removeWorkspaceTab,
   resetWorkspaceState,
+  restoreSideChatTabs,
   workspaceStore
 } from '../../workspace/workspace-store'
 import type {
@@ -120,6 +125,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     visible: boolean
     input: string
     workspace?: ConversationWorkspaceState
+    sideChats?: ReturnType<typeof parkSideChatTabs>
   }>()
   // Keep references to a few settled rooms, never copies of their attachments.
   // Running rooms have their own live backgroundStreamMessages.
@@ -170,7 +176,12 @@ export function createChatConversationNavigation (options: ChatConversationNavig
 
   function stashCurrentConversationForNavigation (): void {
     const conversationId = currentConversationId.value
-    if (!conversationId || conversationDetailState.value === 'loading' || conversationDetailState.value === 'error') return
+    if (!conversationId) {
+      // A draft without a main conversation id has no view we can return to.
+      discardSideChatTabs(parkSideChatTabs())
+      return
+    }
+    if (conversationDetailState.value === 'loading' || conversationDetailState.value === 'error') return
 
     const streaming = streamingConversationIds.has(conversationId)
     const groupId = selectedGroupId.value
@@ -185,10 +196,12 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       }
     }
     const workspace = buildCurrentWorkspaceState()
-    if (workspaceStore.visible.value || inputText.value || (!streaming && (workspace || loadedWithWorkspace))) {
+    const sideChats = parkSideChatTabs()
+    if (sideChats || workspaceStore.visible.value || inputText.value || (!streaming && (workspace || loadedWithWorkspace))) {
       parkedViews.set(conversationId, {
         visible: workspaceStore.visible.value,
         input: inputText.value,
+        sideChats,
         // A running stream can still change its own tabs in the background.
         // Keep an explicitly emptied strip distinct from a first visit.
         workspace: streaming ? undefined : workspace ?? { tabs: [], width: workspaceStore.width.value }
@@ -354,6 +367,21 @@ export function createChatConversationNavigation (options: ChatConversationNavig
   async function loadConversation (conversationId: string): Promise<void> {
     if (!window.electronAPI || (currentConversationId.value === conversationId && conversationDetailState.value !== 'error')) return
 
+    // "Return to chat" for a background computer-use request can target
+    // a temporary tab. Only the owning main conversation exists on disk.
+    if (isSideChatId(conversationId)) {
+      for (const [ownerId, view] of parkedViews) {
+        if (!view.sideChats?.tabs.some(({ tab }) => tab.id === conversationId)) continue
+        await loadConversation(ownerId)
+        break
+      }
+      if (workspaceStore.tabs.value.some(tab => tab.id === conversationId)) {
+        activateWorkspaceTab(conversationId)
+        workspaceStore.visible.value = true
+      }
+      return
+    }
+
     // Detach the previous room, project and workspace before the history IPC.
     // A slow or failed read must never pair the new id with the old context.
     const version = beginNavigation(conversationId)
@@ -382,6 +410,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
         ('documentWorkspace' in conversation && conversation.documentWorkspace))
       if (parked?.workspace) applyWorkspaceState(parked.workspace)
       else applyWorkspaceState(conversation.workspace, conversation)
+      restoreSideChatTabs(parked?.sideChats)
       workspaceStore.visible.value = Boolean(parked?.visible)
       setConversationTarget(conversationId, targetProjectId.value)
       selectConversationProvider(conversation.providerId || null, conversation.selectedModel || null)
@@ -403,6 +432,9 @@ export function createChatConversationNavigation (options: ChatConversationNavig
   function resetCurrentRoomMessages (): void {
     navigationVersion.value++
     resetConversationMessages()
+    for (const tab of workspaceStore.tabs.value) {
+      if (tab.kind === 'side-chat') removeWorkspaceTab(tab.id)
+    }
     conversationDetailState.value = 'ready'
     conversationDetailError.value = null
   }
@@ -420,6 +452,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     }
     for (const id of ids) {
       recentRooms.delete(id)
+      discardSideChatTabs(parkedViews.get(id)?.sideChats)
       parkedViews.delete(id)
       backgroundStreamMessages.delete(id)
       clearConversationUnread(id)
@@ -441,6 +474,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
       if (isRoom) resetCurrentRoomMessages()
       else newConversation()
     }
+    discardSideChatTabs(parkedViews.get(conversationId)?.sideChats)
     parkedViews.delete(conversationId)
     await loadConversations()
     return true

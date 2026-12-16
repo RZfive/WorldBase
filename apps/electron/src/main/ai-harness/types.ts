@@ -79,6 +79,8 @@ export interface AIRequestOptions {
   providerConfig?: AIConfigInput
   abortSignal?: AbortSignal
   conversationId?: string
+  /** Host-owned, in-memory history that may use tools but not desktop surfaces. */
+  sideChat?: boolean
   sessionId?: string
   /**
    * Electron UI routing for nested Rust runs. These remain stable while the

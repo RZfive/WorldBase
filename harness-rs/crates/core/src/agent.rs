@@ -95,7 +95,7 @@ async fn process_tool_result(
     result: Result<serde_json::Value>,
     tool_name: &str,
     call_id: &str,
-    storage_dir: &Path,
+    storage_dir: Option<&Path>,
 ) -> (String, bool, Vec<String>) {
     let (serialized, is_error) = serialize_tool_result(result);
     let (serialized, images) = extract_tool_images(serialized);
@@ -135,7 +135,7 @@ async fn bound_tool_result(
     serialized: String,
     tool_name: &str,
     call_id: &str,
-    storage_dir: &Path,
+    storage_dir: Option<&Path>,
 ) -> String {
     let total_chars = serialized.chars().count();
     if total_chars <= TOOL_RESULT_INLINE_THRESHOLD_CHARS {
@@ -145,6 +145,9 @@ async fn bound_tool_result(
         return truncate_tool_result(&serialized, tool_name);
     }
 
+    let Some(storage_dir) = storage_dir else {
+        return truncate_tool_result(&serialized, tool_name);
+    };
     match persist_tool_result(&serialized, tool_name, call_id, storage_dir).await {
         Ok(path) => {
             let preview = take_chars(&serialized, TOOL_RESULT_PREVIEW_CHARS);
@@ -4898,6 +4901,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn side_chat_reads_host_history_and_tools_without_recording_a_conversation() {
+        let (hub, provider, workspace, main_id) = protocol_test_hub(vec![
+            tool_turn(
+                "read",
+                "read_workspace_file",
+                json!({"file_path": "notes.txt"}),
+            ),
+            tool_turn(
+                "recall",
+                "recall_context",
+                json!({"query": "prior side answer"}),
+            ),
+            tool_turn(
+                "find",
+                "search_tools",
+                json!({"query": "open_workspace_tab", "source": "builtin"}),
+            ),
+            finish_turn(),
+            protocol_assistant("ordinary reply", vec![]),
+        ]);
+        let tab_id = "side-chat-one";
+        let mut events = hub.event_tx.subscribe();
+        let result = crate::dispatcher::dispatch(
+            &hub,
+            &crate::dispatcher::ConnectionContext::new(Capabilities::desktop()),
+            "chat.send",
+            json!({
+                "conversationId": tab_id,
+                "sideChatHistory": [
+                    {"role": "user", "content": "main question"},
+                    {"role": "assistant", "content": "main answer"},
+                    {"role": "user", "content": "prior follow-up"},
+                    {"role": "assistant", "content": "prior side answer"}
+                ],
+                "text": "new side question",
+                "workspaceRoot": workspace,
+                "localMemoryText": "never ingest",
+                "activeSurface": {"page": "private active page"},
+                "inheritedToolNames": ["open_workspace_tab", "read_current_page", "read_active_terminal"]
+            }),
+        ).await.unwrap();
+        let stream_id = result["streamId"].as_str().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let frame = events.recv().await.unwrap();
+                if frame.stream_id != stream_id {
+                    continue;
+                }
+                assert!(hub.store.get_conversation(tab_id).unwrap().is_none());
+                match frame.kind {
+                    EventKind::Done { .. } => break,
+                    EventKind::Error { message } => panic!("side chat failed: {message}"),
+                    _ => {}
+                }
+            }
+            while hub.streams.lock().unwrap().contains_key(stream_id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("side chat did not release its stream");
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 4);
+        assert!(!requests[0].system.contains("private active page"));
+        let texts = requests[0]
+            .messages
+            .iter()
+            .map(LlmMessage::text_view)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "main question",
+                "main answer",
+                "prior follow-up",
+                "prior side answer",
+                "new side question"
+            ]
+        );
+        assert!(requests[1].messages.iter().any(|message| message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { content, is_error: false, .. } if content.contains("protocol fixture"))
+        })));
+        assert!(requests[2].messages.iter().any(|message| message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult { content, is_error: false, .. } if content.contains("prior side answer"))
+        })));
+        for request in &requests {
+            for name in [
+                "open_workspace_tab",
+                "read_current_page",
+                "read_active_terminal",
+            ] {
+                assert!(!has_tool(request, name), "{name} cannot access a side chat");
+            }
+        }
+        assert!(hub.store.list_messages(&main_id, 10).unwrap().is_empty());
+        run_protocol_chat(hub.clone(), &main_id).await;
+        let main = &provider.requests()[4];
+        assert!(!main
+            .messages
+            .iter()
+            .any(|message| message.text_view().contains("side question")));
+        assert!(!hub.store.list_messages(&main_id, 10).unwrap().is_empty());
+        drop(hub);
+        std::fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
     async fn simple_answer_does_not_require_finish_task() {
         let (hub, provider, workspace, conversation_id) =
             protocol_test_hub(vec![protocol_assistant("A direct answer.", vec![])]);
@@ -6622,7 +6732,7 @@ mod tests {
 
         let inline = "i".repeat(TOOL_RESULT_INLINE_THRESHOLD_CHARS);
         assert_eq!(
-            bound_tool_result(inline.clone(), "read_file", "inline", &storage_dir).await,
+            bound_tool_result(inline.clone(), "read_file", "inline", Some(&storage_dir)).await,
             inline
         );
 
@@ -6630,15 +6740,23 @@ mod tests {
             "HEAD{}TAIL",
             "界".repeat(TOOL_RESULT_INLINE_THRESHOLD_CHARS)
         );
-        let truncated = bound_tool_result(medium, "read_file", "medium", &storage_dir).await;
+        let truncated = bound_tool_result(medium, "read_file", "medium", Some(&storage_dir)).await;
         assert!(truncated.starts_with("HEAD"));
         assert!(truncated.ends_with("TAIL"));
         assert!(truncated.contains("[TRUNCATED:"));
         assert!(truncated.chars().count() < TOOL_RESULT_INLINE_THRESHOLD_CHARS);
 
         let large = "p".repeat(TOOL_RESULT_PERSIST_THRESHOLD_CHARS + 1);
-        let persisted =
-            bound_tool_result(large.clone(), "../../unsafe/tool", "../call", &storage_dir).await;
+        let private = bound_tool_result(large.clone(), "read_file", "side", None).await;
+        assert!(private.contains("[TRUNCATED:"));
+        assert!(!storage_dir.exists());
+        let persisted = bound_tool_result(
+            large.clone(),
+            "../../unsafe/tool",
+            "../call",
+            Some(&storage_dir),
+        )
+        .await;
         assert!(persisted.starts_with("[Tool result persisted to file]"));
         let path = persisted
             .lines()
@@ -6700,6 +6818,26 @@ fn run_tool_policy(
         .collect();
     if let Some(agent) = agent {
         denied.extend(canonicalize(&agent.denied_tools));
+    }
+    // A side chat can run commands and edit files in the project, but does
+    // not own the conversation's UI surfaces. Enforce this in the run catalog
+    // so discovery and subagents cannot re-enable those tools.
+    if context.side_chat_history.is_some() {
+        denied.extend(
+            [
+                "open_workspace_tab",
+                "manage_workspace_tabs",
+                "open_project_app",
+                "read_current_page",
+                "interact_current_page",
+                "fill_current_page_form",
+                "save_current_page_as_document",
+                "read_active_terminal",
+                "write_active_terminal",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
     }
     RunToolPolicy { allowed, denied }
 }
@@ -7225,6 +7363,21 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
     subagent_nesting_depth: u8,
 ) -> Result<ChatRun> {
     normalize_workspace_roots(&mut context)?;
+    // Keep settings, providers, permissions and the tool runtime on the shared
+    // hub. Only the transcript (including tool rows and checkpoints) is local
+    // to one side-chat run. Children inherit the mode but not a second copy
+    // of the parent transcript.
+    let transcript = if let Some(history) = context.side_chat_history.as_mut() {
+        let store = worldbase_memory::Store::open(Path::new(":memory:"))?;
+        store.ensure_conversation(&conversation_id, "", agent_id.as_deref())?;
+        store.replace_messages(&conversation_id, history)?;
+        *history = Vec::new();
+        context.active_surface = Default::default();
+        context.local_memory_text = None;
+        Arc::new(store)
+    } else {
+        hub.store.clone()
+    };
     // Caller-owned streams (group members and subagents) have separate routing.
     let root = stream_id.is_none() && group_collaboration.is_none() && subagent_nesting_depth == 0;
     let approval = crate::approval_review::ApprovalSession::from_context(
@@ -7271,6 +7424,7 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
     let conv_for_task = conversation_id.clone();
     tokio::spawn(run_chat(
         hub,
+        transcript,
         stream_id.clone(),
         conv_for_task,
         user_text,
@@ -7589,6 +7743,7 @@ async fn execute_scheduled_run(
     let output_after_seq = channel.latest_seq().await;
     let run_result = run_chat_inner(
         hub.clone(),
+        &hub.store,
         stream_id.clone(),
         conversation_id.clone(),
         channel.clone(),
@@ -7638,6 +7793,7 @@ async fn execute_scheduled_run(
 
 async fn run_chat(
     hub: Arc<Hub>,
+    transcript: Arc<worldbase_memory::Store>,
     stream_id: String,
     conversation_id: String,
     user_text: String,
@@ -7655,7 +7811,7 @@ async fn run_chat(
         tool_results: vec![],
         created_at: None,
     };
-    if let Err(e) = hub.store.append_message(&conversation_id, &user_msg) {
+    if let Err(e) = transcript.append_message(&conversation_id, &user_msg) {
         publish(
             &hub,
             &channel,
@@ -7678,6 +7834,7 @@ async fn run_chat(
 
     if run_chat_inner(
         hub.clone(),
+        &transcript,
         stream_id.clone(),
         conversation_id,
         channel.clone(),
@@ -8434,7 +8591,7 @@ async fn execute_tool_for_run(
     call_id: String,
     name: String,
     input: serde_json::Value,
-    storage_dir: &Path,
+    storage_dir: Option<&Path>,
 ) -> RunToolExecution {
     let started = std::time::Instant::now();
     let tool = tools.iter().find(|tool| tool.name() == name);
@@ -8534,6 +8691,7 @@ async fn execute_tool_for_run(
 
 async fn run_chat_inner(
     hub: Arc<Hub>,
+    transcript: &Arc<worldbase_memory::Store>,
     stream_id: String,
     conversation_id: String,
     channel: Arc<StreamChannel>,
@@ -8582,8 +8740,7 @@ async fn run_chat_inner(
         });
 
     // 会话绑定 agent：persona + provider/model override
-    let conversation_agent_id = hub
-        .store
+    let conversation_agent_id = transcript
         .get_conversation(&conversation_id)
         .ok()
         .flatten()
@@ -8836,12 +8993,11 @@ async fn run_chat_inner(
     if !context.inherited_tool_names.is_empty() {
         let _ = catalog.activate(&context.inherited_tool_names);
     }
-    let full_history = hub
-        .store
+    let full_history = transcript
         .list_messages(&conversation_id, 400)
         .unwrap_or_default();
     let (checkpoint, loaded_ledger) =
-        match crate::context::load_checkpoint(hub.store.as_ref(), &conversation_id) {
+        match crate::context::load_checkpoint(transcript, &conversation_id) {
             Some((checkpoint, ledger)) => (Some(checkpoint), ledger),
             None => (None, None),
         };
@@ -8866,6 +9022,16 @@ async fn run_chat_inner(
         )));
     }
 
+    // Transcript tools search this run's own messages. All other tools
+    // continue using the shared application settings and project store.
+    let transcript_services =
+        context
+            .side_chat_history
+            .is_some()
+            .then(|| worldbase_tools::ToolServices {
+                store: transcript.clone(),
+                ..services.clone()
+            });
     let initial_snapshot = catalog.snapshot();
     let mut last_catalog_version = initial_snapshot.version;
     let mut tools_meta = tools_meta_from_snapshot(&initial_snapshot, &services, &[]);
@@ -8935,7 +9101,10 @@ async fn run_chat_inner(
     let mut overflow_guard = crate::context::OverflowCompactionGuard::new();
     let (candidate_tx, mut candidate_rx) = tokio::sync::mpsc::channel::<CompactionCandidate>(1);
     let mut candidate_task: Option<tokio::task::JoinHandle<()>> = None;
-    let tool_result_storage_dir = worldbase_memory::Store::default_dir().join("tool-results");
+    let tool_result_storage_dir = context
+        .side_chat_history
+        .is_none()
+        .then(|| worldbase_memory::Store::default_dir().join("tool-results"));
 
     // Every `break` below emits a terminal frame and assigns `result`.
     let result: std::result::Result<String, anyhow::Error>;
@@ -9038,7 +9207,7 @@ async fn run_chat_inner(
                     tool_results: vec![],
                     created_at: None,
                 };
-                if let Err(error) = hub.store.append_message(&conversation_id, &record) {
+                if let Err(error) = transcript.append_message(&conversation_id, &record) {
                     let message = format!("persist chat correction: {error}");
                     publish(
                         &hub,
@@ -9127,8 +9296,7 @@ async fn run_chat_inner(
             scene_changed = false;
         }
         let mut turn_tools = executable_snapshot_tools(&turn_snapshot, &tool_policy);
-        let stored_history = hub
-            .store
+        let stored_history = transcript
             .list_messages(&conversation_id, 400)
             .unwrap_or_default();
         history_truncated |= stored_history.len() >= 400;
@@ -9201,17 +9369,14 @@ async fn run_chat_inner(
                 ),
                 &tools_meta,
             );
-            let source_history = compaction_source_history(
-                hub.store.as_ref(),
-                &conversation_id,
-                checkpoint.as_ref(),
-            );
+            let source_history =
+                compaction_source_history(transcript, &conversation_id, checkpoint.as_ref());
             let source = to_sourced_llm_messages(&source_history);
             let recent_limit =
                 compaction_recent_limit(&prompt.full, &tools_meta, &token_budget, &token_estimator)
                     .unwrap_or(256);
             match compact_context_now(
-                hub.store.as_ref(),
+                transcript,
                 &conversation_id,
                 provider.as_ref(),
                 checkpoint.as_ref(),
@@ -9387,14 +9552,11 @@ async fn run_chat_inner(
             if let Some(sequence) = candidate_manager.in_flight_sequence() {
                 let _ = candidate_manager.abandon_background(sequence);
             }
-            let source_history = compaction_source_history(
-                hub.store.as_ref(),
-                &conversation_id,
-                checkpoint.as_ref(),
-            );
+            let source_history =
+                compaction_source_history(transcript, &conversation_id, checkpoint.as_ref());
             let source = to_sourced_llm_messages(&source_history);
             match compact_context_now(
-                hub.store.as_ref(),
+                transcript,
                 &conversation_id,
                 provider.as_ref(),
                 checkpoint.as_ref(),
@@ -9441,11 +9603,8 @@ async fn run_chat_inner(
             if let Some(ticket) = candidate_manager
                 .begin_background(estimated_input, token_budget.available_input_tokens)
             {
-                let source_history = compaction_source_history(
-                    hub.store.as_ref(),
-                    &conversation_id,
-                    checkpoint.as_ref(),
-                );
+                let source_history =
+                    compaction_source_history(transcript, &conversation_id, checkpoint.as_ref());
                 let source = to_sourced_llm_messages(&source_history);
                 let provider = provider.clone();
                 let sender = candidate_tx.clone();
@@ -9740,8 +9899,7 @@ async fn run_chat_inner(
                             },
                         )
                         .await;
-                        let history = hub
-                            .store
+                        let history = transcript
                             .list_messages(&conversation_id, 400)
                             .unwrap_or_default();
                         let version = current_compaction_version(
@@ -9763,7 +9921,7 @@ async fn run_chat_inner(
                             .map(|ledger| ledger.clone())
                             .unwrap_or_default();
                         let source_history = compaction_source_history(
-                            hub.store.as_ref(),
+                            transcript,
                             &conversation_id,
                             checkpoint.as_ref(),
                         );
@@ -9779,7 +9937,7 @@ async fn run_chat_inner(
                             &tools_meta,
                         );
                         match compact_context_now(
-                            hub.store.as_ref(),
+                            transcript,
                             &conversation_id,
                             provider.as_ref(),
                             checkpoint.as_ref(),
@@ -10017,7 +10175,7 @@ async fn run_chat_inner(
                 tool_results: vec![],
                 created_at: None,
             };
-            let _ = hub.store.append_message(&conversation_id, &record);
+            let _ = transcript.append_message(&conversation_id, &record);
             if !finish_content.is_empty() {
                 publish(
                     &hub,
@@ -10077,7 +10235,7 @@ async fn run_chat_inner(
             tool_results: vec![],
             created_at: None,
         };
-        let _ = hub.store.append_message(&conversation_id, &record);
+        let _ = transcript.append_message(&conversation_id, &record);
         if !assistant_content.is_empty() || !assistant_parts.is_empty() {
             publish(
                 &hub,
@@ -10236,13 +10394,18 @@ async fn run_chat_inner(
             let group_results = join_all(group.into_iter().map(|call| {
                 let index = call.index;
                 let hub = &hub;
-                let services = &services;
+                let services = match call.name.as_str() {
+                    "recall_context" | "search_transcript" | "read_transcript_range" => {
+                        transcript_services.as_ref().unwrap_or(&services)
+                    }
+                    _ => &services,
+                };
                 let tools = &turn_tools;
                 let stream_id = &stream_id;
                 let abort = &abort;
                 let steering = &steering;
                 let tool_input_errors = &tool_input_errors;
-                let tool_result_storage_dir = &tool_result_storage_dir;
+                let tool_result_storage_dir = tool_result_storage_dir.as_deref();
                 async move {
                     let execution = execute_tool_for_run(
                         hub,
@@ -10447,7 +10610,7 @@ async fn run_chat_inner(
                 .collect(),
             created_at: None,
         };
-        let _ = hub.store.append_message(&conversation_id, &tr_record);
+        let _ = transcript.append_message(&conversation_id, &tr_record);
         finish_task_state.record_regular_tools();
         logical_step = logical_step.saturating_add(1);
         completed_turns = completed_turns.saturating_add(1);
@@ -10537,7 +10700,10 @@ async fn publish(hub: &Hub, channel: &StreamChannel, stream_id: &str, kind: Even
 }
 
 fn cleanup(hub: &Hub, stream_id: &str) {
-    hub.runs.lock().unwrap().remove(stream_id);
+    let run = hub.runs.lock().unwrap().remove(stream_id);
+    if run.is_some_and(|run| run.context.side_chat_history.is_some()) {
+        hub.remove_stream(stream_id);
+    }
     hub.remove_run_catalog(stream_id);
     worldbase_tools::computer_use::release(stream_id);
 }

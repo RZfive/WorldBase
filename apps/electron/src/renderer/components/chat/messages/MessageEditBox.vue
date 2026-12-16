@@ -8,6 +8,7 @@ const props = defineProps<{
   initialText: string
   hasImages: boolean
   busy: boolean
+  inPlaceOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -42,7 +43,7 @@ function onKeyDown (event: KeyboardEvent): void {
   }
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
     event.preventDefault()
-    submit('fork')
+    submit(props.inPlaceOnly ? 'inplace' : 'fork')
   }
 }
 </script>
@@ -59,7 +60,7 @@ function onKeyDown (event: KeyboardEvent): void {
     /></UiTextarea>
     <div v-if="props.hasImages" class="message-edit-hint">{{ $t('chatUi.editImagesKeptHint') }}</div>
     <div class="message-edit-actions">
-      <UiButton variant="default" size="sm"
+      <UiButton v-if="!inPlaceOnly" variant="default" size="sm"
         class="message-edit-btn primary"
         type="button"
         :disabled="!canSubmit"
@@ -67,7 +68,7 @@ function onKeyDown (event: KeyboardEvent): void {
       >
         {{ $t('chatUi.editResendFork') }}
       </UiButton>
-      <UiButton variant="secondary" size="sm"
+      <UiButton :variant="inPlaceOnly ? 'default' : 'secondary'" size="sm"
         class="message-edit-btn"
         type="button"
         :disabled="!canSubmit"

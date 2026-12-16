@@ -315,6 +315,10 @@ pub enum AuthMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRunContext {
+    /// The host owns this side chat's history. Even an empty array starts
+    /// an isolated in-memory transcript and never syncs a saved conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_history: Option<Vec<ChatMessage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_mode: Option<AuthMode>,
     /// User-authored task only. Never fall back to a prompt enriched with attachments.

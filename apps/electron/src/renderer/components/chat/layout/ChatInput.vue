@@ -76,6 +76,7 @@ const props = defineProps<{
   isUploadingFiles: boolean
   uploadFeedback: string
   workspaceVisible: boolean
+  sideChat?: boolean
   authMode: AIExecutionAuthMode
   computerUseEnabled?: boolean
   computerUsePendingGrant?: boolean
@@ -169,7 +170,7 @@ watch(() => props.isLoading, loading => {
     inputFocused.value = false
   }
 })
-defineExpose({insertMention})
+defineExpose({ insertMention, focus: handleFocusComposerRequest })
 
 const composerState = computed(() => composerExpanded.value ? hasMultilineDraft.value ? 'multiline' : 'focused' : 'compact')
 
@@ -1038,7 +1039,8 @@ onMounted(() => {
     composerResizeObserver.observe(root)
     scheduleComposerMeasure()
   })
-  window.addEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
+  if (props.sideChat) handleFocusComposerRequest()
+  else window.addEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
 })
 
 onUnmounted(() => {
@@ -1072,7 +1074,7 @@ onUnmounted(() => {
           <Folder class="size-3.5" aria-hidden="true" />
           <span class="project-tag-chip-label">{{ tag.name }}</span>
         </UiButton>
-        <UiButton v-if="!isGroupConversation && !onlineGroupMode" variant="ghost" size="icon-xs"
+        <UiButton v-if="!sideChat && !isGroupConversation && !onlineGroupMode" variant="ghost" size="icon-xs"
           class="project-tag-open" type="button" :title="t('chatUi.openProject')"
           :aria-label="t('chatUi.openProject') + ' ' + tag.name"
           @mousedown.prevent @click.stop="emit('openProject', tag.projectId)"><ArrowUpRight /></UiButton>

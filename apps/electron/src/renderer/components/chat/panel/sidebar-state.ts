@@ -336,12 +336,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     if (currentAgentDefinition.value) return currentAgentDefinition.value.name
     return 'WorldBase AI'
   })
-  const currentModelLabel = computed(() => {
-    if (currentGroupDefinition.value) {
-      if (currentGroupDefinition.value.online) return t('onlineGroups.title')
-      return t('chatUi.groupCollaborationLabel', { name: currentGroupDefinition.value.name })
-    }
-
+  const directModelLabel = computed(() => {
     const defaultAgentId = getDefaultAgentId()
     const isNonDefaultAgent = Boolean(selectedAgentId.value) && selectedAgentId.value !== defaultAgentId
     if (currentAgentDefinition.value && isNonDefaultAgent) {
@@ -353,6 +348,11 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     const provider = providers.value.find(item => item.id === activeProviderId.value)
     const labelParts = [selectedModel.value, provider?.name].filter(Boolean)
     return labelParts.length > 0 ? labelParts.join(' · ') : 'WorldBase AI'
+  })
+  const currentModelLabel = computed(() => {
+    if (!currentGroupDefinition.value) return directModelLabel.value
+    if (currentGroupDefinition.value.online) return t('onlineGroups.title')
+    return t('chatUi.groupCollaborationLabel', { name: currentGroupDefinition.value.name })
   })
   const currentContextDetail = computed(() => {
     if (currentLongTermGoal.value) {
@@ -502,6 +502,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     currentGroupDefinition,
     currentLongTermGoal,
     currentModelLabel,
+    directModelLabel,
     getDefaultAgentId,
     groupMentionHints,
     groupSidebarItems,

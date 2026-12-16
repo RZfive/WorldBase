@@ -966,11 +966,12 @@ async fn chat_send(
 ) -> Result<Value, ErrorObject> {
     let p: ChatSendParams =
         serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
-    if hub
-        .store
-        .get_conversation(&p.conversation_id)
-        .map_err(internal)?
-        .is_none()
+    if p.context.side_chat_history.is_none()
+        && hub
+            .store
+            .get_conversation(&p.conversation_id)
+            .map_err(internal)?
+            .is_none()
     {
         return Err(params_err("conversation not found"));
     }
@@ -989,7 +990,7 @@ async fn chat_send(
         p.agent_id.clone(),
         p.provider_id.clone(),
         p.model.clone(),
-        p.context.clone(),
+        p.context,
     )
     .map_err(internal)?;
     let run_capability_token = Some(run.run_capability_token.clone());

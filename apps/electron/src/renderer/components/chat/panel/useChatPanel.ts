@@ -1,4 +1,4 @@
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import { createChatAttachmentState } from './attachment-state'
@@ -8,8 +8,10 @@ import { createChatConversationStorage } from './conversation-storage'
 import { ensureSharedChatPanelLifecycleBindings } from './lifecycle-bindings'
 import { botWorkspaceId, isBotWorkspaceId } from '../../../../shared/bot-workspace.js'
 import { createLongTermGoalState } from './long-term-goal-state'
-import { createChatMessageSender } from './message-sender'
+import { createChatMessageSender, type ChatMessageSenderOptions } from './message-sender'
+import { sideChatHostKey } from './side-chat-sessions'
 import { createChatMessageBranching } from './message-branching'
+import { getAgentIcon } from './provider-utils'
 import { onlineGroupCatalog } from './online-group-catalog'
 import { createOnlineGroupChatState } from './online-group-chat'
 import { createChatProviderState } from './provider-state'
@@ -169,6 +171,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     currentGroupDefinition,
     currentLongTermGoal,
     currentModelLabel,
+    directModelLabel,
     getDefaultAgentId,
     groupMentionHints,
     groupSidebarItems,
@@ -549,7 +552,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     startNewConversation: newConversation
   })
 
-  const { sendMessage, stopCurrentStream, retryLastUserMessage } = createChatMessageSender({
+  const senderOptions: ChatMessageSenderOptions = {
     t,
     getActivePageContext: () => props.activePageContext,
     getActiveTerminalContext: () => props.activeTerminalContext,
@@ -592,6 +595,14 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     saveConversation: (conversationId, chatMessages, options) => doSaveConversation(conversationId, chatMessages, options),
     resetTransientStreamState,
     clearPendingAskUserRequests
+  }
+  const { sendMessage, stopCurrentStream, retryLastUserMessage } = createChatMessageSender(senderOptions)
+  provide(sideChatHostKey, {
+    senderOptions: { ...senderOptions, currentModelLabel: directModelLabel },
+    currentAssistantName: computed(() => currentAgentDefinition.value?.name || 'WorldBase AI'),
+    currentAssistantIcon: computed(() => getAgentIcon(currentAgentDefinition.value)),
+    verifyComputerUse,
+    toggleSkill, selectAllSkills, clearSkills
   })
 
   // Workspace diagnostic tabs live outside this composable; expose the same
@@ -695,7 +706,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     }
   })
 
-  async function verifyComputerUse (): Promise<boolean> {
+  async function verifyComputerUse (dialog = computerPermissionDialogOpen): Promise<boolean> {
     const version = navigationVersion.value
     const conversation = currentConversationId.value
     const stillHere = () => !disposed && version === navigationVersion.value &&
@@ -708,7 +719,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
       : cached
     if (!stillHere() || backgroundComputerUseId.value) return false
     if (status?.granted) return true
-    computerPermissionDialogOpen.value = true
+    dialog.value = true
     return false
   }
 

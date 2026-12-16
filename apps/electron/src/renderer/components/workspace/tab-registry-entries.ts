@@ -1,6 +1,9 @@
 import { registerWorkspaceTab } from './tab-registry'
 import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
+import { sharedChatPanelState } from '../chat/panel/shared-state'
+import { disposeSideChat } from '../chat/panel/side-chat-sessions'
+import SideChatTab from './tabs/SideChatTab.vue'
 import FolderWorkspaceTab from './tabs/FolderWorkspaceTab.vue'
 import DocumentFileTab from './tabs/DocumentFileTab.vue'
 import BrowserWorkspaceTab from './tabs/BrowserWorkspaceTab.vue'
@@ -19,6 +22,11 @@ const FOLDER_ICON = `
   <path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h4l2 2h6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-10Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
   <path d="m10 12-2 2 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="m14 12 2 2-2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+`
+
+const SIDE_CHAT_ICON = `
+  <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M7 9h10M7 13h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
 `
 
 const DOCUMENT_ICON = `
@@ -103,8 +111,29 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
   })
 
   registerWorkspaceTab({
+    kind: 'side-chat',
+    titleKey: 'chatUi.workspaceTabSideChat',
+    descriptionKey: 'chatUi.workspaceStartSideChat',
+    icon: SIDE_CHAT_ICON,
+    singleton: false,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
+    component: SideChatTab,
+    onClose: disposeSideChat,
+    getStatus: id => {
+      const chat = sharedChatPanelState
+      if (chat.pendingAuthRequestsByConversation.get(id)?.length ||
+          chat.pendingAskUserRequestsByConversation.get(id)?.length ||
+          chat.pendingSudoPasswordRequestsByConversation.get(id)?.length) return 'waiting'
+      if (chat.streamingConversationIds.has(id)) return 'running'
+    }
+  })
+
+  registerWorkspaceTab({
     kind: 'document',
     titleKey: 'chatUi.workspaceTabDocument',
+    descriptionKey: 'chatUi.workspaceOpenDocument',
     icon: DOCUMENT_ICON,
     singleton: false,
     minWidth: MIN_WORKSPACE_WIDTH,

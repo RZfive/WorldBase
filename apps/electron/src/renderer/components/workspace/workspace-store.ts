@@ -51,9 +51,8 @@ export interface WorkspaceBrowserSurface {
  * Module-singleton state for the tabbed right-side workspace panel. The panel
  * is intentionally kind-agnostic: folder keeps its conversation binding in a
  * dedicated ref, documents derive from the tab set itself (one document per
- * tab), and browser tabs carry { url, title } state. Everything persists
- * through the conversation snapshot (`workspace` field, with the legacy
- * folder/document fields kept in sync for rollback safety).
+ * tab), and browser tabs carry { url, title } state. Side chats stay local
+ * to the window and are never included in the conversation snapshot.
  */
 export const workspaceStore = {
   /** Whether the workspace panel is shown on the right of the chat. */
@@ -353,6 +352,11 @@ export function ensureWorkspaceTab (kind: string, payload?: Record<string, unkno
     kind,
     ...(payload ? { state: { ...payload } } : {})
   }
+  if (kind === 'side-chat') {
+    // Closing a sibling must not renumber the remaining tabs.
+    const last = workspaceStore.tabs.value.findLast(item => item.kind === kind)
+    tab.state = { number: Number(last?.state?.number ?? 0) + 1 }
+  }
   workspaceStore.tabs.value = [...workspaceStore.tabs.value, tab]
   workspaceStore.activeTabId.value = tab.id
   return { tab, created: true }
@@ -368,6 +372,7 @@ export function removeWorkspaceTab (tabId: string): WorkspaceTabInstance | null 
   if (!tab) return null
 
   setWorkspaceTabDirty(tab.id, false)
+  getWorkspaceTabDefinition(tab.kind)?.onClose?.(tab.id)
   if (tab.kind === 'document') releaseDocumentTab(tab.id)
   workspaceStore.tabs.value = workspaceStore.tabs.value.filter(item => item.id !== tabId)
   // Closing the tab releases its conversation binding; hiding the panel does
@@ -394,6 +399,28 @@ export function activateWorkspaceTab (tabId: string): void {
   workspaceStore.activeTabId.value = tabId
 }
 
+// Keep temporary tabs apart from the snapshot used by both history and AI
+// tools. A background run can change that snapshot or finish while parked.
+export function parkSideChatTabs () {
+  const tabs = workspaceStore.tabs.value.flatMap((tab, index) => tab.kind === 'side-chat' ? [{ tab, index }] : [])
+  if (!tabs.length) return undefined
+  const active = getActiveWorkspaceTab()
+  return { tabs, activeTabId: active?.kind === 'side-chat' ? active.id : null, width: workspaceStore.width.value }
+}
+
+export function restoreSideChatTabs (parked: ReturnType<typeof parkSideChatTabs>): void {
+  if (!parked) return
+  const restored = [...workspaceStore.tabs.value]
+  for (const { tab, index } of parked.tabs) restored.splice(index, 0, tab)
+  workspaceStore.tabs.value = restored
+  workspaceStore.width.value = parked.width
+  workspaceStore.activeTabId.value = parked.activeTabId ?? workspaceStore.activeTabId.value ?? parked.tabs[0].tab.id
+}
+
+export function discardSideChatTabs (parked: ReturnType<typeof parkSideChatTabs>): void {
+  for (const { tab } of parked?.tabs ?? []) getWorkspaceTabDefinition(tab.kind)?.onClose?.(tab.id)
+}
+
 // ---------------------------------------------------------------------------
 // AI tab management (manage_workspace_tabs): lookup + serializable summaries
 // ---------------------------------------------------------------------------
@@ -408,6 +435,7 @@ export function findWorkspaceTabs (kind?: string, match?: Record<string, unknown
   const definition = kind ? getWorkspaceTabDefinition(kind) : null
   if (kind && !definition) return []
   return workspaceStore.tabs.value.filter(tab => {
+    if (tab.kind === 'side-chat') return false
     if (kind && tab.kind !== kind) return false
     if (!definition?.matches || !match) return true
     return definition.matches(tab, match)
@@ -437,9 +465,9 @@ export function buildWorkspaceTabSummary (tab: WorkspaceTabInstance): WorkspaceT
   return summary
 }
 
-/** The whole tab strip in strip order. */
+/** All automation-visible tabs in strip order. */
 export function buildWorkspaceTabSummaries (): WorkspaceTabSummary[] {
-  return workspaceStore.tabs.value.map(buildWorkspaceTabSummary)
+  return findWorkspaceTabs().map(buildWorkspaceTabSummary)
 }
 
 // ---------------------------------------------------------------------------
@@ -562,7 +590,7 @@ export function openWorkspaceTabInSnapshot (
   payload?: Record<string, unknown>
 ): void {
   const definition = getWorkspaceTabDefinition(kind)
-  if (!definition) return
+  if (!definition || kind === 'side-chat') return
   const tabs = ensureSnapshotTabIds(state)
 
   if (kind === 'folder') {
@@ -708,6 +736,7 @@ export function buildCurrentWorkspaceState (): ConversationWorkspaceState | unde
   if (folderState && !hasWorkspaceTabKind('folder')) tabs.push({ kind: 'folder', state: { ...folderState } })
 
   for (const tab of workspaceStore.tabs.value) {
+    if (tab.kind === 'side-chat') continue
     if (tab.kind === 'folder') {
       if (folderState) tabs.push({ id: tab.id, kind: 'folder', state: { ...folderState } })
       continue
@@ -751,7 +780,7 @@ export function buildCurrentWorkspaceState (): ConversationWorkspaceState | unde
   if (tabs.length === 0) return undefined
   return {
     tabs,
-    activeTabId: workspaceStore.activeTabId.value,
+    activeTabId: tabs.some(tab => tab.id === workspaceStore.activeTabId.value) ? workspaceStore.activeTabId.value : null,
     width: workspaceStore.width.value
   }
 }
@@ -770,7 +799,7 @@ export function applyWorkspaceState (
 
   for (const entry of state?.tabs || []) {
     if (!entry || typeof entry.kind !== 'string') continue
-    if (!getWorkspaceTabDefinition(entry.kind)) continue
+    if (entry.kind === 'side-chat' || !getWorkspaceTabDefinition(entry.kind)) continue
 
     if (entry.kind === 'folder') {
       if (folderApplied) continue

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { h, inject } from 'vue'
+import { disposeSideChat, sideChatHostKey, useSideChat } from '../src/renderer/components/chat/panel/side-chat-sessions.ts'
+import { addSelectionQuote, getSelectionQuoteText, SELECTION_QUOTE_TAG_PATTERN } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 import { cleanupSharedChatPanelResources, sharedChatPanelState } from '../src/renderer/components/chat/panel/shared-state.ts'
 import { registerWorkspaceTab } from '../src/renderer/components/workspace/tab-registry.ts'
@@ -17,7 +20,7 @@ const records = [
   { id: 'online', groupId: 'online:network' }
 ].map(item => ({ ...item, title: item.id, messages: [], updatedAt: '2026-01-01T00:00:00Z' }))
 
-async function mountChat (t, overrides = {}) {
+async function mountChat (t, overrides = {}, component = panel) {
   t.after(() => {
     cleanupSharedChatPanelResources()
     sharedChatPanelState.streamingConversationIds.clear()
@@ -39,7 +42,7 @@ async function mountChat (t, overrides = {}) {
     setOnlineGroupViewed: id => viewed.push(id),
     ...overrides
   }
-  const { state, props } = view.mount(panel, { visible: true })
+  const { state, props } = view.mount(component, { visible: true })
   state.newConversation()
   await flush()
   return { state, props, api, viewed }
@@ -606,6 +609,48 @@ test('closing the last tab keeps its old folder detached across a group switch',
   assert.equal(workspaceStore.folderRootPath.value, null)
 })
 
+test('side chats survive navigation and hidden background completion until their tab or owner closes', async t => {
+  const discarded = []
+  registerWorkspaceTab({ kind: 'side-chat', singleton: false, onClose: id => discarded.push(id) })
+  const { state } = await mountChat(t, { deleteConversation: async () => true })
+  const open = async () => {
+    await state.openWorkspaceTab('side-chat')
+    return workspaceStore.activeTabId.value
+  }
+  const draft = await open()
+  await state.loadConversation('chat')
+  assert.deepEqual(discarded, [draft])
+  const first = await open()
+  const second = await open()
+  assert.notEqual(first, second)
+  await assert.rejects(state.applyWorkspaceTabControl({ action: 'close', tabId: second }), /No matching/)
+  state.handleWorkspaceWidthUpdate(613)
+  await state.closeWorkspace()
+  const { streamingConversationIds, backgroundStreamMessages } = sharedChatPanelState
+  streamingConversationIds.add('chat')
+  await state.loadConversation('room')
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  assert.deepEqual(backgroundStreamMessages.get('chat').workspace.tabs.map(tab => tab.kind), ['folder'])
+  streamingConversationIds.delete('chat')
+  backgroundStreamMessages.delete('chat')
+  const other = await open()
+  await state.loadConversation('chat')
+  assert.equal(state.workspaceVisible, false)
+  await state.openWorkspace()
+  assert.equal(workspaceStore.width.value, 613)
+  assert.deepEqual(workspaceStore.tabs.value.slice(1).map(tab => tab.id), [first, second])
+  assert.equal(workspaceStore.activeTabId.value, second)
+  state.closeWorkspaceTab(first)
+  assert.deepEqual(discarded, [draft, first])
+  await state.loadConversation('room')
+  assert.equal(workspaceStore.activeTabId.value, other)
+  await state.deleteConversation('chat')
+  assert.deepEqual(discarded, [draft, first, second])
+  await state.deleteConversation('room')
+  assert.deepEqual(discarded, [draft, first, second, other])
+  assert.deepEqual(workspaceStore.tabs.value, [])
+})
+
 test('Bot approvals are visible only on the matching Bot and stay actionable across navigation', async t => {
   let auth, ask
   const decisions = []
@@ -628,4 +673,120 @@ test('Bot approvals are visible only on the matching Bot and stay actionable acr
   state.respondToAskUserRequest('bot-ask', null)
   assert.deepEqual(decisions, [['bot-auth', false], ['bot-ask', null]])
   assert.equal(state.longTermGoalSidebarItems[0].pendingAuthCount, 0)
+})
+
+
+test('parallel side chats share live main context but isolate tools, approvals, quotes and close callbacks', async t => {
+  registerWorkspaceTab({ kind: 'side-chat', singleton: false, onClose: disposeSideChat })
+  let host, auth, ask, sudo
+  const probe = { setup () { host = inject(sideChatHostKey); return () => null } }
+  const listen = new Map()
+  const runs = []
+  const stopped = []
+  const decisions = []
+  const saves = []
+  const { state } = await mountChat(t, {
+    onAuthRequest (cb) { auth = cb },
+    onAskUserRequest (cb) { ask = cb },
+    onSudoPasswordRequest (cb) { sudo = cb },
+    respondAuth: (...args) => decisions.push(args),
+    respondAskUser: (...args) => decisions.push(args),
+    respondSudoPassword: (...args) => decisions.push(args),
+    stopChatStream: async id => { stopped.push(id) },
+    onStreamEvent (id, cb) { listen.set(id, cb); return () => listen.delete(id) },
+    chatStream (history, id, tabId, ...args) {
+      const call = Promise.withResolvers()
+      runs.push({ id, tabId, history, args, emit: listen.get(id), done: call.resolve })
+      return call.promise
+    },
+    saveConversation: async record => { saves.push(record); return { summary: record } }
+  }, { ...panel, render: () => h(probe) })
+  await state.loadConversation('chat')
+  state.messages = [{ role: 'user', content: 'main' }, { role: 'assistant', content: '' }]
+  const quote = addSelectionQuote('main draft text')
+  state.inputText = quote
+  const open = async () => {
+    await state.openWorkspaceTab('side-chat')
+    return useSideChat(workspaceStore.activeTabId.value, host)
+  }
+  const first = await open()
+  first.inputText.value = 'first'
+  const firstSend = first.send()
+  await flush()
+  const a = runs[0]
+  assert.deepEqual(a.history.map(message => message.content), ['main', 'first'])
+  assert.deepEqual(a.args.slice(-2), ['first', true])
+  assert.equal(a.args[10], '/personal')
+  assert.deepEqual([a.args[8], a.args[12], a.args[13]], [undefined, undefined, undefined])
+  const second = await open()
+  second.inputText.value = 'second'
+  second.changeAuthMode('review')
+  const secondSend = second.send()
+  await flush()
+  const b = runs[1]
+  assert.deepEqual(b.history.map(message => message.content), ['main', 'second'])
+  assert.equal(state.currentAuthMode, 'strict')
+  assert.equal(b.args[3], 'review')
+  a.emit({ type: 'tool_start', name: 'read_file', callId: 'read' })
+  a.emit({ type: 'tool_end', name: 'read_file', callId: 'read' })
+  auth({ requestId: 'approve', sessionId: a.id })
+  ask({ requestId: 'ask', conversationId: b.tabId, sessionId: 'native-id', questions: [] })
+  sudo({ requestId: 'sudo', conversationId: b.tabId })
+  assert.equal(state.currentPendingAuthCount, 0)
+  assert.equal(state.currentAskUserRequests.length, 0)
+  assert.equal(first.currentPendingAuthRequest.value.requestId, 'approve')
+  assert.equal(second.currentAskUserRequests.value[0].requestId, 'ask')
+  first.respondToAuthRequest('approve', true)
+  second.respondToAskUserRequest('ask', null)
+  assert.deepEqual(decisions, [['approve', true], ['ask', null]])
+  state.closeWorkspaceTab(b.tabId)
+  assert.deepEqual(stopped, [b.id])
+  assert.equal(listen.has(b.id), false)
+  assert.equal(second.currentSudoPasswordRequest.value, null)
+  b.emit({ type: 'token', content: 'late' })
+  ask({ requestId: 'late-ask', conversationId: b.tabId, questions: [] })
+  assert.deepEqual(decisions.at(-1), ['late-ask', null])
+  assert.equal(state.currentAskUserRequests.length, 0)
+  b.done()
+  await secondSend
+  assert.deepEqual(second.messages.value, [])
+  sudo({ requestId: 'pending-at-end', conversationId: a.tabId })
+  a.emit({ type: 'done', message: { role: 'assistant', content: 'first answer' } })
+  a.done()
+  await firstSend
+  assert.equal(first.currentSudoPasswordRequest.value, null)
+  assert.equal(first.messages.value[1].toolRuns[0].status, 'completed')
+  state.messages[1].content = 'new main answer'
+  sharedChatPanelState.targetProjectId.value = 'updated-project'
+  const restored = useSideChat(a.tabId, host)
+  restored.inputText.value = 'follow up'
+  const followUp = restored.send()
+  await flush()
+  assert.deepEqual(runs[2].history.filter(m => m.role !== 'system').map(m => m.content),
+    ['main', 'new main answer', 'first', 'first answer', 'follow up'])
+  assert.equal(runs[2].args[2], 'updated-project')
+  assert.equal(state.inputText, quote)
+  assert.equal(getSelectionQuoteText([...quote.matchAll(SELECTION_QUOTE_TAG_PATTERN)][0][1]), 'main draft text')
+  assert.deepEqual(state.messages.map(m => m.content), ['main', 'new main answer'])
+  assert.deepEqual(saves, [])
+  state.closeWorkspaceTab(a.tabId)
+  runs[2].done()
+  await followUp
+  assert.equal(listen.size, 0)
+  assert.deepEqual(first.messages.value, [])
+  assert.deepEqual(saves, [])
+
+  await state.loadConversation('room')
+  const privateChat = await open()
+  privateChat.inputText.value = 'private question'
+  const privateSend = privateChat.send()
+  await state.loadConversation('chat')
+  assert.deepEqual(runs[3].args.slice(5, 8), ['planner', undefined, undefined])
+  assert.equal(runs[3].args[2], 'team-project')
+  assert.notEqual(privateChat.messages.value[1].speakerName, 'Team')
+  runs[3].done()
+  await privateSend
+  await state.loadConversation('room')
+  state.closeWorkspaceTab(runs[3].tabId)
+  assert.deepEqual(saves, [])
 })

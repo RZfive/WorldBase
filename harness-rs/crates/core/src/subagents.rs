@@ -160,10 +160,17 @@ impl CoreSubagentRuntime {
             nested_subagent_prompt(child_depth),
         );
 
-        let conversation = self.hub.store.create_conversation(
-            &format!("[子 Agent] {description}"),
-            self.agent_id.as_deref(),
-        )?;
+        let conversation_id = if context.side_chat_history.is_some() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            self.hub
+                .store
+                .create_conversation(
+                    &format!("[子 Agent] {description}"),
+                    self.agent_id.as_deref(),
+                )?
+                .id
+        };
         let child_stream_id = format!(
             "{}:subagent:{}:{}",
             self.parent_stream_id,
@@ -177,7 +184,7 @@ impl CoreSubagentRuntime {
         self.notice(format!("[{description}] 子 Agent 启动")).await;
         let run = start_subagent_chat(
             self.hub.clone(),
-            conversation.id,
+            conversation_id,
             task.prompt,
             self.capabilities.clone(),
             self.interactive,

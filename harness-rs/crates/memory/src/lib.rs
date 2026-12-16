@@ -227,6 +227,11 @@ fn safe_image_id(value: &str) -> bool {
 }
 
 fn memory_database_path(store_path: &Path) -> PathBuf {
+    // SQLite treats :memory: specially. Keep the companion connection in
+    // memory too, without creating an agent-memory directory under the cwd.
+    if store_path == Path::new(":memory:") {
+        return store_path.to_path_buf();
+    }
     // Electron's MemoryStore always uses <userData>/agent-memory/memory.sqlite.
     // Tests and other Rust callers pass an app.sqlite path, so derive the same
     // sibling directory there. Passing memory.sqlite directly is useful for

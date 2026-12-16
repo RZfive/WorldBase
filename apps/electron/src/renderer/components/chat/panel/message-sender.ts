@@ -13,13 +13,13 @@ import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { ActiveCodeViewContext } from '../../../../shared/folder-workspace-types.js'
 import {
   getSelectionQuoteText,
-  pruneSelectionQuotes,
+  removeSelectionQuote,
   SELECTION_QUOTE_TAG_PATTERN
 } from './selection-quote-state'
 import {
   buildWebQuotesPrompt,
   extractWebQuoteRefs,
-  pruneWebQuotes,
+  removeWebQuote,
   WEB_QUOTE_TAG_PATTERN
 } from './web-quote-state'
 import {
@@ -48,6 +48,7 @@ import {
   upsertGroupProgressBlock
 } from './message-blocks'
 import {
+  buildOutgoingChatMessages,
   finalizePendingAuthBlocks,
   getMessageTextContent,
   hasRenderableContent,
@@ -79,7 +80,9 @@ import type {
   WebFetchResultEntry
 } from './types'
 
-interface ChatMessageSenderOptions {
+export interface ChatMessageSenderOptions {
+  /** Only temporary side chats prepend a live main thread. Never mutate the source. */
+  mainThread?: Ref<ChatMessage[]>
   t: ComposerTranslation
   getActivePageContext: () => ChatPanelProps['activePageContext']
   getActiveTerminalContext: () => ChatPanelProps['activeTerminalContext']
@@ -176,6 +179,12 @@ export function buildSelectionQuotesPrompt (quoteIds: string[]): string {
   return blocks.join('\n\n')
 }
 
+/** Each composer owns its quotes, including drafts in inactive side tabs. */
+export function releaseDraftQuotes (draft: string): void {
+  for (const [, id] of draft.matchAll(SELECTION_QUOTE_TAG_PATTERN)) removeSelectionQuote(id)
+  for (const [, id] of draft.matchAll(WEB_QUOTE_TAG_PATTERN)) removeWebQuote(id)
+}
+
 export function createChatMessageSender (options: ChatMessageSenderOptions) {
   const {
     t,
@@ -217,10 +226,21 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     codingDiffByConversation,
     setConversationTarget,
     resolveAssistantSpeaker,
-    saveConversation: doSaveConversation,
+    mainThread,
     resetTransientStreamState,
     clearPendingAskUserRequests
   } = options
+
+  // Side chats have no conversation record. Keep the same stream, tools,
+  // and approvals, but never write messages or coding checkpoints to disk.
+  const doSaveConversation = mainThread ? async () => {} : options.saveConversation
+
+  function outgoingMessages (turn: ChatMessage[]) {
+    if (!mainThread) return buildOutgoingMessagesWithDocumentWorkspaceContext(turn)
+    // A still-running main turn may end in an empty assistant placeholder.
+    const messages = buildOutgoingChatMessages([...mainThread.value, ...turn])
+    return messages.filter(message => message.role !== 'assistant' || message.content.length > 0)
+  }
 
   const getAssistantStopCopy = (): AssistantStopCopy => ({
     stage: t('chatUi.toolStageStopped'),
@@ -231,6 +251,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
   const isSendBlocked = () => isLoading.value || isUploadingFiles.value || isDeletingConversation(currentConversationId.value)
 
   const persistCodingState = (convId: string): void => {
+    if (mainThread) return
     scheduleCodingStateSave(convId, {
       status: codingStatusByConversation.get(convId) ?? null,
       diff: codingDiffByConversation.get(convId) ?? null
@@ -429,8 +450,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       blocks: userBlocks.length > 0 ? userBlocks : undefined
     })
     if (!prepared) {
-      pruneSelectionQuotes([])
-      pruneWebQuotes([])
+      releaseDraftQuotes(inputText.value)
       inputText.value = ''
       pendingImages.value = []
       pendingFiles.value = []
@@ -480,6 +500,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     }
 
     const scheduleStreamingSave = () => {
+      if (mainThread) return
       streamSaveDirty = true
       if (streamSaveTimer != null) return
       streamSaveTimer = window.setTimeout(() => {
@@ -626,7 +647,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           const cancelledStatus = codingStatusForCancelledRun(codingStatusByConversation.get(convId))
           if (cancelledStatus) {
             codingStatusByConversation.set(convId, cancelledStatus)
-            saveCodingStateNow(convId, { status: cancelledStatus, diff: codingDiffByConversation.get(convId) ?? null })
+            if (!mainThread) saveCodingStateNow(convId, { status: cancelledStatus, diff: codingDiffByConversation.get(convId) ?? null })
           }
         } else if (event.type === 'error') {
           if (isRoomMemberPending) assistantMessage.roomReplyStatus = 'failed'
@@ -655,7 +676,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         }
       } finally {
         clearPendingStreamSave()
-        flushCodingStateSave(convId)
+        if (!mainThread) flushCodingStateSave(convId)
         releaseStreamSession(convId, sessionId)
         clearPendingAskUserRequests(convId)
         void doSaveConversation(convId, targetMessages)
@@ -835,7 +856,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           activeStreamStops.delete(sessionId)
         })
 
-        if (sendOptions?.replaceFrom) {
+        if (sendOptions?.replaceFrom && !mainThread) {
           // Commit the replacement in one save, never a prefix missing the user's message.
           try {
             await firstSave
@@ -849,7 +870,10 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           }
           if (!ownsStream()) return
         }
-        const chatMessages = JSON.parse(JSON.stringify(await buildOutgoingMessagesWithDocumentWorkspaceContext(targetMessages.slice(0, -1))))
+        // For an in-memory turn capture both history and model settings
+        // synchronously, before the user can switch the main conversation.
+        const outgoing = outgoingMessages(targetMessages.slice(0, -1))
+        const chatMessages = JSON.parse(JSON.stringify(Array.isArray(outgoing) ? outgoing : await outgoing))
         if (!ownsStream() || (useComputer && activeComputerUseConversationId.value !== convId)) return
         const background = backgroundStreamMessages.get(convId)
         const groupId = background ? background.groupId : selectedGroupId.value
@@ -873,14 +897,15 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
           activeCode ?? undefined,
           sendOptions?.codingWorkspaceRoot ?? undefined,
           shouldUseConversationProviderOverride.value ? persistentReasoning.value : undefined,
-          groupId ? undefined : approvalIntent
+          groupId ? undefined : approvalIntent,
+          ...(mainThread ? [true] as const : [])
         )
 
         if (!ownsStream()) return
         for (const reply of result?.roomReplies?.slice(roomReplyCount) || []) appendRoomReply(reply)
         finishStream()
       } else {
-        const chatMessages = JSON.parse(JSON.stringify(await buildOutgoingMessagesWithDocumentWorkspaceContext(targetMessages.slice(0, -1))))
+        const chatMessages = JSON.parse(JSON.stringify(await outgoingMessages(targetMessages.slice(0, -1))))
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

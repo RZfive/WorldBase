@@ -30,8 +30,9 @@ interface ChatMessageBranchingOptions {
   currentConversationId: Ref<string | null>
   conversations: Ref<ConversationSummary[]>
   streamingConversationIds: Set<string>
-  loadConversation: (conversationId: string) => Promise<void>
-  loadConversations: () => Promise<void>
+  /** Omitted in temporary chats, which can edit in place but never create a saved fork. */
+  loadConversation?: (conversationId: string) => Promise<void>
+  loadConversations?: () => Promise<void>
   sendMessage: (prepared?: PreparedUserMessage, options?: SendMessageOptions) => Promise<void>
 }
 
@@ -106,7 +107,7 @@ export function createChatMessageBranching (options: ChatMessageBranchingOptions
   async function forkFromMessage (messageId: string): Promise<string | null> {
     const sourceId = currentConversationId.value
     if (!sourceId || streamingConversationIds.has(sourceId)) return null
-    if (!window.electronAPI) return null
+    if (!window.electronAPI || !loadConversation || !loadConversations) return null
 
     const source = await window.electronAPI.getConversation(sourceId)
     if (!source) return null

@@ -36,6 +36,7 @@ const props = defineProps<{
   assistantName?: string
   editingMessageId?: string | null
   readonly?: boolean
+  sideChat?: boolean
   animateEntrance?: boolean
   continuation?: boolean
   joinsNext?: boolean
@@ -200,6 +201,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
       <template v-if="isEditing">
         <MessageEditBox
           :initial-text="editableText"
+          :in-place-only="sideChat"
           :has-images="hasImages"
           :busy="props.isLoading"
           @submit="(text, mode) => emit('submitEdit', { messageId: props.msg.id || '', text, mode })"
@@ -353,7 +355,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             >
               {{ $t('chatUi.editMessageAction') }}
             </UiButton>
-            <UiButton variant="ghost" size="sm"
+            <UiButton v-if="!sideChat" variant="ghost" size="sm"
               class="message-user-action-btn"
               type="button"
               :disabled="props.isLoading"

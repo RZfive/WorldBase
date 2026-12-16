@@ -217,6 +217,7 @@ export interface RustChatOptions {
   authMode?: AIExecutionAuthMode
   approvalIntent?: string
   history?: RustSyncMessage[]
+  sideChat?: boolean
   contentParts?: unknown
   systemPromptSections?: string[]
   activeSurface?: ActiveSurfaceContext
@@ -396,6 +397,7 @@ export class RustHarnessClient {
   private readonly sessionHostContexts = new Map<string, {
     conversationId: string
     signal?: AbortSignal
+    sideChat?: boolean
     /** Only direct chat has a Rust-side mode to synchronize. */
     authSync?: Promise<void>
     runInContext: ReturnType<typeof AsyncLocalStorage.snapshot>
@@ -1028,6 +1030,7 @@ export class RustHarnessClient {
       this.sessionHostContexts.set(sessionId, {
         conversationId: options.hostConversationId,
         signal: options.abortSignal,
+        sideChat: options.sideChat,
         authSync: options.approvalIntent !== undefined ? Promise.resolve() : undefined,
         runInContext: AsyncLocalStorage.snapshot()
       })
@@ -1039,12 +1042,14 @@ export class RustHarnessClient {
     ))
     try {
       await this.syncSettings()
-      await this.ensureConversation(conversationId, undefined, options?.agentId)
-      // An explicitly supplied empty history is meaningful: it clears any
-      // messages left in the Rust store when the Electron conversation was
-      // reset or imported from the TS store.
-      if (options?.history !== undefined) {
-        await this.syncConversationHistory(conversationId, options.history)
+      // Side chats carry their whole context on chat.send. Never create or
+      // replace a persisted conversation, even if cancellation arrives here.
+      if (!options?.sideChat) {
+        await this.ensureConversation(conversationId, undefined, options?.agentId)
+        // An explicit empty history clears a reset or imported conversation.
+        if (options?.history !== undefined) {
+          await this.syncConversationHistory(conversationId, options.history)
+        }
       }
       // A renderer stop can arrive while settings, conversation history, or
       // MCP context is being prepared. Do not send a prompt that has already
@@ -1064,6 +1069,7 @@ export class RustHarnessClient {
       const result = await this.request<{ streamId?: string; stream_id?: string }>('chat.send', {
         conversationId,
         text,
+        ...(options?.sideChat ? { sideChatHistory: normalizeSyncMessages(options.history ?? []) } : {}),
         ...(options?.hostConversationId && options.approvalIntent !== undefined
           ? { authMode, approvalIntent: options.approvalIntent }
           : {}),
@@ -1407,26 +1413,10 @@ export class RustHarnessClient {
   }
 
   private async syncConversationHistory (conversationId: string, messages: RustSyncMessage[]): Promise<void> {
-    const normalized = sanitizeSyncMessageSequence(messages)
-      .map(message => {
-        const isToolResult = message.role === 'tool'
-        return {
-          role: message.role === 'assistant' ? 'assistant' : message.role === 'system' || message.role === 'developer' ? 'system' : 'user',
-          // Rust represents provider tool responses as a user-role message whose
-          // content consists only of ToolResult blocks. Copying the text field as
-          // well would emit a second ordinary user message to OpenAI-compatible
-          // providers.
-          content: isToolResult ? '' : textFromMessageContent(message.content),
-          parts: isToolResult ? [] : normalizeContentParts(message.content),
-          toolCalls: normalizeToolCalls(message.tool_calls),
-          toolResults: normalizeToolResults(message)
-        }
-      })
-      .filter(message => message.content.length > 0 || message.parts.length > 0 || message.toolCalls.length > 0 || message.toolResults.length > 0)
     await this.call('conversation.sync', {
       id: conversationId,
       authoritative: true,
-      messages: normalized
+      messages: normalizeSyncMessages(messages)
     })
   }
 
@@ -2019,6 +2009,9 @@ export class RustHarnessClient {
       if (context?.signal) request.signal = context.signal
       const execute = () => {
         if (context?.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
+        // A document draft can be generated in a side chat. Its optional
+        // preview must not open or retarget the main conversation's panel.
+        if (context?.sideChat && request.requestKind === 'document.draftStaged') return { success: false }
         return request.requestKind === 'tool.execute'
           ? this.executeSessionCustomTool(sessionId, request)
           : this.executeHostRequest(request)
@@ -2379,6 +2372,25 @@ function normalizeToolResults (message: RustSyncMessage): Array<Record<string, u
     content: textFromMessageContent(message.content),
     isError: false
   }]
+}
+
+function normalizeSyncMessages (messages: RustSyncMessage[]): Array<Record<string, unknown>> {
+  return sanitizeSyncMessageSequence(messages)
+    .map(message => {
+      const isToolResult = message.role === 'tool'
+      return {
+        role: message.role === 'assistant' ? 'assistant' : message.role === 'system' || message.role === 'developer' ? 'system' : 'user',
+        // Rust represents provider tool responses as a user-role message whose
+        // content consists only of ToolResult blocks. Copying the text field as
+        // well would emit a second ordinary user message to OpenAI-compatible
+        // providers.
+        content: isToolResult ? '' : textFromMessageContent(message.content),
+        parts: isToolResult ? [] : normalizeContentParts(message.content),
+        toolCalls: normalizeToolCalls(message.tool_calls),
+        toolResults: normalizeToolResults(message)
+      }
+    })
+    .filter(message => message.content.length > 0 || message.parts.length > 0 || message.toolCalls.length > 0 || message.toolResults.length > 0)
 }
 
 /** Keep only complete assistant tool-call batches and their exact responses. */

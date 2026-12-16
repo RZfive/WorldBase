@@ -26,6 +26,7 @@ const props = defineProps<{
   groupMode?: boolean
   mentionNames?: string[]
   readonly?: boolean
+  sideChat?: boolean
 }>()
 
 // Group histories arrive either with the first render or in a later snapshot.
@@ -948,6 +949,7 @@ onUnmounted(() => {
             :assistant-name="props.assistantName"
             :editing-message-id="props.editingMessageId"
             :readonly="props.readonly"
+            :side-chat="props.sideChat"
             @respond-auth="(requestId, approved) => emit('respondAuth', requestId, approved)"
             @respond-sudo-password="(requestId, password) => emit('respondSudoPassword', requestId, password)"
             @toggle-thinking="toggleThinking"
@@ -989,8 +991,8 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="sm" class="message-selection-toolbar-action" type="button" @click.stop="addSelectionToContext">
             {{ $t('chatUi.addToContext') }}
           </UiButton>
-          <span class="message-selection-toolbar-divider" aria-hidden="true"></span>
-          <UiButton variant="ghost" size="sm" class="message-selection-toolbar-action" type="button" @click.stop="openQuickAskForSelection">
+          <span v-if="!sideChat" class="message-selection-toolbar-divider" aria-hidden="true"></span>
+          <UiButton v-if="!sideChat" variant="ghost" size="sm" class="message-selection-toolbar-action" type="button" @click.stop="openQuickAskForSelection">
             {{ $t('chatUi.quickAskAction') }}
           </UiButton>
         </div></UiFloatingSurface>

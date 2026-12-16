@@ -12,6 +12,7 @@ import {
   buildCurrentFolderWorkspaceState,
   buildWorkspaceTabSummaries,
   buildWorkspaceTabSummary,
+  ensureWorkspaceTab,
   findWorkspaceTabs,
   folderDocumentReference,
   hasDirtyWorkspaceTabs,
@@ -323,6 +324,39 @@ test('hydrateWorkspaceSnapshot seeds from legacy mirrors and leaves live tabs al
     { folderWorkspace: { rootPath: '/stale', rootName: 'stale' } }
   )
   assert.deepEqual(untouched.tabs.map(tab => tab.id), ['browser-a'])
+})
+
+test('side chats are repeatable, numbered and private to the main chat window', async t => {
+  const view = rendererFixture(t)
+  t.after(resetWorkspaceState)
+  const block = builtinDefinitionBlock('side-chat')
+  assert.match(block, /singleton:\s*false/)
+  assert.match(block, /onClose:\s*disposeSideChat/)
+  registerWorkspaceTab({ kind: 'side-chat', singleton: false, titleKey: 'chatUi.workspaceTabSideChat' })
+  resetStore([])
+  const opened = Array.from({ length: 64 }, () => ensureWorkspaceTab('side-chat').tab)
+  assert.equal(new Set(opened.map(tab => tab.id)).size, 64)
+  assert.equal(buildCurrentWorkspaceState(), undefined)
+  removeWorkspaceTab(opened[0].id)
+  const next = ensureWorkspaceTab('side-chat').tab
+  const component = await loadSetupComponent(new URL('../src/renderer/components/workspace/WorkspacePanel.vue', import.meta.url))
+  const { state, props } = view.mount(component, { tabs: workspaceStore.tabs.value, visible: false, isolated: false })
+  assert.match(state.getTabLabel(opened[1]), / 2$/)
+  assert.match(state.getTabLabel(next), / 65$/)
+  assert.ok(state.addableDefinitions.some(item => item.kind === 'side-chat'))
+  props.isolated = true
+  assert.ok(!state.addableDefinitions.some(item => item.kind === 'side-chat'))
+
+  workspaceStore.tabs.value.unshift(browserTabA)
+  const snapshot = buildCurrentWorkspaceState()
+  assert.deepEqual(snapshot.tabs, [browserTabA])
+  assert.equal(snapshot.activeTabId, null)
+  assert.deepEqual(findWorkspaceTabs('side-chat'), [])
+  assert.deepEqual(buildWorkspaceTabSummaries().map(tab => tab.kind), ['browser'])
+  openWorkspaceTabInSnapshot(snapshot, 'side-chat')
+  assert.deepEqual(snapshot.tabs, [browserTabA])
+  applyWorkspaceState({ tabs: [next, browserTabA], activeTabId: next.id })
+  assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
 })
 
 test('system-managed coding tabs are excluded from the add-tab menu', () => {
