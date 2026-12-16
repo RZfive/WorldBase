@@ -1029,11 +1029,16 @@ function cancelRenameConversation () {
                     :item="groupedItem"
                     variant="conversation"
                     compact
+                    :renaming="renamingConversationId === groupedItem.id"
+                    :rename-input="renamingConversationId === groupedItem.id ? conversationRenameInput : ''"
                     show-delete
                     show-pin
                     :delete-title="$t('common.delete')"
                     @click="emit('selectConversation', groupedItem.id)"
                     @contextmenu.prevent="openConversationMenu($event, groupedItem)"
+                    @update:rename-input="conversationRenameInput = $event"
+                    @commit-rename="commitRenameConversation(groupedItem.id)"
+                    @cancel-rename="cancelRenameConversation"
                     @delete="emit('deleteConversation', groupedItem.id)"
                     @pin="togglePinConversation(groupedItem.id)"
                   />

@@ -73,6 +73,14 @@ const groupIsMentioned = computed(() => props.variant === 'group' && (props.item
 const showForkBadge = computed(() => props.variant === 'conversation' && (props.item as ConversationSidebarItem).isFork === true && !props.renaming)
 const renameInputEl = ref<HTMLInputElement | null>(null)
 
+function handleRenameKeydown (event: KeyboardEvent): void {
+  if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.key === 'Enter') emit('commitRename')
+  else emit('cancelRename')
+}
+
 watch(
   () => props.renaming,
   async (renaming) => {
@@ -125,17 +133,17 @@ watch(
         <div :class="['conv-title-row', { 'conv-title-row-compact': isCompactConversation || variant === 'agent' }]">
           <div class="conv-title-stack">
             <UiInput as-child v-if="renaming && isCompactConversation"><input
-
               ref="renameInputEl"
               :value="renameInput"
+              :aria-label="$t('common.rename')"
               class="conv-title-rename-input"
               type="text"
               autofocus
               @input="emit('update:renameInput', ($event.target as HTMLInputElement).value)"
-              @keydown.enter.prevent="emit('commitRename')"
-              @keydown.escape.stop="emit('cancelRename')"
+              @keydown="handleRenameKeydown"
               @blur="emit('commitRename')"
               @click.stop
+              @contextmenu.stop
               @mousedown.stop
               @dragstart.stop.prevent
             ></UiInput>
@@ -194,7 +202,7 @@ watch(
         </span>
       </div>
     </div>
-    <UiButtonGroup v-if="showPin || showDelete" size="xs" class="conv-actions" :aria-label="$t('chatUi.conversations')">
+    <UiButtonGroup v-if="!renaming && (showPin || showDelete)" size="xs" class="conv-actions" :aria-label="$t('chatUi.conversations')">
       <UiButton variant="ghost" size="icon-sm"
         v-if="showPin"
         class="conv-pin"
