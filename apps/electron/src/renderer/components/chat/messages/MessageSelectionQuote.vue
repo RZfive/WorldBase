@@ -20,8 +20,9 @@ defineProps<{ quote: SentSelectionQuote }>()
 </template>
 
 <style scoped>
+@reference '../../../../tailwind.css';
 .message-selection-quote {
-  margin: 0;
+  @apply m-0;
   padding: .4em .75em;
   border-inline-start: 3px solid var(--ui-accent-ink);
   border-radius: 0 var(--ui-radius-xs) var(--ui-radius-xs) 0;

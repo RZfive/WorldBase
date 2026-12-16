@@ -158,8 +158,7 @@ watch([() => props.code, theme], async ([source, activeTheme], _, onCleanup) => 
 @reference '../../../../tailwind.css';
 
 .mermaid-diagram {
-  display: block;
-  width: 100%; min-width: 0;
+  @apply block w-full min-w-0;
   border: 1px solid color-mix(in srgb,var(--app-text-muted) 18%,transparent);
   border-radius: var(--ui-radius-panel);
   corner-shape: var(--ui-corner-shape, superellipse(1.5));

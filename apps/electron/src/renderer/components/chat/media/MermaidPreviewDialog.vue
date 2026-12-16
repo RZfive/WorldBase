@@ -158,7 +158,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.mermaid-preview { -webkit-app-region:no-drag; position:fixed; inset:0; z-index:1250; display:grid; place-items:center; padding:24px; background:rgb(0 0 0 / 36%); }
+@reference '../../../../tailwind.css';
+.mermaid-preview { @apply fixed inset-0 grid place-items-center; -webkit-app-region:no-drag; z-index:1250; padding:24px; background:rgb(0 0 0 / 36%); }
 .mermaid-preview .mermaid-preview-dialog.ui-dialog-surface[data-slot][data-state] {
   position:relative; width:min(1440px,calc(100vw - 48px)); height:min(960px,calc(100vh - 48px));
   overflow:hidden; border:1px solid var(--app-border); border-radius:var(--ui-radius-dialog);
