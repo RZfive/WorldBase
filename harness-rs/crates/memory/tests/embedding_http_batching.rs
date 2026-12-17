@@ -304,3 +304,56 @@ async fn twelve_memories_reach_an_active_index_through_the_real_http_adapter() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn privacy_masks_query_documents_and_prefixes_even_on_batch_retry() {
+    let server = Server::start(|payload| count_limited(payload, 1)).await;
+    let dir = std::env::temp_dir().join(format!("worldbase-privacy-{}", uuid::Uuid::new_v4()));
+    let store = Arc::new(Store::open(&dir.join("app.sqlite")).unwrap());
+    let queue = MemoryEmbeddingQueue::new(store.clone());
+    let provider = queue.provider_for(&MemoryEmbeddingRuntimeConfig {
+        provider_id: "test".into(),
+        base_url: server.url.clone(),
+        api_key: "test-key".into(),
+        model_id: "embed".into(),
+        dimensions: Some(2),
+        distance: None,
+        normalized: None,
+        query_prefix: Some("query prefix@example.com ".into()),
+        document_prefix: Some("document prefix@example.com ".into()),
+    });
+    store
+        .set_setting(worldbase_privacy::SETTING, &json!(true))
+        .unwrap();
+    provider.embed_query("me@example.com").await.unwrap();
+    provider
+        .embed_documents(&["phone 13800138000".into(), "password=hidden123".into()])
+        .await
+        .unwrap();
+    // A later query can repeat a credential without the original label.
+    provider.embed_query("lookup hidden123").await.unwrap();
+    store
+        .set_setting(worldbase_privacy::SETTING, &json!(false))
+        .unwrap();
+    provider.embed_query("me@example.com").await.unwrap();
+    assert_eq!(server.sizes(), vec![1, 2, 1, 1, 1, 1]);
+    let requests = server.requests.lock().unwrap();
+    for body in &requests[..5] {
+        let body = body.to_string();
+        assert!(!body.contains("@example.com"));
+        assert!(!body.contains("13800138000"));
+        assert!(!body.contains("hidden123"));
+    }
+    assert_eq!(
+        requests[4]["input"][0],
+        "query [REDACTED_email] lookup [REDACTED_password]"
+    );
+    assert_eq!(
+        requests[5]["input"][0],
+        "query prefix@example.com me@example.com"
+    );
+    drop(provider);
+    drop(queue);
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}

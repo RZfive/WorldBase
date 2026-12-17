@@ -4523,6 +4523,38 @@ export function setupIPC (): void {
     return { success: true }
   })
 
+  function privacyClient (event: IpcMainInvokeEvent) {
+    if (event.sender !== getMainWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error('Privacy settings are only available in the main window.')
+    }
+    return selectedRustProjectClient()
+  }
+
+  ipcMain.handle('settings:getPrivacyRedaction', async event => {
+    const client = await privacyClient(event)
+    return client.getPrivacyRedaction()
+  })
+
+  ipcMain.handle('settings:savePrivacyRedaction', async (event, enabled: boolean) => {
+    const client = await privacyClient(event)
+    await client.savePrivacyRedaction(enabled)
+  })
+
+  ipcMain.handle('settings:listPrivacyRedactions', async event => {
+    const client = await privacyClient(event)
+    return client.listPrivacyRedactions()
+  })
+
+  ipcMain.handle('settings:revealPrivacyRedaction', async (event, id: string) => {
+    const client = await privacyClient(event)
+    return client.revealPrivacyRedaction(id)
+  })
+
+  ipcMain.handle('settings:clearPrivacyRedactions', async event => {
+    const client = await privacyClient(event)
+    await client.clearPrivacyRedactions()
+  })
+
   ipcMain.handle('settings:getChatFontPreferences', async () => {
     return settingsStore!.getChatFontPreferences()
   })

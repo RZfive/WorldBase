@@ -270,10 +270,16 @@ void main() {
     expect(escalatedTools, isNot(contains('create_project')));
 
     // 6) 对话（mock provider 回显 → 流式事件）
+    const privacyKey = 'privacy.redactionEnabled';
+    final privacy = await call('settings.get', {'key': privacyKey});
+    expect(privacy['value'], isFalse);
+    expect(privacy['fields'], containsAll(['password', 'email']));
+    await call('settings.set', {'key': privacyKey, 'value': true});
+    const original = 'FFI 进程内对话 test@example.org password=sample-pass';
     final conv = await call('conversation.create', {'title': 'FFI E2E'});
     final send = await call('chat.send', {
       'conversationId': conv['id'],
-      'text': 'FFI 进程内对话',
+      'text': original,
     });
     final streamId = send['streamId'] as String;
     if (!doneStreams.contains(streamId)) {
@@ -287,6 +293,19 @@ void main() {
       contains('FFI 进程内对话'),
       reason: '流式增量应通过进程内 loopback 到达',
     );
+    expect(deltaText[streamId].toString(), contains(original));
+    final recent = await call('privacy.redactions.list', {});
+    expect(jsonEncode(recent), isNot(contains('sample-pass')));
+    final password = (recent['items'] as List).firstWhere(
+      (row) => row['field'] == 'password',
+    );
+    final reveal = await call('privacy.redactions.reveal', {
+      'id': password['id'],
+    });
+    expect(reveal['value'], 'sample-pass');
+    await call('privacy.redactions.clear', {});
+    expect((await call('privacy.redactions.list', {}))['items'], isEmpty);
+    await call('settings.set', {'key': privacyKey, 'value': false});
 
     // 7) 持久化落在 FFI 指定的数据目录
     final messages = await call('conversation.messages', {'id': conv['id']});
@@ -324,7 +343,7 @@ void main() {
       return branchMessages['messages'] as List;
     }
 
-    expect((await forkMessages()).last['content'], 'FFI 进程内对话');
+    expect((await forkMessages()).last['content'], original);
     expect(await forkMessages(editing: true), isEmpty);
     final unchanged = await call('conversation.messages', {'id': conv['id']});
     expect(unchanged['messages'], messages['messages']);

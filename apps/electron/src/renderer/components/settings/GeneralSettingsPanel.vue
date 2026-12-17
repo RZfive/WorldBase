@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
+import UiBadge from "../ui/badge/Badge.vue";
+import RecentRedactions from "./RecentRedactions.vue";
+import { usePageInteraction } from "../ui/page-interaction";
+import type { PrivacyRedaction } from "../../../shared/privacy-redaction";
 import UiSwitch from "../ui/switch/Switch.vue";
 import UiButton from "../ui/button/Button.vue";
 import UiInput from "../ui/input/Input.vue";
@@ -67,12 +71,13 @@ const sections: Array<{ id: GeneralSectionId; icon: string }> = [
   { id: "appearance", icon: "palette" },
   { id: "font", icon: "Aa" },
   { id: "language", icon: "globe" },
+  { id: "privacy", icon: "shield" },
   { id: "execution", icon: "bell" },
   { id: "transfer", icon: "refresh" },
 ];
 
 const FEEDBACK_DISPLAY_DURATION_MS = 2200;
-const { t } = useI18n();
+const { t, te } = useI18n();
 
 const themeOptions: ThemeOption[] = [
   {
@@ -119,6 +124,9 @@ const languageOptions: LanguageOption[] = [
 const activeSectionId = ref<GeneralSectionId>(props.section ?? "appearance");
 const themePreference = ref<ThemePreference>("system");
 const languagePreference = ref<LanguagePreference>("system");
+const pageInteractive = usePageInteraction();
+const redaction = ref<PrivacyRedaction | null>(null);
+const redactionBusy = ref(false);
 const executionPreferences = ref<AIExecutionPreferences>({
   notifyOnTaskComplete: true,
   enableAiLogging: false,
@@ -193,10 +201,21 @@ const effectiveThemeLabel = computed(() => systemTheme.value === "dark"
   ? t("settings.general.appearance.statusDark")
   : t("settings.general.appearance.statusLight"));
 
+const redactionFields = computed(() => {
+  if (!redaction.value?.enabled) return [];
+  return redaction.value.fields.map(field => {
+    const key = `settings.general.privacy.fields.${field}`;
+    return te(key) ? t(key) : field;
+  });
+});
+
 const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
   appearance: t(currentThemeOption.value.labelKey),
   font: `${currentFontFamilyLabel.value} · ${chatFontPreferences.value.fontSize}px`,
   language: t(currentLanguageOption.value.labelKey),
+  privacy: redaction.value
+    ? t(redaction.value.enabled ? "settings.general.privacy.summaryOn" : "settings.general.privacy.summaryOff")
+    : t(redactionBusy.value ? "common.loading" : "settings.general.privacy.unavailable"),
   execution: executionPreferences.value.notifyOnTaskComplete
     ? t("settings.general.execution.summaryOn")
     : t("settings.general.execution.summaryOff"),
@@ -471,6 +490,37 @@ async function selectLanguage(nextPreference: LanguagePreference) {
   }
 }
 
+async function loadPrivacyRedaction() {
+  if (redactionBusy.value) return;
+  redactionBusy.value = true;
+  try {
+    redaction.value = await window.electronAPI?.getPrivacyRedaction() ?? null;
+  } catch {
+    redaction.value = null;
+  } finally {
+    redactionBusy.value = false;
+  }
+}
+
+async function savePrivacyRedaction(enabled: boolean) {
+  const api = window.electronAPI;
+  if (!api || redactionBusy.value || !redaction.value || redaction.value.enabled === enabled) return;
+  redactionBusy.value = true;
+  feedback.value = "";
+  try {
+    await api.savePrivacyRedaction(enabled);
+    // Only display protection once the running harness confirms it.
+    redaction.value = await api.getPrivacyRedaction();
+    setFeedback(t(redaction.value.enabled === enabled ? "common.saved" : "settings.general.privacy.saveFailed"));
+  } catch {
+    // A lost acknowledgement can mean the write did reach the harness.
+    redaction.value = null;
+    setFeedback(t("settings.general.privacy.saveFailed"));
+  } finally {
+    redactionBusy.value = false;
+  }
+}
+
 async function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
   if (savingExecution.value) return;
 
@@ -567,6 +617,8 @@ async function importConfig() {
 
 onMounted(() => {
   void loadSettings();
+  void loadPrivacyRedaction();
+  window.addEventListener("focus", loadPrivacyRedaction);
   stopThemeWatcher = watchSystemThemeChange(() => {
     systemTheme.value = resolveThemePreference("system");
     if (themePreference.value === "system") {
@@ -579,6 +631,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   stopThemeWatcher?.();
+  window.removeEventListener("focus", loadPrivacyRedaction);
   window.removeEventListener("resize", handleFontReposition);
   window.removeEventListener("scroll", handleFontReposition, true);
 });
@@ -826,6 +879,42 @@ function handleFontReposition() {
       </div>
     </UiTabsContent>
 
+    <UiTabsContent value="privacy" class="gs-detail">
+      <div class="gs-detail-shell" :aria-busy="redactionBusy">
+        <section class="gs-control-card">
+          <div class="gs-control-copy">
+            <span class="gs-control-title">{{ $t("settings.general.privacy.title") }}</span>
+            <p class="gs-control-hint">{{ $t("settings.general.privacy.description") }}</p>
+            <p v-if="!redaction && !redactionBusy" class="gs-permission-status" role="alert">
+              {{ $t("settings.general.privacy.loadFailed") }}
+            </p>
+          </div>
+          <UiSwitch v-if="redaction"
+            :model-value="redaction.enabled"
+            :aria-label="$t('settings.general.privacy.title')"
+            :disabled="redactionBusy"
+            @update:model-value="savePrivacyRedaction"
+          />
+          <span v-else-if="redactionBusy" class="gs-control-hint" role="status">{{ $t("common.loading") }}</span>
+          <UiButton v-else variant="secondary" size="sm" @click="loadPrivacyRedaction">
+            {{ $t("common.retry") }}
+          </UiButton>
+        </section>
+        <div class="gs-note-card" aria-live="polite">
+          <template v-if="redactionFields.length">
+            <span class="gs-note-title">{{ $t("settings.general.privacy.fieldsTitle") }}</span>
+            <ul class="gs-redaction-fields">
+              <UiBadge v-for="field in redactionFields" :key="field" as="li" variant="secondary">{{ field }}</UiBadge>
+            </ul>
+          </template>
+          <p>{{ $t("settings.general.privacy.limits") }}</p>
+        </div>
+        <RecentRedactions
+          v-if="redaction?.enabled && !redactionBusy && activeSectionId === 'privacy' && pageInteractive"
+        />
+      </div>
+    </UiTabsContent>
+
     <UiTabsContent value="execution" class="gs-detail">
       <div class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.execution.description") }}</p>
@@ -997,7 +1086,7 @@ function handleFontReposition() {
 
 .gs-nav-list {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) minmax(max-content, 1fr) minmax(max-content, 1.5fr) minmax(0, 1.5fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) repeat(2, minmax(max-content, 1fr)) minmax(max-content, 1.5fr) minmax(0, 1.5fr);
   width: 100%;
   max-width: 980px;
   height: auto;
@@ -1284,6 +1373,14 @@ function handleFontReposition() {
 
 .gs-permission-status.granted {
   color: var(--ui-online-badge-text);
+}
+
+.gs-redaction-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
 }
 
 .gs-transfer-card {

@@ -530,14 +530,15 @@ impl Hub {
 
     /// 解析当前生效的 provider。
     pub fn provider(&self) -> anyhow::Result<std::sync::Arc<dyn worldbase_providers::Provider>> {
-        if let Some(p) = self.custom_provider.lock().unwrap().clone() {
-            return Ok(p);
-        }
-        if let Some(entry) = self.active_provider_entry() {
-            return worldbase_providers::create_provider_from_entry(&entry);
-        }
-        let cfg = self.provider_config();
-        worldbase_providers::create_provider(&cfg)
+        self.provider_for_agent(None)
+            .map(|(provider, _, _)| provider)
+    }
+
+    pub(crate) fn provider_from_entry(
+        &self,
+        entry: &worldbase_protocol::types::ProviderEntry,
+    ) -> Result<Arc<dyn worldbase_providers::Provider>> {
+        Ok(self.guard_provider(worldbase_providers::create_provider_from_entry(entry)?))
     }
 
     /// 按显式 provider/model 解析（客户端快速切换优先级最高）。
@@ -573,11 +574,7 @@ impl Hub {
                     }
                 }
                 let model = Some(entry.active_model.clone());
-                Ok((
-                    worldbase_providers::create_provider_from_entry(&entry)?,
-                    Some(entry),
-                    model,
-                ))
+                Ok((self.provider_from_entry(&entry)?, Some(entry), model))
             }
             None => {
                 let (p, entry, model) = self.provider_for_agent(None)?;
@@ -596,7 +593,11 @@ impl Hub {
         Option<String>,
     )> {
         if let Some(p) = self.custom_provider.lock().unwrap().clone() {
-            return Ok((p, None, agent.and_then(|a| a.model_id.clone())));
+            return Ok((
+                self.guard_provider(p),
+                None,
+                agent.and_then(|a| a.model_id.clone()),
+            ));
         }
         if let Some(agent) = agent {
             if let Some(pid) = agent
@@ -610,10 +611,10 @@ impl Hub {
         let entry = self.active_provider_entry();
         let model = entry.as_ref().map(|e| e.active_model.clone());
         let provider = match &entry {
-            Some(e) => worldbase_providers::create_provider_from_entry(e)?,
+            Some(e) => self.provider_from_entry(e)?,
             None => {
                 let cfg = self.provider_config();
-                worldbase_providers::create_provider(&cfg)?
+                self.guard_provider(worldbase_providers::create_provider(&cfg)?)
             }
         };
         Ok((provider, entry, model))

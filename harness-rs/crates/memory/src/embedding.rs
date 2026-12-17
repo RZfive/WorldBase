@@ -210,6 +210,7 @@ pub struct OpenAIEmbeddingProvider {
     pub normalized: bool,
     pub query_prefix: Option<String>,
     pub document_prefix: Option<String>,
+    privacy_store: Option<std::sync::Arc<super::Store>>,
     client: reqwest::Client,
 }
 
@@ -235,12 +236,18 @@ impl OpenAIEmbeddingProvider {
             normalized,
             query_prefix: query_prefix.map(str::to_string),
             document_prefix: document_prefix.map(str::to_string),
+            privacy_store: None,
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .expect("embedding HTTP client"),
         }
+    }
+
+    pub(crate) fn with_privacy_store(mut self, store: std::sync::Arc<super::Store>) -> Self {
+        self.privacy_store = Some(store);
+        self
     }
 
     async fn request_embeddings(&self, inputs: &[String]) -> Result<Vec<Vec<f32>>> {
@@ -285,11 +292,20 @@ impl OpenAIEmbeddingProvider {
         if url.is_empty() {
             return Err(anyhow!("embedding base url is empty"));
         }
+        // Both query and document prefixes are included here. Recheck for
+        // every batch, including a retry after the endpoint lowered its limit.
+        let mut body = json!({ "model": self.model_id, "input": inputs });
+        if let Some(store) = &self.privacy_store {
+            store.redact_outbound("embedding", |mask| {
+                mask.json(&mut body["input"]);
+                Ok(())
+            })?;
+        }
         let response = self
             .client
             .post(&url)
             .bearer_auth(&self.api_key)
-            .json(&json!({ "model": self.model_id, "input": inputs }))
+            .json(&body)
             .send()
             .await
             .context("embedding request failed")?;

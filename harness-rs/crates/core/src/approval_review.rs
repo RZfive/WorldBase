@@ -305,7 +305,10 @@ async fn decide(
             vec![LlmMessage::text(LlmRole::User, input.to_string())],
             vec![],
             256,
-            ChatOptions::default(),
+            ChatOptions {
+                require_unmodified_input: true,
+                ..Default::default()
+            },
         )
         .await
         .ok()?;

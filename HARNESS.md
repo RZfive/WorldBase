@@ -14,6 +14,7 @@ the-world/
 │   ├── crates/
 │   │   ├── protocol/              # JSON-RPC schema、capabilities、事件帧（camelCase 冻结）
 │   │   ├── providers/             # Anthropic / OpenAI(兼容端点) / Mock + SSE 解析
+│   │   ├── privacy/               # 模型请求脱敏、回复还原和本机命中记录
 │   │   ├── tools/                 # Agent 工具编排、跨端工具、Electron host 兼容层和能力过滤
 │   │   ├── core/                  # Hub、Agent loop、权限引擎、dispatcher
 │   │   ├── group/                 # 助手群聊、成员调度和历史协作协议
@@ -71,6 +72,16 @@ harness-rs/cli -- in-process -------------------> harness-rs/core
 - ✅ **文档 DTO 路径边界已收敛**：artifact 内部持久化保留 canonical source/render 路径，`doc.import/get/list/preview.ensure` 对外只返回 workspace 相对路径；workspace 外部文件只返回 basename。Electron 打开原文件与预览 host callback 仍使用内部路径。
 - ✅ **验证入口已统一**：`pnpm harness:check` 执行 Rust 格式、workspace 测试、Electron 类型检查和 Harness/Electron 回归；`pnpm test:flutter` 重建本机动态库并运行 Flutter 全量测试，作为独立的较慢跨端门禁。
 - ⏳ **后续发布验证**：cargokit/最终打包、Android/iOS 真机 UI 与生命周期、后台恢复和所有 ABI 仍待完成。Node Agent Loop 不再开发；Electron host tools 继续按平台适配器维护。
+
+## 模型请求脱敏
+
+桌面端从“通用设置 → 隐私”开启，手机端从“通用与关于 → 隐私”开启。开关默认关闭，每台设备单独保存。客户端用 `settings.get` 和 `settings.set` 读写布尔值 `privacy.redactionEnabled`。读取结果中的 `fields` 是当前引擎支持的类别。旧引擎缺少此字段时，界面不提供开关。
+
+开启后，Harness 会在准备每次模型请求时扫描文本副本，包括系统提示、对话历史、工具参数和结果、文档改写、绘图提示词、记忆向量输入和经 Harness 转发的音视频提示词。它按常见格式识别 API 密钥、私钥、令牌、密码、邮箱、中国大陆手机号和身份证号、银行卡号。传输所需的鉴权信息和协议标识保持原样。图片内容、外部命令行助手和直接调用的音视频服务不经过这层处理。规则可能漏识别或误识别，已发出的请求不会被撤回。
+
+本地输入和历史记录保留原文。远程图片地址里若识别出令牌等敏感信息，Harness 只发送脱敏后的文本，避免让供应商访问带有凭据的地址。回复正文中原样返回的占位符在本机还原，包括流式分段返回的内容。工具参数和链接目标不自动填入原值，以避免向外部地址发送敏感信息。如果脱敏会改变自动审批的依据，Harness 会改请用户确认。
+
+“最近脱敏”按来源、类型和原值合并记录，统计准备请求时的匹配次数，不代表供应商已收到请求。最近 50 条只保存在本机引擎内存中，单条原值超过 16 KiB 仍会脱敏，但不会出现在列表中。`privacy.redactions.list` 只返回遮盖后的预览及替换信息，用户点击查看时才通过 `privacy.redactions.reveal` 按 ID 读取一条原文。手动清空（`privacy.redactions.clear`）、关闭脱敏或重启引擎都会清除记录。
 
 ## Electron Harness 选择与迁移
 

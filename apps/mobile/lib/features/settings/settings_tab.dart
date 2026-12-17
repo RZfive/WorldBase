@@ -14,6 +14,7 @@ import '../chat/group_page.dart';
 import 'application_catalog_page.dart';
 import 'daily_suggestions_page.dart';
 import 'provider_editor.dart';
+import 'redaction_section.dart';
 
 export 'provider_editor.dart' show showProviderEditor;
 
@@ -312,14 +313,25 @@ class McpPage extends StatelessWidget {
 }
 
 /// 通用与关于子页。
-class AdvancedPage extends StatelessWidget {
+class AdvancedPage extends ConsumerWidget {
   const AdvancedPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final connection = ref.watch(connectionProvider);
     return SettingsSubPage(
       title: '通用与关于',
-      child: ListView(children: const [_AdvancedCard(), SizedBox(height: 14)]),
+      child: ListView(
+        children: [
+          RedactionSection(
+            key: ValueKey(connection),
+            client: HarnessClient.instance,
+          ),
+          const SizedBox(height: 12),
+          const _AdvancedCard(),
+          const SizedBox(height: 14),
+        ],
+      ),
     );
   }
 }

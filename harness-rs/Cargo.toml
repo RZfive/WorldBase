@@ -2,6 +2,7 @@
 members = [
     "crates/protocol",
     "crates/providers",
+    "crates/privacy",
     "crates/tools",
     "crates/core",
     "crates/cli",

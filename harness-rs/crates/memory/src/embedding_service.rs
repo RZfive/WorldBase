@@ -83,17 +83,20 @@ impl MemoryEmbeddingQueue {
         if std::env::var("WORLDBASE_FAKE_EMBEDDING").ok().as_deref() == Some("1") {
             return Arc::new(FakeEmbeddingProvider::new(config.dimensions.unwrap_or(64)));
         }
-        Arc::new(OpenAIEmbeddingProvider::new(
-            &config.provider_id,
-            &config.base_url,
-            &config.api_key,
-            &config.model_id,
-            config.dimensions,
-            config.distance.as_deref(),
-            config.normalized.unwrap_or(false),
-            config.query_prefix.as_deref(),
-            config.document_prefix.as_deref(),
-        ))
+        Arc::new(
+            OpenAIEmbeddingProvider::new(
+                &config.provider_id,
+                &config.base_url,
+                &config.api_key,
+                &config.model_id,
+                config.dimensions,
+                config.distance.as_deref(),
+                config.normalized.unwrap_or(false),
+                config.query_prefix.as_deref(),
+                config.document_prefix.as_deref(),
+            )
+            .with_privacy_store(self.store.clone()),
+        )
     }
 
     pub async fn drain_once(&self) -> usize {

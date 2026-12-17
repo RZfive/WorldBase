@@ -9898,6 +9898,7 @@ async fn run_chat_inner(
                     tools_meta.clone(),
                     token_budget.actual_max_output_tokens as u32,
                     ChatOptions {
+                        require_unmodified_input: false,
                         session_id: Some(conversation_id.clone()),
                         temperature: context
                             .temperature

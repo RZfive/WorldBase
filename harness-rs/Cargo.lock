@@ -2986,6 +2986,7 @@ dependencies = [
  "worldbase-mcp-client",
  "worldbase-memory",
  "worldbase-online-groups",
+ "worldbase-privacy",
  "worldbase-project-runtime",
  "worldbase-protocol",
  "worldbase-providers",
@@ -3154,6 +3155,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "worldbase-privacy",
  "worldbase-protocol",
 ]
 
@@ -3197,6 +3199,16 @@ dependencies = [
  "tracing",
  "uuid",
  "worldbase-lan",
+]
+
+[[package]]
+name = "worldbase-privacy"
+version = "1.7.20"
+dependencies = [
+ "aho-corasick",
+ "regex",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

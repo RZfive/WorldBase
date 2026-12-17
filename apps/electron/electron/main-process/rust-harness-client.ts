@@ -17,10 +17,12 @@ import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
 import type { ImageStudioGenerateRequest, ImageStudioTask } from '../../src/shared/image-studio-types.js'
+import type { PrivacyRedaction, RecentRedaction } from '../../src/shared/privacy-redaction.js'
 import type { ActiveSurfaceContext } from '../../src/main/ai-harness/types.js'
 import type { ToolDefinition } from '../../src/main/ai-harness/contracts.js'
 
 const moduleRequire = createRequire(import.meta.url)
+const REDACTION_KEY = 'privacy.redactionEnabled'
 const SESSION_HOST_REQUESTS = new Set([
   'ask_user', 'page_automation', 'open_project_app', 'open_workspace_tab',
   'manage_workspace_tabs', 'document.draftStaged'
@@ -1290,6 +1292,43 @@ export class RustHarnessClient {
   async syncProviders (): Promise<void> {
     await this.start()
     await this.syncSettings()
+  }
+
+  // Keep a single copy in the harness store, including across process restarts.
+  // Older binaries accept arbitrary settings keys but cannot report any fields.
+  async getPrivacyRedaction (): Promise<PrivacyRedaction> {
+    const result = await this.call<{ value?: unknown; fields?: unknown }>('settings.get', { key: REDACTION_KEY })
+    if (typeof result?.value !== 'boolean' || !Array.isArray(result.fields) || !result.fields.length ||
+        !result.fields.every(field => typeof field === 'string' && field.trim())) {
+      throw new Error('The Rust harness did not report its redaction rules.')
+    }
+    return { enabled: result.value, fields: result.fields }
+  }
+
+  async savePrivacyRedaction (enabled: boolean): Promise<void> {
+    if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean redaction setting.')
+    const result = await this.call<{ ok?: boolean }>('settings.set', { key: REDACTION_KEY, value: enabled })
+    if (result?.ok !== true) throw new Error('The Rust harness did not confirm the redaction setting.')
+  }
+
+  async listPrivacyRedactions (): Promise<RecentRedaction[]> {
+    const result = await this.call<{ items?: RecentRedaction[] }>('privacy.redactions.list', {})
+    if (!Array.isArray(result?.items)) throw new Error('Invalid redaction history.')
+    // Never forward an extra property (in particular, a raw value) to the list.
+    return result.items.map(({ id, field, preview, replacement, source, updatedAt, count }) =>
+      ({ id, field, preview, replacement, source, updatedAt, count }))
+  }
+
+  async revealPrivacyRedaction (id: string): Promise<string> {
+    if (typeof id !== 'string' || !id.trim()) throw new TypeError('Expected a redaction ID.')
+    const result = await this.call<{ value?: string }>('privacy.redactions.reveal', { id })
+    if (typeof result?.value !== 'string') throw new Error('Original value unavailable.')
+    return result.value
+  }
+
+  async clearPrivacyRedactions (): Promise<void> {
+    const result = await this.call<{ ok?: boolean }>('privacy.redactions.clear', {})
+    if (result?.ok !== true) throw new Error('Unable to clear redaction history.')
   }
 
   /** Apply Electron's durable MCP catalog without creating a TS MCP client. */

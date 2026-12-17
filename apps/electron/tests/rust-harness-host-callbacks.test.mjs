@@ -38,6 +38,91 @@ import { createHostCapabilityRegistry } from '../src/main/ai-harness/host-capabi
 
 const SESSION_ID = 'rust-host-test-session'
 
+test('privacy setting survives a native harness restart', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS,
+  timeout: 30_000
+}, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-privacy-'))
+  const options = { workspace: root, dataDir: root, onEvent () {} }
+  const client = new RustHarnessClient(options)
+  const reopened = new RustHarnessClient(options)
+  t.after(async () => {
+    client.dispose()
+    reopened.dispose()
+    await fs.rm(root, { recursive: true, force: true })
+  })
+  const initial = await client.getPrivacyRedaction()
+  assert.equal(initial.enabled, false)
+  assert.deepEqual(initial.fields, ['apiKey', 'privateKey', 'token', 'password', 'email', 'phone', 'idCard', 'bankCard'])
+  await client.savePrivacyRedaction(true)
+  await client.call('settings.set', { key: 'provider', value: { kind: 'mock', model: 'echo' } })
+  const prompt = 'me@example.org password=test-password'
+  let reply = ''
+  await new Promise((resolve, reject) => {
+    client.chatStream('privacy-stream', 'privacy-chat', prompt, {}, frame => {
+      if (frame.kind === 'delta') reply += frame.text
+      if (frame.kind === 'error') reject(new Error(frame.message))
+      if (frame.kind === 'done') resolve()
+    }).catch(reject)
+  })
+  assert.ok(reply.includes(prompt))
+  const recent = await client.listPrivacyRedactions()
+  assert.ok(!JSON.stringify(recent).includes('test-password'))
+  const hit = recent.find(row => row.field === 'password')
+  assert.ok(hit)
+  assert.equal(await client.revealPrivacyRedaction(hit.id), 'test-password')
+  client.dispose()
+  assert.deepEqual(await reopened.getPrivacyRedaction(), { ...initial, enabled: true })
+  assert.deepEqual(await reopened.listPrivacyRedactions(), [])
+  await assert.rejects(reopened.revealPrivacyRedaction(hit.id))
+  await reopened.savePrivacyRedaction(false)
+  assert.deepEqual(await reopened.getPrivacyRedaction(), initial)
+})
+
+test('privacy uses the Rust setting directly and rejects unconfirmed or legacy responses', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {} })
+  const key = 'privacy.redactionEnabled'
+  let value = false
+  client.call = async (method, params) => {
+    if (method === 'settings.get') {
+      assert.deepEqual(params, { key })
+      return { key, value, fields: ['email', 'token'] }
+    }
+    assert.equal(method, 'settings.set')
+    assert.deepEqual(params, { key, value: !value })
+    value = params.value
+    return { ok: true }
+  }
+  for (const enabled of [true, false]) {
+    await client.savePrivacyRedaction(enabled)
+    assert.deepEqual(await client.getPrivacyRedaction(), { enabled, fields: ['email', 'token'] })
+  }
+  await assert.rejects(client.savePrivacyRedaction('false'), TypeError)
+  client.call = async () => ({ key, value: true })
+  await assert.rejects(client.getPrivacyRedaction(), /redaction rules/)
+  await assert.rejects(client.savePrivacyRedaction(true), /did not confirm/)
+})
+
+test('redaction history keeps originals out of the list and reveals only the requested ID', async () => {
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: os.tmpdir(), onEvent: () => {} })
+  const item = { id: 'r1', source: 'chat', field: 'email', preview: 'e•••@•••', replacement: '[masked]', count: 2, updatedAt: '2026-12-01T12:00:00Z' }
+  const value = 'example@example.test'
+  const calls = []
+  client.call = async (method, params) => {
+    calls.push([method, params])
+    if (method === 'privacy.redactions.list') return { items: [{ ...item, value }] }
+    if (method === 'privacy.redactions.reveal') return { value }
+    return { ok: true }
+  }
+  assert.deepEqual(await client.listPrivacyRedactions(), [item])
+  await assert.rejects(client.revealPrivacyRedaction(''), TypeError)
+  assert.equal(await client.revealPrivacyRedaction('r1'), value)
+  await client.clearPrivacyRedactions()
+  assert.deepEqual(calls, [
+    ['privacy.redactions.list', {}], ['privacy.redactions.reveal', { id: 'r1' }], ['privacy.redactions.clear', {}]
+  ])
+})
+
 test('Rust ask_user host contract preserves one bundled 1-4 question request', () => {
   const questions = normalizeRustAskUserQuestions({
     questions: [

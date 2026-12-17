@@ -268,7 +268,15 @@ impl Tool for MediaGenerationTool {
     }
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
-        let payload = self.payload(input)?;
+        let mut payload = self.payload(input)?;
+        services.store.redact_outbound("media", |mask| {
+            for key in ["prompt", "title"] {
+                if let Some(Value::String(text)) = payload.get_mut(key) {
+                    mask.mask(text);
+                }
+            }
+            Ok(())
+        })?;
         let stream_id = services.current_stream.lock().unwrap().clone();
         let timeout = match self {
             Self::Video => Duration::from_secs(60),

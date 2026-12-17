@@ -164,6 +164,9 @@ pub struct LlmTool {
 /// from leaking into another conversation.
 #[derive(Debug, Clone, Default)]
 pub struct ChatOptions {
+    /// A permission review is only valid against the complete original action.
+    /// If privacy filtering would change that evidence, require a human decision.
+    pub require_unmodified_input: bool,
     /// Stable conversation identity for provider routing; stays the same
     /// across turns, tool continuations and retries. Independent helper
     /// requests leave this unset so a relay can give each its own route.

@@ -157,6 +157,19 @@ pub async fn dispatch(
 
         SETTINGS_GET => settings_get(hub, params),
         SETTINGS_SET => settings_set(hub, params),
+        REDACTIONS_LIST => Ok(json!({ "items": hub.store.recent_redactions() })),
+        REDACTIONS_REVEAL => {
+            let id = required_string_param(&params, &["id"], "id")?;
+            let value = hub
+                .store
+                .reveal_redaction(id)
+                .ok_or_else(|| params_err("redaction no longer available"))?;
+            Ok(json!({ "value": value }))
+        }
+        REDACTIONS_CLEAR => {
+            hub.store.clear_redactions();
+            Ok(json!({ "ok": true }))
+        }
         PERMISSIONS_COMPUTER_USE => Ok(worldbase_tools::computer_use::permission_status()),
 
         MEMORY_SEARCH => memory_search(hub, params),
@@ -1903,6 +1916,12 @@ fn application_host_state_changed(hub: &Arc<Hub>, params: Value) -> Result<Value
 
 fn settings_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let key = required_string_param(&params, &["key"], "key")?;
+    if key == worldbase_privacy::SETTING {
+        return Ok(json!({
+            "key": key, "value": hub.store.redaction_enabled().map_err(internal)?,
+            "fields": worldbase_privacy::FIELDS,
+        }));
+    }
     let value = hub.store.get_setting(key).map_err(internal)?;
     Ok(json!({ "key": key, "value": value }))
 }
@@ -1910,6 +1929,9 @@ fn settings_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
 fn settings_set(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let key = required_string_param(&params, &["key"], "key")?;
     let value = params.get("value").cloned().unwrap_or(Value::Null);
+    if key == worldbase_privacy::SETTING && !value.is_boolean() {
+        return Err(params_err("privacy.redactionEnabled must be a boolean"));
+    }
     hub.store.set_setting(key, &value).map_err(internal)?;
     Ok(json!({ "ok": true }))
 }
@@ -5800,7 +5822,7 @@ async fn studio_prompt_optimize(hub: &Arc<Hub>, params: Value) -> Result<Value, 
     let requested_model = optional_string_value(&params, &["model"])?;
     let entry = prompt_optimization_provider(hub, provider_id, requested_model)
         .map_err(|error| params_err(error.to_string()))?;
-    let provider = worldbase_providers::create_provider_from_entry(&entry).map_err(internal)?;
+    let provider = hub.provider_from_entry(&entry).map_err(internal)?;
     let system = if is_negative {
         "你是一个专业的AI绘画提示词优化专家。用户会给你一段负向提示词（negative prompt），请优化它使其更加专业、精确、有效。负向提示词用于描述不希望在图片中出现的元素。请直接返回优化后的负向提示词文本，不要添加任何解释或前缀。保持与用户输入相同的语言。"
     } else {

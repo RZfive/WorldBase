@@ -35,6 +35,7 @@ test('search understands tasks, words from either locale, and deep links into ge
     调大字体: 'general-font', 'font size': 'general-font', 字太小: 'general-font', 切换语言: 'general-language',
     我想画图: 'providers', 图生视频: 'providers', 'ai model': 'providers', 如何切换到深色模式: 'general-appearance',
     屏幕录制: 'general-execution', 关闭通知: 'general-execution', 'Dark mode': 'general-appearance',
+    脱敏: 'general-privacy', 隐私保护: 'general-privacy', redaction: 'general-privacy', Privacy: 'general-privacy',
     导出配置: 'general-transfer', '  ＭＣＰ  ': 'mcp', 'new message unknown': undefined,
   })) {
     for (const t of [zh, en]) assert.equal(searchSettings(query, t)[0]?.key, target, query)

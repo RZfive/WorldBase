@@ -128,7 +128,7 @@ pub(crate) async fn rewrite(hub: &Hub, params: Value) -> Result<Value, ErrorObje
         return Ok(json!({ "error": "provider" }));
     };
     entry.active_model = request.model.clone();
-    let Ok(provider) = worldbase_providers::create_provider_from_entry(&entry) else {
+    let Ok(provider) = hub.provider_from_entry(&entry) else {
         return Ok(json!({ "error": "provider" }));
     };
     // Provider errors may echo the original request. Return only fixed reason codes.

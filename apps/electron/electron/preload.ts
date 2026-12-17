@@ -2,6 +2,7 @@ import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
 import type { LocalFileAction, LocalFileRequest, LocalFileResult } from '../src/shared/local-file-link.js'
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
+import type { PrivacyRedaction, RecentRedaction } from '../src/shared/privacy-redaction.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { stageChatAttachment, type UploadedAttachmentResult } from '../src/shared/chat-attachments.js'
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../src/shared/computer-use-permissions.js'
@@ -861,6 +862,11 @@ export interface ElectronAPI {
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => Promise<{ success: boolean }>
+  getPrivacyRedaction: () => Promise<PrivacyRedaction>
+  savePrivacyRedaction: (enabled: boolean) => Promise<void>
+  listPrivacyRedactions: () => Promise<RecentRedaction[]>
+  revealPrivacyRedaction: (id: string) => Promise<string>
+  clearPrivacyRedactions: () => Promise<void>
   getChatFontPreferences: () => Promise<ChatFontPreferences>
   saveChatFontPreferences: (preferences: ChatFontPreferences) => Promise<{ success: boolean }>
   getMcpServers: () => Promise<MCPServerConfig[]>
@@ -1360,6 +1366,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveLocalePreference: (preference: LanguagePreference) => ipcRenderer.invoke('settings:saveLanguagePreference', preference),
   getAIExecutionPreferences: () => ipcRenderer.invoke('settings:getAIExecutionPreferences'),
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => ipcRenderer.invoke('settings:saveAIExecutionPreferences', preferences),
+  getPrivacyRedaction: () => ipcRenderer.invoke('settings:getPrivacyRedaction'),
+  savePrivacyRedaction: (enabled: boolean) => ipcRenderer.invoke('settings:savePrivacyRedaction', enabled),
+  listPrivacyRedactions: () => ipcRenderer.invoke('settings:listPrivacyRedactions'),
+  revealPrivacyRedaction: (id: string) => ipcRenderer.invoke('settings:revealPrivacyRedaction', id),
+  clearPrivacyRedactions: () => ipcRenderer.invoke('settings:clearPrivacyRedactions'),
   getChatFontPreferences: () => ipcRenderer.invoke('settings:getChatFontPreferences'),
   saveChatFontPreferences: (preferences: ChatFontPreferences) => ipcRenderer.invoke('settings:saveChatFontPreferences', preferences),
   getMcpServers: () => ipcRenderer.invoke('settings:getMcpServers'),

@@ -7,6 +7,14 @@ import BusinessFixture from "./BusinessFixture.vue";
 import type { ComputerUsePermissionStatus, ComputerUsePermissionTarget } from '../../src/shared/computer-use-permissions';
 import type { LocalCliRunOptions, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types';
 const writes: unknown[] = [];
+let redactionEnabled = false;
+let redactions = [
+  { id: 'r1', field: 'email', preview: 'a•••@•••', replacement: '[WB_email_30a061371cc471ff_0]', source: 'chat', count: 3 },
+  { id: 'r2', field: 'phone', preview: '••••1234', replacement: '[WB_phone_30a061371cc471ff_1]', source: 'chat', count: 1 },
+  { id: 'r3', field: 'apiKey', preview: '••••4f9c', replacement: '[REDACTED_apiKey]', source: 'embedding', count: 2 },
+  { id: 'r4', field: 'password', preview: '••••', replacement: '[REDACTED_password]', source: 'image', count: 1 },
+  { id: 'r5', field: 'token', preview: '••••5b6c', replacement: '[REDACTED_token]', source: 'media', count: 1 },
+].map((item, index) => ({ ...item, updatedAt: new Date(Date.now() - index * 70000).toISOString() }));
 const shellProjects = [{ id: 'switchwan', name: 'SwitchWAN' }, { id: 'unavailable', name: 'Unavailable' }];
 const projectChats = shellProjects.map(({ id, name }) => ({
   id: 'chat-' + id, projectId: id, title: name + ' 会话', updatedAt: '2026-12-15T10:00:00Z',
@@ -85,6 +93,17 @@ Object.assign(window, {
     saveAIExecutionPreferences: async (value: unknown) => {
       writes.push(value);
     },
+    getPrivacyRedaction: async () => ({
+      enabled: redactionEnabled,
+      fields: ['apiKey', 'privateKey', 'token', 'password', 'email', 'phone', 'idCard', 'bankCard'],
+    }),
+    savePrivacyRedaction: async (enabled: boolean) => { redactionEnabled = enabled; },
+    listPrivacyRedactions: async () => redactions,
+    revealPrivacyRedaction: async (id: string) => {
+      if (id !== 'r1') throw new Error('Unexpected reveal')
+      return 'alice@example.test'
+    },
+    clearPrivacyRedactions: async () => { redactions = []; },
     getComputerUsePermissions: async () => computerPermissionStatus(),
     refreshComputerUsePermissions: async () => {
       computerAccess.checks++;

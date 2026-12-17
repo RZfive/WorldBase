@@ -70,9 +70,20 @@ impl StudioService {
         let (entry, model) = resolve_studio_image_target(hub, params)?;
         let is_edit = params.mode.trim().eq_ignore_ascii_case("edit");
         let (input_image_b64, input_images) = studio_edit_inputs(params, is_edit)?;
+        // Keep the original prompts in the local gallery, including when
+        // the adapter sends a multipart edit instead of a JSON generation.
+        let mut prompt = params.prompt.clone();
+        let mut negative_prompt = params.negative_prompt.clone();
+        hub.store.redact_outbound("image", |mask| {
+            mask.mask(&mut prompt);
+            if let Some(negative) = &mut negative_prompt {
+                mask.mask(negative);
+            }
+            Ok(())
+        })?;
         let image_params = ImageParams {
-            prompt: &params.prompt,
-            negative_prompt: params.negative_prompt.as_deref(),
+            prompt: &prompt,
+            negative_prompt: negative_prompt.as_deref(),
             aspect: params.aspect.as_deref(),
             size: params.size.as_deref(),
             resolution: params.resolution.as_deref(),

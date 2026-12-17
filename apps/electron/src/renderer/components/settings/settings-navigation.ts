@@ -62,6 +62,7 @@ const generalSections = [
   { id: 'appearance', icon: 'palette', terms: '外观 显示设置 换主题 颜色 浅色 深色模式 暗色模式 夜间模式 亮色 护眼 appearance theme dark light mode' },
   { id: 'font', icon: 'pencil', terms: '聊天字体 换字体 字号 字太小 字太大 字体大小 font size text' },
   { id: 'language', icon: 'globe', terms: '语言 中文 英文 英语 language english chinese locale' },
+  { id: 'privacy', icon: 'shield', terms: '隐私保护 敏感信息 自动脱敏 脱敏开关 脱敏模式 脱敏字段 数据脱敏 最近脱敏 脱敏记录 脱敏历史 privacy recent redactions automatic masking sensitive data pii' },
   { id: 'execution', icon: 'bell', terms: '执行 通知 权限 任务完成提醒 授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
   { id: 'transfer', icon: 'arrow-up-from-line', terms: '配置迁移 导入配置 导出配置 加密 备份 transfer import export backup' }
 ] as const

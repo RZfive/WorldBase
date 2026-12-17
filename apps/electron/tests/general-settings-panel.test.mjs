@@ -12,6 +12,7 @@ register('data:text/javascript,' + encodeURIComponent(`
   }
 `))
 const GeneralSettingsPanel = await loadSetupComponent(new URL('../src/renderer/components/settings/GeneralSettingsPanel.vue', import.meta.url))
+const RecentRedactions = await loadSetupComponent(new URL('../src/renderer/components/settings/RecentRedactions.vue', import.meta.url))
 const copy = messages['zh-CN'].settings.general
 
 async function mountGeneral (t, api = {}, props = {}) {
@@ -23,6 +24,7 @@ async function mountGeneral (t, api = {}, props = {}) {
     getLocalePreference: async () => 'en-US',
     getChatFontPreferences: async () => ({ fontFamily: 'PingFang SC', fontSize: 17 }),
     getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: false }),
+    getPrivacyRedaction: async () => ({ enabled: false, fields: ['email'] }),
     ...api,
   }
   const mounted = fixture.mount(GeneralSettingsPanel, props)
@@ -57,6 +59,107 @@ test('general settings shows live values without opening or changing the individ
   await state.saveTaskNotificationPreference(true)
   assert.equal(writes.length, 1)
   assert.equal(state.sectionSummaries.execution, copy.execution.summaryOn)
+})
+
+test('privacy shows the fields reported by the harness only after redaction is confirmed', async t => {
+  let enabled = false
+  const fields = ['apiKey', 'privateKey', 'token', 'password', 'email', 'phone', 'idCard', 'bankCard']
+  const savePrivacyRedaction = t.mock.fn(async value => { enabled = value })
+  const { state } = await mountGeneral(t, {
+    getPrivacyRedaction: async () => ({ enabled, fields }),
+    savePrivacyRedaction,
+  }, { section: 'privacy' })
+  assert.equal(state.sectionSummaries.privacy, copy.privacy.summaryOff)
+  assert.deepEqual(state.redactionFields, [])
+  const pending = state.savePrivacyRedaction(true)
+  assert.equal(state.redactionBusy, true)
+  assert.deepEqual(state.redactionFields, [])
+  await state.savePrivacyRedaction(true)
+  await pending
+  assert.equal(savePrivacyRedaction.mock.callCount(), 1)
+  assert.equal(state.sectionSummaries.privacy, copy.privacy.summaryOn)
+  assert.deepEqual(state.redactionFields, fields.map(field => copy.privacy.fields[field]))
+  for (const locale of Object.values(messages)) {
+    for (const field of fields) assert.ok(locale.settings.general.privacy.fields[field])
+  }
+  await state.savePrivacyRedaction(false)
+  assert.equal(enabled, false)
+  assert.deepEqual(state.redactionFields, [])
+})
+
+test('an unavailable harness or failed write never leaves the privacy summary claiming protection', async t => {
+  let available = false
+  const savePrivacyRedaction = t.mock.fn(async () => { throw new Error('timeout') })
+  const { state } = await mountGeneral(t, {
+    getPrivacyRedaction: async () => {
+      if (!available) throw new Error('offline')
+      return { enabled: true, fields: ['email'] }
+    },
+    savePrivacyRedaction,
+  }, { section: 'privacy' })
+  await state.savePrivacyRedaction(true)
+  assert.equal(savePrivacyRedaction.mock.callCount(), 0)
+  assert.equal(state.sectionSummaries.privacy, copy.privacy.unavailable)
+  available = true
+  await state.loadPrivacyRedaction()
+  assert.deepEqual(state.redactionFields, [copy.privacy.fields.email])
+  await state.savePrivacyRedaction(false)
+  assert.equal(state.feedback, copy.privacy.saveFailed)
+  assert.equal(state.sectionSummaries.privacy, copy.privacy.unavailable)
+  assert.deepEqual(state.redactionFields, [])
+})
+
+test('recent redactions reveal one item at a time and forget the original on blur, refresh or clear', async t => {
+  const fixture = rendererFixture(t)
+  const reveal = t.mock.fn(async id => 'private-' + id)
+  const clear = t.mock.fn()
+  fixture.window.electronAPI = {
+    listPrivacyRedactions: async () => Array.from({ length: 5 }, (_, i) => ({ id: String(i) })),
+    revealPrivacyRedaction: reveal,
+    clearPrivacyRedactions: clear
+  }
+  const { state } = fixture.mount(RecentRedactions)
+  await flush()
+  assert.equal(state.visibleItems.length, 4)
+  assert.equal(reveal.mock.callCount(), 0)
+  await state.toggleOriginal('1')
+  assert.deepEqual(state.original, { id: '1', value: 'private-1' })
+  await state.toggleOriginal('0')
+  assert.deepEqual(state.original, { id: '0', value: 'private-0' })
+  fixture.window.dispatchEvent({ type: 'blur' })
+  assert.equal(state.original, null)
+  await state.toggleOriginal('0')
+  await state.updateList()
+  assert.equal(state.original, null)
+  await state.toggleOriginal('1')
+  await state.updateList(true)
+  assert.equal(state.original, null)
+  assert.deepEqual(state.items, [])
+  assert.equal(clear.mock.callCount(), 1)
+})
+
+test('delayed reveals cannot resurface after hiding, refreshing, leaving the page or losing focus', async t => {
+  const fixture = rendererFixture(t)
+  let finish
+  fixture.window.electronAPI = {
+    listPrivacyRedactions: async () => [{ id: 'r1' }],
+    revealPrivacyRedaction: () => new Promise(resolve => { finish = resolve })
+  }
+  const { state, app } = fixture.mount(RecentRedactions)
+  await flush()
+  for (const leave of [
+    () => state.toggleOriginal('r1'),
+    () => state.updateList(),
+    () => fixture.window.dispatchEvent({ type: 'blur' }),
+    () => fixture.document.dispatchEvent({ type: 'visibilitychange' }),
+    () => app.unmount()
+  ]) {
+    const pending = state.toggleOriginal('r1')
+    await leave()
+    finish('private')
+    await pending
+    assert.equal(state.original, null)
+  }
 })
 
 test('a failed font size change restores both the chat preview and its settings summary', async t => {

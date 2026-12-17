@@ -1,0 +1,589 @@
+//! Local, request-scoped substitution for text sent to model providers.
+//! Only the in-memory, per-store history retains recent values. Never log them.
+
+pub mod history;
+
+use aho_corasick::{AhoCorasick, MatchKind};
+
+use regex::{Captures, Regex};
+use serde_json::Value;
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
+
+pub const SETTING: &str = "privacy.redactionEnabled";
+pub const FIELDS: &[&str] = &[
+    "apiKey",
+    "privateKey",
+    "token",
+    "password",
+    "email",
+    "phone",
+    "idCard",
+    "bankCard",
+];
+
+// Match common environment names, HTTP headers and JSON/form keys. Reuse the
+// same names for credentials supplied as structured tool arguments.
+const SECRET_NAME: &str = r"(?ix:
+    (?: (?-u:\b) (?:[a-z0-9]+[_-])* )?
+    (?:
+       (?P<apiKey>api[\x20_-]?key|access[_-]?key(?:[_-]?id)?|(?:client[_-]?)?secret(?:[_-]?(?:access[_-]?)?key)?|密钥)
+      |(?P<privateKey>private[_-]?key|私钥)
+      |(?P<token>authorization|(?:access|refresh|auth|id)?[_-]?token|令牌)
+      |(?P<password>pass(?:word|wd|phrase)|pwd|密码|口令)
+    )
+)";
+const PEM: &str = r"(?s-x:-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z))";
+
+static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^{SECRET_NAME}$")).unwrap());
+
+// A single pass over the original input prevents nested substitutions, e.g.
+// when a PEM block is assigned to PRIVATE_KEY or a token resembles a card.
+static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    let assigned = format!(
+        r#"(?x)
+        (?:
+          {SECRET_NAME}["']?[\x20\t]*(?:[:=：]|是|为)[\x20\t]*
+          | --(?i:(?P<flag_password>password|passphrase)|(?P<flag_key>api-key)|token|access-token)[\x20\t]+
+        )
+        (?i:(?:bearer|basic)[\x20\t]+)?
+        (?:
+          ["']?(?P<key_block>{PEM})
+          | "(?P<double>(?:\\.|[^"\\\r\n])+)(?:"|\z)
+          | '(?P<single>[^'\r\n]+)(?:'|\z)
+          | (?P<bare>[^\s"'&,，;；。}}]+)
+        )"#
+    );
+    let standalone = r"(?x)
+        [a-zA-Z][a-zA-Z0-9+.-]*://[^:/@\s]+:(?P<url_password>[^/@\s]+)@
+      | (?P<email>[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})
+      | (?-u:\b)(?P<key>sk-[a-zA-Z0-9_-]{8,}|AIza[a-zA-Z0-9_-]{30,}|(?:AKIA|ASIA)[A-Z0-9]{16})
+      | (?-u:\b)(?P<access>(?:gh[pousr]_|github_pat_|xox[baprs]-)[a-zA-Z0-9_-]{8,}|eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+)
+      | (?-u:\b)(?i:bearer)[\x20\t]+(?P<bearer>[a-zA-Z0-9+/=_.~-]+)
+      | (?P<idCard>[1-9][0-9]{5}(?:18|19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx])
+      | (?P<phone>(?:\+?86[\x20-]?)?1[3-9][0-9][\x20-]?[0-9]{4}[\x20-]?[0-9]{4})
+      | (?P<bankCard>[3-6][0-9]{14,18}|[3-6][0-9]{3}(?:[\x20-][0-9]{4}){3}(?:[\x20-][0-9]{3}(?-u:\b))?)
+    ";
+    Regex::new(&format!("(?P<pem>{PEM})|{assigned}|{standalone}")).unwrap()
+});
+
+fn kind(c: &Captures<'_>) -> &'static str {
+    if c.name("pem").is_some() {
+        return "privateKey";
+    }
+    if c.name("url_password").is_some() || c.name("flag_password").is_some() {
+        return "password";
+    }
+    if c.name("key").is_some() || c.name("flag_key").is_some() {
+        return "apiKey";
+    }
+    FIELDS
+        .iter()
+        .copied()
+        .find(|field| c.name(field).is_some())
+        .unwrap_or("token")
+}
+
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[WB_[a-zA-Z]+_[0-9a-f]{16}_[0-9]+\]|\[REDACTED_[a-zA-Z]+\]").unwrap()
+});
+
+struct Alias {
+    field: String,
+    tag: String,
+    order: usize,
+}
+
+#[derive(Default)]
+pub struct Redactor {
+    substitutions: usize,
+    nonce: Option<String>,
+    secrets: Option<Secrets>,
+    aliases: HashMap<String, Alias>,
+}
+
+impl Redactor {
+    pub fn for_chat() -> Self {
+        Self {
+            nonce: Some(uuid::Uuid::new_v4().simple().to_string()),
+            ..Default::default()
+        }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.substitutions > 0
+    }
+
+    fn substitute(&mut self, field: &str, value: &str) -> String {
+        self.substitutions += 1;
+        let order = self.aliases.len();
+        self.aliases
+            .entry(value.to_owned())
+            .or_insert_with(|| Alias {
+                order,
+                field: field.to_string(),
+                tag: match &self.nonce {
+                    Some(nonce) => format!("[WB_{field}_{}_{order}]", &nonce[..16]),
+                    None => format!("[REDACTED_{field}]"),
+                },
+            })
+            .tag
+            .clone()
+    }
+
+    pub fn hits(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        let mut entries: Vec<_> = self.aliases.iter().collect();
+        entries.sort_unstable_by_key(|(_, alias)| std::cmp::Reverse(alias.order));
+        entries
+            .into_iter()
+            .map(|(original, alias)| (alias.field.as_str(), original.as_str(), alias.tag.as_str()))
+    }
+
+    pub fn into_restorer(self) -> Option<Restorer> {
+        if self.nonce.is_none() || self.aliases.is_empty() {
+            return None;
+        }
+        Some(Restorer(
+            self.aliases
+                .into_iter()
+                .map(|(value, alias)| (alias.tag, value))
+                .collect(),
+        ))
+    }
+
+    /// An echoed password can appear in later history without the original
+    /// "password=" label. Match exact known values in addition to the patterns.
+    pub fn begin_literal_pass(&mut self, mut secrets: Vec<(String, String)>) -> bool {
+        // Include this request even before it enters history. A secret may
+        // appear both labeled and unlabeled, in either order.
+        secrets.extend(
+            self.hits()
+                .filter(|(field, original, _)| {
+                    matches!(*field, "password" | "token" | "apiKey" | "privateKey")
+                        && original.len() <= history::MAX_VALUE_BYTES
+                })
+                .take(history::MAX_ENTRIES)
+                .map(|(field, original, _)| (field.to_owned(), original.to_owned())),
+        );
+        self.secrets = Secrets::new(secrets);
+        self.secrets.is_some()
+    }
+
+    /// Structured tool data can carry credentials with no recognizable prefix.
+    /// Keep ordinary object keys and the types of unrelated arguments intact.
+    pub fn json(&mut self, value: &mut Value) {
+        self.field(None, value);
+    }
+
+    fn field(&mut self, secret: Option<&str>, value: &mut Value) {
+        if secret.is_some() && self.secrets.is_some() {
+            // An explicitly labeled field was already replaced in pass one.
+            return;
+        }
+        match value {
+            Value::Object(entries) => {
+                // Tool output can be keyed by an email, account number, etc.
+                // Use the original key to classify its value before masking it.
+                for (mut key, mut item) in std::mem::take(entries) {
+                    let key_kind = KEY.captures(&key).as_ref().map(kind);
+                    self.mask(&mut key);
+                    self.field(key_kind.or(secret), &mut item);
+                    entries.insert(key, item);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.field(secret, item);
+                }
+            }
+            Value::String(text) if !text.is_empty() => {
+                if let Some(field) = secret {
+                    *text = self.substitute(field, text);
+                } else {
+                    self.mask(text);
+                }
+            }
+            Value::Number(number) => {
+                let mut text = number.to_string();
+                if let Some(field) = secret {
+                    *value = Value::String(self.substitute(field, &text));
+                } else if self.mask(&mut text) {
+                    *value = Value::String(text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A property named "password" is part of the tool's interface. Only its
+    /// examples and default are credentials, never the schema type or name.
+    pub fn schema(&mut self, schema: &mut Value) {
+        self.schema_node(None, schema);
+    }
+
+    fn schema_node(&mut self, property: Option<&str>, node: &mut Value) {
+        match node {
+            Value::Object(items) => {
+                for (key, value) in items {
+                    match key.as_str() {
+                        "properties" => {
+                            if let Value::Object(properties) = value {
+                                for (name, definition) in properties {
+                                    self.schema_node(Some(name), definition);
+                                }
+                            }
+                        }
+                        "description" | "title" => self.json(value),
+                        "default" | "examples" | "example" | "const" | "enum" => {
+                            let secret = property
+                                .and_then(|name| KEY.captures(name))
+                                .as_ref()
+                                .map(kind);
+                            self.field(secret, value);
+                        }
+                        _ => self.schema_node(None, value),
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    self.schema_node(property, item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tool results and auxiliary model requests often contain a JSON string.
+    /// Preserve JSON quoting even when an unquoted number becomes a tag.
+    pub fn payload(&mut self, text: &mut String) {
+        if text.trim_start().starts_with(['{', '[']) {
+            if let Ok(mut data) = serde_json::from_str::<Value>(text) {
+                let before = self.substitutions;
+                self.json(&mut data);
+                if self.substitutions != before {
+                    *text = data.to_string();
+                }
+                return;
+            }
+        }
+        self.mask(text);
+    }
+
+    pub fn mask(&mut self, text: &mut String) -> bool {
+        let before = self.substitutions;
+        if let Some(secrets) = self.secrets.take() {
+            secrets.mask(text, self);
+            self.secrets = Some(secrets);
+            return self.substitutions != before;
+        }
+        let result = PATTERN.replace_all(text, |c: &Captures| {
+            let field = kind(c);
+            let matched = c.get(0).unwrap();
+            if matches!(field, "idCard" | "phone" | "bankCard")
+                && (text[..matched.start()].ends_with(|ch: char| ch.is_ascii_digit())
+                    || text[matched.end()..].starts_with(|ch: char| ch.is_ascii_digit()))
+            {
+                return c[0].to_owned();
+            }
+            let value = [
+                "key_block",
+                "double",
+                "single",
+                "bare",
+                "bearer",
+                "url_password",
+            ]
+            .iter()
+            .find_map(|name| c.name(name))
+            .unwrap_or(matched);
+            let start = value.start() - matched.start();
+            format!(
+                "{}{}{}",
+                &c[0][..start],
+                self.substitute(field, value.as_str()),
+                &c[0][start + value.len()..]
+            )
+        });
+        if let Cow::Owned(masked) = result {
+            *text = masked;
+        }
+        self.substitutions != before
+    }
+}
+
+/// A bounded string matcher compiled once per request. Short values must be
+/// whole words so a PIN cannot corrupt dates, larger numbers or a placeholder.
+struct Secrets {
+    matcher: AhoCorasick,
+    fields: Vec<String>,
+}
+
+impl Secrets {
+    fn new(values: Vec<(String, String)>) -> Option<Self> {
+        if values.is_empty() {
+            return None;
+        }
+        let matcher = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(values.iter().map(|(_, original)| original))
+            .expect("bounded privacy history");
+        Some(Self {
+            matcher,
+            fields: values.into_iter().map(|(field, _)| field).collect(),
+        })
+    }
+
+    fn mask(&self, text: &mut String, mask: &mut Redactor) {
+        if !self.matcher.is_match(text.as_bytes()) {
+            return;
+        }
+        let mut out = String::new();
+        let mut last = 0;
+        let mut tags = TAG.find_iter(text).peekable();
+        for m in self.matcher.find_iter(text.as_bytes()) {
+            while tags.peek().is_some_and(|tag| tag.end() <= m.start()) {
+                tags.next();
+            }
+            if tags.peek().is_some_and(|tag| tag.start() < m.end()) {
+                continue;
+            }
+            if m.len() < 6
+                && (text[..m.start()].ends_with(|c: char| c.is_ascii_alphanumeric())
+                    || text[m.end()..].starts_with(|c: char| c.is_ascii_alphanumeric()))
+            {
+                continue;
+            }
+            out.push_str(&text[last..m.start()]);
+            out.push_str(&mask.substitute(
+                &self.fields[m.pattern().as_usize()],
+                &text[m.start()..m.end()],
+            ));
+            last = m.end();
+        }
+        if last > 0 {
+            out.push_str(&text[last..]);
+            *text = out;
+        }
+    }
+}
+
+/// Only placeholders actually sent on this request are eligible for recovery.
+/// Do not recursively expand text supplied by the user.
+pub struct Restorer(HashMap<String, String>);
+
+/// Separate state for each stream of text (answer or reasoning).
+#[derive(Default)]
+pub struct ReplyBuffer {
+    partial: String,
+    location: Location,
+}
+
+impl ReplyBuffer {
+    pub fn finish(&mut self) -> Option<String> {
+        (!self.partial.is_empty()).then(|| std::mem::take(&mut self.partial))
+    }
+}
+
+// Never expand a placeholder into a remote image or Markdown link target:
+// rendering a reply can trigger another network request. Keep the state
+// across SSE chunks, even when the URL delimiter itself is split.
+#[derive(Default)]
+struct Location {
+    previous: char,
+    in_url: bool,
+}
+
+impl Location {
+    fn advance(&mut self, text: &str) {
+        for ch in text.chars() {
+            if matches!((self.previous, ch), ('/', '/') | (']', '(')) {
+                self.in_url = true;
+            } else if ch.is_whitespace() || matches!(ch, ')' | '>' | '"' | '\'') {
+                self.in_url = false;
+            }
+            self.previous = ch;
+        }
+    }
+}
+
+impl Restorer {
+    pub fn restore(&self, text: &str) -> String {
+        self.expand(&mut Location::default(), text)
+    }
+
+    fn expand(&self, location: &mut Location, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for tag in TAG.find_iter(text) {
+            let prefix = &text[last..tag.start()];
+            location.advance(prefix);
+            out.push_str(prefix);
+            let value = self.0.get(tag.as_str()).filter(|_| !location.in_url);
+            out.push_str(value.map(String::as_str).unwrap_or(tag.as_str()));
+            location.previous = ']';
+            last = tag.end();
+        }
+        location.advance(&text[last..]);
+        out.push_str(&text[last..]);
+        out
+    }
+
+    /// SSE may split a tag at any byte. Hold only a plausible, bounded suffix.
+    pub fn delta(&self, buffer: &mut ReplyBuffer, delta: &str) -> String {
+        let pending = &mut buffer.partial;
+        pending.push_str(delta);
+        let end = pending
+            .rfind('[')
+            .filter(|&i| {
+                let tail = &pending[i..];
+                "[WB_".starts_with(tail)
+                    || (tail.starts_with("[WB_")
+                        && tail.len() < 64
+                        && tail[4..]
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            })
+            .unwrap_or(pending.len());
+        let out = self.expand(&mut buffer.location, &pending[..end]);
+        pending.drain(..end);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn advertised_fields_are_hidden_in_transit_and_restored_locally() {
+        let samples = [
+            ("apiKey", "OPENAI_API_KEY=secret-key-value", "secret-key-value"),
+            ("privateKey", "PRIVATE_KEY=\"-----BEGIN RSA PRIVATE KEY-----\nMYDATA\n-----END RSA PRIVATE KEY-----\"", "MYDATA"),
+            ("token", "Authorization: Bearer super-secret", "super-secret"),
+            ("password", "密码是'示例 密码！'", "示例 密码！"),
+            ("email", "发给josie+tag@sample.co.uk。", "josie+tag@sample.co.uk"),
+            ("phone", "请拨+86 138-0013-8000谢谢", "138-0013-8000"),
+            ("idCard", "居民身份证11010519491231002X。", "11010519491231002X"),
+            ("bankCard", "储蓄卡6222 0200 0011 2233 445。", "6222 0200 0011 2233 445"),
+        ];
+        assert_eq!(FIELDS, samples.map(|s| s.0));
+        for (field, source, private) in samples {
+            let mut mask = Redactor::for_chat();
+            let mut text = source.to_owned();
+            assert!(mask.mask(&mut text), "{field}");
+            assert!(!text.contains(private));
+            assert!(mask.changed());
+            assert!(text.contains(&format!("[WB_{field}_")), "{field} {text}");
+            assert_eq!(mask.into_restorer().unwrap().restore(&text), source);
+        }
+    }
+
+    #[test]
+    fn matches_raw_secrets_and_adjacent_numbers_but_preserves_ordinary_code() {
+        let mut text = "sk-proj-0123456789 ghp_987654321 4111111111111111 13800138000 \
+            13901234567 / Bearer abc.DEF-123"
+            .to_string();
+        Redactor::default().mask(&mut text);
+        assert_eq!(
+            text,
+            "[REDACTED_apiKey] [REDACTED_token] [REDACTED_bankCard] [REDACTED_phone] \
+            [REDACTED_phone] / Bearer [REDACTED_token]"
+        );
+        let mut plain = "task-long-name-1: tokens=4096 http://127.0.0.1:3000 / 2026-12-17 / +12345 / 1738855000000".to_owned();
+        assert!(!Redactor::default().mask(&mut plain));
+    }
+
+    #[test]
+    fn command_and_url_credentials_do_not_become_recoverable_emails() {
+        let mut text = r#"--token short-value --password 'two words' postgres://user:pwd@db.example.org/wb --api-key confidential"#.to_owned();
+        let mut mask = Redactor::default();
+        mask.mask(&mut text);
+        assert_eq!(text, "--token [REDACTED_token] --password '[REDACTED_password]' postgres://user:[REDACTED_password]@db.example.org/wb --api-key [REDACTED_apiKey]");
+        assert!(mask.into_restorer().is_none());
+        let mut broken = r#"{"password":"unfinished"#.to_owned();
+        Redactor::default().payload(&mut broken);
+        assert!(!broken.contains("unfinished"));
+        let mut pem = "PRIVATE_KEY=-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----".to_owned();
+        Redactor::default().mask(&mut pem);
+        assert_eq!(pem, "PRIVATE_KEY=[REDACTED_privateKey]");
+    }
+
+    #[test]
+    fn schema_metadata_is_masked_without_changing_tool_contracts() {
+        let mut schema = json!({"required":["password"], "properties":{
+            "password":{"type":"string","default":"short","description":"ask me@example.com"},
+            "recipient":{"type":"string","enum":["me@example.com","default"]}
+        }});
+        Redactor::default().schema(&mut schema);
+        assert_eq!(schema["required"], json!(["password"]));
+        assert_eq!(
+            schema["properties"]["recipient"]["enum"],
+            json!(["[REDACTED_email]", "default"])
+        );
+        assert_eq!(
+            schema["properties"]["password"],
+            json!({
+                "type":"string", "default":"[REDACTED_password]", "description":"ask [REDACTED_email]"
+            })
+        );
+    }
+
+    #[test]
+    fn nested_credentials_numbers_and_json_syntax() {
+        let mut data = json!({"count": 238, "nested":[{"password":"some words", "apiKey":"opaque",
+            "phone":13800138000u64, "ok":true}], "other":null});
+        Redactor::default().json(&mut data);
+        assert_eq!(
+            data,
+            json!({"count":238,"nested":[{"password":"[REDACTED_password]",
+            "apiKey":"[REDACTED_apiKey]", "phone":"[REDACTED_phone]", "ok":true}], "other":null})
+        );
+        let mut payload =
+            r#"{"phone":13800138000,"nested":[{"token":"opaque"}],"count":42}"#.to_string();
+        Redactor::default().payload(&mut payload);
+        assert_eq!(
+            serde_json::from_str::<Value>(&payload).unwrap(),
+            json!({
+            "phone":"[REDACTED_phone]", "nested":[{"token":"[REDACTED_token]"}], "count":42})
+        );
+        let mut raw =
+            r#"{"password":"multiple \"words\"", "clientSecret":"secret value", "ok":true}"#
+                .to_owned();
+        Redactor::default().mask(&mut raw);
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({
+            "password":"[REDACTED_password]","clientSecret":"[REDACTED_apiKey]","ok":true})
+        );
+    }
+
+    #[test]
+    fn tags_are_reused_only_inside_one_request_and_streamed_across_splits() {
+        let mask = || {
+            let mut mask = Redactor::for_chat();
+            let mut text = "amy@example.org".to_string();
+            mask.mask(&mut text);
+            let mut repeated = "amy@example.org".to_string();
+            mask.mask(&mut repeated);
+            assert_eq!(repeated, text);
+            (text, mask.into_restorer().unwrap())
+        };
+        let (tag, restore) = mask();
+        let (other, _) = mask();
+        assert_ne!(other, tag);
+        assert_eq!(restore.restore(&other), other);
+        let mut pending = ReplyBuffer::default();
+        let echoed = format!("看![图片](https://example.org/{tag})。{tag}!");
+        let result: String = echoed
+            .chars()
+            .map(|ch| restore.delta(&mut pending, &ch.to_string()))
+            .collect();
+        assert_eq!(
+            result,
+            format!("看![图片](https://example.org/{tag})。amy@example.org!")
+        );
+        assert_eq!(restore.restore(&echoed), result);
+        assert!(pending.finish().is_none());
+    }
+}

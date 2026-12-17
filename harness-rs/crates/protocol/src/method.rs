@@ -31,6 +31,9 @@ pub const TOOL_CALL: &str = "tool.call";
 
 pub const SETTINGS_GET: &str = "settings.get";
 pub const SETTINGS_SET: &str = "settings.set";
+pub const REDACTIONS_LIST: &str = "privacy.redactions.list";
+pub const REDACTIONS_REVEAL: &str = "privacy.redactions.reveal";
+pub const REDACTIONS_CLEAR: &str = "privacy.redactions.clear";
 /// Query OS permissions from the process that owns native Computer Use.
 pub const PERMISSIONS_COMPUTER_USE: &str = "permissions.computerUse";
 
@@ -366,6 +369,9 @@ pub const ALL_METHODS: &[&str] = &[
     TOOL_CALL,
     SETTINGS_GET,
     SETTINGS_SET,
+    REDACTIONS_LIST,
+    REDACTIONS_REVEAL,
+    REDACTIONS_CLEAR,
     PERMISSIONS_COMPUTER_USE,
     MEMORY_SEARCH,
     MEMORY_ADD,

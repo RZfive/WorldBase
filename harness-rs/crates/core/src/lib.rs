@@ -10,6 +10,7 @@ pub mod hub;
 pub mod lan;
 mod memory_compaction;
 pub mod permissions;
+mod privacy;
 pub mod studio;
 mod subagents;
 pub mod tool_results;

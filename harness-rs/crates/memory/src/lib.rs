@@ -23,6 +23,7 @@ mod embedding;
 mod embedding_service;
 mod embedding_store;
 mod ingest;
+mod privacy;
 mod room_store;
 mod search;
 mod transcript_store;
@@ -42,6 +43,7 @@ pub use vector::VectorIndex;
 
 pub struct Store {
     conn: Mutex<Connection>,
+    redactions: Mutex<worldbase_privacy::history::History>,
     /// Electron's Agent Workspace memory lives in its own database at
     /// `agent-memory/memory.sqlite`. Keep it separate from the legacy
     /// `memories` table used by the original memory tools so both contracts
@@ -549,6 +551,7 @@ impl Store {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            redactions: Mutex::default(),
             memory_conn: Mutex::new(memory_conn),
             memory_path: memory_path.clone(),
             memory_compaction_status: Mutex::new(empty_memory_compaction_status()),
@@ -2639,6 +2642,10 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value.to_string()],
         )?;
+        drop(conn);
+        if key == worldbase_privacy::SETTING && value.as_bool() != Some(true) {
+            self.clear_redactions();
+        }
         Ok(())
     }
 

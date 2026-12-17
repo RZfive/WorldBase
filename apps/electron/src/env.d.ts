@@ -1531,6 +1531,11 @@ interface ElectronAPI {
   saveLocalePreference: (preference: LanguagePreference) => Promise<{ success: boolean }>
   getAIExecutionPreferences: () => Promise<AIExecutionPreferences>
   saveAIExecutionPreferences: (preferences: AIExecutionPreferences) => Promise<{ success: boolean }>
+  getPrivacyRedaction: () => Promise<import('./shared/privacy-redaction.js').PrivacyRedaction>
+  savePrivacyRedaction: (enabled: boolean) => Promise<void>
+  listPrivacyRedactions: () => Promise<import('./shared/privacy-redaction.js').RecentRedaction[]>
+  revealPrivacyRedaction: (id: string) => Promise<string>
+  clearPrivacyRedactions: () => Promise<void>
   getChatFontPreferences: () => Promise<ChatFontPreferences>
   saveChatFontPreferences: (preferences: ChatFontPreferences) => Promise<{ success: boolean }>
   getMcpServers: () => Promise<MCPServerConfig[]>
