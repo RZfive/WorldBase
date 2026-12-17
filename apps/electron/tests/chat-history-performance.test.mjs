@@ -624,3 +624,24 @@ test('optimistic summary keeps the grouping root while the save round trip is in
   await saving
   assert.equal(fixture.conversations.value.find(item => item.id === 'alpha').workspaceRootPath, '/tmp/agentwan')
 })
+
+test('a stale initial history read cannot remove a newly saved conversation from the sidebar', async t => {
+  const staleRead = Promise.withResolvers()
+  const freshRead = Promise.withResolvers()
+  const initial = record('older')
+  let current
+  let reads = 0
+  const fixture = chatFixture(t, {
+    listConversations: () => ++reads === 1 ? staleRead.promise : freshRead.promise,
+    saveConversation: async record => { current = record; return { summary: record } }
+  })
+  fixture.conversations.value = []
+  const loading = fixture.storage.loadConversations()
+  await fixture.storage.saveConversation('new', [], { allowEmpty: true })
+  staleRead.resolve([initial])
+  await Promise.resolve()
+  assert.deepEqual(fixture.conversations.value.map(row => row.id), ['new'])
+  freshRead.resolve([current, initial])
+  await loading
+  assert.deepEqual(fixture.conversations.value.map(row => row.id), ['new', 'older'])
+})

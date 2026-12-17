@@ -163,8 +163,8 @@ export function conversationCreationDate (item: ConversationSidebarItem): string
   return item.createdAt || item.updatedAt || ''
 }
 
-export function compareConversationCreation (left: ConversationSidebarItem, right: ConversationSidebarItem): number {
-  return (Date.parse(conversationCreationDate(left)) || 0) - (Date.parse(conversationCreationDate(right)) || 0)
+export function compareNewestConversationFirst (left: ConversationSidebarItem, right: ConversationSidebarItem): number {
+  return (Date.parse(conversationCreationDate(right)) || 0) - (Date.parse(conversationCreationDate(left)) || 0)
     || left.id.localeCompare(right.id)
 }
 
@@ -317,7 +317,7 @@ export function useConversationSidebarGrouping (options: {
       const item = matchedById.get(id)
       return item ? [{ ...item, isPinned: true }] : []
     })
-    const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(compareConversationCreation)
+    const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(compareNewestConversationFirst)
 
     const pinnedEntries: ConversationSidebarEntry[] = pinnedItems.map(item => ({ kind: 'conversation', item }))
     if (query) return [...pinnedEntries, ...unpinned.map(item => ({ kind: 'conversation' as const, item }))]
@@ -386,7 +386,7 @@ export function buildConversationProjectGroups (
   function orderGroup (members: ConversationSidebarItem[]): ConversationSidebarItem[] {
     return members.sort((left, right) => (
       Number(pinnedIds.has(right.id)) - Number(pinnedIds.has(left.id))
-      || compareConversationCreation(left, right)
+      || compareNewestConversationFirst(left, right)
     )).map(item => pinnedIds.has(item.id) ? { ...item, isPinned: true } : item)
   }
 

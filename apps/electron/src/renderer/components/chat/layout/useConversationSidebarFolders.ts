@@ -180,25 +180,27 @@ export function useConversationSidebarFolders (
       }
     })
 
-    const nextTopLevelOrder = conversationTopLevelOrder.value.filter(entry => validTopLevelKeys.has(entry))
+    const existingTopLevelOrder = conversationTopLevelOrder.value.filter(entry => validTopLevelKeys.has(entry))
 
-    const nextTopLevelKeys = new Set(nextTopLevelOrder)
+    const nextTopLevelKeys = new Set(existingTopLevelOrder)
     normalizedFolders.forEach((folder) => {
       const key = folderKey(folder.id)
       if (!nextTopLevelKeys.has(key)) {
-        nextTopLevelOrder.push(key)
+        existingTopLevelOrder.push(key)
         nextTopLevelKeys.add(key)
       }
     })
 
-    conversationItems.value.forEach((item) => {
-      if (seenConversationIds.has(item.id)) return
+    const newConversationKeys: string[] = []
+    for (const item of conversationItems.value) {
+      if (seenConversationIds.has(item.id)) continue
       const key = conversationKey(item.id)
-      if (!nextTopLevelKeys.has(key)) {
-        nextTopLevelOrder.push(key)
-        nextTopLevelKeys.add(key)
-      }
-    })
+      if (nextTopLevelKeys.has(key)) continue
+      newConversationKeys.push(key)
+      nextTopLevelKeys.add(key)
+    }
+    // Rendering keeps pinned entries above the new unfiled rows.
+    const nextTopLevelOrder = newConversationKeys.concat(existingTopLevelOrder)
 
     // Keep pinned ids that still reference a live conversation or folder.
     const validFolderIds = new Set(normalizedFolders.map(folder => folder.id))
@@ -573,7 +575,7 @@ export function useConversationSidebarFolders (
     if (!folder) return
     // The optimistic row reaches the sidebar props on the next render.
     // Record its folder before normalization can insert it at the top level.
-    folder.conversationIds.push(conversationId)
+    folder.conversationIds.unshift(conversationId)
     folder.collapsed = false
     persistConversationLayout()
   }

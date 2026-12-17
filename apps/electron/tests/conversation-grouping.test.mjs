@@ -79,11 +79,11 @@ test('time mode keeps existing rows in their creation buckets as conversations a
   const { groupedEntries, conversationItems } = groupingFixture([second, first, yesterday])
   const groups = () => groupedEntries.value.map(group => [group.groupId, group.items.map(chat => chat.id)])
 
-  assert.deepEqual(groups(), [['time:today', ['first', 'second']], ['time:yesterday', ['yesterday']]])
+  assert.deepEqual(groups(), [['time:today', ['second', 'first']], ['time:yesterday', ['yesterday']]])
 
   const newest = item('newest', { createdAt: '2026-10-15T10:00:00', updatedAt: '2026-10-15T10:00:00' })
   conversationItems.value = [newest, second, first, yesterday]
-  assert.deepEqual(groups(), [['time:today', ['first', 'second', 'newest']], ['time:yesterday', ['yesterday']]])
+  assert.deepEqual(groups(), [['time:today', ['newest', 'second', 'first']], ['time:yesterday', ['yesterday']]])
 
   conversationItems.value = [
     { ...yesterday, updatedAt: '2026-10-15T11:30:00' },
@@ -91,7 +91,7 @@ test('time mode keeps existing rows in their creation buckets as conversations a
     newest,
     second
   ]
-  assert.deepEqual(groups(), [['time:today', ['first', 'second', 'newest']], ['time:yesterday', ['yesterday']]])
+  assert.deepEqual(groups(), [['time:today', ['newest', 'second', 'first']], ['time:yesterday', ['yesterday']]])
 })
 
 test('project mode groups by project then ungrouped then deleted', () => {
@@ -108,7 +108,7 @@ test('project mode groups by project then ungrouped then deleted', () => {
   assert.deepEqual(deleted.items.map(item => item.id), ['legacy'])
 })
 
-test('new project conversations append within their group and keep project catalog order', () => {
+test('new project conversations appear first within their group and keep project catalog order', () => {
   const projects = [{ id: 'p1', name: 'First project' }, { id: 'p2', name: 'Second project' }]
   const first = item('first', { createdAt: '2026-10-15T09:00:00', updatedAt: '2026-10-15T09:00:00', projectId: 'p1' })
   const second = item('second', { createdAt: '2026-10-15T10:00:00', updatedAt: '2026-10-15T10:00:00', projectId: 'p2' })
@@ -119,10 +119,10 @@ test('new project conversations append within their group and keep project catal
 
   const newest = item('newest', { createdAt: '2026-10-15T11:00:00', updatedAt: '2026-10-15T11:00:00', projectId: 'p2' })
   grouping.conversationItems.value = [newest, second, first]
-  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['second', 'newest']]])
+  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['newest', 'second']]])
 
   grouping.conversationItems.value = [{ ...second, updatedAt: '2026-10-15T11:30:00' }, newest, first]
-  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['second', 'newest']]])
+  assert.deepEqual(groups(), [['proj:p1', ['first']], ['proj:p2', ['newest', 'second']]])
 })
 
 function persistedGroups (t) {
@@ -215,16 +215,16 @@ test('file links resolve inside the selected folder, with boundary checks and Wi
   assert.equal(workspaceFileLocation('/web', ['/api'], '/api/../secret.ts'), undefined)
 })
 
-test('search flattens matches in creation order even if activity arrives out of order', () => {
+test('search shows newest-created matches first even if activity arrives out of order', () => {
   const { groupedEntries, searchQuery } = groupingFixture([
-    item('alpha-today', { createdAt: '2026-10-15T08:00:00', updatedAt: '2026-10-15T10:00:00' }),
-    item('beta-today', { createdAt: '2026-10-15T07:00:00', updatedAt: '2026-10-15T09:00:00' }),
+    item('alpha-today', { createdAt: '2026-10-15T08:00:00', updatedAt: '2026-10-15T09:00:00' }),
+    item('beta-today', { createdAt: '2026-10-15T07:00:00', updatedAt: '2026-10-15T10:00:00' }),
     item('gamma-old', { updatedAt: '2026-08-01T07:00:00' })
   ])
   searchQuery.value = 'today'
   const entries = groupedEntries.value
   assert.ok(entries.every(entry => entry.kind === 'conversation'))
-  assert.deepEqual(entries.map(entry => entry.item.id), ['beta-today', 'alpha-today'])
+  assert.deepEqual(entries.map(entry => entry.item.id), ['alpha-today', 'beta-today'])
 })
 
 test('workspace code directories group like projects for unowned conversations', () => {
@@ -246,7 +246,7 @@ test('workspace code directories group like projects for unowned conversations',
   ])
   const wsA = groups.find(group => group.groupId === 'ws:/Users/dev/app-a')
   assert.equal(wsA.label, 'app-a')
-  assert.deepEqual(wsA.items.map(item => item.id), ['ext2', 'ext1'])
+  assert.deepEqual(wsA.items.map(item => item.id), ['ext1', 'ext2'])
   const wsB = groups.find(group => group.groupId === 'ws:/Users/dev/app-b')
   assert.equal(wsB.label, 'app-b')
 })
@@ -285,7 +285,7 @@ test('registered folder projects capture conversations by workspace root path', 
   const groups = grouping.groupedEntries.value.filter(entry => entry.kind === 'group')
   assert.deepEqual(groups.map(group => group.groupId), ['proj:cproj_x', 'proj:cproj_empty', 'ws:/Users/dev/elsewhere'])
   const proj = groups.find(group => group.groupId === 'proj:cproj_x')
-  assert.deepEqual(proj.items.map(item => item.id), ['attached', 'assigned'])
+  assert.deepEqual(proj.items.map(item => item.id), ['assigned', 'attached'])
   assert.deepEqual(groups.find(group => group.groupId === 'proj:cproj_empty').items, [])
 })
 

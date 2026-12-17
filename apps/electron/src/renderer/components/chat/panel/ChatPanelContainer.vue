@@ -12,14 +12,14 @@ import ConversationOrganizeDialog from '../layout/ConversationOrganizeDialog.vue
 import OnlineGroupsDialog from '../layout/OnlineGroupsDialog.vue'
 import {
   buildConversationProjectGroups,
-  compareConversationCreation,
+  compareNewestConversationFirst,
   conversationCreationDate,
   loadConversationGroupingMode,
   resolveTimeBucket,
   useConversationProjectGroupNames,
   type SidebarProjectInfo
 } from '../layout/useConversationSidebarGrouping'
-import type { ConversationGroupingMode, ConversationSidebarEntry } from '../layout/ConversationSidebar.types'
+import type { ConversationGroupingMode, ConversationSidebarEntry, ConversationSidebarItem } from '../layout/ConversationSidebar.types'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import MessageList from '../messages/MessageList.vue'
 import EmptyStateSuggestions from '../messages/EmptyStateSuggestions.vue'
@@ -873,16 +873,17 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
         { key: 'last30Days', label: t('chatUi.groupLast30Days') },
         { key: 'older', label: t('chatUi.groupOlder') }
       ]
-      const items = [...conversationSidebarItems.value].sort(compareConversationCreation)
+      const items = [...conversationSidebarItems.value].sort(compareNewestConversationFirst)
+      const now = new Date()
       for (const bucket of buckets) {
-        const rows = toRows(items.filter(item => resolveTimeBucket(conversationCreationDate(item)) === bucket.key))
+        const rows = toRows(items.filter(item => resolveTimeBucket(conversationCreationDate(item), now) === bucket.key))
         if (rows.length > 0) sections.push({ key: 'conversations', label: bucket.label, rows })
       }
     } else {
       sections.push({
         key: 'conversations',
         label: t('appShell.chat'),
-        rows: toRows([...conversationSidebarItems.value].sort(compareConversationCreation))
+        rows: toRows([...conversationSidebarItems.value].sort(compareNewestConversationFirst))
       })
     }
   }
@@ -1037,7 +1038,7 @@ async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, {
   if (!group.project && !rootPath) return
   // Open the group's own conversation, never replace an unrelated chat's folder.
   const item = group.items.find(item => item.id === currentConversationId.value) ||
-    group.items.reduce<SidebarConversationItem | undefined>((latest, item) => {
+    group.items.reduce<ConversationSidebarItem | undefined>((latest, item) => {
       if (!latest) return item
       return (Number(Boolean(item.isPinned)) - Number(Boolean(latest.isPinned)) ||
         (item.updatedAt || '').localeCompare(latest.updatedAt || '')) > 0 ? item : latest

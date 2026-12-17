@@ -861,3 +861,54 @@ test('parallel side chats share live main context but isolate tools, approvals, 
   state.closeWorkspaceTab(runs[3].tabId)
   assert.deepEqual(saves, [])
 })
+
+test('a slow save puts a new chat at the top of its folder without moving the folder', async t => {
+  const sidebar = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
+  const saved = Promise.withResolvers()
+  const writes = []
+  let panelState
+  const storage = new Map([['conversation-sidebar-layout', JSON.stringify({
+    folders: [{ id: 'folder', name: 'Folder', conversationIds: ['chat'], collapsed: true }],
+    topLevelOrder: ['conversation:outside', 'folder:folder']
+  })]])
+  sharedChatPanelState.conversationsLoaded.value = false
+  sharedChatPanelState.conversations.value = []
+  const { state } = await mountChat(t, {
+    listConversations: async () => [records[0], { ...records[0], id: 'outside', title: 'Outside' }],
+    saveConversation: record => { writes.push(record); return saved.promise }
+  }, {
+    ...panel,
+    setup (props, context) {
+      window.localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }
+      panelState = panel.setup(props, context)
+      return panelState
+    },
+    render () {
+      return h(sidebar, {
+        ref: 'conversationSidebarRef', groupingMode: 'folders',
+        conversationItems: panelState.conversationSidebarItems.value, conversationListLoaded: panelState.conversationsLoaded.value,
+        agentItems: [], groupItems: [], longTermGoalItems: []
+      })
+    }
+  })
+  const sidebarState = state.conversationSidebarRef.$.setupState
+  const placement = () => sidebarState.groupedEntries.map(entry => entry.kind === 'folder'
+    ? [entry.folder.id, entry.items.map(item => item.id)]
+    : entry.item.id)
+  assert.deepEqual(placement(), ['outside', ['folder', ['chat']]])
+  assert.equal(sidebarState.groupedEntries[1].folder.collapsed, true)
+
+  const creating = state.handleNewConversationInFolder('folder')
+  await flush()
+  assert.equal(writes.length, 1)
+  const [record] = writes
+  assert.equal(state.currentConversationId, record.id)
+  assert.equal(sidebarState.groupedEntries[1].folder.collapsed, false)
+  assert.deepEqual(placement(), ['outside', ['folder', [record.id, 'chat']]])
+  assert.equal(sidebarState.groupedEntries[1].items[0].isActive, true)
+
+  saved.resolve({ summary: record })
+  await creating
+  await flush()
+  assert.deepEqual(placement(), ['outside', ['folder', [record.id, 'chat']]])
+})

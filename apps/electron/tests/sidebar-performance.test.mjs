@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { computed, effectScope, reactive, ref } from 'vue'
+import { computed, effectScope, h, reactive, ref } from 'vue'
 import './register-ts-hooks.mjs'
 import { createChatSidebarState } from '../src/renderer/components/chat/panel/sidebar-state.ts'
 import { useConversationSidebarFolders } from '../src/renderer/components/chat/layout/useConversationSidebarFolders.ts'
@@ -122,6 +122,22 @@ test('folder layout observes ids only, not active flags or large search strings'
   assert.equal(folders.conversationEntries.value.length, 4999)
 })
 
+test('new top-level conversations appear below pinned entries and preserve the existing layout', async t => {
+  const environment = rendererFixture(t)
+  const stored = JSON.stringify({
+    folders: [], topLevelOrder: ['conversation:third', 'conversation:second', 'conversation:first'], pinnedIds: ['first']
+  })
+  environment.window.localStorage = { getItem: () => stored, setItem: () => {} }
+  const items = ref([{ id: 'first' }, { id: 'second' }, { id: 'third' }])
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const folders = scope.run(() => useConversationSidebarFolders(computed(() => items.value), ref(''), value => value.trim(), ref(true), ref('Folder')))
+  items.value = [{ id: 'new' }, ...items.value]
+  await flush()
+  assert.deepEqual(folders.conversationEntries.value.map(entry => entry.item.id), ['first', 'new', 'third', 'second'])
+  assert.equal(folders.conversationEntries.value[0].item.isPinned, true)
+})
+
 test('sidebar search navigates visible results, ignores IME enter and clears with Escape', async t => {
   const environment = rendererFixture(t)
   environment.window.localStorage = { getItem: () => null, setItem: () => {} }
@@ -156,5 +172,28 @@ test('sidebar search navigates visible results, ignores IME enter and clears wit
   assert.equal(state.searchAnnouncement, '')
 })
 
+test('sidebar scrolls just enough to reveal a new selected row and stays put on refresh', async t => {
+  const environment = rendererFixture(t)
+  environment.window.localStorage = { getItem: () => null, setItem: () => {} }
+  const component = await loadSetupComponent(new URL('../src/renderer/components/chat/layout/ConversationSidebar.vue', import.meta.url))
+  const { state: source } = sidebarFixture(2)
+  const items = ref(source.conversationSidebarItems.value)
+  const sidebar = ref(null)
+  environment.mount({ render: () => h(component, {
+    ref: sidebar, conversationListLoaded: true, agentItems: [], groupItems: [], longTermGoalItems: [], conversationItems: items.value
+  }) })
+  const list = {
+    scrollTop: 100,
+    getBoundingClientRect: () => ({ top: 0, bottom: 200 }),
+    querySelector: () => ({ getBoundingClientRect: () => ({ top: 190, bottom: 220 }) })
+  }
+  sidebar.value.$.setupState.listEl = list
+  items.value = [...items.value.map(item => ({ ...item, isActive: false })), { ...items.value[0], id: 'new', isActive: true }]
+  await flush()
+  assert.equal(list.scrollTop, 120)
+  items.value = items.value.map(item => ({ ...item, updatedAt: new Date().toISOString() }))
+  await flush()
+  assert.equal(list.scrollTop, 120)
+})
 
 

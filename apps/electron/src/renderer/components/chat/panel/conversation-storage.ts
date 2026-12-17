@@ -98,6 +98,8 @@ export function createChatConversationStorage (options: ChatConversationStorageO
   // A startup list read can race the first optimistic save. Preserve rows that
   // have not yet been confirmed by the catalog.
   const pendingSummaries = new Map<string, ConversationSummary>()
+  let catalogRevision = 0
+  let listRequestId = 0
   function rememberConversationContext (id: string): void {
     backgroundContexts.set(id, captureContext())
   }
@@ -174,6 +176,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     }
     next.splice(low, 0, summary)
     conversations.value = next
+    catalogRevision++
   }
 
   async function saveConversationMetadata (id: string): Promise<void> {
@@ -230,18 +233,23 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     }
   }
 
-  function getConversationCreatedAt (conversationId: string): string {
-    return conversations.value.find(conversation => conversation.id === conversationId)?.createdAt || new Date().toISOString()
-  }
-
   async function loadConversations (): Promise<void> {
-    if (!window.electronAPI) {
+    const api = window.electronAPI
+    if (!api) {
       conversationsLoaded.value = true
       return
     }
 
+    const requestId = ++listRequestId
     try {
-      const loaded = await window.electronAPI.listConversations()
+      // A list started before a save completed can arrive after its IPC acknowledgment.
+      let loaded: ConversationSummary[]
+      let revision: number
+      do {
+        revision = catalogRevision
+        loaded = await api.listConversations()
+        if (requestId !== listRequestId) return
+      } while (revision !== catalogRevision)
       const confirmed = new Set(loaded.map(conversation => conversation.id))
       for (const id of confirmed) pendingSummaries.delete(id)
       conversations.value = [...loaded, ...Array.from(pendingSummaries.values()).filter(summary => !confirmed.has(summary.id))]
@@ -249,7 +257,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     } catch {
       /* ignore */
     } finally {
-      conversationsLoaded.value = true
+      if (requestId === listRequestId) conversationsLoaded.value = true
     }
   }
 
@@ -291,11 +299,13 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     // lands from the storage worker.
     const optimisticRootPath = context?.folderWorkspace?.rootPath?.trim() || existingConversation?.workspaceRootPath
     const optimisticRootName = context?.folderWorkspace?.rootName || existingConversation?.workspaceRootName
+    const updatedAt = new Date().toISOString()
+    const createdAt = existingConversation?.createdAt || existingConversation?.updatedAt || updatedAt
     const optimisticSummary: ConversationSummary = {
       id: conversationId,
       title: resolvedTitle,
-      createdAt: getConversationCreatedAt(conversationId),
-      updatedAt: new Date().toISOString(),
+      createdAt,
+      updatedAt,
       ...(titleText ? { previewText: titleText.length > 96 ? `${titleText.slice(0, 96)}...` : titleText } : {}),
       ...(shouldKeepManualTitle ? { manualTitle: true } : {}),
       ...(metadata.authMode ? { authMode: metadata.authMode } : {}),
@@ -316,9 +326,8 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     }
     // Update the renderer catalog before the IPC round trip completes. This is
     // what makes a just-submitted first turn visible while its response runs.
-    // Periodic saves during streaming opt out: replacing the summary on every
-    // flush changes updatedAt, reorders the list, and makes the whole grouped
-    // sidebar repaint while the user is reading the response.
+    // Periodic saves during streaming opt out to avoid repainting the sidebar
+    // while the user is reading the response.
     const refreshSidebar = saveOptions?.refreshSidebar !== false
     if (refreshSidebar) {
       applySummary(optimisticSummary)
@@ -329,8 +338,8 @@ export function createChatConversationStorage (options: ChatConversationStorageO
       id: conversationId,
       title: resolvedTitle,
       messages,
-      createdAt: getConversationCreatedAt(conversationId),
-      updatedAt: new Date().toISOString(),
+      createdAt,
+      updatedAt,
       manualTitle: shouldKeepManualTitle || undefined,
       authMode: metadata.authMode ?? undefined,
       providerId: metadata.providerId ?? undefined,
@@ -388,7 +397,10 @@ export function createChatConversationStorage (options: ChatConversationStorageO
     try {
       await saveQueues.get(conversationId)?.catch(() => {})
       const deleted = await window.electronAPI.deleteConversation(conversationId, source)
-      if (deleted) pendingSummaries.delete(conversationId)
+      if (deleted) {
+        pendingSummaries.delete(conversationId)
+        catalogRevision++
+      }
       return deleted
     } finally {
       deletingConversations.delete(conversationId)
@@ -407,6 +419,7 @@ export function createChatConversationStorage (options: ChatConversationStorageO
         ? { ...conversation, title: nextTitle, manualTitle: true }
         : conversation
     ))
+    catalogRevision++
     return true
   }
 
