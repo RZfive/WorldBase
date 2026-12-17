@@ -1,8 +1,10 @@
+import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 
 /** Only fields the operator can configure. Never copy a live run into a save. */
 export function botSettings (source: Partial<LongTermGoalDefinition> = {}) {
   return {
+    authMode: normalizeAuthMode(source.authMode),
     completionPolicy: source.completionPolicy ?? 'continuous',
     successCriteria: source.successCriteria?.trim() || '',
     browserUseEnabled: source.browserUseEnabled !== false,

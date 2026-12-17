@@ -3,6 +3,7 @@ import type { AIConfigInput, CustomToolRegistration } from '../ai-host/engine-co
 import type { AIExecutionEngine, AIRequestOptions } from '../ai-harness/types.js'
 import type { ChatMessage } from '../ai-harness/contracts.js'
 import { botWorkspaceId } from '../../shared/bot-workspace.js'
+import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type { BotCapabilities } from './bot-capabilities.js'
 import { clipBytes, curateMemory, isTransient, MEMORY_LIMITS, organizationBatch, remember, searchMemory } from './bot-memory.js'
 import { assessBotProgress, botMayRun, botNeedsDecision } from './bot-progress.js'
@@ -731,6 +732,7 @@ function normalizeGoalAdjustmentQuestions (value: unknown): GoalAdjustmentPropos
 
 function botSettings (input: BotSettings, fallback?: BotSettings): Required<BotSettings> {
   return {
+    authMode: normalizeAuthMode(input.authMode ?? fallback?.authMode),
     keepAppOpen: (input.keepAppOpen ?? fallback?.keepAppOpen) === true,
     browserUseEnabled: (input.browserUseEnabled ?? fallback?.browserUseEnabled) !== false,
     computerUseEnabled: (input.computerUseEnabled ?? fallback?.computerUseEnabled) === true,
@@ -2291,6 +2293,11 @@ export class LongTermGoalService {
     const execution = task.id === goal.scheduleTaskId
     this.pendingRunResults.delete(task.id)
     const capabilities = execution ? this.options.buildBotCapabilities(goal, signal) : undefined
+    // Review against the saved user intent. Plans, memory and tool results
+    // are execution context and must never grant permission.
+    const approvalIntent = capabilities?.authMode === 'review'
+      ? [goal.objective, goal.successCriteria].filter(Boolean).join('\n\n')
+      : capabilities?.authMode === 'auto' ? '' : undefined
     // Commit execution state once, on terminal success. A stopped or failed
     // stream cannot leave behind a new schedule, partial plan or achievement.
     const tools = this.createLongTermGoalTools(goal, {
@@ -2299,6 +2306,7 @@ export class LongTermGoalService {
     return {
       ...botPlanningOptions(goal),
       ...capabilities,
+      approvalIntent,
       targetProjectId: execution ? goal.targetProjectIds[0] || null : null,
       workspaceRoot: null,
       allowedMcpServerIds: botMcpSelection(goal),

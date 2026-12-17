@@ -1575,6 +1575,11 @@ const enUS: MessageSchema = {
       preferences: {
         mode: 'Run mode',
         access: 'Permissions',
+        authModeTitle: 'Permission mode',
+        authModeReview: 'AI review',
+        authModeAuto: 'Fully automatic',
+        reviewAuthHint: 'The Bot model reviews eligible actions and asks you when manual approval is needed.',
+        autoAuthHint: 'Run eligible actions automatically and ask you when manual approval is required.',
         local: 'Agents & projects',
         integrations: 'MCP & skills',
         completion: 'When the goal is met',

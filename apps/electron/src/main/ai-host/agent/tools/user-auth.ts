@@ -102,6 +102,7 @@ export function waitForToolAuthorization ({
     let settled = false
     let poll: ReturnType<typeof setInterval> | undefined
     let displayed: AuthRequestPayload['reviewStatus'] | null = null
+    let waitingNotified = false
 
     const finish = (approved: boolean) => {
       if (settled) return
@@ -132,6 +133,10 @@ export function waitForToolAuthorization ({
       } catch {
         cancel()
       }
+      if (!settled && !waitingNotified && reviewStatus !== 'reviewing') {
+        waitingNotified = true
+        onWaiting?.(() => !settled)
+      }
     }
     ipcMain.on('auth:response', onResponse)
     win.once('closed', cancel)
@@ -153,6 +158,5 @@ export function waitForToolAuthorization ({
         else display(status.reviewStatus)
       })
     }
-    if (!settled) onWaiting?.(() => !settled)
   })
 }

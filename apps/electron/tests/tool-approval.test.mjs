@@ -9,6 +9,7 @@ function harness (t, legacyMode) {
   for (const method of ['on', 'removeListener']) ipcMain[method] = events[method].bind(events)
   const controller = new AbortController()
   const calls = []
+  const notifications = []
   const sender = Object.assign(new EventEmitter(), {
     send: (event, data) => calls.push({ event, ...data }),
     isDestroyed: () => false
@@ -19,7 +20,8 @@ function harness (t, legacyMode) {
   const result = waitForToolAuthorization({
     win, signal: controller.signal, request: { ...request, reviewStatus: 'reviewing' },
     mode: legacyMode,
-    onStatus: listener => { update = listener }
+    onStatus: listener => { update = listener },
+    onWaiting: pending => notifications.push(pending)
   })
   const answer = (approved, source = sender, requestId = 'ask') => {
     events.emit('auth:response', { sender: source }, { requestId, approved })
@@ -33,26 +35,31 @@ function harness (t, legacyMode) {
     delete ipcMain.on
     delete ipcMain.removeListener
   })
-  return { result, answer, update, calls, win, controller }
+  return { result, answer, update, calls, notifications, win, controller }
 }
 
 test('the harness can complete a review without a manual response', async t => {
-  const { result, calls, update } = harness(t)
+  const { result, calls, update, notifications } = harness(t)
   assert.equal(calls[0].reviewStatus, 'reviewing')
   update({ approved: true })
   assert.equal(await result, true)
   assert.deepEqual(calls[1], { event: 'auth:resolved', requestId: 'ask', approved: true })
+  assert.deepEqual(notifications, [])
 })
 
 test('the same card follows Rust status updates and checks both window and request ID', async t => {
-  const { calls, result, answer, update } = harness(t)
+  const { calls, result, answer, update, notifications } = harness(t)
+  assert.deepEqual(notifications, [])
   update({ reviewStatus: 'manual' })
   update({ reviewStatus: 'manual' })
   assert.deepEqual(calls.map(x => [x.requestId, x.reviewStatus]), [['ask', 'reviewing'], ['ask', 'manual']])
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0](), true)
   answer(false, {})
   answer(false, undefined, 'other')
   answer(true)
   assert.equal(await result, true)
+  assert.equal(notifications[0](), false)
 })
 
 test('switching back to strict clears the review indicator', async t => {

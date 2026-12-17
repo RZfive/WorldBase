@@ -34,6 +34,11 @@ const search = ref('')
 const selectedOnly = ref(false)
 const isResourcePage = computed(() => page.value === 'local' || page.value === 'integrations')
 const preferences = 'chatUi.bot.preferences.'
+const approvalModes = [
+  { value: 'strict', label: 'chatUi.authModeStrict', hint: 'chatUi.strictAuthTooltip' },
+  { value: 'review', label: preferences + 'authModeReview', hint: preferences + 'reviewAuthHint' },
+  { value: 'auto', label: preferences + 'authModeAuto', hint: preferences + 'autoAuthHint' }
+] as const
 const groups = [
   { page: 'local', key: 'selectedLocalAgentIds', label: 'chatUi.bot.localAgents', hint: 'chatUi.bot.localHint', empty: 'chatUi.bot.noAgents' },
   { page: 'local', key: 'targetProjectIds', label: 'chatUi.bindProjects', hint: 'chatUi.bindProjectsHint', empty: 'chatUi.noProjectsToBind' },
@@ -240,6 +245,16 @@ async function commit (): Promise<void> {
                   </template>
 
                   <template v-else-if="page === 'access'">
+                    <fieldset class="policy-group approval-modes">
+                      <legend>{{ t(preferences + 'authModeTitle') }}</legend>
+                      <label v-for="mode in approvalModes" :key="mode.value" class="policy">
+                        <UiRadio as-child><input v-model="draft.authMode" type="radio" name="bot-auth-mode" :value="mode.value"></UiRadio>
+                        <span class="copy">
+                          <strong>{{ t(mode.label) }}</strong>
+                          <small>{{ t(mode.hint) }}</small>
+                        </span>
+                      </label>
+                    </fieldset>
                     <label class="tool">
                       <span class="copy">
                         <strong>{{ t('chatUi.bot.browser') }}</strong>
@@ -371,6 +386,8 @@ nav {
 .page-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 18px var(--inset) 22px; }
 .policy-group { min-width: 0; padding: 0; margin: 0; border: 0; }
 .policy-group legend { padding: 0; margin-bottom: 3px; }
+.approval-modes { margin-bottom: 12px; }
+.approval-modes .policy { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .policy, .choice { margin: 0 -8px; padding: 9px 8px; border-radius: var(--ui-radius-control); }
 .policy:hover, .choice:hover { background: var(--app-panel-subtle); }
 .policy:has(:checked) strong, .choice:has(:checked) strong { color: var(--app-accent-strong); }

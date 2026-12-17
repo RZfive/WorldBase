@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type {
   LongTermGoalActivityArtifact,
   LongTermGoalActivityEvent,
@@ -231,6 +232,7 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     scheduleTaskId: normalizeString(record.scheduleTaskId) || null,
     reviewScheduleTaskId: normalizeString(record.reviewScheduleTaskId) || null,
     dailyReviewTimeOfDay: normalizeTimeOfDay(record.dailyReviewTimeOfDay) || '21:30',
+    authMode: normalizeAuthMode(record.authMode),
     selectedLocalAgentIds: normalizeStringArray(record.selectedLocalAgentIds),
     keepAppOpen: record.keepAppOpen === true,
     browserUseEnabled: record.browserUseEnabled !== false,

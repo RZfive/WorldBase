@@ -100,26 +100,28 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
         after: {
           nextTasks: ['Check v2'], schedule: { kind: 'interval', everyMinutes: 45 },
           selectedLocalAgentIds: ['attacker'], selectedMcpServerIds: ['other'], computerUseEnabled: true,
-          browserUseEnabled: true, completionPolicy: 'continuous', targetProjectIds: ['other'], status: 'completed'
+          browserUseEnabled: true, completionPolicy: 'continuous', targetProjectIds: ['other'], status: 'completed', authMode: 'auto'
         }
       })
       yield done
     })
   const first = await bot.createGoalViaConversation('Track versions', {
     selectedLocalAgentIds: ['local_cli_codex'], browserUseEnabled: false, targetProjectIds: ['p1'],
-    completionPolicy: 'until_verified', successCriteria: 'v2 released'
+    completionPolicy: 'until_verified', successCriteria: 'v2 released', authMode: 'review'
   })
   assert.equal(first.phase, 'clarifying')
   const second = await bot.createGoalViaConversation('v2', { draftGoalId: first.goal.id })
   assert.equal(second.goal.id, first.goal.id)
   assert.match(JSON.stringify(calls[1].messages), /Which version/)
   assert.deepEqual(calls[0].options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_propose_update'])
+  assert.equal(calls[0].options.authMode, 'strict')
   assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
   const saved = bot.applyGoalCreation(second.changeSet.id)
   const [restored] = new LongTermGoalStore(root).getSnapshot().goals
   assert.equal(restored.id, saved.id)
   assert.equal(restored.status, 'active')
   assert.equal(restored.computerUseEnabled, false)
+  assert.equal(restored.authMode, 'review')
   assert.equal(restored.browserUseEnabled, false)
   assert.deepEqual(restored.targetProjectIds, ['p1'])
   assert.deepEqual(restored.selectedLocalAgentIds, ['local_cli_codex'])
@@ -129,6 +131,35 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   assert.equal(restored.nextTasks[0].title, 'Check v2')
   assert.equal(restored.nextRunAt, at(45))
   assert.equal(bot.getSnapshot(saved.id).conversations.length, 4)
+})
+
+test('saved Bot approval modes reach execution without changing daily review or tool scope', async t => {
+  const { bot, scheduler, root, tick, calls } = fixture(t, response(), response(), response({}, { name: null }))
+  const created = bot.saveGoal({
+    ...base, authMode: 'review', successCriteria: 'Release notes verified',
+    progressSummary: 'Generated progress is outside user intent', browserUseEnabled: false
+  })
+  bot.runGoalNow(created.id)
+  await tick()
+  assert.equal(calls[0].options.authMode, 'review')
+  assert.equal(calls[0].options.approvalIntent, `${base.objective}\n\nRelease notes verified`)
+
+  const updated = bot.saveGoal({ ...base, id: created.id, authMode: 'auto' })
+  assert.equal(new LongTermGoalStore(root).getSnapshot().goals[0].authMode, 'auto')
+  assert.equal(bot.saveGoal({ ...base, id: created.id }).authMode, 'auto')
+  bot.runGoalNow(created.id)
+  await tick()
+  const { options } = calls[1]
+  assert.equal(options.authMode, 'auto')
+  assert.equal(options.approvalIntent, '')
+  assert.equal(options.autoApprovePermissions, false)
+  assert.equal(options.computerUseEnabled, false)
+  assert.ok(options.deniedToolNames.includes('interact_current_page'))
+
+  scheduler.runNow(updated.reviewScheduleTaskId)
+  await tick()
+  assert.equal(calls[2].options.authMode, 'strict')
+  assert.equal(calls[2].options.approvalIntent, undefined)
 })
 
 test('scheduled actions persist evidence, use scoped tools, then stop after verified completion', async t => {

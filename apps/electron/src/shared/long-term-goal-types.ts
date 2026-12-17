@@ -1,3 +1,5 @@
+import type { AIExecutionAuthMode } from './conversation-metadata.js'
+
 export type LongTermGoalStatus = 'active' | 'paused' | 'completed' | 'archived'
 export type LongTermGoalRunStatus = 'running' | 'reviewing' | 'completed' | 'failed'
 export type LongTermGoalNotificationLevel = 'silent' | 'badge' | 'notify'
@@ -97,6 +99,7 @@ export interface LongTermGoalIntervention {
 }
 
 export interface BotSettings {
+  authMode?: AIExecutionAuthMode
   keepAppOpen?: boolean
   selectedLocalAgentIds?: string[]
   browserUseEnabled?: boolean

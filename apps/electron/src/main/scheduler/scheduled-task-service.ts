@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { type BrowserWindow } from 'electron'
+import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type { AIConfigInput, AIExecutionEngine, AIRequestOptions, ProgressEvent } from '../ai-harness/types.js'
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import { t } from '../i18n/main-i18n.js'
@@ -958,6 +959,11 @@ export class ScheduledTaskService {
       }
       const aiEngine = await this.getAiEngine()
       signal.throwIfAborted()
+      // Only the live goal's execution options can opt a Bot into managed
+      // approval. A saved scheduler tool policy cannot grant Bot permissions.
+      const authMode = isBot
+        ? normalizeAuthMode(taskOptions?.approvalIntent === undefined ? undefined : taskOptions.authMode)
+        : taskOptions?.authMode || 'auto'
       for await (const event of aiEngine.chatStream([
         { role: 'user', content: resolvedPrompt || task.prompt }
       ], onProgress, {
@@ -968,7 +974,7 @@ export class ScheduledTaskService {
         inheritActiveSkills: false,
         allowedMcpServerIds: task.selectedMcpServerIds,
         ...taskOptions,
-        authMode: isBot ? 'strict' : taskOptions?.authMode || 'auto',
+        authMode,
         getAuthMode: isBot ? undefined : taskOptions?.getAuthMode,
         abortSignal: signal,
         autoApprovePermissions: !isBot && task.toolPolicy === 'autoApprove'

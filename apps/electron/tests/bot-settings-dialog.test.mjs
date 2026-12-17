@@ -26,6 +26,7 @@ test('Bot settings keep draft scope and counts across navigation, search and sel
   const initial = { targetProjectIds: ['project-b'], selectedSkillIds: ['qa'] }
   const state = await mountSettings(t, initial)
   assert.equal(state.page, 'mode')
+  assert.equal(state.draft.authMode, 'strict')
   assert.deepEqual(state.counts, { access: 1, local: 1, integrations: 1 })
   state.navigate('access')
   state.draft.computerUseEnabled = true
@@ -51,6 +52,17 @@ test('Bot settings keep draft scope and counts across navigation, search and sel
   state.navigate('local')
   assert.deepEqual(state.draft.selectedLocalAgentIds, ['local_cli_codex'])
   assert.deepEqual(initial, { targetProjectIds: ['project-b'], selectedSkillIds: ['qa'] })
+})
+
+test('Bot settings restore and save the selected permission mode', async t => {
+  const saved = []
+  const state = await mountSettings(t, { authMode: 'review' }, {}, {
+    save: async patch => saved.push(patch.authMode)
+  })
+  assert.equal(state.draft.authMode, 'review')
+  state.draft.authMode = 'auto'
+  await state.commit()
+  assert.deepEqual(saved, ['auto'])
 })
 
 test('Bot resources preserve missing selections on a failed load and retry without losing edits', async t => {

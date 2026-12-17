@@ -1,4 +1,5 @@
 import { botWorkspaceId } from '../../shared/bot-workspace.js'
+import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import type { LongTermGoalDefinition } from '../../shared/long-term-goal-types.js'
 import type { AIRequestOptions, CustomToolRegistration } from '../ai-harness/types.js'
 import { requiredRoomText } from '../local-agents/group-tools.js'
@@ -124,7 +125,7 @@ export function createBotCapabilities ({ registry, userDataPath, webPolicy }: Bo
     return {
       hostConversationId,
       customTools,
-      authMode: 'strict',
+      authMode: normalizeAuthMode(goal.authMode),
       inheritActiveSkills: false,
       planModeActive: false,
       codingMode: false,

@@ -69,7 +69,7 @@ test('Bot creation forwards selected capabilities, including an explicitly disab
   const fixture = rendererFixture(t)
   const messages = []
   const { state } = fixture.mount(Panel, { goal: null, snapshot: null, autoOpenCreate: true, saveSettings, onCreate: (...args) => messages.push(structuredClone(args)) })
-  const patch = botSettings({ completionPolicy: 'until_verified', keepAppOpen: true, browserUseEnabled: false, selectedLocalAgentIds: ['codex'] })
+  const patch = botSettings({ authMode: 'review', completionPolicy: 'until_verified', keepAppOpen: true, browserUseEnabled: false, selectedLocalAgentIds: ['codex'] })
   await state.saveBotSettings(patch)
   state.sendDialogMessage('Track releases')
   assert.deepEqual(messages[0], ['Track releases', { ...patch, providerId: null, modelId: null }])

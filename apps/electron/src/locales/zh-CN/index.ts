@@ -1574,6 +1574,11 @@ const zhCN = {
       preferences: {
         mode: '运行方式',
         access: '能力与权限',
+        authModeTitle: '权限模式',
+        authModeReview: '帮我审核',
+        authModeAuto: '全自动',
+        reviewAuthHint: 'Bot 的模型先审核符合条件的操作，需要人工确认时会提示你。',
+        autoAuthHint: '自动执行可自动授权的操作，必须人工确认时会提示你。',
         local: 'Agent 与项目',
         integrations: 'MCP 与技能',
         completion: '达到目标后',
