@@ -27,8 +27,8 @@ function canvasProviders ({ activeProviderId, enabledProviderIds, providers }: C
   return {
     activeProviderId,
     enabledProviderIds,
-    providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
-      id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter,
+    providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
+      id, name, models, activeModel, baseUrl, apiProtocol, detectedApiProtocol, modelCapabilities, videoAdapter, audioAdapter,
     })),
   }
 }

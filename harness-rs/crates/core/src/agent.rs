@@ -8695,6 +8695,14 @@ fn scaffold_tool_project_id(
     }
 }
 
+/// Plan mode blocks configuration mutations while allowing read-only
+/// inspection through the same tools.
+fn blocked_by_plan_mode(plan_mode_active: bool, name: &str, input: &serde_json::Value) -> bool {
+    plan_mode_active
+        && ((name == "calibrate_models" && input["action"] != "inspect")
+            || (name == "manage_providers" && input["action"] != "list"))
+}
+
 async fn execute_tool_for_run(
     hub: &Arc<Hub>,
     services: &worldbase_tools::ToolServices,
@@ -8719,9 +8727,7 @@ async fn execute_tool_for_run(
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
     } else if !services.is_tool_allowed_in_plan_mode(&name)
-        || (services.plan_mode_active()
-            && name == "calibrate_models"
-            && input["action"] != "inspect")
+        || blocked_by_plan_mode(services.plan_mode_active(), &name, &input)
     {
         Err(anyhow::anyhow!(
             "当前处于规划模式，不允许执行写入操作 ({name})。请先退出规划模式。"
@@ -10836,6 +10842,9 @@ fn worldbase_policy_for(
     }
     let fallback = tool.map(|tool| tool.permission()).unwrap_or("allow");
     if name == "calibrate_models" && input["action"] == "update" && fallback == "allow" {
+        return "ask".into();
+    }
+    if name == "manage_providers" && input["action"] != "list" && fallback == "allow" {
         return "ask".into();
     }
     fallback.into()

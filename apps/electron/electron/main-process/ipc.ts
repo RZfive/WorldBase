@@ -68,6 +68,7 @@ import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type 
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
 import { MODEL_CALIBRATION_PROMPT, MODEL_SETTINGS_STORAGE_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
+import { PROVIDER_CONFIG_PROMPT, canManageProviderConfig, providerConfigTool } from './ai/provider-config-tool.js'
 import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
@@ -1794,9 +1795,13 @@ export function setupIPC (): void {
 
     return await runWithAiRequestWindow(requestWindow, async () => {
       const calibrationEnabled = !channelBindingId && canCalibrateModels(runtimeContext)
+      const providerConfigEnabled = !channelBindingId && canManageProviderConfig(runtimeContext)
       const requestOptions = {
-        ...(calibrationEnabled ? {
-          customTools: [modelCalibrationTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders, false)]
+        ...(calibrationEnabled || providerConfigEnabled ? {
+          customTools: [
+            ...(calibrationEnabled ? [modelCalibrationTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders, false)] : []),
+            ...(providerConfigEnabled ? [providerConfigTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders, false)] : [])
+          ]
         } : {}),
         agentId: runtimeContext.agent?.id || agentId,
         targetProjectId: runtimeContext.effectiveTargetProjectId,
@@ -1808,6 +1813,7 @@ export function setupIPC (): void {
           ...runtimeContext.systemPromptSections,
           ...(!channelBindingId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
           ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
+          ...(providerConfigEnabled ? [PROVIDER_CONFIG_PROMPT] : []),
           ...(folderWorkspacePromptSection ? [folderWorkspacePromptSection] : [])
         ],
         allowedToolNames: runtimeContext.allowedToolNames,
@@ -2118,10 +2124,14 @@ export function setupIPC (): void {
 
       await runWithAiRequestWindow(senderWindow, async () => {
         const calibrationEnabled = !sideChat && !channelBindingId && !groupId && canCalibrateModels(runtimeContext)
+        const providerConfigEnabled = !sideChat && !channelBindingId && !groupId && canManageProviderConfig(runtimeContext)
         const requestOptions = {
           sideChat,
-          ...(calibrationEnabled ? {
-            customTools: [modelCalibrationTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)]
+          ...(calibrationEnabled || providerConfigEnabled ? {
+            customTools: [
+              ...(calibrationEnabled ? [modelCalibrationTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)] : []),
+              ...(providerConfigEnabled ? [providerConfigTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)] : [])
+            ]
           } : {}),
           ...(sideChat ? { planModeActive: false } : {}),
           agentId: runtimeContext.agent?.id || agentId,
@@ -2150,6 +2160,7 @@ export function setupIPC (): void {
             OUTPUT_LINK_PROMPT,
             ...(!channelBindingId && !groupId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
             ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
+            ...(providerConfigEnabled ? [PROVIDER_CONFIG_PROMPT] : []),
             ...(workspacePromptSection ? [workspacePromptSection] : [])
           ],
           allowedToolNames: runtimeContext.allowedToolNames,

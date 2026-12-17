@@ -191,7 +191,8 @@ test('New API uses the video-generation route, restores its task and downloads a
   const userData = await tempUserData(context)
   const baseUrl = 'https://gateway.example.test/proxy/v1'
   const config = providers(baseUrl + '/')
-  config.providers[0].videoAdapter = 'new-api'
+  config.providers[0].videoAdapter = 'openai-compatible'
+  config.providers[0].modelCapabilities = { [ENDPOINT_MODEL]: { videoGeneration: true, videoAdapter: 'new-api' } }
   config.providers[0].apiProtocol = 'anthropic'
   const endpoint = `${baseUrl}/video/generations`
   const cdnUrl = 'https://cdn.example.com/generated.mp4?signature=fixture'
@@ -840,7 +841,7 @@ test('provider, source URL, prompt, duration, and image-type validation is stric
       service(userData, successfulFetch([]), {
         getProviders: () => providers('https://example.com/api/v3')
       }).submit(request()),
-      /not a configured Ark\/Seedance provider/
+      /Select a video protocol for the model in provider settings/
     )
     await assert.rejects(
       video.submit(request({

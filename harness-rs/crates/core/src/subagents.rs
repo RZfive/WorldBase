@@ -122,9 +122,10 @@ impl CoreSubagentRuntime {
         // Only the originating desktop stream owns provider configuration.
         context
             .custom_tools
-            .retain(|tool| tool.name != "calibrate_models");
+            .retain(|tool| tool.name != "calibrate_models" && tool.name != "manage_providers");
         context.system_prompt_sections.retain(|section| {
             !section.starts_with("For model configuration problems use calibrate_models")
+                && !section.starts_with("For provider configuration changes use manage_providers")
         });
         // The parent may have rebound its workspace since this runtime was built.
         if let Some(parent) = self.hub.runs.lock().unwrap().get(&self.parent_stream_id) {

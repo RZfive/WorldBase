@@ -1,5 +1,5 @@
 import { isPersistentReasoningModel, REASONING_EFFORT_ORDER } from '../../shared/reasoning-effort.js'
-import { inferMediaModel, type GenerationCapabilities } from '../../shared/generation-models.js'
+import { inferMediaModel, normalizeAudioGenerationAdapter, resolveVideoGenerationAdapter, type GenerationCapabilities } from '../../shared/generation-models.js'
 
 /**
  * Per-model capability record persisted with each provider. Extracted from
@@ -52,6 +52,10 @@ export function normalizeModelCapabilities (
     for (const key of ['languageModel', 'visionUnderstanding', 'videoGeneration', 'videoReferenceInput', 'audioGeneration'] as const) {
       if (typeof raw[key] === 'boolean') entry[key] = raw[key]
     }
+    const videoAdapter = resolveVideoGenerationAdapter(raw.videoAdapter)
+    const audioAdapter = normalizeAudioGenerationAdapter(raw.audioAdapter)
+    if (videoAdapter) entry.videoAdapter = videoAdapter
+    if (audioAdapter) entry.audioAdapter = audioAdapter
     const reasoningEfforts = normalizeStringArray(raw.reasoningEfforts)
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts
     if (typeof raw.defaultReasoningEffort === 'string' && raw.defaultReasoningEffort) {

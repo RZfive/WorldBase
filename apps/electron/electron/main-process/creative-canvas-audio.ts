@@ -7,7 +7,7 @@ import { ConfirmedRepairs, repairFingerprint, unacceptedParameters } from './cre
 import {
   CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT, defaultStudioSpeechVoice
 } from '../../src/shared/creative-canvas-audio.js'
-import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkAgentPlanBaseUrl, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkAgentPlanBaseUrl, resolveModelAudioAdapter } from '../../src/shared/generation-models.js'
 import type { AudioGenerationAdapter, GenerationCapabilities } from '../../src/shared/generation-models.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioGeneration, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 
@@ -22,6 +22,7 @@ interface SpeechProvider {
   apiKey: string
   models: string[]
   apiProtocol?: string
+  detectedApiProtocol?: SpeechProvider['apiProtocol']
   audioAdapter?: AudioGenerationAdapter
   modelCapabilities?: Record<string, GenerationCapabilities>
 }
@@ -47,7 +48,7 @@ export function validateSpeechRequest (raw: unknown, providers: SpeechProvider[]
   const provider = providers.find(item => item.id === request.providerId && item.models.includes(model))
   const apiKey = provider?.apiKey?.trim()
   if (!provider || !apiKey || /\s/.test(apiKey)) throw new Error('Configure a speech provider and API key.')
-  const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+  const adapter = resolveModelAudioAdapter(provider, model)
   if (!adapter) throw new Error('Select a speech protocol in provider settings.')
   if (adapter === 'ark-agent-plan' && !isArkAgentPlanBaseUrl(provider.baseUrl)) {
     throw new Error('Ark Agent Plan TTS requires a Volcengine Ark /api/plan/vN provider URL.')

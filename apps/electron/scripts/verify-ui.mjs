@@ -1080,7 +1080,22 @@ browserTests: try {
   }
   const manualAdd = "document.querySelector('.pp-manual-add')";
   assert.ok(await evaluate(`${manualAdd}.offsetHeight <= 40`), "Model ID, usage and add controls fit on one line");
-  for (const model of ['gpt-image-1', 'sora-2', 'chat', 'text-embedding-3-small']) {
+  const mediaAdapters = [
+    { id: 'pp-video-adapter', label: '视频接入方式', option: 'New API', value: 'new-api' },
+    { id: 'pp-audio-adapter', label: '音频接入方式', option: 'OpenAI 兼容语音', value: 'openai-speech' },
+  ];
+  // Both selectors must work before adding the first model, even with Anthropic chat.
+  assert.equal(await evaluate("document.querySelectorAll('.pp-model-row').length"), 0);
+  for (const { id, label, option, value } of mediaAdapters) {
+    const trigger = `document.querySelector('#${id}-trigger')`;
+    await waitFor(`Object.is(${trigger}?.getAttribute('aria-label'), '${label}')`);
+    await clickElement(trigger);
+    const item = `[...document.querySelectorAll('[role=option]')].find(el => Object.is(el.textContent.trim(), '${option}'))`;
+    await waitFor(`Boolean(${item})`);
+    await clickElement(item);
+    await waitFor(`document.querySelector('#${id}').value === '${value}' && !document.querySelector('[role=listbox]')`);
+  }
+  for (const model of ['gpt-image-1', 'sora-2', 'chat', 'text-embedding-3-small', 'tts-1']) {
     await clickElement(`${manualAdd}.querySelector('input')`);
     await call('Input.insertText', { text: model });
     await clickElement(`${manualAdd}.querySelector('[data-slot=button]')`);
@@ -1088,7 +1103,26 @@ browserTests: try {
   }
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.pp-model-row')].map(row =>
     [...row.querySelectorAll('.pp-capability-chip[aria-pressed=true]')].map(chip => chip.innerText.trim())
-  )`), [['图片生成', '图片编辑'], ['视频生成'], ['对话'], ['Embedding']]);
+  )`), [['图片生成', '图片编辑'], ['视频生成'], ['对话'], ['音频生成'], ['Embedding']]);
+  for (const { id, value } of mediaAdapters) {
+    assert.equal(await evaluate(`document.querySelector('#${id}').value`), value, 'adding models does not replace the selected adapter');
+  }
+  const chooseRowAdapter = async (model, kind, label) => {
+    const row = `[...document.querySelectorAll('.pp-model-row')].find(row => row.querySelector('.pp-model-name')?.textContent.trim() === '${model}')`;
+    const select = `(${row}).querySelector('select[data-media-adapter=${kind}]')`;
+    const trigger = `(${row}).querySelector('.pp-model-media-field:has(select[data-media-adapter=${kind}]) [data-native-select-trigger]')`;
+    await waitFor(`Boolean(${trigger})`);
+    await clickElement(trigger);
+    const option = `[...document.querySelectorAll('[role=option]')].find(el => el.textContent.trim().startsWith('${label}'))`;
+    await waitFor(`Boolean(${option})`);
+    await clickElement(option);
+    await waitFor("!document.querySelector('[role=listbox]')");
+    return evaluate(`${select}.value`);
+  };
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.pp-model-row select[data-media-adapter]')].map(el => el.getAttribute('aria-label'))"), ['sora-2 · 视频接入方式', 'tts-1 · 音频接入方式']);
+  assert.equal(await chooseRowAdapter('sora-2', 'video', 'OpenAI 兼容视频'), 'openai-compatible');
+  assert.equal(await chooseRowAdapter('tts-1', 'audio', 'New API 语音'), 'new-api');
+  assert.equal(await chooseRowAdapter('sora-2', 'video', '继承供应商默认'), '');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('select.pp-models-default-select option')].map(option => option.value)"), ['chat']);
   const parameters = "document.querySelector('.pp-model-details-toggle')";
   assert.equal(await evaluate("document.querySelectorAll('.pp-model-row-fields').length"), 0);
@@ -1101,13 +1135,17 @@ browserTests: try {
   await waitFor("!document.querySelector('.pp-model-row-fields')");
   await evaluate('window.__oldConfirm = window.confirm; window.confirm = () => { window.__discardAsked = true; return false }');
   await clickElement(settingsLink('general'));
-  await waitFor("window.__discardAsked && document.querySelectorAll('.pp-model-row').length === 4");
+  await waitFor("window.__discardAsked && document.querySelectorAll('.pp-model-row').length === 5");
   await evaluate('window.confirm = window.__oldConfirm');
   if (process.argv.includes("--screenshots")) {
     await evaluate("document.querySelector('.pp-model-table').scrollIntoView({ block: 'center' })");
     await pause(180);
     const shot = await call('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile('/tmp/worldbase-provider-model-list.png', Buffer.from(shot.data, 'base64'));
+  }
+  if (process.argv.includes('--through-providers')) {
+    console.log('Provider settings: media defaults and per-model adapter selections passed');
+    break browserTests;
   }
   await evaluate("window.__businessTest.execution()");
   await waitFor(

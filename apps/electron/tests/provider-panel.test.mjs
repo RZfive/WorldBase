@@ -4,6 +4,7 @@ import { createI18n } from 'vue-i18n'
 import './register-ts-hooks.mjs'
 import { messages } from '../src/locales/index.ts'
 import { getRecommendedProviderTemplate } from '../src/shared/provider-templates.ts'
+import { generationModels } from '../src/shared/generation-models.ts'
 import { flush, loadSetupComponent, rendererFixture } from './helpers/renderer-fixture.mjs'
 
 // Settings > Providers, "choose models from provider". The picker's trigger
@@ -210,7 +211,7 @@ test('overview and editor use a single list with one row per model and combined 
   assert.equal(state.videoAdapter, 'new-api')
   assert.ok(state.overviewModels.find(model => model.name === 'image-editor').tags.includes(zh.imageEditing))
   assert.deepEqual(state.overviewModels.find(model => model.name === 'dual-use').tags, ['对话', zh.imageGeneration])
-  assert.deepEqual(state.overviewModels.find(model => model.name === 'video-model').tags, ['视频生成'])
+  assert.deepEqual(state.overviewModels.find(model => Object.is(model.name, 'video-model')).tags, ['视频生成', '视频接入方式：New API'])
 
   state.startEdit()
   assert.deepEqual(state.languageOptions, ['chat', 'dual-use'])
@@ -372,6 +373,79 @@ test('one catalog import infers mixed uses, keeps chat defaults clean and saves 
   await state.loadSettings()
   assert.deepEqual(state.modelNames, models)
   assert.deepEqual(state.languageOptions, ['chat'])
+})
+
+test('media connection methods can be saved before models are assigned and used after reopening', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  let config = { providers: [], activeProviderId: '', enabledProviderIds: [] }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {}
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startAdd()
+  Object.assign(state.editDraft, {
+    name: 'Gateway', baseUrl: 'https://example.net/v1', apiProtocol: 'anthropic',
+    videoAdapter: 'new-api', audioAdapter: 'openai-speech'
+  })
+  state.newModelName = 'chat'
+  state.addManualModel()
+  assert.equal(state.hasVideoModels, false)
+  assert.equal(state.hasAudioModels, false)
+  await state.saveEdit()
+  await state.loadSettings()
+  state.startEdit()
+  assert.equal(state.editDraft.videoAdapter, 'new-api')
+  assert.equal(state.editDraft.audioAdapter, 'openai-speech')
+  for (const [model, usage] of [['vendor-motion', 'videoGeneration'], ['vendor-narration', 'audioGeneration']]) {
+    state.newModelName = model
+    state.newModelUsage = usage
+    state.addManualModel()
+  }
+  await state.saveEdit()
+  await state.loadSettings()
+  assert.equal(state.hasVideoModels, true)
+  assert.equal(state.hasAudioModels, true)
+  assert.equal(state.selectedProvider.apiProtocol, 'anthropic')
+  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(({ model, videoAdapter }) => [model, videoAdapter]), [['vendor-motion', 'new-api']])
+  assert.deepEqual(generationModels(config.providers, 'audioGeneration').map(({ model, audioAdapter }) => [model, audioAdapter]), [['vendor-narration', 'openai-speech']])
+})
+
+test('model rows save independent overrides and can return to the provider default', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const view = rendererFixture(t)
+  const provider = {
+    id: 'gateway', name: 'Gateway', baseUrl: 'https://api.maaswan.cn/v1', apiKey: '', activeModel: '',
+    models: ['happywan', 'WD-dance-2.5', 'tts-1', 'tts-1-hd'], videoAdapter: 'openai-compatible', audioAdapter: 'openai-speech',
+    modelCapabilities: { 'WD-dance-2.5': { videoGeneration: true } }
+  }
+  let config = { providers: [provider], activeProviderId: '', enabledProviderIds: ['gateway'] }
+  view.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {}
+  }
+  const { state } = view.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startEdit()
+  state.setModelMediaAdapter('WD-dance-2.5', 'video', 'new-api')
+  state.setModelMediaAdapter('tts-1', 'audio', 'new-api')
+  await state.saveEdit()
+  await state.loadSettings()
+  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['maaswan-happywan', 'new-api'])
+  assert.deepEqual(generationModels(config.providers, 'audioGeneration').map(row => row.audioAdapter), ['new-api', 'openai-speech'])
+  state.startEdit()
+  assert.equal(state.modelRows.find(row => Object.is(row.model, 'WD-dance-2.5')).videoOverride, 'new-api')
+  state.setModelMediaAdapter('WD-dance-2.5', 'video', '')
+  state.setModelMediaAdapter('tts-1', 'audio', '')
+  await state.saveEdit()
+  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['maaswan-happywan', 'openai-compatible'])
+  assert.deepEqual(generationModels(config.providers, 'audioGeneration').map(row => row.audioAdapter), ['openai-speech', 'openai-speech'])
 })
 
 test('one model can be assigned multiple uses and retain protocols and budget after reopening', async t => {

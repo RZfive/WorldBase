@@ -6,6 +6,9 @@ export interface GenerationCapabilities {
   videoGeneration?: boolean
   videoReferenceInput?: boolean
   audioGeneration?: boolean
+  /** If absent, inherit the provider's connection method. */
+  videoAdapter?: VideoGenerationAdapter
+  audioAdapter?: AudioGenerationAdapter
 }
 
 export type VideoGenerationAdapter = 'ark' | 'new-api' | 'openai-compatible'
@@ -19,6 +22,7 @@ export interface GenerationProvider {
   models: string[]
   baseUrl?: string
   apiProtocol?: string
+  detectedApiProtocol?: string
   modelCapabilities?: Record<string, GenerationCapabilities>
   videoAdapter?: VideoGenerationAdapter
   audioAdapter?: AudioGenerationAdapter
@@ -151,6 +155,17 @@ export function resolveAudioGenerationAdapter (value: unknown, chatProtocol?: st
   return normalizeAudioGenerationAdapter(value) ?? (chatProtocol === 'anthropic' ? undefined : 'openai-speech')
 }
 
+/** Prefer a valid model override, then the provider default and legacy inference. */
+export function resolveModelVideoAdapter (provider: Pick<GenerationProvider, 'modelCapabilities' | 'videoAdapter' | 'baseUrl'>, model: string): VideoGenerationAdapter | undefined {
+  return resolveVideoGenerationAdapter(provider.modelCapabilities?.[model]?.videoAdapter) ??
+    resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
+}
+
+export function resolveModelAudioAdapter (provider: Pick<GenerationProvider, 'modelCapabilities' | 'audioAdapter' | 'apiProtocol' | 'detectedApiProtocol'>, model: string): AudioGenerationAdapter | undefined {
+  return normalizeAudioGenerationAdapter(provider.modelCapabilities?.[model]?.audioAdapter) ??
+    resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol || provider.detectedApiProtocol)
+}
+
 export function generationApiBaseUrl (baseUrl: string): URL | undefined {
   try {
     const url = new URL(baseUrl.trim())
@@ -165,11 +180,11 @@ export function generationApiBaseUrl (baseUrl: string): URL | undefined {
 export function supportsGeneration (provider: GenerationProvider, model: string, capability: GenerationCapability): boolean {
   if (!hasGenerationCapability(model, capability, provider.modelCapabilities?.[model])) return false
   if (capability === 'videoGeneration' && provider.baseUrl) {
-    const adapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
+    const adapter = resolveModelVideoAdapter(provider, model)
     return adapter === 'ark' ? isArkVideoBaseUrl(provider.baseUrl) : Boolean(adapter && generationApiBaseUrl(provider.baseUrl))
   }
   if (capability === 'audioGeneration') {
-    const adapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+    const adapter = resolveModelAudioAdapter(provider, model)
     if (adapter === 'ark-agent-plan') return Boolean(provider.baseUrl && isArkAgentPlanBaseUrl(provider.baseUrl))
     return Boolean(adapter && (!provider.baseUrl || generationApiBaseUrl(provider.baseUrl)))
   }
@@ -178,19 +193,19 @@ export function supportsGeneration (provider: GenerationProvider, model: string,
 
 export function generationModels (providers: readonly GenerationProvider[], capability: GenerationCapability): GenerationModelOption[] {
   return providers.flatMap(provider => {
-    const videoAdapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
     return provider.models.filter(model => supportsGeneration(provider, model, capability)).map(model => {
       const option: GenerationModelOption = {
         providerId: provider.id, providerName: provider.name, model,
         value: `${provider.id}::${model}`, label: `${provider.name} · ${model}`
       }
       if (capability === 'videoGeneration') {
+        const videoAdapter = resolveModelVideoAdapter(provider, model)
         option.videoAdapter = videoAdapter && videoModelAdapter(videoAdapter, provider.baseUrl, model)
         option.videoReferenceInput = (!videoAdapter || videoAdapter === 'ark') &&
           supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
       }
       if (capability === 'audioGeneration') {
-        option.audioAdapter = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol)
+        option.audioAdapter = resolveModelAudioAdapter(provider, model)
       }
       return option
     })

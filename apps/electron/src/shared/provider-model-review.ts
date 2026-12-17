@@ -1,6 +1,6 @@
 import {
-  GENERATION_CAPABILITIES, generationApiBaseUrl, hasGenerationCapability, inferMediaModel, isArkAgentPlanBaseUrl,
-  isArkVideoBaseUrl, isLanguageModel, resolveAudioGenerationAdapter, resolveVideoGenerationAdapter,
+  GENERATION_CAPABILITIES, hasGenerationCapability, inferMediaModel, isArkAgentPlanBaseUrl,
+  isArkVideoBaseUrl, isLanguageModel, resolveAudioGenerationAdapter, resolveVideoGenerationAdapter, supportsGeneration,
 } from './generation-models.js'
 import type { GenerationCapability, GenerationProvider } from './generation-models.js'
 
@@ -23,7 +23,10 @@ export function inspectProviderModels (provider: Provider) {
   const fixes: ModelCorrection[] = []
   const candidates: ModelCandidate[] = []
   const embeddings = new Set(provider.embeddingModels?.map(row => row.id))
-  const enabled = new Set<GenerationCapability>()
+  let inheritsVideo = false
+  let inheritsAudio = false
+  let videoIssue = false
+  let audioIssue = false
   // A protocol applies to the entire provider. A single custom or dual-use
   // model on that interface makes a provider-wide change unsafe to infer.
   let onlySeedance = true
@@ -31,11 +34,22 @@ export function inspectProviderModels (provider: Provider) {
   for (const model of provider.models) {
     const caps = provider.modelCapabilities?.[model]
     const media = GENERATION_CAPABILITIES.filter(key => hasGenerationCapability(model, key, caps))
-    for (const key of media) enabled.add(key)
     const uses: ModelUse[] = isLanguageModel(model, caps) ? ['languageModel', ...media] : media
     const dedicated = uses.length === 1 && !embeddings.has(model) && !caps?.visionUnderstanding
-    if (media.includes('videoGeneration')) onlySeedance &&= dedicated && /^(?:doubao-)?seedance(?:[-_.]\d[\w.-]*)?$/i.test(model)
-    if (media.includes('audioGeneration')) onlySeedTts &&= dedicated && /^(?:doubao-)?seed-?tts(?:[-_.]\d[\w.-]*)?$/i.test(model)
+    if (media.includes('videoGeneration')) {
+      videoIssue ||= !provider.baseUrl || !supportsGeneration(provider, model, 'videoGeneration')
+      if (!caps?.videoAdapter) {
+        inheritsVideo = true
+        onlySeedance &&= dedicated && /^(?:doubao-)?seedance(?:[-_.]\d[\w.-]*)?$/i.test(model)
+      }
+    }
+    if (media.includes('audioGeneration')) {
+      audioIssue ||= !provider.baseUrl || !supportsGeneration(provider, model, 'audioGeneration')
+      if (!caps?.audioAdapter) {
+        inheritsAudio = true
+        onlySeedTts &&= dedicated && /^(?:doubao-)?seed-?tts(?:[-_.]\d[\w.-]*)?$/i.test(model)
+      }
+    }
     // A provider may intentionally expose the same ID for several services.
     // An opaque Ark endpoint is never evidence of a particular modality.
     if (uses.length > 1 || caps?.visionUnderstanding || caps?.videoReferenceInput || embeddings.has(model) ||
@@ -52,16 +66,12 @@ export function inspectProviderModels (provider: Provider) {
   const video = resolveVideoGenerationAdapter(provider.videoAdapter, url)
   const audio = resolveAudioGenerationAdapter(provider.audioAdapter, provider.apiProtocol || provider.detectedApiProtocol)
   let protocol: ProtocolCorrection | undefined
-  if (enabled.has('videoGeneration') && onlySeedance && isArkVideoBaseUrl(url) && video !== 'ark') {
+  if (inheritsVideo && onlySeedance && isArkVideoBaseUrl(url) && video !== 'ark') {
     protocol = { field: 'videoAdapter', previous: provider.videoAdapter, suggested: 'ark' }
-  } else if (enabled.has('audioGeneration') && onlySeedTts && isArkAgentPlanBaseUrl(url) && audio !== 'ark-agent-plan') {
+  } else if (inheritsAudio && onlySeedTts && isArkAgentPlanBaseUrl(url) && audio !== 'ark-agent-plan') {
     protocol = { field: 'audioAdapter', previous: provider.audioAdapter, suggested: 'ark-agent-plan' }
   }
-  return {
-    fixes, candidates, protocol,
-    videoIssue: enabled.has('videoGeneration') && (video === 'ark' ? !isArkVideoBaseUrl(url) : !video || !generationApiBaseUrl(url)),
-    audioIssue: enabled.has('audioGeneration') && (audio === 'ark-agent-plan' ? !isArkAgentPlanBaseUrl(url) : !audio || !generationApiBaseUrl(url)),
-  }
+  return { fixes, candidates, protocol, videoIssue, audioIssue }
 }
 
 export const classificationInstruction = [

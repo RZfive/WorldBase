@@ -1034,6 +1034,7 @@ async fn ask_host(
     let args_summary = match tool_name {
         "computer_action" => computer_action_summary(args).to_string(),
         "computer_observe" => "Share a desktop screenshot with the current model.".to_string(),
+        "manage_providers" => provider_config_summary(args).to_string(),
         _ => summarize_args(args),
     };
     let managed = crate::approval_review::PendingReview::for_run(
@@ -1148,6 +1149,49 @@ pub(crate) fn computer_action_summary(args: &Value) -> Value {
     }
 }
 
+/// Provider configuration approval cards show the action and changed field
+/// names only. Secrets (API keys and catalog credentials) are always redacted,
+/// and URLs that embed credentials are hidden as well.
+pub(crate) fn provider_config_summary(args: &Value) -> Value {
+    fn field_summary(fields: &serde_json::Map<String, Value>) -> Value {
+        const REDACTED: &[&str] = &[
+            "apiKey",
+            "api_key",
+            "catalogAccessKeyId",
+            "catalog_secret_access_key",
+            "catalogSecretAccessKey",
+        ];
+        fields
+            .iter()
+            .map(|(field, value)| {
+                let text = value.to_string();
+                let sensitive = REDACTED.contains(&field.as_str())
+                    || (field == "baseUrl" && text.contains('@'))
+                    || (field == "base_url" && text.contains('@'));
+                json!({
+                    "field": field,
+                    "value": if sensitive {
+                        "[redacted]".to_string()
+                    } else {
+                        truncate_utf8(text, 80)
+                    },
+                })
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
+    let mut summary = json!({ "action": args["action"].as_str().unwrap_or("") });
+    if let Some(id) = args["providerId"].as_str() {
+        summary["providerId"] = json!(id);
+    }
+    for key in ["provider", "updates"] {
+        if let Some(Value::Object(fields)) = args.get(key) {
+            summary[key] = field_summary(fields);
+        }
+    }
+    summary
+}
+
 fn summarize_args(args: &Value) -> String {
     match args {
         Value::Object(map) => map
@@ -1203,8 +1247,8 @@ pub fn request_payload(request: &PermissionRequest) -> Value {
 mod tests {
     use super::{
         is_wait_only_terminal_write, path_args_inside_root, permission_rule_matches,
-        reviewable_arguments, risk_gate, summarize_args, PermissionRule, RiskGate, SafetyLevel,
-        MAX_REVIEW_BYTES,
+        provider_config_summary, reviewable_arguments, risk_gate, summarize_args, PermissionRule,
+        RiskGate, SafetyLevel, MAX_REVIEW_BYTES,
     };
     use serde_json::json;
     use std::path::Path;
@@ -1523,6 +1567,41 @@ mod tests {
             "run_shell_command",
             &json!({ "command": "git push" })
         ));
+    }
+
+    #[test]
+    fn provider_config_summary_redacts_secrets_and_keeps_field_names() {
+        let summary = provider_config_summary(&json!({
+            "action": "update",
+            "providerId": "gateway",
+            "updates": {
+                "apiKey": "sk-private",
+                "catalogAccessKeyId": "catalog-id",
+                "catalogSecretAccessKey": "catalog-secret",
+                "baseUrl": "https://user:pass@proxy.example/v1",
+                "temperature": 0.7
+            }
+        }));
+        let text = summary.to_string();
+        for secret in ["sk-private", "catalog-id", "catalog-secret", "user:pass"] {
+            assert!(!text.contains(secret), "leaked {secret}: {text}");
+        }
+        assert_eq!(summary["action"], "update");
+        assert_eq!(summary["providerId"], "gateway");
+        let updates = summary["updates"].as_array().unwrap();
+        let field = |name: &str| {
+            updates
+                .iter()
+                .find(|entry| entry["field"] == name)
+                .unwrap_or_else(|| panic!("missing field {name}: {summary}"))["value"]
+                .clone()
+        };
+        assert_eq!(field("apiKey"), json!("[redacted]"));
+        assert_eq!(field("catalogAccessKeyId"), json!("[redacted]"));
+        assert_eq!(field("catalogSecretAccessKey"), json!("[redacted]"));
+        assert_eq!(field("baseUrl"), json!("[redacted]"));
+        assert_eq!(field("temperature"), json!("0.7"));
+        assert!(summary.get("provider").is_none());
     }
 
     #[test]

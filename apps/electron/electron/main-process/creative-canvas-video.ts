@@ -24,7 +24,7 @@ import {
   type CreativeCanvasVideoRequest,
   type CreativeCanvasVideoStatus
 } from '../../src/shared/creative-canvas-video.js'
-import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveVideoGenerationAdapter, supportsVideoReferenceInput, videoModelAdapter } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveModelVideoAdapter, resolveVideoGenerationAdapter, supportsVideoReferenceInput, videoModelAdapter } from '../../src/shared/generation-models.js'
 import type { VideoGenerationAdapter, VideoModelAdapter } from '../../src/shared/generation-models.js'
 import { mainState } from './state.js'
 import { ambiguousVideoRepair } from './ai/repair-advisor.js'
@@ -1437,8 +1437,8 @@ function resolveVideoProvider (
   const candidates = operation === 'existing' ? providers.providers : enabledGenerationProviders(providers)
   const provider = candidates.find(item => item.id === providerId)
   if (!provider) throw new Error('The selected video provider is not configured or is disabled.')
-  const adapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
-  if (!adapter) throw new Error('The selected provider is not a configured Ark/Seedance provider. Select a video protocol in provider settings.')
+  const adapter = resolveModelVideoAdapter(provider, model)
+  if (!adapter) throw new Error('Select a video protocol for the model in provider settings.')
   const baseUrl = adapter === 'ark'
     ? (isArkVideoBaseUrl(provider.baseUrl) ? `${new URL(provider.baseUrl).origin}/api/v3` : undefined)
     : generationApiBaseUrl(provider.baseUrl)?.href

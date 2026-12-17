@@ -115,9 +115,9 @@ test('Ark Agent Plan TTS uses the Plan endpoint, configured model, and inference
     id: 'ark-plan',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
     apiProtocol: 'anthropic',
-    audioAdapter: 'ark-agent-plan',
+    audioAdapter: 'openai-speech',
     models: ['seed-tts-2.0'],
-    modelCapabilities: { 'seed-tts-2.0': { audioGeneration: true } }
+    modelCapabilities: { 'seed-tts-2.0': { audioGeneration: true, audioAdapter: 'ark-agent-plan' } }
   }
   const planRequest = { ...request, providerId: arkPlan.id, model: arkPlan.models[0], voice: 'zh_female_speaker_id' }
   const calls = []

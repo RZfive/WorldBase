@@ -19,8 +19,8 @@ import {
   type ProviderTemplateLinks
 } from '../../../shared/provider-templates'
 import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS, isPersistentReasoningModel, supportsPersistentReasoning } from '../../../shared/reasoning-effort'
-import { GENERATION_CAPABILITIES, hasGenerationCapability, inferMediaModel, isGenerationModel, isLanguageModel, languageModels, resolveAudioGenerationAdapter, resolveVideoGenerationAdapter, supportsVideoReferenceInput } from '../../../shared/generation-models'
-import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter } from '../../../shared/generation-models'
+import { GENERATION_CAPABILITIES, hasGenerationCapability, inferMediaModel, isGenerationModel, isLanguageModel, languageModels, normalizeAudioGenerationAdapter, resolveAudioGenerationAdapter, resolveModelAudioAdapter, resolveModelVideoAdapter, resolveVideoGenerationAdapter, supportsGeneration, supportsVideoReferenceInput, videoModelAdapter } from '../../../shared/generation-models'
+import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter, VideoModelAdapter } from '../../../shared/generation-models'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
 import EffortLevelSelect from './EffortLevelSelect.vue'
 import { classificationInput, classificationInstruction, inspectProviderModels, parseClassification } from './provider-model-review'
@@ -157,6 +157,8 @@ const modelNames = computed(() => [...new Set([
 const modelRows = computed(() => {
   const provider = currentProvider.value
   if (!provider) return []
+  const videoDefault = videoAdapter.value ?? (editing.value ? 'openai-compatible' : undefined)
+  const providerWithVideoDefault = videoDefault === provider.videoAdapter ? provider : { ...provider, videoAdapter: videoDefault }
   const endpoints = new Set(provider.models)
   const embeddings = new Map(provider.embeddingModels?.map(row => [row.id, row]))
   return modelNames.value.map(model => {
@@ -178,9 +180,15 @@ const modelRows = computed(() => {
       embedding && mediaLabel('向量参数', 'Embedding parameters'),
       embedding && editing.value && t('settings.provider.embeddingTestButton')
     ].filter(Boolean).join(' · ')
+    const inheritedVideo = videoDefault && videoModelAdapter(videoDefault, provider.baseUrl, model)
     return {
       model, usages, embedding, hasPricing, detailsHint,
-      videoReferenceInput: usages.includes('videoGeneration') ? supportsVideoReferenceInput(model, capabilities) : undefined
+      videoReferenceInput: usages.includes('videoGeneration') && resolveModelVideoAdapter(provider, model) === 'ark' ? supportsVideoReferenceInput(model, capabilities) : undefined,
+      videoOverride: capabilities?.videoAdapter,
+      audioOverride: capabilities?.audioAdapter,
+      inheritedVideo,
+      videoAdapterIssue: usages.includes('videoGeneration') && Boolean(provider.baseUrl?.trim()) && !supportsGeneration(providerWithVideoDefault, model, 'videoGeneration'),
+      audioAdapterIssue: usages.includes('audioGeneration') && Boolean(provider.baseUrl?.trim()) && !supportsGeneration(provider, model, 'audioGeneration')
     }
   })
 })
@@ -539,6 +547,8 @@ const filteredProviders = computed(() => {
   })
 })
 
+const videoAccessLabel = computed(() => mediaLabel('视频接入方式', 'Video connection method'))
+const audioAccessLabel = computed(() => mediaLabel('音频接入方式', 'Audio connection method'))
 const videoAdapterLabels = computed<Record<VideoGenerationAdapter, string>>(() => ({
   ark: mediaLabel('火山方舟 / BytePlus Ark', 'Volcengine / BytePlus Ark'),
   'new-api': 'New API',
@@ -550,6 +560,8 @@ const audioAdapterLabels = computed<Record<AudioGenerationAdapter, string>>(() =
   'ark-agent-plan': mediaLabel('火山方舟 Agent Plan TTS', 'Volcengine Ark Agent Plan TTS')
 }))
 
+const videoModelAdapterLabel = (adapter: VideoModelAdapter | undefined) =>
+  adapter === 'maaswan-happywan' ? 'MaaSWan HappyWan' : adapter ? videoAdapterLabels.value[adapter] : mediaLabel('未选择', 'Unset')
 const overviewModels = computed(() => {
   const provider = selectedProvider.value
   if (!provider || editing.value) return []
@@ -558,8 +570,14 @@ const overviewModels = computed(() => {
     const chat = usages.includes('languageModel')
     if (provider.modelCapabilities?.[model]?.visionUnderstanding) tags.push(visionUnderstandingLabel.value)
     if (isModelPersistentReasoningEnabled(provider, model)) tags.push(t('settings.provider.persistentReasoning'))
-    if (videoReferenceInput && videoAdapter.value === 'ark') {
-      tags.push(videoReferenceInputLabel.value)
+    if (videoReferenceInput) tags.push(videoReferenceInputLabel.value)
+    if (usages.includes('videoGeneration')) {
+      const adapter = resolveModelVideoAdapter(provider, model)
+      tags.push(`${videoAccessLabel.value}：${videoModelAdapterLabel(adapter && videoModelAdapter(adapter, provider.baseUrl, model))}`)
+    }
+    if (usages.includes('audioGeneration')) {
+      const adapter = resolveModelAudioAdapter(provider, model)
+      tags.push(`${audioAccessLabel.value}：${adapter ? audioAdapterLabels.value[adapter] : mediaLabel('未选择', 'Unset')}`)
     }
     const fields: { label: string; value: string }[] = []
     if (hasPricing) {
@@ -1331,6 +1349,8 @@ function getModelCapabilities (provider: AIProvider, model: string): {
   videoGeneration?: boolean
   videoReferenceInput?: boolean
   audioGeneration?: boolean
+  videoAdapter?: VideoGenerationAdapter
+  audioAdapter?: AudioGenerationAdapter
   languageModel?: boolean
   visionUnderstanding?: boolean
   reasoningEfforts?: string[]
@@ -1339,6 +1359,7 @@ function getModelCapabilities (provider: AIProvider, model: string): {
   allowedReasoningEfforts?: string[]
   persistentReasoning?: boolean
 } {
+  const caps = provider.modelCapabilities?.[model]
   return {
     imageGeneration: hasGenerationCapability(model, 'imageGeneration', provider.modelCapabilities?.[model]),
     imageEditing: hasGenerationCapability(model, 'imageEditing', provider.modelCapabilities?.[model]),
@@ -1347,6 +1368,8 @@ function getModelCapabilities (provider: AIProvider, model: string): {
     ...(typeof provider.modelCapabilities?.[model]?.videoGeneration === 'boolean' ? { videoGeneration: provider.modelCapabilities[model].videoGeneration } : {}),
     ...(typeof provider.modelCapabilities?.[model]?.videoReferenceInput === 'boolean' ? { videoReferenceInput: provider.modelCapabilities[model].videoReferenceInput } : {}),
     ...(typeof provider.modelCapabilities?.[model]?.audioGeneration === 'boolean' ? { audioGeneration: provider.modelCapabilities[model].audioGeneration } : {}),
+    ...(caps?.videoAdapter ? { videoAdapter: caps.videoAdapter } : {}),
+    ...(caps?.audioAdapter ? { audioAdapter: caps.audioAdapter } : {}),
     // Declared reasoning-effort metadata must survive hydrate/save round-trips;
     // it drives the reasoning-effort clamp on every request.
     ...(provider.modelCapabilities?.[model]?.reasoningEfforts?.length
@@ -1365,7 +1388,24 @@ function getModelCapabilities (provider: AIProvider, model: string): {
   }
 }
 
-function setModelCapability (model: string, field: keyof GenerationCapabilities | 'embedding', value: boolean) {
+function setModelMediaAdapter (model: string, kind: 'video' | 'audio', value: string) {
+  const draft = editDraft.value
+  if (!draft?.models.includes(model) || saving.value) return
+  const capabilities = draft.modelCapabilities ??= {}
+  const caps = getModelCapabilities(draft, model)
+  if (kind === 'video' && hasGenerationCapability(model, 'videoGeneration', caps)) {
+    const adapter = resolveVideoGenerationAdapter(value)
+    if (adapter) caps.videoAdapter = adapter
+    else delete caps.videoAdapter
+  } else if (kind === 'audio' && hasGenerationCapability(model, 'audioGeneration', caps)) {
+    const adapter = normalizeAudioGenerationAdapter(value)
+    if (adapter) caps.audioAdapter = adapter
+    else delete caps.audioAdapter
+  } else return
+  capabilities[model] = caps
+}
+
+function setModelCapability (model: string, field: Exclude<keyof GenerationCapabilities, 'videoAdapter' | 'audioAdapter'> | 'embedding', value: boolean) {
   const draft = editDraft.value
   if (!draft) return
   const row = modelRows.value.find(item => item.model === model)
@@ -1905,7 +1945,7 @@ function formatContextWindow (value: number): string {
               <p v-else-if="!reviewIssueCount">{{ mediaLabel('本地检查未发现明确冲突。未调用生成接口。', 'No obvious conflicts found locally. No generation API was called.') }}</p>
               <p v-if="modelReview.videoIssue && modelReview.protocol?.field !== 'videoAdapter'">{{ videoAdapter
                 ? mediaLabel('视频接口与地址未匹配。请核对视频协议和 API 地址，保存后再生成。', 'Check the video API protocol and URL, then save before generating.')
-                : mediaLabel('视频协议尚未选择。保存时默认使用 OpenAI 兼容视频，也可以在连接配置中更改。', 'Saving will use OpenAI-compatible video. You can change the protocol in connection settings.') }}</p>
+                : mediaLabel('视频协议尚未选择。保存时默认使用 OpenAI 兼容视频，也可以在“媒体模型接入”中更改。', 'Saving will use OpenAI-compatible video. You can change this under Media model connections.') }}</p>
               <p v-if="modelReview.audioIssue && modelReview.protocol?.field !== 'audioAdapter'">{{ mediaLabel('配音接口与地址未匹配。请核对音频协议和 API 地址，保存后再生成。', 'Check the speech API protocol and URL, then save before generating.') }}</p>
               <div v-if="reviewFixCount" class="pp-review-list">
                 <div v-if="modelReview.protocol" class="pp-review-line">
@@ -2018,21 +2058,6 @@ function formatContextWindow (value: number): string {
                 </label>
               </div>
 
-              <label v-if="hasVideoModels" class="pp-field">
-                <span>{{ mediaLabel('视频接口协议', 'Video API protocol') }}</span>
-                <UiNativeSelect as-child><select v-model="editDraft.videoAdapter" class="pp-select">
-                  <option :value="undefined">{{ mediaLabel('自动', 'Auto') }} · {{ videoAdapterLabels[resolveVideoGenerationAdapter(undefined, editDraft.baseUrl) || 'openai-compatible'] }}</option>
-                  <option v-for="(label, adapter) in videoAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
-                </select></UiNativeSelect>
-              </label>
-              <label v-if="hasAudioModels" class="pp-field">
-                <span>{{ mediaLabel('音频接口协议', 'Audio API protocol') }}</span>
-                <UiNativeSelect as-child><select v-model="editDraft.audioAdapter" class="pp-select">
-                  <option :value="undefined">{{ mediaLabel('自动', 'Auto') }} · {{ resolveAudioGenerationAdapter(undefined, editDraft.apiProtocol || editDraft.detectedApiProtocol) ? audioAdapterLabels['openai-speech'] : mediaLabel('请选择协议', 'Select a protocol') }}</option>
-                  <option v-for="(label, adapter) in audioAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
-                </select></UiNativeSelect>
-              </label>
-
               <div v-if="isArkAgentPlanProvider" class="pp-field pp-connection-full pp-catalog-credentials">
                 <label>{{ $t('settings.provider.catalogAccessKeyId') }}</label>
                 <UiInput as-child><input v-model="editDraft.catalogAccessKeyId" type="text" autocomplete="off" /></UiInput>
@@ -2078,12 +2103,12 @@ function formatContextWindow (value: number): string {
                 <dt>{{ mediaLabel('对话 API 协议', 'Chat API protocol') }}</dt>
                 <dd class="pp-view-value">{{ providerProtocolLabel(selectedProvider) }}</dd>
               </div>
-              <div v-if="hasVideoModels" class="pp-view-field">
-                <dt>{{ mediaLabel('视频接口协议', 'Video API protocol') }}</dt>
+              <div v-if="hasVideoModels || selectedProvider.videoAdapter" class="pp-view-field">
+                <dt>{{ videoAccessLabel }}</dt>
                 <dd class="pp-view-value">{{ videoAdapter ? videoAdapterLabels[videoAdapter] : mediaLabel('保存后使用 OpenAI 兼容视频', 'Save to use OpenAI-compatible video') }}</dd>
               </div>
-              <div v-if="hasAudioModels" class="pp-view-field">
-                <dt>{{ mediaLabel('音频接口协议', 'Audio API protocol') }}</dt>
+              <div v-if="hasAudioModels || selectedProvider.audioAdapter" class="pp-view-field">
+                <dt>{{ audioAccessLabel }}</dt>
                 <dd class="pp-view-value">{{ audioAdapter ? audioAdapterLabels[audioAdapter] : '—' }}</dd>
               </div>
               <div class="pp-view-field pp-connection-full">
@@ -2151,6 +2176,27 @@ function formatContextWindow (value: number): string {
                 </div>
               </section>
 
+              <section class="pp-media-access" aria-labelledby="pp-media-access-title">
+                <h4 id="pp-media-access-title" class="pp-models-title">{{ mediaLabel('媒体模型接入', 'Media model connections') }}</h4>
+                <p class="pp-hint">{{ mediaLabel('这里设置供应商默认值，也可以在视频或音频模型行里单独选择。', 'Set the provider defaults here, or choose a different method on a video or audio model row.') }}</p>
+                <div class="pp-connection-grid">
+                  <div class="pp-field">
+                    <label for="pp-video-adapter">{{ videoAccessLabel }}</label>
+                    <UiNativeSelect as-child><select id="pp-video-adapter" v-model="editDraft.videoAdapter" class="pp-select">
+                      <option :value="undefined">{{ mediaLabel('自动', 'Auto') }} · {{ videoAdapterLabels[resolveVideoGenerationAdapter(undefined, editDraft.baseUrl) || 'openai-compatible'] }}</option>
+                      <option v-for="(label, adapter) in videoAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                    </select></UiNativeSelect>
+                  </div>
+                  <div class="pp-field">
+                    <label for="pp-audio-adapter">{{ audioAccessLabel }}</label>
+                    <UiNativeSelect as-child><select id="pp-audio-adapter" v-model="editDraft.audioAdapter" class="pp-select">
+                      <option :value="undefined">{{ mediaLabel('自动', 'Auto') }} · {{ resolveAudioGenerationAdapter(undefined, editDraft.apiProtocol || editDraft.detectedApiProtocol) ? audioAdapterLabels['openai-speech'] : mediaLabel('未匹配，请手动选择', 'No match; choose manually') }}</option>
+                      <option v-for="(label, adapter) in audioAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                    </select></UiNativeSelect>
+                  </div>
+                </div>
+              </section>
+
               <div class="pp-models-head-row">
                 <label class="pp-models-select-all">
                   <UiCheckbox as-child><input
@@ -2196,7 +2242,7 @@ function formatContextWindow (value: number): string {
               </div>
               <p v-if="modelRows.length" class="pp-hint">{{ mediaLabel('点击标签可调整模型用途，支持多选。', 'Select one or more uses for each model.') }}</p>
               <div v-if="modelRows.length" class="pp-model-table">
-                <div v-for="({ model, usages, embedding, hasPricing, videoReferenceInput, detailsHint }, index) in modelRows" :key="model" class="pp-model-row" :class="{ checked: selectedModelNames.includes(model) }">
+                <div v-for="({ model, usages, embedding, hasPricing, videoReferenceInput, detailsHint, videoOverride, audioOverride, inheritedVideo, videoAdapterIssue, audioAdapterIssue }, index) in modelRows" :key="model" class="pp-model-row" :class="{ checked: selectedModelNames.includes(model) }">
                   <div class="pp-model-row-top">
                     <UiCheckbox as-child><input
                       type="checkbox"
@@ -2224,7 +2270,7 @@ function formatContextWindow (value: number): string {
                         <UiButton v-if="usages.includes('languageModel') || editDraft.modelCapabilities?.[model]?.visionUnderstanding" variant="ghost" size="row" type="button" class="pp-capability-chip"
                           :aria-pressed="editDraft.modelCapabilities?.[model]?.visionUnderstanding === true"
                           @click="setModelCapability(model, 'visionUnderstanding', editDraft.modelCapabilities?.[model]?.visionUnderstanding !== true)">{{ visionUnderstandingLabel }}</UiButton>
-                        <UiButton v-if="videoAdapter === 'ark' && videoReferenceInput !== undefined" variant="ghost" size="row" type="button" class="pp-capability-chip"
+                        <UiButton v-if="videoReferenceInput !== undefined" variant="ghost" size="row" type="button" class="pp-capability-chip"
                           :aria-pressed="videoReferenceInput"
                           @click="setModelCapability(model, 'videoReferenceInput', !videoReferenceInput)">{{ videoReferenceInputLabel }}</UiButton>
                       </div>
@@ -2256,6 +2302,26 @@ function formatContextWindow (value: number): string {
                         :aria-label="$t('common.delete')"
                         @click="removeModel(model)"
                       >×</UiButton>
+                    </div>
+                  </div>
+                  <div v-if="usages.includes('videoGeneration') || usages.includes('audioGeneration')" class="pp-model-media-access">
+                    <div v-if="usages.includes('videoGeneration')" class="pp-model-field pp-model-media-field">
+                      <span>{{ videoAccessLabel }}</span>
+                      <UiNativeSelect as-child><select class="pp-select" data-media-adapter="video" :aria-label="`${model} · ${videoAccessLabel}`" :value="videoOverride ?? ''" :disabled="saving"
+                        @change="setModelMediaAdapter(model, 'video', ($event.target as HTMLSelectElement).value)">
+                        <option value="">{{ mediaLabel('继承供应商默认', 'Inherit provider default') }} · {{ videoModelAdapterLabel(inheritedVideo) }}</option>
+                        <option v-for="(label, adapter) in videoAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                      </select></UiNativeSelect>
+                      <p v-if="videoAdapterIssue" class="pp-hint">{{ mediaLabel('接入方式与供应商 API 地址不匹配。', 'This method does not match the provider API URL.') }}</p>
+                    </div>
+                    <div v-if="usages.includes('audioGeneration')" class="pp-model-field pp-model-media-field">
+                      <span>{{ audioAccessLabel }}</span>
+                      <UiNativeSelect as-child><select class="pp-select" data-media-adapter="audio" :aria-label="`${model} · ${audioAccessLabel}`" :value="audioOverride ?? ''" :disabled="saving"
+                        @change="setModelMediaAdapter(model, 'audio', ($event.target as HTMLSelectElement).value)">
+                        <option value="">{{ mediaLabel('继承供应商默认', 'Inherit provider default') }} · {{ audioAdapter ? audioAdapterLabels[audioAdapter] : mediaLabel('未选择', 'Unset') }}</option>
+                        <option v-for="(label, adapter) in audioAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
+                      </select></UiNativeSelect>
+                      <p v-if="audioAdapterIssue" class="pp-hint">{{ mediaLabel('请核对接入方式与供应商 API 地址。', 'Check that the connection method matches the provider API URL.') }}</p>
                     </div>
                   </div>
                   <div v-if="hasPricing && expandedModels.has(model)" class="pp-model-row-fields">
@@ -3024,6 +3090,24 @@ function formatContextWindow (value: number): string {
 
 /* Field row: flex with per-field bases so prices stay narrow and the effort
    multi-select lines up on the same row; wraps only when truly narrow. */
+.pp-model-media-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--app-border);
+}
+
+.pp-model-media-access .pp-model-media-field {
+  flex: 1 1 230px;
+  max-width: 340px;
+}
+
+.pp-model-media-field .pp-select {
+  width: 100%;
+  min-width: 0;
+}
+
 .pp-model-row-fields {
   display: flex;
   flex-wrap: wrap;
@@ -3374,6 +3458,13 @@ function formatContextWindow (value: number): string {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--app-border);
 }
+.pp-media-access {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--app-border);
+}
+
 
 .pp-remote-model-buttons {
   flex-wrap: wrap;

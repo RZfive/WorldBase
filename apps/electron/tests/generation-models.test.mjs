@@ -73,7 +73,7 @@ test('generation protocols persist and legacy providers retain their previous ru
     providers: [
       { ...base, id: 'ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3' },
       { ...base, id: 'gateway', baseUrl: 'https://gateway.example/v1', apiProtocol: 'anthropic', videoAdapter: 'new-api', audioAdapter: 'new-api',
-        modelCapabilities: { 'ep-video': { videoReferenceInput: true } } },
+        modelCapabilities: { 'ep-video': { videoReferenceInput: true, videoAdapter: 'openai-compatible' }, 'tts-1': { audioAdapter: 'openai-speech' }, chat: { audioAdapter: 'invalid', videoAdapter: 'invalid' } } },
       { ...base, id: 'legacy', baseUrl: 'https://legacy.example/v1', audioAdapter: 'openai-compatible' },
       { ...base, id: 'openai-video', baseUrl: 'https://video.example/v1', videoAdapter: 'openai-compatible' }
     ], activeProviderId: 'ark', enabledProviderIds: ['ark', 'gateway', 'legacy', 'openai-video']
@@ -85,10 +85,13 @@ test('generation protocols persist and legacy providers retain their previous ru
     assert.equal(gateway.apiProtocol, 'anthropic')
     assert.equal(gateway.videoAdapter, 'new-api')
     assert.equal(gateway.audioAdapter, 'new-api')
+    assert.equal(gateway.modelCapabilities.chat.audioAdapter, undefined)
+    assert.equal(gateway.modelCapabilities.chat.videoAdapter, undefined)
+    assert.equal(generationModels([gateway], 'audioGeneration')[0].audioAdapter, 'openai-speech')
     assert.equal(providers.find(provider => provider.id === 'legacy').audioAdapter, 'openai-speech')
     assert.deepEqual(generationModels(providers, 'videoGeneration').map(({ providerId, videoAdapter, videoReferenceInput }) =>
       [providerId, videoAdapter, videoReferenceInput]), [
-      ['ark', 'ark', false], ['gateway', 'new-api', false], ['openai-video', 'openai-compatible', false]
+      ['ark', 'ark', false], ['gateway', 'openai-compatible', false], ['openai-video', 'openai-compatible', false]
     ])
     assert.ok(generationModels(providers, 'audioGeneration').some(({ providerId }) => providerId === 'gateway'))
   }

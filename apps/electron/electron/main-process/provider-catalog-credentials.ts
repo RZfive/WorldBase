@@ -46,6 +46,10 @@ export class ProviderCatalogCredentialStore {
     this.write(entries)
   }
 
+  has (providerId: string): boolean {
+    return Boolean(this.read()[providerId])
+  }
+
   remove (providerId: string): void {
     const entries = this.read()
     if (!entries[providerId]) return
