@@ -63,7 +63,6 @@ import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selec
 import { generateImGatewayReply } from './ai/im-replies.js'
 import { normalizeRustAskUserQuestions, normalizeRustAskUserResponse } from './ai/rust-ask-user-contract.js'
 import { broadcastToAppWindows, buildWebCapabilityPolicySection, getActiveAiRequestWindow, getProjectsDir, getSnapshotsDir, requestPageAutomationFromRenderer, requestWorkspaceTabControlFromRenderer } from './windows.js'
-import { migrateUserDataForRename } from './user-data-migration.js'
 import { RustHarnessClient, type JsonRpcResult, type RustCustomToolRegistration, type RustHostRequest, type RustPermissionRequest } from './rust-harness-client.js'
 import { answerLanHostRequest, createLanApiAuthToken, createLanStarter, createViewedGroupMemory, isLanHostRequest, lanAgentOf, lanStartProblems, ONLINE_GROUPS_SET_VIEWED_GROUP_METHOD, type LanHostOperations, type LanRunAgentInput, type LanRunAgentResult, type LanStarter } from './lan-bridge.js'
 import { createRustHarnessRestarter } from './rust-harness-restart.js'
@@ -1419,8 +1418,6 @@ async function handleRustPermissionRequest (request: RustPermissionRequest): Pro
 }
 
 export async function initializeServices (rendererReady?: Promise<void>): Promise<void> {
-  await migrateUserDataForRename()
-
   const projectsDir = getProjectsDir()
   const snapshotsDir = getSnapshotsDir()
   const userDataPath = app.getPath('userData')
@@ -1727,15 +1724,6 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   aiEngineServices.scheduledTaskService = mainState.scheduledTaskService
   mainState.scheduledTaskService.retireNodeLoop()
   mainState.scheduledTaskService.start()
-  void (async () => {
-    try {
-      await migrateScheduledTasksToRust()
-    } finally {
-      await refreshRustScheduledTasks()
-      // Restore run reports discarded by the earlier rename-based migration.
-      await recoverMigratedScheduledTaskReports()
-    }
-  })()
 
   mainState.longTermGoalService = new LongTermGoalService({
     store: mainState.longTermGoalStore,
@@ -1816,32 +1804,12 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     mainState.rustHarnessEngine.setBudgetLimit(savedCostSettings.budgetLimit)
   }
 
-  await applyMcpServersToService()
-
-  // Rust owns project process state; there is no TS gateway fallback.
-  try {
-    await startSelectedRustHarness()
-    await refreshRustScheduledTasks()
-    console.log('[main] Rust project gateway health checks started')
-  } catch (error) {
-    console.error('[main] Rust harness is unavailable; project recovery is disabled:', error)
-  }
-
-  // Backfill the per-model gateway metadata (declared reasoning levels,
-  // context windows) on startup, not only after a providers save: a settings
-  // save from a stale panel can overwrite them, and the reasoning UI reads
-  // these declarations. Fire-and-forget; failures only mean missing badges.
-  void refreshProviderReasoningMetadata().catch(error => {
-    console.warn('[main] Provider metadata backfill failed:', error)
-  })
-
   mainState.systemService = new SystemService(
     undefined,
     resolveRustProjectRuntimeSnapshot
   )
 
-  // The LAN side is in the harness, which is up by now. Its listeners are
-  // started here once, and again by `onReady` of the harness client whenever
+  // The LAN side is in the harness. `onReady` also restores the listeners when
   // the harness process is replaced.
   //
   // The token of the 19527 interface is made here and not left to the
@@ -1863,6 +1831,27 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
       lanApiAuthToken: lanApiAuthToken()
     })
   )
+}
+
+/** Warm up optional services without holding the desktop window open. */
+export async function warmDesktopServices (): Promise<void> {
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  void (async () => {
+    try {
+      await migrateScheduledTasksToRust()
+    } finally {
+      await refreshRustScheduledTasks()
+      // Restore run reports discarded by the earlier rename-based migration.
+      await recoverMigratedScheduledTaskReports()
+    }
+  })().catch(error => console.warn('[main:scheduler] Startup recovery failed:', error))
+
+  // The native harness owns MCP and LAN. They can start independently of the UI.
+  void applyMcpServersToService().catch(error => console.warn('[main:mcp] Startup failed:', error))
+  void refreshProviderReasoningMetadata().catch(error => {
+    console.warn('[main] Provider metadata backfill failed:', error)
+  })
+  if (!lanStarter) return
   try {
     const lan = await lanStarter.ensure()
     // The ports only. The token that admits requests from other machines is

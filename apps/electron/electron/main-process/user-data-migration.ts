@@ -508,12 +508,13 @@ async function promoteLegacyUserDataPath (legacyPath: string, userDataPath: stri
   }
 }
 
-async function removeLegacyUserDataPath (legacyPath: string, userDataPath: string): Promise<void> {
+async function removeLegacyUserDataPath (legacyPath: string, userDataPath: string, signal?: AbortSignal): Promise<void> {
   const resolvedLegacyPath = path.resolve(legacyPath)
   const resolvedUserDataPath = path.resolve(userDataPath)
   if (resolvedLegacyPath === resolvedUserDataPath) return
   if (!(await pathExists(legacyPath))) return
 
+  signal?.throwIfAborted()
   await fs.rm(legacyPath, { recursive: true, force: true })
   console.log(`[main:migration] Removed legacy userData path ${legacyPath}`)
 }
@@ -658,14 +659,15 @@ async function collectUnmigratedCriticalEntries (
   return missing
 }
 
-async function removeLegacyUserDataPathIfMigrated (legacyPath: string, userDataPath: string): Promise<void> {
+async function removeLegacyUserDataPathIfMigrated (legacyPath: string, userDataPath: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   const missingEntries = await collectUnmigratedCriticalEntries(legacyPath, userDataPath)
   if (missingEntries.length > 0) {
     console.warn(`[main:migration] Keeping legacy userData path ${legacyPath}; still missing critical entries in ${userDataPath}: ${missingEntries.join(', ')}`)
     return
   }
 
-  await removeLegacyUserDataPath(legacyPath, userDataPath)
+  await removeLegacyUserDataPath(legacyPath, userDataPath, signal)
 }
 
 async function mergeLegacySettingsIfPresent (
@@ -688,35 +690,59 @@ function resolveLegacyUserDataPaths (appDataPath: string, userDataPath: string):
       .filter(legacyPath => path.resolve(legacyPath) !== path.resolve(userDataPath))
   ))
 }
-
-export async function migrateUserDataForRename (): Promise<void> {
-  const userDataPath = app.getPath('userData')
-  const appDataPath = app.getPath('appData')
-  const legacyPaths = resolveLegacyUserDataPaths(appDataPath, userDataPath)
-
-  const existingLegacyPaths: string[] = []
-  for (const legacyPath of legacyPaths) {
-    if (await pathExists(legacyPath)) existingLegacyPaths.push(legacyPath)
+/** Only opt into migration when an old profile contains data we know how to migrate. */
+export async function findLegacyUserDataPaths (appDataPath: string, userDataPath: string): Promise<string[]> {
+  async function inspect<T> (probe: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await probe()
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+      // An unreadable profile is not an empty one. Don't launch with a blank
+      // profile and accidentally overwrite or hide the user's existing data.
+      throw error
+    }
   }
 
+  const paths = resolveLegacyUserDataPaths(appDataPath, userDataPath)
+  const candidates = await Promise.all(paths.map(async legacyPath => {
+    if (!(await inspect(() => fs.stat(legacyPath)))?.isDirectory()) return null
+
+    const entries = new Set(await inspect(() => fs.readdir(legacyPath)))
+    for (const name of CRITICAL_USER_DATA_FILE_NAMES) {
+      if (!entries.has(name)) continue
+      const stat = await inspect(() => fs.stat(path.join(legacyPath, name)))
+      if (stat?.isFile() && stat.size > 0) return legacyPath
+    }
+    for (const name of CRITICAL_USER_DATA_DIR_NAMES) {
+      if (!entries.has(name)) continue
+      const names = await inspect(() => fs.readdir(path.join(legacyPath, name)))
+      if (names?.some(entry => !IGNORED_DIRECTORY_ENTRY_NAMES.has(entry))) return legacyPath
+    }
+    return null
+  }))
+  return candidates.filter(legacyPath => legacyPath !== null)
+}
+
+export async function migrateUserDataForRename (existingLegacyPaths: readonly string[], signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   if (existingLegacyPaths.length === 0) return
+  const userDataPath = app.getPath('userData')
 
   const promotedLegacyPaths = new Set<string>()
   let hasAppliedPrimarySettings = false
 
   if (!(await pathExists(userDataPath))) {
-    const legacyPresence = await Promise.all(existingLegacyPaths.map(async legacyPath => ({
-      path: legacyPath,
-      hasCriticalData: await getCriticalUserDataPresence(legacyPath)
-    })))
-    const preferredLegacyPath = legacyPresence.find(item => item.hasCriticalData)?.path || existingLegacyPaths[0]
+    signal?.throwIfAborted()
+    const preferredLegacyPath = existingLegacyPaths[0]
 
     try {
       await promoteLegacyUserDataPath(preferredLegacyPath, userDataPath)
       promotedLegacyPaths.add(preferredLegacyPath)
       hasAppliedPrimarySettings = await pathExists(path.join(userDataPath, SETTINGS_FILE_NAME))
-      await removeLegacyUserDataPathIfMigrated(preferredLegacyPath, userDataPath)
+      await removeLegacyUserDataPathIfMigrated(preferredLegacyPath, userDataPath, signal)
     } catch (error) {
+      signal?.throwIfAborted()
       console.warn(`[main:migration] Failed to migrate userData from ${preferredLegacyPath} to ${userDataPath}; continuing with legacy path`, error)
       app.setPath('userData', preferredLegacyPath)
       return
@@ -724,6 +750,7 @@ export async function migrateUserDataForRename (): Promise<void> {
   }
 
   for (const legacyPath of existingLegacyPaths) {
+    signal?.throwIfAborted()
     if (promotedLegacyPaths.has(legacyPath)) continue
     if (!(await pathExists(legacyPath))) continue
 
@@ -740,6 +767,7 @@ export async function migrateUserDataForRename (): Promise<void> {
         hasAppliedPrimarySettings = true
       }
     } catch (error) {
+      signal?.throwIfAborted()
       console.warn(`[main:migration] Failed to migrate legacy settings from ${legacyPath} into ${userDataPath}; keeping legacy path for retry`, error)
       continue
     }
@@ -751,18 +779,17 @@ export async function migrateUserDataForRename (): Promise<void> {
       getCriticalUserDataDirectoryPresence(legacyPath)
     ])
 
-    if (!legacyHasCriticalData) {
-      await removeLegacyUserDataPathIfMigrated(legacyPath, userDataPath)
-      continue
-    }
+    signal?.throwIfAborted()
+    if (!legacyHasCriticalData) continue
 
     if (!currentHasCriticalData || (!currentHasDirectoryData && legacyHasDirectoryData)) {
       try {
         await promoteLegacyUserDataPath(legacyPath, userDataPath)
         promotedLegacyPaths.add(legacyPath)
         hasAppliedPrimarySettings = await pathExists(path.join(userDataPath, SETTINGS_FILE_NAME))
-        await removeLegacyUserDataPathIfMigrated(legacyPath, userDataPath)
+        await removeLegacyUserDataPathIfMigrated(legacyPath, userDataPath, signal)
       } catch (error) {
+        signal?.throwIfAborted()
         console.warn(`[main:migration] Failed to migrate userData from ${legacyPath} to ${userDataPath}; continuing with legacy path`, error)
         app.setPath('userData', legacyPath)
         return
@@ -777,8 +804,9 @@ export async function migrateUserDataForRename (): Promise<void> {
       if (result.copied > 0 || result.merged > 0 || result.skipped > 0) {
         console.log(`[main:migration] Merged legacy userData from ${legacyPath} into ${userDataPath} (${result.copied} copied, ${result.merged} merged, ${result.skipped} skipped)`)
       }
-      await removeLegacyUserDataPathIfMigrated(legacyPath, userDataPath)
+      await removeLegacyUserDataPathIfMigrated(legacyPath, userDataPath, signal)
     } catch (error) {
+      signal?.throwIfAborted()
       console.warn(`[main:migration] Failed to merge legacy userData from ${legacyPath} into ${userDataPath}; keeping current userData path`, error)
     }
   }

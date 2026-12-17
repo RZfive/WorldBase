@@ -1,22 +1,25 @@
-import { app, BrowserWindow, dialog, net, protocol } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, net, protocol } from 'electron'
+import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { STUDIO_IMAGE_SCHEME } from '../src/main/settings/image-library-store.js'
 import { APP_DISPLAY_NAME } from './main-process/constants.js'
 import { mainState } from './main-process/state.js'
-import { initializeServices } from './main-process/services.js'
+import { initializeServices, warmDesktopServices } from './main-process/services.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
 import { focusMainWindow } from '../src/main/notifications.js'
 import { setMainLocale } from '../src/main/i18n/main-i18n.js'
-import { createWindow, setupEmbeddedAppCorsWorkaround } from './main-process/windows.js'
+import { createWindow, getProjectsDir, setupEmbeddedAppCorsWorkaround } from './main-process/windows.js'
 import { reportStartup } from '../src/main/app-start-report/startup-report-service.js'
 import { ensureLoginShellPath } from '../src/main/system-capabilities/shell-path.js'
-import { isHotPayloadActive, markHotBootOk } from '../src/main/app-update/hot-payload-store.js'
+import { isHotPayloadActive } from '../src/main/app-update/hot-payload-store.js'
 import { CREATIVE_CANVAS_VIDEO_SCHEME } from '../src/shared/creative-canvas-video.js'
 import { CREATIVE_CANVAS_AUDIO_SCHEME } from '../src/shared/creative-canvas-audio.js'
 import { registerCreativeCanvasAudio } from './main-process/creative-canvas-audio.js'
 import { registerCreativeCanvasVideoIpc, registerCreativeCanvasVideoProtocol } from './main-process/creative-canvas-video.js'
+import { findLegacyUserDataPaths, migrateUserDataForRename } from './main-process/user-data-migration.js'
+import { withStartupDeadline } from './main-process/startup.js'
 
 app.setName(APP_DISPLAY_NAME)
 app.setAppUserModelId('com.theworld.app')
@@ -48,44 +51,121 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
-// Ensure only one instance of the app is running.
-// This prevents file lock conflicts when the installer tries to
-// uninstall or overwrite the old version while the app is still running.
-const gotTheLock = app.requestSingleInstanceLock()
-if (!gotTheLock) {
-  app.quit()
-} else {
-  // When a second instance is launched, focus the existing window
-  app.on('second-instance', () => {
-    focusMainWindow(mainState.mainWindow)
+let startupWindow: BrowserWindow | undefined
+let desktopReady = false
+
+function showStartupWindow (): BrowserWindow {
+  const chinese = app.getLocale().toLowerCase().startsWith('zh')
+  const title = chinese ? '正在启动 WorldBase' : 'Starting WorldBase'
+  const detail = chinese ? '正在准备本地环境…' : 'Preparing the local environment…'
+  const window = new BrowserWindow({
+    width: 380,
+    height: 175,
+    resizable: false,
+    title: APP_DISPLAY_NAME,
+    backgroundColor: '#181b24',
+    webPreferences: { partition: 'startup', sandbox: true }
   })
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>WorldBase</title><style>body{background:#181b24;color:#f1f3f8;font:15px system-ui;display:grid;place-content:center;height:100vh;margin:0;text-align:center}h1{font-size:20px;margin:0 0 10px}p{margin:0;color:#b3bdcf}</style><main role="status"><h1>${title}</h1><p>${detail}</p></main>`
+  void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(error => {
+    if (!window.isDestroyed()) console.warn('[main] Startup window could not load:', error)
+  })
+  return window
 }
 
-app.whenReady().then(async () => {
-  // Finder/Dock launches carry a minimal PATH. Merge the login shell PATH first
-  // so MCP stdio servers (npx / uvx), the Rust app-server, and project runtimes
-  // spawned below can resolve user-installed toolchains.
-  await ensureLoginShellPath()
+function focusDesktopWindow (): void {
+  if (!desktopReady) {
+    focusMainWindow(startupWindow)
+  } else if (mainState.mainWindow && !mainState.mainWindow.isDestroyed()) {
+    focusMainWindow(mainState.mainWindow)
+  } else {
+    void createWindow().loaded.catch(error => console.error('[main] Could not reopen main window:', error))
+  }
+}
+
+function startDesktop (): void {
+  app.on('activate', focusDesktopWindow)
+  app.on('second-instance', focusDesktopWindow)
+  void app.whenReady().then(bootDesktop).catch(showStartupFailure)
+}
+
+async function bootDesktop (): Promise<void> {
+  const splash = startupWindow = showStartupWindow()
+  splash.once('closed', () => {
+    startupWindow = undefined
+    if (!desktopReady && !mainState.hasFinishedQuitCleanup) app.quit()
+  })
+
+  // Probe only the known legacy locations. Empty or cache-only profiles are
+  // left untouched, and normal stores always open after a required migration.
+  const shellPathReady = withStartupDeadline('Login shell PATH', 6000, ensureLoginShellPath)
+    .catch(error => console.warn('[main] Continuing with the existing PATH:', error.message))
+  const legacyPaths = await withStartupDeadline('Legacy user data check', 8000, () =>
+    findLegacyUserDataPaths(app.getPath('appData'), app.getPath('userData')))
+  if (legacyPaths.length > 0) {
+    const migration = new AbortController()
+    try {
+      await withStartupDeadline('Legacy user data migration', 90_000, () => migrateUserDataForRename(legacyPaths, migration.signal))
+    } finally {
+      migration.abort()
+    }
+  }
+
   let markRendererReady!: () => void
   const rendererReady = new Promise<void>(resolve => { markRendererReady = resolve })
-  await initializeServices(rendererReady)
+  await shellPathReady
+  await withStartupDeadline('Local services', 20_000, () => initializeServices(rendererReady))
+  await withStartupDeadline('Desktop IPC', 10_000, registerDesktopIpc)
+
+  // Preserve project recovery before exposing project launch actions, but
+  // never run a process scan for a profile that has no projects to recover.
+  const hasProjects = await withStartupDeadline('Local projects check', 5000, async () => {
+    const entries = await readdir(getProjectsDir(), { withFileTypes: true })
+    return entries.some(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink()))
+  })
+  let backendHealthy: boolean | undefined
+  if (hasProjects) backendHealthy = await checkStartupHarness(true)
+
+  const { window, loaded } = createWindow(false)
+  await withStartupDeadline('Main window', 20_000, () => loaded)
+  desktopReady = true
+  window.show()
+  markRendererReady()
+  splash.destroy()
+
+  // Fresh profiles can open Settings and the desktop even if Rust is still
+  // initializing. Never confirm a hot boot from the startup window alone.
+  const backend = backendHealthy === undefined ? checkStartupHarness(false) : Promise.resolve(backendHealthy)
+  void backend.then(healthy => {
+    if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+    void warmDesktopServices().catch(error => console.warn('[main] Background startup failed:', error))
+    if (healthy && isHotPayloadActive()) {
+      void mainState.updateService?.confirmHotBoot().catch(error => console.warn('[main] Hot boot confirm failed:', error))
+    }
+  })
+
+  void reportStartup({
+    settingsStore: mainState.settingsStore!,
+    systemService: mainState.systemService!
+  }).catch(error => console.warn('[main] Startup report failed:', error))
+  void mainState.updateService!.checkForUpdates().catch(error => console.warn('[main] Startup update check failed:', error))
+}
+
+async function registerDesktopIpc (): Promise<void> {
   setupEmbeddedAppCorsWorkaround()
-  // Bootstrap main-process locale from the persisted preference so IPC errors,
-  // OS notifications, and dialog titles render in the user's language from the
-  // very first interaction (the renderer reconciles its own locale separately).
   setMainLocale(mainState.settingsStore!.getLanguagePreference())
   setupIPC()
   await registerCreativeCanvasAudio()
   await registerCreativeCanvasVideoProtocol()
-  await registerCreativeCanvasVideoIpc().catch(error => {
-    console.warn('[creative-canvas] Unable to resume video jobs:', error instanceof Error ? error.message : String(error))
+  // Supplying the dependencies registers handlers synchronously. Only old
+  // video-job recovery stays in the background.
+  void registerCreativeCanvasVideoIpc({ ipcMain, userDataPath: app.getPath('userData') }).catch(error => {
+    console.warn('[creative-canvas] Unable to resume video jobs:', error)
   })
 
-  // Stream image-library thumbnails/originals from disk. Thumbnails are generated
-  // eagerly at save time (see ImageLibraryStore.resolveImageRequest), so this never
-  // blocks on image processing. Images are content-addressed by id+variant and never
-  // change, so we mark responses immutable - the renderer serves repeat views from
-  // its own cache instead of re-hitting the protocol and re-decoding on every scroll.
+  // Image URLs are content-addressed; edits change the URL rather than mutating
+  // the cached response.
   protocol.handle(STUDIO_IMAGE_SCHEME, async (request) => {
     try {
       const nativeImage = await readRustStudioImage(request.url)
@@ -100,74 +180,46 @@ app.whenReady().then(async () => {
       return new Response(null, { status: 500 })
     }
   })
+}
 
-  // Scan and kill leftover project processes from a previous crashed or unclean
-  // exit before any window opens, so launching an internal app doesn't race
-  // with a stale instance still holding its port / file locks — that race is
-  // what caused the internal-app crash-on-open.
-  let rustHarnessHandshakeOk = false
+async function checkStartupHarness (recoverProjects: boolean): Promise<boolean> {
   try {
-    {
-      const rustHarness = await startSelectedRustHarness()
-      if (rustHarness && mainState.rustHarness) {
-        await mainState.rustHarness.call('project.process.cleanupOrphans', {})
-      }
-      rustHarnessHandshakeOk = true
+    await withStartupDeadline('Rust backend handshake', 30_000, startSelectedRustHarness)
+    if (recoverProjects) {
+      await withStartupDeadline('Project recovery', 16_000, () => mainState.rustHarness?.callRunning('project.process.cleanupOrphans', {}))
     }
-  } catch (err) {
-    console.warn('[main] Orphan process cleanup failed on startup:', (err as Error).message)
+    return true
+  } catch (error) {
+    console.warn('[main] Backend startup did not complete:', error)
+    return false
   }
+}
 
-  createWindow()
-  mainState.mainWindow!.webContents.once('did-finish-load', markRendererReady)
-
-  // Hot payload boot health (design 5.6): the new version only counts as good
-  // once the window is ready AND the hot-payload Rust harness handshake
-  // succeeded; otherwise two failed startups roll the app back automatically.
-  if (isHotPayloadActive() && rustHarnessHandshakeOk) {
-    const mainWindow = BrowserWindow.getAllWindows()[0]
-    const confirmHotBoot = () => {
-      void mainState.updateService?.confirmHotBoot().catch((error) => {
-        console.warn('[main] Hot boot confirm failed:', (error as Error).message)
-      })
-    }
-    if (!mainWindow || !mainWindow.webContents.isLoading()) {
-      confirmHotBoot()
-    } else {
-      mainWindow.once('ready-to-show', confirmHotBoot)
-    }
-  }
-
-  void reportStartup({
-    settingsStore: mainState.settingsStore!,
-    systemService: mainState.systemService!
-  }).catch((error) => {
-    console.warn('[main] Startup report failed:', (error as Error).message)
-  })
-
-  // Check once per application launch. UpdateService persists and broadcasts
-  // every state transition, so About & Updates shows this result whenever it opens.
-  void mainState.updateService!.checkForUpdates().catch((error) => {
-    console.warn('[main] Startup update check failed:', (error as Error).message)
-  })
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-    } else {
-      focusMainWindow(mainState.mainWindow)
-    }
-  })
-}).catch((error: unknown) => {
+async function showStartupFailure (error: unknown): Promise<void> {
   console.error('[main] Startup failed:', error)
   try {
     if (app.isPackaged) {
-      dialog.showErrorBox(APP_DISPLAY_NAME, error instanceof Error ? error.message : String(error))
+      const chinese = app.getLocale().toLowerCase().startsWith('zh')
+      const window = startupWindow
+      const options = {
+        type: 'error' as const,
+        title: APP_DISPLAY_NAME,
+        message: chinese ? 'WorldBase 启动失败' : 'WorldBase could not start',
+        detail: error instanceof Error ? error.message : String(error),
+        buttons: [chinese ? '退出' : 'Quit']
+      }
+      if (window && !window.isDestroyed()) await dialog.showMessageBox(window, options)
+      else await dialog.showMessageBox(options)
     }
   } finally {
+    mainState.rustHarness?.dispose()
     app.exit(1)
   }
-})
+}
+
+// Only the primary process may read or migrate the user's profile.
+if (app.requestSingleInstanceLock()) startDesktop()
+else app.quit()
 
 /**
  * Rust mode keeps the image-library index in the harness database. The custom
@@ -214,6 +266,13 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => {
+  // Partial startup has no renderer writes to drain. Do not block quitting
+  // behind RPCs or a stalled migration when closing the startup window.
+  if (!desktopReady) {
+    mainState.hasFinishedQuitCleanup = true
+    mainState.rustHarness?.dispose()
+    return
+  }
   if (mainState.hasFinishedQuitCleanup) return
 
   event.preventDefault()
@@ -234,12 +293,11 @@ app.on('before-quit', (event) => {
         // first: they are the one thing here that talks to other machines.
         // `callRunning`, not `call`: a harness that is not running is not
         // brought back up only to be told to stop.
-        if (mainState.rustHarness.isRunning()) {
+        if (mainState.rustHarness.isReady()) {
           await mainState.rustHarness.callRunning('onlineGroups.stop', {}).catch(error => console.warn('[main] Online groups stop failed:', error))
+          // Rust owns project children and MCP transports entirely in the app-server.
+          await mainState.rustHarness.stopAllProjects().catch(() => {})
         }
-        // Rust owns project children and MCP transports entirely in the
-        // app-server. Do not touch their Electron counterparts.
-        await mainState.rustHarness.stopAllProjects().catch(() => {})
         mainState.rustHarness.dispose()
       }
       if (mainState.updateService) {

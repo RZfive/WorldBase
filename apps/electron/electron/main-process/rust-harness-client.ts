@@ -484,6 +484,11 @@ export class RustHarnessClient {
     return Boolean(this.child && !this.child.killed && this.child.exitCode === null)
   }
 
+  /** A spawned child may not yet be ready to handle shutdown RPCs. */
+  isReady (): boolean {
+    return this.isRunning() && this.readyProcess?.child === this.child
+  }
+
   /**
    * Stop Rust-owned project processes without starting a harness just to shut
    * it down. This is used while handing project ownership back to the TS

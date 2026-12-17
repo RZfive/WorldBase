@@ -575,7 +575,7 @@ export function getSnapshotsDir (): string {
   return path.join(userDataPath, 'snapshots')
 }
 
-export function createWindow (): void {
+export function createWindow (show = true): { window: BrowserWindow; loaded: Promise<void> } {
   nativeTheme.themeSource = mainState.settingsStore?.getThemePreference() ?? 'system'
   const isMac = process.platform === 'darwin'
   const isWindows = process.platform === 'win32'
@@ -583,6 +583,7 @@ export function createWindow (): void {
   const useWindowsFallback = isWindows && !hasWindowsAcrylic
   const windowsFallbackColor = () => nativeTheme.shouldUseDarkColors ? '#252b35' : '#dce1e8'
   const mainWindow = new BrowserWindow({
+    show,
     width: 1200,
     height: 800,
     frame: false,
@@ -618,11 +619,9 @@ export function createWindow (): void {
     console.log(`[renderer:${levelLabel}] ${message} (${sourceId}:${line})`)
   })
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainState.mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
-  } else {
-    mainState.mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'))
-  }
+  const loaded = process.env.VITE_DEV_SERVER_URL
+    ? mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
+    : mainWindow.loadFile(path.join(__dirname, '../../dist/index.html'))
 
   mainState.mainWindow.on('close', (event) => {
     if (mainState.hasFinishedQuitCleanup) return
@@ -643,6 +642,8 @@ export function createWindow (): void {
     stopWindowWidthAnimation(mainState.mainWindow)
     mainState.mainWindow = null
   })
+
+  return { window: mainWindow, loaded }
 }
 
 export function stopWindowWidthAnimation (targetWindow: BrowserWindow | null, result?: { applied: boolean; width: number }): void {
