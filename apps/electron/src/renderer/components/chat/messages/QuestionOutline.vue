@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { QuestionNavigationEntry, QuestionAnnotationNavigationEntry } from '../types'
 
@@ -290,7 +291,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
   </aside>
-  <Teleport to="body">
+  <UiPageTeleport>
     <div
       v-if="hoveredQuestion"
       ref="tooltipRef"
@@ -313,7 +314,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

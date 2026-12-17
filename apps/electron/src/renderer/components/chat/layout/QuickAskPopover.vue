@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
@@ -121,7 +122,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiFloatingSurface v-if="props.state"><div
 
       ref="popoverRef"
@@ -182,7 +183,7 @@ onUnmounted(() => {
         </UiButton>
       </div>
     </div></UiFloatingSurface>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

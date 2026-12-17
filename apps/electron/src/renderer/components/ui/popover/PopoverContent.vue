@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import type { PopoverContentEmits, PopoverContentProps } from "reka-ui";
-import type { HTMLAttributes } from "vue";
+import { watch, type HTMLAttributes } from "vue";
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import { floatingStyles } from "../styles";
-import { PopoverContent, PopoverPortal, useForwardPropsEmits } from "reka-ui";
+import { PopoverContent, PopoverPortal, injectPopoverRootContext, useForwardPropsEmits } from "reka-ui";
 
 defineOptions({
   inheritAttrs: false,
@@ -22,10 +23,15 @@ const emits = defineEmits<PopoverContentEmits>();
 const delegatedProps = reactiveOmit(props, "class");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
+const interactive = usePageInteraction();
+const popover = injectPopoverRootContext();
+watch(interactive, (active) => {
+  if (!active && popover.open.value) popover.onOpenChange(false);
+});
 </script>
 
 <template>
-  <PopoverPortal>
+  <PopoverPortal v-if="interactive">
     <PopoverContent
       data-slot="popover-content"
       v-bind="{ ...$attrs, ...forwarded }"

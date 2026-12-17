@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, inject, nextTick, onBeforeUnmount, ref, useId } from 'vue'
 import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
@@ -149,7 +150,7 @@ async function exportResult (id: Action) {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame open @close="emit('close')">
       <template #title>{{ title }} · {{ botTitle }}</template>
       <div class="report-backdrop" @click.self="emit('close')">
@@ -236,7 +237,7 @@ async function exportResult (id: Action) {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
   <MermaidPreviewDialog v-if="diagram" :diagram="diagram" @close="diagram = null" />
 </template>
 

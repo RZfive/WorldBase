@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BotMemoryStats, LongTermGoalMemoryEntry } from '../../../../shared/long-term-goal-types'
@@ -125,7 +126,7 @@ function deleteMemory (memoryId: string) {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame open @close="emit('close')">
       <template #title>{{ t('chatUi.goalMemory') }} · {{ botTitle }}</template>
       <div class="memory-backdrop" @click.self="emit('close')">
@@ -227,7 +228,7 @@ function deleteMemory (memoryId: string) {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

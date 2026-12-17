@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import ServerInviteJoin from './ServerInviteJoin.vue'
 import UiIconPicker from '../../ui/icon/UiIconPicker.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
@@ -558,7 +559,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open)" @close="emit('close')"><template #title v-if="props.open">{{ $t('onlineGroups.title') }}</template><div v-if="props.open" class="online-groups-backdrop" @click.self="emit('close')">
       <UiDialogSurface><section class="online-groups-dialog" role="dialog" :aria-label="$t('onlineGroups.title')">
         <header class="online-groups-header">
@@ -953,7 +954,7 @@ onBeforeUnmount(() => {
       </div>
     </UiDialogFrame>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

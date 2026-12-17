@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from './ui/PageTeleport.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, Check, ChevronRight, FolderOpen, GripVertical, Monitor, MousePointer2, RefreshCw, X } from '@lucide/vue'
@@ -85,7 +86,7 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame open @close="emit('close')">
       <template #title>{{ t('settings.general.execution.computerUseTitle') }}</template>
       <div class="permissions-scrim" @click.self="emit('close')">
@@ -165,7 +166,7 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

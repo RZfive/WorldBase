@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { normalizeAdditionalRoots } from '../../../../shared/workspace-folders'
@@ -53,7 +54,7 @@ function save (): void {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame open @close="emit('close')">
       <template #title>{{ t('chatUi.editWorkspace') }}</template>
       <div class="workspace-folders-backdrop" @click.self="emit('close')">
@@ -108,7 +109,7 @@ function save (): void {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

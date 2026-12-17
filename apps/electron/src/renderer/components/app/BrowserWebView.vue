@@ -6,7 +6,8 @@ import UiIconText from '../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { usePageInteraction } from '../ui/page-interaction'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { resolveProjectIcon } from "../../utils/project-icon";
 import { normalizeWebUrlInput } from "../../utils/web-app";
@@ -104,10 +105,12 @@ const props = withDefaults(defineProps<{
   allowPopups?: boolean;
   backgroundHost?: boolean;
   chatContextActions?: boolean;
+  interactive?: boolean;
 }>(), {
   allowPopups: true,
   backgroundHost: false,
   chatContextActions: true,
+  interactive: true,
 });
 
 const emit = defineEmits<{
@@ -119,6 +122,9 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const pageInteractive = usePageInteraction();
+const tabActive = ref(true);
+const canInteract = computed(() => props.interactive && pageInteractive.value && tabActive.value);
 const webviewRef = ref<WebviewLikeElement | null>(null);
 const addressInputRef = ref<HTMLInputElement | null>(null);
 const currentUrl = ref(props.url);
@@ -152,6 +158,7 @@ function flash(message: string) {
 }
 
 function focusAddress() {
+  if (!canInteract.value) return;
   addressInputRef.value?.focus({ preventScroll: true });
   addressInputRef.value?.select();
 }
@@ -162,11 +169,14 @@ function closeTool() {
 }
 
 function toggleTool(tool: "find" | "zoom") {
+  if (!canInteract.value) return;
   const open = activeTool.value !== tool;
   closeTool();
   if (!open) return;
   activeTool.value = tool;
-  if (tool === "find") void nextTick(() => findInput.value?.focus({ preventScroll: true }));
+  if (tool === "find") void nextTick(() => {
+    if (canInteract.value) findInput.value?.focus({ preventScroll: true });
+  });
   else syncZoom();
 }
 
@@ -188,7 +198,7 @@ function changeZoom(direction: -1 | 0 | 1) {
 }
 
 function toolbarShortcut(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || props.hideBar) return;
+  if (!canInteract.value || event.defaultPrevented || event.isComposing || props.hideBar) return;
   const key = event.key.toLowerCase();
   if (event.metaKey || event.ctrlKey) {
     if (key === "l") focusAddress();
@@ -282,6 +292,7 @@ const addressContextMenu = reactive({
   copied: false,
 });
 let addressContextMenuResetTimer: number | null = null;
+let addressContextMenuVersion = 0;
 
 const pageContextMenu = reactive<PageContextMenuState>({
   visible: false,
@@ -299,6 +310,7 @@ let pageContextSnapshot: {
   linkURL: string;
 } | null = null;
 let pageContextMenuResetTimer: number | null = null;
+let pageContextMenuVersion = 0;
 let browserPageContextMenuCleanup: (() => void) | null = null;
 
 const resolvedIcon = computed(() =>
@@ -354,9 +366,12 @@ function submitAddress() {
 }
 
 function handleAddressFocus(event: FocusEvent) {
+  if (!canInteract.value) return;
   isAddressInputFocused.value = true;
   const input = event.target as HTMLInputElement | null;
-  requestAnimationFrame(() => input?.select());
+  requestAnimationFrame(() => {
+    if (canInteract.value && document.activeElement === input) input?.select();
+  });
 }
 
 function handleAddressBlur() {
@@ -370,6 +385,7 @@ function cancelAddressEdit(event: KeyboardEvent) {
 }
 
 function hideAddressContextMenu() {
+  addressContextMenuVersion++;
   addressContextMenu.visible = false;
   addressContextMenu.copied = false;
   if (addressContextMenuResetTimer != null) {
@@ -381,6 +397,8 @@ function hideAddressContextMenu() {
 function openAddressContextMenu(event: MouseEvent) {
   event.preventDefault();
   event.stopPropagation();
+  if (!canInteract.value) return;
+  hideAllContextMenus();
   isAddressInputFocused.value = true;
   addressInputRef.value?.focus({ preventScroll: true });
   addressContextMenu.visible = true;
@@ -427,16 +445,20 @@ function getAddressCopyText(): string {
 }
 
 async function copyAddressInputText() {
+  if (!canInteract.value || !addressContextMenu.visible) return;
   const text = getAddressCopyText();
   if (!text) return;
+  const menuVersion = addressContextMenuVersion;
 
   try {
     await writeTextToClipboard(text);
   } catch {
+    if (menuVersion !== addressContextMenuVersion) return;
     flash(t("chatUi.browserUiCopyFailed"));
     hideAddressContextMenu();
     return;
   }
+  if (menuVersion !== addressContextMenuVersion) return;
   addressContextMenu.copied = true;
   if (addressContextMenuResetTimer != null) window.clearTimeout(addressContextMenuResetTimer);
   addressContextMenuResetTimer = window.setTimeout(() => {
@@ -456,33 +478,34 @@ function insertTextIntoAddressInput(text: string) {
   input.value = nextValue;
   input.focus({ preventScroll: true });
   window.requestAnimationFrame(() => {
-    input.setSelectionRange(nextCaret, nextCaret);
+    if (canInteract.value && document.activeElement === input) input.setSelectionRange(nextCaret, nextCaret);
   });
 }
 
 async function pasteAddressInputText() {
   const input = addressInputRef.value;
-  if (!input) return;
+  if (!canInteract.value || !addressContextMenu.visible || !input) return;
+  const menuVersion = addressContextMenuVersion;
 
   input.focus({ preventScroll: true });
 
   try {
     if (navigator.clipboard?.readText) {
       const text = await navigator.clipboard.readText();
-      if (text) insertTextIntoAddressInput(text);
+      if (text && menuVersion === addressContextMenuVersion) insertTextIntoAddressInput(text);
     } else {
       document.execCommand("paste");
     }
   } catch {
-    document.execCommand("paste");
+    if (menuVersion === addressContextMenuVersion) document.execCommand("paste");
   } finally {
-    hideAddressContextMenu();
+    if (menuVersion === addressContextMenuVersion) hideAddressContextMenu();
   }
 }
 
 function selectAddressInputText() {
   const input = addressInputRef.value;
-  if (!input) return;
+  if (!canInteract.value || !addressContextMenu.visible || !input) return;
   input.focus({ preventScroll: true });
   input.select();
   hideAddressContextMenu();
@@ -3600,7 +3623,7 @@ function estimatePageContextMenuHeight(): number {
 
 async function handleBrowserPageContextMenu(payload: BrowserPageContextMenuPayload): Promise<void> {
   const webview = webviewRef.value;
-  if (!webview || typeof webview.getWebContentsId !== "function") return;
+  if (!canInteract.value || !webview || typeof webview.getWebContentsId !== "function") return;
 
   let ownGuestId: number | null = null;
   try {
@@ -3610,6 +3633,8 @@ async function handleBrowserPageContextMenu(payload: BrowserPageContextMenuPaylo
   }
   if (ownGuestId !== payload.webContentsId) return;
 
+  hideAllContextMenus();
+  const menuVersion = pageContextMenuVersion;
   const params = payload.params;
   let selectionText = params.selectionText || "";
   let element: BrowserContextElementInfo | null = null;
@@ -3620,6 +3645,7 @@ async function handleBrowserPageContextMenu(payload: BrowserPageContextMenuPaylo
   } catch {
     // The guest is navigating; keep whatever the params carried.
   }
+  if (menuVersion !== pageContextMenuVersion || !canInteract.value || !webview.isConnected || webview !== webviewRef.value) return;
 
   pageContextSnapshot = {
     selectionText,
@@ -3646,53 +3672,42 @@ async function handleBrowserPageContextMenu(payload: BrowserPageContextMenuPaylo
 }
 
 function hidePageContextMenu() {
+  pageContextMenuVersion++;
   pageContextMenu.visible = false;
   pageContextMenu.copied = false;
+  pageContextSnapshot = null;
   if (pageContextMenuResetTimer != null) {
     window.clearTimeout(pageContextMenuResetTimer);
     pageContextMenuResetTimer = null;
   }
 }
 
-function runPageContextMenuAction(action: () => void | Promise<void>) {
-  void (async () => {
-    try {
-      await action();
-    } finally {
-      if (pageContextMenuResetTimer == null) hidePageContextMenu();
-    }
-  })();
+async function copyPageContextText(text: string | undefined) {
+  if (!canInteract.value || !pageContextMenu.visible || !text) return;
+  const menuVersion = pageContextMenuVersion;
+  try {
+    await writeTextToClipboard(text);
+  } catch {
+    if (menuVersion === pageContextMenuVersion) hidePageContextMenu();
+    return;
+  }
+  if (menuVersion !== pageContextMenuVersion) return;
+  pageContextMenu.copied = true;
+  if (pageContextMenuResetTimer != null) window.clearTimeout(pageContextMenuResetTimer);
+  pageContextMenuResetTimer = window.setTimeout(hidePageContextMenu, 650);
 }
 
 function copyPageSelection() {
-  runPageContextMenuAction(async () => {
-    const text = pageContextSnapshot?.selectionText || "";
-    if (!text) return;
-    await writeTextToClipboard(text);
-    pageContextMenu.copied = true;
-    if (pageContextMenuResetTimer != null) window.clearTimeout(pageContextMenuResetTimer);
-    pageContextMenuResetTimer = window.setTimeout(() => {
-      hidePageContextMenu();
-    }, 650);
-  });
+  return copyPageContextText(pageContextSnapshot?.selectionText);
 }
 
 function copyPageLink() {
-  runPageContextMenuAction(async () => {
-    const url = pageContextSnapshot?.linkURL || "";
-    if (!url) return;
-    await writeTextToClipboard(url);
-    pageContextMenu.copied = true;
-    if (pageContextMenuResetTimer != null) window.clearTimeout(pageContextMenuResetTimer);
-    pageContextMenuResetTimer = window.setTimeout(() => {
-      hidePageContextMenu();
-    }, 650);
-  });
+  return copyPageContextText(pageContextSnapshot?.linkURL);
 }
 
 function addPageContentToContext() {
   const snapshot = pageContextSnapshot;
-  if (!snapshot) return;
+  if (!canInteract.value || !pageContextMenu.visible || !snapshot) return;
   hidePageContextMenu();
 
   if (snapshot.selectionText.trim()) {
@@ -3717,6 +3732,7 @@ function addPageContentToContext() {
 }
 
 function requestAiOperate() {
+  if (!canInteract.value) return;
   hidePageContextMenu();
   emit("aiOperateRequest");
 }
@@ -3797,6 +3813,8 @@ function emitStateChange() {
 }
 
 function emitShellContextMenu(event: MouseEvent) {
+  if (!canInteract.value) return;
+  hideAllContextMenus();
   console.info("[browser-webview] shell-contextmenu", {
     appId: props.appId,
     x: event.clientX,
@@ -3884,6 +3902,7 @@ function attachWebviewListeners() {
   const handleDidStartNavigation = (event: Event) => {
     const payload = event as Event & { isMainFrame?: boolean; isInPlace?: boolean; url?: string };
     if (payload.isMainFrame === false) return;
+    if (!payload.isInPlace) hideAllContextMenus();
     if (!props.hideBar && !payload.isInPlace && !payload.url?.startsWith("chrome-error:")) {
       failedPage.value = null;
       pendingAddress.value = (payload.url && normalizeWebUrlInput(payload.url)) || pendingAddress.value;
@@ -4086,6 +4105,15 @@ function hideAllContextMenus() {
   hidePageContextMenu();
 }
 
+onActivated(() => { tabActive.value = true; });
+onDeactivated(() => { tabActive.value = false; });
+watch(canInteract, (active) => {
+  if (active) return;
+  hideAllContextMenus();
+  closeTool();
+  handleAddressBlur();
+}, { flush: "sync" });
+
 onMounted(async () => {
   document.addEventListener("click", hideAllContextMenus);
   window.addEventListener("blur", hideAllContextMenus);
@@ -4129,6 +4157,7 @@ onUnmounted(() => {
 <template>
   <div
     class="browser-view-shell"
+    :inert="!canInteract"
     @keydown="toolbarShortcut"
     @contextmenu.prevent="emitShellContextMenu($event)"
   >
@@ -4239,7 +4268,7 @@ onUnmounted(() => {
       ></webview>
     </div>
     <Teleport to="body">
-      <UiFloatingSurface v-if="addressContextMenu.visible"><div
+      <UiFloatingSurface v-if="canInteract && addressContextMenu.visible"><div
 
         class="browser-address-context-menu"
         :style="{ left: `${addressContextMenu.x}px`, top: `${addressContextMenu.y}px` }"
@@ -4257,7 +4286,7 @@ onUnmounted(() => {
           {{ t('common.selectAll') }}
         </UiButton>
       </div></UiFloatingSurface>
-      <UiFloatingSurface v-if="pageContextMenu.visible"><div
+      <UiFloatingSurface v-if="canInteract && pageContextMenu.visible"><div
 
         class="browser-page-context-menu"
         :style="{ left: `${pageContextMenu.x}px`, top: `${pageContextMenu.y}px`, minWidth: `${PAGE_CONTEXT_MENU_WIDTH}px` }"

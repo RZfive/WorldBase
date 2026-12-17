@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { localFileHref } from '../../../../shared/local-file-link.js'
@@ -312,9 +313,9 @@ function handleLink (event: MouseEvent) {
       <UiButton variant="ghost" size="icon-xs" :disabled="font >= 28" :title="t('chatUi.textDocLarger')" :aria-label="t('chatUi.textDocLarger')" @click="font++"><Plus /></UiButton>
     </footer>
 
-    <Teleport to="body">
+    <UiPageTeleport>
       <MermaidPreviewDialog :diagram="activeDiagram" @close="activeDiagram = null" />
-    </Teleport>
+    </UiPageTeleport>
   </div>
 </template>
 

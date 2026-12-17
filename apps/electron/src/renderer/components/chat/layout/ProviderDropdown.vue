@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -123,7 +124,7 @@ onBeforeUnmount(() => {
     </svg>
   </button></UiButton>
 
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiFloatingSurface v-if="open"><div
 
       class="provider-dropdown-panel"
@@ -146,7 +147,7 @@ onBeforeUnmount(() => {
         </svg>
       </UiButton>
     </div></UiFloatingSurface>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

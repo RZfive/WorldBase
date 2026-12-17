@@ -1,6 +1,6 @@
 import type { CanvasTextRequest, CanvasTextResult } from './contracts/creative-canvas-text'
 import { inject } from 'vue'
-import type { Component, InjectionKey } from 'vue'
+import type { Component, InjectionKey, Ref } from 'vue'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from './contracts/creative-canvas-agent'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
@@ -68,6 +68,7 @@ export interface CanvasHost {
 }
 
 export const canvasHostKey: InjectionKey<CanvasHost> = Symbol('creative-canvas-host')
+export const studioPageActiveKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol('studio page active')
 
 export function useCanvasHost (): CanvasHost {
   const host = inject(canvasHostKey)

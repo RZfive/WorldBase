@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import type { AlertDialogContentEmits, AlertDialogContentProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
 import { reactiveOmit } from "@vueuse/core";
@@ -22,10 +23,11 @@ const emits = defineEmits<AlertDialogContentEmits>();
 const delegatedProps = reactiveOmit(props, "class");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
+const interactive = usePageInteraction();
 </script>
 
 <template>
-  <AlertDialogPortal>
+  <AlertDialogPortal v-if="interactive">
     <AlertDialogOverlay
       data-slot="alert-dialog-overlay"
       class="data-[state=open]:animate-in motion-reduce:animate-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-black/25"

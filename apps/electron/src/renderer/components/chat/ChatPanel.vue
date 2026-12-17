@@ -2,7 +2,7 @@
 import ChatPanelContainer from './panel/ChatPanelContainer.vue'
 import type { ChatPanelEmit, ChatPanelProps } from './panel/types'
 
-const props = defineProps<ChatPanelProps>()
+const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
 </script>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import type { DialogContentEmits, DialogContentProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
 import { X as LucideX } from '@lucide/vue'
@@ -26,10 +27,11 @@ const emits = defineEmits<DialogContentEmits>();
 const delegatedProps = reactiveOmit(props, "class");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
+const interactive = usePageInteraction();
 </script>
 
 <template>
-  <DialogPortal>
+  <DialogPortal v-if="interactive">
     <DialogOverlay
       class="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/25 data-[state=open]:animate-in motion-reduce:animate-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0"
     >

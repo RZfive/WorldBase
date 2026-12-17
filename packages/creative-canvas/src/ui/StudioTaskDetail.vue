@@ -4,6 +4,7 @@ import { Download, ImagePlus, Plus, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryEntry, ImageStudioTask } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 import StudioTaskRecovery from './StudioTaskRecovery.vue'
 import ImagePreview from './ImagePreview.vue'
 
@@ -53,7 +54,7 @@ watch(() => props.task?.id, () => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <StudioPortal>
     <UiDialogFrame :escape-dismiss="true" :open="Boolean(task)" @close="emit('close')">
       <template #title v-if="task">{{ task.request.mode === 'edit' ? $t('studioUi.imageEditTask') : $t('studioUi.textToImageTask') }}</template>
       <div v-if="task" class="detail-overlay" @click.self="emit('close')">
@@ -127,7 +128,7 @@ watch(() => props.task?.id, () => {
         </div>
       </div></UiDialogSurface>
     </div></UiDialogFrame>
-  </Teleport>
+  </StudioPortal>
 </template>
 
 <style scoped>

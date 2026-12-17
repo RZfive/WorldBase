@@ -4,6 +4,7 @@ import { Check, CheckSquare, Download, FolderPlus, ImagePlus, Images, Plus, Refr
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryItem, StudioMediaAsset } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 import { buildMediaLibraryIndex, type AssetBrowserPosition, type MediaLibraryFilter, type MediaLibraryFolderCard } from '../media-library'
 import ImagePreview from './ImagePreview.vue'
 
@@ -763,7 +764,7 @@ function isPanelVisible (): boolean {
 }
 
 function onWindowKeydown (event: KeyboardEvent) {
-  if (event.defaultPrevented || mediaPreview.value || (event.target as HTMLElement)?.closest?.('.task-panel')) return
+  if (!isPanelVisible() || event.defaultPrevented || mediaPreview.value || (event.target as HTMLElement)?.closest?.('.task-panel')) return
   if (event.key === 'Escape') {
     if (contextMenu.value) { closeContextMenu(); return }
     if (maximize.value) { closeMaximize(); return }
@@ -780,7 +781,7 @@ function onWindowKeydown (event: KeyboardEvent) {
   // ⌘/Ctrl-A selects every image in the current view (only when the panel is visible
   // and the user isn't typing in a field).
   if ((event.metaKey || event.ctrlKey) && (event.key === 'a' || event.key === 'A')) {
-    if (!canSelectImages.value || !isPanelVisible() || visibleEntries.value.length === 0) return
+    if (!canSelectImages.value || visibleEntries.value.length === 0) return
     const target = event.target as HTMLElement | null
     if (!target?.closest('.lib')) return
     const tag = target?.tagName
@@ -815,7 +816,12 @@ watch(allFolderNames, (names) => {
   }
 })
 
-onDeactivated(closeMediaPreview)
+onDeactivated(() => {
+  closeMediaPreview()
+  closeContextMenu()
+  onMarqueeMouseUp()
+  onImageDragEnd()
+})
 onBeforeUnmount(() => {
   closeMediaPreview()
   if (!props.picker) emit('rememberPosition', {
@@ -1132,7 +1138,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Context menu -->
-    <Teleport to="body">
+    <StudioPortal>
       <UiFloatingSurface v-if="contextMenu && (picker || contextMenu.kind === 'folder')"><div
 
         class="lib-menu studio-portal"
@@ -1176,10 +1182,10 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="row" class="lib-menu-item" type="button" @click="emit('refresh'); closeContextMenu()">↻ {{ $t('launchpad.refresh') }}</UiButton>
         </template>
       </div></UiFloatingSurface>
-    </Teleport>
+    </StudioPortal>
 
     <!-- Lightbox -->
-    <Teleport to="body">
+    <StudioPortal>
       <UiDialogFrame :escape-dismiss="false" :open="Boolean(lightbox)" @close="closeLightbox"><template #title v-if="lightbox">{{ $t('studioUi.imageDetails') }}</template><div v-if="lightbox" class="lib-lightbox-overlay studio-portal" @click.self="closeLightbox">
         <UiDialogSurface><div class="lib-lightbox" @click.stop>
           <header class="lib-lightbox-header">
@@ -1283,9 +1289,9 @@ onUnmounted(() => {
           </div>
         </div></UiDialogSurface>
       </div></UiDialogFrame>
-    </Teleport>
+    </StudioPortal>
 
-    <Teleport to="body">
+    <StudioPortal>
       <UiDialogFrame :open="Boolean(mediaPreview)" @close="closeMediaPreview">
         <template #title>{{ mediaPreview?.title }}</template>
         <div v-if="mediaPreview" class="lib-lightbox-overlay studio-portal" @click.self="closeMediaPreview">
@@ -1322,10 +1328,10 @@ onUnmounted(() => {
           </UiDialogSurface>
         </div>
       </UiDialogFrame>
-    </Teleport>
+    </StudioPortal>
 
     <!-- Fullscreen maximize preview -->
-    <Teleport to="body">
+    <StudioPortal>
       <div v-if="maximize && lightbox" class="lib-maximize-overlay" @click.self="closeMaximize">
         <UiButton variant="ghost" size="icon-sm"
           class="lib-maximize-close"
@@ -1341,7 +1347,7 @@ onUnmounted(() => {
         </UiButton>
         <ImagePreview class="lib-maximize-preview" :src="lightbox.fullUrl" :alt="lightbox.prompt" />
       </div>
-    </Teleport>
+    </StudioPortal>
   </section>
 </template>
 

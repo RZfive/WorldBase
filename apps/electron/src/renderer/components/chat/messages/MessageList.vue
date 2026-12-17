@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
@@ -527,6 +529,14 @@ function handleGlobalKeydown (event: KeyboardEvent): void {
   if (event.key === 'Escape' && selectionToolbar.visible) hideSelectionToolbar()
 }
 
+watch(usePageInteraction(), interactive => {
+  if (interactive) return
+  hideSelectionCopyMenu()
+  hideSelectionToolbar()
+  closeLightbox()
+  closeMermaidPreview()
+})
+
 function hasVisibleViewport (): boolean {
   const element = messagesContainer.value
   return Boolean(element && element.clientHeight > 0 && element.clientWidth > 0 && document.visibilityState !== 'hidden')
@@ -962,14 +972,14 @@ onUnmounted(() => {
         <div v-if="mountedHistory.after" class="message-spacer" :style="{ height: mountedHistory.after + 'px' }" aria-hidden="true"></div>
       </div>
 
-      <Teleport to="body">
+      <UiPageTeleport>
         <ImageLightbox v-if="galleryActive" ref="lightboxRef" :images="galleryImages" @close="closeLightbox" />
-      </Teleport>
-      <Teleport to="body">
+      </UiPageTeleport>
+      <UiPageTeleport>
         <MermaidPreviewDialog :diagram="activeMermaidPreview" @close="closeMermaidPreview" />
-      </Teleport>
+      </UiPageTeleport>
 
-      <Teleport to="body">
+      <UiPageTeleport>
         <UiFloatingSurface v-if="selectionToolbar.visible"><div
 
           ref="selectionToolbarRef"
@@ -999,7 +1009,7 @@ onUnmounted(() => {
             <UiIconText :text="selectionCopyMenu.copied ? $t('chatUi.copied') : $t('chatUi.copy')" />
           </UiButton>
         </div>
-      </Teleport>
+      </UiPageTeleport>
     </div>
     <Transition name="return-bottom">
       <UiButton variant="ghost" size="inline" v-if="!atBottom && viewportVisible" type="button" class="return-bottom-button" :class="{ 'has-new-messages': newMessageCount > 0 }" :aria-label="newMessageCount ? $t('chatUi.newMessages', {count: newMessageCount}) : $t('chatUi.backToBottom')" @click="returnToBottom">

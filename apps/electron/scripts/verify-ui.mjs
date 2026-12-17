@@ -3823,7 +3823,10 @@ browserTests: try {
   await call('Emulation.clearDeviceMetricsOverride');
   console.log('Narrow chat: incoming and outgoing multiline bubbles reserve full action and receipt width');
 
-  await evaluate("window.__businessTest.polish('browser-navigation')");
+  await evaluate(`window.electronAPI.onBrowserPageContextMenu = callback => {
+    window.__browserMenuListener = callback;
+    return () => { delete window.__browserMenuListener; };
+  }; window.__businessTest.polish('browser-navigation')`);
   await waitFor("document.querySelector('.browser-view-navigation')");
   await evaluate('window.__businessTest.prepareBrowserNavigation()');
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.browser-view-navigation svg')].map(e=>e.dataset.icon)"),['x','arrow-left','arrow-right','refresh']);
@@ -3837,6 +3840,34 @@ browserTests: try {
   await clickElement("document.querySelector('.browser-view-close')");
   assert.deepEqual(await evaluate('window.__businessTest.browserNavEvents()'),{back:1,forward:1,reload:1,close:1});
   console.log('Browser toolbar: registered SVG icons, history availability, back/forward, reload and close passed');
+
+  await evaluate(`document.querySelector('.browser-view-url-input').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,button:2,clientX:60,clientY:20}))`);
+  await waitFor("document.querySelector('.browser-address-context-menu')");
+  await evaluate('window.__businessTest.setBrowserInteractive(false)');
+  await waitFor("document.querySelector('.browser-view-shell').inert && !document.querySelector('.browser-address-context-menu')");
+  await evaluate('window.__businessTest.setBrowserInteractive(true)');
+  await waitFor("!document.querySelector('.browser-view-shell').inert");
+  const requestBrowserMenu = `(() => {
+    const guest = document.querySelector('.browser-view-webview');
+    guest.getWebContentsId = () => 42;
+    guest.executeJavaScript = () => new Promise(resolve => { window.__resolveBrowserMenu = resolve; });
+    window.__browserMenuListener({webContentsId:42,params:{x:60,y:40,selectionText:'selected text'}});
+    return typeof window.__resolveBrowserMenu === 'function';
+  })()`;
+  const finishBrowserMenu = `window.__resolveBrowserMenu({selectionText:'selected text',elementInfo:null}); delete window.__resolveBrowserMenu;
+    new Promise(resolve => requestAnimationFrame(resolve))`;
+  assert.equal(await evaluate(requestBrowserMenu), true);
+  await evaluate('window.__businessTest.setBrowserInteractive(false)');
+  await waitFor("document.querySelector('.browser-view-shell').inert");
+  await evaluate('window.__businessTest.setBrowserInteractive(true)');
+  await waitFor("!document.querySelector('.browser-view-shell').inert");
+  await evaluate(finishBrowserMenu);
+  assert.equal(await evaluate("Boolean(document.querySelector('.browser-page-context-menu, .browser-address-context-menu'))"), false, 'a late guest menu cannot reopen after leaving and returning');
+  assert.equal(await evaluate(requestBrowserMenu), true);
+  await evaluate(finishBrowserMenu);
+  await waitFor("document.querySelector('.browser-page-context-menu')");
+  await evaluate('delete window.electronAPI.onBrowserPageContextMenu');
+  console.log('Browser menus: inactive address menu clears, stale guest capture is ignored, and active context menu still opens');
 
   await evaluate("window.__businessTest.polish('workspace-motion')");
   await waitFor("document.querySelector('.workspace-motion')");
@@ -3870,6 +3901,92 @@ browserTests: try {
   await waitFor("document.querySelector('.app-root .dock-top > .dock-item')");
   await clickElement("document.querySelector('.app-root .dock-top > .dock-item')");
   await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
+
+  const shellAuthTrigger = "document.querySelector('.chat-shell-full .auth-mode-btn')";
+  const shellAuthPicker = "document.querySelector('.composer-auth-dropdown')";
+  const autoApprovalOption = `${shellAuthPicker}?.querySelector('[data-mode=auto]')`;
+  const shellChatDock = "document.querySelector('.app-root .dock-top > .dock-item')";
+  const launchpadDock = "document.querySelector('.app-root .dock-bottom > .dock-divider + .dock-item')";
+  const settingsDock = "document.querySelector('.app-root .dock-bottom > .dock-item:last-child')";
+  const openShellAuth = async () => {
+    await evaluate("document.querySelector('.chat-shell-full .chat-input textarea').focus()");
+    await waitFor(`${shellAuthTrigger}?.checkVisibility({ opacityProperty:true, visibilityProperty:true }) &&
+      ${shellAuthTrigger}.closest('.composer-stage').getAnimations().length === 0`);
+    await clickElement(shellAuthTrigger, false);
+    await waitFor(`${autoApprovalOption}?.getBoundingClientRect().top > 0 &&
+      ${shellAuthPicker}.getAnimations().every(animation => animation.playState !== 'running')`);
+  };
+  await openShellAuth();
+  if (await evaluate(`${autoApprovalOption}.matches('[aria-pressed=true]')`)) {
+    await clickElement(`${shellAuthPicker}.querySelector('[data-mode=strict]')`, false);
+    await waitFor(`!${shellAuthPicker}`);
+    await openShellAuth();
+  }
+  const initialApprovalLabel = await evaluate(`${shellAuthTrigger}.textContent.trim()`);
+  for (const [dock, page] of [[settingsDock, '.settings-root'], [launchpadDock, '.lp-overlay']]) {
+    const point = await evaluate(`(() => {
+      const rect = (${autoApprovalOption}).getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    })()`);
+    // Change views without relying on the popover's pointer-down outside dismissal.
+    await evaluate(`${dock}.click()`);
+    await waitFor(`document.querySelector('${page}') && document.querySelector('.chat-shell-hidden')`);
+    assert.ok(await evaluate(`document.elementFromPoint(${point.x}, ${point.y})?.closest('${page}')`),
+      `${page} owns the pointer target at the old approval option`);
+    assert.ok(await evaluate(`!${shellAuthPicker}?.contains(document.activeElement)`), 'focus leaves the hidden approval picker');
+    await call('Input.dispatchMouseEvent', { type:'mousePressed', ...point, button:'left', clickCount:1 });
+    await call('Input.dispatchMouseEvent', { type:'mouseReleased', ...point, button:'left', clickCount:1 });
+    if (page === '.settings-root') {
+      assert.equal(await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {
+        key:${JSON.stringify('\\')}, metaKey:true, cancelable:true
+      }))`), true, 'the hidden chat does not consume its sidebar shortcut');
+    }
+    await clickElement(shellChatDock, false);
+    await waitFor(`${shellAuthTrigger} && !${shellAuthPicker}`);
+    assert.equal(await evaluate(`${shellAuthTrigger}.textContent.trim()`), initialApprovalLabel);
+    await openShellAuth();
+  }
+  await pressKey('Escape', 27);
+  await waitFor(`!${shellAuthPicker}`);
+  console.log('Page isolation: Settings and Launchpad own clicks while the hidden chat retains its approval mode');
+
+  const studioDock = "document.querySelector('.app-root .dock-top > .dock-item:nth-child(2)')";
+  const automationDock = "document.querySelector('.app-root .dock-top > .dock-item:nth-child(3)')";
+  const projectDraftField = "document.querySelector('.project-dialog .project-field input')";
+  const taskDraftField = "document.querySelector('.st-editor-card .st-form-grid input[type=text]')";
+  const setDraftField = (field, value) => evaluate(`(() => {
+    const input = ${field};
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await clickElement(studioDock, false);
+  await waitFor("document.querySelector('.studio-home [data-start=edit]')");
+  await clickElement("document.querySelector('.studio-home [data-start=edit]')");
+  await waitFor(projectDraftField);
+  await setDraftField(projectDraftField, '保留剪辑草稿');
+  await evaluate(`${settingsDock}.click()`);
+  await waitFor(`document.querySelector('.settings-root') && !${projectDraftField}`);
+  await clickElement(studioDock, false);
+  await waitFor(`${projectDraftField}?.value === '保留剪辑草稿'`);
+  await pressKey('Escape', 27);
+  await waitFor(`!${projectDraftField}`);
+
+  await clickElement(automationDock, false);
+  await waitFor("document.querySelector('.st-root .st-task-edit-btn')");
+  await clickElement("document.querySelector('.st-root .st-task-edit-btn')");
+  await waitFor(taskDraftField);
+  await setDraftField(taskDraftField, '保留自动化草稿');
+  const automationSelect = "document.querySelector('.st-model-hint').parentElement.querySelector('[data-native-select-trigger]')";
+  await clickElement(automationSelect);
+  await waitFor("document.querySelector('[data-slot=select-content][data-state=open]')");
+  await evaluate(`${settingsDock}.click()`);
+  await waitFor("document.querySelector('.settings-root') && !document.querySelector('[data-slot=select-content][data-state=open]')");
+  await clickElement(automationDock, false);
+  await waitFor(`${taskDraftField}?.value === '保留自动化草稿'`);
+  await evaluate(`${shellChatDock}.click()`);
+  await waitFor("document.querySelector('.chat-shell-full .conversation-sidebar-shell .conv-sidebar')");
+  console.log('Page isolation: cached Studio and Automation release their overlays and retain draft state');
+
   if (windowsControlsScreenshot) {
     await waitFor("document.querySelectorAll('.app-root .windows-controls button').length === 3");
     await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 600, y: 400 });

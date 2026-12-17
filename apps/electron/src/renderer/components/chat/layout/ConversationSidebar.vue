@@ -90,13 +90,14 @@ const defaultFolderName = computed(() => t('launchpad.newFolder'))
 // shell, so the shortcut must exist wherever the hint shows.
 function onSearchShortcut (event: KeyboardEvent): void {
   if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey) return
+  const searchInput = searchInputEl.value
+  if (!searchInput || searchInput.closest('[inert]') || !searchInput.checkVisibility({ visibilityProperty: true })) return
   if (event.key === 'Escape' && contextMenuState.value) {
     event.preventDefault()
     closeConversationMenu()
     return
   }
   if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
-    if (searchInputEl.value?.checkVisibility?.() === false) return
     event.preventDefault()
     void nextTick(focusSearch)
   }

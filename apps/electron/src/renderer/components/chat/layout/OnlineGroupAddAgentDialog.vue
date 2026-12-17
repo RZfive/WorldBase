@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
@@ -342,7 +343,7 @@ watch(() => props.open, (open) => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.group && !noteOpen)" @close="emit('close')"><template #title v-if="props.open && props.group && !noteOpen">{{ $t('onlineGroups.addAgentTitle') }}</template><div
       v-if="props.open && props.group && !noteOpen"
       class="add-agent-backdrop"
@@ -433,7 +434,7 @@ watch(() => props.open, (open) => {
         </footer>
       </section></UiDialogSurface>
     </div></UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 
   <OnlineGroupCliAgentDialog
     :open="noteOpen"

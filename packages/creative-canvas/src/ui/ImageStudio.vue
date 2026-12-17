@@ -14,7 +14,7 @@ import type {
   ImageStudioTask,
   StudioMediaTask
 } from '../contracts/image-studio-types'
-import { useCanvasHost } from '../host-ui'
+import { studioPageActiveKey, useCanvasHost } from '../host-ui'
 import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import type { AssetBrowserPosition } from '../media-library'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
@@ -45,6 +45,8 @@ const emit = defineEmits<{
   (event: 'remove-project', id: string): void
 }>()
 const { ui: { UiIcon, UiNumberStepper, UiButton, UiInput, UiNativeSelect, UiTextarea }, services: api } = useCanvasHost()
+const pageActive = ref(true)
+provide(studioPageActiveKey, pageActive)
 
 const MAX_COUNT = 4
 // How many image generation/edit jobs may run at the same time. Adjustable in
@@ -833,11 +835,15 @@ function refreshStudio () {
 
 let activatedOnce = false
 onActivated(() => {
+  pageActive.value = true
   if (activatedOnce) refreshStudio()
   activatedOnce = true
 })
 
-onDeactivated(() => { showTaskDropdown.value = false })
+onDeactivated(() => {
+  pageActive.value = false
+  showTaskDropdown.value = false
+})
 
 let unsubscribeAgentTasks: (() => void) | null = null
 let unsubscribeProviders: (() => void) | undefined

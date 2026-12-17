@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiFloatingSurface from '../ui/popover/FloatingSurface.vue'
 import UiButton from '../ui/button/Button.vue'
@@ -256,7 +257,7 @@ watch(open, (isOpen) => {
       </span>
     </button></UiButton>
 
-    <Teleport to="body">
+    <UiPageTeleport>
       <UiFloatingSurface v-if="open"><div
 
         ref="panelRef"
@@ -305,7 +306,7 @@ watch(open, (isOpen) => {
 
         <div v-else class="multi-select-empty">{{ emptyText }}</div>
       </div></UiFloatingSurface>
-    </Teleport>
+    </UiPageTeleport>
   </div>
 </template>
 

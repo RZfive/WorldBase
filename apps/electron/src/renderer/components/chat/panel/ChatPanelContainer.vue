@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
+import { providePageInteraction } from '../../ui/page-interaction'
 import ApplicationMark from '../../ui/icon/ApplicationMark.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
@@ -97,9 +99,10 @@ import type {
   WorkspaceTabControlResult
 } from '../../../../shared/workspace-control-types.js'
 
-const props = defineProps<ChatPanelProps>()
+const props = withDefaults(defineProps<ChatPanelProps>(), { visible: true })
 const emit = defineEmits<ChatPanelEmit>()
 const { t } = useI18n()
+const pageInteractive = providePageInteraction(() => props.visible !== false)
 
 const autoFocusedCodingDiffAt = new Map<string, number>()
 const onlineGroupsOpen = ref(false)
@@ -168,7 +171,7 @@ const {
   longTermGoalSidebarItems,
   longTermGoalSnapshot,
   handleAgentSelectionChange,
-  handleAuthModeChange,
+  handleAuthModeChange: updateAuthMode,
   handleChannelBindingSelectionChange,
   handleProviderModelSelectionChange,
   handleReasoningStrengthChange,
@@ -1230,6 +1233,7 @@ function toggleConversationSidebar (): void {
 // ⌘\ / Ctrl+\ toggles the conversation list, matching the hint on the
 // capsule tooltip (design P3).
 function onSidebarShortcut (event: KeyboardEvent): void {
+  if (props.visible === false || event.defaultPrevented || event.isComposing || event.repeat) return
   if ((event.metaKey || event.ctrlKey) && event.key === '\\') {
     event.preventDefault()
     toggleConversationSidebar()
@@ -1842,6 +1846,21 @@ function closeProjectPicker (): void {
   projectPicker.purpose = 'open'
 }
 
+watch(pageInteractive, interactive => {
+  if (interactive) return
+  handleCloseQuickAsk()
+  closeProjectPicker()
+  groupSettingsOpen.value = false
+  localGroupSettingsOpen.value = false
+  groupProfileOpen.value = false
+  addAgentDialogOpen.value = false
+  onlineGroupsOpen.value = false
+})
+
+async function handleAuthModeChange (mode: Parameters<typeof updateAuthMode>[0]): Promise<void> {
+  if (pageInteractive.value) await updateAuthMode(mode)
+}
+
 async function openProjectPicker (purpose: 'open' | 'coding' = 'open'): Promise<void> {
   projectPicker.visible = true
   projectPicker.purpose = purpose
@@ -2394,7 +2413,7 @@ watch(
 </script>
 
 <template>
-  <div class="chat-layout">
+  <div class="chat-layout" :inert="!pageInteractive">
     <aside
       :class="['conversation-sidebar-shell', { collapsed: conversationSidebarCollapsed }]"
       :aria-label="conversationSidebarCollapsed ? $t('chatUi.conversationListCollapsed') : $t('chatUi.conversationList')"
@@ -2781,7 +2800,7 @@ watch(
             @ask="handleQuickAskAsk"
           />
 
-          <Teleport to="body">
+          <UiPageTeleport>
             <UiDialogFrame :escape-dismiss="false" :open="Boolean(projectPicker.visible)" @close="closeProjectPicker"><template #title v-if="projectPicker.visible">WorldBase</template><div v-if="projectPicker.visible" class="project-picker-backdrop" @click="closeProjectPicker">
               <UiDialogSurface><div class="project-picker" role="dialog" @click.stop>
                 <p class="project-picker-title">
@@ -2808,7 +2827,7 @@ watch(
                 </UiButton>
               </div></UiDialogSurface>
             </div></UiDialogFrame>
-          </Teleport>
+          </UiPageTeleport>
         </template>
       </div>
 

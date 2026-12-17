@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import type { TooltipContentEmits, TooltipContentProps } from "reka-ui";
 import type { HTMLAttributes } from "vue";
 import { reactiveOmit } from "@vueuse/core";
@@ -25,10 +26,11 @@ const emits = defineEmits<TooltipContentEmits>();
 
 const delegatedProps = reactiveOmit(props, "class");
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
+const interactive = usePageInteraction();
 </script>
 
 <template>
-  <TooltipPortal>
+  <TooltipPortal v-if="interactive">
     <TooltipContent
       data-slot="tooltip-content"
       v-bind="{ ...forwarded, ...$attrs }"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UiButton from '../../ui/button/Button.vue'
@@ -44,7 +45,7 @@ async function join (): Promise<void> {
 </script>
 <template>
   <UiButton variant="default" size="sm" type="button" @click="show"><UiIcon name="link" />{{ t('serverInvite.open') }}</UiButton>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :open="open" :escape-dismiss="!busy" @close="!busy && (open = false)">
       <template #title>{{ t('serverInvite.open') }}</template>
       <div v-if="open" class="invite-dialog-backdrop" @click.self="!busy && (open = false)" @keydown.esc.capture.stop.prevent="!busy && (open = false)">
@@ -67,7 +68,7 @@ async function join (): Promise<void> {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 <style scoped>
 .invite-dialog-backdrop { position:fixed; inset:0; z-index:12010; display:flex; align-items:center; justify-content:center; padding:24px; background:rgb(0 0 0 / .25); }

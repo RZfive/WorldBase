@@ -6,6 +6,7 @@ import { videoModelsForInput } from '../contracts/creative-canvas-video'
 import { planGuide } from '../guide-ai'
 import type { GuideOptions, GuidePlan } from '../guide-ai'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 import type { AskCanvasAI } from '../storyboard-ai'
 import type { StudioLanguageModelOption, StudioModelOption } from './image-studio-utils'
 
@@ -105,7 +106,7 @@ onBeforeUnmount(invalidate)
 </script>
 
 <template>
-  <Teleport to="body">
+  <StudioPortal>
     <UiDialogFrame :open="true" @close="close">
       <template #title>{{ title }}</template>
       <div class="guide-shade" @click.self="close">
@@ -171,7 +172,7 @@ onBeforeUnmount(invalidate)
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </StudioPortal>
 </template>
 
 <style scoped>

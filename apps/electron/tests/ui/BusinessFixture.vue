@@ -39,6 +39,7 @@ const markdownSample = [
 ].join('\n\n');
 
 const browserNavEvents={back:0,forward:0,reload:0,close:0};
+const browserInteractive = ref(true);
 async function prepareBrowserNavigation() {
   await nextTick();await nextTick();
   const webview=document.querySelector('.browser-view-webview')!;
@@ -315,6 +316,7 @@ onMounted(() => {
       markdownStreaming:(value:boolean)=>{markdownStreaming.value=value},
       prepareBrowserNavigation,
       browserNavEvents:()=>browserNavEvents,
+      setBrowserInteractive: (active: boolean) => { browserInteractive.value = active },
       outlineJump:()=>outlineJump.value,
       polish: (page: string) => {polishPage.value=page;modalOpen.value=page==='online';iconPickerOpen.value=page==='icon-picker'},
       savedProjectIcon: () => savedProjectIcon.value,
@@ -408,7 +410,7 @@ onMounted(() => {
     <QuestionOutline :questions="outlineQuestions" @jump="payload=>outlineJump=payload.messageIndex" />
   </div>
   <div v-else-if="polishPage==='outline-long'" style="position:relative;height:100%"><QuestionOutline :questions="longOutlineQuestions" @jump="payload=>outlineJump=payload.messageIndex" /></div>
-  <BrowserWebView v-else-if="polishPage==='browser-navigation'" app-id="browser-test" url="https://example.test/second" title="Test page" closable @close="browserNavEvents.close++" />
+  <BrowserWebView v-else-if="polishPage==='browser-navigation'" app-id="browser-test" url="https://example.test/second" title="Test page" :interactive="browserInteractive" closable @close="browserNavEvents.close++" />
   <div v-else-if="polishPage==='group-header'" class="group-header-fixture">
     <div class="header-underlay">{{ '透明渐变模糊 · ABCDEFGH · '.repeat(300) }}</div>
     <ChatHeader class="fixture-chat-header" context-label="群聊" context-detail="" :available-channel-bindings="[]" selected-channel-binding-id="" :workspace-visible="false" />

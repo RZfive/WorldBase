@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import { nextTick, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -8,6 +10,7 @@ const emit = defineEmits<{ (event: 'close', index: number): void }>()
 const screen = ref<HTMLElement>()
 const canvas = ref<HTMLElement>()
 const index = ref(props.start)
+const interactive = usePageInteraction()
 const parentScreen = document.fullscreenElement
 let fullscreen = false
 
@@ -45,10 +48,12 @@ function fullscreenChange () {
 }
 
 watch(index, render)
+watch(interactive, active => { if (!active) emit('close', index.value) })
 onMounted(async () => {
   render()
   document.addEventListener('fullscreenchange', fullscreenChange)
   await nextTick()
+  if (!interactive.value) return
   screen.value?.focus()
   // Some embedded shells allow only window-sized presentation.
   if (!parentScreen) void screen.value?.requestFullscreen?.().catch(() => {})
@@ -61,7 +66,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport :to="parentScreen || 'body'">
+  <UiPageTeleport :to="parentScreen || 'body'">
     <div ref="screen" class="office-slideshow" tabindex="-1" role="dialog" aria-modal="true" :aria-label="$t('chatUi.officePresent')" @keydown.stop="keydown">
       <div ref="canvas" class="slide-image" @click="move(index + 1)"></div>
       <div class="slide-nav">
@@ -71,7 +76,7 @@ onBeforeUnmount(() => {
         <UiButton size="sm" variant="ghost" @click="emit('close', index)"><X />{{ $t('chatUi.officeEndShow') }}</UiButton>
       </div>
     </div>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

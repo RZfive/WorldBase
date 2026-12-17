@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import { computed, ref } from 'vue'
 import { PopoverRoot, PopoverTrigger, PopoverPortal, PopoverContent } from 'reka-ui'
 import { ChevronDownIcon as LucideChevronDownIcon } from '@lucide/vue'
@@ -15,6 +16,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const open = ref(false)
 const selected = computed(() => normalizeUiIcon(props.modelValue))
 function choose(name: string) { emit('update:modelValue', `svg:${name}`); open.value = false }
+const interactive = usePageInteraction();
 </script>
 <template>
   <PopoverRoot v-model:open="open">
@@ -25,7 +27,7 @@ function choose(name: string) { emit('update:modelValue', `svg:${name}`); open.v
         <ChevronDownIcon class="size-3.5" />
       </UiButton>
     </PopoverTrigger>
-    <PopoverPortal>
+    <PopoverPortal v-if="interactive">
       <PopoverContent class="ui-icon-picker-content" :side-offset="6" align="start">
         <div class="ui-icon-picker-grid">
           <UiButton v-for="name in UI_ICON_CHOICES" :key="name" variant="ghost" size="icon-sm" type="button" :aria-label="name" :aria-pressed="selected === `svg:${name}`" :class="{ selected: selected === `svg:${name}` }" @click="choose(name)"><UiIcon :name="name" /></UiButton>

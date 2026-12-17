@@ -2800,6 +2800,7 @@ onUnmounted(() => {
             :chat-context-actions="false"
             :allow-popups="false"
             :background-host="true"
+            :interactive="host.id === botPageHostId"
             @state-change="handleBackgroundHostStateChange(host.id, $event)"
           />
         </div>
@@ -2824,9 +2825,9 @@ onUnmounted(() => {
 
         <main class="main-content">
           <!-- Embedded apps: each app keeps its iframe alive, only the active one is visible -->
-          <div v-show="currentView === 'app'" class="embedded-app">
+          <div v-show="currentView === 'app' && !showLaunchpad" :inert="currentView !== 'app' || showLaunchpad || chatShellMode === 'overlay'" class="embedded-app">
             <template v-for="[appId, appState] in embeddedApps" :key="appId">
-              <div v-show="activeEmbeddedProjectId === appId" class="embedded-slot">
+              <div v-show="activeEmbeddedProjectId === appId" :inert="activeEmbeddedProjectId !== appId" class="embedded-slot">
                 <div v-if="appState.loading" class="embedded-loading">
                   <span class="embedded-spinner"><UiIcon name="hourglass" /></span>
                   <p>{{ $t('appShell.embeddedAppStarting') }}</p>
@@ -2834,6 +2835,7 @@ onUnmounted(() => {
                 <BrowserWebView
                   :ref="(instance) => setBrowserAutomationHandle(appId, instance)"
                   v-else-if="appState.url"
+                  :interactive="currentView === 'app' && !showLaunchpad && activeEmbeddedProjectId === appId && chatShellMode !== 'overlay'"
                   :app-id="appId"
                   :url="appState.url"
                   :title="appState.kind === 'project' ? (runningApps.get(appId)?.name || appId) : (browserApps.get(appId)?.name || appId)"
@@ -2911,12 +2913,16 @@ onUnmounted(() => {
           <!-- Source code viewer -->
           <SourceViewer
             v-if="currentView === 'source' && sourceProject"
+            v-show="!showLaunchpad"
+            :inert="showLaunchpad"
             :project="sourceProject"
             @back="sourceProject = null; openChat()"
           />
 
           <AISettings
             v-if="currentView === 'settings'"
+            v-show="!showLaunchpad"
+            :interactive="!showLaunchpad"
             :initial-category="settingsInitialCategory"
             :provider-template="settingsProviderTemplate"
             :review-provider-id="reviewProviderId"
@@ -2930,7 +2936,7 @@ onUnmounted(() => {
           <!-- Cached so the studio's in-memory task queue and form survive leaving
                the view (e.g. switching to a conversation); discarded only on app close. -->
           <KeepAlive>
-            <PluginWorkbench v-if="currentView === 'studio'" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
+            <PluginWorkbench v-if="currentView === 'studio' && !showLaunchpad" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
               @model-settings="openSettingsCategory('providers', { reviewProviderId: $event })" :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
               <template #workspace-tools>
                 <UiButton v-if="activeCanvasWorkspace" variant="secondary" size="sm" type="button"
@@ -2955,7 +2961,7 @@ onUnmounted(() => {
 
           <KeepAlive>
             <AutomationTasks
-              v-if="currentView === 'automation'"
+              v-if="currentView === 'automation' && !showLaunchpad"
               :report-request="automationReportRequest"
               @report-request-consumed="automationReportRequest = null"
             />

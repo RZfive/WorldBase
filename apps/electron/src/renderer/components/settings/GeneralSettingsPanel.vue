@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiSwitch from "../ui/switch/Switch.vue";
 import UiButton from "../ui/button/Button.vue";
@@ -689,7 +690,7 @@ function handleFontReposition() {
                   >
                 </button></UiButton
               >
-              <Teleport to="body">
+              <UiPageTeleport>
                 <template v-if="fontDropdownOpen">
                   <div class="gs-font-backdrop" @click="closeFontDropdown" />
                   <div
@@ -767,7 +768,7 @@ function handleFontReposition() {
                     </div>
                   </div>
                 </template>
-              </Teleport>
+              </UiPageTeleport>
             </div>
           </section>
 

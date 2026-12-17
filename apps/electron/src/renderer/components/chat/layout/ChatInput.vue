@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import {
   ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder,
   Monitor, MonitorCheck, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
@@ -136,6 +138,7 @@ function setSkillPickerOpen(open: boolean) {
 }
 
 const inputFocused = ref(false)
+const pageInteractive = usePageInteraction()
 const isGroupChat = computed(() => Boolean(props.isGroupConversation || props.onlineGroupMode))
 const authPickerOpen = ref(false)
 const emojiPickerOpen = ref(false)
@@ -274,7 +277,7 @@ const messagePlaceholder = computed(() => {
   if (props.isGroupConversation) return t('chatUi.roomMessagePlaceholder')
   return t('chatUi.messagePlaceholder')
 })
-const canCompose = computed(() => (!props.isLoading || canInject.value) && !props.isUploadingFiles && !props.isSending)
+const canCompose = computed(() => pageInteractive.value && (!props.isLoading || canInject.value) && !props.isUploadingFiles && !props.isSending)
 const inputContextMenu = reactive({
   visible: false,
   x: 0,
@@ -303,7 +306,7 @@ function focusCurrentAuthMode(event: Event) {
 }
 
 function selectAuthMode(mode: AIExecutionAuthMode) {
-  if (!authPickerOpen.value) return
+  if (!pageInteractive.value || !authPickerOpen.value) return
   authPickerOpen.value = false
   if (mode !== props.authMode) emit('update:auth-mode', mode)
   nextTick(handleFocusComposerRequest)
@@ -1005,8 +1008,21 @@ function handleTextareaBlur () {
 const FOCUS_COMPOSER_EVENT = 'world:focus-composer'
 
 function handleFocusComposerRequest (): void {
+  if (!pageInteractive.value) return
   textareaRef.value?.focus({ preventScroll: true })
 }
+
+watch(pageInteractive, interactive => {
+  if (interactive) return
+  authPickerOpen.value = false
+  emojiPickerOpen.value = false
+  setSkillPickerOpen(false)
+  hideInputContextMenu()
+  closePendingImagePreview()
+  textareaRef.value?.blur()
+  handleTextareaBlur()
+  composerFocused.value = false
+})
 
 onMounted(() => {
   document.addEventListener('click', hideInputContextMenu)
@@ -1168,7 +1184,7 @@ onUnmounted(() => {
         <span v-if="showMessageHint" class="message-hint" aria-hidden="true">{{ t('chatUi.messageShortcuts') }}</span>
         <div class="composer-caret-clip" aria-hidden="true"><span v-if="composerCaret" :key="composerCaret.revision" class="composer-caret" :style="{ left: `${composerCaret.x}px`, top: `${composerCaret.y}px` }" /></div>
       </div>
-      <Teleport to="body">
+      <UiPageTeleport>
         <UiFloatingSurface v-if="showMentionDropdown"><div  :id="mentionListId" class="mention-dropdown" role="listbox" :aria-label="$t('chatUi.roomMentionMembers')" :style="mentionDropdownStyle">
           <UiButton variant="ghost" size="row"
             v-for="(hint, hintIndex) in mentionOptions"
@@ -1191,7 +1207,7 @@ onUnmounted(() => {
             <span v-if="hint.token !== `@${hint.label}`" class="mention-option-token">{{ hint.token }}</span>
           </UiButton>
         </div></UiFloatingSurface>
-      </Teleport>
+      </UiPageTeleport>
       <div class="input-actions" @pointerdown.capture="handleToolbarPointerDown" @click.self="handleFocusComposerRequest">
         <div class="composer-attachment">
           <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button"
@@ -1251,7 +1267,7 @@ onUnmounted(() => {
               <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
               <span v-if="computerUseStatus" class="computer-use-status">{{ computerUseStatus }}</span>
             </UiButton>
-            <Popover v-if="!isGroupChat" v-model:open="authPickerOpen">
+            <Popover v-if="!isGroupChat && pageInteractive" v-model:open="authPickerOpen">
               <PopoverTrigger as-child>
                 <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button"
                   :aria-label="authButtonLabel" :aria-description="t(currentAuthMode.hint)" :title="authButtonLabel">
@@ -1323,7 +1339,7 @@ onUnmounted(() => {
       </div>
     </div>
     </div>
-    <Teleport to="body">
+    <UiPageTeleport>
       <UiFloatingSurface v-if="inputContextMenu.visible"><div
 
         class="chat-input-context-menu"
@@ -1342,16 +1358,16 @@ onUnmounted(() => {
           {{ $t('common.selectAll') }}
         </UiButton>
       </div></UiFloatingSurface>
-    </Teleport>
+    </UiPageTeleport>
     <div v-if="props.uploadFeedback" class="upload-feedback" role="status">{{ props.uploadFeedback }}</div>
-    <Teleport to="body">
+    <UiPageTeleport>
       <ImageLightbox
         v-if="pendingImageLightboxActive"
         ref="pendingImageLightboxRef"
         :images="pendingImageGallery"
         @close="closePendingImagePreview"
       />
-    </Teleport>
+    </UiPageTeleport>
   </div>
 </template>
 

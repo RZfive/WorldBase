@@ -604,7 +604,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function onGlobalKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.key !== 'Escape') return
+  if (!root.value?.isConnected || event.defaultPrevented || event.isComposing || event.key !== 'Escape') return
   if (mentionOpen.value) {
     event.preventDefault()
     closeMention(true)
@@ -612,6 +612,7 @@ function onGlobalKeydown(event: KeyboardEvent) {
 }
 
 function onDocumentPointerDown(event: PointerEvent) {
+  if (!root.value?.isConnected) return
   const target = event.target as Node
   if (root.value?.contains(target) || modelPickerOpen.value) return
   if (mentionOpen.value) closeMention()

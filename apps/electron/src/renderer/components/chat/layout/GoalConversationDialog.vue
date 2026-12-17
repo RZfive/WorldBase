@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -18,7 +19,7 @@ const filePreview: FilePreviewState = { active: false, filePath: '', lineCount: 
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :escape-dismiss="true" :open="Boolean(open)" @close="emit('close')"><template #title v-if="open">{{ title }}</template><div v-if="open" class="goal-dialog-backdrop" @click.self="emit('close')">
       <UiDialogSurface><section class="goal-dialog" :class="{ compact }" role="dialog" aria-modal="true">
         <header class="goal-dialog-head">
@@ -48,7 +49,7 @@ const filePreview: FilePreviewState = { active: false, filePath: '', lineCount: 
 
       </section></UiDialogSurface>
     </div></UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

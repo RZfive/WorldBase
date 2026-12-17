@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { Minus, Plus, Scan, X } from '@lucide/vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
@@ -87,7 +88,7 @@ function handleWheel(event: WheelEvent): void {
   paint()
 }
 function handleWindowKeydown(event: KeyboardEvent): void {
-  if (!props.diagram || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+  if (!canvas.value?.isConnected || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
   if (event.key === '+' || event.key === '=') { event.preventDefault(); changeZoom(1.2) }
   else if (event.key === '-') { event.preventDefault(); changeZoom(1 / 1.2) }
   else if (event.key === '0') { event.preventDefault(); resetView() }
@@ -126,7 +127,7 @@ onUnmounted(() => {
 <template>
   <UiDialogFrame :open="Boolean(props.diagram)" @close="closeDialog">
     <template #title>{{ $t('chatUi.mermaidPreview') }}</template>
-    <Teleport to="body">
+    <UiPageTeleport>
       <div v-if="props.diagram" class="mermaid-preview" @click.self="closeDialog">
         <UiDialogSurface>
           <div class="mermaid-preview-dialog" @wheel="handleWheel">
@@ -153,7 +154,7 @@ onUnmounted(() => {
           </div>
         </UiDialogSurface>
       </div>
-    </Teleport>
+    </UiPageTeleport>
   </UiDialogFrame>
 </template>
 

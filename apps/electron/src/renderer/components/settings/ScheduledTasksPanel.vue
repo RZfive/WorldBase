@@ -7,7 +7,8 @@ import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
 import UiTextarea from '../ui/textarea/Textarea.vue'
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { providePageInteraction } from '../ui/page-interaction'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ScheduledTaskReportPanel from './ScheduledTaskReportPanel.vue'
 import { renderMarkdown } from '../chat/markdown'
@@ -27,6 +28,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'reportRequestConsumed'): void
 }>()
+
+const pageActive = ref(true)
+providePageInteraction(pageActive)
 
 interface ScheduledTaskDraft {
   id: string
@@ -869,7 +873,11 @@ function applyReportRequest (request: ScheduledTaskReportRequest | null | undefi
 }
 
 watch(() => props.reportRequest, applyReportRequest, { immediate: true })
-onActivated(() => applyReportRequest(props.reportRequest))
+onActivated(() => {
+  pageActive.value = true
+  applyReportRequest(props.reportRequest)
+})
+onDeactivated(() => { pageActive.value = false })
 
 async function generateDraftWithAi () {
   if (!window.electronAPI?.chat || !aiDraftPrompt.value.trim()) return

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
 import ModelTuningBar, { effortLabel } from './ModelTuningBar.vue'
@@ -317,7 +318,7 @@ onBeforeUnmount(() => {
     <ChevronDown class="provider-model-caret size-3.5" aria-hidden="true" />
   </button></UiButton>
 
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiFloatingSurface v-if="open"><div
       :id="panelId"
       ref="panelRef"
@@ -404,7 +405,7 @@ onBeforeUnmount(() => {
       </div>
 
     </div></UiFloatingSurface>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
@@ -175,7 +176,7 @@ async function commit (): Promise<void> {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame open @close="!saving && emit('close')">
       <template #title>{{ t(preferences + 'pageTitle') }}</template>
       <div class="bot-scrim" @click.self="!saving && emit('close')">
@@ -334,7 +335,7 @@ async function commit (): Promise<void> {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

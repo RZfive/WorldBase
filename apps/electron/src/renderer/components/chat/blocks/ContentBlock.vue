@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
 import MessageMarkdown from './MessageMarkdown.vue'
 import MessageBubble from '../messages/MessageBubble.vue'
@@ -757,7 +758,7 @@ onBeforeUnmount(() => {
     </div>
   </component>
 
-  <Teleport to="body">
+  <UiPageTeleport>
     <div
       v-if="activeAnnotation && activeAnnotationPos"
       class="chat-annotation-bubble"
@@ -779,7 +780,7 @@ onBeforeUnmount(() => {
       <p v-else-if="activeAnnotationTurn?.status === 'error'" class="chat-annotation-bubble-errorline">{{ activeAnnotationTurn.error || $t('chatUi.quickAskFailed') }}</p>
       <div v-else class="chat-annotation-bubble-answer markdown-body" v-html="renderMarkdown(activeAnnotationTurn?.answer || '')"></div>
     </div>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

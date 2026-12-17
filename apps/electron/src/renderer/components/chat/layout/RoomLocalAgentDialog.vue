@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiCheckbox from '../../ui/checkbox/Checkbox.vue'
 import UiRadio from '../../ui/radio/Radio.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -164,7 +165,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <dialog data-slot="native-dialog" ref="dialogRef" class="room-agent-dialog" :aria-labelledby="titleId" :aria-describedby="descriptionId" @cancel.prevent="close" @click.self="close">
       <form class="room-agent-surface" @submit.prevent="join">
         <header class="room-agent-header">
@@ -251,7 +252,7 @@ onBeforeUnmount(() => {
         </footer>
       </form>
     </dialog>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

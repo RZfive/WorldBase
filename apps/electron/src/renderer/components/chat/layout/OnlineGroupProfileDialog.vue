@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -171,7 +172,7 @@ if (typeof window !== 'undefined') {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.open && props.group)" @close="emit('close')"><template #title v-if="props.open && props.group">{{ $t('onlineGroups.profileTitle') }}</template><div v-if="props.open && props.group" class="group-profile-backdrop" @click.self="emit('close')">
       <UiDialogSurface><section
         class="group-profile-dialog"
@@ -239,7 +240,7 @@ if (typeof window !== 'undefined') {
         </div>
       </section></UiDialogSurface>
     </div></UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

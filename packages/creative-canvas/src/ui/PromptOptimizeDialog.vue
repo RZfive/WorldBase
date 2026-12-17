@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 
 interface TextModelOption {
   providerId: string
@@ -102,7 +103,7 @@ defineExpose({ onOpen })
 </script>
 
 <template>
-  <Teleport to="body">
+  <StudioPortal>
     <UiDialogFrame :escape-dismiss="false" :open="Boolean(props.visible)" @close="emit('close')"><template #title v-if="props.visible"><UiIcon name="sparkles" /> {{ $t('studioUi.aiPromptOptimize') }}</template><div v-if="props.visible" class="opt-overlay" @click.self="emit('close')">
       <UiDialogSurface><div class="opt-dialog">
         <header class="opt-header">
@@ -162,7 +163,7 @@ defineExpose({ onOpen })
         </footer>
       </div></UiDialogSurface>
     </div></UiDialogFrame>
-  </Teleport>
+  </StudioPortal>
 </template>
 
 <style scoped>

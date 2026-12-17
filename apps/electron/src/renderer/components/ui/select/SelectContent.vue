@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { usePageInteraction } from "../page-interaction";
 import type { SelectContentEmits, SelectContentProps } from "reka-ui";
-import type { HTMLAttributes } from "vue";
+import { watch, type HTMLAttributes } from "vue";
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "../../../lib/utils";
 import { floatingStyles } from "../styles";
@@ -8,6 +9,7 @@ import {
   SelectContent,
   SelectPortal,
   SelectViewport,
+  injectSelectRootContext,
   useForwardPropsEmits,
 } from "reka-ui";
 import { SelectScrollDownButton, SelectScrollUpButton } from ".";
@@ -29,10 +31,15 @@ const emits = defineEmits<SelectContentEmits>();
 const delegatedProps = reactiveOmit(props, "class");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
+const interactive = usePageInteraction();
+const select = injectSelectRootContext();
+watch(interactive, (active) => {
+  if (!active && select.open.value) select.onOpenChange(false);
+});
 </script>
 
 <template>
-  <SelectPortal>
+  <SelectPortal v-if="interactive">
     <SelectContent
       data-slot="select-content"
       v-bind="{ ...$attrs, ...forwarded }"

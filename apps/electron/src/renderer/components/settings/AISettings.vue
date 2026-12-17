@@ -4,6 +4,7 @@ import UiIcon from '../ui/icon/UiIcon.vue'
 import Popover from '../ui/popover/Popover.vue'
 import PopoverContent from '../ui/popover/PopoverContent.vue'
 import PopoverTrigger from '../ui/popover/PopoverTrigger.vue'
+import { providePageInteraction } from '../ui/page-interaction'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage, useResizeObserver } from '@vueuse/core'
 import SettingsNavigation from './SettingsNavigation.vue'
@@ -24,14 +25,15 @@ import ProcessManagerPanel from './ProcessManagerPanel.vue'
 import StoragePanel from './StoragePanel.vue'
 import UsagePanel from './UsagePanel.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Category to open on mount / when it changes; unknown ids are ignored. */
   initialCategory?: string | null
   /** Provider template id to open straight into "use this template". */
   providerTemplate?: string | null
   reviewProviderId?: string
   createAgent?: boolean
-}>()
+  interactive?: boolean
+}>(), { interactive: true })
 
 const emit = defineEmits<{
   (e: 'providerTemplateConsumed'): void
@@ -50,6 +52,8 @@ const providers = ref<InstanceType<typeof ProviderPanel>>()
 const expanded = useLocalStorage('worldbase.settings.expandedGroups', [] as string[], { writeDefaults: false })
 const compact = ref(false)
 const menuOpen = ref(false)
+const pageInteractive = providePageInteraction(() => props.interactive !== false)
+watch(pageInteractive, interactive => { if (!interactive) menuOpen.value = false })
 const activeCategoryId = ref<CategoryId>('general')
 const generalSection = ref<GeneralSectionId>('appearance')
 const current = computed(() => ({ id: activeCategoryId.value, section: generalSection.value }))
@@ -83,7 +87,7 @@ useResizeObserver(root, ([entry]) => {
 })
 
 function onSearchShortcut (event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
+  if (!pageInteractive.value || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
   if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
   if (document.querySelector('[aria-modal="true"], [role="alertdialog"]')) return
   event.preventDefault()
@@ -107,7 +111,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
 </script>
 
 <template>
-  <div ref="root" class="settings-root" :class="{ compact }">
+  <div ref="root" class="settings-root" :class="{ compact }" :inert="!pageInteractive">
     <div v-if="compact" class="compact-bar ui-window-drag">
       <Popover v-model:open="menuOpen">
         <PopoverTrigger as-child>

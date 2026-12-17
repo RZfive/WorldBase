@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiPageTeleport from '../../ui/PageTeleport.vue'
 import UiDialogFrame from '../../ui/dialog/DialogFrame.vue'
 import UiDialogSurface from '../../ui/dialog/DialogSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
@@ -18,7 +19,7 @@ function close (): void {
 </script>
 
 <template>
-  <Teleport to="body">
+  <UiPageTeleport>
     <UiDialogFrame :open="open" @close="close">
       <template #title>{{ title }}</template>
       <div v-if="open" class="cli-invite-backdrop" @click.self="close">
@@ -37,7 +38,7 @@ function close (): void {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </UiPageTeleport>
 </template>
 
 <style scoped>

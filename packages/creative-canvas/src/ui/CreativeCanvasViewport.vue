@@ -569,7 +569,7 @@ export function imageSourceForNode (node: CanvasNode, fullResolution = false): s
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Application, Container, Graphics, Sprite, Text, Texture } from 'pixi.js'
 import { GripVertical, Hand, Keyboard, Minus, MousePointer2, Plus, Scan, X } from '@lucide/vue'
@@ -3265,7 +3265,7 @@ function keyIsBlocked (active: Element | null): boolean {
 function onKeyDown (event: KeyboardEvent): void {
   if (event.isComposing || event.defaultPrevented) return
   const host = hostRef.value
-  if (!host) return
+  if (!host?.isConnected) return
   const active = document.activeElement
   const insideHost = active === host || (active instanceof Node && host.contains(active))
   const bodyActive = active === document.body || active === document.documentElement
@@ -3404,6 +3404,8 @@ function onWindowBlur (): void {
   if (pointer) cancelPointer()
   updateCursor()
 }
+
+onDeactivated(onWindowBlur)
 
 onMounted(() => {
   mounted = true

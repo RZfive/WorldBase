@@ -3,6 +3,7 @@ import { ChevronDown, Ellipsis, FolderOpen, Plus, X } from '@lucide/vue'
 import ChatHeaderBackdrop from '../chat/layout/ChatHeaderBackdrop.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
+import { providePageInteraction } from '../ui/page-interaction'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
@@ -50,6 +51,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const interactive = providePageInteraction(() => props.visible)
 provide(workspaceBrowserSurfacesKey, props.browserSurfaces ?? workspaceBrowserSurfaces)
 
 const panelRoot = ref<HTMLElement | null>(null)
@@ -260,6 +262,7 @@ function openSwitcher (): void {
   showSwitcher.value = true
   switcherIndex.value = Math.max(0, props.tabs.findIndex(tab => tab.id === props.activeTabId))
   void nextTick(() => {
+    if (!interactive.value) return
     switcherInput.value?.focus()
     scrollSwitcherOption()
   })
@@ -303,6 +306,7 @@ function onMenuEscape (event: KeyboardEvent): void {
 }
 
 function focusActiveTab (): void {
+  if (!interactive.value) return
   tabsScrollRef.value?.querySelector<HTMLElement>('.workspace-tab.active [role=tab]')?.focus({ preventScroll: true })
 }
 
@@ -322,7 +326,7 @@ function clampWidth (value: number): number {
 }
 
 function startResize (event: MouseEvent): void {
-  if (resizing.value || event.button !== 0) return
+  if (!interactive.value || resizing.value || event.button !== 0) return
   resizeStartX = event.clientX
   resizeStartWidth = workspaceWidth.value
   resizing.value = true
@@ -357,6 +361,12 @@ function stopResize (): void {
   resizing.value = false
 }
 
+watch(interactive, (active) => {
+  if (active) return
+  stopResize()
+  dismissMenus()
+}, { flush: 'sync' })
+
 function bindLayoutObserver (): void {
   const parent = panelRoot.value?.parentElement
   if (!parent) return
@@ -385,8 +395,6 @@ watch(
   () => props.visible,
   async (visible) => {
     if (!visible) {
-      stopResize()
-      dismissMenus()
       layoutObserver?.disconnect()
       layoutObserver = null
       unbindTabsScrollObserver()
@@ -477,7 +485,7 @@ function closeTabContextMenu (): void {
 }
 
 function onContextMenuKeydown (event: KeyboardEvent): void {
-  if (event.key === 'Escape') closeTabContextMenu()
+  if (interactive.value && event.key === 'Escape') closeTabContextMenu()
 }
 
 watch(tabContextMenu, (menu) => {
@@ -587,6 +595,7 @@ watch(
   <aside
     v-if="visible || (!isolated && hasDirtyWorkspaceTabs())"
     v-show="visible"
+    :inert="!interactive"
     ref="panelRoot"
     class="workspace-panel"
     :class="{ 'workspace-panel-compact': compact, 'workspace-panel-resizing': resizing }"

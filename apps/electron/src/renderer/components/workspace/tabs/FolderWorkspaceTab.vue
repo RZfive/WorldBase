@@ -8,6 +8,7 @@ import UiSelectContent from '../../ui/select/SelectContent.vue'
 import UiSelectItem from '../../ui/select/SelectItem.vue'
 import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
 import UiSelectValue from '../../ui/select/SelectValue.vue'
+import { usePageInteraction } from '../../ui/page-interaction'
 import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
@@ -103,6 +104,8 @@ const svgPreviewMode = ref<'preview' | 'source'>('source')
 const promptedForOpen = ref(false)
 /** Mirrors onActivated/onDeactivated so cached (KeepAlive) tabs stay passive. */
 const isActiveTab = ref(false)
+const pageInteractive = usePageInteraction()
+const interactive = computed(() => pageInteractive.value && isActiveTab.value)
 
 let listedRoot = ''
 let treeRequest = 0
@@ -730,6 +733,7 @@ function clearFileSearch (): void {
 }
 
 function focusFileSearch (): void {
+  if (!interactive.value) return
   fileSearchInputRef.value?.focus()
   fileSearchInputRef.value?.select()
 }
@@ -776,7 +780,7 @@ function handleSearchKeydown (event: KeyboardEvent): void {
 }
 
 function handleWorkspaceKeydown (event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.isComposing) return
+  if (!interactive.value || event.defaultPrevented || event.isComposing) return
   const target = event.target as HTMLElement | null
   if (event.key === 'Escape' && isTreeDrawerOpen.value && target && workspaceViewRef.value?.contains(target)) {
     event.preventDefault()
@@ -1034,7 +1038,7 @@ async function loadWorkspaceTree (preferredFilePath?: string | null, keepPreview
 }
 
 async function chooseFolder (): Promise<void> {
-  if (!window.electronAPI?.pickFolderWorkspace || isPickingFolder.value) return
+  if (!interactive.value || !window.electronAPI?.pickFolderWorkspace || isPickingFolder.value) return
   isPickingFolder.value = true
   try {
     const multiple = props.trackChatContext && props.allowMultiSelect
@@ -1199,7 +1203,6 @@ watch(normalizedCodeSelection, () => updateCodeSelectionToolbarPosition(), { flu
 async function handleTabActivated (): Promise<void> {
   if (isActiveTab.value) return
   isActiveTab.value = true
-  bindWorkspaceShortcuts()
   scheduleVirtualUpdate()
   bindWorkspaceChangeListener()
   await syncFromExternalProps()
@@ -1207,7 +1210,7 @@ async function handleTabActivated (): Promise<void> {
     await refreshChangedWorkspace()
     return
   }
-  if (!currentRootPath.value && !promptedForOpen.value) {
+  if (interactive.value && !currentRootPath.value && !promptedForOpen.value) {
     promptedForOpen.value = true
     await chooseFolder()
   }
@@ -1216,10 +1219,17 @@ async function handleTabActivated (): Promise<void> {
 function handleTabDeactivated (): void {
   if (!isActiveTab.value) return
   isActiveTab.value = false
-  isTreeDrawerOpen.value = false
   promptedForOpen.value = false
-  unbindWorkspaceShortcuts()
 }
+
+watch(interactive, (active) => {
+  if (active) bindWorkspaceShortcuts()
+  else {
+    isTreeDrawerOpen.value = false
+    dragStartLine = null
+    unbindWorkspaceShortcuts()
+  }
+}, { flush: 'sync' })
 
 async function copyRootPath (): Promise<void> {
   if (!currentRootPath.value) return

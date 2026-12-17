@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { ArrowDown, ArrowUp, ChevronRight, Clapperboard, Film, FolderPlus, GalleryHorizontalEnd, Scissors, Trash2, Upload, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 import { nextProjectTitle, projectTitleFromMedia, visibleProjects } from '../project-library'
 import type { ProjectSummary, StudioAction, StudioProjectRequest } from '../project-library'
 
@@ -81,7 +82,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <StudioPortal>
     <UiDialogFrame :open="true" :escape-dismiss="!busy" @close="close">
       <template #title>{{ heading }}</template>
       <div class="studio-dialog-shade" @click.self="close">
@@ -151,7 +152,7 @@ onMounted(() => {
         </UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </StudioPortal>
 </template>
 
 <style scoped>

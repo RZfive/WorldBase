@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { usePageInteraction } from '../../ui/page-interaction'
+import { computed, inject, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type {
   CodingDiffChange,
@@ -29,6 +30,7 @@ const diffMainRef = ref<HTMLElement | null>(null)
 const fileListRef = ref<HTMLElement | null>(null)
 const fileListPopoverRef = ref<HTMLElement | null>(null)
 const fileListOpen = ref(false)
+const interactive = usePageInteraction()
 
 function toggleFileList (): void {
   fileListOpen.value = !fileListOpen.value
@@ -44,6 +46,11 @@ function handleGlobalPointerDown (event: PointerEvent): void {
 function handleGlobalKeydown (event: KeyboardEvent): void {
   if (event.key === 'Escape') fileListOpen.value = false
 }
+
+onDeactivated(() => { fileListOpen.value = false })
+watch(interactive, (active) => {
+  if (!active) fileListOpen.value = false
+}, { flush: 'sync' })
 
 watch(fileListOpen, async (open) => {
   if (open) {

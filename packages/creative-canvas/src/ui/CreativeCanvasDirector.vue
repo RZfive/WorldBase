@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Aperture, ArrowDown, ArrowDownRight, ArrowUpRight, Box, Camera, Check, ChevronRight, Clapperboard,
@@ -24,6 +24,7 @@ import { applyDirectorLighting, applyDirectorTransform, createDirectorScene, dis
 import { directorCameraMove, frameDirectorSubject } from '../director-camera'
 import type { DirectorFraming, DirectorMotion } from '../director-camera'
 import { useCanvasHost } from '../host-ui'
+import StudioPortal from './StudioPortal.vue'
 
 const props = defineProps<{
   initialState?: string
@@ -893,9 +894,7 @@ function disposeViewport () {
   meshes.clear()
 }
 
-onMounted(() => {
-  const viewport = host.value
-  if (!viewport) return
+function createViewport (viewport: HTMLDivElement) {
   try {
     renderer = new WebGLRenderer({ antialias: true })
     renderer.shadowMap.enabled = true
@@ -931,7 +930,21 @@ onMounted(() => {
     viewportError.value = say('无法启动 3D 导演视口。请关闭后重试。', 'The 3D director viewport could not start. Close and try again.')
     disposeViewport()
   }
-})
+}
+
+// The dialog is removed from the document while the cached studio is inactive.
+// Reattach the existing viewport so returning keeps the current scene and camera.
+watch(host, (viewport) => {
+  observer?.disconnect()
+  if (!viewport) return
+  if (!renderer) {
+    if (!viewportError.value) createViewport(viewport)
+    return
+  }
+  viewport.append(renderer.domElement)
+  observer?.observe(viewport)
+  resize()
+}, { flush: 'post' })
 
 onBeforeUnmount(() => {
   closing = true
@@ -942,7 +955,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Teleport to="body">
+  <StudioPortal>
     <UiDialogFrame :open="true" @close="close">
       <template #title>{{ heading }}</template>
       <div class="director-modal-overlay" @click.self="close">
@@ -1207,7 +1220,7 @@ onBeforeUnmount(() => {
         </section></UiDialogSurface>
       </div>
     </UiDialogFrame>
-  </Teleport>
+  </StudioPortal>
 </template>
 
 <style scoped>
