@@ -2755,11 +2755,16 @@ impl Store {
     /// the legacy Electron JSON checkpoint so switching engines does not hide
     /// queued work.
     pub fn load_studio_tasks(&self) -> Result<Vec<serde_json::Value>> {
+        // An empty checkpoint is also authoritative. A crash between the
+        // database update and the JSON mirror must not resurrect deleted jobs.
+        let conn = self.conn.lock().unwrap();
+        if let Some(value) = Self::read_setting_locked(&conn, "studio_tasks") {
+            return Ok(Self::normalize_studio_tasks(&value));
+        }
         let legacy_path = Self::default_dir().join("studio-tasks.json");
         if let Ok(raw) = std::fs::read_to_string(&legacy_path) {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let tasks = Self::normalize_studio_tasks(&value);
-                let conn = self.conn.lock().unwrap();
                 Self::write_setting_locked(
                     &conn,
                     "studio_tasks",
@@ -2768,10 +2773,7 @@ impl Store {
                 return Ok(tasks);
             }
         }
-        let conn = self.conn.lock().unwrap();
-        Ok(Self::read_setting_locked(&conn, "studio_tasks")
-            .map(|value| Self::normalize_studio_tasks(&value))
-            .unwrap_or_default())
+        Ok(Vec::new())
     }
 
     /// Replace the durable queue and update the legacy JSON mirror used when
@@ -4149,6 +4151,11 @@ mod tests {
             },
             "label": "draw a tree"
         });
+        let mirror = root.join("studio-tasks.json");
+        let legacy = json!([{ "id": "removed", "status": "error", "request": task["request"] }]);
+        std::fs::write(&mirror, legacy.to_string()).unwrap();
+        assert_eq!(store.load_studio_tasks().unwrap()[0]["id"], "removed");
+
         // Invalid rows are filtered; lifecycle rows and result entries survive
         // so mobile chat and Studio can render the same task state.
         let successful = json!({
@@ -4189,6 +4196,14 @@ mod tests {
         );
         assert_eq!(store.drain_studio_pending_tasks().unwrap(), vec![request]);
         assert!(store.drain_studio_pending_tasks().unwrap().is_empty());
+
+        // A stale legacy mirror must not restore a deleted task on restart.
+        store.save_studio_tasks(&[]).unwrap();
+        drop(store);
+        std::fs::write(&mirror, legacy.to_string()).unwrap();
+        let reopened = Store::open(&root.join("app.sqlite")).unwrap();
+        assert!(reopened.load_studio_tasks().unwrap().is_empty());
+        drop(reopened);
 
         match previous_home {
             Some(value) => std::env::set_var("WORLDBASE_HOME", value),
