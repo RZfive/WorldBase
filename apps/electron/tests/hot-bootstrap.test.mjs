@@ -3,6 +3,7 @@
 // 前置：先运行 `node scripts/build-main.mjs` 生成 dist-electron/electron/main.cjs
 //（本测试的 npm script 已保证这一点）。
 import { test } from 'node:test'
+import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -45,6 +46,7 @@ async function makeEnv (platform) {
 
 function buildActivator (env, overrides = {}) {
   const context = {
+    __filename: loaderPath,
     process: {
       platform: env.platform,
       env: env.env,
@@ -89,8 +91,7 @@ test('valid payload activates and counts boot attempts (win32)', async () => {
     if (typeof entry !== 'string' || !entry.endsWith('main.cjs')) throw new Error(`unexpected entry: ${entry}`)
     const first = JSON.parse(await fsp.readFile(path.join(env.root, 'boot-state.json'), 'utf8'))
     if (first.attempts !== 1) throw new Error(`expected attempts=1, got ${first.attempts}`)
-    // 模拟下一次启动：全新进程不带 WORLDBASE_HOT_RESOURCES（沙箱 env 是共享对象，
-    // 外层激活会写入该变量），同进程内的再次调用属于嵌套 bootstrap 短路场景。
+    // 模拟一次不继承热包路径的冷启动。
     delete env.env.WORLDBASE_HOT_RESOURCES
     activate(packagedApp)
     const second = JSON.parse(await fsp.readFile(path.join(env.root, 'boot-state.json'), 'utf8'))
@@ -105,6 +106,31 @@ test('valid payload activates in the macOS hot root', async () => {
     if (typeof entry !== 'string' || !entry.includes('Application Support')) {
       throw new Error(`darwin entry not in Application Support: ${entry}`)
     }
+  })
+})
+
+test('macOS relaunch reselects the current payload even with an inherited hot directory', async () => {
+  await withEnv('darwin', async (env) => {
+    const oldDir = path.join(env.root, '1.5.1')
+    const entry = path.join(env.versionDir, 'app.asar', 'dist-electron', 'electron', 'main.cjs')
+    await fsp.writeFile(path.join(env.root, 'current.json'), JSON.stringify({ version: '1.5.2', dir: '1.5.2' }))
+    env.env.WORLDBASE_HOT_RESOURCES = oldDir
+    // A → B，随后再次重启 B。两次都从安装版进入，每次只记一次启动。
+    for (const attempts of [1, 2]) {
+      assert.equal(buildActivator(env)(packagedApp), entry)
+      assert.equal(env.env.WORLDBASE_HOT_RESOURCES, env.versionDir)
+      assert.equal(buildActivator(env, { __filename: entry })(packagedApp), null)
+      const state = JSON.parse(await fsp.readFile(path.join(env.root, 'boot-state.json'), 'utf8'))
+      assert.deepEqual(state, { version: '1.5.2', attempts })
+    }
+  })
+})
+
+test('macOS installer fallback does not reuse an inherited harness directory', async () => {
+  await withEnv('darwin', async (env) => {
+    env.env.WORLDBASE_HOT_RESOURCES = env.versionDir
+    assert.equal(buildActivator(env)(packagedApp), null)
+    assert.equal(env.env.WORLDBASE_HOT_RESOURCES, undefined)
   })
 })
 
@@ -232,9 +258,10 @@ test('hot payload entry bootstrap short-circuits instead of re-activating', asyn
     const outerState = JSON.parse(await fsp.readFile(path.join(env.root, 'boot-state.json'), 'utf8'))
     if (outerState.attempts !== 1) throw new Error(`expected outer attempts=1, got ${outerState.attempts}`)
 
-    // 内层（热包入口里的同一份 bootstrap）：环境变量已设置 → 必须返回 null，
+    // 内层（热包入口里的同一份 bootstrap）：当前文件在已选目录内 → 必须返回 null，
     // 且不得再次累加 boot-state 或触发回滚
     const inner = buildActivator(env, {
+      __filename: outer,
       process: {
         platform: 'win32',
         env: { ...env.env, WORLDBASE_HOT_RESOURCES: env.versionDir },

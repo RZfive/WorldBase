@@ -115,7 +115,10 @@ export function isHotPayloadActive (): boolean {
  * installed 参数（安装器版本）仍由调用方传 app.getVersion()。
  */
 export function getEffectiveVersion (): string {
-  return readCurrentPointer()?.version || app.getVersion()
+  // current.json 在重启前已经指向下一版，不能用它推断本进程的版本。
+  const activeDir = process.env.WORLDBASE_HOT_RESOURCES
+  if (!activeDir) return app.getVersion()
+  return readJsonSync<HotPayloadManifest>(path.join(activeDir, 'manifest.json'))?.version || app.getVersion()
 }
 
 export function getInstalledVersion (): string {
@@ -131,25 +134,37 @@ export function writeCurrentPointer (version: string): void {
   const previous = current && current.version !== version
     ? { version: current.version, dir: current.dir }
     : current?.previous
-  writeJsonSync(path.join(getHotRoot(), 'current.json'), {
+  const pointer: HotCurrentPointer = {
     version,
     dir: version,
     ...(previous ? { previous } : {})
-  })
+  }
+  // 指针是重启时唯一的选包依据。原子替换，写入失败必须让应用流程报错。
+  const target = path.join(getHotRoot(), 'current.json')
+  const tmp = `${target}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(pointer, null, 2), 'utf8')
+    fs.renameSync(tmp, target)
+  } catch (error) {
+    fs.rmSync(tmp, { force: true })
+    throw error
+  }
 }
 
 /**
  * 主窗口 ready 且 Rust harness 握手成功后调用：确认这一版热包能正常工作。
- * 返回上一次启动的版本（用于 boot_ok 事件的 fromVersion 语义调整）。
+ * 旧进程的迟到回调不能替待重启的新包确认启动。
  */
-export function markHotBootOk (): void {
+export function markHotBootOk (): string | null {
   const pointer = readCurrentPointer()
-  if (!pointer) return
+  if (!pointer || process.env.WORLDBASE_HOT_RESOURCES !== path.join(getHotRoot(), pointer.dir) ||
+    pointer.version !== getEffectiveVersion()) return null
   writeJsonSync(path.join(getHotRoot(), 'boot-state.json'), {
     version: pointer.version,
     attempts: 0,
     lastOkAt: new Date().toISOString()
   })
+  return pointer.version
 }
 
 export async function readPendingEvents (): Promise<HotPendingEvent[]> {

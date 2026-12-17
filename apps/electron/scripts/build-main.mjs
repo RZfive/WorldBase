@@ -150,12 +150,12 @@ function resolveHotRoot () {
 function tryActivateHotPayload (app) {
   if (!app || !app.isPackaged) return null;
 
-  // 热包入口 main.cjs 本身也是这份 bootstrap 模板。外层（安装版）bootstrap
-  // 激活热包并 require 热包入口后，这里必须直接短路返回 null，让加载流程
-  // fall through 到热包自己的 main.js：否则会二次累加 boot-state（一次启动
-  // 计成两次，直接触发回滚），并且 require 自己只是模块缓存命中，真正的
-  // main.js 永远不会被加载，主进程变成无窗口空壳。
-  if (process.env.WORLDBASE_HOT_RESOURCES) return null;
+  // app.relaunch() 可能继承上个进程的热包路径。只有正在执行已选热包
+  // 自己的入口时才跳过选包，避免重复计数。安装版每次都重新读 current.json。
+  const entryFor = (dir) => join(dir, 'app.asar', 'dist-electron', 'electron', 'main.cjs');
+  const activeDir = process.env.WORLDBASE_HOT_RESOURCES;
+  if (activeDir && __filename === entryFor(activeDir)) return null;
+  delete process.env.WORLDBASE_HOT_RESOURCES;
 
   const hotRoot = resolveHotRoot();
   if (!hotRoot) return null;
@@ -210,7 +210,7 @@ function tryActivateHotPayload (app) {
         compareSemverCore(manifest.version, app.getVersion()) <= 0 ||
         !existsSync(join(dir, 'app.asar'))
       ) return null;
-      const entry = join(dir, 'app.asar', 'dist-electron', 'electron', 'main.cjs');
+      const entry = entryFor(dir);
       if (!existsSync(entry)) return null;
       return { dir, entry, version: manifest.version };
     } catch {

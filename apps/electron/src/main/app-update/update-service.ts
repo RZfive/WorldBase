@@ -25,8 +25,8 @@ import {
   getHotRoot,
   getInstalledVersion,
   getEffectiveVersion,
-  isHotPayloadActive,
   markHotBootOk,
+  readCurrentPointer,
   readPendingEvents,
   clearPendingEvents,
   resetBootState,
@@ -914,13 +914,14 @@ export class UpdateService extends EventEmitter {
   }
 
   getAboutInfo (): AppAboutInfo {
+    const version = getEffectiveVersion()
     return {
       productName: app.getName(),
-      version: getEffectiveVersion(),
+      version,
       appId: APP_ID,
       platform: process.platform,
       arch: process.arch,
-      channel: inferChannelFromVersion(getEffectiveVersion()),
+      channel: inferChannelFromVersion(version),
       website: { ...this.website }
     }
   }
@@ -937,8 +938,7 @@ export class UpdateService extends EventEmitter {
     if (file === this.state.downloadedFilePath || file === this.pendingInstallerPath || file === process.env.APPIMAGE) return false
     if (this.state.latestVersion === version && ['update_available', 'downloading', 'downloaded', 'applying', 'applied', 'installing', 'install_triggered'].includes(this.state.status)) return false
 
-    // currentVersion can still be the base installer. The bootstrap sets the
-    // actual runtime directory once, whereas current.json may point to a pending restart.
+    // Protect the running version even when restoring older update state.
     const runningHotVersion = path.basename(process.env.WORLDBASE_HOT_RESOURCES || '')
     const age = Math.min(compareVersions(version, this.state.currentVersion), compareVersions(version, runningHotVersion))
     if (age > 0) return false
@@ -957,6 +957,10 @@ export class UpdateService extends EventEmitter {
 
   async checkForUpdates (channel = inferChannelFromVersion(getEffectiveVersion())): Promise<AppUpdateState> {
     if (this.disposed) return this.getState()
+    // 重启前运行的仍是旧版。重复检查不能把已就绪的新包降回待下载状态。
+    if (this.state.asset?.kind === 'hot_payload' &&
+      (this.state.status === 'applied' || this.state.status === 'install_triggered') &&
+      readCurrentPointer()?.version === this.state.latestVersion) return this.getState()
     if (!isValidHttpUrl(this.updateApiUrl)) {
       return this.fail(t(UPDATE_CONFIG_ERROR_KEY))
     }
@@ -1387,12 +1391,14 @@ export class UpdateService extends EventEmitter {
   async installDownloadedUpdate (): Promise<{ success: boolean; state: AppUpdateState; error?: string }> {
     // 热更新包不走安装器：applied 状态下 relaunch，重启后 bootstrap 加载新包。
     if (this.state.asset?.kind === 'hot_payload') {
-      if (this.state.status !== 'applied') {
+      if (this.state.status !== 'applied' || readCurrentPointer()?.version !== this.state.latestVersion) {
         return { success: false, state: this.getState(), error: t('mainDialog.hotApplyFailed') }
       }
       this.updateState({ status: 'install_triggered', progress: null, error: null })
       this.log(`hot payload relaunch requested (v${this.state.latestVersion ?? '?'})`)
       setTimeout(() => {
+        // 兼容已发布的安装版引导，它只要看到此变量就会跳过新热包。
+        delete process.env.WORLDBASE_HOT_RESOURCES
         app.relaunch()
         app.exit(0)
       }, APP_QUIT_AFTER_INSTALL_TRIGGER_MS)
@@ -1516,9 +1522,8 @@ export class UpdateService extends EventEmitter {
    * 确认本次热包启动健康，归零 boot-state 计数并上报 boot_ok。
    */
   async confirmHotBoot (): Promise<void> {
-    if (!isHotPayloadActive()) return
-    const effectiveVersion = getEffectiveVersion()
-    markHotBootOk()
+    const effectiveVersion = markHotBootOk()
+    if (!effectiveVersion) return
     this.log(`hot payload v${effectiveVersion} boot confirmed ok`)
     await this.reportUpdateEvent('boot_ok', effectiveVersion, 'hot_payload')
   }
@@ -1626,11 +1631,12 @@ export class UpdateService extends EventEmitter {
   }
 
   private createBaseState (): AppUpdateState {
+    const currentVersion = getEffectiveVersion()
     return {
       status: 'idle',
-      currentVersion: app.getVersion(),
+      currentVersion,
       latestVersion: null,
-      channel: inferChannelFromVersion(app.getVersion()),
+      channel: inferChannelFromVersion(currentVersion),
       platform: process.platform,
       arch: process.arch,
       lastCheckedAt: null,
@@ -1676,18 +1682,6 @@ export class UpdateService extends EventEmitter {
       return {
         ...restored,
         status: 'up_to_date',
-        downloadedFilePath: null,
-        asset: null,
-        error: null
-      }
-    }
-
-    // 热更新包已生效（重启后运行的就是 latestVersion）：视为已是最新。
-    if (restored.latestVersion && restored.latestVersion === getEffectiveVersion() && restored.asset?.kind === 'hot_payload') {
-      return {
-        ...restored,
-        status: 'up_to_date',
-        currentVersion: getEffectiveVersion(),
         downloadedFilePath: null,
         asset: null,
         installerAsset: null,
