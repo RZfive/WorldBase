@@ -38,7 +38,8 @@ apps/electron/dist-electron/
 apps/electron/release/
 apps/electron/resources/harness/
 
-# Flutter build output
+# Flutter build output and local FVM SDK
+/.fvm/
 apps/mobile/.dart_tool/
 apps/mobile/build/
 

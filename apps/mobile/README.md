@@ -12,7 +12,7 @@
 
 ## 运行
 
-以下命令从仓库根目录开始。需要 Flutter、Rust、pnpm 和目标平台工具链。
+以下命令从仓库根目录开始。移动端和 Android CI 使用 Flutter 3.50.1（包含 [iOS ProMotion 启动崩溃修复](https://github.com/flutter/flutter/pull/191641)），并需要 Rust、pnpm 和目标平台工具链。使用 [FVM](https://fvm.app/) 时可在仓库根目录运行 `fvm install`，或将对应 SDK 的 `bin` 放在 `PATH` 首位。
 
 ```sh
 (cd apps/mobile && flutter pub get)
@@ -21,7 +21,7 @@ pnpm dev:ios
 pnpm dev:android
 ```
 
-iOS 需要 Xcode、CocoaPods、Python 3 和对应的 Rust Apple target。设置 `IOS_SIMULATOR_UDID` 可以指定模拟器。Xcode 构建阶段通过 [WorldBaseRust.podspec](ios/WorldBaseRust.podspec) 编译并链接对应架构。真机安装需配置签名。
+iOS 最低支持 iOS 15.0，构建需要 Xcode、CocoaPods、Python 3 和对应的 Rust Apple target。项目暂保留 CocoaPods 集成，由 [WorldBaseRust.podspec](ios/WorldBaseRust.podspec) 在构建时编译并链接对应架构的 Rust 库。设置 `IOS_SIMULATOR_UDID` 可以指定模拟器；真机安装需要开发签名。
 
 Android 需要 JDK、SDK、NDK 和对应的 Rust Android target。开发脚本会按 `ANDROID_ABI` 编译并复制原生库，默认使用 `arm64-v8a`。如果仅构建 ARM64 调试包，使用默认 Cargo 目录时运行以下命令。
 

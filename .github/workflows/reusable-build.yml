@@ -319,7 +319,7 @@ jobs:
     needs: [cleanup, version-check]
     runs-on: ubuntu-latest
     env:
-      FLUTTER_VERSION: '3.41.2'
+      FLUTTER_VERSION: '3.50.1'
       ANDROID_NDK_VERSION: '28.2.13676358'
       ANDROID_TARGET: aarch64-linux-android
       ANDROID_API: '21'
