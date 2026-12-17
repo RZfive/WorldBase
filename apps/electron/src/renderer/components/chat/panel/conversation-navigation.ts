@@ -333,13 +333,15 @@ export function createChatConversationNavigation (options: ChatConversationNavig
    * Fresh conversation with a persisted catalog row (so sidebar features can
    * attach it to folders/projects immediately); resolves with its id.
    */
-  async function startBlankConversation (): Promise<string> {
+  async function startBlankConversation (onCreated?: (conversationId: string) => void): Promise<string> {
     const conversationId = generateId()
     const version = beginNavigation(conversationId)
     selectedAgentId.value = getDefaultAgentId()
     syncProviderSelectionForAgent(selectedAgentId.value)
 
-    await saveConversation(conversationId, [], { allowEmpty: true })
+    const saved = saveConversation(conversationId, [], { allowEmpty: true })
+    onCreated?.(conversationId)
+    await saved
     if (version === navigationVersion.value) conversationDetailState.value = 'ready'
     return conversationId
   }

@@ -12,6 +12,8 @@ import ConversationOrganizeDialog from '../layout/ConversationOrganizeDialog.vue
 import OnlineGroupsDialog from '../layout/OnlineGroupsDialog.vue'
 import {
   buildConversationProjectGroups,
+  compareConversationCreation,
+  conversationCreationDate,
   loadConversationGroupingMode,
   resolveTimeBucket,
   useConversationProjectGroupNames,
@@ -871,15 +873,16 @@ const capsuleFlyoutSections = computed<CapsuleFlyoutSection[]>(() => {
         { key: 'last30Days', label: t('chatUi.groupLast30Days') },
         { key: 'older', label: t('chatUi.groupOlder') }
       ]
+      const items = [...conversationSidebarItems.value].sort(compareConversationCreation)
       for (const bucket of buckets) {
-        const rows = toRows(conversationSidebarItems.value.filter(item => resolveTimeBucket(item.updatedAt || '') === bucket.key))
+        const rows = toRows(items.filter(item => resolveTimeBucket(conversationCreationDate(item)) === bucket.key))
         if (rows.length > 0) sections.push({ key: 'conversations', label: bucket.label, rows })
       }
     } else {
       sections.push({
         key: 'conversations',
         label: t('appShell.chat'),
-        rows: toRows(conversationSidebarItems.value)
+        rows: toRows([...conversationSidebarItems.value].sort(compareConversationCreation))
       })
     }
   }
@@ -1033,7 +1036,12 @@ async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, {
   const rootPath = group.workspaceRoot || group.project?.rootPath
   if (!group.project && !rootPath) return
   // Open the group's own conversation, never replace an unrelated chat's folder.
-  const item = group.items.find(item => item.id === currentConversationId.value) || group.items[0]
+  const item = group.items.find(item => item.id === currentConversationId.value) ||
+    group.items.reduce<SidebarConversationItem | undefined>((latest, item) => {
+      if (!latest) return item
+      return (Number(Boolean(item.isPinned)) - Number(Boolean(latest.isPinned)) ||
+        (item.updatedAt || '').localeCompare(latest.updatedAt || '')) > 0 ? item : latest
+    }, undefined)
   const navigation = item
     ? loadConversation(item.id)
     : startProjectConversation(group.project?.id ?? null, group.label, { rootPath })
@@ -1053,10 +1061,9 @@ async function handleOpenProjectCode (group: Extract<ConversationSidebarEntry, {
 const conversationSidebarRef = ref<InstanceType<typeof ConversationSidebar> | null>(null)
 
 async function handleNewConversationInFolder (folderId: string): Promise<void> {
-  const conversationId = await startBlankConversation()
-  if (!conversationId) return
-  await nextTick()
-  conversationSidebarRef.value?.addConversationToFolder(conversationId, folderId)
+  await startBlankConversation(conversationId => {
+    conversationSidebarRef.value?.addNewConversationToFolder(conversationId, folderId)
+  })
 }
 
 interface OrganizeGroup {

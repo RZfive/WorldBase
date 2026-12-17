@@ -231,6 +231,7 @@ const {
   createEmptyFolder,
   ensureFolder,
   appendConversationToFolderEnd,
+  addNewConversationToFolder,
   startRenameFolder,
   commitRenameFolder,
   cancelRenameFolder,
@@ -483,7 +484,28 @@ function revealGroup (groupId: string): void {
   if (isGroupCollapsed(groupId)) toggleGroupCollapsed(groupId)
 }
 
+watch(() => props.conversationItems, async (items, previousItems) => {
+  const active = items.find(item => item.isActive)
+  if (!active || previousItems.some(item => item.id === active.id)) return
+
+  searchQuery.value = ''
+  collapsedSections.conversations = false
+  const group = groupedEntries.value.find(entry => entry.kind === 'group' && entry.items.some(item => item.id === active.id))
+  if (group?.kind === 'group' && group.collapsed) toggleGroupCollapsed(group.groupId)
+
+  await nextTick()
+  const list = listEl.value
+  if (!list || !props.conversationItems.some(item => item.id === active.id && item.isActive)) return
+  const row = list.querySelector<HTMLElement>('.conv-history .conv-item.active')
+  if (!row) return
+  const viewport = list.getBoundingClientRect()
+  const bounds = row.getBoundingClientRect()
+  if (bounds.top < viewport.top) list.scrollTop += bounds.top - viewport.top
+  else if (bounds.bottom > viewport.bottom) list.scrollTop += bounds.bottom - viewport.bottom
+})
+
 defineExpose({
+  addNewConversationToFolder,
   addConversationToFolder,
   ensureFolder: (name: string) => ensureFolder(name)?.id ?? null,
   getUnfiledConversations,
@@ -1244,7 +1266,6 @@ function cancelRenameConversation () {
   overflow-x: hidden;
   padding: 8px 0 12px;
   scrollbar-gutter: stable;
-  overflow-anchor: none;
 }
 
 .conv-section {

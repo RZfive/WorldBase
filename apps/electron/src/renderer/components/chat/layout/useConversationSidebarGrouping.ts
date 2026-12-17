@@ -115,6 +115,11 @@ export function useConversationProjectGroupNames (projects: Ref<SidebarProjectIn
     }
   }
 
+  // Folder projects can appear in the sidebar before their first conversation.
+  watch(projects, (entries) => {
+    rememberProjectGroups(entries.filter(project => project.rootPath).map(project => ({ projectId: project.id })))
+  }, { immediate: true, flush: 'sync' })
+
   return {
     projectGroupNames, setProjectGroupName, restoreProjectGroup, rememberProjectGroups,
     workspaceFolders, additionalRootsFor, setWorkspaceFolders, groupForPath
@@ -154,9 +159,18 @@ function startOfDay (value: Date): number {
   return copy.getTime()
 }
 
+export function conversationCreationDate (item: ConversationSidebarItem): string {
+  return item.createdAt || item.updatedAt || ''
+}
+
+export function compareConversationCreation (left: ConversationSidebarItem, right: ConversationSidebarItem): number {
+  return (Date.parse(conversationCreationDate(left)) || 0) - (Date.parse(conversationCreationDate(right)) || 0)
+    || left.id.localeCompare(right.id)
+}
+
 /** Local-calendar buckets; `now` injectable so tests can pin the boundary. */
-export function resolveTimeBucket (updatedAt: string, now: Date = new Date()): TimeBucketKey {
-  const timestamp = Date.parse(updatedAt)
+export function resolveTimeBucket (date: string, now: Date = new Date()): TimeBucketKey {
+  const timestamp = Date.parse(date)
   if (Number.isNaN(timestamp)) return 'older'
   const todayStart = startOfDay(now)
   const yesterdayStart = todayStart - DAY_MS
@@ -274,12 +288,6 @@ export function useConversationSidebarGrouping (options: {
     return normalizeSearchValue([item.title, item.subtitle, item.searchText].join(' ')).includes(query)
   }
 
-  function recentFirst (left: ConversationSidebarItem, right: ConversationSidebarItem): number {
-    const leftTime = Date.parse(left.updatedAt || '') || 0
-    const rightTime = Date.parse(right.updatedAt || '') || 0
-    return rightTime - leftTime
-  }
-
   const bucketOrder: TimeBucketKey[] = ['today', 'yesterday', 'last7Days', 'last30Days', 'older']
   const bucketLabels: Record<TimeBucketKey, string> = {
     today: labels.today,
@@ -304,16 +312,28 @@ export function useConversationSidebarGrouping (options: {
     if (groupingMode.value === 'project' && !query) {
       return buildConversationProjectGroups(matched, projects.value, labels, projectGroupNames?.value, pinnedSet, isGroupCollapsed)
     }
-    const pinnedItems = matched.filter(item => pinnedSet.has(item.id)).sort(recentFirst)
-    const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(recentFirst)
+    const matchedById = new Map(matched.map(item => [item.id, item]))
+    const pinnedItems = pinnedIds.value.flatMap(id => {
+      const item = matchedById.get(id)
+      return item ? [{ ...item, isPinned: true }] : []
+    })
+    const unpinned = matched.filter(item => !pinnedSet.has(item.id)).sort(compareConversationCreation)
 
     const pinnedEntries: ConversationSidebarEntry[] = pinnedItems.map(item => ({ kind: 'conversation', item }))
     if (query) return [...pinnedEntries, ...unpinned.map(item => ({ kind: 'conversation' as const, item }))]
 
     const entries: ConversationSidebarEntry[] = [...pinnedEntries]
+    const itemsByBucket = new Map<TimeBucketKey, ConversationSidebarItem[]>()
+    const now = new Date()
+    for (const item of unpinned) {
+      const bucket = resolveTimeBucket(conversationCreationDate(item), now)
+      const items = itemsByBucket.get(bucket)
+      if (items) items.push(item)
+      else itemsByBucket.set(bucket, [item])
+    }
     for (const bucket of bucketOrder) {
-      const items = unpinned.filter(item => resolveTimeBucket(item.updatedAt || '') === bucket)
-      if (items.length === 0) continue
+      const items = itemsByBucket.get(bucket)
+      if (!items) continue
       const groupId = `time:${bucket}`
       entries.push({
         kind: 'group',
@@ -366,7 +386,7 @@ export function buildConversationProjectGroups (
   function orderGroup (members: ConversationSidebarItem[]): ConversationSidebarItem[] {
     return members.sort((left, right) => (
       Number(pinnedIds.has(right.id)) - Number(pinnedIds.has(left.id))
-      || (Date.parse(right.updatedAt || '') || 0) - (Date.parse(left.updatedAt || '') || 0)
+      || compareConversationCreation(left, right)
     )).map(item => pinnedIds.has(item.id) ? { ...item, isPinned: true } : item)
   }
 
@@ -426,10 +446,16 @@ export function buildConversationProjectGroups (
     })
   }
 
-  const latestOf = (group: Group): number => (
-    group.items.reduce((max, item) => Math.max(max, Date.parse(item.updatedAt || '') || 0), 0)
-  )
-  projectGroups.sort((left, right) => latestOf(right) - latestOf(left))
+  // The catalog preserves discovery order, including when a workspace becomes a registered project.
+  const groupIds = Object.keys(names)
+  const groupOrder = new Map<string, number>()
+  groupIds.forEach((id, index) => {
+    const projectId = id.startsWith('ws:') && projectIdsByPath.get(workspacePathKey(id.slice(3)))
+    const key = projectId ? `proj:${projectId}` : id
+    if (!groupOrder.has(key)) groupOrder.set(key, index)
+  })
+  const orderOf = (group: Group) => groupOrder.get(group.groupId) ?? groupIds.length
+  projectGroups.sort((left, right) => orderOf(left) - orderOf(right))
 
   if (ungrouped.length > 0) {
     projectGroups.push({

@@ -191,32 +191,14 @@ export function useConversationSidebarFolders (
       }
     })
 
-    // New conversations are inserted after pinned items (at the top) instead of appended to end
-    const newConversationKeys: string[] = []
     conversationItems.value.forEach((item) => {
       if (seenConversationIds.has(item.id)) return
       const key = conversationKey(item.id)
       if (!nextTopLevelKeys.has(key)) {
-        newConversationKeys.push(key)
+        nextTopLevelOrder.push(key)
         nextTopLevelKeys.add(key)
       }
     })
-
-    if (newConversationKeys.length > 0) {
-      // Find first non-pinned position to insert new conversations. Pinned entries
-      // (conversations *or* folders) stay at the very top.
-      const pinnedRawSet = new Set(pinnedIds.value)
-      let insertIndex = 0
-      for (let i = 0; i < nextTopLevelOrder.length; i++) {
-        const parsed = parseConversationKey(nextTopLevelOrder[i])
-        if (parsed && pinnedRawSet.has(parsed.id)) {
-          insertIndex = i + 1
-        } else {
-          break
-        }
-      }
-      nextTopLevelOrder.splice(insertIndex, 0, ...newConversationKeys)
-    }
 
     // Keep pinned ids that still reference a live conversation or folder.
     const validFolderIds = new Set(normalizedFolders.map(folder => folder.id))
@@ -586,6 +568,16 @@ export function useConversationSidebarFolders (
     finalizeConversationLayout()
   }
 
+  function addNewConversationToFolder (conversationId: string, folderId: string): void {
+    const folder = getFolderById(folderId)
+    if (!folder) return
+    // The optimistic row reaches the sidebar props on the next render.
+    // Record its folder before normalization can insert it at the top level.
+    folder.conversationIds.push(conversationId)
+    folder.collapsed = false
+    persistConversationLayout()
+  }
+
   function createFolderWith (draggedConversationId: string, targetConversationId: string) {
     const targetKey = conversationKey(targetConversationId)
     const targetIndex = conversationTopLevelOrder.value.indexOf(targetKey)
@@ -807,6 +799,7 @@ export function useConversationSidebarFolders (
     createEmptyFolder,
     ensureFolder,
     appendConversationToFolderEnd,
+    addNewConversationToFolder,
     startRenameFolder,
     commitRenameFolder,
     cancelRenameFolder,

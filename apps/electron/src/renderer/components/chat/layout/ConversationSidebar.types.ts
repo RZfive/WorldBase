@@ -47,6 +47,7 @@ export interface ConversationSidebarItem {
   isFork?: boolean
   /** Launchpad 项目归属（项目聚合分组；time/folder 模式渲染归属徽标用）。 */
   projectId?: string
+  createdAt?: string
   updatedAt?: string
   /** 会话工作过的代码目录（无 Launchpad 归属时代替分组）。 */
   workspaceRootPath?: string
