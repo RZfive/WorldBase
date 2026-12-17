@@ -3,6 +3,7 @@ import type { AudioGenerationAdapter } from './generation-models'
 export const CREATIVE_CANVAS_AUDIO_SCHEME = 'creative-audio'
 export const CREATIVE_CANVAS_AUDIO_CHANNELS = {
   generate: 'creative-canvas:audio:generate',
+  retry: 'creative-canvas:audio:retry',
   list: 'creative-canvas:audio:list'
 } as const
 
@@ -48,6 +49,7 @@ export interface CreativeCanvasAudioAsset {
   src: string
   folder?: string
   generation?: CreativeCanvasAudioGeneration
+  autoRepair?: 'voice'
 }
 
 export interface CreativeCanvasAudioJob {
@@ -55,6 +57,11 @@ export interface CreativeCanvasAudioJob {
   title: string
   status: 'running' | 'success' | 'error'
   error?: string
+  providerId?: string
+  /** The failed request is still available in this application's memory. */
+  canRetry?: boolean
+  repair?: 'voice'
+  autoRepair?: 'voice'
 }
 
 export interface CreativeCanvasAudioLibrary {

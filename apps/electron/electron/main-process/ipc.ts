@@ -1027,8 +1027,13 @@ function rustStudioImageEntry (value: unknown, request?: ImageStudioGenerateRequ
     ? raw.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0)
     : request?.tags
   const mode = meta.mode === 'edit' || request?.mode === 'edit' ? 'edit' : 'generate'
-  const quality = stringFromUnknown(meta.quality) || request?.quality
-  const outputFormat = stringFromUnknown(meta.format) || stringFromUnknown(meta.outputFormat) || request?.outputFormat
+  const autoRepair = Array.isArray(meta.autoRepair)
+    ? meta.autoRepair.filter((key): key is string => typeof key === 'string' &&
+      ['size', 'quality', 'negative_prompt', 'output_format', 'response_format'].includes(key))
+    : []
+  const quality = autoRepair.includes('quality') ? undefined : stringFromUnknown(meta.quality) || request?.quality
+  const outputFormat = autoRepair.includes('output_format') ? undefined
+    : stringFromUnknown(meta.format) || stringFromUnknown(meta.outputFormat) || request?.outputFormat
   const sourceImageFileNames = Array.isArray(meta.sourceImageFileNames)
     ? meta.sourceImageFileNames.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
     : Array.isArray(meta.source_image_file_names)
@@ -1042,7 +1047,8 @@ function rustStudioImageEntry (value: unknown, request?: ImageStudioGenerateRequ
     providerId: stringFromUnknown(raw.providerId) || request?.providerId || '',
     model: stringFromUnknown(raw.model) || request?.model || '',
     prompt: stringFromUnknown(raw.prompt) || request?.prompt || '',
-    negativePrompt: stringFromUnknown(meta.negativePrompt) || request?.negativePrompt,
+    ...(autoRepair.length ? { autoRepair } : {}),
+    negativePrompt: autoRepair.includes('negative_prompt') ? undefined : stringFromUnknown(meta.negativePrompt) || request?.negativePrompt,
     aspectRatio: stringFromUnknown(meta.aspect) || stringFromUnknown(meta.aspectRatio) || request?.aspectRatio,
     size: stringFromUnknown(meta.size) || request?.size || '',
     quality: quality === 'auto' || quality === 'low' || quality === 'medium' || quality === 'high'
@@ -1071,6 +1077,7 @@ function rustStudioImageItem (value: unknown): ImageLibraryItem | null {
     providerId: entry.providerId,
     model: entry.model,
     prompt: entry.prompt,
+    ...(entry.autoRepair ? { autoRepair: entry.autoRepair } : {}),
     negativePrompt: entry.negativePrompt,
     aspectRatio: entry.aspectRatio,
     size: entry.size,
@@ -3252,7 +3259,7 @@ export function setupIPC (): void {
     })
   })
 
-  // Storyboard and director suggestions are data-only proposals. Applying one
+  // Canvas suggestions and single-frame reviews are data-only proposals. Applying one
   // to the project (or submitting a media job) is a separate renderer action.
   ipcMain.handle(CANVAS_TEXT_CHANNEL, async (_event, request: CanvasTextRequest): Promise<CanvasTextResult> => {
     try {
@@ -3261,11 +3268,18 @@ export function setupIPC (): void {
         throw new Error(t('mainDialog.aiNoValidResult'))
       }
       const providerConfig = resolveProviderConfig(request.providerId, request.model)
-      if (!providerConfig || providerConfig.providerId !== request.providerId) throw new Error(t('mainDialog.providerNotFound'))
+      if (!providerConfig || providerConfig.providerId !== request.providerId ||
+          !settingsStore?.getProviders().enabledProviderIds.includes(request.providerId)) throw new Error(t('mainDialog.providerNotFound'))
       if (providerConfig.model !== request.model) throw new Error(t('mainDialog.providerNoModels'))
       if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
+      const visual = validateQuickAskImages(request.frame === undefined ? undefined : [request.frame])
+      if (!visual.ok) throw new Error(t('mainDialog.aiNoValidResult'))
+      if (visual.images.length) {
+        const provider = settingsStore.getProviders().providers.find(item => item.id === request.providerId)
+        if (!provider?.modelCapabilities?.[request.model]?.visionUnderstanding) throw new Error(t('mainDialog.providerNoModels'))
+      }
       const harness = await startSelectedRustHarness()
-      const reply = await harness.chat([{ role: 'user', content: request.input }], {
+      const reply = await harness.chat([{ role: 'user', content: buildQuickAskContent(request.input, visual.images) }], {
         providerConfig,
         systemPromptSections: [request.instruction],
         allowedToolNames: ['__canvas_text_no_tools__'],

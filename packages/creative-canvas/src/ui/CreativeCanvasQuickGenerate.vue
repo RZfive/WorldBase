@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onDeactivated, reactive, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onDeactivated, reactive, ref, shallowRef, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRight, AudioLines, Film, Image, ImagePlus, Plus, Sparkles, Video } from '@lucide/vue'
 import { studioStarters } from '../studio-starters'
@@ -8,12 +8,16 @@ import type { StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import {
   OPENAI_VIDEO_DURATIONS, VIDEO_MIN_DURATION, VIDEO_RATIOS, VIDEO_RESOLUTIONS,
-  maxVideoDuration, maxVideoReferenceImages, normalizeVideoSettings, videoModelIssue,
+  maxVideoDuration, maxVideoReferenceImages, normalizeVideoSettings, videoDraftRepair, videoModelIssue, videoModelsForInput,
 } from '../contracts/creative-canvas-video'
 import type { CanvasVideoSettings } from '../contracts/creative-canvas-video'
 import type { ImageStudioImageQuality, ImageStudioOutputFormat } from '../contracts/image-studio-types'
 import { MAX_STUDIO_INPUT_IMAGES } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
+import { failureCause } from '../generation-recovery'
+import StudioTaskRecovery from './StudioTaskRecovery.vue'
+import { recoveryKey } from './studio-recovery'
+import { imageFormOptions } from './studio-auto-repair'
 import { RATIO_PRESETS } from './image-studio-utils'
 import type { StudioModelOption } from './image-studio-utils'
 
@@ -44,6 +48,7 @@ const emit = defineEmits<{
 }>()
 
 const { locale } = useI18n()
+const recovery = inject(recoveryKey, null)
 const { ui: { UiButton, UiButtonGroup, UiIcon, UiInput, UiNativeSelect, UiNumberStepper, UiRadio, UiTextarea } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const titleId = useId()
@@ -52,8 +57,8 @@ const prompts = reactive<Record<MediaKind, string>>({ image: '', video: '', audi
 const modelValues = reactive({ image: '', edit: '', video: '', audio: '' })
 const ratio = ref(RATIO_PRESETS[0].label)
 const imageSize = ref(RATIO_PRESETS[0].defaultSize)
-const imageQuality = ref<ImageStudioImageQuality>('high')
-const imageOutputFormat = ref<ImageStudioOutputFormat>('png')
+const imageQuality = ref<ImageStudioImageQuality | undefined>('high')
+const imageOutputFormat = ref<ImageStudioOutputFormat | undefined>('png')
 const negativePrompt = ref('')
 const count = ref(1)
 const audioVoiceValues = reactive<Record<string, StudioSpeechVoice>>({})
@@ -125,7 +130,7 @@ const previewChoices = computed(() => {
     }
   }
   const picked = pickedPreview.value
-  if (picked?.formKind === kind.value && !choices.has(picked.preview.id)) choices.set(picked.preview.id, picked.preview)
+  if (picked?.formKind === kind.value && picked.preview.status !== 'error' && !choices.has(picked.preview.id)) choices.set(picked.preview.id, picked.preview)
   return [...choices.values()]
 })
 const activePreview = computed(() => previewChoices.value.find(preview => preview.id === activePreviewId.value) ?? previewChoices.value[0])
@@ -157,10 +162,11 @@ const previewStatus = computed(() => {
   if (!activePreview.value?.status || activePreview.value.status === 'success') return ''
   return ({
     queued: say('排队中', 'Queued'), running: say('生成中', 'Generating'),
-    error: activePreview.value.error || say('生成失败', 'Generation failed'),
+    error: say('生成失败', 'Generation failed'),
   } as const)[activePreview.value.status]
 })
 const usesFrames = computed(() => kind.value === 'video' && video.mode === 'frames')
+const canUseLastFrame = computed(() => videoModelsForInput(props.videoModels, 'frames', true).length > 0)
 const showsReferences = computed(() => kind.value === 'image' || usesFrames.value || (kind.value === 'video' && video.mode === 'references'))
 const imageEditing = computed(() => kind.value === 'image' && (savedImageEdit.value || orderedReferences.value.length > 0))
 const frameFields = computed(() => [
@@ -179,7 +185,7 @@ watch(() => [...referencesById.value.keys()], (ids, previous = []) => {
   if (!usesFrames.value || !added.length) return
   for (const id of added) {
     if (!firstFrameId.value) firstFrameId.value = id
-    else if (!lastFrameId.value && id !== firstFrameId.value) lastFrameId.value = id
+    else if (canUseLastFrame.value && !lastFrameId.value && id !== firstFrameId.value) lastFrameId.value = id
   }
 }, { immediate: true })
 
@@ -305,8 +311,9 @@ async function selectPreview (preview: QuickMediaPreview) {
   modelValues[savedImageEdit.value ? 'edit' : 'image'] = model
   ratio.value = saved.aspectRatio ?? RATIO_PRESETS.find(preset => preset.sizes.includes(saved.size))?.label ?? ''
   imageSize.value = saved.size || currentImageRatio.value.defaultSize
-  imageQuality.value = saved.quality ?? 'high'
-  imageOutputFormat.value = saved.outputFormat ?? 'png'
+  const options = imageFormOptions(saved)
+  imageQuality.value = options.quality
+  imageOutputFormat.value = options.outputFormat
   negativePrompt.value = saved.negativePrompt ?? ''
   count.value = Math.max(1, Math.min(MAX_IMAGE_COUNT, saved.n ?? 1))
   if (saved.mode === 'edit') {
@@ -369,6 +376,10 @@ defineExpose({ selectLibraryPreview, start })
 watch(usesFrames, frames => {
   if (frames && !firstFrameId.value) firstFrameId.value = orderedReferences.value[0]?.id ?? ''
 })
+watch([kind, () => props.videoModels], ([media, models]) => {
+  if (media === 'video' && video.mode === 'text' && !videoModelsForInput(models, 'text').length &&
+      videoModelsForInput(models, 'frames').length) video.mode = 'frames'
+})
 watch(() => video.mode, mode => {
   if (mode !== 'video-references' && video.duration === -1) video.duration = 5
 })
@@ -388,11 +399,10 @@ function moveReference (index: number, delta: number) {
 }
 
 const modelKey = computed(() => imageEditing.value ? 'edit' : kind.value)
-const modelOptions = computed(() => ({
-  image: props.imageModels, edit: props.imageEditModels, video: props.videoModels, audio: props.audioModels,
-})[modelKey.value])
+const modelOptions = computed(() => modelKey.value === 'video'
+  ? videoModelsForInput(props.videoModels, video.mode, Boolean(lastFrameId.value))
+  : { image: props.imageModels, edit: props.imageEditModels, audio: props.audioModels }[modelKey.value])
 const selectedModel = computed(() => modelOptions.value.find(option => option.value === modelValues[modelKey.value])
-  ?? (kind.value === 'video' ? modelOptions.value.find(option => !videoModelIssue(option.model, { mode: video.mode, hasLastFrame: Boolean(lastFrameId.value) && usesFrames.value, videoAdapter: option.videoAdapter })) : undefined)
   ?? modelOptions.value[0])
 const selectedAudioModel = computed(() => props.audioModels.find(option => option.value === modelValues.audio) ?? props.audioModels[0])
 const voice = computed<StudioSpeechVoice>({
@@ -429,9 +439,12 @@ const videoSettings = computed(() => normalizeVideoSettings({
   seed: supportsSeed.value && video.seed !== '' ? video.seed : undefined,
   generateAudio: showNativeAudio.value ? video.generateAudio : undefined,
 }))
-const videoCompatibility = computed(() => videoSettings.value && videoModelIssue(videoModel.value, {
-  ...videoSettings.value, hasLastFrame: usesFrames.value && Boolean(lastFrameId.value), videoAdapter: videoAdapter.value
+const videoContract = computed(() => videoSettings.value && ({
+  ...videoSettings.value, hasLastFrame: usesFrames.value && Boolean(lastFrameId.value), videoAdapter: videoAdapter.value,
+  referenceImageCount: video.mode === 'references' ? orderedReferences.value.length : 0,
 }))
+const videoCompatibility = computed(() => videoContract.value && videoModelIssue(videoModel.value, videoContract.value))
+const videoRepair = computed(() => videoContract.value && videoDraftRepair(videoModel.value, videoContract.value))
 
 watch(usesOpenAiVideo, (enabled) => {
   if (!enabled) return
@@ -448,15 +461,16 @@ const placeholder = computed(() => ({
   audio: say('输入要朗读的台词或旁白。', 'Enter the dialogue or narration to read aloud.'),
 })[kind.value])
 const disabledReason = computed(() => {
+  if (kind.value === 'video' && video.mode === 'video-references') return say('快速生成暂不支持视频参考，请改选输入方式。', 'Quick Generate does not support video references. Choose another input mode.')
+  if (kind.value === 'video' && !modelValue.value && props.videoModels.length) return say('没有模型支持当前视频输入，请切换输入方式或调整素材。', 'No model supports these video inputs. Change the input mode or assets.')
   if (!modelValue.value) return imageEditing.value
     ? say('没有可用的修图模型。请配置修图模型，或移除参考图后文生图。', 'No image editing model is available. Configure one or remove the reference images to generate from text.')
-    : say('请先在供应商设置中配置可用的生成模型。', 'Configure a generation model in provider settings first.')
+    : say('请在「设置 → 模型服务」中启用对应的生成模型。', 'Enable a compatible model in Settings → Model Providers.')
   if (showsReferences.value && !usesFrames.value && orderedReferences.value.length > referenceLimit.value) {
     return say(`请保留最多 ${referenceLimit.value} 张参考图。`, `Keep at most ${referenceLimit.value} reference images.`)
   }
   if (imageEditing.value && !orderedReferences.value.length) return say('请添加至少一张参考图。', 'Add at least one reference image.')
   if (kind.value !== 'video') return ''
-  if (video.mode === 'video-references') return say('快速生成暂不支持视频参考，请改选输入方式。', 'Quick Generate does not support video references. Choose another input mode.')
   if (!videoSettings.value) return say('请检查视频设置，随机种子须为有效整数或留空。', 'Check the video settings. Leave seed blank or enter a valid whole number.')
   if (videoCompatibility.value) return say(`所选模型不支持当前参数。${videoCompatibility.value}`, videoCompatibility.value)
   if (usesFrames.value && !firstFrameId.value) return say('请从素材库选择首帧图。', 'Choose a first frame from the asset library.')
@@ -471,8 +485,10 @@ const disabledReason = computed(() => {
   return ''
 })
 
+const submittedProviderId = ref<string>()
 function submit () {
   if (props.busy || disabledReason.value || !prompt.value.trim() || !modelValue.value) return
+  submittedProviderId.value = selectedModel.value?.providerId
   const request = { model: modelValue.value, prompt: prompt.value.trim() }
   if (kind.value === 'image') {
     emit('submit', {
@@ -525,7 +541,7 @@ function submit () {
               </label>
               <label v-for="mode in QUICK_VIDEO_INPUT_MODES" :key="mode">
                 <UiRadio as-child><input v-model="video.mode" type="radio" :name="`${titleId}-video-mode`" :value="mode"
-                  :disabled="!supportsMultipleVideoInputs && mode === 'references'"></UiRadio> {{ videoModes[mode] }}
+                  :disabled="!!videoModels.length && !videoModelsForInput(videoModels, mode).length"></UiRadio> {{ videoModes[mode] }}
               </label>
             </div>
           </fieldset>
@@ -534,7 +550,7 @@ function submit () {
             <div class="quick-asset-header">
               <div>
                 <strong>{{ usesFrames ? say('关键帧素材', 'Keyframe assets') : say('参考图', 'Reference images') }}</strong>
-                <p class="quick-hint">{{ usesFrames ? (supportsMultipleVideoInputs ? say('选择首帧，也可选用尾帧。', 'Choose the first frame and optionally add a last frame.') : say('选择首帧图。', 'Choose a first frame.'))
+                <p class="quick-hint">{{ usesFrames ? (canUseLastFrame ? say('选择首帧，也可选用尾帧。', 'Choose the first frame and optionally add a last frame.') : say('选择首帧图。', 'Choose a first frame.'))
                   : kind === 'image' ? say('添加图片会切换到参考图编辑。', 'Adding images switches to image editing.')
                   : say('列表顺序即视频的参考图顺序。', 'The list determines the video reference order.') }}</p>
               </div>
@@ -546,9 +562,9 @@ function submit () {
             <div v-if="usesFrames" class="quick-field-pair">
               <label v-for="frame in frameFields" :key="frame.key" class="quick-field">
                 <span>{{ frame.label }}</span>
-                <UiNativeSelect as-child><select :value="frame.selected" :disabled="frame.key === 'last' && !supportsMultipleVideoInputs && !frame.selected" @change="setFrame(frame.key, $event)">
+                <UiNativeSelect as-child><select :value="frame.selected" :disabled="frame.key === 'last' && !canUseLastFrame && !frame.selected" @change="setFrame(frame.key, $event)">
                   <option value="">{{ frame.placeholder }}</option>
-                  <option v-for="reference in orderedReferences" :key="reference.id" :value="reference.id" :disabled="frame.key === 'last' && !supportsMultipleVideoInputs">{{ reference.title }}</option>
+                  <option v-for="reference in orderedReferences" :key="reference.id" :value="reference.id" :disabled="frame.key === 'last' && !canUseLastFrame">{{ reference.title }}</option>
                 </select></UiNativeSelect>
               </label>
             </div>
@@ -577,7 +593,7 @@ function submit () {
 
         <aside class="quick-parameters" :aria-label="say('生成参数', 'Generation settings')">
           <label class="quick-field">
-            <span>{{ imageEditing ? say('修图模型', 'Image editing model') : say('模型', 'Model') }}</span>
+            <span>{{ imageEditing ? say('修图模型', 'Image editing model') : kind === 'video' ? say('视频模型', 'Video model') : kind === 'audio' ? say('语音模型', 'Speech model') : say('生图模型', 'Image model') }}</span>
             <UiNativeSelect as-child><select v-model="modelValue" :disabled="busy || !modelOptions.length">
               <option v-if="!modelOptions.length" value="">{{ say('无可用模型', 'No available models') }}</option>
               <option v-for="option in modelOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
@@ -606,12 +622,14 @@ function submit () {
               <label class="quick-field">
                 <span>{{ say('质量', 'Quality') }}</span>
                 <UiNativeSelect as-child><select v-model="imageQuality">
+                  <option :value="undefined">{{ say('服务商默认', 'Provider default') }}</option>
                   <option v-for="quality in (['high', 'auto', 'medium', 'low'] as const)" :key="quality" :value="quality">{{ say({ high: '高', auto: '自动', medium: '中', low: '低' }[quality], { high: 'High', auto: 'Auto', medium: 'Medium', low: 'Low' }[quality]) }}</option>
                 </select></UiNativeSelect>
               </label>
               <label class="quick-field">
                 <span>{{ say('输出格式', 'Output format') }}</span>
                 <UiNativeSelect as-child><select v-model="imageOutputFormat">
+                  <option :value="undefined">{{ say('服务商默认', 'Provider default') }}</option>
                   <option v-for="format in (['png', 'webp', 'jpeg'] as const)" :key="format" :value="format">{{ format.toUpperCase() }}</option>
                 </select></UiNativeSelect>
               </label>
@@ -685,8 +703,14 @@ function submit () {
 
       <footer class="quick-footer">
         <div v-if="error || disabledReason || notice">
-          <p v-if="error" class="quick-error" role="alert">{{ error }}</p>
-          <p v-else-if="disabledReason" class="quick-hint" role="status">{{ disabledReason }}</p>
+          <StudioTaskRecovery v-if="error && ['credentials', 'permission', 'model'].includes(failureCause(error))"
+            :kind="kind" :provider-id="submittedProviderId" :error="error" />
+          <p v-else-if="error" class="quick-error" role="alert">{{ error }}</p>
+          <p v-else-if="disabledReason" class="quick-hint" role="status">{{ disabledReason }}
+            <UiButton v-if="videoRepair" type="button" variant="secondary" size="xs" class="fix-video-draft" :disabled="busy"
+              @click="Object.assign(video, videoRepair)">{{ say('修正草稿参数', 'Fix draft settings') }}</UiButton>
+            <UiButton v-else-if="!modelValue && recovery" variant="ghost" size="xs" type="button" @click="recovery.openSettings()">{{ say('检查模型服务', 'Model providers') }}</UiButton>
+          </p>
           <p v-else-if="notice" class="quick-hint" role="status">{{ notice }}</p>
         </div>
         <UiButton type="submit" variant="default" size="sm" class="quick-submit" :disabled="busy || !prompt.trim() || !!disabledReason">
@@ -699,7 +723,11 @@ function submit () {
         <div ref="previewStage" class="quick-preview-stage" :class="[`preview-${activePreview?.kind || kind}`, { 'is-zoomed': previewZoom > PREVIEW_ZOOM_MIN, 'is-panning': panning }]"
           @wheel="handlePreviewWheel" @pointerdown="startPreviewPan" @pointermove="movePreviewPan" @pointerup="stopPreviewPan($event.pointerId)"
           @pointercancel="stopPreviewPan($event.pointerId)" @lostpointercapture="stopPreviewPan($event.pointerId)">
-          <video v-if="activePreview?.kind === 'video' && activePreview.src" :key="`video:${activePreview.id}`" :src="activePreview.src" controls playsinline preload="metadata"
+          <div v-if="activePreview?.status === 'error'" class="quick-failure">
+            <strong>{{ previewStatus }}</strong>
+            <StudioTaskRecovery :job-id="activePreview.id" :kind="activePreview.kind" :error="activePreview.error" />
+          </div>
+          <video v-else-if="activePreview?.kind === 'video' && activePreview.src" :key="`video:${activePreview.id}`" :src="activePreview.src" controls playsinline preload="metadata"
             :aria-label="activePreview.title" :style="{ objectViewBox: videoViewBox }" @loadedmetadata="onPreviewMediaLoad" @resize="onPreviewMediaLoad" />
           <audio v-else-if="activePreview?.kind === 'audio' && activePreview.src" :src="activePreview.src" controls preload="metadata" :aria-label="activePreview.title" />
           <img v-else-if="activePreview?.kind === 'image' && activePreview.src" :key="`image:${activePreview.id}`" class="quick-preview-image" :src="activePreview.src"
@@ -728,7 +756,7 @@ function submit () {
             <UiButton as-child variant="custom"><button type="button" class="quick-zoom-reset" :aria-label="say('适配预览框', 'Fit to preview')" @click="resetPreviewTransform">{{ Math.round(previewZoom * 100) }}%</button></UiButton>
             <UiButton as-child variant="custom"><button type="button" :disabled="previewZoom >= PREVIEW_ZOOM_MAX" :aria-label="say('放大预览', 'Zoom in preview')" @click="zoomPreview(1)">＋</button></UiButton>
           </div>
-          <span v-if="previewStatus && activePreview?.src" class="quick-preview-status" :class="`status-${activePreview.status}`" role="status">{{ previewStatus }}</span>
+          <span v-if="previewStatus && activePreview?.src && activePreview.status !== 'error'" class="quick-preview-status" :class="`status-${activePreview.status}`" role="status">{{ previewStatus }}</span>
         </div>
         <div v-if="previewChoices.length" class="quick-preview-strip" :aria-label="say('参考与生成结果', 'References and generated results')">
           <div class="quick-history">
@@ -824,6 +852,7 @@ function submit () {
 .quick-preview-stage.is-panning { cursor: grabbing; }
 .quick-preview-stage .quick-preview-image { transform-origin: center; user-select: none; }
 .quick-preview-stage audio { width: min(520px, 90%); }
+.quick-failure { width: min(350px, 95%); display: grid; max-height: 100%; overflow: auto; gap: 10px; padding: 20px; color: var(--ui-ink); font-size: 14px; }
 .quick-preview-empty { display: grid; justify-items: center; gap: 12px; max-width: 400px; padding: 28px; color: var(--ui-muted); text-align: center; }
 .quick-preview-empty :deep(svg) { width: 38px; height: 38px; opacity: .65; }
 .quick-preview-empty strong { color: var(--ui-ink); font-size: 14px; }

@@ -3238,6 +3238,7 @@ dependencies = [
  "chrono",
  "futures",
  "hmac",
+ "image",
  "reqwest",
  "serde",
  "serde_json",

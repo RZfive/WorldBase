@@ -5,6 +5,8 @@ export interface CanvasTextRequest {
   model: string
   instruction: string
   input: string
+  /** One explicitly selected image or paused video frame for visual feedback. */
+  frame?: string
 }
 
 export type CanvasTextResult = { ok: true; text: string } | { ok: false; error: string }

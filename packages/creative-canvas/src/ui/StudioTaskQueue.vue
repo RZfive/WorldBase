@@ -3,6 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, ChevronUp, Clock3, Image, ListChecks, LoaderCircle, Mic, Play, Plus, RotateCw, Video, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageStudioTask, StudioMediaTask } from '../contracts/image-studio-types'
+import { batchRetryable } from '../generation-recovery'
+import { automaticRepairLabel } from './studio-auto-repair'
+import StudioTaskRecovery from './StudioTaskRecovery.vue'
 import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
@@ -17,25 +20,29 @@ const emit = defineEmits<{
   (e: 'open', task: ImageStudioTask): void
   (e: 'send', task: StudioMediaTask): void
   (e: 'remove', id: string): void
-  (e: 'retry', id: string): void
   (e: 'dismissMedia', task: StudioMediaTask): void
-  (e: 'retryMedia', task: StudioMediaTask): void
   (e: 'retryAllFailed'): void
   (e: 'clearFinished'): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { ui: { UiButton, UiPopover, UiPopoverTrigger, UiPopoverContent } } = useCanvasHost()
 
 const filter = ref<'all' | 'active' | 'failed'>('all')
 const selectedMedia = ref<string>()
+const zh = computed(() => locale.value.startsWith('zh'))
 const items = computed(() => [
-  ...props.tasks.map(task => ({ kind: 'image' as const, id: task.id, title: task.label, status: task.status, error: task.error, task })),
-  ...props.mediaTasks,
+  ...props.tasks.map(task => ({
+    kind: 'image' as const, id: task.id, title: task.label, status: task.status, error: task.error, task,
+    notice: task.status === 'success' && automaticRepairLabel(task.entries.flatMap(entry => entry.autoRepair ?? []), zh.value),
+  })),
+  ...props.mediaTasks.map(task => ({
+    ...task, notice: task.status === 'success' && task.autoRepair && automaticRepairLabel([task.autoRepair], zh.value),
+  })),
 ])
 const active = computed(() => items.value.filter(item => isActive(item)))
 const failed = computed(() => items.value.filter(item => item.status === 'error'))
-const retryCount = computed(() => failed.value.filter(item => item.kind !== 'audio').length)
+const retryCount = computed(() => failed.value.filter(batchRetryable).length)
 const hasFinished = computed(() => items.value.some(item => item.status === 'success'))
 const visible = computed(() => {
   if (filter.value === 'active') return active.value
@@ -145,16 +152,12 @@ function preview (item: StudioMediaTask) {
                       {{ statusLabel(item.status) }}
                     </span>
                   </span>
+                  <span v-if="item.notice" class="queue-repaired">{{ item.notice }}</span>
                 </span>
               </UiButton>
               <UiButton v-if="item.kind !== 'image' && item.src" variant="ghost" size="icon-xs" type="button" class="queue-icon-btn"
                 :aria-label="$t('studioUi.view') + ' ' + item.title" :aria-expanded="isSelected(item)" @click="preview(item)">
                 <ChevronUp v-if="isSelected(item)" /><Play v-else />
-              </UiButton>
-              <UiButton v-if="item.kind !== 'audio' && item.status === 'error'" variant="ghost" size="icon-xs" type="button"
-                class="queue-icon-btn" :title="$t('common.retry')" :aria-label="$t('common.retry')"
-                @click="item.kind === 'image' ? emit('retry', item.id) : emit('retryMedia', item)">
-                <RotateCw />
               </UiButton>
               <UiButton v-if="item.kind === 'image' ? item.status !== 'running' : !isActive(item)" variant="ghost" size="icon-xs"
                 type="button" class="queue-icon-btn" :title="$t('studioUi.remove')" :aria-label="$t('studioUi.remove')"
@@ -162,7 +165,7 @@ function preview (item: StudioMediaTask) {
                 <X />
               </UiButton>
             </div>
-            <p v-if="item.status === 'error' && item.error" class="queue-error" :title="item.error">{{ item.error }}</p>
+            <StudioTaskRecovery v-if="item.status === 'error'" class="queue-error" :kind="item.kind" :job-id="item.id" :error="item.error" />
             <template v-if="item.kind !== 'image' && item.src && isSelected(item)">
               <video v-if="item.kind === 'video'" :src="item.src" controls playsinline preload="metadata" :aria-label="item.title" />
               <audio v-else :src="item.src" controls preload="metadata" :aria-label="item.title" />
@@ -275,13 +278,15 @@ function preview (item: StudioMediaTask) {
 .queue-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .queue-label { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .queue-status { font-size: 12px; color: var(--ui-muted); gap: 8px; }
+.queue-repaired { font-size: 11px; line-height: 1.5; color: var(--ui-accent-ink); white-space: normal; }
 .queue-status span { display: inline-flex; align-items: center; gap: 4px; }
 .queue-status svg { width: 13px; height: 13px; }
 .queue-agent-tag { font-size: 10px; font-weight: 600; padding: 1px 4px; border-radius: 5px; background: var(--app-accent-soft); color: var(--ui-accent-ink); }
 .status-success svg { color: var(--app-success); }
-.status-error, .queue-error { color: var(--app-danger); }
+.status-error { color: var(--app-danger); }
 .status-running { color: var(--ui-accent-ink); }
-.queue-error { margin: 0 4px 6px 58px; font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.queue-error { margin: 0 4px 10px 58px; }
+@container (max-width: 340px) { .queue-error { margin-left: 6px; } }
 .queue-item :is(audio, video) { margin-top: 6px; width: 100%; max-height: 188px; border-radius: 8px; }
 .queue-add[data-slot] { width: 100%; margin: 7px 0 3px; color: var(--ui-accent-ink); background: var(--studio-selection); }
 .task-concurrency { flex: none; justify-content: space-between; gap: 10px; padding: 13px 18px; border-top: 1px solid var(--ui-stroke); }

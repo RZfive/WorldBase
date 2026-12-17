@@ -21,6 +21,7 @@ const props = defineProps<{
   durations: ReadonlyMap<string, number>
   askAI: AskCanvasAI
   languageModel?: string
+  initialBrief?: string
   busy: boolean
 }>()
 const emit = defineEmits<{ close: []; apply: [placements: Placement[]] }>()
@@ -29,7 +30,7 @@ const { locale } = useI18n()
 const zh = computed(() => locale.value.startsWith('zh'))
 const say = (cn: string, en: string) => zh.value ? cn : en
 const panel = ref<HTMLElement>()
-const brief = ref('')
+const brief = ref(props.initialBrief ?? '')
 const pending = ref(false)
 const error = ref('')
 const preview = shallowRef<CutPlan>()
@@ -167,6 +168,7 @@ onBeforeUnmount(() => {
           <UiTextarea as-child><textarea v-model="brief" class="cut-ai-brief" rows="4" maxlength="4000" :readonly="locked" :aria-label="say('剪辑要求', 'Editing instructions')"
             :placeholder="say('例如，保留开头，把中间剪得更紧凑，最后 3 秒在右下角加一个画中画。', 'Keep the opening, tighten the middle and add a picture-in-picture in the lower right for the final 3 seconds.')" /></UiTextarea>
           <div class="suggestions">
+            <UiButton v-if="initialBrief && brief !== initialBrief" variant="secondary" size="xs" :disabled="locked" @click="edit(initialBrief)">{{ say('恢复剪辑建议', 'Restore edit notes') }}</UiButton>
             <UiButton v-for="[label, text] in suggestions" :key="label" variant="secondary" size="xs" :disabled="locked" @click="edit(text)">{{ label }}</UiButton>
           </div>
           <p v-if="loading" role="status">{{ say('正在读取 ' + loading + ' 份素材的时长…', 'Reading durations for ' + loading + ' sources…') }}</p>

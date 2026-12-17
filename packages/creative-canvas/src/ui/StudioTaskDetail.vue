@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Download, ImagePlus, Plus, RotateCw, X } from '@lucide/vue'
+import { Download, ImagePlus, Plus, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryEntry, ImageStudioTask } from '../contracts/image-studio-types'
 import { useCanvasHost } from '../host-ui'
+import StudioTaskRecovery from './StudioTaskRecovery.vue'
 import ImagePreview from './ImagePreview.vue'
 
 const props = defineProps<{
@@ -17,7 +18,6 @@ const emit = defineEmits<{
   (e: 'saveToFile', entry: ImageLibraryEntry): void
   (e: 'useAsInput', entry: ImageLibraryEntry): void
   (e: 'send', entry: ImageLibraryEntry): void
-  (e: 'retry', id: string): void
 }>()
 
 const activeResultIndex = ref(0)
@@ -74,8 +74,7 @@ watch(() => props.task?.id, () => {
             </div>
             <div v-else-if="task.status === 'error'" class="detail-state detail-state-error">
               <p>{{ $t('studioUi.generationFailed') }}</p>
-              <pre v-if="task.error" class="detail-error-text">{{ task.error }}</pre>
-              <UiButton variant="secondary" size="sm" class="detail-btn" type="button" @click="emit('retry', task.id)"><RotateCw />{{ $t('common.retry') }}</UiButton>
+              <StudioTaskRecovery :key="task.id" kind="image" :job-id="task.id" :error="task.error" />
             </div>
             <div v-else class="detail-state">
               <span class="detail-spinner"><UiIcon name="hourglass" /></span>
@@ -231,23 +230,6 @@ watch(() => props.task?.id, () => {
 .detail-state span { @apply text-ui-caption text-(--app-text-faint); max-width: 80%; @apply text-center; }
 .detail-state-error { align-items: stretch; }
 .detail-state-error p { @apply text-(--app-danger); margin: 0 0 8px; @apply text-center; }
-.detail-error-text {
-  margin: 0 0 12px;
-  padding: 12px 14px;
-  max-width: 100%;
-  max-height: 60vh;
-  overflow: auto;
-  @apply rounded-[var(--ui-radius-control)];
-  border: 1px solid var(--app-border-strong);
-  @apply [background:var(--app-panel)] text-(--app-danger);
-  font-family: var(--app-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  @apply text-ui-caption;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  @apply text-left;
-}
-.detail-state-error .detail-btn { align-self: center; }
 .detail-spinner { display: inline-block; @apply text-ui-title; animation: detail-spin 1.2s linear infinite; }
 @keyframes detail-spin { from { transform: rotate(0); } to { transform: rotate(360deg); } }
 

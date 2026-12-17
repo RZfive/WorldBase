@@ -37,6 +37,27 @@ function workbench (t, services) {
 
 const shotIds = state => state.storyboardItems.map(item => item.node.id)
 
+test('the same node picker creates standalone cards or connects an output as a first frame', t => {
+  const state = workbench(t)
+  const point = { x: 440, y: 20 }
+  state.openNextNode(null, point, point)
+  state.addNextNode('note')
+  assert.equal(state.selected.kind, 'note')
+  assert.equal(state.activeProject.edges.length, 0)
+  assert.equal(state.nextNodeMenu, null)
+  state.restoreHistory('undo')
+  assert.equal(state.activeProject.nodes.length, 0)
+
+  const image = state.addNode('image', { assetId: 'frame' })
+  state.openNextNode(image.id, point, point)
+  state.addNextNode('video')
+  assert.equal(state.selected.sourceId, image.id)
+  assert.deepEqual(state.activeProject.edges.map(e => [e.from, e.to, e.role]), [[image.id, state.selected.id, 'first-frame']])
+  state.restoreHistory('undo')
+  assert.equal(state.activeProject.edges.length, 0)
+  assert.deepEqual(state.activeProject.nodes.map(node => node.id), [image.id])
+})
+
 test('starting a storyboard from a canvas selection respects layout order and does not duplicate videos', t => {
   const state = workbench(t)
   const left = state.addNode('video', { title: 'Left' })

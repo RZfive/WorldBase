@@ -169,6 +169,24 @@ test('video jobs retain their project folder after restart', async context => {
   assert.equal(restored[0].folder, 'Project Aurora')
 })
 
+test('disabling a provider stops new submissions and retries without losing an accepted video', async context => {
+  const userData = await tempUserData(context)
+  const config = providers()
+  const calls = []
+  const video = service(userData, successfulFetch(calls), { getProviders: () => config })
+  await video.submit(request())
+  await video.processJobNow('job-1')
+  config.providers.push({ ...config.providers[0], id: 'other' })
+  config.activeProviderId = 'other'
+  config.enabledProviderIds = ['other']
+  await assert.rejects(video.submit(request({ id: 'job-2' })), /disabled/)
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  assert.equal((await video.list())[0].status, 'success')
+  await assert.rejects(video.retry('job-1'), /disabled/)
+  assert.equal(postBodies(calls).length, 1)
+})
+
 test('New API uses the video-generation route, restores its task and downloads a signed result without the API key', async context => {
   const userData = await tempUserData(context)
   const baseUrl = 'https://gateway.example.test/proxy/v1'
@@ -645,7 +663,7 @@ test('video references require an explicitly enabled capability and the same pro
 
   const base = videoReferenceProviders()
   const second = { ...base.providers[0], id: 'ark-secondary', name: 'Ark Secondary' }
-  const crossProviderConfig = { ...base, providers: [...base.providers, second] }
+  const crossProviderConfig = { ...base, providers: [...base.providers, second], enabledProviderIds: [...base.enabledProviderIds, second.id] }
   const video = service(userData, successfulFetch(calls), { getProviders: () => crossProviderConfig })
   await video.submit(request({ id: 'source-video', model: MODERN_MODEL }))
   for (let attempt = 0; attempt < 3; attempt += 1) await video.processJobNow('source-video')
@@ -946,6 +964,192 @@ test('failed tasks become serializable errors and redact the provider key and ec
   }
 })
 
+test('a metered response keeps video repair manual across restart and changes only the rejected parameter', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const rejected = service(userData, successfulFetch(calls, { submitError: json({
+    usage: { credits: 1 }, error: { param: 'resolution', message: 'Unsupported value' }
+  }, 400) }))
+  const input = request({ model: ENDPOINT_MODEL, duration: 7, ratio: '9:16', resolution: '1080p', seed: 42, generateAudio: true, folder: 'Movie' })
+  await rejected.submit(input)
+  await rejected.processJobNow(input.id)
+  const resumed = service(userData, successfulFetch(calls), { randomId: () => 'fixed' })
+  const [failed] = await resumed.list()
+  assert.equal(failed.repair, 'resolution')
+  await assert.rejects(resumed.retry(input.id, 'ratio'), /does not match/)
+  await assert.rejects(resumed.retry(input.id, { resolution: '480p' }), /does not match/)
+  await assert.rejects(resumed.retry(input.id, null), /does not match/)
+  const changed = service(userData, successfulFetch(calls), { getProviders: () => providers('https://ark.cn-shanghai.volces.com/api/v3') })
+  await assert.rejects(changed.retry(input.id, 'resolution'), /provider URL/)
+  assert.equal(calls.length, 1)
+  const submission = resumed.retry(input.id, 'resolution')
+  await assert.rejects(resumed.retry(input.id, 'resolution'), /already in progress/)
+  const fixed = await submission
+  assert.equal(fixed.status, 'queued')
+  assert.equal(fixed.id, 'fixed')
+  assert.equal(fixed.repair, undefined)
+  assert.equal(fixed.folder, 'Movie')
+  assert.equal(fixed.providerId, input.providerId)
+  assert.equal(fixed.model, input.model)
+  assert.deepEqual(fixed.generation.settings, { ...failed.generation.settings, resolution: '720p' })
+  assert.deepEqual((await resumed.list()).find(item => item.id === input.id), failed)
+  await resumed.processJobNow(fixed.id)
+  const [first, second] = postBodies(calls)
+  assert.deepEqual(second, { ...first, resolution: '720p' })
+})
+
+test('video repair stays manual with a task ID and requires an unambiguous rejection and a different compatible setting', async context => {
+  const userData = await tempUserData(context)
+  const cases = [
+    ['Invalid duration', 'duration', { duration: 5 }],
+    ['参数错误，宽高比不支持', 'ratio', { ratio: undefined }],
+    ['The seed is out of range', 'seed', { seed: undefined }],
+    ['generate_audio is not supported', 'generateAudio', { generate_audio: undefined }],
+    ['Invalid duration and resolution'],
+    ['Invalid resolution on input image'],
+    ['Invalid resolution', undefined, undefined, 401],
+    ['Invalid resolution', undefined, undefined, 503],
+    ['Resolution processing timed out'],
+    ['Unsupported resolution', undefined, undefined, 400, { resolution: '720p' }],
+    ['Invalid seed', undefined, undefined, 400, { seed: undefined }],
+  ]
+  for (const [index, [message, repair, patch, status = 400, changes]] of cases.entries()) {
+    const input = request({ id: 'failed-' + index, model: ENDPOINT_MODEL, duration: 7, ratio: '9:16', resolution: '1080p',
+      seed: 0, generateAudio: true, ...changes })
+    const sent = []
+    const video = service(userData, async (_url, init) => {
+      sent.push(JSON.parse(init.body))
+      return sent.length === 1 ? json({ task_id: 'unknown', error: { message } }, status) : json({ id: 'task-' + index })
+    }, { randomId: () => 'fixed-' + index })
+    await video.submit(input)
+    await video.processJobNow(input.id)
+    const failed = (await video.list()).find(job => job.id === input.id)
+    assert.equal(failed.repair, repair, message)
+    assert.equal(sent.length, 1)
+    if (repair) {
+      const fixed = await video.retry(input.id, repair)
+      await video.processJobNow(fixed.id)
+      assert.deepEqual(sent[1], JSON.parse(JSON.stringify({ ...sent[0], ...patch })))
+    } else {
+      await assert.rejects(video.retry(input.id, 'resolution'), /does not match/)
+      assert.equal(sent.length, 1)
+    }
+  }
+})
+
+test('a terminal parameter rejection while polling offers a repair but a plain video retry keeps the request', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const video = service(userData, successfulFetch(calls, { failTask: 'invalid seed' }), { randomId: () => 'plain' })
+  await video.submit(request({ model: ENDPOINT_MODEL, seed: 12 }))
+  await video.processJobNow('job-1')
+  await video.processJobNow('job-1')
+  assert.equal((await video.list())[0].repair, 'seed')
+  const retry = await video.retry('job-1')
+  await video.processJobNow(retry.id)
+  assert.deepEqual(postBodies(calls)[1], postBodies(calls)[0])
+})
+
+test('one rejected video is corrected on the same job, then learned after download with idempotency across restarts', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const accept = successfulFetch(calls)
+  const rejected = service(userData, async (url, init) => {
+    if (calls.length) return accept(url, init)
+    calls.push({ url, init })
+    return json({ error: { param: 'resolution', message: 'Unsupported value' } }, 422)
+  })
+  const input = request({ model: ENDPOINT_MODEL, resolution: '1080p', ratio: '9:16', duration: 8, seed: 5 })
+  await rejected.submit(input)
+  await rejected.processJobNow(input.id)
+  const [first, corrected] = postBodies(calls)
+  assert.deepEqual(corrected, { ...first, resolution: '720p' })
+  const running = (await rejected.list())[0]
+  assert.equal(running.id, input.id)
+  assert.equal(running.status, 'running')
+  assert.equal(running.autoRepair, 'resolution')
+  assert.equal(running.generation.settings.resolution, '720p')
+  const record = await fs.readFile(storagePath(userData, 'jobs', input.id + '.json'), 'utf8')
+  assert.equal(record.includes(API_KEY), false)
+  assert.match(JSON.parse(record).repairDigest, /^[a-f0-9]{64}$/)
+  assert.equal('repairDigest' in running, false)
+  await assert.rejects(fs.stat(storagePath(userData, 'confirmed-repairs-v1.json')), { code: 'ENOENT' })
+  const restored = service(userData, accept)
+  assert.deepEqual(await restored.submit(input), running)
+  await assert.rejects(restored.submit({ ...input, resolution: '720p' }), /already in use/)
+  await restored.processJobNow(input.id)
+  assert.equal((await restored.list())[0].status, 'success')
+  assert.match(await fs.readFile(storagePath(userData, 'confirmed-repairs-v1.json'), 'utf8'), /^\["[a-f0-9]{64}"\]$/)
+  const config = providers()
+  const next = service(userData, accept, { getProviders: () => config })
+  for (const [id, patch] of [
+    ['same', { prompt: 'A new shot' }], ['other-mode', { sourceDataUrl: undefined }],
+    ['other-model', { model: MODERN_MODEL, seed: undefined }], ['other-value', { resolution: '480p' }],
+  ]) {
+    await next.submit({ ...input, ...patch, id })
+    await next.processJobNow(id)
+  }
+  config.providers[0].apiKey = 'other-account-key'
+  await next.submit({ ...input, id: 'other-account' })
+  await next.processJobNow('other-account')
+  assert.deepEqual(postBodies(calls).map(body => body.resolution), ['1080p', '720p', '720p', '1080p', '1080p', '480p', '1080p'])
+})
+
+test('a different account polling a corrected video never inherits the submitting account’s settings', async context => {
+  const userData = await tempUserData(context)
+  const calls = []
+  const accept = successfulFetch(calls)
+  const submitted = service(userData, async (url, init) => {
+    if (calls.length) return accept(url, init)
+    calls.push({ url, init })
+    return json({ error: { message: 'Invalid duration' } }, 400)
+  })
+  const input = request({ model: ENDPOINT_MODEL, duration: 9 })
+  await submitted.submit(input)
+  await submitted.processJobNow(input.id)
+  const config = providers()
+  config.providers[0].apiKey = 'other-account-key'
+  const newAccount = service(userData, accept, { getProviders: () => config })
+  await newAccount.processJobNow(input.id)
+  assert.equal((await newAccount.list())[0].status, 'success')
+  await assert.rejects(fs.stat(storagePath(userData, 'confirmed-repairs-v1.json')), { code: 'ENOENT' })
+  await newAccount.submit({ ...input, id: 'next' })
+  await newAccount.processJobNow('next')
+  assert.deepEqual(postBodies(calls).map(body => body.duration), [9, 5, 9])
+})
+
+test('a validation retry only shortens video, lowers resolution or omits a seed, never replays ambiguous or billable attempts', async context => {
+  const userData = await tempUserData(context)
+  const cases = [
+    ['Invalid duration', { duration: 7 }, { duration: 5 }],
+    ['Invalid duration', { duration: 4 }],
+    ['Invalid resolution', { resolution: '480p' }],
+    ['Unsupported ratio', { ratio: '9:16' }],
+    ['Unsupported generate_audio', { generateAudio: false }],
+    ['Unsupported seed', { seed: 0 }, { seed: undefined }],
+    ['Unsupported seed', { seed: 0 }, undefined, { usage: { credits: 1 } }],
+    ['Invalid seed', { seed: 0 }, undefined, { id: 'remote' }],
+    ['Invalid seed', { seed: 0 }, undefined, { error: { message: 'Invalid seed', task_id: 'remote' } }],
+    ['Invalid seed', { seed: 0 }, undefined, {}, { 'x-job-id': 'remote' }],
+    ['Invalid seed, quota exceeded', { seed: 0 }],
+  ]
+  for (const [i, [message, fields, changed, meta, headers]] of cases.entries()) {
+    const sent = []
+    const local = service(userData, async (_url, init) => {
+      sent.push(JSON.parse(init.body))
+      return Response.json({ error: { message }, ...meta }, { status: 400, headers })
+    })
+    const input = request({ id: 'attempt-' + i, model: ENDPOINT_MODEL, ...fields })
+    await local.submit(input)
+    await local.processJobNow(input.id)
+    const failed = (await local.list()).find(job => job.id === input.id)
+    assert.equal(failed.status, 'error')
+    assert.equal(sent.length, changed ? 2 : 1, message)
+    if (changed) assert.deepEqual(sent[1], JSON.parse(JSON.stringify({ ...sent[0], ...changed })))
+  }
+  await assert.rejects(fs.stat(storagePath(userData, 'confirmed-repairs-v1.json')), { code: 'ENOENT' })
+})
+
 test('retry creates a fresh local job id and copies the persisted first frame', async () => {
   const userData = await tempUserData()
   try {
@@ -1143,4 +1347,54 @@ test('IPC registration exposes exactly the three video channels', async () => {
   } finally {
     await fs.rm(userData, { recursive: true, force: true })
   }
+})
+
+test('a verified zero-priced chat model can resolve a multi-field rejection but cannot supply custom changes or see the job', async t => {
+  const { mainState } = await import('../electron/main-process/state.ts')
+  const previous = { settingsStore: mainState.settingsStore, rustHarness: mainState.rustHarness, rustHarnessEngine: mainState.rustHarnessEngine }
+  t.after(() => Object.assign(mainState, previous))
+  const userData = await tempUserData(t)
+  const pricing = { inputPerMillion: 0, outputPerMillion: 0 }
+  const chat = { id: 'available', activeModel: 'chat', models: ['chat'], apiKey: 'chatkey', baseUrl: 'https://chat.test/v1',
+    modelCalibrations: { chat: { pricingSource: 'catalog', pricing } } }
+  mainState.settingsStore = {
+    getProviders: () => ({ activeProviderId: chat.id, providers: [chat], enabledProviderIds: [chat.id] }),
+    getCostSettings: () => ({ modelPricing: [], budgetLimit: null })
+  }
+  let live = pricing
+  mainState.rustHarness = { isAvailable: () => true, fetchProviderCatalog: async () => ({ catalog: { data: [{ id: 'chat', pricing: live }] } }) }
+  let answer = 'resolution'
+  const calls = []
+  mainState.rustHarnessEngine = {
+    chat: async (messages, options) => {
+      calls.push({ messages, options })
+      return { content: answer }
+    }
+  }
+  for (const [id, response, rate, expected] of [
+    ['safe', 'resolution', pricing, 2],
+    ['uncertain', 'stop', pricing, 1],
+    ['arbitrary', '{"resolution":"4k"}', pricing, 1],
+    ['paid', 'resolution', { ...pricing, outputPerMillion: 1 }, 1],
+    ['hidden', 'resolution', { ...pricing, request: 0.01 }, 1],
+    ['unknown', 'resolution', undefined, 1]
+  ]) {
+    answer = response
+    live = rate
+    const sent = []
+    const local = service(userData, async (_url, init) => {
+      sent.push(JSON.parse(init.body))
+      if (sent.length === 1) return json({ error: { message: 'Unsupported resolution for duration at 1080p. PRIVATE_MARKER' } }, 422)
+      return json({ id: 'accepted' })
+    })
+    const input = request({ id, model: ENDPOINT_MODEL, resolution: '1080p', duration: 8 })
+    await local.submit(input)
+    await local.processJobNow(id)
+    assert.equal(sent.length, expected, id)
+    if (expected === 2) assert.deepEqual(sent[1], { ...sent[0], resolution: '720p' })
+  }
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[0].options.allowedToolNames, ['__repair_no_tools__'])
+  assert.equal(calls[0].options.sideChat, true)
+  assert.doesNotMatch(JSON.stringify(calls), /PRIVATE_MARKER|ark-secret|The camera|data:image/)
 })

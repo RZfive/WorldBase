@@ -1,5 +1,5 @@
 import type { ImageStudioMode } from '../contracts/image-studio-types.js'
-import { generationModels, isLanguageModel } from '../contracts/generation-models.js'
+import { enabledGenerationProviders, generationModels, isLanguageModel } from '../contracts/generation-models.js'
 import type { CanvasProviderOption as ProviderOption, CanvasProvidersConfig as ProvidersConfig } from '../host-ui.js'
 
 /** Aspect ratio preset with candidate pixel sizes. */
@@ -109,26 +109,20 @@ const MODE_CAPABILITY: Record<ImageStudioMode, 'imageGeneration' | 'imageEditing
   edit: 'imageEditing'
 }
 
-function prioritizeProviders (config: ProvidersConfig): ProviderOption[] {
-  const activeProvider = config.providers.find(provider => provider.id === config.activeProviderId)
-  if (!activeProvider) return config.providers
-  return [activeProvider, ...config.providers.filter(provider => provider.id !== activeProvider.id)]
-}
-
 /**
  * Build the list of selectable provider+model options for the given mode,
  * keeping only models flagged with the matching capability.
  */
 export function buildModelOptions (config: ProvidersConfig | null, mode: ImageStudioMode): StudioModelOption[] {
   if (!config) return []
-  return generationModels(prioritizeProviders(config), MODE_CAPABILITY[mode])
+  return generationModels(enabledGenerationProviders(config), MODE_CAPABILITY[mode])
 }
 
 export function buildTextModelOptions (config: ProvidersConfig | null): StudioModelOption[] {
   if (!config) return []
 
   const options: StudioModelOption[] = []
-  for (const provider of prioritizeProviders(config)) {
+  for (const provider of enabledGenerationProviders(config)) {
     const orderedModels = provider.activeModel && provider.models.includes(provider.activeModel)
       ? [provider.activeModel, ...provider.models.filter(model => model !== provider.activeModel)]
       : provider.models

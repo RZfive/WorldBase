@@ -262,11 +262,11 @@ test('failed or invalid speech does not stay in the library or expose provider r
   t.after(() => fs.rm(folder, { recursive: true, force: true }))
   const failed = createStudioAudioService(folder, () => [provider], async () => new Response('fixture-key', { status: 401 }))
   await assert.rejects(failed.generate(request), { message: 'Speech generation failed (HTTP 401).' })
-  assert.deepEqual((await failed.list()).jobs, [{ id, title: 'Voice-over', status: 'error', error: 'Speech generation failed (HTTP 401).' }])
+  assert.deepEqual((await failed.list()).jobs, [{ id, title: 'Voice-over', status: 'error', providerId: request.providerId, error: 'Speech generation failed (HTTP 401).' }])
   const invalid = createStudioAudioService(folder, () => [provider], async () => new Response('This is not MP3'))
   await assert.rejects(invalid.generate(request), /did not return an MP3/)
   assert.deepEqual(await invalid.list(), {
-    assets: [], runningIds: [], jobs: [{ id, title: 'Voice-over', status: 'error', error: 'The speech provider did not return an MP3 file.' }]
+    assets: [], runningIds: [], jobs: [{ id, title: 'Voice-over', status: 'error', providerId: request.providerId, error: 'The speech provider did not return an MP3 file.' }]
   })
 })
 
@@ -281,4 +281,162 @@ test('the same service exposes in-flight speech to the shared queue before it is
   respond(new Response(bytes))
   const asset = await generation
   assert.deepEqual(await service.list(), { assets: [asset], runningIds: [], jobs: [{ id, title: 'Voice-over', status: 'success' }] })
+})
+
+test('a metered speech response keeps repair manual, uses a fresh key on the same provider, and never exposes the failed request', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const config = { ...provider }
+  const attempts = []
+  const service = createStudioAudioService(folder, () => [config], async (_url, options) => {
+    attempts.push({ auth: new Headers(options.headers).get('authorization'), body: JSON.parse(options.body) })
+    return attempts.length === 1 ? Response.json({ usage: { tokens: 2 }, error: {
+      param: 'voice', message: `Invalid value. ${request.text} ${provider.apiKey}`
+    } }, { status: 422 }) : new Response(bytes)
+  })
+  await assert.rejects(service.generate({ ...request, voice: 'wrong', folder: 'Movie' }), /HTTP 422/)
+  const job = (await service.list()).jobs[0]
+  assert.equal(job.canRetry, true)
+  assert.equal(job.repair, 'voice')
+  assert.equal(JSON.stringify(job).includes(request.text), false)
+  assert.equal(JSON.stringify(job).includes(provider.apiKey), false)
+  assert.deepEqual(await fs.readdir(folder), [])
+  await assert.rejects(createStudioAudioService(folder, () => [config]).retry(id), /not available/)
+  await assert.rejects(service.retry(id, 'duration'), /does not match/)
+  await assert.rejects(service.retry(id, { voice: 'nova' }), /does not match/)
+  config.baseUrl = 'https://different.example.com/v1'
+  await assert.rejects(service.retry(id, 'voice'), /provider URL/)
+  assert.equal(attempts.length, 1)
+  config.baseUrl = provider.baseUrl
+  config.apiKey = 'rotated-key'
+  const retry = service.retry(id, 'voice')
+  await assert.rejects(service.retry(id, 'voice'), /not available/)
+  const asset = await retry
+  assert.equal(asset.id, id)
+  assert.equal(asset.folder, 'Movie')
+  assert.equal(attempts.length, 2)
+  assert.equal(attempts[1].auth, 'Bearer rotated-key')
+  assert.deepEqual(attempts[1].body, { ...attempts[0].body, voice: 'alloy' })
+  assert.deepEqual((await service.list()).jobs, [{ id, title: request.title, status: 'success' }])
+  await assert.rejects(service.retry(id), /not available/)
+})
+
+test('transient speech failures allow an unchanged retry, never an invented repair or an automatic submission', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const attempts = []
+  const service = createStudioAudioService(folder, () => [provider], async (_url, options) => {
+    attempts.push(options.body)
+    return attempts.length === 1 ? new Response('Invalid voice', { status: 429 }) : new Response(bytes)
+  })
+  await assert.rejects(service.generate(request), /HTTP 429/)
+  const job = (await service.list()).jobs[0]
+  assert.equal(job.canRetry, true)
+  assert.equal(job.repair, undefined)
+  await assert.rejects(service.retry(id, 'voice'), /does not match/)
+  assert.equal(attempts.length, 1)
+  await service.retry(id)
+  assert.deepEqual(attempts, [attempts[0], attempts[0]])
+})
+
+test('speech defaults are only suggested when the rejected speaker can actually change', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const ark = { ...provider, audioAdapter: 'ark-agent-plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+    models: ['seed-tts-2.0'], modelCapabilities: { 'seed-tts-2.0': { audioGeneration: true } } }
+  const speakers = []
+  const service = createStudioAudioService(folder, () => [ark], async (_url, options) => {
+    speakers.push(JSON.parse(options.body).req_params.speaker)
+    return Response.json({ code: 55_000_000, message: `speaker resource mismatch ${request.text}` })
+  })
+  await assert.rejects(service.generate({ ...request, model: ark.models[0] }), /speaker resource mismatch \[redacted\]/)
+  assert.equal((await service.list()).jobs[0].repair, 'voice')
+  await assert.rejects(service.retry(id, 'voice'), /speaker resource mismatch/)
+  assert.deepEqual(speakers, ['alloy', DEFAULT_ARK_AGENT_PLAN_SPEAKER])
+  assert.equal((await service.list()).jobs[0].repair, undefined)
+  await assert.rejects(service.retry(id, 'voice'), /not available/)
+})
+
+test('speech ignores unrelated errors and omits a rejected optional voice field for an unknown model', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const model = 'custom-tts'
+  const gateway = { ...provider, audioAdapter: 'new-api', models: [model], modelCapabilities: { [model]: { audioGeneration: true } } }
+  const sent = []
+  const service = createStudioAudioService(folder, () => [gateway], async (_url, options) => {
+    sent.push(JSON.parse(options.body))
+    if (sent.length === 1) return Response.json({ error: { param: 'input', message: 'Invalid voice.' } }, { status: 400 })
+    if (sent.length === 2) return Response.json({ error: { param: 'voice', code: 'unsupported_parameter' } }, { status: 400 })
+    return new Response(bytes)
+  })
+  await assert.rejects(service.generate({ ...request, model }), /HTTP 400/)
+  assert.equal((await service.list()).jobs[0].canRetry, undefined)
+  const asset = await service.generate({ ...request, model })
+  assert.equal(asset.autoRepair, 'voice')
+  assert.equal((await service.list()).jobs[0].autoRepair, 'voice')
+  assert.equal(asset.generation.voice, '')
+  assert.equal('voice' in sent[2], false)
+})
+
+test('an unaccepted voice is corrected once, then reused only for the matching speech account, provider, model and original voice', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const bad = 'private-custom-voice'
+  const config = { ...provider, models: [...provider.models, 'tts-1'] }
+  const sent = []
+  function service () {
+    return createStudioAudioService(folder, () => [config], async (_url, options) => {
+      sent.push(JSON.parse(options.body))
+      if (sent.length === 1) return Response.json({ error: { param: 'voice', message: 'Invalid value' } }, { status: 422 })
+      return new Response(bytes)
+    })
+  }
+  const first = service()
+  const original = { ...request, voice: bad }
+  const asset = await first.generate(original)
+  assert.equal(asset.id, id)
+  assert.equal(asset.autoRepair, 'voice')
+  assert.equal(asset.generation.voice, 'alloy')
+  assert.deepEqual(sent[1], { ...sent[0], voice: 'alloy' })
+  assert.deepEqual((await first.list()).jobs.map(job => [job.id, job.status, job.autoRepair]), [[id, 'success', 'voice']])
+  const cache = await fs.readFile(path.join(folder, 'confirmed-repairs-v1.json'), 'utf8')
+  assert.match(cache, /^\["[a-f0-9]{64}"\]$/)
+  const restored = service()
+  assert.deepEqual(await restored.generate(original), asset)
+  assert.equal(sent.length, 2)
+  const nextId = n => id.slice(0, -1) + n
+  await restored.generate({ ...original, id: nextId(2), text: 'Another line.' })
+  await restored.generate({ ...original, id: nextId(3), voice: 'new-voice' })
+  await restored.generate({ ...original, id: nextId(4), model: 'tts-1' })
+  config.baseUrl = 'https://other.example.com/v1'
+  await restored.generate({ ...original, id: nextId(5) })
+  config.baseUrl = provider.baseUrl
+  config.id = 'another'
+  await restored.generate({ ...original, id: nextId(6), providerId: config.id })
+  config.id = provider.id
+  config.apiKey = 'other-key'
+  const otherAccount = await restored.generate({ ...original, id: nextId(7) })
+  assert.equal(otherAccount.autoRepair, undefined)
+  config.apiKey = provider.apiKey
+  await restored.generate({ ...original, id: nextId(8) })
+  assert.deepEqual(sent.map(data => data.voice), [bad, 'alloy', 'alloy', 'new-voice', bad, bad, bad, bad, 'alloy'])
+  assert.doesNotMatch(JSON.stringify(await restored.list()), /fixture-key|other-key/)
+})
+
+test('no automatic speech replay after an ambiguous or failed correction, and no learning without a valid asset', async t => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'canvas-speech-'))
+  t.after(() => fs.rm(folder, { recursive: true, force: true }))
+  const sent = []
+  let evidence = {}
+  const service = createStudioAudioService(folder, () => [provider], async (_url, options) => {
+    sent.push(JSON.parse(options.body).voice)
+    return Response.json({ error: { param: 'voice', message: 'Invalid voice' }, ...evidence }, { status: 400 })
+  })
+  const input = { ...request, voice: 'bad' }
+  await assert.rejects(service.generate(input), /HTTP 400/)
+  assert.deepEqual(sent, ['bad', 'alloy'])
+  evidence = { task_id: 'already-started' }
+  await assert.rejects(service.generate(input), /HTTP 400/)
+  assert.deepEqual(sent, ['bad', 'alloy', 'bad'])
+  assert.deepEqual(await fs.readdir(folder), [])
 })

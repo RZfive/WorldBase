@@ -24,9 +24,12 @@ import {
   type CreativeCanvasVideoRequest,
   type CreativeCanvasVideoStatus
 } from '../../src/shared/creative-canvas-video.js'
-import { generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveVideoGenerationAdapter, supportsVideoReferenceInput, videoModelAdapter } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkVideoBaseUrl, resolveVideoGenerationAdapter, supportsVideoReferenceInput, videoModelAdapter } from '../../src/shared/generation-models.js'
 import type { VideoGenerationAdapter, VideoModelAdapter } from '../../src/shared/generation-models.js'
 import { mainState } from './state.js'
+import { ambiguousVideoRepair } from './ai/repair-advisor.js'
+import { clearModelFailure, recordModelFailure } from './ai/model-calibration.js'
+import { ConfirmedRepairs, repairFingerprint, unacceptedParameters } from './creative-canvas-repairs.js'
 
 export { CREATIVE_CANVAS_VIDEO_SCHEME }
 
@@ -143,6 +146,10 @@ interface StoredCreativeCanvasVideoJob extends VideoJobRequest {
   submissionStartedAt?: string
   nextPollAt?: string
   pollAttempts: number
+  autoRepair?: CreativeCanvasVideoJob['autoRepair']
+  // Digest of the exact transition and submitting account. Never expose it
+  // to the renderer or attribute a result to a different polling account.
+  repairDigest?: string
 }
 
 interface ResolvedVideoProvider {
@@ -211,13 +218,92 @@ export function creativeCanvasVideoPollDelayMs (
 class RemoteRequestError extends Error {
   readonly status: number
   readonly transient: boolean
+  readonly rejected: boolean
 
-  constructor (message: string, status: number, transient: boolean) {
+  constructor (message: string, status: number, transient: boolean, rejected = false) {
     super(message)
     this.name = 'RemoteRequestError'
     this.status = status
     this.transient = transient
+    this.rejected = rejected
   }
+}
+
+// Never accept a replacement value from IPC or from provider text. Only an
+// unambiguous parameter rejection can suggest a single, bounded change.
+function videoRepair (job: StoredCreativeCanvasVideoJob): {
+  field: NonNullable<CreativeCanvasVideoJob['repair']>
+  patch: Partial<CanvasVideoSettings>
+} | undefined {
+  if (job.status !== 'error' || !job.providerBaseUrl || !job.error) return
+  const message = job.error.match(/^.+? video (?:submission failed|polling failed: .+? task fail(?:ed|ure)): (.+)$/i)?.[1]
+  if (!message || /HTTP (?!400\b|422\b)\d{3}|auth|permission|quota|api[-_ ]?key|billing|policy|moderation|rate limit|reference (?:image|video)|input image|first frame|鉴权|权限|余额|审核|限流|参考图|参考视频|首帧/i.test(message)) return
+  if (!/invalid|unsupported|not (?:supported|allowed|valid)|does not support|out of range|only support|must be|unexpected|unknown (?:parameter|field)|不支持|仅支持|无效|非法|超出|必须|不允许|错误/i.test(message)) return
+  const fields = {
+    duration: /\b(?:duration|seconds)\b|时长/i,
+    resolution: /\bresolution\b|分辨率/i,
+    ratio: /\b(?:aspect[-_ ]?)?ratio\b|宽高比|画幅|比例/i,
+    seed: /\bseed\b|随机种子/i,
+    generateAudio: /\bgenerate[-_ ]?audio\b|生成音频|生成声音/i,
+  }
+  const rejected = Object.entries(fields).filter(([, pattern]) => pattern.test(message))
+  if (rejected.length !== 1) return
+  const adapter = videoModelAdapter(job.adapter, job.providerBaseUrl, job.model)
+  switch (rejected[0][0]) {
+    case 'duration': {
+      const duration = defaultVideoDuration(job)
+      if (job.duration !== undefined && job.duration > 0 && job.duration !== duration) {
+        return { field: 'duration', patch: { duration } }
+      }
+      break
+    }
+    case 'resolution':
+      if (job.resolution && job.resolution !== '720p' && adapter !== 'openai-compatible') {
+        return { field: 'resolution', patch: { resolution: '720p' } }
+      }
+      break
+    case 'ratio':
+      if (!job.ratio || job.ratio === 'adaptive' || job.referenceTaskType === 'edit' || job.referenceTaskType === 'extend') break
+      if (adapter === 'ark') return { field: 'ratio', patch: { ratio: undefined } }
+      if (job.ratio !== '16:9') return { field: 'ratio', patch: { ratio: '16:9' } }
+      break
+    case 'seed':
+      if (job.seed !== undefined) return { field: 'seed', patch: { seed: undefined } }
+      break
+    case 'generateAudio':
+      if (job.generateAudio !== undefined) return { field: 'generateAudio', patch: { generateAudio: undefined } }
+  }
+}
+
+function defaultVideoDuration (job: StoredCreativeCanvasVideoJob) {
+  return job.adapter === 'openai-compatible' ? OPENAI_VIDEO_DURATIONS[0] : 5
+}
+
+// Never increase length or pixel count, change composition or enable paid audio.
+// Keep the original request intact so repeated submits with the same ID remain
+// idempotent, including after the renderer or main process restarts.
+function safeVideoCorrection (job: StoredCreativeCanvasVideoJob, field: unknown, apiKey?: string): {
+  field: NonNullable<CreativeCanvasVideoJob['autoRepair']>
+  patch: Partial<CanvasVideoSettings>
+  key?: string
+} | undefined {
+  if (!job.providerBaseUrl) return
+  let patch: Partial<CanvasVideoSettings>
+  if (field === 'duration' && job.duration && job.duration > defaultVideoDuration(job)) {
+    patch = { duration: defaultVideoDuration(job) }
+  } else if (field === 'resolution' && job.resolution === '1080p') {
+    patch = { resolution: '720p' }
+  } else if (field === 'seed' && job.seed !== undefined) {
+    patch = { seed: undefined }
+  } else return
+  const scope = [job.providerId, job.providerBaseUrl, job.adapter, job.model, videoInputMode(job, job.sources),
+    job.sources.some(source => source.role === 'last_frame'), job.referenceTaskType, apiKey]
+  return { field, patch, key: apiKey ? repairFingerprint(scope, field, job[field], patch[field]) : undefined }
+}
+
+function effectiveVideoJob (job: StoredCreativeCanvasVideoJob) {
+  const correction = job.autoRepair && safeVideoCorrection(job, job.autoRepair)
+  return correction ? { ...job, ...correction.patch } : job
 }
 
 class CreativeCanvasVideoService {
@@ -239,9 +325,12 @@ class CreativeCanvasVideoService {
   private readonly timers = new Map<string, TimerHandle>()
   private readonly activeJobs = new Map<string, Promise<void>>()
   private readonly jobLocks = new Map<string, Promise<unknown>>()
+  private readonly retrying = new Set<string>()
+  private readonly repairs: ConfirmedRepairs
 
   constructor (options: CreativeCanvasVideoServiceOptions) {
     this.rootDirectory = path.join(options.userDataPath, STORAGE_DIRECTORY_NAME)
+    this.repairs = new ConfirmedRepairs(this.rootDirectory)
     this.jobsDirectory = path.join(this.rootDirectory, JOBS_DIRECTORY_NAME)
     this.sourcesDirectory = path.join(this.rootDirectory, SOURCES_DIRECTORY_NAME)
     this.assetsDirectory = path.join(this.rootDirectory, ASSETS_DIRECTORY_NAME)
@@ -351,19 +440,35 @@ class CreativeCanvasVideoService {
     return jobs.map(toPublicJob)
   }
 
-  async retry (rawJobId: unknown): Promise<CreativeCanvasVideoJob> {
+  async retry (rawJobId: unknown, repair?: unknown): Promise<CreativeCanvasVideoJob> {
     const jobId = validateJobId(rawJobId, 'video job id')
+    if (this.retrying.has(jobId)) throw new Error('A retry of this video job is already in progress.')
+    this.retrying.add(jobId)
+    try {
+      return await this.retryJob(jobId, repair)
+    } finally {
+      this.retrying.delete(jobId)
+    }
+  }
+
+  private async retryJob (jobId: string, repair: unknown) {
     await this.ensureStorage()
-    const previous = await this.readJob(jobId)
-    if (!previous) throw new Error('The video job to retry was not found.')
+    const stored = await this.readJob(jobId)
+    if (!stored) throw new Error('The video job to retry was not found.')
+    const previous = effectiveVideoJob(stored)
     if (previous.status === 'queued' || previous.status === 'running') {
       throw new Error('The video job is still active; wait for it to finish before retrying.')
     }
 
+    const suggestion = repair === undefined ? undefined : videoRepair(previous)
+    if (repair !== undefined && repair !== suggestion?.field) throw new Error('This repair does not match the failed video job.')
     const newId = validateJobId(this.randomId(), 'new video job id')
     if (newId === previous.id) throw new Error('Retry generated an invalid video job id.')
-    const request = validateVideoJobRequest({ ...previous, id: newId })
+    const request = validateVideoJobRequest({ ...previous, ...suggestion?.patch, id: newId })
     const provider = resolveVideoProvider(this.configuredProviders(), request.providerId, request.model)
+    if (suggestion && (previous.adapter !== provider.adapter || previous.providerBaseUrl !== provider.baseUrl)) {
+      throw new Error('The video provider URL or protocol changed. Review the new settings before submitting.')
+    }
     validateModelOptions(request, previous.sources, provider)
     const sources = await this.readSourcesForJob(previous)
     const references = await this.resolveVideoReferences(request, provider)
@@ -372,7 +477,8 @@ class CreativeCanvasVideoService {
   }
 
   private resolveJobProvider (job: StoredCreativeCanvasVideoJob): ResolvedVideoProvider {
-    const provider = resolveVideoProvider(this.configuredProviders(), job.providerId, job.model)
+    // Disabling new submissions should not orphan jobs already accepted.
+    const provider = resolveVideoProvider(this.configuredProviders(), job.providerId, job.model, 'existing')
     if (job.adapter !== provider.adapter || (job.providerBaseUrl && job.providerBaseUrl !== provider.baseUrl)) {
       throw new Error('The video provider URL or protocol changed. Use Retry to submit a new job with the current settings.')
     }
@@ -476,7 +582,14 @@ class CreativeCanvasVideoService {
     let sources: BufferedVideoSource[]
     try {
       provider = this.resolveJobProvider(job)
-      validateModelOptions(job, job.sources, provider)
+      for (const field of ['duration', 'resolution', 'seed'] as const) {
+        const correction = safeVideoCorrection(job, field, provider.apiKey)
+        if (!correction?.key || !await this.repairs.has(correction.key)) continue
+        job.autoRepair = field
+        job.repairDigest = correction.key
+        break
+      }
+      validateModelOptions(effectiveVideoJob(job), job.sources, provider)
       sources = await this.readSourcesForJob(job)
     } catch (error) {
       await this.failJob(job, safeErrorMessage(error))
@@ -491,7 +604,7 @@ class CreativeCanvasVideoService {
 
     let remoteId: string
     try {
-      remoteId = await this.submitRemoteTask(provider, job, sources)
+      remoteId = await this.submitWithCorrection(provider, job, sources)
     } catch (error) {
       const reason = safeErrorMessage(error, provider.apiKey)
       if (error instanceof RemoteRequestError && error.status >= 400) {
@@ -513,6 +626,35 @@ class CreativeCanvasVideoService {
     job.nextPollAt = new Date(now + this.pollDelay(provider, 0)).toISOString()
     job.updatedAt = new Date(now).toISOString()
     await this.writeJob(job)
+  }
+
+  private async submitWithCorrection (
+    provider: ResolvedVideoProvider, job: StoredCreativeCanvasVideoJob, sources: BufferedVideoSource[]
+  ): Promise<string> {
+    try {
+      return await this.submitRemoteTask(provider, effectiveVideoJob(job), sources)
+    } catch (error) {
+      if (!(error instanceof RemoteRequestError) || !error.rejected || job.remoteId || this.now() >= Date.parse(job.deadlineAt)) throw error
+      const reason = safeErrorMessage(error, provider.apiKey)
+      const suggestion = videoRepair({ ...effectiveVideoJob(job), status: 'error', error: `Provider video submission failed: ${reason}` })
+      if (job.autoRepair) {
+        if (job.repairDigest) await this.repairs.set(job.repairDigest, false)
+        throw error
+      }
+      const field = suggestion?.field ?? await ambiguousVideoRepair(reason,
+        (['duration', 'resolution', 'seed'] as const).filter(key => safeVideoCorrection(job, key)))
+      const correction = safeVideoCorrection(job, field, provider.apiKey)
+      if (!correction || this.now() >= Date.parse(job.deadlineAt)) throw error
+      const current = resolveVideoProvider(this.configuredProviders(), job.providerId, job.model)
+      if (provider.baseUrl !== current.baseUrl || provider.apiKey !== current.apiKey || provider.adapter !== current.adapter) throw error
+      validateModelOptions({ ...job, ...correction.patch }, job.sources, current)
+      job.autoRepair = correction.field
+      job.repairDigest = correction.key
+      // Persist the submitting state before the one permitted correction.
+      // Recovery treats a crash here like any other ambiguous submission.
+      await this.writeJob(job)
+      return await this.submitRemoteTask(current, effectiveVideoJob(job), sources)
+    }
   }
 
   private async pollRemoteJob (job: StoredCreativeCanvasVideoJob): Promise<void> {
@@ -574,11 +716,14 @@ class CreativeCanvasVideoService {
       if (provider.adapter === 'ark') job.remoteVideoUrl = pollResult.videoUrl
       job.phase = 'done'
       job.status = 'success'
+      clearModelFailure(job)
       job.src = buildCreativeCanvasVideoAssetUrl(job.id)
       delete job.error
       delete job.nextPollAt
       job.updatedAt = completedAt
       await this.writeJob(job)
+      const correction = safeVideoCorrection(job, job.autoRepair, provider.apiKey)
+      if (correction?.key && correction.key === job.repairDigest) await this.repairs.set(correction.key, true)
     } catch (error) {
       const reason = safeErrorMessage(error, provider.apiKey)
       if (error instanceof RemoteRequestError && error.transient && this.now() < Date.parse(job.deadlineAt)) {
@@ -744,7 +889,8 @@ class CreativeCanvasVideoService {
     })
     const body = await readResponseJson(response, provider.apiKey)
     if (!response.ok) {
-      throw new RemoteRequestError(apiErrorMessage(body, response.status, provider.apiKey), response.status, isTransientHttpStatus(response.status))
+      throw new RemoteRequestError(apiErrorMessage(body, response.status, provider.apiKey), response.status, isTransientHttpStatus(response.status),
+        requestBody !== undefined && unacceptedParameters(response, body))
     }
     return { body, status: response.status }
   }
@@ -875,6 +1021,7 @@ class CreativeCanvasVideoService {
     job.status = 'error'
     job.phase = 'failed'
     job.error = redactSecret(message).slice(0, 500)
+    recordModelFailure(job, job.error)
     job.updatedAt = new Date(this.now()).toISOString()
     delete job.nextPollAt
     await this.writeJob(job)
@@ -1046,8 +1193,8 @@ export async function registerCreativeCanvasVideoIpc (
   ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.list, async () => {
     return await service.list()
   })
-  ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.retry, async (_event, rawJobId) => {
-    return await service.retry(rawJobId)
+  ipcMain.handle(CREATIVE_CANVAS_VIDEO_CHANNELS.retry, async (_event, rawJobId, repair) => {
+    return await service.retry(rawJobId, repair)
   })
 
   await service.resumeQueuedJobs()
@@ -1284,10 +1431,12 @@ function validateModelOptions (
 function resolveVideoProvider (
   providers: AIProvidersConfig,
   providerId: string,
-  model: string
+  model: string,
+  operation: 'submit' | 'existing' = 'submit'
 ): ResolvedVideoProvider {
-  const provider = providers.providers.find(item => item.id === providerId)
-  if (!provider) throw new Error('The selected video provider is not configured.')
+  const candidates = operation === 'existing' ? providers.providers : enabledGenerationProviders(providers)
+  const provider = candidates.find(item => item.id === providerId)
+  if (!provider) throw new Error('The selected video provider is not configured or is disabled.')
   const adapter = resolveVideoGenerationAdapter(provider.videoAdapter, provider.baseUrl)
   if (!adapter) throw new Error('The selected provider is not a configured Ark/Seedance provider. Select a video protocol in provider settings.')
   const baseUrl = adapter === 'ark'
@@ -1498,6 +1647,8 @@ function parseStoredJob (value: unknown): StoredCreativeCanvasVideoJob | null {
   if (typeof nextPollAt === 'string') job.nextPollAt = nextPollAt
   if (typeof submissionStartedAt === 'string') job.submissionStartedAt = submissionStartedAt
   if (typeof error === 'string') job.error = error
+  if (phase !== 'accepted') job.autoRepair = safeVideoCorrection(job, value.autoRepair)?.field
+  if (job.autoRepair && typeof value.repairDigest === 'string' && /^[a-f0-9]{64}$/.test(value.repairDigest)) job.repairDigest = value.repairDigest
   if (typeof remoteVideoUrl === 'string') job.remoteVideoUrl = remoteVideoUrl
   if (job.status === 'success' && job.outputFile) {
     job.src = buildCreativeCanvasVideoAssetUrl(job.id)
@@ -1519,7 +1670,8 @@ function parseStoredReferenceVideoSources (value: unknown): StoredReferenceVideo
   return references
 }
 
-function toPublicJob (job: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob {
+function toPublicJob (stored: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob {
+  const job = effectiveVideoJob(stored)
   const { prompt, duration, ratio, resolution, seed, generateAudio, referenceTaskType } = job
   const result: CreativeCanvasVideoJob = {
     id: job.id,
@@ -1530,7 +1682,7 @@ function toPublicJob (job: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob
     generation: {
       prompt,
       settings: {
-        mode: videoInputMode(job, job.sources), duration: duration ?? (job.adapter === 'openai-compatible' ? OPENAI_VIDEO_DURATIONS[0] : 5),
+        mode: videoInputMode(job, job.sources), duration: duration ?? defaultVideoDuration(job),
         ...(ratio !== undefined ? { ratio } : {}),
         ...(resolution !== undefined ? { resolution } : {}),
         ...(seed !== undefined ? { seed } : {}),
@@ -1546,6 +1698,9 @@ function toPublicJob (job: StoredCreativeCanvasVideoJob): CreativeCanvasVideoJob
   if (job.status === 'success') result.src = job.src ?? buildCreativeCanvasVideoAssetUrl(job.id)
   if (job.outputMime) result.mime = job.outputMime
   if (job.error) result.error = job.error
+  if (job.autoRepair) result.autoRepair = job.autoRepair
+  const repair = videoRepair(job)
+  if (repair) result.repair = repair.field
   return result
 }
 
@@ -1670,7 +1825,12 @@ function apiErrorMessage (body: unknown, status: number, apiKey: string): string
       message = body.fail_reason
     }
   }
+  const param = recordValue(recordValue(body, 'error'), 'param')
+  if (typeof param === 'string' && /^(?:duration|seconds|resolution|ratio|aspect_ratio|seed|generate_audio)$/i.test(param)) {
+    message = `${param}: ${message}`
+  }
   if (!message) message = `HTTP ${status}`
+  else if (status >= 400) message = `HTTP ${status}: ${message}`
   return redactSecret(message, apiKey).slice(0, 300)
 }
 

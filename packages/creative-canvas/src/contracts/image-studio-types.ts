@@ -8,6 +8,11 @@ export const MAX_STUDIO_INPUT_IMAGES = 4
 export interface StudioMediaTask {
   id: string
   kind: 'video' | 'audio'
+  repair?: import('./creative-canvas-video').CreativeCanvasVideoJob['repair'] | import('./creative-canvas-audio').CreativeCanvasAudioJob['repair']
+  autoRepair?: import('./creative-canvas-video').CreativeCanvasVideoJob['autoRepair'] | import('./creative-canvas-audio').CreativeCanvasAudioJob['autoRepair']
+  canRetry?: boolean
+  remoteId?: string
+  providerId?: string
   title: string
   status: ImageStudioTask['status']
   error?: string
@@ -51,6 +56,8 @@ export interface ImageStudioGenerateRequest {
 /** A persisted library record returned after generation/editing. */
 export interface ImageLibraryEntry {
   id: string
+  /** Provider fields automatically corrected for this successful generation. */
+  autoRepair?: string[]
   createdAt: string
   mode: ImageStudioMode
   providerId: string
@@ -90,6 +97,7 @@ export interface ImageLibraryEntry {
  */
 export interface ImageLibraryItem {
   id: string
+  autoRepair?: string[]
   createdAt: string
   mode: ImageStudioMode
   providerId: string

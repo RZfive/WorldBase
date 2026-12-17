@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useCanvasHost } from '../host-ui'
 
@@ -34,6 +34,10 @@ const { ui: { UiIcon, UiDialogFrame, UiDialogSurface, UiButton, UiNativeSelect, 
 
 const selectedOption = computed(() => {
   return props.modelOptions.find(option => option.value === selectedValue.value) ?? null
+})
+
+watch(() => props.modelOptions, () => {
+  if (!selectedOption.value) selectedValue.value = props.defaultModelValue
 })
 
 async function doOptimize () {

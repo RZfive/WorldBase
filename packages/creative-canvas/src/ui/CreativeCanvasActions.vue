@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AudioLines, ChevronDown, Clapperboard, Copy, Eye, Film, Image, Plus, RefreshCw, SlidersHorizontal, StickyNote, Trash2, Video } from '@lucide/vue'
-import type { CanvasKind, CanvasNode } from '../document'
+import { ChevronDown, Clapperboard, Copy, Eye, Film, Plus, RefreshCw, SlidersHorizontal, Trash2, Video } from '@lucide/vue'
+import CanvasNodeIcon from './CanvasNodeIcon.vue'
+import { NODE_KINDS, type CanvasKind, type CanvasNode } from '../document'
 import { useCanvasHost } from '../host-ui'
 
 const props = defineProps<{
@@ -94,15 +95,6 @@ const COPY: Record<'zh' | 'en', ActionCopy> = {
   }
 }
 
-const NODE_KIND_OPTIONS = [
-  { kind: 'image', icon: Image },
-  { kind: 'video', icon: Video },
-  { kind: 'audio', icon: AudioLines },
-  { kind: 'note', icon: StickyNote },
-  { kind: 'director', icon: Clapperboard },
-  { kind: 'sequence', icon: Film },
-] as const
-
 const { locale } = useI18n()
 const { ui: { UiButton, UiPopover, UiPopoverContent, UiPopoverTrigger } } = useCanvasHost()
 const copy = computed(() => COPY[locale.value.toLowerCase().startsWith('zh') ? 'zh' : 'en'])
@@ -190,18 +182,18 @@ watch(() => props.selected?.id, () => {
           <div class="popover-heading">{{ copy.createTitle }}</div>
           <div class="node-options">
             <UiButton
-              v-for="option in NODE_KIND_OPTIONS"
-              :key="option.kind"
+              v-for="kind in NODE_KINDS"
+              :key="kind"
               variant="ghost"
               size="row"
               type="button"
               class="node-option"
-              @click="addNode(option.kind)"
+              @click="addNode(kind)"
             >
-              <span class="node-option-icon"><component :is="option.icon" :size="16" aria-hidden="true" /></span>
+              <CanvasNodeIcon :kind="kind" />
               <span class="node-option-copy">
-                <span class="node-option-title">{{ kindLabel(option.kind) }}</span>
-                <span class="node-option-description">{{ copy.kindDescriptions[option.kind] }}</span>
+                <span class="node-option-title">{{ kindLabel(kind) }}</span>
+                <span class="node-option-description">{{ copy.kindDescriptions[kind] }}</span>
               </span>
             </UiButton>
           </div>
@@ -385,18 +377,6 @@ watch(() => props.selected?.id, () => {
 .node-option:hover {
   background: var(--ui-field);
   color: var(--ui-ink);
-}
-
-.node-option-icon {
-  display: grid;
-  flex: 0 0 30px;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 9px;
-  background: var(--ui-field);
-  color: var(--ui-accent-ink, #a1adeb);
-  font-size: 16px;
 }
 
 .node-option-copy {

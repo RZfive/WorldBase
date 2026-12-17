@@ -1,10 +1,13 @@
 import { createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import { chooseRepair } from './ai/repair-advisor.js'
+import { clearModelFailure, recordModelFailure } from './ai/model-calibration.js'
+import { ConfirmedRepairs, repairFingerprint, unacceptedParameters } from './creative-canvas-repairs.js'
 import {
-  CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT
+  CREATIVE_CANVAS_AUDIO_CHANNELS, CREATIVE_CANVAS_AUDIO_SCHEME, STUDIO_SPEECH_TEXT_LIMIT, defaultStudioSpeechVoice
 } from '../../src/shared/creative-canvas-audio.js'
-import { generationApiBaseUrl, hasGenerationCapability, isArkAgentPlanBaseUrl, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, generationApiBaseUrl, hasGenerationCapability, isArkAgentPlanBaseUrl, resolveAudioGenerationAdapter } from '../../src/shared/generation-models.js'
 import type { AudioGenerationAdapter, GenerationCapabilities } from '../../src/shared/generation-models.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioGeneration, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 
@@ -66,7 +69,64 @@ export function validateSpeechRequest (raw: unknown, providers: SpeechProvider[]
   }
 }
 
-export async function synthesizeSpeech (request: ReturnType<typeof validateSpeechRequest>, fetcher: typeof fetch = fetch) {
+type SpeechRequest = ReturnType<typeof validateSpeechRequest>
+
+class RetryableSpeechError extends Error {
+  readonly voice?: string
+  readonly rejected: boolean
+  constructor (message: string, voice?: string, rejected = false) {
+    super(message)
+    this.voice = voice
+    this.rejected = rejected
+  }
+}
+
+function speechRejection (request: SpeechRequest, message: string, detail: string, rejected = false) {
+  const reason = detail.replaceAll(request.apiKey, '').replaceAll(request.text, '').replaceAll('_', ' ')
+  if (!/\b(?:voice|speaker)\b|音色|发音人/i.test(reason) ||
+      /unauthorized|forbidden|permission|quota|api[- ]?key|鉴权|权限|余额/i.test(reason) ||
+      !/invalid|unknown|unsupported|unexpected|not (?:supported|allowed|valid|found)|does not (?:exist|support)|mismatch|required|must be|should be|不支持|无效|不存在|不匹配|必填|不能为空|错误/i.test(reason)) {
+    return new Error(message)
+  }
+  const unsupportedField = /(?:unknown|unsupported|unexpected) (?:parameter|field|argument)|不支持.{0,10}参数/i.test(reason)
+  const voice = unsupportedField ? '' : defaultStudioSpeechVoice(request.model, request.adapter)
+  return voice !== request.voice && (voice || unsupportedField)
+    ? new RetryableSpeechError(message, voice, rejected) : new Error(message)
+}
+
+// Inspect a bounded error response locally. Its contents can echo narration or
+// credentials and must never be attached to the queue or sent over IPC.
+async function speechErrorDetail (response: Response) {
+  const reader = response.body?.getReader()
+  if (!reader) return
+  try {
+    const decoder = new TextDecoder()
+    let text = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (value.byteLength > 16_384 || text.length + value.byteLength > 16_384) return
+      text += decoder.decode(value, { stream: true })
+    }
+    text += decoder.decode()
+    const result = JSON.parse(text)
+    const failure = result?.error ?? result
+    if (typeof failure?.param === 'string' && !/^(?:req_params\.)?(?:voice|speaker)(?:_id)?$/i.test(failure.param)) return
+    const detail = typeof failure === 'string' ? failure :
+      [failure?.param, failure?.code, failure?.message, failure?.msg].filter(value => typeof value === 'string').join(' ')
+    return { detail, rejected: unacceptedParameters(response, result) }
+  } catch { return } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
+function speechLogId (response: Response, request: SpeechRequest) {
+  const id = response.headers.get('x-tt-logid')
+  return id && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !id.includes(request.apiKey) && !id.includes(request.text) ? `, logid ${id}` : ''
+}
+
+export async function synthesizeSpeech (request: SpeechRequest, fetcher: typeof fetch = fetch) {
   let response: Response
   const arkAgentPlan = request.adapter === 'ark-agent-plan'
   try {
@@ -96,15 +156,27 @@ export async function synthesizeSpeech (request: ReturnType<typeof validateSpeec
           })
     })
   } catch {
-    throw new Error('Could not reach the speech provider or the request timed out.')
+    throw new RetryableSpeechError('Could not reach the speech provider or the request timed out.')
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined)
     const service = arkAgentPlan ? 'Ark Agent Plan TTS' : request.adapter === 'new-api' ? 'New API speech' : 'Speech'
-    const logId = response.headers.get('x-tt-logid')
-    throw new Error(`${service} generation failed (HTTP ${response.status}${logId ? `, logid ${logId}` : ''}).`)
+    const message = `${service} generation failed (HTTP ${response.status}${speechLogId(response, request)}).`
+    if (response.status === 400 || response.status === 422) {
+      const failure = await speechErrorDetail(response)
+      const detail = failure?.detail ?? ''
+      const diagnosis = speechRejection(request, message, detail, failure?.rejected)
+      if (diagnosis instanceof RetryableSpeechError && diagnosis.rejected && diagnosis.voice && request.voice &&
+        /unsupported|not supported|不支持/i.test(detail) && !/\bvalue\b|取值|必填|required/i.test(detail)) {
+        const choice = await chooseRepair(detail, ['omitVoice', 'defaultVoice'])
+        if (choice === 'omitVoice') throw new RetryableSpeechError(message, '', true)
+      }
+      throw diagnosis
+    }
+    await response.body?.cancel().catch(() => undefined)
+    if ([408, 425, 429].includes(response.status) || response.status >= 500) throw new RetryableSpeechError(message)
+    throw new Error(message)
   }
-  if (arkAgentPlan) return await readArkAgentPlanAudio(response, request.apiKey)
+  if (arkAgentPlan) return await readArkAgentPlanAudio(response, request)
   if (!response.body) throw new Error('The speech provider returned an empty response.')
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -128,7 +200,7 @@ export async function synthesizeSpeech (request: ReturnType<typeof validateSpeec
   return audio
 }
 
-async function readArkAgentPlanAudio (response: Response, apiKey: string): Promise<Buffer> {
+async function readArkAgentPlanAudio (response: Response, request: SpeechRequest): Promise<Buffer> {
   if (!response.body) throw new Error('Ark Agent Plan TTS returned an empty response.')
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
@@ -145,10 +217,11 @@ async function readArkAgentPlanAudio (response: Response, apiKey: string): Promi
       const code = Number(result.code)
       if (code !== 0 && code !== 20_000_000) {
         const rawDetail = typeof result.message === 'string' ? result.message : typeof result.msg === 'string' ? result.msg : ''
-        const detail = rawDetail.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240).replaceAll(apiKey, '[redacted]')
+        const detail = rawDetail.replaceAll(request.apiKey, '[redacted]').replaceAll(request.text, '[redacted]')
+          .replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
         const hint = code === 55_000_000 && !detail ? ': confirm TTS is enabled and the speaker ID exists, is active, and is authorized for seed-tts-2.0' : ''
-        const logId = response.headers.get('x-tt-logid')
-        throw new Error(`Ark Agent Plan TTS failed (code ${Number.isFinite(code) ? code : 'unknown'}${detail ? `: ${detail}` : hint}${logId ? `, logid ${logId}` : ''}).`)
+        const message = `Ark Agent Plan TTS failed (code ${Number.isFinite(code) ? code : 'unknown'}${detail ? `: ${detail}` : hint}${speechLogId(response, request)}).`
+        throw speechRejection(request, message, detail)
       }
       if (typeof result.data === 'string' && result.data) {
         if (!/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new Error('Ark Agent Plan TTS returned invalid audio data.')
@@ -217,24 +290,30 @@ function takeJsonObjects (text: string): { objects: string[]; rest: string } {
   return { objects, rest: start < 0 ? text.slice(consumed) : text.slice(start) }
 }
 
-function audioAsset (id: string, title: string, generation?: CreativeCanvasAudioGeneration, folder?: string): CreativeCanvasAudioAsset {
-  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}`, ...(generation ? { generation } : {}), ...(folder ? { folder } : {}) }
+function audioAsset (id: string, title: string, generation?: CreativeCanvasAudioGeneration, folder?: string, autoRepair?: 'voice'): CreativeCanvasAudioAsset {
+  return { id, title, src: `${CREATIVE_CANVAS_AUDIO_SCHEME}://asset/${id}`, ...(generation ? { generation } : {}), ...(folder ? { folder } : {}), ...(autoRepair ? { autoRepair } : {}) }
 }
 
 export function createStudioAudioService (folder: string, providers: () => SpeechProvider[], fetcher: typeof fetch = fetch) {
   const runningIds = new Set<string>()
   const jobs = new Map<string, CreativeCanvasAudioJob>()
+  const repairs = new ConfirmedRepairs(folder)
+  // A job's retry material dies with its queue entry. Never retain the resolved API key.
+  const retries = new WeakMap<CreativeCanvasAudioJob, {
+    input: CreativeCanvasAudioRequest; endpoint: string; adapter: AudioGenerationAdapter; voice?: string
+  }>()
   const mp3 = (id: string) => path.join(folder, `${id}.mp3`)
   const info = (id: string) => path.join(folder, `${id}.json`)
 
   async function readAsset (id: string) {
-    const metadata = await fs.readFile(info(id), 'utf8').then(value => JSON.parse(value) as Partial<CreativeCanvasAudioRequest> | null).catch(() => null)
+    const metadata = await fs.readFile(info(id), 'utf8').then(value => JSON.parse(value) as Partial<CreativeCanvasAudioRequest & { autoRepair: 'voice' }> | null).catch(() => null)
     if (metadata) {
       const { title, providerId, model, text, voice, folder } = metadata
       if (typeof title === 'string' && typeof providerId === 'string' && providerId && typeof model === 'string' && model &&
           typeof text === 'string' && text.trim() && text.length <= STUDIO_SPEECH_TEXT_LIMIT &&
           typeof voice === 'string' && voice.length <= 128 && !/[\u0000-\u001f\u007f]/.test(voice)) {
-        return audioAsset(id, title.slice(0, 160), { providerId, model, text, voice }, typeof folder === 'string' ? folder : undefined)
+        return audioAsset(id, title.slice(0, 160), { providerId, model, text, voice }, typeof folder === 'string' ? folder : undefined,
+          metadata.autoRepair === 'voice' ? 'voice' : undefined)
       }
     }
     const title = await fs.readFile(path.join(folder, `${id}.title`), 'utf8').then(value => value.slice(0, 160), () => '')
@@ -242,8 +321,21 @@ export function createStudioAudioService (folder: string, providers: () => Speec
   }
 
   return {
-    async generate (raw: unknown) {
+    async retry (rawId: unknown, repair?: unknown) {
+      const job = typeof rawId === 'string' && jobs.get(rawId)
+      const saved = job && job.status === 'error' && retries.get(job)
+      if (!saved) throw new Error('This speech job is not available for retry.')
+      if (repair !== undefined && (repair !== 'voice' || saved.voice === undefined)) {
+        throw new Error('This repair does not match the failed speech job.')
+      }
+      const input = repair === 'voice' ? { ...saved.input, voice: saved.voice } : saved.input
+      return this.generate(input, saved)
+    },
+    async generate (raw: unknown, previous?: { endpoint: string; adapter: AudioGenerationAdapter }) {
       const request = validateSpeechRequest(raw, providers())
+      if (previous && (previous.endpoint !== request.url.href || previous.adapter !== request.adapter)) {
+        throw new Error('The speech provider URL or protocol changed. Review the new settings before submitting.')
+      }
       const id = request.id
       if (runningIds.has(id)) throw new Error('Speech generation is already in progress.')
       if (runningIds.size >= MAX_RUNNING) throw new Error('Too many speech jobs. Wait for one to finish.')
@@ -262,19 +354,58 @@ export function createStudioAudioService (folder: string, providers: () => Speec
           const asset = await readAsset(id)
           job.title = asset.title
           job.status = 'success'
+          if (asset.autoRepair) job.autoRepair = asset.autoRepair
           return asset
         }
-        const audio = await synthesizeSpeech(request, fetcher)
+        const scope = [request.providerId, request.url.href, request.adapter, request.model, 'speech', request.apiKey]
+        const original = request.voice
+        const key = (voice: string) => repairFingerprint(scope, 'voice', original, voice)
+        if (!previous) {
+          for (const candidate of new Set([defaultStudioSpeechVoice(request.model, request.adapter), ''])) {
+            if (candidate === original || !await repairs.has(key(candidate))) continue
+            request.voice = candidate
+            job.autoRepair = 'voice'
+            break
+          }
+        }
+        let audio: Buffer
+        try {
+          audio = await synthesizeSpeech(request, fetcher)
+        } catch (error) {
+          if (previous || !(error instanceof RetryableSpeechError) || !error.rejected) throw error
+          if (job.autoRepair) {
+            await repairs.set(key(request.voice), false)
+            throw error
+          }
+          if (error.voice === undefined) throw error
+          // Only a rejected validation request can be corrected. A 2xx
+          // stream, network error or ambiguous result is never replayed.
+          const current = validateSpeechRequest(request, providers())
+          if (current.url.href !== request.url.href || current.adapter !== request.adapter || current.apiKey !== request.apiKey) throw error
+          request.voice = error.voice
+          job.autoRepair = 'voice'
+          audio = await synthesizeSpeech(request, fetcher)
+        }
         const { title, providerId, model, text, voice, folder: projectFolder } = request
         const generation = { providerId, model, text, voice }
         await fs.writeFile(temporary, audio, { mode: 0o600 })
-        await fs.writeFile(info(id), JSON.stringify({ title, folder: projectFolder, ...generation }), { mode: 0o600 })
+        await fs.writeFile(info(id), JSON.stringify({ title, folder: projectFolder, ...generation, autoRepair: job.autoRepair }), { mode: 0o600 })
         await fs.rename(temporary, mp3(id))
+        clearModelFailure(request)
+        if (job.autoRepair) await repairs.set(key(voice), true)
         job.status = 'success'
-        return audioAsset(id, title, generation, projectFolder)
+        return audioAsset(id, title, generation, projectFolder, job.autoRepair)
       } catch (error) {
         job.status = 'error'
+        job.providerId = request.providerId
         job.error = error instanceof Error ? error.message : 'Speech generation failed.'
+        recordModelFailure(request, job.error)
+        if (error instanceof RetryableSpeechError) {
+          const { providerId, model, text, voice, title, folder, adapter, url } = request
+          retries.set(job, { input: { id, providerId, model, text, voice, title, folder }, endpoint: url.href, adapter, voice: error.voice })
+          job.canRetry = true
+          if (error.voice !== undefined) job.repair = 'voice'
+        }
         throw error
       } finally {
         await fs.rm(temporary, { force: true }).catch(() => undefined)
@@ -326,10 +457,11 @@ export async function registerCreativeCanvasAudio () {
   const { app, ipcMain, protocol } = await import('electron')
   const { mainState } = await import('./state.js')
   const service = createStudioAudioService(path.join(app.getPath('userData'), 'creative-canvas-audio'), () =>
-    mainState.settingsStore?.getProviders().providers ?? [])
+    enabledGenerationProviders(mainState.settingsStore?.getProviders()))
   const generate = (request: unknown) => service.generate(request)
   mainState.generateCreativeCanvasAudio = generate
   ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.generate, (_event, request: unknown) => generate(request))
+  ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.retry, (_event, id: unknown, repair: unknown) => service.retry(id, repair))
   ipcMain.handle(CREATIVE_CANVAS_AUDIO_CHANNELS.list, () => service.list())
   protocol.handle(CREATIVE_CANVAS_AUDIO_SCHEME, request => service.serve(request))
 }

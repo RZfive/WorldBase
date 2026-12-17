@@ -1424,7 +1424,8 @@ interface ElectronAPI {
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
-  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasVideo: (id: string, repair?: CreativeCanvasVideoJob['repair']) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasAudio: (id: string, repair?: import('./shared/creative-canvas-audio.js').CreativeCanvasAudioJob['repair']) => Promise<import('./shared/creative-canvas-audio.js').CreativeCanvasAudioAsset>
   generateCreativeCanvasAudio: (request: import('./shared/creative-canvas-audio.js').CreativeCanvasAudioRequest) => Promise<import('./shared/creative-canvas-audio.js').CreativeCanvasAudioAsset>
   listCreativeCanvasAudio: () => Promise<import('./shared/creative-canvas-audio.js').CreativeCanvasAudioLibrary>
   queryImageLibrary: (opts: ImageLibraryQuery) => Promise<ImageLibraryPage>

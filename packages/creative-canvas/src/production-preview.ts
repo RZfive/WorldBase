@@ -10,6 +10,7 @@ interface ShotPreview {
 
 export interface DraftPreview {
   kind: 'draft'
+  mediaKind: 'image' | 'video' | 'audio'
   title: string
   status: CanvasNodeStatus | 'draft'
   prompt: string
@@ -66,11 +67,18 @@ export function productionPreviews (nodes: CanvasNode[], edges: CanvasEdge[]) {
   // A poster is a visual aid only. Giving the video node an image src would
   // incorrectly enable playback, count it as complete and allow it in a cut.
   for (const node of nodes) {
-    if (node.kind !== 'video' || node.src) continue
+    if (node.src) continue
+    if ((node.kind === 'image' || node.kind === 'audio') && node.prompt?.trim()) {
+      drafts.set(node.id, {
+        kind: 'draft', mediaKind: node.kind, title: node.title, prompt: node.prompt.trim(), firstFrame: false,
+        status: node.status && node.status !== 'success' ? node.status : 'draft',
+      })
+    }
+    if (node.kind !== 'video') continue
     const source = node.sourceId ? byId.get(node.sourceId) : undefined
     const first = firstFrames.get(node.id) ?? (source?.kind === 'image' && source.src ? source : undefined)
     drafts.set(node.id, {
-      kind: 'draft', title: node.title, prompt: node.prompt?.trim() ?? '',
+      kind: 'draft', mediaKind: 'video', title: node.title, prompt: node.prompt?.trim() ?? '',
       status: node.status && node.status !== 'success' ? node.status : 'draft',
       duration: node.video?.duration, motion: node.video?.motion,
       media: first ?? references.get(node.id), firstFrame: !!first,

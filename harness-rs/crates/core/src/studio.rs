@@ -123,6 +123,7 @@ impl StudioService {
                 metadata.insert("width".into(), thumbnail.width.into());
                 metadata.insert("height".into(), thumbnail.height.into());
             }
+            img.apply_library_metadata(&mut meta);
             let entry_rec = ImageEntry {
                 id: id.clone(),
                 prompt: params.prompt.clone(),
@@ -544,6 +545,7 @@ mod tests {
             models: vec![worldbase_protocol::types::ModelInfo {
                 id: "text-model".into(),
                 context_window_k: 0,
+                context_window_tokens: None,
                 input_price: 0.0,
                 output_price: 0.0,
                 cache_read_price: 0.0,

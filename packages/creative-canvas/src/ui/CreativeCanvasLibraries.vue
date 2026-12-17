@@ -14,6 +14,7 @@ import { vPoster } from './shot-poster'
 
 const props = defineProps<{ projects: ProjectSummary[]; active: boolean }>()
 const emit = defineEmits<{
+  guide: []
   action: [action: StudioAction]
   open: [id: string, destination?: 'board' | 'cut']
   quick: [kind: 'image' | 'video' | 'audio']
@@ -147,8 +148,9 @@ const failed = ref<Record<string, string>>({})
           <img :src="starters[0].image" alt="" draggable="false" fetchpriority="high">
           <div class="launch-content">
             <h1>{{ say('开始创作', 'Start creating') }}</h1>
-            <p v-if="!projects.length">{{ say('给 AI 一个想法，让它帮你拆镜、布景。已有素材可以直接剪辑。', 'Plan shots with AI or bring your own footage straight into the editor.') }}</p>
+            <p v-if="!projects.length">{{ say('从一句想法开始，跟着 AI 设计镜头、生成素材、剪辑并导出短片。', 'Turn an idea into a short film with AI, from the first frame to the final edit.') }}</p>
             <div class="launch-actions">
+              <UiButton variant="custom" data-start="guide" @click="emit('guide')"><Sparkles />{{ say('AI 带做短片', 'Create with AI') }}</UiButton>
               <UiButton v-for="mode in startModes" :key="mode.id" variant="custom" :data-start="mode.id" @click="launch({ kind: mode.id })">
                 <component :is="mode.icon" />{{ mode.title }}
               </UiButton>
@@ -276,7 +278,7 @@ const failed = ref<Record<string, string>>({})
   .has-projects .quick-launch { padding-block: 4px; }
   .has-projects .project-toolbar { padding-block: 22px 14px; }
 }
-.launch-actions { display: flex; align-items: center; gap: 10px; }
+.launch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .launch-actions button, .featured-sample, .starter-overlay { display: flex; align-items: center; justify-content: center; gap: 8px; height: 39px; padding: 0 clamp(12px, 1.4cqw, 22px); border-radius: 9px; color: #fff; font-size: 13px; font-weight: 550; background: #ffffff17; box-shadow: inset 0 0 0 1px #fff3; backdrop-filter: blur(12px); white-space: nowrap; transition: background .15s, transform .15s; }
 .launch-actions button:first-child { color: #151723; background: #fff; font-weight: 650; }
 .launch-actions button:not(:first-child):hover, .featured-sample:hover { background: #ffffff32; }
@@ -384,7 +386,8 @@ const failed = ref<Record<string, string>>({})
 }
 @container library (max-width: 700px) {
   .launch-content p { display: none; }
-  .launch-art { height: 208px; }
+  .launch-art { height: 230px; }
+  .launch-actions [data-start=guide] { grid-column: 1 / -1; }
   .launch-actions { display: grid; grid-template-columns: repeat(2,auto); }
   .launch-content h1 { margin-bottom: 13px; font-size: 24px; }
   .launch-actions button { height: 35px; }
@@ -411,6 +414,9 @@ const failed = ref<Record<string, string>>({})
   .project-meta { gap: 4px; font-size: 11px; flex-wrap: wrap; }
   .rows .project-open { grid-template-columns: 60px minmax(0,1fr); gap: 10px; padding-right: 102px; }
   .rows .project-meta { display: none; }
+}
+@container library (max-width: 425px) {
+  .featured-sample { top: 15px; right: 12px; bottom: auto; height: 28px; font-size: 11px; padding-inline: 7px; }
 }
 @container library (max-width: 475px) {
   .project-list:not(.rows) { grid-template-columns: 1fr; }

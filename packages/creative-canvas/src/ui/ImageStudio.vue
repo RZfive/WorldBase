@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, provide, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MAX_STUDIO_INPUT_IMAGES as MAX_INPUT_IMAGES } from '../contracts/image-studio-types'
 import type {
@@ -19,6 +19,9 @@ import type { CanvasProvidersConfig as ProvidersConfig } from '../host-ui'
 import type { AssetBrowserPosition } from '../media-library'
 import ImageLibraryPanel from './ImageLibraryPanel.vue'
 import PromptOptimizeDialog from './PromptOptimizeDialog.vue'
+import { batchRetryable, imageRepair, type FailedGeneration, type RecoveryKind } from '../generation-recovery'
+import { recoveryKey } from './studio-recovery'
+import { applyImageCorrections, imageFormOptions } from './studio-auto-repair'
 import StudioTaskQueue from './StudioTaskQueue.vue'
 import StudioTaskDetail from './StudioTaskDetail.vue'
 import CreativeCanvasWorkbench from './CreativeCanvasWorkbench.vue'
@@ -33,9 +36,11 @@ import {
   fileToDataUrl
 } from './image-studio-utils'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const providerDefault = computed(() => locale.value.startsWith('zh') ? '服务商默认' : 'Provider default')
 const props = defineProps<{ workspaceRoot?: string }>()
 const emit = defineEmits<{
+  (event: 'model-settings', providerId?: string): void
   (event: 'active-project', id: string | null): void
   (event: 'remove-project', id: string): void
 }>()
@@ -65,8 +70,8 @@ const sizeMode = ref<'preset' | 'custom'>('preset')
 const selectedSize = ref(RATIO_PRESETS[0]?.defaultSize ?? '1080x1080')
 const customWidth = ref(1024)
 const customHeight = ref(1024)
-const quality = ref<ImageStudioImageQuality>('high')
-const outputFormat = ref<ImageStudioOutputFormat>('png')
+const quality = ref<ImageStudioImageQuality | undefined>('high')
+const outputFormat = ref<ImageStudioOutputFormat | undefined>('png')
 const count = ref(1)
 const inputImages = ref<string[]>([])
 
@@ -127,7 +132,8 @@ const currentRatio = computed(() => RATIO_PRESETS.find(r => r.label === aspectRa
 const textModelOptions = computed(() => buildTextModelOptions(providersConfig.value))
 const defaultTextModelValue = computed(() => textModelOptions.value[0]?.value ?? '')
 
-const dismissedMediaTasks = ref(new Set<string>())
+const dismissedTasksKey = 'worldbase.creative-canvas.dismissed-tasks.v1'
+const dismissedTasks = ref(readDismissedTasks())
 const folderNames = computed(() => folders.value.map(f => f.name))
 const activeTaskDetail = computed(() => tasks.value.find(t => t.id === activeTaskId.value) ?? null)
 
@@ -138,6 +144,7 @@ function entryToLibraryItem (entry: ImageLibraryEntry): ImageLibraryItem {
   const imageUrl = (variant: 'thumb' | 'full') => `studio-img://i/${encodeURIComponent(entry.id)}/${variant}`
   return {
     id: entry.id,
+    autoRepair: entry.autoRepair,
     createdAt: entry.createdAt,
     mode: entry.mode,
     providerId: entry.providerId,
@@ -195,9 +202,7 @@ function ensureValidSelection () {
   }
 }
 
-watch(mode, () => {
-  ensureValidSelection()
-})
+watch(modelOptions, ensureValidSelection, { flush: 'sync' })
 
 watch(aspectRatio, () => {
   if (!currentRatio.value.sizes.includes(selectedSize.value)) {
@@ -205,11 +210,13 @@ watch(aspectRatio, () => {
   }
 })
 
+let providerRevision = 0
 async function loadProviders () {
   if (!api.getProviders) return
+  const revision = ++providerRevision
   try {
-    providersConfig.value = await api.getProviders()
-    ensureValidSelection()
+    const config = await api.getProviders()
+    if (revision === providerRevision) providersConfig.value = config
   } catch {
     // ignore — empty model list will show the empty state
   }
@@ -281,6 +288,7 @@ async function executeTask (task: ImageStudioTask) {
     const payload = JSON.parse(JSON.stringify(task.request)) as ImageStudioGenerateRequest
     const response = await api.generateStudioImage!(payload)
     if (response.ok) {
+      applyImageCorrections(task.request, payload, response.entries[0])
       task.status = 'success'
       task.entries = response.entries
       prependLibraryEntries(response.entries)
@@ -346,13 +354,22 @@ async function drainAgentTasks () {
 }
 
 function removeTask (id: string) {
-  tasks.value = tasks.value.filter(t => t.id !== id || t.status === 'running')
+  const task = tasks.value.find(item => item.id === id)
+  if (!task || task.status === 'running') return
+  rememberDismissals(['image:' + id])
+  tasks.value = tasks.value.filter(item => item.id !== id)
+  if (activeTaskId.value === id) closeTaskDetail()
   void persistTasks()
 }
 
-function retryTask (id: string) {
+function retryTask (id: string, repair = false) {
   const task = tasks.value.find(t => t.id === id)
-  if (!task || task.status === 'running') return
+  if (!task || task.status !== 'error') return
+  if (repair) {
+    const patch = imageRepair(task.request, task.error)
+    if (!patch) return
+    task.request = { ...task.request, ...patch }
+  }
   task.status = 'queued'
   task.error = undefined
   task.entries = []
@@ -360,9 +377,34 @@ function retryTask (id: string) {
   runScheduler()
 }
 
-function clearFinishedTasks () {
-  tasks.value = tasks.value.filter(t => t.status !== 'success')
-  void persistTasks()
+// The media services keep jobs for the library and node retries. Only dismiss
+// their queue entries. Record image removals before the async checkpoint too,
+// so an interrupted save cannot restore (or run) a removed task on startup.
+function readDismissedTasks (): Set<string> {
+  try {
+    const keys: unknown = JSON.parse(window.localStorage.getItem(dismissedTasksKey) ?? '[]')
+    if (Array.isArray(keys)) return new Set(keys.filter(key => typeof key === 'string' && /^(image|video|audio):.+/.test(key)))
+  } catch { /* keep the queue usable if storage is unavailable */ }
+  return new Set()
+}
+
+function isTaskDismissed (kind: 'image' | StudioMediaTask['kind'], id: string) {
+  return dismissedTasks.value.has(kind + ':' + id)
+}
+
+function rememberDismissals (keys: string[]) {
+  if (!keys.length) return
+  for (const key of readDismissedTasks()) dismissedTasks.value.add(key)
+  for (const key of keys) dismissedTasks.value.add(key)
+  try {
+    window.localStorage.setItem(dismissedTasksKey, JSON.stringify([...dismissedTasks.value]))
+  } catch { /* keep dismissals for this session */ }
+}
+
+function syncDismissals (event: StorageEvent) {
+  if (event.key !== dismissedTasksKey) return
+  for (const key of readDismissedTasks()) dismissedTasks.value.add(key)
+  tasks.value = tasks.value.filter(task => task.status === 'running' || !isTaskDismissed('image', task.id))
 }
 
 function mediaTaskKey (task: StudioMediaTask) {
@@ -370,44 +412,74 @@ function mediaTaskKey (task: StudioMediaTask) {
 }
 
 function visibleMediaTasks (mediaTasks: StudioMediaTask[]) {
-  return mediaTasks.filter(task => !dismissedMediaTasks.value.has(mediaTaskKey(task)))
+  return mediaTasks.filter(task => !isTaskDismissed(task.kind, task.id))
 }
 
 function dismissMediaTask (task: StudioMediaTask) {
-  dismissedMediaTasks.value.add(mediaTaskKey(task))
+  if (task.status === 'success' || task.status === 'error') rememberDismissals([mediaTaskKey(task)])
 }
 
 function clearFinishedQueue (mediaTasks: StudioMediaTask[]) {
-  clearFinishedTasks()
-  for (const task of mediaTasks) if (task.status === 'success') dismissMediaTask(task)
+  rememberDismissals([
+    ...tasks.value.filter(task => task.status === 'success').map(task => 'image:' + task.id),
+    ...mediaTasks.filter(task => task.status === 'success').map(mediaTaskKey),
+  ])
+  tasks.value = tasks.value.filter(task => task.status !== 'success')
+  void persistTasks()
 }
 
-function retryMediaTask (task: StudioMediaTask, retryVideo: (id: string) => Promise<void>) {
-  if (task.kind === 'video' && task.status === 'error') void retryVideo(task.id).then(() => dismissMediaTask(task), () => undefined)
-}
-
-function retryFailedQueue (mediaTasks: StudioMediaTask[], retryVideo: (id: string) => Promise<void>) {
-  retryAllFailedTasks()
-  for (const task of visibleMediaTasks(mediaTasks)) retryMediaTask(task, retryVideo)
-}
-
-/**
- * Retry every errored task in the queue at once. Re-arms them as queued and lets
- * the scheduler pick them up subject to the concurrency cap.
- */
-function retryAllFailedTasks () {
-  let touched = false
+const pendingRetries = ref(new Set<string>())
+const failures = computed(() => {
+  const index = new Map<string, FailedGeneration>()
   for (const task of tasks.value) {
-    if (task.status === 'error') {
-      task.status = 'queued'
-      task.error = undefined
-      task.entries = []
-      touched = true
-    }
+    if (task.status === 'error') index.set('image:' + task.id, { kind: 'image', id: task.id, status: task.status, error: task.error, request: task.request })
   }
-  if (touched) {
-    void persistTasks()
-    runScheduler()
+  for (const task of visibleMediaTasks(canvasWorkbench.value?.mediaTasks ?? [])) {
+    if (task.status === 'error') index.set(mediaTaskKey(task), task)
+  }
+  return index
+})
+
+function lookupFailure (kind: RecoveryKind, id: string) {
+  return failures.value.get(kind + ':' + id)
+}
+
+async function retryFailure (item: FailedGeneration, repair: boolean) {
+  const current = lookupFailure(item.kind, item.id)
+  if (!current || current.error !== item.error) return
+  if (current.kind === 'image') return retryTask(current.id, repair)
+  const key = mediaTaskKey(current)
+  const workbench = canvasWorkbench.value
+  if (!workbench || pendingRetries.value.has(key) || (repair && !current.repair)) return
+  pendingRetries.value.add(key)
+  try {
+    if (current.kind === 'audio') {
+      if (current.canRetry) await workbench.retryAudioTask(current.id, repair)
+    } else {
+      await workbench.retryVideoTask(current.id, repair)
+      // Video retries have new IDs. Speech retries update the original row.
+      dismissMediaTask(current)
+    }
+  } finally {
+    pendingRetries.value.delete(key)
+  }
+}
+
+provide(recoveryKey, {
+  lookup: lookupFailure,
+  pending: (kind, id) => pendingRetries.value.has(kind + ':' + id),
+  retry: retryFailure,
+  languageModel: () => canvasWorkbench.value?.languageModel,
+  openSettings (providerId) {
+    showTaskDropdown.value = false
+    closeTaskDetail()
+    emit('model-settings', providerId)
+  },
+})
+
+function retryFailedQueue () {
+  for (const item of failures.value.values()) {
+    if (batchRetryable(item)) void retryFailure(item, false).catch(() => undefined)
   }
 }
 
@@ -424,7 +496,7 @@ async function persistTasks (): Promise<void> {
   // Coalesce concurrent calls: if a save is already in flight, flag a follow-up
   // and let the in-flight one re-check when it finishes. This avoids N parallel
   // IPC writes when several tasks transition in the same tick.
-  if (persistInFlight) {
+  if (persistInFlight || !tasksLoaded.value) {
     persistPending = true
     return
   }
@@ -433,12 +505,19 @@ async function persistTasks (): Promise<void> {
     do {
       persistPending = false
       const snapshot = tasks.value
-        .filter(t => t.status === 'queued' || t.status === 'error')
-        .map(t => ({ ...t, entries: [] }))
-      await api.saveStudioImageTasks(snapshot)
+        .filter(t => (t.status === 'queued' || t.status === 'error') && !isTaskDismissed('image', t.id))
+        .map(task => {
+          // Electron cannot clone nested Vue proxies. Copy arrays without
+          // serializing large base64 images through a temporary JSON string.
+          const request = { ...task.request }
+          if (request.tags) request.tags = [...request.tags]
+          if (request.inputImages) request.inputImages = [...request.inputImages]
+          return { ...task, request, entries: [] }
+        })
+      try {
+        await api.saveStudioImageTasks(snapshot)
+      } catch { /* still flush any changes made while this save was pending */ }
     } while (persistPending)
-  } catch {
-    // Non-fatal — the queue stays in memory; next change retries the checkpoint.
   } finally {
     persistInFlight = false
   }
@@ -453,7 +532,9 @@ async function loadPersistedTasks () {
     // Drop any whose id already matches a task we already have (e.g. an
     // agent-queued task drained before this resolved) to avoid duplicates.
     const existing = new Set(tasks.value.map(t => t.id))
-    const fresh = persisted.filter(t => !existing.has(t.id))
+    const remaining = persisted.filter(t => !isTaskDismissed('image', t.id))
+    if (remaining.length !== persisted.length) persistPending = true
+    const fresh = remaining.filter(t => !existing.has(t.id))
     if (!fresh.length) return
     // tasks render newest-first; persisted tasks are oldest-first, so prepend in
     // reverse so the oldest ends up at the bottom of the visible list.
@@ -465,8 +546,9 @@ async function loadPersistedTasks () {
 }
 
 function buildRequestFromForm (): ImageStudioGenerateRequest | null {
-  const [providerId, model] = selectedValue.value.split('::')
-  if (!providerId || !model || !finalSize.value) return null
+  const option = modelOptions.value.find(item => item.value === selectedValue.value)
+  if (!option || !finalSize.value) return null
+  const { providerId, model } = option
 
   return {
     providerId,
@@ -502,6 +584,16 @@ function openCanvasImageSettings (target: ImageTarget, node: CanvasNode, inputs:
   const savedModel = `${node.providerId}::${node.model}`
   if (modelOptions.value.some(option => option.value === savedModel)) selectedValue.value = savedModel
   ensureValidSelection()
+  // The canvas links to the library asset by ID. Read its effective settings
+  // when opening the node, never into a form the user is already editing.
+  const saved = node.assetId && libraryEntries.value.find(item => item.id === node.assetId)
+  if (saved && saved.autoRepair?.length && selectedValue.value === savedModel &&
+      saved.providerId === node.providerId && saved.model === node.model) {
+    if (saved.autoRepair.includes('size')) loadImageSize(saved)
+    const options = imageFormOptions(saved)
+    if (saved.autoRepair.includes('quality')) quality.value = options.quality
+    if (saved.autoRepair.includes('output_format')) outputFormat.value = options.outputFormat
+  }
   showImageSettings.value = true
 }
 
@@ -576,6 +668,21 @@ async function handleLoadParams (item: ImageLibraryItem) {
   prompt.value = item.prompt
   negativePrompt.value = item.negativePrompt ?? ''
 
+  loadImageSize(item)
+  const options = imageFormOptions(item)
+  quality.value = options.quality
+  outputFormat.value = options.outputFormat
+  count.value = 1
+
+  if (item.mode === 'edit') {
+    const data = await api.getImageLibraryData?.(item.id)
+    if (data?.sourceDataUrls?.length) {
+      inputImages.value = [...data.sourceDataUrls].slice(0, MAX_INPUT_IMAGES)
+    }
+  }
+}
+
+function loadImageSize (item: ImageLibraryItem) {
   const matchedRatio = item.aspectRatio && RATIO_PRESETS.some(r => r.label === item.aspectRatio)
   if (matchedRatio && item.aspectRatio) {
     aspectRatio.value = item.aspectRatio
@@ -591,16 +698,6 @@ async function handleLoadParams (item: ImageLibraryItem) {
       sizeMode.value = 'custom'
       customWidth.value = w
       customHeight.value = h
-    }
-  }
-  quality.value = item.quality ?? 'high'
-  outputFormat.value = item.outputFormat ?? 'png'
-  count.value = 1
-
-  if (item.mode === 'edit') {
-    const data = await api.getImageLibraryData?.(item.id)
-    if (data?.sourceDataUrls?.length) {
-      inputImages.value = [...data.sourceDataUrls].slice(0, MAX_INPUT_IMAGES)
     }
   }
 }
@@ -743,19 +840,32 @@ onActivated(() => {
 onDeactivated(() => { showTaskDropdown.value = false })
 
 let unsubscribeAgentTasks: (() => void) | null = null
+let unsubscribeProviders: (() => void) | undefined
 let unsubscribeImageLibraryChanged: (() => void) | null = null
 
 onMounted(() => {
+  window.addEventListener('storage', syncDismissals)
+  unsubscribeProviders = api.onProvidersChanged?.(config => {
+    // Ignore an older getProviders response that is still in flight.
+    providerRevision++
+    providersConfig.value = config
+  })
   refreshStudio()
   // Live drain when the agent queues tasks while the studio is already open.
   unsubscribeAgentTasks = api.onStudioImageTasksAdded?.(() => { void drainAgentTasks() }) ?? null
   unsubscribeImageLibraryChanged = api.onImageLibraryChanged?.(() => { void handleLibraryRefresh() }) ?? null
   // Restore any failed/queued tasks left over from the last session so the user
   // can retry or dismiss them.
-  void loadPersistedTasks().finally(() => { tasksLoaded.value = true })
+  void loadPersistedTasks().finally(() => {
+    tasksLoaded.value = true
+    if (persistPending) void persistTasks()
+  })
 })
 
 onUnmounted(() => {
+  window.removeEventListener('storage', syncDismissals)
+  providerRevision++
+  unsubscribeProviders?.()
   unsubscribeAgentTasks?.()
   unsubscribeAgentTasks = null
   unsubscribeImageLibraryChanged?.()
@@ -766,12 +876,13 @@ onUnmounted(() => {
 <template>
   <div class="studio">
     <CreativeCanvasWorkbench ref="canvasWorkbench" :providers="providersConfig" :tasks="tasks" :tasks-loaded="tasksLoaded" :image-settings-open="showImageSettings" :queue-open="showTaskDropdown" :workspace-root="props.workspaceRoot"
+      :is-task-dismissed="isTaskDismissed"
       @active-project="emit('active-project', $event)" @remove-project="emit('remove-project', $event)"
       @image-settings="openCanvasImageSettings" @retry-image="retryTask" @close-image-settings="showImageSettings = false"
       @queue-image="(target, request) => enqueueTask(request, { canvas: target, createdByAgent: true })" @queue-quick-image="enqueueTask($event)">
       <template #workspace-tools><slot name="workspace-tools" /></template>
       <template #workspace><slot name="workspace" /></template>
-      <template #queue="{ mediaTasks, retryVideo }">
+      <template #queue="{ mediaTasks }">
         <StudioTaskQueue
           v-model:open="showTaskDropdown"
           :tasks="tasks"
@@ -780,10 +891,8 @@ onUnmounted(() => {
           @send="sendQueueResult"
           @open="openTaskDetail"
           @remove="removeTask"
-          @retry="retryTask"
           @dismiss-media="dismissMediaTask"
-          @retry-media="retryMediaTask($event, retryVideo)"
-          @retry-all-failed="retryFailedQueue(mediaTasks, retryVideo)"
+          @retry-all-failed="retryFailedQueue"
           @clear-finished="clearFinishedQueue(mediaTasks)"
         >
           <template #settings>
@@ -938,6 +1047,7 @@ onUnmounted(() => {
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.quality') }}</span>
               <UiNativeSelect as-child><select v-model="quality" class="param-input">
+                <option :value="undefined">{{ providerDefault }}</option>
                 <option v-for="option in QUALITY_OPTIONS" :key="option" :value="option">{{ $t(`studioUi.quality_${option}`) }}</option>
               </select></UiNativeSelect>
             </label>
@@ -945,6 +1055,7 @@ onUnmounted(() => {
             <label class="param-field">
               <span class="param-label">{{ $t('studioUi.outputFormat') }}</span>
               <UiNativeSelect as-child><select v-model="outputFormat" class="param-input">
+                <option :value="undefined">{{ providerDefault }}</option>
                 <option v-for="option in OUTPUT_FORMAT_OPTIONS" :key="option" :value="option">{{ option.toUpperCase() }}</option>
               </select></UiNativeSelect>
             </label>
@@ -969,7 +1080,6 @@ onUnmounted(() => {
       @close="closeTaskDetail"
       @save-to-file="handleSaveToFile"
       @use-as-input="(entry) => { handleUseAsInput(entry); closeTaskDetail() }"
-      @retry="retryTask"
     />
 
     <!-- Prompt Optimization Dialog -->

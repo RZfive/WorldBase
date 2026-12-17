@@ -2,7 +2,7 @@ import type { CanvasTextRequest, CanvasTextResult } from './contracts/creative-c
 import { inject } from 'vue'
 import type { Component, InjectionKey } from 'vue'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from './contracts/creative-canvas-agent'
-import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from './contracts/creative-canvas-audio'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from './contracts/creative-canvas-video'
 import type { GenerationProvider } from './contracts/generation-models'
 import type { ImageLibraryData, ImageLibraryFolderCard, ImageLibraryPage, ImageLibraryQuery, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from './contracts/image-studio-types'
@@ -25,13 +25,15 @@ type ExportResult = FileOperationResult & { count?: number; failed?: number; err
 
 export interface CanvasServices {
   getProviders: () => Promise<CanvasProvidersConfig>
+  onProvidersChanged: (callback: (config: CanvasProvidersConfig) => void) => () => void
   requestCanvasText: (request: CanvasTextRequest) => Promise<CanvasTextResult>
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
   generateStudioImage: (request: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
-  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasVideo: (id: string, repair?: CreativeCanvasVideoJob['repair']) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasAudio: (id: string, repair?: CreativeCanvasAudioJob['repair']) => Promise<CreativeCanvasAudioAsset>
   generateCreativeCanvasAudio: (request: CreativeCanvasAudioRequest) => Promise<CreativeCanvasAudioAsset>
   listCreativeCanvasAudio: () => Promise<CreativeCanvasAudioLibrary>
   saveImageToFile: (dataUrl: string, defaultName?: string) => Promise<FileOperationResult>

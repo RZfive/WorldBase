@@ -38,7 +38,7 @@ import { CANVAS_TEXT_CHANNEL } from '@worldbase/creative-canvas/contracts/creati
 import { CANVAS_AGENT_CHANNELS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { CREATIVE_CANVAS_AUDIO_CHANNELS } from '../src/shared/creative-canvas-audio.js'
-import type { CreativeCanvasAudioAsset, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
+import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAudioLibrary, CreativeCanvasAudioRequest } from '../src/shared/creative-canvas-audio.js'
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, FolderWorkspaceBinding, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
@@ -740,7 +740,8 @@ export interface ElectronAPI {
   generateStudioImage: (req: ImageStudioGenerateRequest) => Promise<ImageStudioGenerateResponse>
   submitCreativeCanvasVideo: (request: CreativeCanvasVideoRequest) => Promise<CreativeCanvasVideoJob>
   listCreativeCanvasVideos: () => Promise<CreativeCanvasVideoJob[]>
-  retryCreativeCanvasVideo: (id: string) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasVideo: (id: string, repair?: CreativeCanvasVideoJob['repair']) => Promise<CreativeCanvasVideoJob>
+  retryCreativeCanvasAudio: (id: string, repair?: CreativeCanvasAudioJob['repair']) => Promise<CreativeCanvasAudioAsset>
   generateCreativeCanvasAudio: (request: CreativeCanvasAudioRequest) => Promise<CreativeCanvasAudioAsset>
   listCreativeCanvasAudio: () => Promise<CreativeCanvasAudioLibrary>
   queryImageLibrary: (opts: ImageLibraryQuery) => Promise<ImageLibraryPage>
@@ -1179,7 +1180,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   generateStudioImage: (req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> => ipcRenderer.invoke('image:generate', req),
   submitCreativeCanvasVideo: (request) => ipcRenderer.invoke('creative-canvas:video:submit', request),
   listCreativeCanvasVideos: () => ipcRenderer.invoke('creative-canvas:video:list'),
-  retryCreativeCanvasVideo: (id) => ipcRenderer.invoke('creative-canvas:video:retry', id),
+  retryCreativeCanvasVideo: (id, repair) => ipcRenderer.invoke('creative-canvas:video:retry', id, repair),
+  retryCreativeCanvasAudio: (id, repair) => ipcRenderer.invoke(CREATIVE_CANVAS_AUDIO_CHANNELS.retry, id, repair),
   generateCreativeCanvasAudio: (request) => ipcRenderer.invoke(CREATIVE_CANVAS_AUDIO_CHANNELS.generate, request),
   listCreativeCanvasAudio: () => ipcRenderer.invoke(CREATIVE_CANVAS_AUDIO_CHANNELS.list),
   queryImageLibrary: (opts: ImageLibraryQuery): Promise<ImageLibraryPage> => ipcRenderer.invoke('image:library:query', opts),

@@ -95,3 +95,16 @@ test('draft cards show shot direction and available art without giving a draft a
   clip.src = 'creative-video://v/clip'
   assert.equal(productionPreviews([image, clip], edges).drafts.size, 0)
 })
+
+test('image and narration drafts display their prompts until media arrives', () => {
+  const frame = node('image', 'frame', { prompt: '  A boat in fog.  ' })
+  const voice = node('audio', 'voice', { prompt: 'The tide turns.', status: 'queued' })
+  const input = [frame, voice, node('image', 'empty')]
+  const { drafts } = productionPreviews(input, [])
+  assert.deepEqual([...drafts.values()].map(draft => [draft.mediaKind, draft.status, draft.prompt]), [
+    ['image', 'draft', 'A boat in fog.'], ['audio', 'queued', 'The tide turns.'],
+  ])
+  frame.src = 'blob:frame'
+  voice.src = 'blob:voice'
+  assert.equal(productionPreviews(input, []).drafts.size, 0)
+})

@@ -270,6 +270,20 @@ export function screenToWorld (camera: Camera, x: number, y: number): Point {
   }
 }
 
+// Keep the click inside the new card, even when another card is close by.
+export function nodePositionAt (point: Point, size: MediaSize, occupied: NodeRect[]): Point {
+  const { width, height } = size
+  const center = { x: point.x - width / 2, y: point.y - height / 2 }
+  const offsets = [0, -.5, .5]
+  const candidates = offsets.flatMap(dx => offsets.map(dy => ({
+    x: center.x + dx * width, y: center.y + dy * height,
+  })))
+  const distance = (p: Point) => Math.hypot(p.x - center.x, p.y - center.y)
+  return candidates.sort((a, b) => distance(a) - distance(b)).find(({ x, y }) => !occupied.some(rect =>
+    rect.x < x + width + 20 && rect.x + rect.width + 20 > x &&
+    rect.y < y + height + 20 && rect.y + rect.height + 20 > y)) ?? center
+}
+
 export function zoomCameraAt (
   camera: Camera,
   screenX: number,
@@ -569,6 +583,7 @@ const props = defineProps<{
   edges: CanvasEdge[]
   selectedId: string | null
   selectedIds: string[]
+  nodeMenuOpen?: boolean
   dragToEditor?: (event: PointerEvent | null, drop?: boolean) => boolean
 }>()
 
@@ -588,7 +603,7 @@ const emit = defineEmits<{
   (event: 'redo'): void
   (event: 'open', id: string): void
   (event: 'connect', from: string, to: string): void
-  (event: 'next-node', id: string, world: Point, screen: Point): void
+  (event: 'next-node', id: string | null, world: Point, screen: Point): void
   (event: 'anchor', value: NodeAnchor | null): void
 }>()
 
@@ -597,6 +612,7 @@ const { ui: { UiButton } } = useCanvasHost()
 const isZh = computed(() => locale.value.startsWith('zh'))
 const production = computed(() => productionPreviews(props.nodes, props.edges))
 const shortcutRows = computed(() => [
+  { label: isZh.value ? '原地新建节点' : 'Add node here', keys: isZh.value ? '单击空白处' : 'Click blank space' },
   { label: isZh.value ? '打开选中节点' : 'Open selected node', keys: 'Enter' },
   { label: isZh.value ? '选择 / 平移' : 'Select / Pan', keys: 'V / H' },
   { label: isZh.value ? '临时平移' : 'Temporary pan', keys: isZh.value ? '空格' : 'Space' },
@@ -660,6 +676,7 @@ interface PointerSession {
   startY: number
   moved: boolean
   spacePan: boolean
+  quickCreate?: boolean
   startCameraX: number
   startCameraY: number
 }
@@ -712,7 +729,7 @@ const wire = ref<{ start: Point; end: Point } | null>(null)
 const marquee = ref<{ left: number; top: number; width: number; height: number } | null>(null)
 const groupFrames = ref<Array<{ id: string; left: number; top: number; width: number; height: number; selected: boolean }>>([])
 let groupHitBoxes: Array<{ id: string; box: WorldRect; members: string[] }> = []
-let portPointer: { id: number; node: string; side: 'in' | 'out'; start: Point } | null = null
+let portPointer: { id: number; node: string; side: 'in' | 'out'; start: Point; down: Point } | null = null
 let anchorKey = ''
 
 let context2d: CanvasRenderingContext2D | null = null
@@ -966,15 +983,25 @@ function focusNode (id: string, panels?: { left?: number; right?: number }): voi
   schedule()
 }
 
-function makeRoomBelowNode (id: string, dialogHeight: number, bottomInset: number): void {
+function makeRoomBelowNode (id: string, dialogHeight: number, bottomInset: number, topInset: number): void {
   const node = props.nodes.find(item => item.id === id)
   if (!node || viewport.width < 2 || viewport.height < 2) return
   const rect = mediaNodeRect(node)
   const bottom = worldToScreen(camera, rect.x + rect.width / 2, rect.y + rect.height)
-  const maxBottom = viewport.height - dialogHeight - bottomInset - 10
-  const targetY = clampNumber(bottom.y, 12, Math.max(12, maxBottom))
-  const targetX = clampNumber(bottom.x, 12, viewport.width - 12)
+  const availableBottom = viewport.height - bottomInset
+  const spaceAbove = Math.min(availableBottom, bottom.y) - rect.height * camera.zoom - topInset
+  const maxBottom = availableBottom - (spaceAbove >= dialogHeight + 10 ? 0 : dialogHeight + 10)
+  const minBottom = Math.min(maxBottom, topInset + rect.height * camera.zoom)
+  const targetY = clampNumber(bottom.y, Math.max(12, minBottom), Math.max(12, maxBottom))
+  const margin = Math.min(viewport.width / 2, 24 + rect.width * camera.zoom / 2)
+  const targetX = clampNumber(bottom.x, margin, viewport.width - margin)
   setCamera({ x: camera.x + targetX - bottom.x, y: camera.y + targetY - bottom.y, zoom: camera.zoom })
+}
+
+function positionForNewNode (point: Point, size: MediaSize) {
+  // A deliberate placement on an empty canvas should not trigger first-load auto-fit.
+  hasFitProject = true
+  return nodePositionAt(point, size, props.nodes.map(mediaNodeRect))
 }
 
 function center (): { x: number; y: number } {
@@ -1617,7 +1644,7 @@ function drawDirectorPlan (
 }
 
 function visibleDraft (node: CanvasNode, width: number, height: number) {
-  if (node.kind !== 'video' || node.src || width < 190 || height < 116 || width * camera.zoom < 96 || height * camera.zoom < 56) return
+  if (node.src || width < 190 || height < 116 || width * camera.zoom < 96 || height * camera.zoom < 56) return
   return production.value.drafts.get(node.id)
 }
 
@@ -1629,7 +1656,8 @@ function drawDraft (
   const pad = 18
   const inner = width - pad * 2
   const detail = draft.status === 'draft' ? (zh ? '草稿' : 'Draft') : statusText(draft.status)
-  const label = !image ? detail : detail + ' · ' + (draft.firstFrame ? (zh ? '首帧' : 'First frame') : (zh ? '参考图' : 'Reference'))
+  const kind = draft.mediaKind === 'image' ? (zh ? '图片' : 'Image') : draft.mediaKind === 'audio' ? (zh ? '配音' : 'Voice') : (zh ? '视频' : 'Video')
+  const label = !image ? kind + ' · ' + detail : detail + ' · ' + (draft.firstFrame ? (zh ? '首帧' : 'First frame') : (zh ? '参考图' : 'Reference'))
   const seconds = draft.duration && draft.duration > 0 ? draft.duration + 's' : ''
   const tone = draft.status === 'draft' ? palette.accent : STATUS_META[draft.status].color
   if (image) {
@@ -2996,7 +3024,7 @@ function pointerOnPort (event: PointerEvent, port: typeof ports.value[number]) {
   const button = event.currentTarget as HTMLButtonElement
   button.setPointerCapture(event.pointerId)
   const start = { x: port.x, y: port.y }
-  portPointer = { id: event.pointerId, node: port.id, side: port.side, start }
+  portPointer = { id: event.pointerId, node: port.id, side: port.side, start, down: portLocation(event) }
   wire.value = { start, end: start }
 }
 
@@ -3016,7 +3044,7 @@ function finishPort (event: PointerEvent) {
   const point = portLocation(event)
   cancelPort()
   if (point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) return
-  const moved = Math.hypot(point.x - pending.start.x, point.y - pending.start.y) >= DRAG_THRESHOLD
+  const moved = Math.hypot(point.x - pending.down.x, point.y - pending.down.y) >= DRAG_THRESHOLD
   const world = screenToWorld(camera, point.x, point.y)
   const padding = 22 / camera.zoom
   const target = moved ? [...props.nodes].reverse().find(node => node.id !== pending.node &&
@@ -3025,7 +3053,8 @@ function finishPort (event: PointerEvent) {
     if (pending.side === 'out') emit('connect', pending.node, target.id)
     else emit('connect', target.id, pending.node)
   } else if (pending.side === 'out' && (!moved || !hitTestNodes(props.nodes, world.x, world.y, mediaNodeRect))) {
-    const position = moved ? world : { x: world.x + 82, y: world.y - 85 }
+    const origin = screenToWorld(camera, pending.start.x, pending.start.y)
+    const position = moved ? world : { x: origin.x + 82, y: origin.y - 85 }
     emit('next-node', pending.node, position, point)
   }
 }
@@ -3051,6 +3080,7 @@ function cancelPointer (pointerId?: number): void {
 
 function onPointerDown (event: PointerEvent, playback?: CanvasNode): void {
   if (!mounted || pointer) return
+  const dismissing = shortcutsOpen.value || props.nodeMenuOpen || selectedEdgeId || props.selectedIds.length
   shortcutsOpen.value = false
   if (event.button !== 0 && event.button !== 1) return
   const canvas = canvasRef.value
@@ -3098,6 +3128,7 @@ function onPointerDown (event: PointerEvent, playback?: CanvasNode): void {
     pointerId: event.pointerId,
     button: event.button,
     mode: node ? 'node' : group ? 'group' : boxSelection ? 'marquee' : 'pan',
+    quickCreate: boxSelection && !dismissing && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey,
     nodeId: node?.id ?? null,
     movingIds,
     initialSelection,
@@ -3174,6 +3205,10 @@ function onPointerUp (event: PointerEvent): void {
   ) {
     emit('dismiss-node-chat')
     if (!session.spacePan && !session.shift && props.selectedId !== null) emit('select', null)
+    if (session.quickCreate) {
+      const { startX: x, startY: y } = session
+      emit('next-node', null, screenToWorld(camera, x, y), { x, y })
+    }
   }
   dragPreview = null
   marquee.value = null
@@ -3441,6 +3476,7 @@ defineExpose({
   fit,
   frameNodes,
   focus: focusNode,
+  positionForNewNode,
   makeRoomBelowNode,
   playVideo,
   stopVideoPlayback,
@@ -3494,7 +3530,7 @@ defineExpose({
     </svg>
     <UiButton v-for="port in ports" :key="`${port.id}:${port.side}`" as-child variant="custom"><button type="button" class="cc-port"
       :class="`cc-port-${port.side}`" :data-node-id="port.id" :style="{ left: `${port.x}px`, top: `${port.y}px` }"
-      :aria-label="port.side === 'out' ? (isZh ? '连接或添加下一个节点' : 'Connect or add node') : (isZh ? '连接输入节点' : 'Connect input')"
+      :aria-label="port.side === 'out' ? (isZh ? '连接或新建节点' : 'Connect or add node') : (isZh ? '连接输入节点' : 'Connect input')"
       :title="port.side === 'out' ? (isZh ? '拖动连线，点击添加节点' : 'Drag to connect or click to add') : (isZh ? '拖动连接输入' : 'Drag to connect input')"
       @pointerdown.stop="pointerOnPort($event, port)" @pointermove.stop="movePort" @pointerup.stop="finishPort"
       @pointercancel="cancelPort" @lostpointercapture="cancelPort" @click.stop="openPortFromKeyboard($event, port)">
@@ -3509,7 +3545,7 @@ defineExpose({
     </button></UiButton>
     <slot name="empty" />
     <div class="cc-dock">
-      <div class="cc-hud" role="group" :aria-label="isZh ? '画布工具' : 'Canvas tools'" @pointerdown.stop @dblclick.stop>
+      <div class="cc-hud" role="group" :aria-label="isZh ? '画布工具' : 'Canvas tools'" @dblclick.stop>
         <UiButton as-child variant="custom"><button type="button" class="cc-hud-button" :aria-pressed="canvasTool === 'select'"
           :aria-label="isZh ? '选择工具' : 'Select tool'" :data-tip="isZh ? '选择 · V' : 'Select · V'" @click="setCanvasTool('select')">
           <MousePointer2 aria-hidden="true" />

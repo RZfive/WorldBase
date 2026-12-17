@@ -381,7 +381,7 @@ watch(() => props.suspended, value => {
             <UiNativeSelect v-if="imageModels.length" as-child><select :value="chosenModel?.value" :aria-label="say('生图模型', 'Image model')" @change="imageModel = ($event.target as HTMLSelectElement).value">
               <option v-for="model in imageModels" :key="model.value" :value="model.value">{{ model.label }}</option>
             </select></UiNativeSelect>
-            <p v-else class="failed" role="alert">{{ say('请在「设置 → 供应商 → 生成模型」启用图片生成。', 'Enable image generation in provider settings.') }}</p>
+            <p v-else class="failed" role="alert">{{ say('请在「设置 → 模型服务」中启用生图模型。', 'Enable an image model in Settings → Model Providers.') }}</p>
             <div v-for="item in toDraw" :key="item.node.id" class="review"><strong>{{ item.node.title }}</strong><p>{{ item.node.prompt }}</p></div>
             <div class="row">
               <UiButton variant="default" size="sm" class="confirm-frames" :disabled="!toDraw.length || !chosenModel || workflowBusy" @click="drawFrames">{{ say(`确认生成 ${toDraw.length} 张图`, `Generate ${toDraw.length} images`) }}</UiButton>

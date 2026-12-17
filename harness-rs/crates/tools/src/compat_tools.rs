@@ -8869,6 +8869,7 @@ async fn run_image(input: &Value, services: &ToolServices, edit: bool) -> Result
             metadata.insert("width".into(), thumbnail.width.into());
             metadata.insert("height".into(), thumbnail.height.into());
         }
+        image.apply_library_metadata(&mut meta);
         let image_entry = worldbase_protocol::types::ImageEntry {
             id: id.clone(),
             prompt: prompt.to_string(),
@@ -9146,6 +9147,7 @@ mod image_provider_tests {
             models: vec![ModelInfo {
                 id: "text-model".into(),
                 context_window_k: 0,
+                context_window_tokens: None,
                 input_price: 0.0,
                 output_price: 0.0,
                 cache_read_price: 0.0,

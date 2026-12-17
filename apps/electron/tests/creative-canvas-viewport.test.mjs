@@ -88,6 +88,19 @@ test('canvas zoom has no fixed minimum or maximum', () => {
   assert.equal(zoomedOut.zoom, 0.01)
 })
 
+test('blank-space insertion stays anchored to the click after pan and zoom and avoids nearby cards', () => {
+  const view = { x: 50, y: 20, zoom: 2 }
+  const point = camera.screenToWorld(view, 450, 320)
+  const size = { width: 120, height: 80 }
+  const place = occupied => camera.nodePositionAt(point, size, occupied)
+  assert.deepEqual(place([]), { x: 140, y: 110 })
+  const neighbor = { x: 50, y: 120, width: 125, height: 100 }
+  const distantCard = { x: 2400, y: 100, ...size }
+  const shifted = place([neighbor, distantCard])
+  assert.ok(shifted.x >= neighbor.x + neighbor.width && shifted.x <= point.x)
+  assert.equal(shifted.y, 110)
+})
+
 test('video playback stays anchored to the node on the canvas as camera zoom and position change', () => {
   const rect = { x: 100, y: 40, width: 320, height: 180 }
   assert.deepEqual(camera.nodePlaybackScreenRect({ x: 120, y: 80, zoom: 1.5 }, rect), {

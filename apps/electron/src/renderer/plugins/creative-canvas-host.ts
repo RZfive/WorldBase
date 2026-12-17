@@ -1,4 +1,4 @@
-import type { CanvasHost, CanvasServices } from '@worldbase/creative-canvas/host-ui'
+import type { CanvasHost, CanvasProvidersConfig, CanvasServices } from '@worldbase/creative-canvas/host-ui'
 import ProviderModelDropdown from '../components/chat/layout/ProviderModelDropdown.vue'
 import UiButton from '../components/ui/button/Button.vue'
 import UiButtonGroup from '../components/ui/button-group/ButtonGroup.vue'
@@ -22,6 +22,17 @@ import UiTextarea from '../components/ui/textarea/Textarea.vue'
 import CanvasTranscriptTurn from './CreativeCanvasTranscriptTurn.vue'
 import CanvasAgentAttention from './CreativeCanvasAgentAttention.vue'
 
+// Initial reads and live updates must expose the same credential-free fields.
+function canvasProviders ({ activeProviderId, enabledProviderIds, providers }: CanvasProvidersConfig): CanvasProvidersConfig {
+  return {
+    activeProviderId,
+    enabledProviderIds,
+    providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
+      id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter,
+    })),
+  }
+}
+
 export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | undefined): CanvasHost {
   const services: Partial<CanvasServices> = {
     requestCanvasText: api?.requestCanvasText,
@@ -31,6 +42,7 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
     submitCreativeCanvasVideo: api?.submitCreativeCanvasVideo,
     listCreativeCanvasVideos: api?.listCreativeCanvasVideos,
     retryCreativeCanvasVideo: api?.retryCreativeCanvasVideo,
+    retryCreativeCanvasAudio: api?.retryCreativeCanvasAudio,
     generateCreativeCanvasAudio: api?.generateCreativeCanvasAudio,
     listCreativeCanvasAudio: api?.listCreativeCanvasAudio,
     saveImageToFile: api?.saveImageToFile,
@@ -52,19 +64,9 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
     saveStudioImageTasks: api?.saveStudioImageTasks,
     onStudioImageTasksAdded: api?.onStudioImageTasksAdded,
   }
-  if (api?.getProviders) {
-    const getProviders = api.getProviders
-    services.getProviders = async () => {
-      const { activeProviderId, enabledProviderIds, providers } = await getProviders()
-      return {
-        activeProviderId,
-        enabledProviderIds,
-        providers: providers.map(({ id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter }) => ({
-          id, name, models, activeModel, baseUrl, apiProtocol, modelCapabilities, videoAdapter, audioAdapter,
-        })),
-      }
-    }
-  }
+  const { getProviders, onProvidersChanged } = api ?? {}
+  if (getProviders) services.getProviders = async () => canvasProviders(await getProviders())
+  if (onProvidersChanged) services.onProvidersChanged = callback => onProvidersChanged(config => callback(canvasProviders(config)))
   return {
     ui: {
       CanvasAgentAttention, CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,

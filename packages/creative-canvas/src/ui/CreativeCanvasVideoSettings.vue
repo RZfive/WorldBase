@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, useId, watch } from 'vue'
+import { computed, inject, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   OPENAI_VIDEO_DURATIONS, VIDEO_INPUT_MODES,
@@ -10,11 +10,15 @@ import {
   maxVideoDuration,
   maxVideoReferenceVideos,
   supportsOmniReferenceTaskType,
-  videoModelIssue,
+  videoModelIssue, videoDraftRepair,
+  videoModelsForInput,
   normalizeVideoSettings
 } from '../contracts/creative-canvas-video'
 import type { CanvasVideoSettings } from '../contracts/creative-canvas-video'
 import type { CanvasNode } from '../document'
+import { failureCause } from '../generation-recovery'
+import StudioTaskRecovery from './StudioTaskRecovery.vue'
+import { recoveryKey } from './studio-recovery'
 import { useCanvasHost } from '../host-ui'
 import type { StudioModelOption } from './image-studio-utils'
 
@@ -53,6 +57,7 @@ const emit = defineEmits<{
 }>()
 
 const { locale } = useI18n()
+const recovery = inject(recoveryKey, null)
 const { ui: { UiButton, UiCollapsible, UiCollapsibleContent, UiCollapsibleTrigger, UiInput, UiNativeSelect, UiRadio, UiTextarea } } = useCanvasHost()
 const say = (zh: string, en: string) => locale.value.startsWith('zh') ? zh : en
 const titleId = useId()
@@ -106,12 +111,25 @@ const frameFields = computed(() => [
 
 const images = computed(() => props.nodes.filter(node => node.kind === 'image'))
 const imageById = computed(() => new Map(images.value.map(node => [node.id, node])))
-const selectedModel = computed(() => props.models.find(option => option.value === draft.model))
+const canUseLastFrame = computed(() => videoModelsForInput(props.models, 'frames', true).length > 0)
+watch(() => props.models, models => {
+  if (draft.settings.mode === 'text' && !videoModelsForInput(models, 'text').length &&
+      videoModelsForInput(models, 'frames').length) draft.settings.mode = 'frames'
+}, { immediate: true })
+const compatibleModels = computed(() => {
+  const matches = videoModelsForInput(props.models, draft.settings.mode, Boolean(draft.lastFrameId))
+  if (draft.settings.mode !== 'video-references' || !draft.videoReferenceIds.length) return matches
+  const providers = new Set(props.referenceVideos?.filter(video => draft.videoReferenceIds.includes(video.id)).map(video => video.providerId))
+  return matches.filter(option => !providers.size || (providers.size === 1 && providers.has(option.providerId)))
+})
+watch(compatibleModels, options => {
+  if (!options.some(option => option.value === draft.model)) draft.model = options[0]?.value ?? ''
+}, { immediate: true })
+const selectedModel = computed(() => compatibleModels.value.find(option => option.value === draft.model))
 const videoAdapter = computed(() => selectedModel.value?.videoAdapter)
 const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
 const usesArkVideo = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
 const usesHappyWanVideo = computed(() => videoAdapter.value === 'maaswan-happywan')
-const supportsMultipleVideoInputs = computed(() => usesArkVideo.value || usesHappyWanVideo.value)
 const supportsSeed = computed(() => !usesOpenAiVideo.value && !usesHappyWanVideo.value)
 const imageReferenceLimit = computed(() => maxVideoReferenceImages(selectedModel.value?.model ?? ''))
 const videoReferenceLimit = computed(() => maxVideoReferenceVideos(selectedModel.value?.model ?? ''))
@@ -181,17 +199,26 @@ const settingsIssue = computed(() => {
   if (!settings.value) return say('请检查镜头参数。', 'Check the shot settings.')
   return ''
 })
+const contract = computed(() => settings.value && ({
+  ...settings.value, hasLastFrame: draft.settings.mode === 'frames' && Boolean(draft.lastFrameId),
+  referenceImageCount: ['references', 'video-references'].includes(draft.settings.mode) ? draft.referenceIds.length : 0,
+  referenceVideoCount: draft.settings.mode === 'video-references' ? draft.videoReferenceIds.length : 0,
+  supportsVideoReferenceInput: selectedModel.value?.videoReferenceInput,
+  videoAdapter: videoAdapter.value,
+}))
+const repair = computed(() => selectedModel.value && contract.value && videoDraftRepair(selectedModel.value.model, contract.value))
+function repairDraft () {
+  if (!repair.value || props.busy) return
+  const patch = repair.value
+  Object.assign(draft.settings, patch)
+  if ('seed' in patch) draft.settings.seed = ''
+}
 const submitIssue = computed(() => {
-  if (!props.models.length) return say('请在「供应商 → 视频」中配置视频模型。', 'Configure a video model under Provider → Video.')
+  if (!props.models.length) return say('请在「设置 → 模型服务」中启用视频模型。', 'Enable a video model in Settings → Model Providers.')
+  if (!compatibleModels.value.length) return say('没有模型支持当前视频输入，请切换输入方式或调整素材。', 'No model supports these video inputs. Change the input mode or assets.')
   if (!selectedModel.value) return say('请选择视频模型。', 'Choose a video model.')
   if (draft.settings.mode === 'video-references' && !selectedModel.value.videoReferenceInput) return say('所选模型未启用视频参考输入。', 'Video-reference input is not enabled for the selected model.')
-  const compatibility = settings.value && videoModelIssue(selectedModel.value.model, {
-    ...settings.value, hasLastFrame: draft.settings.mode === 'frames' && Boolean(draft.lastFrameId),
-    referenceImageCount: ['references', 'video-references'].includes(draft.settings.mode) ? draft.referenceIds.length : 0,
-    referenceVideoCount: draft.settings.mode === 'video-references' ? draft.videoReferenceIds.length : 0,
-    supportsVideoReferenceInput: selectedModel.value.videoReferenceInput,
-    videoAdapter: videoAdapter.value,
-  })
+  const compatibility = contract.value && videoModelIssue(selectedModel.value.model, contract.value)
   if (compatibility) return say(`所选模型不支持这组参数。${compatibility}`, compatibility)
   const prompt = draft.prompt.trim()
   if (!prompt) return say('请填写动作提示词。', 'Enter an action prompt.')
@@ -268,7 +295,7 @@ function emitForm (event: 'save' | 'submit') {
         <div class="mode-options">
           <label v-for="mode in VIDEO_INPUT_MODES" :key="mode">
             <UiRadio as-child><input v-model="draft.settings.mode" type="radio" :name="`${titleId}-mode`" :value="mode"
-              :disabled="(mode === 'references' && !supportsMultipleVideoInputs) || (mode === 'video-references' && !usesArkVideo)"></UiRadio>
+              :disabled="!!models.length && !videoModelsForInput(models, mode).length"></UiRadio>
             {{ modeCopy[mode].label }}
           </label>
         </div>
@@ -279,12 +306,12 @@ function emitForm (event: 'save' | 'submit') {
         <div v-for="frame in frameFields" :key="frame.field" class="frame-field">
           <label class="field">
             <span>{{ frame.label }}</span>
-            <UiNativeSelect as-child><select v-model="draft[frame.field]" :disabled="frame.field === 'lastFrameId' && !supportsMultipleVideoInputs && !draft.lastFrameId">
+            <UiNativeSelect as-child><select v-model="draft[frame.field]" :disabled="frame.field === 'lastFrameId' && !canUseLastFrame && !draft.lastFrameId">
               <option value="">{{ frame.empty }}</option>
               <option v-if="draft[frame.field] && !imageById.has(draft[frame.field])" :value="draft[frame.field]" disabled>
                 {{ say('图片不可用', 'Image unavailable') }}
               </option>
-              <option v-for="image in images" :key="image.id" :value="image.id" :disabled="frame.field === 'lastFrameId' && !supportsMultipleVideoInputs">{{ image.title }}</option>
+              <option v-for="image in images" :key="image.id" :value="image.id" :disabled="frame.field === 'lastFrameId' && !canUseLastFrame">{{ image.title }}</option>
             </select></UiNativeSelect>
           </label>
           <img v-if="imageById.get(draft[frame.field])?.src" class="frame-preview" :src="imageById.get(draft[frame.field])?.src" alt="" decoding="async">
@@ -377,10 +404,9 @@ function emitForm (event: 'save' | 'submit') {
 
       <label class="field">
         <span>{{ say('模型', 'Model') }}</span>
-        <UiNativeSelect as-child><select v-model="draft.model">
-          <option value="">{{ say('选择视频模型', 'Select a video model') }}</option>
-          <option v-if="draft.model && !selectedModel" :value="draft.model" disabled>{{ say('原模型不可用', 'Saved model unavailable') }}</option>
-          <option v-for="option in models" :key="option.value" :value="option.value">{{ option.label }}</option>
+        <UiNativeSelect as-child><select v-model="draft.model" :disabled="!compatibleModels.length">
+          <option v-if="!compatibleModels.length" value="">{{ say('无可用模型', 'No available models') }}</option>
+          <option v-for="option in compatibleModels" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select></UiNativeSelect>
       </label>
       <div class="field-pair">
@@ -430,8 +456,13 @@ function emitForm (event: 'save' | 'submit') {
       </label>
     </fieldset>
 
-    <p v-if="error" class="settings-error" role="alert">{{ error }}</p>
-    <p v-if="settingsIssue || submitIssue" class="field-hint" role="status">{{ settingsIssue || submitIssue }}</p>
+    <StudioTaskRecovery v-if="error && ['credentials', 'permission', 'model'].includes(failureCause(error))"
+      kind="video" :provider-id="selectedModel?.providerId" :error="error" :disabled="busy" />
+    <p v-else-if="error" class="settings-error" role="alert">{{ error }}</p>
+    <p v-if="settingsIssue || submitIssue" class="field-hint" role="status">{{ settingsIssue || submitIssue }}
+      <UiButton v-if="repair" class="fix-video-draft" type="button" size="xs" variant="secondary" :disabled="busy" @click="repairDraft">{{ say('修正草稿参数', 'Fix draft settings') }}</UiButton>
+      <UiButton v-else-if="!models.length && recovery" type="button" size="xs" variant="ghost" @click="recovery.openSettings()">{{ say('检查模型服务', 'Model providers') }}</UiButton>
+    </p>
     <footer class="settings-actions">
       <UiButton type="button" variant="secondary" size="sm" :disabled="busy || !!settingsIssue" @click="emitForm('save')">{{ say('保存草稿', 'Save draft') }}</UiButton>
       <UiButton type="button" variant="default" size="sm" :disabled="busy || !!settingsIssue || !!submitIssue" @click="emitForm('submit')">

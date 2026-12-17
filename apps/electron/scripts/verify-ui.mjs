@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { verifyChatMarkdown, verifyLongHistory } from "./verify-chat-markdown.mjs";
+import { verifyCanvasGuide } from "./verify-canvas-guide.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const require = createRequire(import.meta.url);
@@ -1616,6 +1617,7 @@ browserTests: try {
       media.counts.image++;
       media.requests.image = request;
       const entry = { ...image, ...request, id: 'ui-quick-image', fileName: 'generated.png' };
+      if (media.guide) Object.assign(entry, { id: crypto.randomUUID(), fullUrl: png });
       media.images.push(entry);
       return { ok: true, entries: [entry] };
     };
@@ -1626,10 +1628,15 @@ browserTests: try {
       const job = { id, projectId, nodeId, title, providerId, model, status: 'queued', generation: {
         prompt, settings: { mode: request.sourceDataUrl ? 'frames' : 'text', duration, ratio, resolution },
       } };
+      if (media.guide) Object.assign(job, { status: 'success', src: media.guide.src });
       media.videos.push(job);
       return job;
     };
     window.electronAPI.listCreativeCanvasVideos = async () => media.videos;
+    window.electronAPI.retryCreativeCanvasVideo = async (id, field) => {
+      (media.repairs ??= []).push({ id, field });
+      return { id: 'repaired-clip', status: 'queued', title: '修正后的镜头' };
+    };
     window.electronAPI.generateCreativeCanvasAudio = async request => {
       media.counts.audio++;
       media.requests.audio = request;
@@ -1639,8 +1646,15 @@ browserTests: try {
       return asset;
     };
     window.electronAPI.listCreativeCanvasAudio = async () => ({ assets: media.audio, runningIds: [], jobs: media.audio.filter(asset => asset.generation).map(({ id, title }) => ({ id, title, status: 'success' })) });
-    window.electronAPI.requestCanvasText = async ({ instruction, input }) => {
+    window.electronAPI.requestCanvasText = async ({ instruction, input, frame }) => {
       media.requests.text = input;
+      if (instruction.startsWith('Help a media creator troubleshoot')) return { ok: true, text: '建议先核对视频模型允许的分辨率。' };
+      if (media.guide) {
+        const { current } = JSON.parse(input);
+        if (frame) media.guide.frames.push(frame);
+        const feedback = { ...media.guide.revision, observation: '留意构图留白。', motion: '横移跟随' };
+        return { ok: true, text: JSON.stringify(frame ? feedback : current ? media.guide.revision : media.guide.plan) };
+      }
       if (instruction.startsWith('You are a video editor.')) {
         const { assets } = JSON.parse(input);
         const id = assets.find(a => a.kind === 'image').id;
@@ -1668,6 +1682,10 @@ browserTests: try {
       return { ok: true, answer: director.nodeId ? '**分镜已安排**' : '未创建导演节点' };
     };
     const getProviders = window.electronAPI.getProviders;
+    window.electronAPI.onProvidersChanged = listener => {
+      media.updateProviders = listener;
+      return () => { delete media.updateProviders };
+    };
     window.electronAPI.getProviders = async () => {
       const config = await getProviders();
       const ark = { id: 'ark', name: 'Ark', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', activeModel: 'doubao-seedance-2-0', models: ['doubao-seedance-2-0'] };
@@ -1789,6 +1807,18 @@ browserTests: try {
   assert.equal(await evaluate("document.querySelector('.quick-parameters textarea').value"), '不要镜头炫光');
   assert.equal(await evaluate('window.__quickMedia.counts.image'), 0, 'loading a thumb does not send a generation request');
   await setQuickPrompt('未提交的编辑');
+  // Publish a live provider change with overlapping capabilities while the form is open.
+  await evaluate(`(async () => {
+    const config = await window.electronAPI.getProviders();
+    const replacement = { id: 'replacement', name: '换用的供应商', models: ['gpt-image-1', 'qwen-image-edit', 'sora-2', 'tts-1', 'chat'], activeModel: 'chat' };
+    window.__quickMedia.updateProviders({ activeProviderId: replacement.id, enabledProviderIds: [replacement.id], providers: [...config.providers, replacement] });
+  })()`);
+  const quickModel = "document.querySelector('.quick-parameters select')";
+  await waitFor(`${quickModel}.value === 'replacement::gpt-image-1'`);
+  assert.deepEqual(await evaluate(`Array.from(${quickModel}.options, option => option.value)`), ['replacement::gpt-image-1']);
+  await evaluate("(async () => window.__quickMedia.updateProviders(await window.electronAPI.getProviders()))()");
+  await waitFor(`${quickModel}.value === 'main::image-test'`);
+  assert.equal(await evaluate(`${quickPrompt}.value`), '未提交的编辑', 'provider changes preserve the open draft');
   await clickElement("document.querySelector('.quick-pick-assets')");
   await waitFor("Boolean(document.querySelector('.canvas-quick-picker .lib-card:not(.lib-extra-asset)'))");
   await clickElement("document.querySelector('.canvas-quick-picker .lib-card:not(.lib-extra-asset)')");
@@ -1910,17 +1940,24 @@ browserTests: try {
     try {
       const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
       const clip = await new Promise((resolve, reject) => {
-        recorder.addEventListener('dataavailable', event => resolve(event.data), { once: true });
+        // The first chunk can contain only a WebM header under load. Collect
+        // through stop and give the encoder several distinct frames to write.
+        const chunks = [];
+        recorder.addEventListener('dataavailable', event => { if (event.data.size) chunks.push(event.data) });
+        recorder.addEventListener('stop', () => resolve(new Blob(chunks, { type: recorder.mimeType })), { once: true });
         recorder.addEventListener('error', event => reject(event.error), { once: true });
         recorder.start();
+        let count = 0;
         const frames = setInterval(() => {
           draw();
+          context.fillStyle = '#5062b3';
+          context.fillRect(count, 0, 1, 1);
           stream.getVideoTracks()[0]?.requestFrame?.();
-        }, 60);
-        setTimeout(() => {
-          clearInterval(frames);
-          if (recorder.state === 'recording') recorder.stop();
-        }, 600);
+          if (++count >= 16) {
+            clearInterval(frames);
+            if (recorder.state === 'recording') recorder.stop();
+          }
+        }, 75);
       });
       if (!clip.size) throw new Error('Quick Generate test recording did not produce a WebM frame');
       const jobs = window.__quickMedia.videos;
@@ -2003,6 +2040,41 @@ browserTests: try {
   })()`;
   await waitFor("Boolean(document.querySelector('.cc-viewport').style.backgroundPosition)");
   const emptyCamera = await evaluate(readCamera);
+  const blankPoint = { x: fullStage.right - 34, y: fullStage.top + 130 };
+  const clickBlank = async () => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await call('Input.dispatchMouseEvent', { type, ...blankPoint, button: 'left', clickCount: 1 });
+    }
+  };
+  await clickBlank();
+  await waitFor("document.querySelectorAll('.next-node-option .node-kind-icon svg').length === 6");
+  assert.equal(await evaluate("!!document.querySelector('.canvas-next-menu header, .next-node-link')"), false);
+  const menuBounds = await evaluate("document.querySelector('.canvas-next-menu').getBoundingClientRect().toJSON()");
+  assert.ok(menuBounds.left >= fullStage.left && menuBounds.right < blankPoint.x && menuBounds.bottom <= fullStage.bottom);
+  await capturePolish('canvas-create-at-pointer');
+  await clickBlank();
+  await waitFor("!document.querySelector('.canvas-next-menu')");
+  await clickBlank();
+  await pressKey('Escape', 27);
+  await waitFor("!document.querySelector('.canvas-next-menu') && document.activeElement.matches('.cc-viewport')");
+  await call('Input.dispatchMouseEvent', { type: 'mousePressed', ...blankPoint, button: 'left', buttons: 1, clickCount: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: blankPoint.x - 30, y: blankPoint.y + 40, button: 'left', buttons: 1 });
+  await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: blankPoint.x - 30, y: blankPoint.y + 40, button: 'left', clickCount: 1 });
+  assert.equal(await evaluate("!!document.querySelector('.canvas-next-menu')"), false, 'a marquee drag is not a click');
+  await clickElement("document.querySelector('.cc-hud [aria-label=\"Zoom in\"]')");
+  await clickBlank();
+  await clickElement("document.querySelector('.next-node-option[data-kind=image]')");
+  const placedProject = await evaluate("JSON.parse(localStorage.getItem('worldbase.creative-canvas.projects.v1')).projects[0]");
+  assert.equal(placedProject.edges.length, 0);
+  const placedImage = placedProject.nodes[0];
+  assert.equal(placedImage.kind, 'image');
+  assert.ok(Math.abs((placedImage.x + placedImage.width / 2) * 1.25 + fullStage.left + fullStage.width / 2 - blankPoint.x) < 2);
+  assert.ok(Math.abs((placedImage.y + placedImage.height / 2) * 1.25 + fullStage.top + fullStage.height / 2 - blankPoint.y) < 2);
+  assert.equal((await evaluate(readCamera)).zoom, 125);
+  await clickElement("document.querySelector('.canvas-undo')");
+  await clickElement("document.querySelector('.cc-hud .cc-fit-button')");
+  await waitFor(`${readCamera}.zoom === 100`);
+  console.log('Canvas: click to add at zoom, escape, outside click and marquee passed');
   assert.equal(await evaluate("document.querySelector('.create-trigger').closest('.canvas-actions') === document.querySelector('.canvas-materials-button').closest('.canvas-actions')"), true);
   await clickElement("document.querySelector('.canvas-materials-button')");
   await waitFor("Boolean(document.querySelector('.canvas-asset-picker .lib-import') && document.querySelector('.canvas-asset-picker .lib-add-canvas'))");
@@ -2051,6 +2123,9 @@ browserTests: try {
   await clickElement("document.querySelector('.studio-image-settings-close')");
   await clickElement("document.querySelector('.cc-port-out')");
   await waitFor("Boolean(document.querySelector('.next-node-link'))");
+  assert.equal(await evaluate("document.querySelectorAll('.next-node-option .node-kind-icon svg').length"), 6);
+  assert.equal(await evaluate("!!document.querySelector('.canvas-next-menu header')"), false);
+  await capturePolish('canvas-port-menu');
   await clickElement("document.querySelector('.next-node-link')");
   await waitFor("document.activeElement === document.querySelector('.next-node-search input')");
   await call('Input.insertText', { text: '不匹配的节点' });
@@ -2310,6 +2385,18 @@ browserTests: try {
   await studioClick('.queue-filter button[data-filter=failed]');
   assert.equal(await evaluate("document.querySelectorAll('.queue-item.is-error').length"), 1);
   assert.ok(await evaluate("Boolean(document.querySelector('.queue-retry-all'))"));
+  await evaluate("window.__quickMedia.videos.push({id:'bad-resolution', title:'海边日落原始提示词', status:'error', error:'HTTP 400 invalid resolution. sk-private-123', repair:'resolution'})");
+  await waitFor("document.querySelector('.queue-error[data-cause=parameters] .recovery-ai')");
+  await studioClick('.queue-error[data-cause=parameters] .recovery-ai');
+  await waitFor("document.querySelector('.queue-error .recovery-advice')?.textContent.includes('分辨率')");
+  assert.doesNotMatch(await evaluate("window.__quickMedia.requests.text"), /sk-private|海边日落|bad-resolution/);
+  assert.equal(await evaluate("window.__quickMedia.repairs?.length || 0"), 0, 'advice never submits a media request');
+  await capturePolish('studio-repair');
+  await studioClick('.queue-error[data-cause=parameters] .recovery-retry');
+  await waitFor("!document.querySelector('.queue-error[data-cause=parameters]')");
+  assert.deepEqual(await evaluate("window.__quickMedia.repairs"), [{ id: 'bad-resolution', field: 'resolution' }]);
+  await studioClick('.queue-item.is-error .queue-icon-btn');
+  await waitFor("!document.querySelector('.queue-item.is-error')");
   await pressKey('Escape', 27);
   await waitFor("!document.querySelector('.task-panel')");
   assert.equal(await evaluate(`${projectList}.length`), 3);
@@ -2549,6 +2636,9 @@ browserTests: try {
   await call('Emulation.clearDeviceMetricsOverride');
   console.log('Studio starts: template, local edit ordering, asset to first frame, adding to a project and undo passed');
   console.log('Creative Canvas: single-line composer, Markdown transcript, persisted tool cards, director, storyboard, materials, and canvas editing passed');
+  await studioClick('.canvas-back');
+  await studioClick('.canvas-back');
+  await verifyCanvasGuide({ call, evaluate, waitFor, studioClick, projectList, capturePolish });
   await evaluate("window.__businessTest.polish('scheduled')");
   await waitFor("document.querySelectorAll('.st-report-item').length === 4");
   for(const theme of ['light','dark']) {

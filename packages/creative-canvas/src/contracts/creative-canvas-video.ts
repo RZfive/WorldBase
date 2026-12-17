@@ -1,4 +1,4 @@
-import { isHappyWanModel, type VideoModelAdapter } from './generation-models.ts'
+import { isHappyWanModel, type GenerationModelOption, type VideoModelAdapter } from './generation-models.ts'
 
 export const CREATIVE_CANVAS_VIDEO_SCHEME = 'creative-video'
 export const QUICK_MEDIA_PROJECT_ID = 'quick'
@@ -63,6 +63,19 @@ export function supportsOmniReferenceTaskType (model: string): boolean {
   return /^2-5(?:-|$)/.test(seedanceVariant(model))
 }
 
+/** Match the input mode first. Editable parameters such as duration and
+ * resolution are validated separately and shouldn't switch providers. */
+export function videoModelsForInput (
+  models: readonly GenerationModelOption[],
+  mode: CanvasVideoSettings['mode'],
+  hasLastFrame = false
+): GenerationModelOption[] {
+  return models.filter(option => !videoModelIssue(option.model, {
+    mode, hasLastFrame: mode === 'frames' && hasLastFrame,
+    videoAdapter: option.videoAdapter, supportsVideoReferenceInput: option.videoReferenceInput
+  }))
+}
+
 export function videoModelIssue (model: string, options: Partial<CanvasVideoSettings> & {
   hasLastFrame?: boolean
   referenceImageCount?: number
@@ -71,6 +84,10 @@ export function videoModelIssue (model: string, options: Partial<CanvasVideoSett
   videoAdapter?: VideoModelAdapter
 }): string | undefined {
   const { mode, duration, referenceTaskType, ratio, resolution, seed, generateAudio, hasLastFrame, referenceImageCount, referenceVideoCount, supportsVideoReferenceInput: supportsVideos, videoAdapter } = options
+  const textInput = /(?:^|[-_/])(?:t2v|text-to-video)(?:[-_.]|$)/i.test(model)
+  const imageInput = /(?:^|[-_/])(?:i2v|image-to-video)(?:[-_.]|$)/i.test(model)
+  if (mode && mode !== 'text' && textInput && !imageInput) return 'Choose a text-to-video input for this model.'
+  if (mode && mode !== 'frames' && imageInput && !textInput) return 'Choose a first-frame image for this model.'
   if (videoAdapter === 'maaswan-happywan') {
     if (mode === 'video-references' || referenceVideoCount || referenceTaskType) return 'MaaSWan HappyWan does not support video references.'
     if (seed !== undefined) return 'MaaSWan HappyWan does not support specifying a seed.'
@@ -129,6 +146,27 @@ export function videoModelIssue (model: string, options: Partial<CanvasVideoSett
   if (seed !== undefined && legacyPro && seed > 0x7fffffff) return `${model} supports a seed from -1 to 2147483647.`
 }
 
+// Try only reversible draft changes and re-run the complete model contract.
+// A mismatch in inputs, permissions or reference counts must stay visible.
+export function videoDraftRepair (model: string, options: Parameters<typeof videoModelIssue>[1] & CanvasVideoSettings) {
+  if (!model || !videoModelIssue(model, options)) return
+  const { duration, ratio, resolution, seed, videoAdapter, referenceTaskType } = options
+  const patch: Partial<CanvasVideoSettings> = {}
+  const preferredDuration = videoAdapter === 'openai-compatible'
+    ? OPENAI_VIDEO_DURATIONS.reduce((a, b) => Math.abs(duration - a) <= Math.abs(duration - b) ? a : b)
+    : Math.min(duration, maxVideoDuration(model, videoAdapter))
+  if (referenceTaskType === 'edit' && duration !== -1) patch.duration = -1
+  else if (duration > 0 && preferredDuration !== duration) patch.duration = preferredDuration
+  if (resolution === '1080p' && videoModelIssue(model, { resolution, videoAdapter })) patch.resolution = '720p'
+  if (seed !== undefined && videoModelIssue(model, { seed, videoAdapter })) patch.seed = undefined
+  if (referenceTaskType === 'edit' || referenceTaskType === 'extend') {
+    if (ratio !== 'adaptive') patch.ratio = 'adaptive'
+  } else if (ratio && videoModelIssue(model, { mode: options.mode, ratio, videoAdapter, supportsVideoReferenceInput: options.supportsVideoReferenceInput })) {
+    patch.ratio = ratio === 'adaptive' || videoAdapter === 'openai-compatible' ? '16:9' : 'adaptive'
+  }
+  if (Object.keys(patch).length && !videoModelIssue(model, { ...options, ...patch })) return patch
+}
+
 export function normalizeVideoSettings (raw: unknown): CanvasVideoSettings | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
   const { mode, duration, motion, ratio, resolution, seed, generateAudio, referenceTaskType } = raw as CanvasVideoSettings
@@ -179,6 +217,8 @@ export interface CreativeCanvasVideoJob {
   remoteId?: string
   src?: string
   error?: string
+  repair?: 'duration' | 'resolution' | 'ratio' | 'seed' | 'generateAudio'
+  autoRepair?: 'duration' | 'resolution' | 'seed'
 }
 
 export function buildCreativeCanvasVideoAssetUrl (assetId: string): string {

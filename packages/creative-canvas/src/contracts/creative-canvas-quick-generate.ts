@@ -19,7 +19,7 @@ export interface QuickMediaPreview extends QuickMediaReference {
 type SavedModel = Pick<ImageStudioGenerateRequest, 'providerId' | 'model' | 'prompt'>
 
 export type QuickMediaGeneration = SavedModel & (
-  | ({ kind: 'image' } & Pick<ImageStudioGenerateRequest, 'mode' | 'size' | 'aspectRatio' | 'quality' | 'outputFormat' | 'negativePrompt' | 'n'>)
+  | ({ kind: 'image'; autoRepair?: string[] } & Pick<ImageStudioGenerateRequest, 'mode' | 'size' | 'aspectRatio' | 'quality' | 'outputFormat' | 'negativePrompt' | 'n'>)
   | { kind: 'video'; settings: CanvasVideoSettings }
   | { kind: 'audio'; voice: StudioSpeechVoice }
 )
@@ -34,8 +34,8 @@ export type QuickMediaDraft = QuickMediaInput & (
       kind: 'image'
       size: string
       aspectRatio?: string
-      quality: ImageStudioImageQuality
-      outputFormat: ImageStudioOutputFormat
+      quality?: ImageStudioImageQuality
+      outputFormat?: ImageStudioOutputFormat
       negativePrompt?: string
       count: number
       references: string[]

@@ -32,6 +32,7 @@ const props = withDefaults(defineProps<{
   dialogMode?: 'main' | 'node'
   languageModel?: string
   workflow?: CanvasWorkflowRun
+  guided?: boolean
   imageReferences?: Array<{ id: string; title: string; src: string }>
   imageEditModels?: StudioModelOption[]
   loadVisionImages?: (projectId: string, nodeIds: string[]) => Promise<Array<{ nodeId: string; dataUrl: string }>>
@@ -276,7 +277,7 @@ const workflowStatus = computed(() => {
 })
 
 watch(() => props.workflow?.id, () => {
-  if (props.dialogMode === 'main' && currentTurn.value && workflowPending.value && historyMode.value !== 'all') historyMode.value = 'latest'
+  if (!props.guided && props.dialogMode === 'main' && currentTurn.value && workflowPending.value && historyMode.value !== 'all') historyMode.value = 'latest'
 }, { immediate: true })
 
 watch(conversation, element => {
@@ -677,7 +678,9 @@ function prepareContext(project: CanvasProject, graph: ReturnType<typeof buildAg
   const pinnedKind = scope === 'node' ? currentSelection?.kind : undefined
   const pinnedModel = selectedGenerationModel.value?.value
   const generationModels = {
-    image: modelIdentifiers([...props.imageModels, ...(props.imageEditModels ?? [])], pinnedKind === 'image' ? pinnedModel : undefined),
+    image: pinnedKind === 'image'
+      ? modelIdentifiers(nodeGenerationModels.value, pinnedModel)
+      : modelIdentifiers([...props.imageModels, ...(props.imageEditModels ?? [])]),
     video: modelIdentifiers(props.videoModels, pinnedKind === 'video' ? pinnedModel : undefined),
     audio: modelIdentifiers(props.audioModels, pinnedKind === 'audio' ? pinnedModel : undefined),
   }

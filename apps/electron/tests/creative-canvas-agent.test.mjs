@@ -252,7 +252,7 @@ test('the node picker keeps pinned edit models, mentions, and ordered vision att
   const context = JSON.parse(request.context)
   assert.deepEqual(context.attachedImageNodeIds, ['extra-0', 'extra-1'])
   assert.deepEqual(context.pinnedNodeModel, { nodeId: target.id, kind: 'image', model: edit.value })
-  assert.ok(context.generationModels.image.includes(edit.value))
+  assert.deepEqual(context.generationModels.image, [edit.value])
   assert.doesNotMatch(request.context, /data:image|https:\/\/|private-asset/)
 })
 

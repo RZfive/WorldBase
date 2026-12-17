@@ -7,6 +7,10 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use worldbase_protocol::types::ProviderEntry;
 
+#[path = "image_compatibility.rs"]
+mod image_compatibility;
+use image_compatibility::ImageCompatibility;
+
 const IMAGE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn is_dall_e_model(model: &str) -> bool {
@@ -113,9 +117,55 @@ fn non_empty(url: Option<String>) -> Option<String> {
 }
 
 /// 生成的图片字节。
+#[derive(Default)]
 pub struct GeneratedImage {
     pub bytes: Vec<u8>,
     pub ext: &'static str,
+    /// Actual pixel argument sent to the API, when specified.
+    pub size: Option<String>,
+    /// Parameter names adjusted for this request, including known repairs.
+    pub auto_repair: Vec<String>,
+}
+
+impl GeneratedImage {
+    /// Shared by the chat image tools and Studio. Prefer the decoded output
+    /// over the requested pixels and never restore a rejected field on reuse.
+    pub fn apply_library_metadata(&self, meta: &mut Value) {
+        let size = match (meta["width"].as_u64(), meta["height"].as_u64()) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{w}x{h}")),
+            _ => self.size.clone(),
+        };
+        if let Some(size) = size {
+            if let Some(aspect) = pixel_aspect(&size) {
+                meta["aspect"] = json!(aspect);
+            }
+            meta["size"] = json!(size);
+        }
+        if !self.auto_repair.is_empty() {
+            meta["autoRepair"] = json!(self.auto_repair);
+            for field in &self.auto_repair {
+                match field.as_str() {
+                    "quality" => meta["quality"] = Value::Null,
+                    "output_format" => meta["format"] = Value::Null,
+                    "negative_prompt" => meta["negativePrompt"] = Value::Null,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn pixel_aspect(size: &str) -> Option<String> {
+    let (w, h) = size.split_once('x')?;
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (mut a, mut b) = (w, h);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Some(format!("{}:{}", w / a, h / a))
 }
 
 /// 全参数生图请求（对齐桌面 ImageStudio）。
@@ -197,61 +247,6 @@ impl ImageRequestOptions {
     fn ext(&self) -> &'static str {
         ext_of(self.output_format.as_deref())
     }
-
-    fn remove_rejected_field(&mut self, status: reqwest::StatusCode, error: &str) -> bool {
-        if !matches!(status.as_u16(), 400 | 422) {
-            return false;
-        }
-        for (field, present) in [
-            ("negative_prompt", self.negative_prompt.is_some()),
-            ("quality", self.quality.is_some()),
-            ("output_format", self.output_format.is_some()),
-            ("response_format", self.response_format.is_some()),
-        ] {
-            if present && rejected_image_field(error, field) {
-                match field {
-                    "negative_prompt" => self.negative_prompt = None,
-                    "quality" => self.quality = None,
-                    "output_format" => self.output_format = None,
-                    "response_format" => self.response_format = None,
-                    _ => unreachable!(),
-                }
-                return true;
-            }
-        }
-        false
-    }
-}
-
-fn rejected_image_field(error: &str, field: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    let spaced_field = field.replace('_', " ");
-    let markers = [
-        "unsupported",
-        "not supported",
-        "does not support",
-        "unknown",
-        "unrecognized",
-        "invalid",
-        "extra",
-        "not permitted",
-        "unexpected",
-    ];
-    [field, spaced_field.as_str()].iter().any(|needle| {
-        error.match_indices(needle).any(|(index, _)| {
-            let mut start = index.saturating_sub(128);
-            while !error.is_char_boundary(start) {
-                start += 1;
-            }
-            let mut end = (index + needle.len() + 128).min(error.len());
-            while !error.is_char_boundary(end) {
-                end -= 1;
-            }
-            markers
-                .iter()
-                .any(|marker| error[start..end].contains(marker))
-        })
-    })
 }
 
 fn apply_json_image_options(body: &mut Value, options: &ImageRequestOptions) {
@@ -369,7 +364,9 @@ pub async fn generate_images(
             .map(|b64| vec![(b64, "image/png")])
             .unwrap_or_default()
     };
-    if !edit_inputs.is_empty() {
+    let kind = if edit_inputs.is_empty() {
+        ImageRequestKind::Generation
+    } else {
         if is_dall_e_3_model(model) {
             bail!("DALL-E 3 does not support image editing");
         }
@@ -377,53 +374,27 @@ pub async fn generate_images(
             bail!("DALL-E 2 image editing accepts exactly one input image");
         }
         if uses_ark_edit_contract {
-            let image_values = edit_inputs
-                .iter()
-                .map(|(b64, mime)| format!("data:{mime};base64,{b64}"))
-                .collect::<Vec<_>>();
-            let image = if image_values.len() == 1 {
-                Value::String(image_values[0].clone())
-            } else {
-                json!(image_values)
-            };
-            let mut options = ImageRequestOptions::new(model, params, ImageRequestKind::ArkEdit);
-            let request_timeout = IMAGE_REQUEST_TIMEOUT;
-            let resp = loop {
-                let mut body = json!({
-                    "model": model,
-                    "prompt": params.prompt,
-                    "n": n,
-                    "image": image,
-                });
-                apply_json_image_options(&mut body, &options);
-                let resp =
-                    crate::http::send_with_retry_timeout("image edit", request_timeout, || {
-                        client
-                            .post(generations_url.clone())
-                            .bearer_auth(&entry.api_key)
-                            .json(&body)
-                            .timeout(request_timeout)
-                    })
-                    .await
-                    .context("image edit request failed")?;
-                let status = resp.status();
-                if status.is_success() {
-                    break resp;
-                }
-                let text = resp.text().await.unwrap_or_default();
-                if !options.remove_rejected_field(status, &text) {
-                    bail!("image api error ({status}): {text}");
-                }
-            };
-            let value: Value = resp.json().await.context("parse image response")?;
-            let out = collect_images(value, &client, options.ext()).await?;
-            anyhow::ensure!(!out.is_empty(), "image api returned no images");
-            return Ok(out);
+            ImageRequestKind::ArkEdit
+        } else {
+            ImageRequestKind::StandardEdit
         }
-
+    };
+    let ark_image = if matches!(kind, ImageRequestKind::ArkEdit) {
+        let mut values = edit_inputs
+            .iter()
+            .map(|(b64, mime)| format!("data:{mime};base64,{b64}"))
+            .collect::<Vec<_>>();
+        Some(if values.len() == 1 {
+            Value::String(values.remove(0))
+        } else {
+            json!(values)
+        })
+    } else {
+        None
+    };
+    let uploads = if matches!(kind, ImageRequestKind::StandardEdit) {
         use base64::Engine;
-        let multiple = edit_inputs.len() > 1;
-        let uploads = edit_inputs
+        edit_inputs
             .iter()
             .enumerate()
             .map(|(index, (b64, mime))| {
@@ -439,66 +410,14 @@ pub async fn generate_images(
                 };
                 Ok((bytes, (*mime).to_string(), extension))
             })
-            .collect::<Result<Vec<_>>>()?;
-        let mut options = ImageRequestOptions::new(model, params, ImageRequestKind::StandardEdit);
-        let request_timeout = IMAGE_REQUEST_TIMEOUT;
-        let resp = loop {
-            let resp = crate::http::send_fallible_with_retry_timeout(
-                "image edit",
-                request_timeout,
-                || {
-                    let mut form = reqwest::multipart::Form::new()
-                        .text("model", model.to_string())
-                        .text("prompt", params.prompt.to_string())
-                        .text("n", n.to_string());
-                    if !size.trim().is_empty() {
-                        form = form.text("size", size.to_string());
-                    }
-                    if let Some(negative_prompt) = &options.negative_prompt {
-                        form = form.text("negative_prompt", negative_prompt.clone());
-                    }
-                    if let Some(quality) = &options.quality {
-                        form = form.text("quality", quality.clone());
-                    }
-                    if let Some(format) = &options.output_format {
-                        form = form.text("output_format", format.clone());
-                    }
-                    if let Some(format) = options.response_format {
-                        form = form.text("response_format", format.to_string());
-                    }
-                    for (index, (bytes, mime, extension)) in uploads.iter().enumerate() {
-                        let part = reqwest::multipart::Part::bytes(bytes.clone())
-                            .file_name(format!("image-{index}.{extension}"))
-                            .mime_str(mime)?;
-                        form = form.part(if multiple { "image[]" } else { "image" }, part);
-                    }
-                    Ok(client
-                        .post(edits_url.clone())
-                        .bearer_auth(&entry.api_key)
-                        .multipart(form)
-                        .timeout(request_timeout))
-                },
-            )
-            .await
-            .context("image edit request failed")?;
-            let status = resp.status();
-            if status.is_success() {
-                break resp;
-            }
-            let text = resp.text().await.unwrap_or_default();
-            if !options.remove_rejected_field(status, &text) {
-                bail!("image api error ({status}): {text}");
-            }
-        };
-        let value: Value = resp.json().await.context("parse image response")?;
-        let out = collect_images(value, &client, options.ext()).await?;
-        anyhow::ensure!(!out.is_empty(), "image api returned no images");
-        return Ok(out);
-    }
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
 
-    // 生成模式：JSON /images/generations
-    let mut options = ImageRequestOptions::new(model, params, ImageRequestKind::Generation);
-    let request_timeout = IMAGE_REQUEST_TIMEOUT;
+    // Ark edit infers its output from the reference, without a size field.
+    let size = if ark_image.is_some() { "" } else { size };
+    let mut state = ImageCompatibility::new(entry, model, kind, params, size);
     let request_count = if is_dall_e_3_model(model) {
         requested_n
     } else {
@@ -507,37 +426,72 @@ pub async fn generate_images(
     let mut out = Vec::new();
     for _ in 0..request_count {
         let resp = loop {
-            let mut body = json!({ "model": model, "prompt": params.prompt, "n": n });
-            if !size.trim().is_empty() {
-                body["size"] = json!(size);
-            }
-            apply_json_image_options(&mut body, &options);
-            let resp =
-                crate::http::send_with_retry_timeout("image generation", request_timeout, || {
-                    client
-                        .post(generations_url.clone())
-                        .bearer_auth(&entry.api_key)
-                        .json(&body)
-                        .timeout(request_timeout)
-                })
+            let options = &state.options;
+            let request = if !uploads.is_empty() {
+                let mut form = reqwest::multipart::Form::new()
+                    .text("model", model.to_string())
+                    .text("prompt", params.prompt.to_string())
+                    .text("n", n.to_string());
+                if !state.size.is_empty() {
+                    form = form.text("size", state.size.clone());
+                }
+                if let Some(quality) = &options.quality {
+                    form = form.text("quality", quality.clone());
+                }
+                if let Some(format) = &options.output_format {
+                    form = form.text("output_format", format.clone());
+                }
+                for (index, (bytes, mime, extension)) in uploads.iter().enumerate() {
+                    let part = reqwest::multipart::Part::bytes(bytes.clone())
+                        .file_name(format!("image-{index}.{extension}"))
+                        .mime_str(mime)?;
+                    form = form.part(
+                        if uploads.len() > 1 {
+                            "image[]"
+                        } else {
+                            "image"
+                        },
+                        part,
+                    );
+                }
+                client.post(edits_url.clone()).multipart(form)
+            } else {
+                let mut body = json!({ "model": model, "prompt": params.prompt, "n": n });
+                if !state.size.is_empty() {
+                    body["size"] = json!(state.size);
+                }
+                if let Some(image) = &ark_image {
+                    body["image"] = image.clone();
+                }
+                apply_json_image_options(&mut body, options);
+                client.post(generations_url.clone()).json(&body)
+            };
+            // These POSTs can be billable. A timeout, 5xx or interrupted
+            // connection does not establish whether the job was accepted.
+            let resp = request
+                .bearer_auth(&entry.api_key)
+                .timeout(IMAGE_REQUEST_TIMEOUT)
+                .send()
                 .await
-                .context("image generation request failed")?;
+                .context("image request failed")?;
             let status = resp.status();
             if status.is_success() {
                 break resp;
             }
+            let uncertain = crate::http::possible_submission(resp.headers());
             let text = resp.text().await.unwrap_or_default();
-            if !options.remove_rejected_field(status, &text) {
+            if uncertain || !state.repair(status, &text) {
                 bail!("image api error ({status}): {text}");
             }
         };
         let value: Value = resp.json().await.context("parse image response")?;
-        let mut generated = collect_images(value, &client, options.ext()).await?;
+        let mut generated = collect_images(value, &client, state.options.ext()).await?;
         anyhow::ensure!(!generated.is_empty(), "image api returned no images");
+        state.annotate(&mut generated);
         out.append(&mut generated);
     }
     out.truncate(requested_n as usize);
-    Ok(out)
+    state.finish(out).await
 }
 
 async fn collect_images(
@@ -554,7 +508,11 @@ async fn collect_images(
                     .decode(b64)
                     .context("decode b64 image")?;
                 let ext = image_ext_from_bytes(&bytes).unwrap_or(ext);
-                out.push(GeneratedImage { bytes, ext });
+                out.push(GeneratedImage {
+                    bytes,
+                    ext,
+                    ..Default::default()
+                });
             } else if let Some(url) = item["url"].as_str() {
                 let response = crate::http::send_with_retry("image download", || client.get(url))
                     .await
@@ -575,6 +533,7 @@ async fn collect_images(
                 out.push(GeneratedImage {
                     bytes: bytes.to_vec(),
                     ext,
+                    ..Default::default()
                 });
             }
         }
@@ -686,6 +645,8 @@ fn mock_placeholder(prompt: &str, size: Option<&str>, index: u32) -> GeneratedIm
     GeneratedImage {
         bytes: svg.into_bytes(),
         ext: "svg",
+        size: size.map(str::to_string),
+        ..Default::default()
     }
 }
 
@@ -693,6 +654,36 @@ fn mock_placeholder(prompt: &str, size: Option<&str>, index: u32) -> GeneratedIm
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn studio_aspect_uses_actual_output_pixels() {
+        assert_eq!(pixel_aspect("1536x1024").as_deref(), Some("3:2"));
+        assert_eq!(pixel_aspect("1080x1920").as_deref(), Some("9:16"));
+        assert_eq!(pixel_aspect("512x512").as_deref(), Some("1:1"));
+        assert_eq!(pixel_aspect("2K"), None);
+        assert_eq!(pixel_aspect("0x1024"), None);
+    }
+
+    #[test]
+    fn repaired_media_metadata_does_not_restore_rejected_fields() {
+        let image = GeneratedImage {
+            size: Some("1024x1024".into()),
+            auto_repair: vec![
+                "quality".into(),
+                "negative_prompt".into(),
+                "output_format".into(),
+            ],
+            ..Default::default()
+        };
+        let mut meta = json!({"width": 768, "height": 1024, "size":"2048x2048", "quality":"high", "negativePrompt":"example", "format":"png"});
+        image.apply_library_metadata(&mut meta);
+        assert_eq!(meta["aspect"], "3:4");
+        assert_eq!(meta["size"], "768x1024");
+        assert_eq!(meta["autoRepair"], json!(image.auto_repair));
+        for key in ["quality", "format", "negativePrompt"] {
+            assert!(meta[key].is_null());
+        }
+    }
 
     async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         let mut buffer = Vec::new();
@@ -769,6 +760,7 @@ mod tests {
             models: vec![worldbase_protocol::types::ModelInfo {
                 id: "claude-sonnet-4".into(),
                 context_window_k: 200,
+                context_window_tokens: None,
                 input_price: 3.0,
                 output_price: 15.0,
                 cache_read_price: 0.3,
@@ -854,7 +846,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_edit_retries_and_rebuilds_all_multipart_fields() {
+    async fn image_edit_repairs_size_and_rebuilds_all_multipart_fields() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -863,14 +855,22 @@ mod tests {
                 let request = read_http_request(&mut socket).await;
                 let request = String::from_utf8_lossy(&request);
                 assert!(request.starts_with("POST /images/edits HTTP/1.1"));
-                assert!(request.contains("name=\"size\"\r\n\r\n1536x1024"));
+                let size = if attempt == 0 {
+                    "1536x1024"
+                } else {
+                    "1152x768"
+                };
+                assert!(request.contains(&format!("name=\"size\"\r\n\r\n{size}")));
                 assert!(request.contains("name=\"quality\"\r\n\r\nhigh"));
                 assert!(request.contains("name=\"output_format\"\r\n\r\nwebp"));
                 assert!(!request.contains("name=\"negative_prompt\""));
                 assert!(!request.contains("name=\"response_format\""));
                 assert_eq!(request.matches("name=\"image[]\"").count(), 2);
                 let (status, body) = if attempt == 0 {
-                    ("503 Service Unavailable", r#"{"error":"retry"}"#)
+                    (
+                        "422 Unprocessable Entity",
+                        r#"{"error":"invalid size, supported sizes 1152x768 or 768x1152"}"#,
+                    )
                 } else {
                     ("200 OK", r#"{"data":[{"b64_json":"aGVsbG8="}]}"#)
                 };
@@ -915,6 +915,8 @@ mod tests {
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].ext, "webp");
         assert_eq!(images[0].bytes, b"hello");
+        assert_eq!(images[0].size.as_deref(), Some("1152x768"));
+        assert_eq!(images[0].auto_repair, ["size"]);
     }
 
     #[tokio::test]
@@ -1042,17 +1044,19 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            for attempt in 0..2 {
+            let png = valid_png_response();
+            for attempt in 0..3 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let request = read_http_request(&mut socket).await;
                 let request = String::from_utf8_lossy(&request).into_owned();
                 assert_eq!(request.contains("name=\"output_format\""), attempt == 0);
                 assert!(!request.contains("name=\"response_format\""));
                 assert!(request.contains("name=\"image\""));
+                assert!(request.contains("hello"));
                 let (status, response) = if attempt == 0 {
                     ("400 Bad Request", "output_format is not supported")
                 } else {
-                    ("200 OK", r#"{"data":[{"b64_json":"aGVsbG8="}]}"#)
+                    ("200 OK", png.as_str())
                 };
                 socket
                     .write_all(
@@ -1072,11 +1076,14 @@ mod tests {
         params.negative_prompt = None;
         params.quality = Some("auto");
         params.input_image_b64 = Some("aGVsbG8=");
-        let images = generate_images(&entry, "compatible-image-model", &params)
-            .await
-            .unwrap();
+        for _ in 0..2 {
+            let images = generate_images(&entry, "compatible-image-model", &params)
+                .await
+                .unwrap();
+            assert_eq!(images[0].ext, "png");
+            assert_eq!(images[0].auto_repair, ["output_format"]);
+        }
         server.await.unwrap();
-        assert_eq!(images[0].ext, "png");
     }
 
     fn image_test_entry(address: std::net::SocketAddr) -> ProviderEntry {
@@ -1108,6 +1115,200 @@ mod tests {
             input_images_b64: vec![],
             input_image_mimes: vec![],
         }
+    }
+
+    fn valid_png_response() -> String {
+        use base64::Engine;
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut bytes, image::ImageOutputFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        json!({ "data": [{"b64_json": data}] }).to_string()
+    }
+
+    #[tokio::test]
+    async fn successful_repair_reuses_only_the_same_profile_across_prompts() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let png = valid_png_response();
+            for attempt in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let text = String::from_utf8_lossy(&request);
+                let body: Value =
+                    serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["model"], "image-model");
+                assert_eq!(
+                    body["prompt"],
+                    if attempt < 3 {
+                        "draw a cat"
+                    } else {
+                        "new prompt"
+                    }
+                );
+                assert_eq!(
+                    body["size"],
+                    if attempt == 0 {
+                        "1920x1080"
+                    } else {
+                        "1536x1024"
+                    }
+                );
+                assert_eq!(body.get("quality").is_some(), attempt < 2);
+                assert_eq!(body["negative_prompt"], "text");
+                let (status, response) = match attempt {
+                    0 => (
+                        "400 Bad Request",
+                        "invalid size, supported values: 1024x1536, 1024x1024, 1536x1024",
+                    ),
+                    1 => (
+                        "422 Unprocessable Entity",
+                        r#"{"error":{"param":"quality","code":"unsupported_parameter"}}"#,
+                    ),
+                    _ => ("200 OK", png.as_str()),
+                };
+                socket.write_all(format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                    response.len()
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let entry = image_test_entry(address);
+        let mut params = image_test_params();
+        params.size = Some("1920x1080");
+        params.aspect = Some("16:9");
+        for prompt in ["draw a cat", "new prompt"] {
+            params.prompt = prompt;
+            let images = generate_images(&entry, "image-model", &params)
+                .await
+                .unwrap();
+            assert_eq!(images[0].auto_repair, ["size", "quality"]);
+            assert_eq!(images[0].size.as_deref(), Some("1536x1024"));
+            assert_eq!(images[0].ext, "png");
+        }
+        server.await.unwrap();
+
+        // An exception learned on one account/mode/value cannot silently
+        // remove an option from another user's request.
+        let isolated = |e: &ProviderEntry, model, kind, p: &ImageParams<'_>| {
+            let state = ImageCompatibility::new(e, model, kind, p, "1920x1080");
+            assert_eq!(state.size, "1920x1080");
+            assert!(state.options.quality.is_some());
+        };
+        use ImageRequestKind::{Generation, StandardEdit};
+        isolated(&entry, "other-model", Generation, &params);
+        isolated(&entry, "image-model", StandardEdit, &params);
+        let mut changed = entry.clone();
+        changed.api_key = "other-key".into();
+        isolated(&changed, "image-model", Generation, &params);
+        changed = entry.clone();
+        changed.id = "other-provider".into();
+        isolated(&changed, "image-model", Generation, &params);
+        changed = entry.clone();
+        changed.base_url.push_str("/v2");
+        isolated(&changed, "image-model", Generation, &params);
+        params.quality = Some("low");
+        isolated(&entry, "image-model", Generation, &params);
+    }
+
+    #[tokio::test]
+    async fn unusable_or_partial_results_do_not_teach_a_workaround() {
+        let entry = image_test_entry("127.0.0.1:2".parse().unwrap());
+        let params = image_test_params();
+        let fresh = || {
+            ImageCompatibility::new(
+                &entry,
+                "image-model",
+                ImageRequestKind::Generation,
+                &params,
+                "1024x1024",
+            )
+        };
+        let mut state = fresh();
+        assert!(state.repair(reqwest::StatusCode::BAD_REQUEST, "unsupported quality"));
+        let value = serde_json::from_str(&valid_png_response()).unwrap();
+        let mut images = collect_images(value, &crate::http::client(), "png")
+            .await
+            .unwrap();
+        images.push(GeneratedImage {
+            bytes: b"\x89PNG\r\n\x1a\ntruncated".to_vec(),
+            ext: "png",
+            ..Default::default()
+        });
+        state.finish(images).await.unwrap();
+        assert_eq!(fresh().options.quality.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn retry_requires_an_unambiguous_parameter_rejection_and_safe_size() {
+        let entry = image_test_entry("127.0.0.1:3".parse().unwrap());
+        let params = image_test_params();
+        let mut state = ImageCompatibility::new(
+            &entry,
+            "image-model",
+            ImageRequestKind::Generation,
+            &params,
+            "1920x1080",
+        );
+        for status in [401, 402, 403, 408, 429, 500, 503] {
+            assert!(!state.repair(
+                reqwest::StatusCode::from_u16(status).unwrap(),
+                "unsupported quality"
+            ));
+        }
+        for text in [
+            "invalid api key for quality",
+            "quality invalid, insufficient balance",
+            "quality unsupported by safety policy",
+            "invalid quality; pending: task_id=123",
+            "image download failed, invalid quality",
+            "invalid quality, submitted",
+            "invalid quality and response_format",
+            r#"{"error":{"type":"invalid_request_error","message":"check quality"}}"#,
+            r#"{"error":{"param":"prompt","message":"invalid word: quality"}}"#,
+            "invalid prompt: high quality illustration",
+            "invalid size, supported: 1024x1024, 768x1152, 2048x1152, 1920x1200",
+            "unsupported size 1280x720",
+            "invalid file size, allowed: 1280x720",
+            "invalid size, allowed: 1280x720 for extra fee",
+            "invalid size, allowed: 1024x512, 512x288",
+            "尺寸不支持，计费为 1280x720",
+        ] {
+            assert!(
+                !state.repair(reqwest::StatusCode::BAD_REQUEST, text),
+                "{text}"
+            );
+        }
+        assert!(state.repair(
+            reqwest::StatusCode::BAD_REQUEST,
+            "尺寸不支持，可选：1536x1024，1280x720"
+        ));
+        assert_eq!(state.size, "1280x720");
+        assert!(!state.repair(
+            reqwest::StatusCode::BAD_REQUEST,
+            "invalid size, supported: 1024x576"
+        ));
+    }
+
+    #[tokio::test]
+    async fn ambiguous_server_failure_is_not_resubmitted() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let entry = image_test_entry(listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 19\r\nconnection: close\r\n\r\nunsupported quality").await.unwrap();
+            // Drop the listener. Any retry would replace the actual 503
+            // with a connection error.
+        });
+        let error = generate_images(&entry, "image-model", &image_test_params())
+            .await
+            .err()
+            .unwrap();
+        server.await.unwrap();
+        assert!(error.to_string().contains("503"));
     }
 
     #[tokio::test]
