@@ -56,7 +56,8 @@ import { TerminalManager } from './terminal/terminal-manager.js'
 import { handleTerminalAutomationRequest } from './terminal/terminal-automation.js'
 import { assertFolderWorkspaceRoot } from '../../src/main/folder-workspace/folder-workspace-fs.js'
 import { workspaceFileLocation } from '../../src/shared/workspace-folders.js'
-import { applyActiveProviderToAiEngine, notifyAgentWorkspaceChanged, refreshProviderReasoningMetadata, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
+import { recordContextLimit } from './ai/model-calibration.js'
+import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, refreshProviderReasoningMetadata, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { getSelectedExecutionEngine, startSelectedRustHarness } from './ai/selected-execution-engine.js'
 
 import { generateImGatewayReply } from './ai/im-replies.js'
@@ -1598,6 +1599,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   mainState.rustHarnessEngine = new RustHarnessEngine({
     client: mainState.rustHarness,
     services: aiEngineServices,
+    onContextLimit: (request, tokens) => recordContextLimit(request, tokens, publishCalibratedProviders),
     // The model ends plan mode via the native exit_plan_mode tool; mirror that
     // into the renderer toggle so the next turn does not re-enter planning and
     // the toggle the user sees stays truthful.

@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import './register-ts-hooks.mjs'
+import { messages } from '../src/locales/index.ts'
+import { expandableGroups, isSettingsCategory, searchSettings, settingsGroups, settingsPages } from '../src/renderer/components/settings/settings-navigation.ts'
+
+const translate = locale => key => key.split('.').reduce((obj, part) => obj?.[part], messages[locale])
+const zh = translate('zh-CN')
+const en = translate('en-US')
+
+test('three direct links and five expandable groups retain every original settings destination once', () => {
+  assert.deepEqual(settingsGroups[0].pages.map(item => item.id), ['general', 'providers', 'agent-workspace'])
+  assert.equal(expandableGroups.length, 5)
+  const ids = settingsPages.map(page => page.id)
+  assert.deepEqual(ids.sort(), [
+    'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'mcp', 'applications',
+    'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes', 'about',
+  ].sort())
+  assert.equal(isSettingsCategory('other'), false)
+  for (const t of [zh, en]) {
+    for (const group of expandableGroups) assert.ok(t('settings.navigation.preview.' + group.key))
+    for (const page of settingsPages) {
+      assert.ok(isSettingsCategory(page.id))
+      const [match] = searchSettings(t(page.label), t)
+      assert.equal(match.id, page.id)
+      assert.ok(match.path)
+    }
+  }
+})
+
+test('search understands tasks, words from either locale, and deep links into general settings', () => {
+  for (const [query, target] of Object.entries({
+    画图: 'providers', 换模型: 'providers', 生视频: 'providers', apikey: 'providers', 'API key': 'providers',
+    账单: 'usage', 清理空间: 'storage', 'clear cache': 'storage', 检查更新: 'about', 报错: 'logs',
+    调大字体: 'general-font', 'font size': 'general-font', 字太小: 'general-font', 切换语言: 'general-language',
+    我想画图: 'providers', 图生视频: 'providers', 'ai model': 'providers', 如何切换到深色模式: 'general-appearance',
+    屏幕录制: 'general-execution', 关闭通知: 'general-execution', 'Dark mode': 'general-appearance',
+    导出配置: 'general-transfer', '  ＭＣＰ  ': 'mcp', 'new message unknown': undefined,
+  })) {
+    for (const t of [zh, en]) assert.equal(searchSettings(query, t)[0]?.key, target, query)
+  }
+  assert.deepEqual(searchSettings('IM', zh).map(item => item.id), ['im-bindings'])
+  assert.equal(searchSettings('屏幕录制', zh)[0].path, '通用设置')
+  assert.equal(searchSettings('记忆', zh)[0].id, 'memory')
+  assert.deepEqual(searchSettings(' ', zh), [])
+})

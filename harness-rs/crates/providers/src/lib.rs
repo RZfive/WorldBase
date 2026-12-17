@@ -20,6 +20,7 @@ use worldbase_protocol::types::ProviderConfig;
 
 pub mod anthropic;
 pub mod api_protocol;
+mod compat_store;
 mod context_error;
 pub mod detect;
 pub mod entry;
@@ -28,6 +29,7 @@ pub mod mock;
 pub mod openai;
 pub mod openai_responses;
 mod remote_models;
+mod request_repair;
 pub mod sse;
 #[cfg(test)]
 mod test_support;

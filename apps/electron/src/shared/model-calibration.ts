@@ -1,0 +1,34 @@
+/** Evidence attached to one provider's model. Prices are USD per million tokens. */
+export interface ModelCalibration {
+  contextWindow?: number
+  contextSource?: 'catalog' | 'builtin' | 'rejection'
+  pricing?: { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }
+  pricingSource?: 'catalog' | 'builtin'
+}
+
+export function normalizeCalibrations (
+  input: Record<string, ModelCalibration> | undefined, windows: Record<string, number>
+): Record<string, ModelCalibration> | undefined {
+  if (!input) return
+  const result: Record<string, ModelCalibration> = {}
+  for (const [id, facts] of Object.entries(input)) {
+    if (!Object.hasOwn(windows, id) || Object.hasOwn(Object.prototype, id) || id === 'prototype' || !facts) continue
+    const clean: ModelCalibration = {}
+    const { contextSource, pricingSource, pricing } = facts
+    if (facts.contextWindow === windows[id] &&
+      (contextSource === 'catalog' || contextSource === 'builtin' || contextSource === 'rejection')) {
+      clean.contextWindow = windows[id]
+      clean.contextSource = contextSource
+    }
+    const validRate = (rate: unknown) => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1_000_000
+    if (pricing && (pricingSource === 'catalog' || pricingSource === 'builtin') &&
+      validRate(pricing.inputPerMillion) && validRate(pricing.outputPerMillion) &&
+      (pricing.cacheReadPerMillion === undefined || validRate(pricing.cacheReadPerMillion))) {
+      clean.pricing = { inputPerMillion: pricing.inputPerMillion, outputPerMillion: pricing.outputPerMillion,
+        ...(pricing.cacheReadPerMillion !== undefined ? { cacheReadPerMillion: pricing.cacheReadPerMillion } : {}) }
+      clean.pricingSource = pricingSource
+    }
+    if (clean.contextSource || clean.pricingSource) result[id] = clean
+  }
+  return Object.keys(result).length ? result : undefined
+}

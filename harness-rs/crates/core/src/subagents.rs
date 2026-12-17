@@ -119,6 +119,13 @@ impl CoreSubagentRuntime {
 
         let child_depth = self.nesting_depth + 1;
         let mut context = self.context.clone();
+        // Only the originating desktop stream owns provider configuration.
+        context
+            .custom_tools
+            .retain(|tool| tool.name != "calibrate_models");
+        context.system_prompt_sections.retain(|section| {
+            !section.starts_with("For model configuration problems use calibrate_models")
+        });
         // The parent may have rebound its workspace since this runtime was built.
         if let Some(parent) = self.hub.runs.lock().unwrap().get(&self.parent_stream_id) {
             context

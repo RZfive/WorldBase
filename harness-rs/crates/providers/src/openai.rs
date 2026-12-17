@@ -8,10 +8,9 @@ use super::{
 use anyhow::{bail, Context, Result};
 #[cfg(test)]
 use futures::stream::StreamExt;
-use reqwest::{header::HeaderMap, Client, Response, StatusCode, Url};
+use reqwest::{header::HeaderMap, Client, Url};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Mutex;
 use std::time::Duration;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -19,13 +18,6 @@ pub(crate) const CODING_TEMPERATURE: f32 = 0.3;
 const IMAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 const CONTINUATION_USER_MESSAGE: &str =
     "Continue the current task from the existing context. Do not repeat completed steps.";
-const OPTIONAL_COMPATIBILITY_PARAMETERS: [&str; 4] = [
-    "stream_options",
-    "reasoning_effort",
-    "temperature",
-    "tool_choice",
-];
-
 pub struct OpenAIProvider {
     client: Client,
     api_key: String,
@@ -33,7 +25,6 @@ pub struct OpenAIProvider {
     base_url: String,
     image_generation: bool,
     image_editing: bool,
-    rejected_optional_parameters: Mutex<HashSet<&'static str>>,
 }
 
 fn is_image_output_model(model: &str, image_generation: bool) -> bool {
@@ -312,53 +303,6 @@ pub(crate) fn resolve_reasoning_effort(
     Some(normalized.to_string())
 }
 
-fn remove_rejected_optional_parameter(body: &mut Value, error_text: &str) -> Option<&'static str> {
-    let lower = error_text.to_ascii_lowercase();
-    for key in OPTIONAL_COMPATIBILITY_PARAMETERS {
-        let mentioned = lower.contains(key) || lower.contains(&key.replace('_', " "));
-        if mentioned && body.get(key).is_some() {
-            body.as_object_mut()?.remove(key);
-            return Some(key);
-        }
-    }
-    None
-}
-
-fn is_generic_invalid_parameter_error(error_text: &str) -> bool {
-    let Ok(response) = serde_json::from_str::<Value>(error_text) else {
-        return false;
-    };
-    let error = response.get("error").unwrap_or(&response);
-    let code = error
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let parameter = error
-        .get("param")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    code.eq_ignore_ascii_case("InvalidParameter")
-        && parameter.is_empty()
-        && message.contains("a parameter specified in the request is not valid")
-}
-
-fn remove_ambiguous_optional_parameter(body: &mut Value) -> Option<&'static str> {
-    for key in OPTIONAL_COMPATIBILITY_PARAMETERS {
-        if body.get(key).is_some() {
-            body.as_object_mut()?.remove(key);
-            return Some(key);
-        }
-    }
-    None
-}
-
 fn sanitize_tool_message_sequence(messages: Vec<Value>) -> Vec<Value> {
     let mut sanitized = Vec::new();
     let mut index = 0;
@@ -431,7 +375,6 @@ impl OpenAIProvider {
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.into()),
             image_generation: false,
             image_editing: false,
-            rejected_optional_parameters: Mutex::new(HashSet::new()),
         }
     }
 
@@ -615,63 +558,6 @@ impl OpenAIProvider {
             body["tool_choice"] = json!("auto");
         }
         body
-    }
-
-    async fn send_compatible_request(
-        &self,
-        url: Url,
-        mut body: Value,
-        headers: HeaderMap,
-    ) -> Result<Response> {
-        // Compatibility gateways frequently reject one OpenAI extension while
-        // supporting the rest of chat/completions. Prefer an explicitly named
-        // optional field. Some gateways instead return the generic
-        // InvalidParameter envelope with an empty `param`; for that exact
-        // shape, try each known optional extension once in a fixed order.
-        // Semantic errors and required request fields still surface directly.
-        let rejected = self.rejected_optional_parameters.lock().unwrap().clone();
-        if let Some(object) = body.as_object_mut() {
-            for key in rejected {
-                object.remove(key);
-            }
-        }
-        loop {
-            let response = crate::http::send_with_retry("openai", || {
-                self.client
-                    .post(url.clone())
-                    .bearer_auth(&self.api_key)
-                    .headers(headers.clone())
-                    .json(&body)
-            })
-            .await?;
-            let status = response.status();
-            if status.is_success() {
-                return Ok(response);
-            }
-
-            let text = response.text().await.unwrap_or_default();
-            let can_downgrade =
-                status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY;
-            if can_downgrade {
-                if let Some(key) = remove_rejected_optional_parameter(&mut body, &text) {
-                    self.rejected_optional_parameters
-                        .lock()
-                        .unwrap()
-                        .insert(key);
-                    continue;
-                }
-                if is_generic_invalid_parameter_error(&text) {
-                    if let Some(key) = remove_ambiguous_optional_parameter(&mut body) {
-                        self.rejected_optional_parameters
-                            .lock()
-                            .unwrap()
-                            .insert(key);
-                        continue;
-                    }
-                }
-            }
-            bail!("openai api error ({status}): {text}");
-        }
     }
 
     fn responses_input(&self, system: Option<&str>, messages: &[LlmMessage]) -> Result<Vec<Value>> {
@@ -1705,7 +1591,7 @@ impl Provider for OpenAIProvider {
         system: Option<&str>,
         messages: Vec<LlmMessage>,
         tools: Vec<LlmTool>,
-        _max_tokens: u32,
+        max_tokens: u32,
         options: ChatOptions,
     ) -> Result<ChunkStream> {
         let url = crate::urls::chat_completions_url(&self.base_url)?;
@@ -1724,7 +1610,21 @@ impl Provider for OpenAIProvider {
             )])));
         }
         let body = self.request_body(system, &messages, &tools, &options);
-        let resp = self.send_compatible_request(url, body, headers).await?;
+        let (resp, learning) = crate::request_repair::send(
+            crate::ApiProtocol::OpenAiChat,
+            &url,
+            &self.api_key,
+            body,
+            max_tokens,
+            &options,
+            || {
+                self.client
+                    .post(url.clone())
+                    .bearer_auth(&self.api_key)
+                    .headers(headers.clone())
+            },
+        )
+        .await?;
 
         let bytes: crate::http::ByteStream = Box::pin(resp.bytes_stream());
         let state = ChatCompletionsState::new(replays_reasoning_content(&self.model));
@@ -1773,7 +1673,7 @@ impl Provider for OpenAIProvider {
                 }
             },
         );
-        Ok(Box::pin(stream))
+        Ok(learning.observe(Box::pin(stream)))
     }
 }
 
@@ -1872,6 +1772,12 @@ impl ChatCompletionsState {
         if let Err(error) = self.identity.observe(payload["id"].as_str()) {
             self.queue.clear();
             self.queue.push_back(Err(error.into()));
+            self.finished = true;
+            return;
+        }
+        if let Some(error) = payload.get("error").filter(|error| !error.is_null()) {
+            self.queue
+                .push_back(Err(anyhow::anyhow!("openai stream error: {error}")));
             self.finished = true;
             return;
         }

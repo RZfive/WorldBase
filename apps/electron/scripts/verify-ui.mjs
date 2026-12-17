@@ -731,10 +731,32 @@ browserTests: try {
   );
   const settingsLink = category => `document.querySelector('.cat-item[data-category="${category}"]')`;
   const settingsSearch = "document.querySelector('.nav-search input')";
+  const settingsGroup = key => `document.querySelector('.nav-section[data-group="${key}"] .group-heading')`;
+  const allSettingsToggle = "document.querySelector('.cat-nav .toggle-all')";
+  await waitFor("document.querySelectorAll('.cat-item').length === 3 && document.querySelectorAll('.gs-nav-summary').length === 5");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.cat-item')].map(item => item.dataset.category)"), ['general', 'providers', 'agent-workspace']);
+  assert.equal(await evaluate("document.querySelectorAll('.nav-section .group-heading small').length"), 5);
+  const captureSettings = async name => {
+    if (!process.argv.includes("--screenshots")) return;
+    await pause(220);
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile('/tmp/worldbase-settings-' + name + '.png', Buffer.from(shot.data, 'base64'));
+  };
+  await captureSettings('overview');
+  await clickElement(allSettingsToggle);
   await waitFor("document.querySelectorAll('.cat-item').length === 16");
-  assert.equal(await evaluate("document.querySelectorAll('.nav-section').length"), 5);
-  const collaborationToggle = "document.querySelectorAll('.nav-section .group-heading')[2]";
-  await clickElement(collaborationToggle);
+  assert.equal(await evaluate("new Set([...document.querySelectorAll('.cat-item')].map(item => item.dataset.category)).size"), 16);
+  await clickElement(allSettingsToggle);
+  await waitFor("document.querySelectorAll('.cat-item').length === 3");
+  const collaborationToggle = settingsGroup('collaboration');
+  await evaluate(`${collaborationToggle}.focus()`);
+  await pressKey('ArrowRight', 39);
+  await waitFor(`!!${settingsLink('group-chats')}`);
+  await pressKey('ArrowRight', 39);
+  await waitFor(`document.activeElement === ${settingsLink('group-chats')}`);
+  await pressKey('ArrowLeft', 37);
+  await waitFor(`document.activeElement === ${collaborationToggle}`);
+  await pressKey('ArrowLeft', 37);
   await waitFor(`!${settingsLink('group-chats')}`);
   await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', {key:'k', ctrlKey:true, cancelable:true}))");
   await waitFor(`document.activeElement === ${settingsSearch}`);
@@ -745,14 +767,20 @@ browserTests: try {
   await clickElement(collaborationToggle);
   await waitFor(`!!${settingsLink('group-chats')}`);
   await clickElement(settingsSearch);
+  await call('Input.insertText', { text: '画图' });
+  await waitFor(`${settingsLink('providers')}?.classList.contains('highlighted')`);
+  await pressKey('Escape', 27);
+  await waitFor(`!!${settingsLink('group-chats')} && !${settingsSearch}.value`);
   await call('Input.insertText', { text: 'no-such-setting' });
   await waitFor("document.querySelector('.nav-scroll .no-results')");
   await clickElement("document.querySelector('.nav-scroll .no-results button')");
   await waitFor(`document.activeElement === ${settingsSearch}`);
   await call('Input.insertText', { text: '屏幕录制' });
   await waitFor("document.querySelector('.cat-item.highlighted')?.dataset.section === 'execution'");
+  await captureSettings('search');
   await pressKey('Enter', 13);
   await waitFor("document.querySelector('.gs-nav-item.active')?.dataset.section === 'execution'");
+  await waitFor("document.activeElement.matches('.cat-content')");
   assert.equal(await evaluate(`${settingsSearch}.value`), '');
   await waitFor("Boolean(document.querySelector('[data-slot=switch]'))");
   await clickElement("document.querySelector('[data-slot=switch]')");
@@ -768,7 +796,8 @@ browserTests: try {
       Buffer.from(shot.data, "base64"),
     );
   }
-  await clickElement("document.querySelector('.gs-nav-item[data-section=transfer]')");
+  await evaluate("document.querySelector('.gs-nav-item[data-section=execution]').focus()");
+  await pressKey('ArrowRight', 39);
   await waitFor("document.querySelectorAll('.gs-transfer-card').length === 2");
   const transferCards=await evaluate("[...document.querySelectorAll('.gs-transfer-card')].map(e=>({variant:e.dataset.variant,bg:getComputedStyle(e).backgroundColor,align:getComputedStyle(e).alignItems}))");
   assert.ok(transferCards.every(e=>e.variant==='card'&&e.align==='flex-start'));
@@ -850,7 +879,11 @@ browserTests: try {
       openStorageFolder: async folder => { window.__storageTest.folder = folder }
     });
   })()`);
-  await clickElement("[...document.querySelectorAll('.cat-item')].find(el => el.textContent.includes('存储管理'))");
+  await clickElement(settingsSearch);
+  await call('Input.insertText', { text: '清理空间' });
+  await waitFor(`${settingsLink('storage')}?.classList.contains('highlighted')`);
+  await clickElement(settingsLink('storage'));
+  await waitFor(`${settingsGroup('data')}?.getAttribute('aria-expanded') === 'true' && ${settingsLink('storage')}?.getAttribute('aria-current') === 'page'`);
   const storageTotal = "document.querySelector('.storage-total')?.textContent";
   const storageClean = "document.querySelector('.storage-clean')";
   await waitFor(`${storageTotal}?.includes('1.5 GB')`);
@@ -887,6 +920,10 @@ browserTests: try {
   await waitFor("document.querySelector('.settings-menu-trigger')");
   await clickElement("document.querySelector('.settings-menu-trigger')");
   await waitFor(`document.activeElement === ${settingsSearch} && !!${settingsLink('storage')}`);
+  await call('Input.insertText', { text: '换模型' });
+  await waitFor(`${settingsLink('providers')}?.classList.contains('highlighted')`);
+  await pressKey('Escape', 27);
+  await waitFor(`!!${settingsLink('storage')} && !${settingsSearch}.value && !!${settingsLink('group-chats')}`);
   await clickElement(settingsLink('storage'));
   await waitFor("!document.querySelector('.settings-popover')");
   assert.ok(await evaluate(`(() => {
@@ -996,6 +1033,8 @@ browserTests: try {
 
   await evaluate("window.__businessTest.category('providers')");
   await waitFor("Boolean(document.querySelector('.pp-add-btn'))");
+  await waitFor("document.querySelector('.pp-provider-row [role=switch]')?.getAttribute('aria-checked') === 'true'");
+  assert.equal(await evaluate("document.querySelectorAll('.pp-editor [role=tab]').length"), 0);
   await clickElement("document.querySelector('.pp-add-btn')");
   await waitFor("Boolean(document.querySelector('.pp-field input'))");
   const bridge = "document.querySelector('select[data-enhanced]')";
@@ -1037,6 +1076,37 @@ browserTests: try {
         Buffer.from(shot.data, "base64"),
       );
     }
+  }
+  const manualAdd = "document.querySelector('.pp-manual-add')";
+  assert.ok(await evaluate(`${manualAdd}.offsetHeight <= 40`), "Model ID, usage and add controls fit on one line");
+  for (const model of ['gpt-image-1', 'sora-2', 'chat', 'text-embedding-3-small']) {
+    await clickElement(`${manualAdd}.querySelector('input')`);
+    await call('Input.insertText', { text: model });
+    await clickElement(`${manualAdd}.querySelector('[data-slot=button]')`);
+    await waitFor(`${manualAdd}.querySelector('input').value === ''`);
+  }
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.pp-model-row')].map(row =>
+    [...row.querySelectorAll('.pp-capability-chip[aria-pressed=true]')].map(chip => chip.innerText.trim())
+  )`), [['图片生成', '图片编辑'], ['视频生成'], ['对话'], ['Embedding']]);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('select.pp-models-default-select option')].map(option => option.value)"), ['chat']);
+  const parameters = "document.querySelector('.pp-model-details-toggle')";
+  assert.equal(await evaluate("document.querySelectorAll('.pp-model-row-fields').length"), 0);
+  await evaluate(`${parameters}.focus()`);
+  await waitFor(`document.activeElement === ${parameters}`);
+  // Native button activation uses Chromium's Enter keypress, including CR.
+  await pressKey('Enter', 13, '\r');
+  await waitFor(`${parameters}.getAttribute('aria-expanded') === 'true' && document.querySelector('.pp-model-row-fields')`);
+  await pressKey('Enter', 13, '\r');
+  await waitFor("!document.querySelector('.pp-model-row-fields')");
+  await evaluate('window.__oldConfirm = window.confirm; window.confirm = () => { window.__discardAsked = true; return false }');
+  await clickElement(settingsLink('general'));
+  await waitFor("window.__discardAsked && document.querySelectorAll('.pp-model-row').length === 4");
+  await evaluate('window.confirm = window.__oldConfirm');
+  if (process.argv.includes("--screenshots")) {
+    await evaluate("document.querySelector('.pp-model-table').scrollIntoView({ block: 'center' })");
+    await pause(180);
+    const shot = await call('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile('/tmp/worldbase-provider-model-list.png', Buffer.from(shot.data, 'base64'));
   }
   await evaluate("window.__businessTest.execution()");
   await waitFor(
@@ -1121,6 +1191,8 @@ browserTests: try {
     ['im-bindings', 'bindings', '保存绑定']
   ]) {
     if (section === 'groups') {
+      if (!await evaluate(settingsLink(category))) await clickElement(collaborationToggle);
+      await waitFor(`!!${settingsLink(category)}`);
       await evaluate('window.__agentTest.confirm = window.confirm; window.confirm = () => false');
       await clickElement(settingsLink(category));
       assert.equal(await evaluate(`${agentName}.value`), '会议助手', 'cancelling navigation retains the draft');

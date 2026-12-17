@@ -55,6 +55,7 @@ export interface RustHarnessEngineOptions {
    * the renderer toggle so the next turn does not silently re-enter planning.
    */
   onPlanModeChanged?: (active: boolean) => void
+  onContextLimit?: (request: AIConfigInput, tokens: number) => Promise<void>
 }
 
 /**
@@ -80,6 +81,7 @@ export class RustHarnessEngine implements AIHarness {
   private readonly services: ElectronToolRegistryServices
   private readonly electronTools: ElectronToolRegistry
   private readonly onNativeToolResult?: RustHarnessEngineOptions['onNativeToolResult']
+  private readonly onContextLimit?: RustHarnessEngineOptions['onContextLimit']
   private readonly onPlanModeChanged?: RustHarnessEngineOptions['onPlanModeChanged']
   private baseConfig: AIConfigInput = {}
   private activeSkillContents: string[] = []
@@ -92,6 +94,7 @@ export class RustHarnessEngine implements AIHarness {
     this.client = options.client
     this.services = options.services
     this.onNativeToolResult = options.onNativeToolResult
+    this.onContextLimit = options.onContextLimit
     this.onPlanModeChanged = options.onPlanModeChanged
     this.electronTools = new ElectronToolRegistry({
       services: options.services,
@@ -224,6 +227,14 @@ export class RustHarnessEngine implements AIHarness {
       wake = null
     }
     const onFrame = (frame: RustEventFrame): void => {
+      if (frame.kind === 'context_limit') {
+        const tokens = frame.tokens
+        if (this.onContextLimit && typeof tokens === 'number' && Number.isSafeInteger(tokens)) {
+          nativeSideEffects = nativeSideEffects.then(() => this.onContextLimit!(effectiveConfig, tokens))
+            .catch(() => { console.warn('[model-calibration] Could not save the observed context window') })
+        }
+        return
+      }
       if (frame.kind === 'steered') {
         // Retries and the final answer now belong to the next assistant bubble.
         assistantText = checkpointAssistantText = ''

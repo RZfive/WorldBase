@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { normalizeCalibrations, type ModelCalibration } from '../../shared/model-calibration.js'
 import path from 'node:path'
 import { t } from '../i18n/main-i18n.js'
 import type { AppUpdateAssetInfo, AppUpdateChannel, AppUpdateConfig, AppUpdateNotes, AppUpdateProgress, AppUpdateState, AppUpdateStatus, AppUpdateWebsiteLinks } from '../../shared/app-update-types.js'
@@ -48,6 +49,7 @@ export interface AIProvider {
   models: string[]
   /** Context window per model name */
   modelContextWindows?: Record<string, number>
+  modelCalibrations?: Record<string, ModelCalibration>
   /** Capability flags per model name. */
   modelCapabilities?: Record<string, ModelCapabilityEntry>
   /** Transport used for video generation requests. */
@@ -284,6 +286,7 @@ function normalizeProvider (input: AIProvider): AIProvider {
     modelContextWindows[modelName] = normalizeContextWindow(modelContextWindows[modelName])
   }
 
+  const modelCalibrations = normalizeCalibrations(input.modelCalibrations, modelContextWindows)
   const modelCapabilities = normalizeModelCapabilities(input.modelCapabilities, models)
 
   const chatModels = languageModels({ models, modelCapabilities })
@@ -309,6 +312,7 @@ function normalizeProvider (input: AIProvider): AIProvider {
     detectedApiProtocol,
     models,
     modelContextWindows,
+    ...(modelCalibrations ? { modelCalibrations } : {}),
     modelCapabilities,
     videoAdapter: resolveVideoGenerationAdapter(input.videoAdapter),
     audioAdapter: normalizeAudioGenerationAdapter(input.audioAdapter),
@@ -1007,27 +1011,7 @@ export class SettingsStore {
   getProviders (): AIProvidersConfig {
     const settings = this.read()
     const saved = settings.aiProviders as AIProvidersConfig | undefined
-    if (saved && saved.providers && saved.providers.length > 0) {
-      const providers = saved.providers.map(provider => normalizeProvider(provider))
-      const enabledProviderIds = normalizeEnabledProviderIds(
-        (saved as AIProvidersConfig & { enabledProviderIds?: string[] }).enabledProviderIds,
-        providers,
-        saved.activeProviderId
-      )
-      const activeProviderId = providers.some(p => p.id === saved.activeProviderId)
-        ? saved.activeProviderId
-        : (enabledProviderIds[0] || providers[0]?.id || '')
-
-      const normalizedEnabledProviderIds = enabledProviderIds.includes(activeProviderId)
-        ? enabledProviderIds
-        : (activeProviderId ? [activeProviderId, ...enabledProviderIds] : enabledProviderIds)
-
-      return {
-        providers,
-        activeProviderId,
-        enabledProviderIds: Array.from(new Set(normalizedEnabledProviderIds))
-      }
-    }
+    if (saved && Array.isArray(saved.providers)) return normalizeProvidersConfig(saved)
 
     // Migrate from legacy single-provider config
     const legacy = this.getAISettings()
@@ -1044,7 +1028,7 @@ export class SettingsStore {
         activeModel: legacy.model || 'gpt-4o'
       }
       return {
-        providers: [migrated],
+        providers: [normalizeProvider(migrated)],
         activeProviderId: 'default',
         enabledProviderIds: ['default']
       }
@@ -1058,17 +1042,27 @@ export class SettingsStore {
    */
   saveProviders (config: AIProvidersConfig): void {
     const normalized = normalizeProvidersConfig(config)
-    this.write({ aiProviders: normalized })
-
-    // Also keep legacy fields in sync with the active provider
-    const active = normalized.providers.find(p => p.id === normalized.activeProviderId)
-    if (active) {
-      this.saveAISettings({
-        apiKey: active.apiKey,
-        baseUrl: active.baseUrl,
-        model: active.activeModel
-      })
+    // Do not carry learned limits or prices across gateways or accounts.
+    const previous = this.getProviders().providers
+    for (const provider of normalized.providers) {
+      const before = previous.find(entry => entry.id === provider.id)
+      if (!before || (before.baseUrl === provider.baseUrl && before.apiKey === provider.apiKey &&
+        (before.apiProtocol || before.detectedApiProtocol) === (provider.apiProtocol || provider.detectedApiProtocol))) continue
+      for (const [model, facts] of Object.entries(before.modelCalibrations || {})) {
+        if (facts.contextWindow && provider.modelContextWindows?.[model] === facts.contextWindow) {
+          provider.modelContextWindows[model] = DEFAULT_MODEL_CONTEXT_WINDOW
+        }
+      }
+      delete provider.modelCalibrations
     }
+    // Commit the catalog and the legacy view of its active provider together.
+    const active = normalized.providers.find(p => p.id === normalized.activeProviderId)
+    this.write({
+      aiProviders: normalized,
+      aiApiKey: active?.apiKey ?? '',
+      aiBaseUrl: active?.baseUrl ?? '',
+      aiModel: active?.activeModel ?? ''
+    })
   }
 
   /** Get project launch mode preference: 'embed' or 'window'. */

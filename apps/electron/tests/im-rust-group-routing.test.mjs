@@ -20,6 +20,9 @@ const STUBS = {
       return globalThis.${STATE_KEY}.runtimeContext
     }
   `,
+  './model-calibration.js': `
+    export async function runModelCalibration() {}
+  `,
   './native-rust-room.js': `
     export function formatRoomReplies(replies) {
       return replies.map(reply => reply.speakerName + ':\\n' + reply.content).join('\\n\\n')

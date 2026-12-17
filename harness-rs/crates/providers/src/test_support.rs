@@ -255,3 +255,197 @@ async fn relay_rejects_changed_response_id_before_emitting_unrelated_output() {
     }
     server.await.unwrap();
 }
+
+mod request_repair {
+    use super::*;
+    use crate::{LlmTool, OpenAIProvider};
+    use serde_json::{json, Value};
+    use tokio::task::JoinHandle;
+
+    const OK: &str = "200 OK";
+    const BAD: &str = "400 Bad Request";
+    const INVALID: &str = "422 Unprocessable Entity";
+    const CHAT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+    const RESPONSES: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    const ANTHROPIC: &str = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n";
+
+    async fn scripted(
+        script: Vec<(&'static str, &'static str)>,
+    ) -> (String, JoinHandle<Vec<Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, data) in script {
+                let (mut socket, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let (_, body) = read_request(&mut socket).await;
+                requests.push(serde_json::from_str(&body).unwrap());
+                reply(&mut socket, status, data).await;
+            }
+            requests
+        });
+        (url, server)
+    }
+
+    async fn turn(provider: &dyn Provider, budget: u32, thinking: bool) -> anyhow::Result<()> {
+        let weather = LlmTool {
+            name: "weather".into(),
+            description: "look up".into(),
+            input_schema: json!({"type":"object","properties":{"temperature":{"type":"number"}}}),
+        };
+        let mut stream = provider
+            .chat_stream(
+                Some("system"),
+                vec![LlmMessage::text(LlmRole::User, "hello")],
+                vec![weather],
+                budget,
+                ChatOptions {
+                    enable_thinking: thinking,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        while let Some(chunk) = stream.next().await {
+            if let StreamChunk::Completed { assistant, .. } = chunk? {
+                assert_eq!(assistant.text_view(), "ok");
+                return Ok(());
+            }
+        }
+        anyhow::bail!("missing completion")
+    }
+
+    #[tokio::test]
+    async fn changing_rejections_stop_at_the_retry_limit_without_poisoning_later_requests() {
+        let (url, server) = scripted(vec![
+            (BAD, "max_tokens is required"),
+            (BAD, "max_tokens must not exceed 4096"),
+            (BAD, "max_tokens must not exceed 2048"),
+            (BAD, "max_tokens must not exceed 1024"),
+            (BAD, "max_tokens must not exceed 512"),
+            (OK, CHAT),
+        ])
+        .await;
+        let provider = OpenAIProvider::new("key".into(), "test".into(), Some(url));
+        let error = turn(&provider, 8192, true).await.unwrap_err();
+        assert!(error.to_string().contains("must not exceed 512"));
+        turn(&provider, 8192, true).await.unwrap();
+        let sent = server.await.unwrap();
+        assert_eq!(sent[4]["max_tokens"], 1024);
+        assert!(sent[5].get("max_tokens").is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_learns_the_correct_field_and_ceiling_without_reusing_a_turn_budget() {
+        let (url, server) = scripted(vec![
+            (INVALID, r#"{"detail":[{"loc":["body","max_tokens"],"msg":"Field required","type":"missing"}]}"#),
+            (BAD, r#"{"error":{"param":"max_tokens","message":"Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."}}"#),
+            (BAD, "max_completion_tokens must be less than or equal to 2048"),
+            (INVALID, r#"{"error":{"param":"temperature","code":"unsupported_value"}}"#),
+            (OK, CHAT), (OK, CHAT), (OK, CHAT), (OK, CHAT), (OK, CHAT),
+        ]).await;
+        let chat = |key: &str, model: &str| {
+            OpenAIProvider::new(key.into(), model.into(), Some(url.clone()))
+        };
+        for budget in [8192, 256, 4096] {
+            turn(&chat("key", "test"), budget, true).await.unwrap();
+        }
+        turn(&chat("other", "test"), 8192, true).await.unwrap();
+        turn(&chat("key", "other"), 8192, true).await.unwrap();
+        let sent = server.await.unwrap();
+        assert_eq!(sent[1]["max_tokens"], 8192);
+        assert_eq!(sent[2]["max_completion_tokens"], 8192);
+        for (body, expected) in sent[4..7].iter().zip([2048, 256, 2048]) {
+            assert_eq!(body["max_completion_tokens"], expected);
+            assert!(body.get("max_tokens").is_none() && body.get("temperature").is_none());
+        }
+        for body in &sent[7..] {
+            assert!(
+                body.get("temperature").is_some() && body.get("max_completion_tokens").is_none()
+            );
+        }
+        for body in &sent {
+            for key in [
+                "messages",
+                "tools",
+                "tool_choice",
+                "reasoning_effort",
+                "stream",
+            ] {
+                assert_eq!(body[key], sent[0][key]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn responses_and_anthropic_reuse_only_their_own_confirmed_repairs() {
+        let (url, server) = scripted(vec![
+            (
+                BAD,
+                r#"{"error":{"param":"reasoning.effort","code":"unsupported_parameter"}}"#,
+            ),
+            (INVALID, "max_output_tokens is required"),
+            (OK, RESPONSES),
+            (OK, RESPONSES),
+            (BAD, "max_tokens must not exceed 3072"),
+            (OK, ANTHROPIC),
+            (OK, ANTHROPIC),
+        ])
+        .await;
+        let [_, responses, anthropic] = relay_providers(url);
+        for budget in [4096, 1000] {
+            turn(responses.as_ref(), budget, true).await.unwrap();
+        }
+        for thinking in [true, false] {
+            turn(anthropic.as_ref(), 8192, thinking).await.unwrap();
+        }
+        let sent = server.await.unwrap();
+        assert_eq!(sent[0]["reasoning"]["effort"], "medium");
+        assert_eq!(sent[2]["max_output_tokens"], 4096);
+        assert_eq!(sent[3]["max_output_tokens"], 1000);
+        for body in &sent[1..4] {
+            assert!(body.get("reasoning").is_none());
+            for key in ["tools", "input", "instructions", "temperature"] {
+                assert_eq!(body[key], sent[0][key]);
+            }
+        }
+        assert_eq!(sent[4]["max_tokens"], 8192);
+        assert_eq!(sent[5]["max_tokens"], 3072);
+        assert_eq!(sent[5]["thinking"]["budget_tokens"], 2048);
+        assert_eq!(sent[6]["max_tokens"], 3072);
+        assert!(sent[6].get("thinking").is_none());
+        assert_eq!(sent[4]["tools"], sent[5]["tools"]);
+        assert_eq!(sent[4]["messages"], sent[5]["messages"]);
+    }
+
+    #[tokio::test]
+    async fn no_learning_after_partial_output_or_failed_repairs_and_preserve_context_errors() {
+        let temperature = "Unsupported parameter: temperature";
+        let (url, server) = scripted(vec![
+            (BAD, temperature),
+            (OK, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"error\":{\"message\":\"invalid temperature\"}}\n\n"),
+            (BAD, temperature),
+            (BAD, "maximum context length is 4096 tokens; max_tokens must not exceed 100"),
+            (BAD, r#"{"error":{"param":"tools[0].parameters","message":"invalid temperature"}}"#),
+            ("401 Unauthorized", temperature),
+            (OK, CHAT),
+        ]).await;
+        let provider = OpenAIProvider::new("key".into(), "test".into(), Some(url));
+        for expected in [
+            "stream error",
+            "maximum context length is 4096 tokens",
+            "tools[0]",
+            "401",
+        ] {
+            let error = turn(&provider, 8192, false).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        turn(&provider, 8192, false).await.unwrap();
+        for (index, body) in server.await.unwrap().iter().enumerate() {
+            assert_eq!(body.get("temperature").is_none(), matches!(index, 1 | 3));
+        }
+    }
+}

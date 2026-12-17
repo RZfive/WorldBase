@@ -3178,3 +3178,22 @@ test('steering targets only the live Rust stream and resets the assistant checkp
   assert.deepEqual(events.find(e => e.type === 'steered'), { type: 'steered', content: '中文' })
   assert.equal(events.at(-1).message.content, '新答案')
 })
+
+test('a pre-stream context limit reaches the host even when emergency compaction succeeds', async () => {
+  const saved = []
+  const client = {
+    ...createNativeToolClient(), async start () {},
+    async chatStream (_sessionId, _conversationId, _text, _options, onFrame) {
+      onFrame({ kind: 'context_limit', tokens: '1024' })
+      onFrame({ kind: 'context_limit', tokens: 8192 })
+      onFrame({ kind: 'assistant_message', content: 'continued normally' })
+      onFrame({ kind: 'done' })
+    }
+  }
+  const engine = new RustHarnessEngine({
+    client, services: createServices(), onContextLimit: async (request, limit) => saved.push([request.providerId, request.model, limit])
+  })
+  const reply = await engine.chat([{ role: 'user', content: 'continue' }], { providerConfig: { providerId: 'a', model: 'chat' } })
+  assert.deepEqual(saved, [['a', 'chat', 8192]])
+  assert.equal(reply.content, 'continued normally')
+})

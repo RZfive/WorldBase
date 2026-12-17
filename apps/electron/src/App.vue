@@ -1856,11 +1856,13 @@ function openSettings () {
 const settingsInitialCategory = ref<string | null>(null)
 /** Provider template to open straight into "use this template"; consumed once by the provider panel. */
 const settingsProviderTemplate = ref<string | null>(null)
+const reviewProviderId = ref<string>()
 const settingsCreateAgent = ref(false)
 
 function openSettingsCategory (category?: string, options?: OpenSettingsOptions) {
   settingsInitialCategory.value = category || null
   settingsProviderTemplate.value = options?.useProviderTemplate || null
+  reviewProviderId.value = options?.reviewProviderId
   settingsCreateAgent.value = options?.createAgent === true
   openSettings()
 }
@@ -2917,6 +2919,7 @@ onUnmounted(() => {
             v-if="currentView === 'settings'"
             :initial-category="settingsInitialCategory"
             :provider-template="settingsProviderTemplate"
+            :review-provider-id="reviewProviderId"
             :create-agent="settingsCreateAgent"
             @provider-template-consumed="settingsProviderTemplate = null"
             @create-agent-consumed="settingsCreateAgent = false"
@@ -2928,7 +2931,7 @@ onUnmounted(() => {
                the view (e.g. switching to a conversation); discarded only on app close. -->
           <KeepAlive>
             <PluginWorkbench v-if="currentView === 'studio'" :key="creativeCanvasManifest.id" :plugin-id="creativeCanvasManifest.id"
-              :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
+              @model-settings="openSettingsCategory('providers', { reviewProviderId: $event })" :workspace-root="canvasWorkspaceRoot" @active-project="selectCanvasProject" @remove-project="removeCanvasProject">
               <template #workspace-tools>
                 <UiButton v-if="activeCanvasWorkspace" variant="secondary" size="sm" type="button"
                   :aria-expanded="activeCanvasWorkspace.visible" @click="toggleCanvasWorkspace">

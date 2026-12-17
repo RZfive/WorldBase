@@ -142,19 +142,16 @@ test('Ark catalog authentication errors explain the required credentials and kee
   state.useTemplate(getRecommendedProviderTemplate())
   state.editDraft.baseUrl = 'https://ark.cn-beijing.volces.com/api/plan/v3'
   state.editDraft.apiKey = 'inference-api-key'
-  state.editorSection = 'video'
   await flush()
   await state.fetchRemoteModels()
 
   assert.equal(state.remoteModelsError, zh.catalogAuthRequired)
   assert.deepEqual(state.remoteModels, [])
-  assert.equal(state.remoteModelsPlaceholder, zh.configuredModelsPlaceholder)
-  assert.deepEqual(state.remoteModelOptions.map(option => option.value), state.editDraft.models)
-  const model = state.remoteModelOptions[0].value
-  state.selectedRemoteModels = [model]
-  state.addSelectedRemoteModels()
-  assert.deepEqual(state.videoModelRows.map(row => row.model), [model])
-  assert.equal(state.statusMsg, '已分配 1 个已配置的模型')
+  assert.equal(state.remoteModelsPlaceholder, zh.remoteModelsPlaceholder)
+  assert.deepEqual(state.remoteModelOptions, [])
+  const model = state.modelRows[0].model
+  state.setModelCapability(model, 'videoGeneration', true)
+  assert.deepEqual(state.modelRows[0].usages, ['languageModel', 'videoGeneration'])
 })
 
 test('adding a generation model keeps it out of the default language model picker', async t => {
@@ -167,9 +164,10 @@ test('adding a generation model keeps it out of the default language model picke
   await flush()
   state.useTemplate(getRecommendedProviderTemplate())
   const previous = state.editDraft.activeModel
-  state.generationModelNames.audioGeneration = 'vendor-narration'
-  state.addGenerationModel('audioGeneration')
-  assert.ok(state.audioModelRows.some(row => row.model === 'vendor-narration'))
+  state.newModelName = 'vendor-narration'
+  state.newModelUsage = 'audioGeneration'
+  state.addManualModel()
+  assert.deepEqual(state.modelRows.at(-1).usages, ['audioGeneration'])
   assert.equal(state.languageOptions.includes('vendor-narration'), false)
   assert.equal(state.editDraft.activeModel, previous)
   assert.equal(state.editDraft.modelCapabilities['vendor-narration'].audioGeneration, true)
@@ -181,7 +179,7 @@ test('adding a generation model keeps it out of the default language model picke
   assert.equal(state.editDraft.modelCapabilities['vendor-narration'].visionUnderstanding, true)
 })
 
-test('provider overview and editor share model sections and retain the active tab', async t => {
+test('overview and editor use a single list with one row per model and combined capability tags', async t => {
   const fixture = rendererFixture(t)
   fixture.window.electronAPI = {
     getProviders: async () => ({
@@ -205,30 +203,116 @@ test('provider overview and editor share model sections and retain the active ta
   const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
   await flush()
 
-  const sections = state.modelSections.map(({ id, label, count }) => [id, label, count])
-  assert.deepEqual(sections, [
-    ['language', '对话', 2], ['image', '图片生成', 3], ['embedding', 'Embedding', 1], ['video', '视频', 1], ['audio', '音频', 1]
-  ])
-  assert.deepEqual(state.overviewModels.map(({ name, isDefault }) => [name, isDefault]), [['chat', true], ['dual-use', false]])
-  state.editorSection = 'embedding'
-  assert.deepEqual(state.overviewModels[0].fields.map(field => field.value), ['1,536', 'dot'])
-  state.editorSection = 'video'
-  assert.equal(state.overviewProtocol.value, 'New API')
-  assert.deepEqual(state.overviewModels.map(model => model.name), ['video-model'])
-  state.editorSection = 'image'
-  assert.deepEqual(state.overviewModels.map(model => model.name), ['image-model', 'image-editor', 'dual-use'])
+  const names = ['chat', 'image-model', 'image-editor', 'dual-use', 'video-model', 'tts-1', 'embed']
+  assert.deepEqual(state.overviewModels.map(model => model.name), names)
+  assert.deepEqual(state.overviewModels.filter(model => model.isDefault).map(model => model.name), ['chat'])
+  assert.deepEqual(state.overviewModels.at(-1).fields.map(field => field.value), ['1,536', 'dot'])
+  assert.equal(state.videoAdapter, 'new-api')
   assert.ok(state.overviewModels.find(model => model.name === 'image-editor').tags.includes(zh.imageEditing))
+  assert.deepEqual(state.overviewModels.find(model => model.name === 'dual-use').tags, ['对话', zh.imageGeneration])
+  assert.deepEqual(state.overviewModels.find(model => model.name === 'video-model').tags, ['视频生成'])
 
   state.startEdit()
-
   assert.deepEqual(state.languageOptions, ['chat', 'dual-use'])
-  assert.deepEqual(state.chatModelRows.map(row => row.model), ['chat', 'dual-use'])
-  assert.deepEqual(state.imageModelRows.map(row => row.model), ['image-model', 'image-editor', 'dual-use'])
-  assert.deepEqual(state.modelSections.map(({ id, label, count }) => [id, label, count]), sections)
-  assert.deepEqual(state.videoModelRows.map(row => row.model), ['video-model'])
-  assert.deepEqual(state.audioModelRows.map(row => row.model), ['tts-1'])
-  assert.deepEqual(state.embeddingModelRows.map(row => row.id), ['embed'])
-  assert.equal(state.editorSection, 'image')
+  assert.deepEqual(state.modelNames, names)
+  assert.deepEqual(state.modelRows.map(row => row.usages), [
+    ['languageModel'], ['imageGeneration'], ['imageEditing'], ['languageModel', 'imageGeneration'],
+    ['videoGeneration'], ['audioGeneration'], ['embedding']
+  ])
+  state.toggleAllModels()
+  assert.deepEqual(state.selectedModelNames, names)
+  assert.deepEqual(state.selectedChatModels, ['chat', 'dual-use'])
+  state.batchEffortSelection = ['low']
+  state.applyBatchAllowedEfforts()
+  assert.deepEqual(state.editDraft.modelCapabilities.chat.allowedReasoningEfforts, ['low'])
+  assert.equal(state.editDraft.modelCapabilities['video-model'].allowedReasoningEfforts, undefined)
+  state.removeSelectedModels()
+  assert.deepEqual(state.modelNames, [])
+  assert.equal(state.editDraft.activeModel, '')
+})
+
+test('model details expand independently, keep values when collapsed and stay scoped to the selected provider', async t => {
+  const fixture = rendererFixture(t)
+  fixture.window.electronAPI = {
+    getProviders: async () => ({
+      providers: ['first', 'second'].map(id => ({
+        id, name: id, baseUrl: 'https://example.net/v1', apiKey: '',
+        models: ['chat', 'gpt-image-1', 'sora-2'], activeModel: 'chat',
+        embeddingModels: [{ id: 'embed' }]
+      })),
+      activeProviderId: 'first', enabledProviderIds: ['first']
+    }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null })
+  }
+  const language = i18n()
+  const { state } = fixture.mount(ProviderPanel, {}, [language])
+  await flush()
+  assert.equal(state.expandedModels.size, 0)
+  assert.equal(state.overviewModels.find(model => model.name === 'sora-2').detailsHint, '')
+  assert.match(state.overviewModels[0].detailsHint, /上下文.*价格/)
+  state.toggleModelDetails('chat')
+  state.toggleModelDetails('embed')
+  state.startEdit()
+  assert.deepEqual([...state.expandedModels], ['chat', 'embed'])
+  language.global.locale.value = 'en-US'
+  assert.match(state.modelRows[0].detailsHint, /Context and pricing/)
+  assert.ok(state.modelRows.at(-1).detailsHint.includes(messages['en-US'].settings.provider.embeddingTestButton))
+  state.handleCtxInput('chat', { target: { value: '128' } })
+  state.handlePricingInput('chat', 'inputPerMillion', { target: { value: '1.2' } })
+  state.updateModelAllowedEfforts('chat', ['high'])
+  state.toggleModelDetails('chat')
+  assert.deepEqual([...state.expandedModels], ['embed'])
+  state.toggleModelDetails('chat')
+  assert.equal(state.getCtxInK(state.editDraft, 'chat'), 128)
+  assert.equal(state.getPricing(state.editDraft, 'chat').inputPerMillion, 1.2)
+  assert.deepEqual(state.editDraft.modelCapabilities.chat.allowedReasoningEfforts, ['high'])
+  state.startRenameModel(state.modelNames.indexOf('embed'))
+  state.renamingModelName = 'renamed'
+  state.confirmRenameModel(state.renamingModelIndex)
+  assert.ok(state.expandedModels.has('renamed'))
+  state.removeModel('renamed')
+  assert.deepEqual([...state.expandedModels], ['chat'])
+  state.cancelEdit()
+  state.selectProvider('second')
+  assert.equal(state.expandedModels.size, 0)
+})
+
+test('leaving a provider editor asks only about unsaved input and protects a draft from template navigation', async t => {
+  const fixture = rendererFixture(t)
+  fixture.window.electronAPI = {
+    getProviders: async () => ({
+      providers: [{ id: 'first', name: 'First', baseUrl: 'https://example.net/v1', apiKey: '', models: ['chat'], activeModel: 'chat' }],
+      activeProviderId: 'first', enabledProviderIds: ['first']
+    }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: 10 })
+  }
+  const confirm = fixture.window.confirm = t.mock.fn(() => false)
+  const { state, props } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startEdit()
+  state.toggleModelDetails('chat')
+  state.toggleAllModels()
+  state.editDraft.detectedApiProtocol = 'openai-chat'
+  assert.equal(state.canLeave(), true)
+  assert.equal(confirm.mock.callCount(), 0)
+  state.editBudgetLimit = 12
+  assert.equal(state.canLeave(), false)
+  state.editBudgetLimit = 10
+  assert.equal(state.canLeave(), true)
+  state.handleCtxInput('chat', { target: { value: '256' } })
+  state.toggleModelDetails('chat')
+  assert.equal(state.canLeave(), false)
+  props.useTemplate = getRecommendedProviderTemplate().id
+  await flush()
+  assert.equal(state.editDraft.id, 'first')
+  assert.equal(state.getCtxInK(state.editDraft, 'chat'), 256)
+  state.cancelEdit()
+  state.startAdd()
+  assert.equal(state.canLeave(), true)
+  state.newModelName = 'unfinished'
+  assert.equal(state.canLeave(), false)
+  fixture.window.confirm = () => true
+  assert.equal(state.canLeave(), true)
 })
 
 test('Ark Agent Plan is available as a separate speech API protocol', async t => {
@@ -244,20 +328,26 @@ test('Ark Agent Plan is available as a separate speech API protocol', async t =>
     name: 'Ark Agent Plan', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3',
     apiKey: 'plan-key', apiProtocol: 'anthropic', audioAdapter: 'ark-agent-plan'
   })
-  state.editorSection = 'audio'
+  state.newModelName = 'seed-tts-2.0'
+  state.addManualModel()
   await flush()
 
-  assert.equal(state.draftAudioAdapter, 'ark-agent-plan')
+  assert.equal(state.audioAdapter, 'ark-agent-plan')
   assert.equal(state.audioAdapterLabels['ark-agent-plan'], '火山方舟 Agent Plan TTS')
 })
 
-test('switching the active model tab clears selection and adds catalog models to that tab', async t => {
+test('one catalog import infers mixed uses, keeps chat defaults clean and saves a usable video adapter', async t => {
   const fixture = rendererFixture(t)
+  const models = ['gpt-image-1', 'sora-2', 'chat', 'tts-1', 'text-embedding-3-small']
+  let config = { providers: [], activeProviderId: '', enabledProviderIds: [] }
+  const probes = []
   fixture.window.electronAPI = {
-    getProviders: async () => ({ providers: [], activeProviderId: '', enabledProviderIds: [] }),
+    getProviders: async () => config,
     getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
-    fetchProviderModels: async () => ({ models: ['new-image-model'] }),
-    detectProviderProtocol: async () => { throw new Error('protocol detection is not part of this test') }
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {},
+    fetchProviderModels: async () => ({ models }),
+    detectProviderProtocol: async input => { probes.push(input.model); return { protocol: 'openai-chat' } }
   }
   const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
   await flush()
@@ -266,24 +356,25 @@ test('switching the active model tab clears selection and adds catalog models to
   await flush()
   await state.fetchRemoteModels()
   await flush()
-  state.selectedRemoteModels = ['new-image-model']
-
-  state.editorSection = 'image'
-  await flush()
-
-  assert.deepEqual(state.selectedRemoteModels, [], 'a prior tab selection cannot be applied to a different service')
-  assert.deepEqual(state.remoteModels, ['new-image-model'])
-  assert.deepEqual(state.remoteModelOptions.map(option => option.value), ['new-image-model'])
-  state.selectedRemoteModels = ['new-image-model']
+  assert.deepEqual(probes, ['chat'])
+  assert.equal(state.remoteModelOptions[1].description, '视频生成')
+  state.selectedRemoteModels = models
   state.addSelectedRemoteModels()
-
-  assert.deepEqual(state.imageModelRows.map(row => row.model), ['new-image-model'])
-  assert.deepEqual(state.chatModelRows, [])
-  assert.deepEqual(state.languageOptions, [])
+  assert.deepEqual(state.modelRows.map(row => row.usages), [
+    ['imageGeneration', 'imageEditing'], ['videoGeneration'], ['languageModel'], ['audioGeneration'], ['embedding']
+  ])
+  assert.deepEqual(state.languageOptions, ['chat'])
+  assert.equal(state.editDraft.activeModel, 'chat')
   assert.deepEqual(state.remoteModelOptions, [])
+  await state.saveEdit()
+  assert.equal(config.providers[0].videoAdapter, 'openai-compatible')
+  assert.deepEqual(config.providers[0].embeddingModels, [{ id: 'text-embedding-3-small' }])
+  await state.loadSettings()
+  assert.deepEqual(state.modelNames, models)
+  assert.deepEqual(state.languageOptions, ['chat'])
 })
 
-test('a single catalog can assign a model to every section and save independent protocols and budget', async t => {
+test('one model can be assigned multiple uses and retain protocols and budget after reopening', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const fixture = rendererFixture(t)
   const model = 'provider-model'
@@ -308,24 +399,25 @@ test('a single catalog can assign a model to every section and save independent 
   state.editBudgetLimit = '25.50'
   await flush()
   await state.fetchRemoteModels()
-  for (const section of ['video', 'embedding', 'audio', 'image', 'language']) {
-    state.editorSection = section
-    assert.deepEqual(state.remoteModelOptions.map(option => option.value), [model])
-    state.selectedRemoteModels = [model]
-    state.addSelectedRemoteModels()
+  assert.deepEqual(state.remoteModelOptions.map(option => option.value), [model])
+  state.selectedRemoteModels = [model]
+  state.addSelectedRemoteModels()
+  for (const usage of ['videoGeneration', 'embedding', 'audioGeneration', 'imageGeneration']) {
+    state.setModelCapability(model, usage, true)
     assert.deepEqual(state.remoteModelOptions, [])
   }
   assert.equal(catalogRequests, 1)
   assert.deepEqual(state.editDraft.models, [model])
   assert.deepEqual(state.languageOptions, [model])
-
-  state.removeModelFromService(0, 'language')
+  assert.equal(state.modelRows.length, 1)
+  assert.deepEqual(state.modelRows[0].usages, ['languageModel', 'imageGeneration', 'videoGeneration', 'audioGeneration', 'embedding'])
+  state.setModelCapability(model, 'languageModel', false)
   assert.deepEqual(state.languageOptions, [])
-  assert.deepEqual(state.imageModelRows.map(row => row.model), [model])
+  assert.equal(state.modelRows[0].usages.includes('imageGeneration'), true)
   state.setModelCapability(model, 'languageModel', true)
-  state.removeModelFromService(0, 'audioGeneration')
-  assert.deepEqual(state.audioModelRows, [])
-  assert.deepEqual(state.videoModelRows.map(row => row.model), [model])
+  state.setModelCapability(model, 'audioGeneration', false)
+  assert.equal(state.hasAudioModels, false)
+  assert.equal(state.hasVideoModels, true)
   assert.deepEqual(state.languageOptions, [model])
   await state.saveEdit()
   assert.equal(cost.budgetLimit, 25.5)
@@ -334,11 +426,19 @@ test('a single catalog can assign a model to every section and save independent 
   assert.equal(state.editDraft.apiProtocol, 'openai-responses')
   assert.equal(state.editDraft.videoAdapter, 'new-api')
   assert.equal(state.editDraft.audioAdapter, 'openai-speech')
-  assert.deepEqual(state.embeddingModelRows.map(row => row.id), [model])
-  assert.deepEqual(state.imageModelRows.map(row => row.model), [model])
-  state.removeModelFromService(0, 'imageGeneration')
-  assert.deepEqual(state.imageModelRows, [])
+  assert.equal(state.modelRows.length, 1)
+  assert.equal(state.modelRows[0].embedding.id, model)
+  assert.equal(state.modelRows[0].usages.includes('imageGeneration'), true)
+  state.setModelCapability(model, 'imageGeneration', false)
+  assert.deepEqual(state.modelRows[0].usages, ['languageModel', 'videoGeneration', 'embedding'])
   assert.deepEqual(state.languageOptions, [model])
+  state.startRenameModel(0)
+  state.renamingModelName = 'renamed'
+  state.confirmRenameModel(0)
+  assert.deepEqual(state.modelNames, ['renamed'])
+  assert.equal(state.modelRows[0].embedding.id, 'renamed')
+  state.removeModel('renamed')
+  assert.deepEqual(state.modelNames, [])
   state.editBudgetLimit = '30'
   state.cancelEdit()
   assert.equal(cost.budgetLimit, 25.5)
@@ -357,9 +457,13 @@ test('saves providers whose only declared models are embeddings', async t => {
   await flush()
   state.startAdd()
   Object.assign(state.editDraft, { name: 'Embeddings', baseUrl: 'https://embedding.example/v1' })
-  state.newEmbeddingModelInput = 'text-embedding-3-small'
-  state.newEmbeddingDimensionsInput = '1536'
-  state.addEmbeddingModel()
+  state.newModelName = 'text-embedding-3-small'
+  state.addManualModel()
+  assert.deepEqual(state.modelRows[0].usages, ['embedding'])
+  state.setModelCapability('text-embedding-3-small', 'languageModel', true)
+  assert.deepEqual(state.languageOptions, ['text-embedding-3-small'])
+  state.setModelCapability('text-embedding-3-small', 'languageModel', false)
+  state.handleEmbeddingDimensionsInput('text-embedding-3-small', { target: { value: '1536' } })
   await state.saveEdit()
   assert.deepEqual(config.providers[0].models, [])
   assert.deepEqual(config.providers[0].embeddingModels, [{ id: 'text-embedding-3-small', dimensions: 1536 }])
@@ -438,7 +542,7 @@ test('only video models offer the video reference input chip and both toggle sta
   await flush()
 
   state.startEdit()
-  const chips = () => [...state.videoModelRows, ...state.audioModelRows].map(({ model, videoReferenceInput }) => [model, videoReferenceInput])
+  const chips = () => state.modelRows.filter(row => row.usages.includes('videoGeneration') || row.usages.includes('audioGeneration')).map(({ model, videoReferenceInput }) => [model, videoReferenceInput])
   assert.deepEqual(chips(), [[seedance, false], ['ep-000123', false], ['ep-000456', true], ['speech', undefined]])
   state.setModelCapability('ep-000123', 'videoReferenceInput', true)
   state.setModelCapability('ep-000456', 'videoReferenceInput', false)
@@ -481,13 +585,13 @@ test('vision understanding survives toggling, renaming, saving, and reopening a 
   await flush()
 
   state.startEdit()
-  assert.deepEqual(state.chatModelRows.map(row => row.model), ['chat', 'vision-only'])
+  assert.deepEqual(state.modelRows.map(row => row.model), ['chat', 'vision-only'])
   assert.equal(state.editDraft.modelCapabilities['vision-only'].visionUnderstanding, true)
   state.setModelCapability('vision-only', 'visionUnderstanding', false)
   state.setModelCapability('chat', 'visionUnderstanding', true)
   assert.deepEqual(state.languageOptions, ['chat'])
-  assert.deepEqual(state.videoModelRows, [])
-  assert.deepEqual(state.audioModelRows, [])
+  assert.equal(state.hasVideoModels, false)
+  assert.equal(state.hasAudioModels, false)
   assert.equal(state.editDraft.modelCapabilities.chat.languageModel, undefined)
   state.startRenameModel(0)
   state.renamingModelName = 'renamed-vision'
@@ -519,4 +623,179 @@ test('copying a provider template retains its per-model vision settings', async 
   for (const model of template.models) {
     assert.equal(state.editDraft.modelCapabilities[model.id].visionUnderstanding, model.id === template.defaultModel)
   }
+})
+
+
+test('manual overrides survive save even when the model ID suggests a different usage', async t => {
+  const fixture = rendererFixture(t)
+  let config = { providers: [], activeProviderId: '', enabledProviderIds: [] }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async () => {}
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.startAdd()
+  Object.assign(state.editDraft, { name: 'Vendor', baseUrl: 'https://example.net/v1' })
+  state.newModelName = 'ep-123456'
+  state.newModelUsage = 'languageModel'
+  state.addManualModel()
+  assert.deepEqual(state.languageOptions, ['ep-123456'])
+  state.newModelName = 'gpt-image-1'
+  await state.saveEdit()
+  await state.loadSettings()
+  assert.deepEqual(state.modelRows.map(row => row.usages), [['languageModel'], ['imageGeneration', 'imageEditing']])
+  assert.equal(config.providers[0].modelCapabilities['ep-123456'].videoGeneration, false)
+  assert.deepEqual(state.languageOptions, ['ep-123456'])
+})
+
+test('a delayed pricing read cannot roll back a newer list switch', async t => {
+  const fixture = rendererFixture(t)
+  let config = {
+    providers: ['one', 'two'].map(id => ({
+      id, name: id, apiKey: '', baseUrl: 'https://example.net/v1', models: ['chat'], activeModel: 'chat'
+    })),
+    activeProviderId: 'one', enabledProviderIds: ['one', 'two']
+  }
+  const costs = { modelPricing: [], budgetLimit: null }
+  const pending = Promise.withResolvers()
+  let changed
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => costs,
+    saveProviders: async updated => { config = updated },
+    onProvidersChanged: listener => { changed = listener }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  fixture.window.electronAPI.getCostSettings = () => pending.promise
+  changed(config)
+  await state.toggleEnabled('two')
+  pending.resolve(costs)
+  await flush()
+  assert.equal(state.isEnabled('two'), false)
+  assert.deepEqual(config.enabledProviderIds, ['one'])
+})
+
+test('list switches keep selection and drafts, move the default, guard the last chat and roll back failures', async t => {
+  const fixture = rendererFixture(t)
+  let config = {
+    providers: ['one', 'two', 'media'].map(id => ({
+      id, name: id, apiKey: '', baseUrl: 'https://example.net/v1',
+      models: [id === 'media' ? 'gpt-image-1' : 'chat'], activeModel: id === 'media' ? '' : 'chat'
+    })),
+    activeProviderId: 'one',
+    enabledProviderIds: ['one', 'two', 'media']
+  }
+  let rejectSave = false
+  let costsSaved = 0
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => {
+      if (rejectSave) throw new Error('write denied')
+      config = updated
+    },
+    saveCostSettings: async () => { costsSaved++ }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  state.selectProvider('media')
+  await state.toggleEnabled('one')
+  assert.equal(config.activeProviderId, 'two')
+  assert.equal(state.selectedProviderId, 'media')
+  assert.equal(state.isEnabled('one'), false)
+  await state.toggleEnabled('two')
+  assert.equal(state.statusMsg, zh.keepOneEnabled)
+  assert.deepEqual(config.enabledProviderIds, ['two', 'media'])
+  state.startEdit()
+  state.editDraft.name = 'unsaved'
+  rejectSave = true
+  await state.toggleEnabled('media')
+  assert.match(state.statusMsg, /write denied/)
+  assert.equal(state.isEnabled('media'), true)
+  assert.equal(state.editDraft.name, 'unsaved')
+  rejectSave = false
+  await state.toggleEnabled('media')
+  assert.equal(state.isEnabled('media'), false)
+  assert.equal(config.providers[2].name, 'media')
+  assert.equal(costsSaved, 0)
+  await state.saveEdit()
+  assert.equal(config.providers[2].name, 'unsaved')
+  assert.deepEqual(config.enabledProviderIds, ['two'])
+  assert.equal(costsSaved, 1)
+})
+
+test('an embedded use-template request opens the unified model editor at mount', async t => {
+  const fixture = rendererFixture(t)
+  const template = getRecommendedProviderTemplate()
+  const { state } = fixture.mount(ProviderPanel, { useTemplate: template.id }, [i18n()])
+  await flush()
+  assert.equal(state.editing, true)
+  assert.deepEqual(state.modelNames, template.models.map(model => model.id))
+  assert.equal(state.newModelName, '')
+})
+
+test('the last media-only provider stays enabled and a rejected save preserves the edit draft', async t => {
+  const fixture = rendererFixture(t)
+  const config = {
+    providers: [{
+      id: 'media', name: 'Media', apiKey: '', baseUrl: 'https://example.net/v1',
+      models: ['gpt-image-1'], activeModel: ''
+    }],
+    activeProviderId: 'media',
+    enabledProviderIds: ['media']
+  }
+  let writes = 0
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async () => { writes++; return { success: false } },
+    saveCostSettings: async () => { throw new Error('no costs should be written') }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  await state.toggleEnabled('media')
+  assert.equal(writes, 0)
+  assert.equal(state.statusMsg, zh.keepOneEnabled)
+  assert.deepEqual(state.enabledProviderIds, ['media'])
+  state.startEdit()
+  state.newModelName = 'sora-2'
+  await state.saveEdit()
+  assert.equal(writes, 1)
+  assert.equal(state.editing, true)
+  assert.deepEqual(state.editDraft.models, ['gpt-image-1', 'sora-2'])
+  assert.deepEqual(state.selectedProvider.models, ['gpt-image-1'])
+})
+
+test('editing a provider name never turns learned prices into global overrides for the same model', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  const providers = ['one', 'two'].map((id, i) => ({
+    id, name: id, baseUrl: 'https://vendor.test/v1', apiKey: 'test', models: ['chat'], activeModel: 'chat',
+    modelContextWindows: { chat: 8192 },
+    modelCalibrations: { chat: { pricingSource: 'catalog', pricing: { inputPerMillion: i + 1, outputPerMillion: 4 },
+      contextSource: 'rejection', contextWindow: 8192 } }
+  }))
+  let config = { providers, enabledProviderIds: ['one', 'two'], activeProviderId: 'one' }
+  let costs = { modelPricing: [], budgetLimit: null }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => costs,
+    saveProviders: async updated => { config = updated },
+    saveCostSettings: async updated => { costs = updated }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  assert.ok(state.overviewModels[0].fields.some(row => row.value === '接口纠正'))
+  assert.ok(state.overviewModels[0].fields.some(row => row.value === '供应商目录'))
+  state.startEdit()
+  state.editDraft.name = 'renamed'
+  await state.saveEdit()
+  assert.deepEqual(costs.modelPricing, [])
+  assert.deepEqual(state.providers.map(row => row.modelPricing.chat.inputPerMillion), [1, 2])
+  await state.loadSettings()
+  assert.deepEqual(state.providers.map(row => row.modelPricing.chat.inputPerMillion), [1, 2])
 })

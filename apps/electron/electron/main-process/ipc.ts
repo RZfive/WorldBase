@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { activeSurfaceContext } from '../../src/main/ai-harness/active-surface.js'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
 import { CANVAS_TEXT_CHANNEL, type CanvasTextRequest, type CanvasTextResult } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
+import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
 import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from './creative-canvas-agent.js'
 import type { QuickAskRequest, QuickAskResult } from '../../src/shared/quick-ask.js'
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
@@ -64,7 +65,8 @@ import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../s
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
-import { applyActiveProviderToAiEngine, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
+import { MODEL_CALIBRATION_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
+import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
 import { onlineGroupIpcListeners } from './lan-bridge.js'
@@ -1158,6 +1160,7 @@ export function setupIPC (): void {
   const projectPackageService = mainState.projectPackageService!
   const settingsStore = mainState.settingsStore!
   const providerCatalogCredentialStore = new ProviderCatalogCredentialStore(app.getPath('userData'))
+  mainState.providerCatalogCredentials = providerCatalogCredentialStore
   const chatHistory = mainState.chatHistory!
   const aiLogStore = mainState.aiLogStore
   const skillStore = mainState.skillStore!
@@ -1779,7 +1782,11 @@ export function setupIPC (): void {
     }
 
     return await runWithAiRequestWindow(requestWindow, async () => {
+      const calibrationEnabled = !channelBindingId && canCalibrateModels(runtimeContext)
       const requestOptions = {
+        ...(calibrationEnabled ? {
+          customTools: [modelCalibrationTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders)]
+        } : {}),
         agentId: runtimeContext.agent?.id || agentId,
         targetProjectId: runtimeContext.effectiveTargetProjectId,
         workspaceRoot: resolvedFolderWorkspaceRoot,
@@ -1788,6 +1795,7 @@ export function setupIPC (): void {
         activeSurface,
         systemPromptSections: [
           ...runtimeContext.systemPromptSections,
+          ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
           ...(folderWorkspacePromptSection ? [folderWorkspacePromptSection] : [])
         ],
         allowedToolNames: runtimeContext.allowedToolNames,
@@ -2096,8 +2104,12 @@ export function setupIPC (): void {
       }
 
       await runWithAiRequestWindow(senderWindow, async () => {
+        const calibrationEnabled = !sideChat && !channelBindingId && !groupId && canCalibrateModels(runtimeContext)
         const requestOptions = {
           sideChat,
+          ...(calibrationEnabled ? {
+            customTools: [modelCalibrationTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)]
+          } : {}),
           ...(sideChat ? { planModeActive: false } : {}),
           agentId: runtimeContext.agent?.id || agentId,
           conversationId,
@@ -2122,6 +2134,7 @@ export function setupIPC (): void {
           activeSurface,
           systemPromptSections: [
             ...runtimeContext.systemPromptSections,
+            ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
             ...(workspacePromptSection ? [workspacePromptSection] : [])
           ],
           allowedToolNames: runtimeContext.allowedToolNames,
@@ -2143,6 +2156,7 @@ export function setupIPC (): void {
           }
 
           if (!sideChat && streamEvent.type === 'done') {
+            clearModelFailure(runtimeContext.providerConfig)
             notifyAiTaskStatus(executionPreferences, messages, 'completed')
             aiLogger?.finish('completed', streamEvent.message)
 
@@ -2173,6 +2187,9 @@ export function setupIPC (): void {
     } catch (err) {
       flushBufferedTextEvents()
       const errorMessage = (err as Error).message
+      if (!groupId && !channelBindingId && !abortController.signal.aborted && errorMessage !== USER_ABORT_MESSAGE) {
+        recordModelFailure(runtimeContext.providerConfig, errorMessage)
+      }
       const finalStatus = errorMessage === USER_ABORT_MESSAGE ? 'stopped' : 'failed'
       if (!sideChat) {
         notifyAiTaskStatus(
@@ -2909,9 +2926,15 @@ export function setupIPC (): void {
   ipcMain.handle('image:generate', async (_event: IpcMainInvokeEvent, req: ImageStudioGenerateRequest): Promise<ImageStudioGenerateResponse> => {
     if (!settingsStore) return { ok: false, error: t('mainDialog.settingsNotInitialized') }
 
-    // A selected and successfully started Rust harness is the execution
-    // authority for Studio too. Electron only indexes the image files Rust
-    // wrote into the shared user-data/image-library directory.
+    // Queued tasks and retries may predate a provider or capability change.
+    const provider = enabledGenerationProviders(settingsStore.getProviders()).find(item => item.id === req.providerId)
+    if (!provider) return { ok: false, error: t('mainDialog.providerNotFound') }
+    const capability = req.mode === 'edit' ? 'imageEditing' : 'imageGeneration'
+    if (!provider.models.includes(req.model) || !supportsGeneration(provider, req.model, capability)) {
+      return { ok: false, error: t('mainDialog.imageModelCapabilityMissing', {
+        model: req.model, capability: t(req.mode === 'edit' ? 'mainDialog.imageEditingCapability' : 'mainDialog.imageGenerationCapability')
+      }) }
+    }
     // A selected and successfully started Rust harness is the execution
     // authority for Studio too. Electron only indexes the image files Rust
     // wrote into the shared user-data/image-library directory.
@@ -2925,8 +2948,10 @@ export function setupIPC (): void {
         throw new Error('Rust Studio completed without image entries')
       }
       broadcastToAppWindows('image:library:changed', { source: 'rust' })
+      clearModelFailure(req)
       return { ok: true, entries }
     } catch (error) {
+      recordModelFailure(req, String(error))
       // Do not execute the same request again through TypeScript after Rust
       // accepted it; that would duplicate a billable generation/edit task.
       return { ok: false, error: rustStudioError(req, error) }
@@ -3198,9 +3223,10 @@ export function setupIPC (): void {
     const validatedImages = validateQuickAskImages(request.images)
     if (!validatedImages.ok) throw new Error(validatedImages.error)
     const providerConfig = resolveProviderConfig(request.providerId, request.model, 'max')
-    if (!providerConfig) throw new Error(t('mainDialog.providerNotFound'))
+    if (!providerConfig || !settingsStore?.getProviders().enabledProviderIds.includes(providerConfig.providerId) ||
+        (request.providerId && request.providerId !== providerConfig.providerId)) throw new Error(t('mainDialog.providerNotFound'))
     if (!providerConfig.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
-    if (!providerConfig.model) throw new Error(t('mainDialog.providerNoModels'))
+    if (!providerConfig.model || (request.model && request.model !== providerConfig.model)) throw new Error(t('mainDialog.providerNoModels'))
 
     const harness = await startSelectedRustHarness()
     const conversationId = `canvas_${randomUUID()}`
@@ -3211,10 +3237,15 @@ export function setupIPC (): void {
     const content = buildQuickAskContent(`${context}\n\n${request.scope === 'node' ? 'Node conversation' : 'Project conversation'}\nUser request:\n${request.prompt}`, validatedImages.images)
     return await runWithAiRequestWindow(requestWindow, async () => {
       try {
-        return await streamCanvasAgent(harness, {
+        const reply = await streamCanvasAgent(harness, {
           conversationId, projectId: request.projectId, content, providerConfig, workspaceRoot: workspace.root,
-          systemPromptSections: workspacePrompt ? [workspacePrompt] : [],
-        }, { tools, signal, publish })
+          systemPromptSections: [MODEL_CALIBRATION_PROMPT, ...(workspacePrompt ? [workspacePrompt] : [])],
+        }, { tools: [...tools, modelCalibrationTool(providerConfig, signal, publishCalibratedProviders)], signal, publish })
+        clearModelFailure(providerConfig)
+        return reply
+      } catch (error) {
+        if (!signal.aborted) recordModelFailure(providerConfig, String(error))
+        throw error
       } finally {
         void client?.callRunning('conversation.delete', { id: conversationId }).catch(() => {})
       }
@@ -3302,11 +3333,11 @@ export function setupIPC (): void {
   ipcMain.handle('image:prompt:optimize', async (_event: IpcMainInvokeEvent, req: { providerId: string; model: string; prompt: string; isNegative?: boolean }): Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }> => {
     try {
       const providersConfig = settingsStore!.getProviders()
-      const provider = providersConfig.providers.find(p => p.id === req.providerId)
+      const provider = enabledGenerationProviders(providersConfig).find(p => p.id === req.providerId)
       if (!provider) throw new Error(t('mainDialog.providerNotFound'))
       if (!provider.apiKey) throw new Error(t('mainDialog.providerApiKeyMissing'))
-      const model = provider.models.includes(req.model) ? req.model : provider.activeModel
-      if (!model) throw new Error(t('mainDialog.providerNoModels'))
+      const model = req.model
+      if (!languageModels(provider).includes(model)) throw new Error(t('mainDialog.providerNoModels'))
 
       const systemPrompt = req.isNegative
         ? '你是一个专业的AI绘画提示词优化专家。用户会给你一段负向提示词（negative prompt），请优化它使其更加专业、精确、有效。负向提示词用于描述不希望在图片中出现的元素。请直接返回优化后的负向提示词文本，不要添加任何解释或前缀。保持与用户输入相同的语言。'
@@ -4317,6 +4348,8 @@ export function setupIPC (): void {
     }
     settingsStore!.saveProviders(config)
     const normalizedConfig = applyActiveProviderToAiEngine()
+    // Publish in durable write order, before any asynchronous harness work.
+    broadcastToAppWindows('settings:providersChanged', normalizedConfig)
     if (mainState.rustHarness?.isAvailable()) {
       try {
         await mainState.rustHarness.syncProviders()
@@ -4327,7 +4360,6 @@ export function setupIPC (): void {
         console.warn('[settings:saveProviders] Rust harness sync deferred:', error)
       }
     }
-    broadcastToAppWindows('settings:providersChanged', normalizedConfig)
     // Fire-and-forget: pulls the per-model reasoning-effort declarations and
     // persists them; the clamp in resolveProviderConfig uses them on the next
     // request. Never blocks or fails the save itself.
@@ -4494,9 +4526,8 @@ export function setupIPC (): void {
     const payload = decryptPortableSettingsConfig(serialized, PORTABLE_SETTINGS_APP_ID)
     const normalizedConfig = settingsStore!.importPortableConfig(payload.config as PortableSettingsConfig)
     const providersConfig = applyActiveProviderToAiEngine()
-    await applyMcpServersToService()
-
     broadcastToAppWindows('settings:providersChanged', providersConfig)
+    await applyMcpServersToService()
 
     return {
       success: true,

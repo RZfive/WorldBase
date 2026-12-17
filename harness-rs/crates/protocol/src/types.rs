@@ -575,6 +575,9 @@ pub struct ModelInfo {
     /// 上下文窗口（K tokens），0 表示未知。
     #[serde(default)]
     pub context_window_k: u32,
+    /// Exact observed/catalog limit. Older hosts only supply contextWindowK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u32>,
     /// 输入单价（元或美元 / 1M tokens）。
     #[serde(default)]
     pub input_price: f64,

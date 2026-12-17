@@ -84,7 +84,8 @@ async fn check_cancellation(provider: &OpenAIResponsesProvider) -> Result<()> {
     let mut body = provider.request_body(None, &messages, &[], &persistent_options());
     body["max_output_tokens"] = json!(2048);
     let url = crate::urls::responses_url(&provider.base_url)?;
-    let (response, mut background) = provider.create_persistent_response(url, body, None).await?;
+    let (response, mut background, _) =
+        provider.create_persistent_response(url, body, None).await?;
     let mut bytes = response.bytes_stream();
     let mut parser = SseParser::new();
     let id = 'events: loop {

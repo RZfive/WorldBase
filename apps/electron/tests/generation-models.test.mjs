@@ -8,6 +8,19 @@ import { GENERATION_CAPABILITIES, generationModels, isArkAgentPlanBaseUrl, langu
 import { normalizeModelCapabilities } from '../src/main/settings/model-capabilities.ts'
 import { SettingsStore } from '../src/main/settings/settings-store.ts'
 
+test('deleting the last provider cannot bring it back through legacy migration', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-provider-delete-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new SettingsStore(directory)
+  const legacy = { apiKey: 'fixture', baseUrl: 'https://example.test/v1', model: 'gpt-image-1' }
+  store.saveAISettings(legacy)
+  assert.equal(store.getProviders().providers[0].modelCapabilities[legacy.model].imageGeneration, true)
+  const empty = { providers: [], activeProviderId: '', enabledProviderIds: [] }
+  store.saveProviders(empty)
+  assert.deepEqual(new SettingsStore(directory).getProviders(), empty)
+  assert.equal(store.getAISettings().apiKey, '')
+})
+
 test('generation capabilities and optional chat support survive provider settings normalization', () => {
   const models = ['chat', 'paint', 'voice-alias', 'tts-1', 'motion', 'hybrid']
   const modelCapabilities = normalizeModelCapabilities({
@@ -22,6 +35,8 @@ test('generation capabilities and optional chat support survive provider setting
   assert.equal(hasGenerationCapability('tts-1', 'audioGeneration'), true)
   assert.equal(hasGenerationCapability('seed-tts-2.0', 'audioGeneration'), true)
   assert.equal(hasGenerationCapability('ep-001234', 'videoGeneration'), true)
+  assert.equal(hasGenerationCapability('ep-001234', 'videoGeneration', { imageGeneration: true }), false)
+  assert.equal(hasGenerationCapability('ep-001234', 'videoGeneration', { languageModel: true, videoGeneration: true }), true)
   assert.equal(hasGenerationCapability('paint', 'imageGeneration', modelCapabilities.paint), false)
 })
 
@@ -184,4 +199,23 @@ test('saved providers retain vision flags on disk and in portable config exports
     assert.equal(provider.modelCapabilities.disabled.visionUnderstanding, false)
     assert.equal(Object.hasOwn(provider.modelCapabilities.legacy, 'visionUnderstanding'), false)
   }
+})
+
+test('calibration survives a restart, respects manual context edits and resets after credential rotation', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'worldbase-calibrated-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const store = new SettingsStore(directory)
+  const facts = { contextWindow: 8192, contextSource: 'rejection',
+    pricingSource: 'catalog', pricing: { inputPerMillion: 0, outputPerMillion: 4 } }
+  const provider = { id: 'a', name: 'vendor', baseUrl: 'https://vendor.test/v1', apiKey: 'key', activeModel: 'one',
+    models: ['one', 'two'], modelContextWindows: { one: 8192, two: 16384 },
+    modelCalibrations: { one: { ...facts, message: 'discard' }, two: facts, deleted: facts } }
+  store.saveProviders({ providers: [provider], activeProviderId: 'a', enabledProviderIds: ['a'] })
+  const config = new SettingsStore(directory).getProviders()
+  assert.deepEqual(config.providers[0].modelCalibrations, { one: facts, two: { pricingSource: 'catalog', pricing: facts.pricing } })
+  config.providers[0].apiKey = 'second'
+  store.saveProviders(config)
+  const reset = new SettingsStore(directory).getProviders().providers[0]
+  assert.equal(reset.modelCalibrations, undefined)
+  assert.deepEqual(reset.modelContextWindows, { one: 100000, two: 16384 })
 })

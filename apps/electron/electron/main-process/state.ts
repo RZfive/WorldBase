@@ -85,6 +85,7 @@ export const mainState = {
   systemService: null as SystemService | null,
   dataAccess: null as ProjectDataAccess | null,
   projectPackageService: null as ProjectPackageService | null,
+  providerCatalogCredentials: null as import('./provider-catalog-credentials.js').ProviderCatalogCredentialStore | null,
   settingsStore: null as SettingsStore | null,
   chatHistory: null as ChatHistoryStore | null,
   aiLogStore: null as AILogStore | null,

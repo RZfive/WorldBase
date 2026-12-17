@@ -1,5 +1,5 @@
 import { isPersistentReasoningModel, REASONING_EFFORT_ORDER } from '../../shared/reasoning-effort.js'
-import type { GenerationCapabilities } from '../../shared/generation-models.js'
+import { inferMediaModel, type GenerationCapabilities } from '../../shared/generation-models.js'
 
 /**
  * Per-model capability record persisted with each provider. Extracted from
@@ -42,9 +42,12 @@ export function normalizeModelCapabilities (
     const raw = (input[model] && typeof input[model] === 'object')
       ? input[model] as Record<string, unknown>
       : {}
+    // Rust Studio reads these booleans directly. Materialize defaults for
+    // catalogs without flags, but keep explicit opt-outs on every round trip.
+    const inferred = inferMediaModel(model)
     const entry: ModelCapabilityEntry = {
-      imageGeneration: raw.imageGeneration === true,
-      imageEditing: raw.imageEditing === true
+      imageGeneration: raw.imageGeneration === undefined ? !!inferred.imageGeneration : raw.imageGeneration === true,
+      imageEditing: raw.imageEditing === undefined ? !!inferred.imageEditing : raw.imageEditing === true
     }
     for (const key of ['languageModel', 'visionUnderstanding', 'videoGeneration', 'videoReferenceInput', 'audioGeneration'] as const) {
       if (typeof raw[key] === 'boolean') entry[key] = raw[key]

@@ -104,6 +104,7 @@ async fn real_model_coding_e2e() {
         models: vec![ModelInfo {
             id: model.clone(),
             context_window_k: 128,
+            context_window_tokens: None,
             input_price: 0.0,
             output_price: 0.0,
             cache_read_price: 0.0,

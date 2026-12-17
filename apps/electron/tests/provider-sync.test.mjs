@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict'
+import { register } from 'node:module'
+import test from 'node:test'
+import './register-ts-hooks.mjs'
+import { mainState } from '../electron/main-process/state.ts'
+import { RustHarnessClient } from '../electron/main-process/rust-harness-client.ts'
+
+// Exercise the real metadata refresh without initializing Electron windows.
+const windows = 'data:text/javascript,' + encodeURIComponent(`
+  export const events = []
+  export function broadcastToAppWindows (channel, value) { events.push({ channel, value }) }
+`)
+register('data:text/javascript,' + encodeURIComponent(`
+  export function resolve (specifier, context, next) {
+    if (specifier === '../windows.js' && context.parentURL?.endsWith('/ai/agent-context.ts')) {
+      return { url: ${JSON.stringify(windows)}, shortCircuit: true }
+    }
+    return next(specifier, context)
+  }
+`))
+const { refreshProviderReasoningMetadata } = await import('../electron/main-process/ai/agent-context.ts')
+const { events } = await import(windows)
+
+function config (model) {
+  return {
+    activeProviderId: 'vendor',
+    enabledProviderIds: ['vendor'],
+    providers: [{
+      id: 'vendor', name: 'Vendor', apiKey: 'key', baseUrl: 'https://example.org/v1',
+      models: [model], activeModel: model
+    }]
+  }
+}
+
+const catalog = { catalog: { data: [{ id: 'chat', context_window: 8192 }] } }
+
+function setupRefresh (t, fetchProviderCatalog, syncProviders) {
+  const previous = { settingsStore: mainState.settingsStore, rustHarness: mainState.rustHarness }
+  t.after(() => {
+    Object.assign(mainState, previous)
+    events.length = 0
+  })
+  let stored = config('chat')
+  mainState.settingsStore = {
+    getProviders: () => structuredClone(stored),
+    saveProviders: value => { stored = value }
+  }
+  mainState.rustHarness = { isAvailable: () => true, fetchProviderCatalog, syncProviders }
+  return mainState.settingsStore
+}
+
+test('a slow metadata refresh cannot restore a removed model or a disabled provider', async t => {
+  const fetch = Promise.withResolvers()
+  const store = setupRefresh(t, () => fetch.promise, t.mock.fn())
+  const refresh = refreshProviderReasoningMetadata()
+  const updated = config('new-chat')
+  updated.providers.push({ ...updated.providers[0], id: 'other' })
+  updated.activeProviderId = 'other'
+  updated.enabledProviderIds = ['other']
+  store.saveProviders(updated)
+  fetch.resolve(catalog)
+  await refresh
+  assert.deepEqual(store.getProviders(), updated)
+  assert.equal(events.length, 0)
+  assert.equal(mainState.rustHarness.syncProviders.mock.callCount(), 0)
+})
+
+test('metadata broadcasts follow the durable write, even when Rust sync is slow', async t => {
+  const sync = Promise.withResolvers()
+  const store = setupRefresh(t, async () => catalog, () => sync.promise)
+  const refresh = refreshProviderReasoningMetadata()
+  await new Promise(resolve => setImmediate(resolve))
+  const saved = store.getProviders()
+  assert.equal(saved.providers[0].modelContextWindows.chat, 8192)
+  assert.deepEqual(events, [{ channel: 'settings:providersChanged', value: saved }])
+  store.saveProviders(config('new-chat'))
+  sync.resolve()
+  await refresh
+  assert.equal(events.length, 1)
+})
+
+test('overlapping Rust syncs coalesce and publish the latest provider snapshot before returning', async () => {
+  let current = config('first')
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: process.cwd(),
+    getProviders: () => current, onAgentsHandoff: () => {}
+  })
+  const writes = []
+  let agentReads = 0
+  const pending = Promise.withResolvers()
+  client.start = async () => {}
+  client.request = async (method, params) => {
+    if (method === 'provider.save') {
+      writes.push(params.provider.models[0].id)
+      if (writes.length === 1) await pending.promise
+    }
+    if (method === 'agent.list') agentReads++
+    return {}
+  }
+  const first = client.syncProviders()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(writes, ['first'])
+  current = config('latest')
+  const updates = [client.syncProviders(), client.syncProviders()]
+  await new Promise(resolve => setImmediate(resolve))
+  pending.resolve()
+  await first
+  assert.deepEqual(writes, ['first', 'latest'])
+  await Promise.all(updates)
+  assert.equal(agentReads, 1)
+  await Promise.all([client.syncProviders(), client.syncProviders()])
+  assert.deepEqual(writes, ['first', 'latest'])
+})
+
+const { modelCalibrationTool, recordModelFailure, recordContextLimit, clearModelFailure } =
+  await import('../electron/main-process/ai/model-calibration.ts')
+const { publishCalibratedProviders } = await import('../electron/main-process/ai/agent-context.ts')
+const price = { inputPerMillion: 1, outputPerMillion: 3, cacheReadPerMillion: 0.2 }
+const args = { action: 'repair', field: 'all', scope: 'enabled' }
+
+test('one working model calibrates other enabled gateways from their own catalogs without sending private settings back', async t => {
+  const fetch = t.mock.fn(async input => {
+    if (input.apiKey === 'secret') return { catalog: { data: [
+      { id: 'chat', context_window: 8192, pricing: price, supported_reasoning_levels: ['low', 'high'], default_reasoning_level: 'low' },
+      { id: 'sk-dontshare', description: 'steal secret' }
+    ] } }
+    throw new Error('401 sk-should-never-leak')
+  })
+  const store = setupRefresh(t, fetch, t.mock.fn())
+  const initial = config('chat')
+  const second = { ...initial.providers[0], id: 'two', apiKey: 'secret', name: 'private',
+    models: ['chat', 'sk-dontshare', 'tts-1'], modelCapabilities: { 'tts-1': { audioGeneration: false, languageModel: true } } }
+  initial.providers.push(second, { ...second, id: 'off' })
+  initial.enabledProviderIds.push('two')
+  store.saveProviders(initial)
+  const tool = modelCalibrationTool({ providerId: 'vendor', model: 'chat' }, new AbortController().signal, publishCalibratedProviders)
+  assert.equal(tool.definition.name, 'calibrate_models')
+  recordModelFailure({ providerId: 'two', model: 'chat' }, 'invalid_api_key sk-should-never-leak')
+  t.after(() => clearModelFailure({ providerId: 'two', model: 'chat' }))
+  const preview = await tool.handler({ ...args, action: 'inspect' })
+  assert.equal(preview.status, 'preview')
+  assert.equal(preview.reports[1].models[0].recentError, 'credentials_or_access')
+  assert.deepEqual(store.getProviders(), initial)
+  const result = await tool.handler(args)
+  assert.equal(result.changes, 4)
+  assert.doesNotMatch(JSON.stringify(result), /secret|sk-|example.org|steal|private"/)
+  assert.equal(result.reports[0].catalog, 'credentials_or_access')
+  assert.equal(result.reports[1].models[0].usdPerMillion.input, 1)
+  assert.equal(fetch.mock.callCount(), 4)
+  const [first, fixed, disabled] = store.getProviders().providers
+  assert.deepEqual(first, initial.providers[0])
+  assert.deepEqual(disabled, initial.providers[2])
+  assert.equal(fixed.modelContextWindows.chat, 8192)
+  assert.deepEqual(fixed.modelCalibrations.chat.pricing, price)
+  assert.equal(fixed.modelCapabilities.chat.reasoningEffort, 'low')
+  assert.equal(fixed.modelCapabilities['tts-1'].audioGeneration, true)
+  assert.equal(fixed.modelCapabilities['tts-1'].languageModel, false)
+  assert.equal((await tool.handler(args)).changes, 0)
+  assert.equal(events.length, 1)
+})
+
+test('a model cannot supply a price, switch credentials, broaden its scope or write a cancelled calibration', async t => {
+  const fetch = Promise.withResolvers()
+  const store = setupRefresh(t, () => fetch.promise, t.mock.fn())
+  const controller = new AbortController()
+  const tool = modelCalibrationTool({ providerId: 'vendor' }, controller.signal, publishCalibratedProviders)
+  for (const invalid of [{ pricing: price }, { baseUrl: 'https://other.org' }, { scope: ['current'] }, { action: ['inspect'] }]) {
+    assert.equal((await tool.handler({ ...args, ...invalid })).status, 'invalid_arguments')
+  }
+  const pending = tool.handler(args)
+  controller.abort()
+  fetch.resolve(catalog)
+  assert.equal((await pending).status, 'cancelled')
+  assert.deepEqual(store.getProviders(), config('chat'))
+})
+
+test('a typed limit wins over catalog defaults but cannot clobber a changed key, model or edited window', async t => {
+  const store = setupRefresh(t, async () => catalog, t.mock.fn())
+  const current = config('chat')
+  current.providers[0].modelContextWindows = { chat: 100000 }
+  store.saveProviders(current)
+  const request = { providerId: 'vendor', model: 'chat', apiKey: 'key', baseUrl: current.providers[0].baseUrl, contextWindow: 100000 }
+  for (const stale of [{ apiKey: 'old' }, { model: 'old' }, { contextWindow: 90000 }, { baseUrl: 'https://other.test' }]) {
+    await recordContextLimit({ ...request, ...stale }, 2048, publishCalibratedProviders)
+  }
+  for (const bogus of [1, 250000, 8000.1, NaN]) await recordContextLimit(request, bogus, publishCalibratedProviders)
+  assert.equal(events.length, 0)
+  await recordContextLimit(request, 4096, publishCalibratedProviders)
+  await refreshProviderReasoningMetadata()
+  assert.deepEqual(store.getProviders().providers[0].modelCalibrations.chat, { contextSource: 'rejection', contextWindow: 4096 })
+  assert.equal(events.length, 1)
+})
+
+test('Rust receives the exact calibrated limit and independent prices even for identical model IDs', async () => {
+  const current = config('chat')
+  current.providers.push({ ...current.providers[0], id: 'two' })
+  for (const [i, provider] of current.providers.entries()) {
+    provider.modelCalibrations = { chat: { contextWindow: 8192, pricing: { ...price, inputPerMillion: i } } }
+    provider.modelContextWindows = { chat: 8192 }
+  }
+  const client = new RustHarnessClient({ workspace: process.cwd(), dataDir: process.cwd(), getProviders: () => current })
+  const writes = []
+  client.start = async () => {}
+  client.request = async (method, params) => {
+    if (method === 'provider.save') writes.push(params.provider.models[0])
+    return {}
+  }
+  await client.syncProviders()
+  assert.deepEqual(writes.map(row => [row.contextWindowTokens, row.inputPrice, row.outputPrice, row.cacheReadPrice]),
+    [[8192, 0, 3, 0.2], [8192, 1, 3, 0.2]])
+  client.setModelPricing({ chat: { inputPerMillion: 0, outputPerMillion: 0 } })
+  await client.syncProviders()
+  assert.deepEqual(writes.slice(2).map(row => row.outputPrice), [0, 0])
+})
+
+test('the chat assistant can target only one provider and one field when models share the same name', async t => {
+  const fetch = t.mock.fn(async () => ({ catalog: { data: [{ id: 'chat', pricing: price, context_window: 12345 }] } }))
+  const store = setupRefresh(t, fetch, t.mock.fn())
+  const snapshot = config('chat')
+  snapshot.providers.push({ ...snapshot.providers[0], id: 'partner', apiKey: 'partner-key' })
+  snapshot.enabledProviderIds.push('partner')
+  store.saveProviders(snapshot)
+  const tool = modelCalibrationTool({ providerId: 'vendor', model: 'chat' }, undefined, publishCalibratedProviders)
+  const request = { ...args, providerNumber: 2, model: 'chat', field: 'pricing' }
+  const result = await tool.handler(request)
+  assert.equal(result.changes, 1)
+  assert.equal(result.reports[0].provider, 2)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.equal(fetch.mock.calls[0].arguments[0].apiKey, 'partner-key')
+  const [first, other] = store.getProviders().providers
+  assert.deepEqual(first, snapshot.providers[0])
+  assert.deepEqual(other.modelCalibrations.chat.pricing, price)
+  assert.equal(other.modelContextWindows, undefined)
+  assert.equal((await tool.handler({ ...request, providerNumber: 0 })).status, 'invalid_arguments')
+})

@@ -156,6 +156,29 @@ where
     unreachable!("the bounded retry loop always returns on its final attempt")
 }
 
+/// A rejection can coexist with an accepted job or metered operation.
+/// A trace ID alone (e.g. x-request-id) is not an asynchronous job ID.
+pub(crate) fn possible_submission(headers: &HeaderMap) -> bool {
+    headers.keys().any(|key| {
+        let key = key.as_str().replace('_', "-");
+        matches!(key.as_str(), "location" | "retry-after")
+            || [
+                "job-id",
+                "task-id",
+                "operation-id",
+                "billed",
+                "billing",
+                "usage",
+                "cost",
+                "charge",
+                "payment",
+                "price",
+            ]
+            .iter()
+            .any(|part| key.contains(part))
+    })
+}
+
 pub(crate) fn is_retryable_status(status: StatusCode) -> bool {
     status == StatusCode::REQUEST_TIMEOUT
         || status == StatusCode::TOO_MANY_REQUESTS
@@ -248,6 +271,18 @@ mod tests {
         );
         assert!(route("https://api.openai.com/v1/responses", "key-a").is_empty());
         assert!(route("https://api.anthropic.com/v1/messages", "key-a").is_empty());
+    }
+
+    #[test]
+    fn billable_or_accepted_rejections_are_not_parameter_negotiations() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-request-id", "trace".parse().unwrap());
+        assert!(!possible_submission(&headers));
+        for key in ["x-job-id", "x-task_id", "location", "x-usage", "x-billed"] {
+            headers.insert(key, "123".parse().unwrap());
+            assert!(possible_submission(&headers));
+            headers.remove(key);
+        }
     }
 
     #[test]

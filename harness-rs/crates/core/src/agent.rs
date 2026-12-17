@@ -373,6 +373,49 @@ impl FinishTaskState {
     }
 }
 
+// Keep a usable input budget even for gateways with a very small context.
+fn model_token_budget(window: usize) -> TokenBudget {
+    TokenBudget::new(window, (window / 3).clamp(1, MAX_TOKENS as usize))
+}
+
+fn requires_model_intervention(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "quota",
+        "billing",
+        "balance",
+        "payment",
+        "credits",
+        "safety",
+        "insufficient funds",
+        "余额",
+        "扣费",
+        "计费",
+        "额度",
+        "审核",
+        "api error (401 ",
+        "api error (402 ",
+        "api error (403 ",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn rejected_context_limit(message: &str) -> Option<usize> {
+    static LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bmax(?:imum)? context (?:length|window)(?: is| of|:|=)\s*([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+) tokens?\b").unwrap()
+    });
+    if message.len() > 4096
+        || !(message.contains("api error (400 ") || message.contains("api error (422 "))
+        || requires_model_intervention(message)
+    {
+        return None;
+    }
+    let mut limits = LIMIT.captures_iter(message);
+    let value = limits.next()?[1].replace(',', "").parse::<usize>().ok()?;
+    ((1024..=10_000_000).contains(&value) && limits.next().is_none()).then_some(value)
+}
+
 fn provider_context_window_tokens(
     entry: Option<&worldbase_protocol::types::ProviderEntry>,
     model: &str,
@@ -380,10 +423,14 @@ fn provider_context_window_tokens(
 ) -> usize {
     if let Some(tokens) = entry
         .and_then(|entry| entry.models.iter().find(|candidate| candidate.id == model))
-        .map(|model| model.context_window_k)
+        .and_then(|model| {
+            model
+                .context_window_tokens
+                .filter(|n| *n > 0)
+                .or_else(|| model.context_window_k.checked_mul(1_000))
+        })
         .filter(|tokens| *tokens > 0)
         .and_then(|tokens| usize::try_from(tokens).ok())
-        .and_then(|tokens| tokens.checked_mul(1_000))
     {
         return tokens;
     }
@@ -4326,6 +4373,25 @@ mod tests {
             "error": { "code": 7, "message": "boom" }
         })));
         assert!(is_error);
+    }
+
+    #[test]
+    fn rejected_context_window_only_accepts_an_unambiguous_provider_limit() {
+        assert_eq!(rejected_context_limit("test api error (400 Bad Request): maximum context length is 8,192 tokens. Requested 20000 tokens."), Some(8192));
+        for message in [
+            "test api error (422 Unprocessable Entity): max_tokens must be 2048 tokens",
+            "test api error (400 Bad Request): maximum context length is 2048 tokens, maximum context length is 8192 tokens",
+            "test api error (402 Payment Required): maximum context length is 2048 tokens",
+            "test api error (400 Bad Request): maximum context length is 8192 tokens, insufficient quota",
+            "test api error (400 Bad Request): maximum context length is 12 tokens",
+        ] {
+            assert_eq!(rejected_context_limit(message), None);
+        }
+        assert!(model_token_budget(8192).available_input_tokens > 4096);
+        assert_eq!(
+            model_token_budget(128_000).actual_max_output_tokens,
+            MAX_TOKENS as usize
+        );
     }
 
     #[test]
@@ -8651,7 +8717,11 @@ async fn execute_tool_for_run(
         ))
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
-    } else if !services.is_tool_allowed_in_plan_mode(&name) {
+    } else if !services.is_tool_allowed_in_plan_mode(&name)
+        || (services.plan_mode_active()
+            && name == "calibrate_models"
+            && input["action"] != "inspect")
+    {
         Err(anyhow::anyhow!(
             "当前处于规划模式，不允许执行写入操作 ({name})。请先退出规划模式。"
         ))
@@ -9101,9 +9171,9 @@ async fn run_chat_inner(
     let selected_model = model_override
         .as_deref()
         .unwrap_or_else(|| provider.model());
-    let context_window_tokens =
+    let mut context_window_tokens =
         provider_context_window_tokens(provider_entry.as_ref(), selected_model, provider.name());
-    let token_budget = TokenBudget::new(context_window_tokens, MAX_TOKENS as usize);
+    let mut token_budget = model_token_budget(context_window_tokens);
     let mut token_estimator = TokenEstimator::new();
 
     let mut checkpoint = checkpoint;
@@ -9819,7 +9889,7 @@ async fn run_chat_inner(
                     Some(&prompt.full),
                     request_messages.clone(),
                     tools_meta.clone(),
-                    MAX_TOKENS,
+                    token_budget.actual_max_output_tokens as u32,
                     ChatOptions {
                         session_id: Some(conversation_id.clone()),
                         temperature: context
@@ -9851,9 +9921,27 @@ async fn run_chat_inner(
                 }
                 Err(e) => {
                     let message = e.to_string();
-                    let overflow = worldbase_providers::is_context_overflow_error(&message);
+                    let observed = rejected_context_limit(&message);
+                    let overflow = observed.is_some()
+                        || worldbase_providers::is_context_overflow_error(&message);
+                    // The provider layer has already negotiated optional fields.
+                    // Replaying the same invalid request cannot repair a 4xx.
+                    let rejected =
+                        message.contains("api error (4") || requires_model_intervention(&message);
+                    if let Some(tokens) = observed.filter(|tokens| *tokens < context_window_tokens)
+                    {
+                        context_window_tokens = tokens;
+                        token_budget = model_token_budget(tokens);
+                        publish(
+                            &hub,
+                            &channel,
+                            &stream_id,
+                            EventKind::ContextLimit { tokens },
+                        )
+                        .await;
+                    }
                     stream_error = Some(message);
-                    if overflow {
+                    if overflow || rejected {
                         break;
                     }
                     continue;
@@ -9943,7 +10031,11 @@ async fn run_chat_inner(
         }
         let initial_failure = persistent_failure.take();
         if let Some(err) = stream_error {
-            if !persistent_reasoning && worldbase_providers::is_context_overflow_error(&err) {
+            if !persistent_reasoning
+                && !requires_model_intervention(&err)
+                && (worldbase_providers::is_context_overflow_error(&err)
+                    || rejected_context_limit(&err).is_some())
+            {
                 match overflow_guard.on_overflow(logical_step) {
                     crate::context::OverflowDecision::EmergencyCompaction => {
                         publish(

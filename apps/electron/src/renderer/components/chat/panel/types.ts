@@ -198,6 +198,7 @@ export interface ChatSurfaceStatusSummary {
 export interface OpenSettingsOptions {
   /** Open the provider panel straight into "use this template" for the given template id. */
   useProviderTemplate?: string
+  reviewProviderId?: string
   createAgent?: boolean
 }
 

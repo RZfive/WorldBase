@@ -3,6 +3,10 @@ import UiIcon from '../ui/icon/UiIcon.vue'
 import UiSwitch from "../ui/switch/Switch.vue";
 import UiButton from "../ui/button/Button.vue";
 import UiInput from "../ui/input/Input.vue";
+import UiTabs from "../ui/tabs/Tabs.vue";
+import UiTabsList from "../ui/tabs/TabsList.vue";
+import UiTabsTrigger from "../ui/tabs/TabsTrigger.vue";
+import UiTabsContent from "../ui/tabs/TabsContent.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { computerUsePermissions as permissionState } from "../../utils/computer-use-permissions";
@@ -130,6 +134,7 @@ const chatFontPreferences = ref<ChatFontPreferences>({
   fontFamily: "",
   fontSize: DEFAULT_CHAT_FONT_SIZE,
 });
+let savedFontSize = DEFAULT_CHAT_FONT_SIZE;
 const systemFonts = ref<string[]>([]);
 const fontsLoading = ref(false);
 const fontsUnavailable = ref(false);
@@ -182,17 +187,13 @@ const currentLanguageOption = computed(() => {
   );
 });
 
-const effectiveThemeLabel = computed(() => {
-  const resolved = resolveThemePreference(themePreference.value);
-  return resolved === "dark"
-    ? t("settings.general.appearance.statusDark")
-    : t("settings.general.appearance.statusLight");
-});
+const systemTheme = ref(resolveThemePreference("system"));
+const effectiveThemeLabel = computed(() => systemTheme.value === "dark"
+  ? t("settings.general.appearance.statusDark")
+  : t("settings.general.appearance.statusLight"));
 
 const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
-  appearance: themePreference.value === "system"
-    ? effectiveThemeLabel.value
-    : t(currentThemeOption.value.labelKey),
+  appearance: t(currentThemeOption.value.labelKey),
   font: `${currentFontFamilyLabel.value} · ${chatFontPreferences.value.fontSize}px`,
   language: t(currentLanguageOption.value.labelKey),
   execution: executionPreferences.value.notifyOnTaskComplete
@@ -210,8 +211,16 @@ watch(() => props.section, (section) => {
 });
 watch(activeSectionId, closeFontDropdown);
 
-function selectSection(id: GeneralSectionId) {
-  if (activeSectionId.value === id) return;
+function sectionHint(id: GeneralSectionId) {
+  const value = sectionSummaries.value[id];
+  return id === "appearance" && themePreference.value === "system"
+    ? `${value} · ${effectiveThemeLabel.value}`
+    : value;
+}
+
+function selectSection(value: string | number) {
+  const id = sections.find(item => item.id === value)?.id;
+  if (!id || activeSectionId.value === id) return;
   activeSectionId.value = id;
   emit("sectionChange", id);
 }
@@ -239,6 +248,7 @@ async function loadSettings() {
 
   try {
     chatFontPreferences.value = await loadChatFontPreferences();
+    savedFontSize = chatFontPreferences.value.fontSize;
     applyChatFontPreferences(chatFontPreferences.value);
   } catch {
     // Keep CSS defaults on failure.
@@ -263,6 +273,7 @@ async function ensureSystemFonts() {
 
 /** Live preview while dragging: update the value + CSS immediately, no IPC. */
 function onFontSizeInput(event: Event) {
+  if (savingFont.value) return;
   const target = event.target as HTMLInputElement;
   const px = Number.parseInt(target.value, 10);
   if (!Number.isFinite(px)) return;
@@ -285,8 +296,11 @@ async function onFontSizeChange(event: Event) {
 
   try {
     await persistChatFontPreferences(chatFontPreferences.value);
+    savedFontSize = px;
     setFeedback(t("common.saved"));
   } catch (err) {
+    chatFontPreferences.value = { ...chatFontPreferences.value, fontSize: savedFontSize };
+    applyChatFontPreferences(chatFontPreferences.value);
     setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
     savingFont.value = false;
@@ -398,8 +412,16 @@ function closeFontDropdown() {
   fontDropdownOpen.value = false;
 }
 
+function dismissFontDropdown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  closeFontDropdown();
+  fontTriggerRef.value?.focus({ preventScroll: true });
+}
+
 function handleFontSearchKeydown(event: KeyboardEvent) {
-  if (event.key !== "Enter") return;
+  if (event.isComposing || event.key !== "Enter") return;
   const match = filteredSystemFonts.value[0];
   if (match) void selectFontFamily(match);
 }
@@ -545,6 +567,7 @@ async function importConfig() {
 onMounted(() => {
   void loadSettings();
   stopThemeWatcher = watchSystemThemeChange(() => {
+    systemTheme.value = resolveThemePreference("system");
     if (themePreference.value === "system") {
       applyThemePreference("system");
     }
@@ -569,40 +592,36 @@ function handleFontReposition() {
 </script>
 
 <template>
-  <div class="gs-root">
+  <UiTabs class="gs-root" :model-value="activeSectionId" @update:model-value="selectSection">
     <header class="gs-header ui-window-drag">
       <h2 class="gs-title">{{ $t("settings.nav.general") }}</h2>
     </header>
-    <div class="gs-nav-list" role="group" :aria-label="$t('settings.nav.general')">
-      <UiButton
+    <UiTabsList class="gs-nav-list" :aria-label="$t('settings.nav.general')">
+      <UiTabsTrigger
         v-for="item in sections"
         :key="item.id"
+        :value="item.id"
         :data-section="item.id"
-        variant="ghost"
-        size="sm"
         class="gs-nav-item"
         :class="{ active: activeSectionId === item.id }"
-        :aria-pressed="activeSectionId === item.id"
-        :title="sectionSummaries[item.id]"
+        :aria-label="$t(`settings.general.${item.id}.navLabel`)"
+        :aria-description="sectionHint(item.id)"
+        :title="sectionHint(item.id)"
         @click="selectSection(item.id)"
       >
-        <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">{{ item.icon }}</span>
-        <UiIcon v-else :name="item.icon" />
-        {{ $t(`settings.general.${item.id}.navLabel`) }}
-      </UiButton>
-    </div>
+        <span class="gs-nav-label">
+          <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">{{ item.icon }}</span>
+          <UiIcon v-else :name="item.icon" aria-hidden="true" />
+          {{ $t(`settings.general.${item.id}.navLabel`) }}
+        </span>
+        <span class="gs-nav-summary" aria-hidden="true">{{ sectionSummaries[item.id] }}</span>
+      </UiTabsTrigger>
+    </UiTabsList>
 
     <p v-if="feedback" class="gs-feedback" role="status">{{ feedback }}</p>
-    <section
-      :key="activeSectionId"
-      class="gs-detail"
-      :aria-label="$t(`settings.general.${activeSectionId}.title`)"
-    >
+    <UiTabsContent value="appearance" class="gs-detail">
       <div class="gs-detail-shell">
-        <p class="gs-detail-desc">
-          {{ $t(`settings.general.${activeSectionId}.description`) }}
-        </p>
-        <template v-if="activeSectionId === 'appearance'">
+        <p class="gs-detail-desc">{{ $t("settings.general.appearance.description") }}</p>
           <div class="gs-theme-grid">
             <UiButton
               v-for="option in themeOptions"
@@ -635,9 +654,12 @@ function handleFontReposition() {
               <span class="gs-control-hint">{{ $t(option.descKey) }}</span>
             </UiButton>
           </div>
-        </template>
+      </div>
+    </UiTabsContent>
 
-        <template v-else-if="activeSectionId === 'font'">
+    <UiTabsContent value="font" class="gs-detail">
+      <div class="gs-detail-shell">
+        <p class="gs-detail-desc">{{ $t("settings.general.font.description") }}</p>
           <section class="gs-control-card gs-font-family-card">
             <div class="gs-control-copy">
               <span class="gs-control-title">{{
@@ -675,6 +697,7 @@ function handleFontReposition() {
                     class="gs-font-panel"
                     :style="fontPanelStyle"
                     @click.stop
+                    @keydown.esc="dismissFontDropdown"
                   >
                     <UiInput as-child
                       ><input
@@ -684,7 +707,6 @@ function handleFontReposition() {
                         :placeholder="
                           $t('settings.general.font.searchPlaceholder')
                         "
-                        @keydown.esc.prevent="closeFontDropdown"
                         @keydown="handleFontSearchKeydown"
                     /></UiInput>
                     <div v-if="fontsLoading" class="gs-font-status">
@@ -800,9 +822,12 @@ function handleFontReposition() {
               </div>
             </div>
           </section>
-        </template>
+      </div>
+    </UiTabsContent>
 
-        <template v-else-if="activeSectionId === 'execution'">
+    <UiTabsContent value="execution" class="gs-detail">
+      <div class="gs-detail-shell">
+        <p class="gs-detail-desc">{{ $t("settings.general.execution.description") }}</p>
           <section class="gs-control-card">
             <div class="gs-control-copy">
               <span class="gs-control-title">{{
@@ -846,9 +871,12 @@ function handleFontReposition() {
             <span v-else class="gs-permission-status granted">{{ $t('settings.general.execution.computerUseGranted') }}</span>
             <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
           </section>
-        </template>
+      </div>
+    </UiTabsContent>
 
-        <template v-else-if="activeSectionId === 'language'">
+    <UiTabsContent value="language" class="gs-detail">
+      <div class="gs-detail-shell">
+        <p class="gs-detail-desc">{{ $t("settings.general.language.description") }}</p>
           <div class="gs-language-grid">
             <UiButton
               v-for="option in languageOptions"
@@ -871,9 +899,12 @@ function handleFontReposition() {
               <span class="gs-control-hint">{{ $t(option.descKey) }}</span>
             </UiButton>
           </div>
-        </template>
+      </div>
+    </UiTabsContent>
 
-        <template v-else>
+    <UiTabsContent value="transfer" class="gs-detail">
+      <div class="gs-detail-shell">
+        <p class="gs-detail-desc">{{ $t("settings.general.transfer.description") }}</p>
           <div class="gs-transfer-grid">
             <UiButton
               variant="card"
@@ -932,10 +963,9 @@ function handleFontReposition() {
               <p>{{ $t("settings.general.transfer.noteExcludedText") }}</p>
             </article>
           </div>
-        </template>
       </div>
-    </section>
-  </div>
+    </UiTabsContent>
+  </UiTabs>
 </template>
 
 <style scoped>
@@ -965,17 +995,51 @@ function handleFontReposition() {
 }
 
 .gs-nav-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) minmax(max-content, 1fr) minmax(max-content, 1.5fr) minmax(0, 1.5fr);
+  width: 100%;
+  max-width: 980px;
+  height: auto;
+  flex: none;
   gap: 4px;
-  padding-bottom: 10px;
+  padding: 0 0 10px;
+  background: transparent;
+  border-radius: 0;
   border-bottom: 1px solid var(--ui-stroke);
+}
+
+.gs-nav-item {
+  min-width: 0;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--ui-ink);
+  cursor: pointer;
+}
+
+.gs-nav-item:hover {
+  background: var(--ui-field);
 }
 
 .gs-nav-item.active {
   font-weight: 600;
   color: var(--ui-accent-ink);
   background: color-mix(in srgb, var(--ui-accent-ink) 11%, transparent);
+}
+
+.gs-nav-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gs-nav-summary {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  @apply text-ui-caption text-ui-muted font-normal;
 }
 
 .gs-type-icon {
@@ -1003,6 +1067,11 @@ function handleFontReposition() {
   /* Leave room for the keyboard focus ring at the edges of each row. */
   margin: -4px;
   padding: 4px;
+}
+
+.gs-detail:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  border-radius: var(--ui-radius-control);
 }
 
 .gs-detail-shell {
@@ -1433,7 +1502,7 @@ function handleFontReposition() {
   font-variant-numeric: tabular-nums;
 }
 
-@container general (max-width: 650px) {
+@container general (max-width: 840px) {
   .gs-nav-item {
     padding-inline: 9px;
   }
@@ -1442,7 +1511,27 @@ function handleFontReposition() {
   .gs-type-icon {
     display: none;
   }
+}
 
+@container general (max-width: 700px) {
+  .gs-nav-list {
+    display: flex;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .gs-nav-item {
+    flex: none;
+    height: 32px;
+    padding-block: 6px;
+  }
+
+  .gs-nav-summary {
+    display: none;
+  }
+}
+
+@container general (max-width: 650px) {
   .gs-theme-card,
   .gs-language-card {
     padding: 12px;

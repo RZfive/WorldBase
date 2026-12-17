@@ -1916,14 +1916,27 @@ const zhCN = {
   studioUi: studioUiZhCN,
   settings: {
     navigation: {
-      preferences: '偏好设置',
-      intelligence: 'AI 与扩展',
+      common: '常用设置',
+      more: '更多设置',
+      preferences: '个性化',
+      intelligence: '工具与扩展',
       collaboration: '沟通与协作',
-      data: '用量与数据',
+      data: '用量与存储',
       system: '系统与诊断',
+      preview: {
+        preferences: '每日推荐、记忆',
+        intelligence: '技能、MCP、应用',
+        collaboration: '群聊、消息平台绑定',
+        data: '费用统计、空间清理',
+        system: '更新、日志、数据库'
+      },
+      expandAll: '全部展开',
+      collapseAll: '全部收起',
       search: '搜索设置',
+      results: '找到 {count} 项设置',
       empty: '找不到相关设置',
-      reset: '显示全部设置',
+      trySearch: '试试「换模型」「字号」或「清理空间」',
+      reset: '清空搜索',
       switchPage: '切换设置页面'
     },
     nav: {

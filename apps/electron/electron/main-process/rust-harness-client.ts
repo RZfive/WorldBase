@@ -417,6 +417,7 @@ export class RustHarnessClient {
   private providerSyncFingerprint: string | null = null
   private mcpSyncFingerprint: string | null = null
   private settingsSync: Promise<void> | null = null
+  private recheckProviders = false
   private memoryEmbeddingSyncFingerprint: string | null = null
   /** How many harness processes have finished their handshake so far. */
   private generation = 0
@@ -1384,24 +1385,31 @@ export class RustHarnessClient {
     return Array.isArray(result?.entries) ? result.entries as MemoryEntry[] : []
   }
 
-  private async syncSettings (): Promise<void> {
+  private syncSettings (): Promise<void> {
     if (this.settingsSync) {
-      await this.settingsSync
-      return
+      // A save can arrive after the in-flight sync read its provider list.
+      // All waiters share the recheck and unchanged fingerprints skip RPCs.
+      this.recheckProviders = true
+      return this.settingsSync
     }
-    const sync = (async () => {
-      await this.syncProviderSettings()
-      await this.syncAgentSettings()
-      await this.syncAgentGroupSettings()
-      await this.syncMcpSettings()
-      await this.syncMemoryEmbeddingSettings()
+    const child = this.child
+    this.recheckProviders = false
+    this.settingsSync = (async () => {
+      try {
+        await this.syncProviderSettings()
+        await this.syncAgentSettings()
+        await this.syncAgentGroupSettings()
+        await this.syncMcpSettings()
+        await this.syncMemoryEmbeddingSettings()
+        while (this.recheckProviders && this.child === child) {
+          this.recheckProviders = false
+          await this.syncProviderSettings()
+        }
+      } finally {
+        if (this.child === child) this.settingsSync = null
+      }
     })()
-    this.settingsSync = sync
-    try {
-      await sync
-    } finally {
-      if (this.settingsSync === sync) this.settingsSync = null
-    }
+    return this.settingsSync
   }
 
   /**
@@ -1659,10 +1667,16 @@ export class RustHarnessClient {
     for (const provider of config.providers || []) {
       const apiProtocol = provider.apiProtocol || provider.detectedApiProtocol || 'openai-chat'
       const models = (provider.models || []).map(model => {
-        const pricing = resolveModelPricing(model, this.modelPricing)
+        const facts = provider.modelCalibrations?.[model]
+        const pricing = Object.hasOwn(this.modelPricing, model)
+          ? this.modelPricing[model]
+          : facts?.pricing ?? resolveModelPricing(model, this.modelPricing)
         return {
           id: model,
-          contextWindowK: Math.ceil((provider.modelContextWindows?.[model] || 0) / 1000),
+          contextWindowK: facts?.contextWindow
+            ? Math.max(1, Math.floor(facts.contextWindow / 1000))
+            : Math.ceil((provider.modelContextWindows?.[model] || 0) / 1000),
+          ...(facts?.contextWindow ? { contextWindowTokens: facts.contextWindow } : {}),
           inputPrice: pricing?.inputPerMillion ?? 0,
           outputPrice: pricing?.outputPerMillion ?? 0,
           cacheReadPrice: pricing?.cacheReadPerMillion ?? 0,

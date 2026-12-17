@@ -39,19 +39,48 @@ export interface GenerationModelOption {
   audioAdapter?: AudioGenerationAdapter
 }
 
-export function inferMediaModel (model: string): Pick<GenerationCapabilities, 'videoGeneration' | 'audioGeneration'> {
-  if (/seedance/i.test(model) || /^ep-[a-z0-9_-]{4,128}$/i.test(model)) return { videoGeneration: true }
-  if (/(?:^|\/)(?:gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-1106)?)$/i.test(model) || /seed[-_.]?tts/i.test(model)) {
+/** Only infer known output families. A vision or video-understanding model may be text-only. */
+export function inferMediaModel (model: string): GenerationCapabilities {
+  const id = model.trim().toLowerCase().split('/').pop()!.replace(/[_. ]/g, '-')
+  if (/seedance|^ep-[a-z0-9_-]{4,128}$/.test(id) || isHappyWanModel(id) ||
+      /^(?:sora|veo|kling|hunyuanvideo|cogvideo[x]?|(?:hunyuan|grok-imagine)-video)(?:-?\d|-|$)/.test(id) ||
+      /(?:^|-)(?:t2v|i2v|r2v|v2v|text-to-video|image-to-video)(?:-|$)/.test(id)) {
+    return { videoGeneration: true }
+  }
+  if (/^(?:gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-1106)?)$|seed-?tts/.test(id)) {
     return { audioGeneration: true }
   }
+  if (/(?:^|-)(?:image-edit|seededit|inpainting)(?:-|$)/.test(id)) return { imageEditing: true }
+  if (/^(?:gpt-image|nano-?banana|gemini-.+-image|(?:doubao-)?seedream-[45])(?:-|$)/.test(id)) {
+    return { imageGeneration: true, imageEditing: true }
+  }
+  if (/^(?:dall-e|imagen|qwen-image|(?:doubao-)?seedream|flux[12]?|stable-diffusion|sdxl|grok-imagine-image|cogview)(?:-?\d|-|$)/.test(id) ||
+      /(?:^|-)(?:text-to-image|t2i)(?:-|$)/.test(id)) return { imageGeneration: true }
   return {}
 }
 
 export function hasGenerationCapability (model: string, capability: GenerationCapability, explicit?: GenerationCapabilities): boolean {
   if (explicit?.[capability] !== undefined) return explicit[capability] === true
-  return capability === 'videoGeneration' || capability === 'audioGeneration'
-    ? inferMediaModel(model)[capability] === true
-    : false
+  // Ark endpoint IDs don't encode the model family. Keep the legacy video
+  // fallback only when no other purpose has been assigned to this endpoint.
+  if (capability === 'videoGeneration' && /(?:^|\/)ep-/i.test(model) &&
+      (explicit?.languageModel || explicit?.imageGeneration || explicit?.imageEditing || explicit?.audioGeneration)) return false
+  return inferMediaModel(model)[capability] === true
+}
+
+/** Use the active provider as the legacy fallback, never the entire saved catalog. */
+export function enabledGenerationProviders<T extends GenerationProvider> (config?: {
+  providers: T[]
+  activeProviderId: string
+  enabledProviderIds: string[]
+} | null): T[] {
+  if (!config) return []
+  const { providers, activeProviderId, enabledProviderIds } = config
+  const ids = new Set(enabledProviderIds?.length ? enabledProviderIds : [activeProviderId])
+  const enabled = providers.filter(provider => ids.has(provider.id))
+  const active = enabled.findIndex(provider => provider.id === activeProviderId)
+  if (active > 0) enabled.unshift(...enabled.splice(active, 1))
+  return enabled
 }
 
 export function supportsVideoReferenceInput (_model: string, capabilities?: GenerationCapabilities): boolean {

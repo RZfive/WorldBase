@@ -4,7 +4,7 @@ import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../../src/shared
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
 import { MAX_VIDEO_REFERENCE_IMAGES, OPENAI_VIDEO_DURATIONS, QUICK_MEDIA_PROJECT_ID, normalizeVideoSettings, videoModelIssue } from '../../src/shared/creative-canvas-video.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../../src/shared/creative-canvas-video.js'
-import { generationModels } from '../../src/shared/generation-models.js'
+import { enabledGenerationProviders, generationModels } from '../../src/shared/generation-models.js'
 
 interface MediaHostOperations {
   providers: AIProvidersConfig
@@ -43,11 +43,9 @@ export async function generateCreativeMediaFromHarness (payload: Record<string, 
   const providerId = optionalText(payload.providerId, 200, 'provider ID')
   const modelId = optionalText(payload.model, 256, 'model ID')
   const title = optionalText(payload.title, 160, 'title') ?? prompt.replace(/\s+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100)
-  const { providers, activeProviderId, enabledProviderIds } = operations.providers
-  const enabled = new Set(enabledProviderIds.length ? enabledProviderIds : [activeProviderId])
-  const models = generationModels(providers.filter(provider => enabled.has(provider.id) && provider.apiKey?.trim()), kind === 'audio' ? 'audioGeneration' : 'videoGeneration')
+  const providers = enabledGenerationProviders(operations.providers).filter(provider => provider.apiKey?.trim())
+  const models = generationModels(providers, kind === 'audio' ? 'audioGeneration' : 'videoGeneration')
     .filter(model => (!providerId || model.providerId === providerId) && (!modelId || model.model === modelId))
-    .sort((first, second) => Number(second.providerId === activeProviderId) - Number(first.providerId === activeProviderId))
   if (!models.length) throw new Error(`Configure a compatible ${kind} generation model and API key on an enabled provider.`)
   const id = randomUUID()
 

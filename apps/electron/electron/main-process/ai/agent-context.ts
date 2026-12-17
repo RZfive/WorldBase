@@ -2,7 +2,8 @@ import type { AIExecutionPreferences, AIProvidersConfig, AIProvider } from '../.
 import type { MessageContent } from '../../../src/main/ai-harness/contracts.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, MemoryEmbeddingRuntimeConfig } from '../../../src/shared/agent-workspace-types.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
-import { clampReasoningEffort, parseProviderCatalog, type ProviderModelMetadata } from '../../../src/main/settings/provider-model-service.js'
+import { runModelCalibration } from './model-calibration.js'
+import { clampReasoningEffort } from '../../../src/main/settings/provider-model-service.js'
 import { mainState } from '../state.js'
 import { broadcastToAppWindows } from '../windows.js'
 import { focusMainWindow, isNotificationSupported, showAppNotification } from '../../../src/main/notifications.js'
@@ -168,6 +169,7 @@ export function applyActiveProviderToAiEngine (): AIProvidersConfig {
   const active = selectLanguageProvider(normalizedConfig)
 
   const config = {
+    providerId: active?.id,
     apiKey: active?.apiKey ?? '',
     baseUrl: active?.baseUrl ?? '',
     model: active?.activeModel ?? '',
@@ -186,85 +188,21 @@ export function applyActiveProviderToAiEngine (): AIProvidersConfig {
   return normalizedConfig
 }
 
-/**
- * Backfill each provider's per-model metadata from its /models catalog —
- * reasoning-effort levels (zhipu declares glm-5.3 only accepts low/high/max)
- * and the context window. Best effort: catalog failures leave existing
- * capabilities untouched. Runs after a providers save so the effort clamp in
- * resolveProviderConfig always has declared data to work with.
- */
 export async function refreshProviderReasoningMetadata (): Promise<void> {
-  const providersConfig = mainState.settingsStore!.getProviders()
-  let changed = false
-  for (const provider of providersConfig.providers) {
-    if (!provider.apiKey || !provider.baseUrl || provider.models.length === 0) continue
-    // Anthropic-style catalogs carry no model metadata.
-    if ((provider.apiProtocol || provider.detectedApiProtocol) === 'anthropic') continue
-    let modelMetadata: Record<string, ProviderModelMetadata>
-    try {
-      const harness = mainState.rustHarness
-      if (!harness?.isAvailable()) continue
-      const result = await harness.fetchProviderCatalog({
-        baseUrl: provider.baseUrl,
-        apiKey: provider.apiKey,
-        apiProtocol: provider.apiProtocol || provider.detectedApiProtocol || ''
-      })
-      ;({ modelMetadata } = parseProviderCatalog(result.catalog))
-    } catch {
-      continue
-    }
-    for (const [model, metadata] of Object.entries(modelMetadata)) {
-      if (!provider.models.includes(model)) continue
-      if (providerModelMetadataMatches(provider, model, metadata)) continue
-      if (metadata.supportedReasoningEfforts.length > 0) {
-        if (!provider.modelCapabilities) provider.modelCapabilities = {}
-        const caps = provider.modelCapabilities[model] || (provider.modelCapabilities[model] = {})
-        caps.reasoningEfforts = metadata.supportedReasoningEfforts
-        if (metadata.defaultReasoningEffort) caps.defaultReasoningEffort = metadata.defaultReasoningEffort
-        // cc-switch behaviour: a model without a user-chosen strength starts
-        // on the gateway's declared default level.
-        if (!caps.reasoningEffort && metadata.defaultReasoningEffort &&
-          metadata.supportedReasoningEfforts.includes(metadata.defaultReasoningEffort)) {
-          caps.reasoningEffort = metadata.defaultReasoningEffort as NonNullable<AIProvider['modelCapabilities']>[string]['reasoningEffort']
-        }
-      }
-      if (metadata.contextWindow !== undefined) {
-        if (!provider.modelContextWindows) provider.modelContextWindows = {}
-        provider.modelContextWindows[model] = metadata.contextWindow
-      }
-      changed = true
-    }
-  }
-  if (!changed) return
-  mainState.settingsStore!.saveProviders(providersConfig)
-  applyActiveProviderToAiEngine()
-  if (mainState.rustHarness?.isAvailable()) {
-    try {
-      await mainState.rustHarness.syncProviders()
-    } catch (error) {
-      console.warn('[reasoning-metadata] Rust harness sync deferred:', error)
-    }
-  }
-  broadcastToAppWindows('settings:providersChanged', providersConfig)
+  await runModelCalibration(publishCalibratedProviders, { field: 'background' })
 }
 
-function providerModelMetadataMatches (
-  provider: AIProvider,
-  model: string,
-  metadata: ProviderModelMetadata
-): boolean {
-  const caps = provider.modelCapabilities?.[model]
-  if (metadata.supportedReasoningEfforts.length > 0) {
-    const current = caps?.reasoningEfforts || []
-    if (current.length !== metadata.supportedReasoningEfforts.length ||
-      !current.every((effort, index) => effort === metadata.supportedReasoningEfforts[index])) return false
-    if (metadata.defaultReasoningEffort !== undefined &&
-      (caps?.defaultReasoningEffort || undefined) !== metadata.defaultReasoningEffort) return false
+export async function publishCalibratedProviders (config: AIProvidersConfig): Promise<void> {
+  mainState.settingsStore!.saveProviders(config)
+  const normalized = applyActiveProviderToAiEngine()
+  broadcastToAppWindows('settings:providersChanged', normalized)
+  if (!mainState.rustHarness?.isAvailable()) return
+  try {
+    await mainState.rustHarness.syncProviders()
+  } catch {
+    // The next request syncs again. The provider update is already durable.
+    console.warn('[model-calibration] Rust provider sync deferred')
   }
-  if (metadata.contextWindow !== undefined && provider.modelContextWindows?.[model] !== metadata.contextWindow) {
-    return false
-  }
-  return true
 }
 
 /**

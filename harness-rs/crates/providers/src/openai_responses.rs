@@ -17,9 +17,7 @@ use anyhow::{bail, Context, Result};
 use futures::stream::StreamExt;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, VecDeque};
 
 mod background;
 #[cfg(test)]
@@ -52,8 +50,6 @@ pub struct OpenAIResponsesProvider {
     api_key: String,
     model: String,
     base_url: String,
-    rejected_optional_parameters: Mutex<HashSet<&'static str>>,
-    omit_persistent_extras: AtomicBool,
 }
 
 /// Responses `input` items：普通轮次用 easy message（user 消息支持
@@ -169,46 +165,6 @@ fn strip_unique_items(schema: &mut Value) {
     }
 }
 
-// A successful minimal protocol probe does not establish support for every
-// optional Responses field. Keep required input, tools and streaming intact;
-// only remove one optional field at a time on a matching 400/422 error.
-const OPTIONAL_COMPATIBILITY_PARAMETERS: [&str; 3] = ["temperature", "reasoning", "tool_choice"];
-
-fn remove_rejected_optional_parameter(body: &mut Value, text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
-    for key in OPTIONAL_COMPATIBILITY_PARAMETERS {
-        if body.get(key).is_some() && lower.contains(key) {
-            body.as_object_mut()?.remove(key);
-            return Some(key);
-        }
-    }
-    None
-}
-
-fn is_generic_invalid_parameter_error(text: &str) -> bool {
-    let Ok(response) = serde_json::from_str::<Value>(text) else {
-        return false;
-    };
-    let error = response.get("error").unwrap_or(&response);
-    let code = error
-        .get("code")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let parameter = error
-        .get("param")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    code.eq_ignore_ascii_case("InvalidParameter")
-        && parameter.is_empty()
-        && message.contains("a parameter specified in the request is not valid")
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum PersistentRejection {
     OptionalParameter,
@@ -220,10 +176,14 @@ fn persistent_rejection(status: StatusCode, text: &str) -> Option<PersistentReje
     if !matches!(
         status,
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-    ) {
+    ) || crate::is_context_overflow_error(text)
+    {
         return None;
     }
     let response: Value = serde_json::from_str(text).ok()?;
+    if crate::request_repair::may_have_output(&response) {
+        return None;
+    }
     let error = response.get("error").unwrap_or(&response);
     let param = error["param"].as_str().unwrap_or_default().trim();
     let message = error["message"]
@@ -270,24 +230,6 @@ fn persistent_rejection(status: StatusCode, text: &str) -> Option<PersistentReje
     None
 }
 
-fn remove_ambiguous_optional_parameter(body: &mut Value) -> Option<&'static str> {
-    for key in OPTIONAL_COMPATIBILITY_PARAMETERS {
-        if body.get(key).is_some() {
-            body.as_object_mut()?.remove(key);
-            return Some(key);
-        }
-    }
-    None
-}
-
-fn suggests_unsupported_responses_endpoint(status: StatusCode, text: &str) -> bool {
-    if status == StatusCode::NOT_FOUND {
-        return true;
-    }
-    let lower = text.to_ascii_lowercase();
-    lower.contains("not found") && lower.contains("responses")
-}
-
 impl OpenAIResponsesProvider {
     pub fn new(api_key: String, model: String, base_url: Option<String>) -> Self {
         Self {
@@ -295,8 +237,6 @@ impl OpenAIResponsesProvider {
             api_key,
             model,
             base_url: base_url.unwrap_or_else(|| crate::openai::DEFAULT_BASE_URL.into()),
-            rejected_optional_parameters: Mutex::new(HashSet::new()),
-            omit_persistent_extras: AtomicBool::new(false),
         }
     }
 
@@ -399,77 +339,28 @@ impl OpenAIResponsesProvider {
         body
     }
 
-    async fn send_request(
-        &self,
-        url: reqwest::Url,
-        mut body: Value,
-        session_id: Option<&str>,
-    ) -> Result<Response> {
-        let headers = crate::http::chat_session_headers(&url, &self.api_key, session_id)?;
-        let rejected = self.rejected_optional_parameters.lock().unwrap().clone();
-        if let Some(object) = body.as_object_mut() {
-            for key in rejected {
-                object.remove(key);
-            }
-        }
-        let mut removed = Vec::new();
-        loop {
-            let response = crate::http::send_with_retry("openai responses", || {
-                self.client
-                    .post(url.clone())
-                    .bearer_auth(&self.api_key)
-                    .headers(headers.clone())
-                    .json(&body)
-            })
-            .await?;
-            let status = response.status();
-            if status.is_success() {
-                // Cache only a *successful* downgrade. A vague 400 caused by
-                // invalid tools must not disable reasoning in future requests.
-                self.rejected_optional_parameters
-                    .lock()
-                    .unwrap()
-                    .extend(removed);
-                return Ok(response);
-            }
-            let text = response.text().await.unwrap_or_default();
-            if matches!(
-                status,
-                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-            ) {
-                let key = remove_rejected_optional_parameter(&mut body, &text).or_else(|| {
-                    is_generic_invalid_parameter_error(&text)
-                        .then(|| remove_ambiguous_optional_parameter(&mut body))
-                        .flatten()
-                });
-                if let Some(key) = key {
-                    removed.push(key);
-                    continue;
-                }
-            }
-            // An endpoint without Responses support must never silently switch
-            // protocols; the user can choose Chat Completions explicitly.
-            if suggests_unsupported_responses_endpoint(status, &text) {
-                bail!(
-                    "openai responses api error ({status}): {text}\n\
-                     this endpoint does not support the Responses protocol; \
-                     switch the provider protocol to OpenAI Chat Completions in settings"
-                );
-            }
-            bail!("openai responses api error ({status}): {text}");
-        }
-    }
-
     async fn create_persistent_response(
         &self,
         url: reqwest::Url,
         mut body: Value,
         session_id: Option<&str>,
-    ) -> Result<(Response, BackgroundResponse)> {
+    ) -> Result<(
+        Response,
+        BackgroundResponse,
+        crate::request_repair::Learning,
+    )> {
         let headers = crate::http::chat_session_headers(&url, &self.api_key, session_id)?;
         let initial_gateway_request =
             url.host_str() != Some("api.openai.com") && body.get("previous_response_id").is_none();
-        let mut omit_extras = self.omit_persistent_extras.load(Ordering::Relaxed);
+        // A background job must never inherit normal Responses omissions
+        // such as reasoning. Preserve the clock, state and continuation ID.
+        let mut learning = crate::request_repair::Learning::new(
+            crate::ApiProtocol::OpenAiResponses,
+            &url,
+            &self.api_key,
+            &self.model,
+        );
+        let mut omit_extras = learning.learned_persistent_omission();
         let mut first_rejection = None;
         loop {
             if omit_extras {
@@ -491,30 +382,30 @@ impl OpenAIResponsesProvider {
                 .context("持续推理连接失败，未自动重发。请先确认供应商是否已启动后台任务。")?;
             let status = response.status();
             if status.is_success() {
-                if omit_extras {
-                    self.omit_persistent_extras.store(true, Ordering::Relaxed);
-                }
                 let background = BackgroundResponse::new(
                     self.client.clone(),
                     self.api_key.clone(),
                     headers,
                     url,
                 );
-                return Ok((response, background));
+                return Ok((response, background, learning));
             }
+            let uncertain = crate::http::possible_submission(response.headers());
             let text = response.text().await.unwrap_or_default();
             let mut failure =
                 format!("OpenAI persistent reasoning request failed ({status}): {text}");
             if let Some(first) = first_rejection.take() {
                 failure = format!("{first}\n精简参数后仍失败：{failure}");
             }
-            if initial_gateway_request {
+            if initial_gateway_request && !uncertain {
                 match persistent_rejection(status, &text) {
                     Some(
-                        PersistentRejection::OptionalParameter
-                        | PersistentRejection::UnspecifiedParameter,
+                        reason @ (PersistentRejection::OptionalParameter
+                        | PersistentRejection::UnspecifiedParameter),
                     ) if !omit_extras => {
                         first_rejection = Some(failure);
+                        learning.omit_persistent_extras =
+                            reason == PersistentRejection::OptionalParameter;
                         omit_extras = true;
                         continue;
                     }
@@ -628,24 +519,39 @@ impl Provider for OpenAIResponsesProvider {
         system: Option<&str>,
         messages: Vec<LlmMessage>,
         tools: Vec<LlmTool>,
-        _max_tokens: u32,
+        max_tokens: u32,
         options: ChatOptions,
     ) -> Result<ChunkStream> {
         let body = self.request_body(system, &messages, &tools, &options);
         let url = crate::urls::responses_url(&self.base_url)?;
-        let (resp, background) = if body["background"] == true {
-            let (response, background) = self
+        let (resp, background, learning) = if body["background"] == true {
+            let (response, background, learning) = self
                 .create_persistent_response(url, body, options.session_id.as_deref())
                 .await?;
-            (response, Some(background))
+            (response, Some(background), learning)
         } else {
-            (
-                self.send_request(url, body, options.session_id.as_deref())
-                    .await?,
-                None,
+            let headers = crate::http::chat_session_headers(
+                &url,
+                &self.api_key,
+                options.session_id.as_deref(),
+            )?;
+            let (response, learning) = crate::request_repair::send(
+                crate::ApiProtocol::OpenAiResponses,
+                &url,
+                &self.api_key,
+                body,
+                max_tokens,
+                &options,
+                || {
+                    self.client
+                        .post(url.clone())
+                        .bearer_auth(&self.api_key)
+                        .headers(headers.clone())
+                },
             )
+            .await?;
+            (response, None, learning)
         };
-
         // 累积状态：output_text 增量 + 按 item_id 的 function_call 参数分片。
         struct StreamState {
             identity: super::sse::ResponseIdentity,
@@ -1039,7 +945,7 @@ impl Provider for OpenAIResponsesProvider {
             }
         });
 
-        Ok(Box::pin(stream))
+        Ok(learning.observe(Box::pin(stream)))
     }
 }
 
@@ -1347,6 +1253,8 @@ mod tests {
             r#"{"error":{"code":"invalid_request","message":"Invalid function parameters"}}"#,
             r#"{"error":{"message":"Unsupported input type","param":"input[0].type"}}"#,
             r#"{"error":{"message":"The persistent reasoning deadline has expired"}}"#,
+            r#"{"error":{"message":"Unknown parameter: tool_choice"},"output":[{"text":"partial"}]}"#,
+            r#"{"error":{"message":"Maximum context length is 8192 tokens","param":"context_management"}}"#,
             r#"{"error":{"code":"invalid_request","param":"tools","message":"The request could not be processed. Please check the request parameters."}}"#,
             "not JSON",
         ] {
@@ -1409,6 +1317,13 @@ mod tests {
         };
         history.push(assistant);
         history.push(LlmMessage::text(LlmRole::User, "continue"));
+        // A reconstructed adapter should remember the explicit successful
+        // negotiation without sending another round of rejected requests.
+        let provider = OpenAIResponsesProvider::new(
+            "key".into(),
+            "gpt-6.3-astra".into(),
+            Some(format!("http://{address}/v1")),
+        );
         let error = provider
             .chat_stream(None, history, vec![], 8192, persistent_options())
             .await

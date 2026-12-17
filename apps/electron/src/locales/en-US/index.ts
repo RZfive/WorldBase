@@ -1917,14 +1917,27 @@ const enUS: MessageSchema = {
   studioUi: studioUiEnUS,
   settings: {
     navigation: {
-      preferences: 'Preferences',
-      intelligence: 'AI & extensions',
+      common: 'Frequently used',
+      more: 'More settings',
+      preferences: 'Personalization',
+      intelligence: 'Tools & extensions',
       collaboration: 'Collaboration',
-      data: 'Usage & data',
+      data: 'Usage & storage',
       system: 'System & diagnostics',
+      preview: {
+        preferences: 'Daily picks, memory',
+        intelligence: 'Skills, MCP, apps',
+        collaboration: 'Groups, IM bindings',
+        data: 'Costs, disk cleanup',
+        system: 'Updates, logs, data'
+      },
+      expandAll: 'Expand all',
+      collapseAll: 'Collapse all',
       search: 'Search settings',
+      results: 'Settings found · {count}',
       empty: 'No settings found',
-      reset: 'Show all settings',
+      trySearch: 'Try “model”, “font size” or “clear cache”',
+      reset: 'Clear search',
       switchPage: 'Switch settings page'
     },
     nav: {
@@ -2126,7 +2139,7 @@ const enUS: MessageSchema = {
         navLabel: 'Transfer',
         summaryExporting: 'Exporting config bundle',
         summaryImporting: 'Importing config bundle',
-        summaryIdle: 'Import & export encrypted config',
+        summaryIdle: 'Import & export',
         status: 'Bundles use an app-private encrypted format',
         title: 'Transfer',
         description: 'Export or import a general settings snapshot to sync across devices.',

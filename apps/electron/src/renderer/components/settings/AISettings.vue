@@ -5,7 +5,7 @@ import Popover from '../ui/popover/Popover.vue'
 import PopoverContent from '../ui/popover/PopoverContent.vue'
 import PopoverTrigger from '../ui/popover/PopoverTrigger.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
+import { useLocalStorage, useResizeObserver } from '@vueuse/core'
 import SettingsNavigation from './SettingsNavigation.vue'
 import { isSettingsCategory, settingsPages, type CategoryId, type GeneralSectionId, type SettingsDestination } from './settings-navigation'
 import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
@@ -29,6 +29,7 @@ const props = defineProps<{
   initialCategory?: string | null
   /** Provider template id to open straight into "use this template". */
   providerTemplate?: string | null
+  reviewProviderId?: string
   createAgent?: boolean
 }>()
 
@@ -40,8 +41,13 @@ const emit = defineEmits<{
 }>()
 
 const root = ref<HTMLElement>()
+const content = ref<HTMLElement>()
 const nav = ref<InstanceType<typeof SettingsNavigation>>()
 const editor = ref<InstanceType<typeof AgentWorkspacePanel>>()
+const providers = ref<InstanceType<typeof ProviderPanel>>()
+// Only deliberate expansion choices are remembered. Searching and following
+// deep links must never change how the user left the rest of the sidebar.
+const expanded = useLocalStorage('worldbase.settings.expandedGroups', [] as string[], { writeDefaults: false })
 const compact = ref(false)
 const menuOpen = ref(false)
 const activeCategoryId = ref<CategoryId>('general')
@@ -58,12 +64,13 @@ const editorSection = computed(() => {
   }
 })
 
-function navigate ({ id, section }: SettingsDestination) {
-  if (id !== activeCategoryId.value && editor.value && !editor.value.canLeave()) return
+function navigate ({ id, section }: SettingsDestination, fromSearch = false) {
+  if (id !== activeCategoryId.value && (editor.value?.canLeave() === false || providers.value?.canLeave() === false)) return
   activeCategoryId.value = id
   if (section) generalSection.value = section
   menuOpen.value = false
   nav.value?.revealCurrent()
+  if (fromSearch && !compact.value) void nextTick(() => content.value?.focus({ preventScroll: true }))
 }
 
 watch(() => props.initialCategory, category => {
@@ -82,6 +89,14 @@ function onSearchShortcut (event: KeyboardEvent) {
   event.preventDefault()
   if (compact.value) menuOpen.value = true
   void nextTick(() => nav.value?.focusSearch())
+}
+
+function onMenuEscape (event: KeyboardEvent) {
+  // The popover handles Escape before its input. Clear the filter first.
+  if (event.isComposing || event.keyCode === 229) return event.preventDefault()
+  if (!nav.value?.searching) return
+  event.preventDefault()
+  nav.value.resetSearch()
 }
 
 onMounted(() => {
@@ -105,19 +120,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
             <span v-if="updateAvailable" class="update-dot" :title="$t('appShell.updateAvailable')" />
           </UiButton>
         </PopoverTrigger>
-        <PopoverContent align="start" class="settings-popover w-72 p-0" :collision-padding="10">
-          <SettingsNavigation ref="nav" compact :current="current" :has-update="updateAvailable" @navigate="navigate" />
+        <PopoverContent align="start" class="settings-popover w-72 p-0" :collision-padding="10" @escape-key-down="onMenuEscape">
+          <SettingsNavigation ref="nav" v-model:expanded="expanded" compact :current="current" :has-update="updateAvailable" @navigate="navigate" />
         </PopoverContent>
       </Popover>
     </div>
-    <SettingsNavigation v-else ref="nav" :compact="false" :current="current" :has-update="updateAvailable" @navigate="navigate" />
+    <SettingsNavigation v-else ref="nav" v-model:expanded="expanded" :compact="false" :current="current" :has-update="updateAvailable" @navigate="navigate" />
 
-    <div class="cat-content" role="region" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
+    <div ref="content" class="cat-content" role="region" tabindex="-1" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
       <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection" @section-change="generalSection = $event" />
       <AboutUpdatesPanel v-else-if="activeCategoryId === 'about'" :active="activeCategoryId === 'about'" @open-web-link="emit('openWebLink', $event)" />
       <ProviderPanel
         v-else-if="activeCategoryId === 'providers'"
+        ref="providers"
         :use-template="props.providerTemplate"
+        :review-provider-id="props.reviewProviderId"
         @template-consumed="emit('providerTemplateConsumed')"
       />
       <UsagePanel v-else-if="activeCategoryId === 'usage'" />

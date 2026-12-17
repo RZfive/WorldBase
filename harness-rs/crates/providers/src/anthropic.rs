@@ -63,6 +63,35 @@ fn default_thinking_mode(model: &str) -> ThinkingMode {
     }
 }
 
+/// Change only the rejected thinking representation. Rebuilding with
+/// classic defaults could raise an 8192-token budget to 44096 for "ultra".
+pub(super) fn switch_thinking(body: &mut Value, adaptive: bool, options: &ChatOptions) -> bool {
+    let effort = options.reasoning_effort.as_deref();
+    match (body["thinking"]["type"].as_str(), adaptive) {
+        (Some("enabled"), true) => {
+            let Some(effort) = adaptive_effort(effort) else {
+                return false;
+            };
+            body["thinking"] = json!({"type": "adaptive"});
+            body["output_config"] = json!({"effort": effort});
+        }
+        (Some("adaptive"), false) => {
+            let Some(budget) = thinking_budget(effort) else {
+                return false;
+            };
+            let limit = body["max_tokens"].as_u64().unwrap_or_default() as u32;
+            let budget = budget.min(limit - (limit / 2).min(4096));
+            if budget < 1024 {
+                return false;
+            }
+            body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+            body.as_object_mut().unwrap().remove("output_config");
+        }
+        _ => return false,
+    }
+    true
+}
+
 pub struct AnthropicProvider {
     client: Client,
     api_key: String,
@@ -252,10 +281,6 @@ impl AnthropicProvider {
             .collect()
     }
 
-    /// Test convenience resolving the thinking mode from the model; production
-    /// callers go through `request_body_with_mode` so the 400 fallback can
-    /// rebuild the body with the flipped mode.
-    #[cfg(test)]
     fn request_body(
         &self,
         system: Option<&str>,
@@ -264,19 +289,7 @@ impl AnthropicProvider {
         max_tokens: u32,
         options: &ChatOptions,
     ) -> Value {
-        let mode = default_thinking_mode(&self.model);
-        self.request_body_with_mode(system, messages, tools, max_tokens, options, mode)
-    }
-
-    fn request_body_with_mode(
-        &self,
-        system: Option<&str>,
-        messages: &[LlmMessage],
-        tools: &[LlmTool],
-        max_tokens: u32,
-        options: &ChatOptions,
-        thinking_mode: ThinkingMode,
-    ) -> Value {
+        let thinking_mode = default_thinking_mode(&self.model);
         // (thinking block, optional output_config, classic budget for max_tokens)
         let reasoning =
             options
@@ -365,26 +378,7 @@ impl AnthropicProvider {
         }
         body
     }
-
-    async fn send_messages(
-        &self,
-        url: &reqwest::Url,
-        headers: &reqwest::header::HeaderMap,
-        body: &Value,
-    ) -> Result<reqwest::Response> {
-        crate::http::send_with_retry("anthropic", || {
-            self.client
-                .post(url.clone())
-                .header("x-api-key", &self.api_key)
-                .bearer_auth(&self.api_key)
-                .header("anthropic-version", API_VERSION)
-                .headers(headers.clone())
-                .json(body)
-        })
-        .await
-    }
 }
-
 enum BlockAcc {
     Text {
         text: String,
@@ -691,50 +685,27 @@ impl Provider for AnthropicProvider {
         max_tokens: u32,
         options: ChatOptions,
     ) -> Result<ChunkStream> {
-        let mode = default_thinking_mode(&self.model);
-        let mut body =
-            self.request_body_with_mode(system, &messages, &tools, max_tokens, &options, mode);
+        let body = self.request_body(system, &messages, &tools, max_tokens, &options);
         let url = crate::urls::anthropic_messages_url(&self.base_url, DEFAULT_BASE_URL)?;
         let headers =
             crate::http::chat_session_headers(&url, &self.api_key, options.session_id.as_deref())?;
-        let mut resp = self.send_messages(&url, &headers, &body).await?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            // Relays and upstreams disagree on the thinking wire shape: Claude
-            // 5.5+ rejects the classic budget block while older endpoints
-            // reject the adaptive form. Retry once with the other shape when
-            // the 400 points at the thinking block.
-            let flipped = if body.get("thinking").is_some() {
-                match mode {
-                    ThinkingMode::Classic if text.contains("adaptive thinking") => {
-                        Some(ThinkingMode::Adaptive)
-                    }
-                    ThinkingMode::Adaptive if text.contains("thinking") => {
-                        Some(ThinkingMode::Classic)
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            match flipped {
-                Some(fallback) => {
-                    body = self.request_body_with_mode(
-                        system, &messages, &tools, max_tokens, &options, fallback,
-                    );
-                    resp = self.send_messages(&url, &headers, &body).await?;
-                    let retry_status = resp.status();
-                    if !retry_status.is_success() {
-                        let retry_text = resp.text().await.unwrap_or_default();
-                        bail!("anthropic api error ({retry_status}): {retry_text}");
-                    }
-                }
-                None => bail!("anthropic api error ({status}): {text}"),
-            }
-        }
-
+        let (resp, learning) = crate::request_repair::send(
+            crate::ApiProtocol::Anthropic,
+            &url,
+            &self.api_key,
+            body,
+            max_tokens,
+            &options,
+            || {
+                self.client
+                    .post(url.clone())
+                    .header("x-api-key", &self.api_key)
+                    .bearer_auth(&self.api_key)
+                    .header("anthropic-version", API_VERSION)
+                    .headers(headers.clone())
+            },
+        )
+        .await?;
         let state = StreamState {
             identity: Default::default(),
             bytes: Box::pin(resp.bytes_stream()),
@@ -801,7 +772,7 @@ impl Provider for AnthropicProvider {
             }
         });
 
-        Ok(Box::pin(stream))
+        Ok(learning.observe(Box::pin(stream)))
     }
 }
 
@@ -1084,7 +1055,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(body["thinking"]["type"], "enabled");
-            assert_eq!(body["thinking"]["budget_tokens"], 40_000);
+            assert_eq!(body["max_tokens"], DEFAULT_MAX_TOKENS);
+            assert_eq!(body["thinking"]["budget_tokens"], 4096);
             assert!(body.get("output_config").is_none());
             write_sse_response(
                 &mut socket,

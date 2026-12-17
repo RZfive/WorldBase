@@ -40,6 +40,8 @@ pub enum EventKind {
     /// The gateway rejected persistent reasoning before the first response.
     /// This run will continue with the same model at fixed reasoning effort.
     ReasoningFallback,
+    /// A pre-stream rejection declared the smaller limit for the selected model.
+    ContextLimit { tokens: usize },
     /// Reset the in-progress assistant rendering state.
     ///
     /// Node emits this event before retrying an interrupted provider stream so
@@ -154,6 +156,7 @@ impl EventKind {
             EventKind::Delta { .. } => "delta",
             EventKind::ThinkingDelta { .. } => "thinking_delta",
             EventKind::ReasoningFallback => "reasoning_fallback",
+            EventKind::ContextLimit { .. } => "context_limit",
             EventKind::Reset => "reset",
             EventKind::ToolCall { .. } => "tool_call",
             EventKind::ToolResult { .. } => "tool_result",
