@@ -3499,6 +3499,13 @@ browserTests: try {
   assert.ok(await evaluate("[...document.querySelectorAll('.question-outline-item')].every(e=>e.getBoundingClientRect().height===16)"),'outline slots match the 16px pointer calculation');
   await evaluate("document.querySelector('.question-outline-list').scrollTop=160");
   await pause(50);
+  assert.ok(await evaluate(`(() => {
+    const rail = document.querySelector('.question-outline');
+    const list = rail.querySelector('.question-outline-list');
+    const styles = [getComputedStyle(rail), getComputedStyle(list), getComputedStyle(rail, '::before'), getComputedStyle(rail, '::after')];
+    return list.scrollTop > 0 && list.scrollTop + list.clientHeight < list.scrollHeight && styles.every(style =>
+      style.backgroundImage === 'none' && style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none');
+  })()`), 'a scrollable outline leaves the chat visible through the rail and both edges');
   const outlinePoint=await evaluate("(()=>{const r=document.querySelectorAll('.question-outline-item')[14].getBoundingClientRect();return {x:r.right-8,y:r.top+8}})()");
   await call('Input.dispatchMouseEvent',{type:'mouseMoved',...outlinePoint});
   await waitFor("document.querySelector('.question-outline-tooltip-text')?.textContent==='问题 15'");

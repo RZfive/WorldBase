@@ -8,9 +8,6 @@ const questions = count => Array.from({ length: count }, (_, index) => ({
 }))
 
 function mountOutline (t, entries) {
-  const previous = globalThis.ResizeObserver
-  globalThis.ResizeObserver = class { observe () {} disconnect () {} }
-  t.after(() => { globalThis.ResizeObserver = previous })
   const fixture = rendererFixture(t)
   Object.assign(fixture.window, { innerWidth: 1200, innerHeight: 800 })
   const jumps = []
@@ -56,16 +53,12 @@ test('ten thousand questions use bounded windows and absolute annotation targets
   const first = state.renderedRows
   assert.ok(first.length <= 48)
   assert.equal(first[0].index, 0)
-  assert.equal(state.canScrollUp, false)
-  assert.equal(state.canScrollDown, true)
   list.scrollTop = 16
   state.handleListScroll()
   assert.equal(state.renderedRows, first)
 
   list.scrollTop = list.scrollHeight - list.clientHeight
   state.handleListScroll()
-  assert.equal(state.canScrollUp, true)
-  assert.equal(state.canScrollDown, false)
   const last = state.renderedRows.at(-1)
   assert.equal(last.index, 9999)
   assert.ok(state.renderedRows.length <= 48)

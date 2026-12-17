@@ -47,16 +47,12 @@ const renderedRows = computed(() => {
   }
   return rows
 })
-const canScrollUp = ref(false)
-const canScrollDown = ref(false)
 const tooltipPosition = ref({ left: 0, top: 0, width: TOOLTIP_WIDTH })
 const hoveredIndex = computed(() => hoverPosition.value == null ? null : Math.round(hoverPosition.value))
 const hoveredQuestion = computed(() => hoveredIndex.value == null ? null : props.questions[hoveredIndex.value] || null)
 let pointerY: number | null = null
 let hoverFrameId: number | null = null
 let disposed = false
-let listResizeObserver: ResizeObserver | null = null
-let observedList: HTMLElement | null = null
 
 function lineWidth (question: QuestionNavigationEntry): number {
   // 34 * 1.9 = 64.6px: even the longest enlarged mark fits inside the 72px rail.
@@ -183,36 +179,15 @@ function handleKeydown (event: KeyboardEvent, index: number): void {
   })
 }
 
-// The rail hides its scrollbar, so edge gradients are the only cue that rows
-// extend beyond the visible dock.
-const SCROLL_FADE_EPSILON = 2
-
 function syncOutlineViewport (): void {
   const list = listRef.value
   if (!list || props.questions.length === 0) {
     windowStart.value = 0
-    canScrollUp.value = false
-    canScrollDown.value = false
     return
   }
   const first = Math.floor((list.scrollTop - LIST_PADDING) / ROW_HEIGHT)
   const start = (Math.floor(first / WINDOW_STEP) - 1) * WINDOW_STEP
   windowStart.value = Math.max(0, Math.min(start, props.questions.length - WINDOW_SIZE))
-  canScrollUp.value = list.scrollTop > SCROLL_FADE_EPSILON
-  canScrollDown.value = list.scrollTop + list.clientHeight < list.scrollHeight - SCROLL_FADE_EPSILON
-}
-
-// The v-if on the dock recreates the list element, so re-target the observer
-// whenever questions render.
-function syncViewportObserver (): void {
-  const list = listRef.value
-  if (!listResizeObserver) listResizeObserver = new ResizeObserver(syncOutlineViewport)
-  if (list !== observedList) {
-    if (observedList) listResizeObserver.unobserve(observedList)
-    observedList = list
-    if (list) listResizeObserver.observe(list)
-  }
-  syncOutlineViewport()
 }
 
 function handleListScroll (): void {
@@ -250,11 +225,10 @@ watch([() => props.questions, () => props.questions.length], (_, [previous]) => 
   }
   if (pointerY != null) nextTick(schedulePointerPosition)
   else if (focusedIndex.value == null) clearHover()
-  nextTick(syncViewportObserver)
+  nextTick(syncOutlineViewport)
 })
 
 onMounted(() => {
-  syncViewportObserver()
   window.addEventListener('resize', clearHover)
   window.addEventListener('blur', clearHover)
   document.addEventListener('visibilitychange', clearHover)
@@ -263,9 +237,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   clearHover()
-  listResizeObserver?.disconnect()
-  listResizeObserver = null
-  observedList = null
   window.removeEventListener('resize', clearHover)
   window.removeEventListener('blur', clearHover)
   document.removeEventListener('visibilitychange', clearHover)
@@ -276,7 +247,6 @@ onBeforeUnmount(() => {
   <aside
     v-if="props.questions.length > 0"
     class="question-outline"
-    :class="{ 'fade-top': canScrollUp, 'fade-bottom': canScrollDown }"
     :style="{ '--question-row-height': `${ROW_HEIGHT}px`, '--question-list-padding': `${LIST_PADDING}px`, '--question-list-inset': `${LIST_INSET}px` }"
     aria-label="Conversation questions"
     @pointerenter="handlePointerMove"
@@ -364,39 +334,6 @@ onBeforeUnmount(() => {
   background: transparent;
   /* Keep the transparent rail click-through; marks opt back into hit testing. */
   pointer-events: none;
-  --question-fade-height: 64px;
-}
-
-/* Scroll hint: a fog cover dissolving clipped rows into the chat canvas, so
-   the edge reads as "more questions underneath" instead of vanishing marks.
-   The solid end is slightly translucent to let covered lines peek through;
-   pointer-events: none keeps covered rows hoverable and clickable. */
-.question-outline::before,
-.question-outline::after {
-  content: '';
-  position: absolute;
-  z-index: 1;
-  left: 0;
-  right: 0;
-  height: var(--question-fade-height);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.18s ease;
-}
-
-.question-outline::before {
-  top: 0;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--app-chat-canvas) 90%, transparent), transparent);
-}
-
-.question-outline::after {
-  bottom: 0;
-  background: linear-gradient(to top, color-mix(in srgb, var(--app-chat-canvas) 90%, transparent), transparent);
-}
-
-.question-outline.fade-top::before,
-.question-outline.fade-bottom::after {
-  opacity: 1;
 }
 
 .question-outline-list {
@@ -463,7 +400,7 @@ onBeforeUnmount(() => {
   @apply rounded-[999px]; corner-shape: round;
   background: color-mix(in srgb, var(--app-text-muted) 62%, transparent);
   transform-origin: right center;
-  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease, opacity 0.12s ease;
 }
 
 .question-outline-annotation {
@@ -490,7 +427,6 @@ onBeforeUnmount(() => {
   width: 6px;
   height: 6px;
   @apply rounded-[50%] [background:var(--app-accent)]; corner-shape: round;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent);
 }
 
 .question-outline-annotation-count {
@@ -515,7 +451,6 @@ onBeforeUnmount(() => {
 
 .question-outline-annotation.status-orphaned .question-outline-annotation-dot {
   @apply [background:var(--app-text-faint)];
-  box-shadow: none;
 }
 
 @keyframes question-annotation-pulse {
@@ -524,7 +459,6 @@ onBeforeUnmount(() => {
 
 .question-outline-item.hovered .question-outline-line {
   @apply [background:var(--app-accent)];
-  box-shadow: none;
 }
 
 .question-outline-item.selected .question-outline-line {
@@ -609,8 +543,6 @@ onBeforeUnmount(() => {
 .question-outline-tooltip-annotation.status-orphaned .question-outline-tooltip-dot { @apply [background:var(--app-text-faint)]; }
 
 @media (prefers-reduced-motion: reduce) {
-  .question-outline::before,
-  .question-outline::after { transition: none; }
   .question-outline-line { transition: none; }
   .question-outline-annotation { transition: none; }
   .question-outline-annotation.status-generating .question-outline-annotation-dot { animation: none; }
