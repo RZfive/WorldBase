@@ -54,8 +54,8 @@ const deadline = setTimeout(() => {
   console.error("UI browser tests timed out\n" + diagnostics);
   electron.kill();
   process.exitCode = 1;
-}, 120000);
-try {
+}, process.argv.includes("--screenshots") ? 210000 : 120000);
+browserTests: try {
   let page;
   for (let attempt = 0; attempt < 200 && !page; attempt++) {
     if (electron.exitCode !== null)
@@ -348,9 +348,10 @@ try {
     "Checkbox: centered tick, expanded hit area and label click passed",
     checkbox,
   );
-  const pressKey = async (key, windowsVirtualKeyCode) => {
+  const pressKey = async (key, windowsVirtualKeyCode, text) => {
     await call("Input.dispatchKeyEvent", {
       type: "keyDown",
+      text,
       key,
       code: key,
       windowsVirtualKeyCode,
@@ -563,6 +564,79 @@ try {
   await waitFor(`!${codingPopover}`);
   console.log('Coding progress: panel and actions stay within the chat column while resizing');
 
+  await call('Page.navigate', { url: `http://127.0.0.1:${port}/preview-chat.html?busy=1` });
+  const todoStrip = "document.querySelector('.task-panel .todo-strip')";
+  const todoDetail = "document.querySelector('.task-panel .todo-detail')";
+  const waitForLayout = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))');
+  const readTodoLayout = () => evaluate(`(() => {
+    const chat = document.querySelector('.chat-messages');
+    const panel = document.querySelector('.task-panel');
+    const style = getComputedStyle(panel);
+    const stripStyle = getComputedStyle(${todoStrip});
+    return {
+      scrollHeight: chat.scrollHeight,
+      scrollTop: chat.scrollTop,
+      lastMessageTop: chat.querySelector('[data-message-id=m6]').getBoundingClientRect().top,
+      dockHeight: document.querySelector('.preview-dock').offsetHeight,
+      stripTop: ${todoStrip}.getBoundingClientRect().top,
+      composerTop: document.querySelector('.composer-stage').getBoundingClientRect().top,
+      corners: [style.borderTopLeftRadius, style.borderBottomLeftRadius, style.cornerShape],
+      stripCorners: [stripStyle.borderTopLeftRadius, stripStyle.borderTopRightRadius,
+        stripStyle.borderBottomRightRadius, stripStyle.borderBottomLeftRadius],
+      clipPath: style.clipPath,
+    };
+  })()`);
+  await waitFor(`${todoStrip}?.getAttribute('aria-expanded') === 'false'`);
+  for (const [width, theme, motion] of [[640, 'light', 'no-preference'], [360, 'dark', 'reduce']]) {
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }] });
+    await evaluate(`Object.assign(document.querySelector('.preview-chat').style, { minWidth: '0', flex: '0 0 ${width}px' });
+      document.documentElement.dataset.theme = '${theme}'`);
+    await waitFor(`document.querySelector('.preview-chat').clientWidth === ${width} && !document.querySelector('.composer-stage').getAnimations().length`);
+    await evaluate(`(() => {
+      const chat = document.querySelector('.chat-messages');
+      chat.scrollTop = ${width === 640 ? 'chat.scrollHeight' : '(chat.scrollHeight - chat.clientHeight) / 2'};
+      ${todoStrip}.focus({ preventScroll: true });
+    })()`);
+    await waitForLayout();
+    const collapsed = await readTodoLayout();
+    assert.ok(collapsed.scrollTop > 0 && parseFloat(collapsed.corners[0]) > 0);
+    assert.deepEqual(collapsed.stripCorners, Array(4).fill(collapsed.corners[0]), 'all strip corners follow the card radius');
+
+    await pressKey('Enter', 13, '\r');
+    await waitFor(`${todoStrip}.getAttribute('aria-expanded') === 'true' && ${todoDetail}`);
+    await waitForLayout();
+    assert.deepEqual(await readTodoLayout(), collapsed, `opening progress preserves transcript, dock and corners at ${width}px`);
+    if (motion === 'reduce') {
+      assert.equal(await evaluate("document.querySelector('.task-panel').getAnimations({ subtree: true }).length"), 0);
+    }
+    await waitFor("!document.querySelector('.task-panel .todo-float-enter-active')");
+    assert.deepEqual(await evaluate(`(() => {
+      const style = getComputedStyle(${todoDetail});
+      return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius];
+    })()`), collapsed.stripCorners, 'the detail uses the same corner radius as the strip');
+    assert.ok(await evaluate(`(() => {
+      const detail = ${todoDetail};
+      const bounds = detail.getBoundingClientRect();
+      const chat = document.querySelector('.chat-messages').getBoundingClientRect();
+      const stream = document.querySelector('.message-stream').getBoundingClientRect();
+      const x = bounds.left + bounds.width / 2;
+      const y = bounds.top + bounds.height / 2;
+      return bounds.bottom <= ${todoStrip}.getBoundingClientRect().top + 1 &&
+        bounds.left >= chat.left && bounds.right <= chat.right &&
+        y > Math.max(chat.top, stream.top) && y < Math.min(chat.bottom, stream.bottom) &&
+        detail.contains(document.elementFromPoint(x, y)) && document.activeElement === ${todoStrip};
+    })()`), `progress opens above the fixed strip and is hit-testable over the transcript at ${width}px`);
+
+    await pressKey('Enter', 13, '\r');
+    await waitFor(`${todoStrip}.getAttribute('aria-expanded') === 'false'`);
+    await waitForLayout();
+    assert.deepEqual(await readTodoLayout(), collapsed, `closing animation preserves transcript, dock and corners at ${width}px`);
+    await waitFor(`!${todoDetail} && ${todoStrip}.getAttribute('aria-expanded') === 'false'`);
+    assert.deepEqual(await readTodoLayout(), collapsed, `closing progress preserves transcript, dock and corners at ${width}px`);
+  }
+  await call('Emulation.setEmulatedMedia', { features: [] });
+  console.log('Todo progress: floating detail, stable rounding, scroll and dock, keyboard and reduced motion passed');
+
   await call('Page.navigate', { url: `http://127.0.0.1:${port}/preview-chat.html?busy=1&ask=1` });
   await waitFor("document.querySelector('.task-panel .ask-strip[aria-expanded=true]') && document.querySelector('.task-panel .todo-strip[aria-expanded=false]') && document.querySelectorAll('.task-panel .ask-custom-input').length === 3");
   assert.equal(await evaluate("document.querySelectorAll('.task-panel').length"), 1);
@@ -608,7 +682,7 @@ try {
       .filter(e => e.offsetHeight > 0).map(e => e.closest('section').classList[0].split('-')[0])`;
     // Inspect layout before the exiting detail has finished its transition.
     if (expanded) assert.deepEqual(await evaluate(visibleDetails), [expanded], 'switching never stacks two details');
-    await waitFor("!document.querySelector('.task-panel .task-expand-enter-active, .task-panel .task-expand-leave-active')");
+    await waitFor("!document.querySelector('.task-panel :is(.task-expand-enter-active, .task-expand-leave-active, .todo-float-enter-active, .todo-float-leave-active)')");
     assert.deepEqual(await evaluate(visibleDetails), expanded ? [expanded] : []);
     if (!expanded) assert.ok(await evaluate("Math.abs(document.querySelector('.task-panel').offsetHeight - document.querySelector('.task-panel .ask-strip').offsetHeight) <= 1"), 'collapse leaves only the controls');
   };
@@ -644,6 +718,7 @@ try {
   assert.ok(await evaluate("document.querySelector('.auth-strip-count').textContent === '2' && document.querySelector('.auth-btn.deny')"));
   await waitFor("document.querySelector('.message-stream').getBoundingClientRect().bottom <= document.querySelector('.task-panel').getBoundingClientRect().top");
   console.log('Task panel: shared control row, approval priority, exclusive details, retained drafts and narrow scrolling passed');
+  if (process.argv.includes('--through-attention-panel')) break browserTests;
 
   await call("Page.navigate", {
     url: `http://127.0.0.1:${port}/tests/ui/business.html`,

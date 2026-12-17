@@ -84,6 +84,7 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   width: min(100%, 560px, var(--chat-message-track-max, 980px));
   min-width: 0;
   margin-inline: auto;
+  position: relative;
   display: grid;
   /* Unused auto tracks collapse to zero. The highest priority request
      keeps its label while all secondary controls share the same row. */
@@ -94,6 +95,10 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
   border-radius: var(--ui-radius-card);
   background: var(--ui-composer);
   box-shadow: inset 0 0 0 1px var(--separator), 0 3px 12px rgb(0 0 0 / 7%);
+}
+
+.task-panel:has(.todo-detail) {
+  overflow: visible;
 }
 
 .task-panel :deep(.task-strip) {
@@ -118,7 +123,21 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
 .task-panel :deep(.task-strip:focus-visible) {
   outline: 2px solid var(--ui-accent-ink);
   outline-offset: -3px;
+}
+
+.task-panel :deep(.task-strip:not(.todo-strip):focus-visible) {
   border-radius: var(--ui-radius-card);
+}
+
+/* Keep the exposed ends of the control row rounded when progress floats above it. */
+.task-panel:not(:has(.task-strip:not(.todo-strip)[aria-expanded=true])) :deep(section:first-child .task-strip) {
+  border-start-start-radius: var(--ui-radius-card);
+  border-end-start-radius: var(--ui-radius-card);
+}
+
+.task-panel:not(:has(.task-strip:not(.todo-strip)[aria-expanded=true])) :deep(section:last-child .task-strip) {
+  border-start-end-radius: var(--ui-radius-card);
+  border-end-end-radius: var(--ui-radius-card);
 }
 
 .task-panel :deep(.strip-title) {
@@ -167,17 +186,19 @@ const { expandedPanel, togglePanel } = createAttentionAccordion(() => {
 }
 
 .task-panel :deep(.task-detail) {
-  grid-area: 1 / 1 / 2 / -1;
   display: flex;
   flex-direction: column;
   max-height: var(--chat-detail-limit, none);
   min-width: 0;
+}
+
+.task-panel :deep(.task-detail:not(.todo-detail)) {
+  grid-area: 1 / 1 / 2 / -1;
   border-bottom: 1px solid var(--separator);
 }
 
-/* Reveal from the fixed control row. Only one detail contributes to layout,
-   even while Vue is finishing the previous detail's leave transition. */
-.task-panel:has(.task-strip[aria-expanded=true]) :deep(.task-expand-leave-active) {
+/* Keep an outgoing detail out of the way when the next one opens. */
+.task-panel:has(.task-strip[aria-expanded=true]) :deep(:is(.task-expand-leave-active, .todo-float-leave-active)) {
   display: none;
 }
 

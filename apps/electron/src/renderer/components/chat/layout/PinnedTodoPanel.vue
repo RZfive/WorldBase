@@ -93,7 +93,7 @@ function toggleCollapsed(): void {
       <ChevronUp class="strip-chevron size-4" aria-hidden="true" />
     </UiButton>
 
-    <Transition name="task-expand">
+    <Transition name="todo-float" @before-leave="element => element.setAttribute('inert', '')">
       <div v-if="!collapsed" :id="detailId" class="task-detail todo-detail">
         <div class="todo-scroll">
           <div v-for="item in items" :key="item.id" class="todo-item" :class="item.status">
@@ -133,6 +133,17 @@ function toggleCollapsed(): void {
   text-overflow: ellipsis;
 }
 
+.todo-detail {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 6px);
+  overflow: hidden;
+  border-radius: var(--ui-radius-card);
+  background: color-mix(in srgb, var(--ui-composer) 94%, transparent);
+  backdrop-filter: blur(10px) saturate(1.06);
+  box-shadow: inset 0 0 0 1px var(--separator), var(--ui-shadow-floating);
+}
+
 .todo-scroll {
   max-height: min(260px, 38vh);
   min-height: 0;
@@ -168,6 +179,20 @@ function toggleCollapsed(): void {
 .todo-item.completed .todo-item-title { color: var(--ui-muted); }
 
 @media (prefers-reduced-motion: no-preference) {
+  .todo-float-enter-active {
+    transition: opacity 160ms ease-out, transform 280ms cubic-bezier(.2, 1.28, .4, 1);
+  }
+
+  .todo-float-leave-active {
+    transition: opacity 140ms ease-in, transform 160ms ease-in;
+  }
+
+  .todo-float-enter-from,
+  .todo-float-leave-to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
   .todo-live { animation: running 2.2s ease-in-out infinite; }
   .todo-arc { transition: stroke-dashoffset 320ms ease; }
   .todo-step { animation: next-step 180ms ease-out; }
