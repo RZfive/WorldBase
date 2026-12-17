@@ -1,4 +1,5 @@
 import type { SkillInfo, SkillImportResult } from '../src/shared/skill-types.js'
+import type { LocalFileAction, LocalFileRequest, LocalFileResult } from '../src/shared/local-file-link.js'
 import type { RelayConfig, RelayStatus } from '../src/shared/relay-types.js'
 import type { QuickAskRequest, QuickAskResult } from '../src/shared/quick-ask.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -949,6 +950,9 @@ export interface ElectronAPI {
   pickDocumentFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>
   pickOfficeFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>
   importDocument: (filePath: string) => Promise<{ artifact: unknown }>
+  resolveLocalFile: (request: LocalFileRequest) => Promise<LocalFileResult>
+  localFileAction: (filePath: string, action: 'open' | 'reveal') => Promise<void>
+  localFileMenu: (file: LocalFileResult, preview: boolean) => Promise<LocalFileAction | null>
   createInMemoryDocument: (payload: { title?: string; markdown: string }) => Promise<{ artifactId: string; fileName: string; fileType: string; ephemeral: boolean }>
   listDocuments: () => Promise<unknown[]>
   getDocument: (artifactId: string) => Promise<unknown | null>
@@ -1523,6 +1527,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickDocumentFiles: () => ipcRenderer.invoke('document:pickFiles'),
   pickOfficeFiles: () => ipcRenderer.invoke('office:pickFiles'),
   importDocument: (filePath: string) => ipcRenderer.invoke('document:import', filePath),
+  resolveLocalFile: request => ipcRenderer.invoke('localFile:resolve', request),
+  localFileAction: (filePath, action) => ipcRenderer.invoke('localFile:action', filePath, action),
+  localFileMenu: (file, preview) => ipcRenderer.invoke('localFile:menu', file, preview),
   createInMemoryDocument: (payload: { title?: string; markdown: string }) => ipcRenderer.invoke('document:createInMemory', payload),
   listDocuments: () => ipcRenderer.invoke('document:list'),
   stageOfficeEdits: (request: OfficeEditRequest) => ipcRenderer.invoke('document:stageOfficeEdits', request),

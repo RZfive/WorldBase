@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { openWorkspaceFileKey } from '../../workspace/workspace-file'
+import { localFileHref } from '../../../../shared/local-file-link.js'
 import { useI18n } from 'vue-i18n'
 import {
   BookOpen, Check, ChevronDown, ChevronUp, Columns2, Copy, FileCode2, Minus, Plus,
@@ -22,6 +24,7 @@ import { revealSourceMatch, useTextDocumentFind } from './use-text-document-find
 
 const props = defineProps<{
   artifactId: string
+  filePath?: string
   tabId?: string
   fileName: string
   markdownSource: string
@@ -189,11 +192,19 @@ async function editSelection (text: string): Promise<HTMLTextAreaElement | null>
 
 defineExpose({ editSelection })
 
+const fileHost = inject(openWorkspaceFileKey, null)
 function handleLink (event: MouseEvent) {
   const anchor = (event.target as Element).closest('a')
   if (!anchor) return
-  event.preventDefault()
   const href = anchor.getAttribute('href')
+  const path = href && localFileHref(href)
+  if (path && fileHost) {
+    event.preventDefault()
+    void fileHost.follow(path, { menu: event.type === 'contextmenu', relativeTo: props.filePath })
+    return
+  }
+  if (event.type === 'contextmenu') return
+  event.preventDefault()
   if (!href?.startsWith('#') || href.length < 2) return
   const target = preview.value?.querySelector<HTMLElement>('#' + CSS.escape(href.slice(1)))
   target?.scrollIntoView({ block: 'nearest' })
@@ -261,7 +272,7 @@ function handleLink (event: MouseEvent) {
         </UiTextarea>
       </div>
       <div v-if="view !== 'edit'" ref="preview" class="read-pane" tabindex="0"
-        :aria-label="t('chatUi.textDocPreview')" @click.capture="handleLink">
+        :aria-label="t('chatUi.textDocPreview')" @click.capture="handleLink" @contextmenu="handleLink">
         <div v-if="!reading" class="empty-text">{{ t('chatUi.textDocEmpty') }}</div>
         <table v-else-if="table" class="text-grid">
           <thead><tr>

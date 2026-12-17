@@ -401,7 +401,7 @@ onMounted(() => {
 });
 </script>
 <template>
-  <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh; display:flex; flex-direction:column"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" /></div>
+  <div v-if="polishPage==='streaming'" class="streaming-fixture" style="height:100vh; display:flex; flex-direction:column"><MessageList :messages="streamMessages" :is-loading="streamLoading" :file-preview="{active:false,filePath:'',lineCount:0,added:0,removed:0}" :readonly="true" @open-file-path="openedReportFile = $event" /></div>
   <div v-if="polishPage==='markdown'" class="markdown-fixture"><ContentBlock :block="{id:'markdown-showcase',kind:'content',content:markdownSample}" role="assistant" :message-index="0" :block-index="0" :is-streaming-block="markdownStreaming" :message-text="markdownSample" @open-mermaid-preview="code=>markdownPreview={code}" /><MermaidPreviewDialog :diagram="markdownPreview" @close="markdownPreview=null" /></div>
   <div v-else-if="polishPage==='outline'" class="polish-outline">
     <div class="polish-outline-copy">这段靠近大纲的正文仍可选择和复制。</div>

@@ -2,6 +2,7 @@ import { setCodeCopyState, setCodeLanguageLabel } from './markdown-code-controls
 import hljs from 'highlight.js'
 import katex from 'katex'
 import { Marked, Tokenizer, type Token } from 'marked'
+import { localFileHref } from '../../../shared/local-file-link.js'
 
 // Only change Marked's delimiter mask. Offsets, escaped punctuation, code
 // spans, URLs and the actual text used for copying remain untouched.
@@ -17,6 +18,17 @@ const marked = new Marked({
     }
   },
   tokenizer: {
+    link (src) {
+      if (!src.startsWith('[') && !src.startsWith('![')) return false
+      // Some model replies leave spaces unescaped. Keep valid Markdown
+      // (including titles) intact and retry only a local file destination.
+      const token = Tokenizer.prototype.link.call(this, src)
+      if (token) return token
+      const match = /^(!?\[[^\]\n]*\]\()([^<>\n)]{1,4096})\)/.exec(src)
+      if (!match || !match[2].includes(' ') || !localFileHref(match[2])) return
+      const repaired = Tokenizer.prototype.link.call(this, match[1] + '<' + match[2] + '>)')
+      if (repaired) return { ...repaired, raw: match[0] }
+    },
     emStrong (src, masked, prev = '') {
       if (!/\p{sc=Han}/u.test(prev) || !/^(?:\*{1,3}|__)[“‘【「（《『]/.test(src)) return false
       return Tokenizer.prototype.emStrong.call(this, src, masked, '')
@@ -670,6 +682,22 @@ function renderTokens (tokens: Token[], options: RenderMarkdownOptions, diagrams
   const raw = marked.parser(tokens, parserOptions)
   const root = sanitizeFragment(raw)
   const doc = root.ownerDocument
+  // The browser cannot fetch arbitrary filesystem images relative to its
+  // own URL. Keep them accessible without reading local files automatically.
+  for (const img of root.querySelectorAll('img[src]')) {
+    const href = img.getAttribute('src') || ''
+    const file = localFileHref(href)
+    if (!file) continue
+    const label = img.getAttribute('alt') || file.split('/').pop() || file
+    if (img.closest('a')) img.replaceWith(doc.createTextNode(label))
+    else {
+      const link = doc.createElement('a')
+      link.setAttribute('href', href)
+      link.title = file
+      link.textContent = label
+      img.replaceWith(link)
+    }
+  }
   if (raw.includes('md-math-')) {
     for (const element of root.querySelectorAll('.md-math-inline, .md-math-display')) {
       const fragment = doc.createDocumentFragment()

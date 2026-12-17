@@ -8,7 +8,7 @@ import UiSelectContent from '../../ui/select/SelectContent.vue'
 import UiSelectItem from '../../ui/select/SelectItem.vue'
 import UiSelectTrigger from '../../ui/select/SelectTrigger.vue'
 import UiSelectValue from '../../ui/select/SelectValue.vue'
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import hljs from 'highlight.js'
@@ -16,6 +16,8 @@ import { highlightCodeBlock } from './code-highlight'
 import SidebarIcon from '../../chat/layout/SidebarIcon.vue'
 import { renderMarkdown } from '../../chat/markdown'
 import { folderDocumentExtension, folderDocumentReference, workspaceStore } from '../workspace-store'
+import { messageFilePath, openWorkspaceFileKey, workspaceFilePath } from '../workspace-file'
+import { isBinaryOutput } from '../../../../shared/local-file-link.js'
 import type { WorkspaceTabInstance } from '../tab-registry'
 
 type WorkspaceState = ConversationFolderWorkspaceState
@@ -1070,6 +1072,26 @@ function showPreviewError (item: WorkspaceEntry, error?: unknown): void {
   isTreeExpanded.value = true
 }
 
+const fileHost = inject(openWorkspaceFileKey, null)
+
+function fileMenu (event: MouseEvent, path: string) {
+  if (!props.trackChatContext || !fileHost || !listedRoot) return
+  event.preventDefault()
+  void fileHost.follow(workspaceFilePath(path, listedRoot), { menu: true })
+}
+
+function followMarkdownLink (event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const path = messageFilePath(event.target)
+  if (!path) return
+  event.preventDefault()
+  if (!props.trackChatContext || !fileHost || !selectedFile.value) return
+  void fileHost.follow(path, {
+    relativeTo: workspaceFilePath(selectedFile.value.filePath, listedRoot),
+    menu: event.type === 'contextmenu'
+  })
+}
+
 async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }): Promise<void> {
   if (item.type === 'directory') {
     toggleDirectory(item)
@@ -1083,6 +1105,11 @@ async function openFile (item: WorkspaceEntry, options?: { persist?: boolean }):
     const document = folderDocumentReference(listedRoot, item)
     if (document) {
       if (options?.persist !== false) emit('openDocument', document)
+      return
+    }
+    if (options?.persist !== false && fileHost && listedRoot && isBinaryOutput(item.name) &&
+        item.kind !== 'image' && item.kind !== 'svg') {
+      await fileHost.follow(workspaceFilePath(item.path, listedRoot))
       return
     }
   }
@@ -1286,6 +1313,7 @@ defineExpose({
               :title="item.path"
               @mousedown.prevent
               @click="openSearchResult(item)"
+              @contextmenu="fileMenu($event, item.path)"
             >
               <span class="file-search-result-icon"><UiIconText :text="getFileIcon(item)" /></span>
               <span class="file-search-result-copy">
@@ -1313,6 +1341,7 @@ defineExpose({
               @pointerenter="highlightedDocument = item.path"
               @focus="highlightedDocument = item.path"
               @click="openFile(item)"
+              @contextmenu="fileMenu($event, item.path)"
             >
               <span class="tree-glyph" aria-hidden="true">
                 <ChevronRight v-if="item.type === 'directory'" class="tree-chevron" />
@@ -1354,7 +1383,7 @@ defineExpose({
               </UiSelect>
               <span v-else-if="currentRootName" class="path-root" :title="currentRootPath || undefined">{{ currentRootName }}</span>
               <ChevronRight v-if="currentRootName && selectedPath" class="path-sep" aria-hidden="true" />
-              <span v-if="selectedPath" class="path-file" :title="selectedPath"><bdi dir="ltr">{{ selectedPath }}</bdi></span>
+              <span v-if="selectedPath" class="path-file" :title="selectedPath" @contextmenu="fileMenu($event, selectedPath)"><bdi dir="ltr">{{ selectedPath }}</bdi></span>
             </div>
             <div
               v-if="selectedFile && selectedFile.kind === 'svg' && selectedFile.imageDataUrl"
@@ -1394,7 +1423,7 @@ defineExpose({
                 >
               </div>
               <template v-else-if="selectedFile.isMarkdown">
-                <div class="markdown-preview markdown-body">
+                <div class="markdown-preview markdown-body" @click.capture="followMarkdownLink" @contextmenu="followMarkdownLink">
                   <div v-for="(html, index) in markdownChunks" :key="index" class="markdown-chunk" v-html="html"></div>
                 </div>
               </template>

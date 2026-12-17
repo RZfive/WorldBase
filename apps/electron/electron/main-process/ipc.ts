@@ -1,6 +1,6 @@
 import { callRelay } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
-import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { isSideChatId, normalizeAuthMode, validateConversationMetadata, type ConversationMetadataPatch } from '../../src/shared/conversation-metadata.js'
 import { createComputerUsePermissionService } from './permissions/computer-use.js'
@@ -55,6 +55,8 @@ import { TEXT_DOCUMENT_EXTENSIONS } from '../../src/shared/text-document.js'
 import { textDocumentCopyOptions, writeTextDocumentCopy } from '../../src/main/document-workbench/text-document-copy.js'
 import type { DocumentEditExportRequest, OfficeEditRequest } from '../../src/shared/document-edit-types.js'
 import { assertFolderWorkspaceRoot, getFolderWorkspaceRootName, listFolderWorkspaceFiles, readFolderWorkspaceFile, resolveAdditionalWorkspaceRoots } from '../../src/main/folder-workspace/folder-workspace-fs.js'
+import { localFileAction, resolveLocalFile } from '../../src/main/folder-workspace/local-file.js'
+import { canOpenLocally, type LocalFileAction, type LocalFileRequest, type LocalFileResult } from '../../src/shared/local-file-link.js'
 import { calculateDocumentSha256, exportDocumentCopy, readDocumentEditImage } from '../../src/main/document-edit/document-edit-service.js'
 import { rewriteDocumentText } from '../../src/main/document-edit/document-writing-service.js'
 import { LAN_SERVER_PORT } from '../../src/main/constants.js'
@@ -119,6 +121,8 @@ const SIDE_CHAT_PROMPT = [
   'You cannot open or operate desktop workspace tabs, the active page, or the terminal panel.',
   'Use project file and command tools directly when needed.'
 ].join(' ')
+
+const OUTPUT_LINK_PROMPT = 'For files you deliver, verify they exist and link each one in Markdown using its actual path from the write result or command working directory. Use absolute local paths or paths relative to the selected workspace. Encode spaces, # and ? in link destinations. Never invent a home directory or sandbox path.'
 
 interface FolderWorkspaceRootResolution {
   root: string | null
@@ -2096,6 +2100,7 @@ export function setupIPC (): void {
               temperature: runtimeContext.providerConfig?.temperature,
               activeSurface,
               systemPromptSections: [
+                OUTPUT_LINK_PROMPT,
                 ...(workspacePromptSection ? [workspacePromptSection] : [])
               ],
               memoryScopes: runtimeContext.memoryScopes,
@@ -2141,6 +2146,7 @@ export function setupIPC (): void {
           activeSurface,
           systemPromptSections: [
             ...runtimeContext.systemPromptSections,
+            OUTPUT_LINK_PROMPT,
             ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
             ...(workspacePromptSection ? [workspacePromptSection] : [])
           ],
@@ -3459,6 +3465,43 @@ export function setupIPC (): void {
 
   // ─── Document import / preview / selection ───────────────────────────
 
+  function fileWindow (event: IpcMainInvokeEvent): BrowserWindow {
+    const owner = getSenderWindow(event)
+    if (!owner || (owner !== getMainWindow() && !Array.from(projectWindows.values()).includes(owner)) ||
+        event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) {
+      throw new Error(t('chatUi.fileInvalid'))
+    }
+    return owner
+  }
+
+  ipcMain.handle('localFile:resolve', (event, request: LocalFileRequest) => {
+    fileWindow(event)
+    return resolveLocalFile(request, getProjectsDir())
+  })
+
+  ipcMain.handle('localFile:action', (event, filePath: string, action: 'open' | 'reveal') => {
+    fileWindow(event)
+    return localFileAction(filePath, action, shell, {
+      invalid: t('chatUi.fileInvalid'), missing: t('chatUi.fileNotFound'), unsupported: t('chatUi.fileOpenRestricted')
+    })
+  })
+
+  ipcMain.handle('localFile:menu', (event, file: LocalFileResult, preview: boolean) => {
+    const owner = fileWindow(event)
+    return new Promise<LocalFileAction | null>(resolve => {
+      const menu = Menu.buildFromTemplate([
+        { label: path.basename(file.filePath).slice(0, 100).replace(/&/g, '&&'), enabled: false },
+        { type: 'separator' },
+        { label: t('chatUi.filePreviewHere'), enabled: preview && file.kind !== 'directory', click: () => resolve('preview') },
+        { label: t('chatUi.fileOpenLocal'), enabled: file.kind === 'file' && canOpenLocally(file.filePath), click: () => resolve('open') },
+        { label: t('chatUi.fileReveal'), click: () => resolve('reveal') },
+        { type: 'separator' },
+        { label: t('chatUi.docCopyPath'), click: () => resolve('copy') }
+      ])
+      menu.popup({ window: owner, callback: () => { setImmediate(() => resolve(null)) } })
+    })
+  })
+
   async function importDocument (resolvedPath: string) {
     const stat = await fs.stat(resolvedPath)
     if (!stat.isFile()) throw new Error(t('mainDialog.notAFile', { path: resolvedPath }))
@@ -3474,14 +3517,14 @@ export function setupIPC (): void {
     return { artifact }
   }
 
-  const importingBooks = new Map<string, ReturnType<typeof importDocument>>()
+  // The restored-tab prefetch and the visible tab can request the same file.
+  const importingFiles = new Map<string, ReturnType<typeof importDocument>>()
   ipcMain.handle('document:import', (_event: IpcMainInvokeEvent, filePath: string) => {
     const resolvedPath = path.resolve(filePath)
-    if (path.extname(resolvedPath).toLowerCase() !== '.xlsx') return importDocument(resolvedPath)
-    const active = importingBooks.get(resolvedPath)
+    const active = importingFiles.get(resolvedPath)
     if (active) return active
-    const task = importDocument(resolvedPath).finally(() => importingBooks.delete(resolvedPath))
-    importingBooks.set(resolvedPath, task)
+    const task = importDocument(resolvedPath).finally(() => importingFiles.delete(resolvedPath))
+    importingFiles.set(resolvedPath, task)
     return task
   })
 

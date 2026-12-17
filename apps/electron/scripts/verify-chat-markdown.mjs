@@ -1,5 +1,55 @@
 import assert from 'node:assert/strict'
 
+// Drive the mounted message list, chat panel and workspace. Only the system
+// dialog and disk endpoints are stubbed to avoid launching programs in CI.
+export async function verifyFileOutput ({ evaluate, waitFor, clickElement, closeActiveTab, capturePolish }) {
+  const link = "document.querySelector('.chat-main .chat-messages .markdown-body a[href]')"
+  const preview = "document.querySelector('.document-markdown-preview .read-pane a[href]')"
+  await evaluate(`(() => {
+    const events = window.__fileActions = []
+    const api = window.electronAPI
+    const original = { ...api }
+    const endpoints = {
+      resolveLocalFile: async ({ path, relativeTo, includeArchive }) => {
+        const filePath = relativeTo ? relativeTo.slice(0, relativeTo.lastIndexOf('/') + 1) + path : path
+        return { filePath, kind: 'file', size: 192, ...(includeArchive ? {
+          archive: { count: 1, entries: [{ name: '记录/详情.csv', size: 150 }] }
+        } : {}) }
+      },
+      localFileMenu: async file => { events.push(['menu', file.filePath]); return 'reveal' },
+      localFileAction: async (path, action) => { events.push([action, path]) },
+      listDocuments: async () => [],
+      importDocument: async filePath => ({ artifact: { id: 'record', filePath, fileType: 'md',
+        fileName: '清单.md', nodes: [], plainText: '', render: { kind: 'markdown', status: 'ready' } } }),
+      getDocumentRenderData: async () => ({ bytes: new TextEncoder().encode('# 执行记录\\n\\n[完整记录包](全部.zip)') })
+    }
+    Object.assign(api, endpoints)
+    window.__restoreFileApi = () => {
+      for (const key of Object.keys(endpoints)) {
+        if (key in original) api[key] = original[key]
+        else delete api[key]
+      }
+    }
+  })()`)
+  await waitFor(link)
+  await evaluate(`${link}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`)
+  await waitFor('window.__fileActions.length === 2')
+  assert.deepEqual(await evaluate('window.__fileActions'), [['menu', '/tmp/重跑 记录/清单.md'], ['reveal', '/tmp/重跑 记录/清单.md']])
+  await clickElement(link)
+  await waitFor(preview)
+  await waitFor("document.querySelector('.chat-panel-workspace:not(.workspace-drawer-enter-active)')")
+  await clickElement(preview)
+  await waitFor("document.querySelector('.local-file-overview')?.textContent.includes('记录/详情.csv')")
+  assert.equal(await evaluate("document.querySelector('.local-file-overview .path').textContent.trim()"), '/tmp/重跑 记录/全部.zip')
+  await capturePolish('workspace-output-archive')
+  await closeActiveTab()
+  await waitFor(preview)
+  await closeActiveTab()
+  await waitFor("!document.querySelector('.chat-panel-workspace')")
+  await evaluate("window.__restoreFileApi(); delete window.__restoreFileApi; delete window.__fileActions")
+  console.log('Chat file output, native menu delegation, Markdown-relative links and archive preview passed')
+}
+
 export async function verifyChatMarkdown ({ evaluate, waitFor, capturePolish }) {
   const answer = (text, streaming = true) => evaluate(`window.__businessTest.updateStreamAnswer(${JSON.stringify(text)}, ${streaming})`)
   const md = "document.querySelector('.streaming-fixture .message-output.assistant .chat-markdown')"
@@ -47,6 +97,12 @@ export async function verifyChatMarkdown ({ evaluate, waitFor, capturePolish }) 
   })
   await answer('前文\n\n</div>\n\n**后文：**可见\n\n<img onerror="alert(1)" src="javascript:alert(1)">',false)
   assert.ok(await evaluate(`${md}.querySelector('strong')?.textContent==='后文：' && !${md}.querySelector('[onerror], img[src]')`))
+  await answer('[执行清单](/tmp/重跑 记录/清单.md) · [数据](file:///tmp/结果%23A.csv#L3) · ![预览](sandbox:/mnt/data/报告.png) · `out/完整记录.zip`', false)
+  await waitFor(`${md}.querySelectorAll('a').length === 4`)
+  const outputs = ['/tmp/重跑 记录/清单.md', '/tmp/结果#A.csv', 'sandbox:/mnt/data/报告.png', 'out/完整记录.zip']
+  for (const [i, path] of outputs.entries()) {
+    assert.equal(await evaluate(`(()=>{const link=${md}.querySelectorAll('a')[${i}];link.click();return window.__businessTest.openedReportFile()})()`), path)
+  }
   // A chunk may end mid-list marker. It must still merge into the same
   // ordered list, with late reference definitions able to change the prefix.
   await answer('1. 第一点\n\n2')

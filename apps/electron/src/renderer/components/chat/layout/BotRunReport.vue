@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, useId } from 'vue'
+import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
 import type { LongTermGoalDailyReview, LongTermGoalRun } from '../../../../shared/long-term-goal-types'
 import UiButton from '../../ui/button/Button.vue'
@@ -78,15 +79,20 @@ async function toggleTrace () {
   else scroller.value?.scrollTo({ top: priorScroll })
 }
 
+const fileHost = inject(openWorkspaceFileKey, null)
 function followLink (event: MouseEvent) {
   const target = event.target
   if (!(target instanceof Element)) return
   const anchor = target.closest('a[href], [data-file-path]')
   if (!anchor) return
+  const path = messageFilePath(anchor)
+  if (event.type === 'contextmenu' && !path) return
   event.preventDefault()
-  const path = anchor.getAttribute('data-file-path')
   const href = anchor.getAttribute('href')?.trim() || ''
-  if (path) emit('openFilePath', path)
+  if (path && fileHost) {
+    void fileHost.follow(path, { menu: true })
+    return
+  } else if (path) emit('openFilePath', path)
   else if (/^https?:\/\//i.test(href)) {
     const url = URL.parse(href)
     if (!url) return
@@ -94,10 +100,6 @@ function followLink (event: MouseEvent) {
   } else if (href.startsWith('#')) {
     if (href.length > 1) capture.value?.querySelector('#' + CSS.escape(href.slice(1)))?.scrollIntoView({ block: 'nearest' })
     return
-  } else if (/^(?:file:\/\/|\/|[a-z]:[\\/])/i.test(href)) {
-    try {
-      emit('openFilePath', decodeURIComponent(/^file:/i.test(href) ? new URL(href).pathname : href))
-    } catch { return }
   } else return
   emit('close')
 }
@@ -171,7 +173,7 @@ async function exportResult (id: Action) {
               </div>
             </header>
             <div ref="scroller" class="scroll">
-              <article ref="capture" @click="followLink">
+              <article ref="capture" @click="followLink" @contextmenu="followLink">
                 <p v-if="prose.lead" class="lead">{{ prose.lead }}</p>
                 <template v-for="(segment, index) in segments" :key="index">
                   <MermaidDiagram v-if="segment.type === 'mermaid'" :code="segment.text" previewable @open-preview="diagram = { code: segment.text }" />

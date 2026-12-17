@@ -35,7 +35,8 @@ import OnlineGroupAddAgentDialog from '../layout/OnlineGroupAddAgentDialog.vue'
 import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
-import { openWorkspaceFileKey, workspaceFilePath } from '../../workspace/workspace-file'
+import { openWorkspaceFileKey, workspaceFilePath, type FileLinkOptions } from '../../workspace/workspace-file'
+import { copyTextToClipboard } from '../export-utils'
 import { useChatDock } from '../layout/useChatDock'
 import ChatAttentionPanel from '../layout/ChatAttentionPanel.vue'
 import LongTermGoalPanel from '../layout/LongTermGoalPanel.vue'
@@ -54,8 +55,7 @@ import {
 import type { WorkSuggestion } from '../../../../shared/daily-suggestion-types.js'
 import type { AgentGroupDefinition } from '../../../../shared/agent-workspace-types.js'
 import { getRecommendedProviderTemplate } from '../../../../shared/provider-templates.js'
-import { IMAGE_MIME_BY_EXTENSION } from '../../../../shared/image-file-types.js'
-import { TEXT_DOCUMENT_EXTENSIONS } from '../../../../shared/text-document.js'
+import { isBinaryOutput, isWorkbenchFile, type LocalFileResult } from '../../../../shared/local-file-link.js'
 import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { workspaceFileLocation } from '../../../../shared/workspace-folders.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
@@ -1744,61 +1744,80 @@ async function openWorkspaceTab (kind: string, payload?: Record<string, unknown>
   await revealWorkspaceTab(ensureWorkspaceTab(kind, payload))
 }
 
-/** Extensions the document workbench renders as a rich document tab. */
-const DOCUMENT_TAB_EXTENSIONS = new Set([
-  ...TEXT_DOCUMENT_EXTENSIONS.map(extension => `.${extension}`),
-  '.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt',
-  ...Object.keys(IMAGE_MIME_BY_EXTENSION)
-])
-
-function getFileExtension (filePath: string): string {
-  const name = filePath.split(/[\\/]/).pop() || ''
-  const dot = name.lastIndexOf('.')
-  return dot >= 0 ? name.slice(dot).toLowerCase() : ''
-}
-
-// A diff may reference a file outside the workspace. Preserve its document
-// fallback without extending that behavior to paths in message text.
 provide(openWorkspaceFileKey, {
   hasProject: () => Boolean(currentCodeProject()),
-  open: path => openChatDocument(path, true)
+  open: path => openChatDocument(path, { fromDiff: true }),
+  follow: openChatDocument
 })
 
-/**
- * Opens a document written during the conversation in a workspace tab.
- * Entry point for written-file cards and file references clicked in message
- * text. Rich document types open a document tab; other files inside the
- * conversation's folder workspace open the folder tab positioned at the file.
- */
-async function openChatDocument (rawPath: string, allowExternal = false): Promise<void> {
-  let folderState = buildCurrentFolderWorkspaceState()
-  const projectId = currentCodeProject()
-  if (!folderState && projectId) {
-    const version = navigationVersion.value
-    const root = await resolveCodeProject(projectId)
-    if (root === undefined || version !== navigationVersion.value) return
-    folderState = root ?? undefined
-  }
-  const rootPath = folderState?.rootPath?.trim() || ''
-  const absolutePath = workspaceFilePath(rawPath, rootPath)
-  if (!absolutePath) return
+const fileFeedback = ref('')
+watch(navigationVersion, () => { fileFeedback.value = '' })
 
-  const roots = workspaceStore.folderRootPath.value ? workspaceStore.folderAdditionalRoots.value : additionalRootsFor(rootPath)
-  const location = workspaceFileLocation(rootPath, roots, absolutePath)
-  if (!location && !workspaceFilePath(rawPath)) return
-  if (DOCUMENT_TAB_EXTENSIONS.has(getFileExtension(absolutePath))) {
-    await openWorkspaceTab('document', { filePath: absolutePath })
-    return
+function reportFileError (error: unknown) {
+  const detail = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') : ''
+  if (/^(?:EACCES|EPERM)\b/i.test(detail)) fileFeedback.value = t('chatUi.documentAccessDenied')
+  else if (/^(?:ENOENT|ENOTDIR)\b/i.test(detail)) fileFeedback.value = t('chatUi.fileNotFound')
+  else fileFeedback.value = detail && !/^(?:Invalid local file path|File is outside the workspace)/.test(detail)
+    ? detail : t('chatUi.fileInvalid')
+}
+
+// One resolution per gesture. Copy, reveal and preview must all refer to
+// the same file, including when a stale link was recovered from this chat.
+async function openChatDocument (path: string, options: FileLinkOptions = {}): Promise<void> {
+  if (isOnlineGroupConversation.value || !path.trim()) return
+  fileFeedback.value = ''
+  const version = navigationVersion.value
+  const projectId = currentCodeProject()
+  let folder = buildCurrentFolderWorkspaceState()
+  if (!folder && projectId && workspaceAvailable.value) {
+    const resolved = await resolveCodeProject(projectId)
+    if (resolved === undefined || version !== navigationVersion.value) return
+    folder = resolved ?? undefined
   }
-  if (location) {
-    await openWorkspaceTab('folder', {
-      rootPath,
-      rootName: folderState?.rootName,
-      activeRootPath: location.rootPath === rootPath ? undefined : location.rootPath,
-      activeFilePath: location.filePath
-    })
-  } else if (allowExternal) {
-    await openWorkspaceTab('document', { filePath: absolutePath })
+  const rootPath = folder?.rootPath?.trim() || ''
+  const roots = workspaceStore.folderRootPath.value ? workspaceStore.folderAdditionalRoots.value : additionalRootsFor(rootPath)
+  const api = window.electronAPI
+  const selectedRoot = workspaceStore.folderRootPath.value
+  const stale = () => version !== navigationVersion.value || projectId !== currentCodeProject() ||
+    selectedRoot !== workspaceStore.folderRootPath.value
+  try {
+    let file: LocalFileResult
+    if (api?.resolveLocalFile) {
+      file = await api.resolveLocalFile({
+        path, rootPath, rootName: folder?.rootName, additionalRoots: [...roots],
+        relativeTo: options.relativeTo, writtenPaths: options.writtenPaths
+      })
+      if (stale()) return
+    } else {
+      // Browser fixtures and older preloads can still open workspace paths.
+      const filePath = workspaceFilePath(path, rootPath)
+      if (!filePath || (!workspaceFileLocation(rootPath, roots, filePath) && !workspaceFilePath(path))) return
+      file = { filePath, kind: 'file' }
+    }
+
+    const filePath = file.filePath
+    const location = workspaceFileLocation(rootPath, roots, filePath)
+    if (options.menu || !workspaceAvailable.value) {
+      const choice = await api?.localFileMenu?.(file, workspaceAvailable.value)
+      if (!choice || stale()) return
+      if (choice === 'copy') return await copyTextToClipboard(filePath)
+      if (choice !== 'preview') return await api?.localFileAction(filePath, choice)
+    }
+    if (file.kind === 'directory') return await api?.localFileAction?.(filePath, 'reveal')
+    if (isWorkbenchFile(filePath) || isBinaryOutput(filePath) || file.kind === 'missing') {
+      await openWorkspaceTab('document', { filePath })
+    } else if (location) {
+      await openWorkspaceTab('folder', {
+        rootPath, rootName: folder?.rootName,
+        activeRootPath: location.rootPath === rootPath ? undefined : location.rootPath,
+        activeFilePath: location.filePath
+      })
+    } else if (options.fromDiff || api?.resolveLocalFile) {
+      // An external output gets a file overview, never a new folder binding.
+      await openWorkspaceTab('document', { filePath })
+    }
+  } catch (error) {
+    if (!stale()) reportFileError(error)
   }
 }
 
@@ -2140,6 +2159,40 @@ function handleBackgroundWorkspaceControl (conversationId: string, request: Work
   return result
 }
 
+// Tool requests are not user gestures. Resolve only a workspace preview,
+// never a native application, using the owning chat even if it is hidden.
+async function openRequestedDocument (request: NonNullable<ChatPanelProps['workspaceTabRequest']>, path: string) {
+  const owner = request.conversationId || currentConversationId.value
+  const hidden = owner && owner !== currentConversationId.value
+  const background = hidden ? backgroundStreamMessages.get(owner) : undefined
+  if (hidden && !background) return
+  const binding = background?.workspace?.tabs?.find(tab => tab.kind === 'folder')?.state
+  const folder = background ? binding || background.folderWorkspace : buildCurrentFolderWorkspaceState()
+  const projectId = background ? background.targetProjectId : currentCodeProject()
+  const history = background ? background.messages : messages.value
+  const writtenPaths: string[] = []
+  for (const message of history) {
+    for (const block of message.blocks || []) {
+      if (block.kind === 'file_preview' && !block.active) writtenPaths.push(block.filePath)
+    }
+  }
+  try {
+    const api = window.electronAPI
+    if (!api) return
+    const root = (!folder?.rootPath && projectId) ? await api.getProjectWorkspaceRoot?.(projectId) : folder
+    const rootPath = typeof root?.rootPath === 'string' ? root.rootPath : ''
+    const file = await api.resolveLocalFile({
+      path, rootPath, rootName: typeof root?.rootName === 'string' ? root.rootName : undefined,
+      additionalRoots: [...additionalRootsFor(rootPath)], writtenPaths
+    })
+    const payload = { ...request.payload, filePath: file.filePath }
+    if (owner === currentConversationId.value) await openWorkspaceTab('document', payload)
+    else if (owner) handleBackgroundWorkspaceTabRequest(owner, 'document', payload)
+  } catch (error) {
+    if (owner === currentConversationId.value) reportFileError(error)
+  }
+}
+
 // AI-originated requests arrive as a prop (seq-bumped) from the app shell and
 // are consumed exactly once; `immediate` covers requests that landed while the
 // chat shell was unmounted.
@@ -2151,7 +2204,10 @@ watch(
       emit('workspaceTabRequestConsumed')
       return
     }
-    if (request.conversationId && request.conversationId !== currentConversationId.value) {
+    if (request.kind === 'document' && !request.payload?.documentId && !request.payload?.markdown &&
+        typeof request.payload?.filePath === 'string' && request.payload.filePath.trim() && window.electronAPI?.resolveLocalFile) {
+      void openRequestedDocument(request, request.payload.filePath)
+    } else if (request.conversationId && request.conversationId !== currentConversationId.value) {
       handleBackgroundWorkspaceTabRequest(request.conversationId, request.kind, request.payload)
     } else {
       void openWorkspaceTab(request.kind, request.payload)
@@ -2676,7 +2732,7 @@ watch(
             :pending-images="pendingImages"
             :pending-files="pendingFiles"
             :is-uploading-files="isUploadingFiles"
-            :upload-feedback="uploadFeedback"
+            :upload-feedback="fileFeedback || uploadFeedback"
             :workspace-visible="workspaceVisible"
             :auth-mode="currentAuthMode"
             :computer-use-enabled="computerUseEnabled"

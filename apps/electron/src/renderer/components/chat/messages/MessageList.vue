@@ -3,7 +3,8 @@ import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiFloatingSurface from '../../ui/popover/FloatingSurface.vue'
 import UiButton from '../../ui/button/Button.vue'
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, provide, inject } from 'vue'
+import { messageFilePath, openWorkspaceFileKey } from '../../workspace/workspace-file'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentExcerpt, getContentParts } from '../message-utils'
 import { copyTextToClipboard } from '../export-utils'
@@ -106,14 +107,12 @@ const selectionToolbarRef = ref<HTMLElement | null>(null)
 const collapsedThinking = reactive<Record<string, boolean>>({})
 
 /**
- * Absolute paths of every file written during this conversation, from the
- * persisted file_preview blocks. Content blocks linkify mentions of exactly
- * these paths — a mention is only clickable when it points at a file the AI
- * actually wrote here, never at arbitrary text.
+ * Completed writes disambiguate short mentions and help recover stale links.
+ * Commands may also produce files without a file_preview event.
  */
 function collectWrittenFiles (paths: Set<string>, message: ChatMessage): void {
   for (const block of message.blocks || []) {
-    if (block.kind === 'file_preview' && block.filePath.trim()) paths.add(block.filePath.trim())
+    if (block.kind === 'file_preview' && !block.active && block.filePath.trim()) paths.add(block.filePath.trim())
   }
 }
 // A new tool or content block in the live turn should only scan that turn.
@@ -302,69 +301,32 @@ function closeMermaidPreview (): void {
   activeMermaidPreview.value = null
 }
 
-/**
- * href shapes treated as local file references: file:// URIs decode to a path,
- * everything else must look like a path (no other scheme, no whitespace, a
- * final segment with a short extension). Resolution against workspace roots
- * happens in the container, which knows them.
- */
-function getFileHrefPath (href: string): string | null {
-  if (/^file:\/\//i.test(href)) {
-    try {
-      const url = new URL(href)
-      const pathname = decodeURIComponent(url.pathname)
-      return url.host && url.host !== 'localhost' ? `//${url.host}${pathname}` : pathname
-    } catch {
-      return null
-    }
-  }
-  return null
-}
+const fileHost = inject(openWorkspaceFileKey, null)
 
-function isLikelyFilePath (href: string): boolean {
-  if (!href || href.startsWith('#')) return false
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return false
-  if (/\s/.test(href)) return false
-  const segments = href.split(/[\\/]/)
-  const last = segments[segments.length - 1]
-  return /\.[a-z0-9]{1,8}$/i.test(last)
+function followFile (filePath: string): void {
+  if (fileHost && !props.readonly) void fileHost.follow(filePath, { writtenPaths: writtenFilePaths.value })
+  else emit('openFilePath', filePath)
 }
 
 function handleMessageLinkClick (event: MouseEvent): void {
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  // Written-file cards and linkified path mentions carry the absolute path
-  // they were written to, so they open without any root resolution.
-  const fileTrigger = target.closest('[data-file-path]') as HTMLElement | null
-  if (fileTrigger) {
-    const filePath = fileTrigger.getAttribute('data-file-path')?.trim()
-    if (filePath) {
-      event.preventDefault()
-      emit('openFilePath', filePath)
-    }
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const path = messageFilePath(target)
+  if (path) {
+    // The entire file affordance is independent of its parent tool disclosure.
+    event.preventDefault()
+    event.stopPropagation()
+    followFile(path)
     return
   }
-  const link = target.closest('a[href]') as HTMLAnchorElement | null
-  if (!link || (!link.closest('.markdown-body') && !link.hasAttribute('data-chat-external'))) return
-  const href = link.getAttribute('href')?.trim()
-  if (!href) return
-  if (/^https?:\/\//i.test(href)) {
-    try {
-      const url = new URL(href)
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') return
-      event.preventDefault()
-      emit('openLink', url.toString())
-    } catch { /* ignore malformed links */ }
-    return
-  }
-  // Markdown links to local files open in a workspace tab; without this the
-  // renderer would try to navigate the window to the raw path.
-  let decodedHref = href
-  try { decodedHref = decodeURIComponent(href) } catch { /* keep raw href */ }
-  const filePath = getFileHrefPath(decodedHref) ?? (isLikelyFilePath(decodedHref) ? decodedHref : '')
-  if (!filePath) return
+  const link = target.closest('.markdown-body a[href], a[data-chat-external]')
+  const href = link?.getAttribute('href')?.trim()
+  if (!href || href.startsWith('#')) return
+  // Never navigate the app window to an unhandled local path or scheme.
   event.preventDefault()
-  emit('openFilePath', filePath)
+  if (!/^https?:\/\//i.test(href)) return
+  const url = URL.parse(href)
+  if (url) emit('openLink', url.toString())
 }
 
 function hideSelectionCopyMenu (): void {
@@ -390,6 +352,14 @@ function positionSelectionCopyMenu (event: MouseEvent): void {
 }
 
 function handleSelectionContextMenu (event: MouseEvent): void {
+  const filePath = event.target instanceof Element && messageFilePath(event.target)
+  if (filePath && fileHost && !props.readonly) {
+    event.preventDefault()
+    hideSelectionCopyMenu()
+    hideSelectionToolbar()
+    void fileHost.follow(filePath, { menu: true, writtenPaths: writtenFilePaths.value })
+    return
+  }
   const selectedText = getChatSelectionText()
   if (!selectedText) {
     hideSelectionCopyMenu()
@@ -985,7 +955,7 @@ onUnmounted(() => {
             @cancel-edit="() => emit('cancelEdit')"
             @remove-annotation="(annotationId) => emit('removeMessageAnnotation', { messageId: msg.id || null, messageIndex: index, annotationId })"
             @open-annotation-thread="({ annotationId, anchor }) => emit('openAnnotationThread', { messageId: msg.id || null, messageIndex: index, annotationId, anchor })"
-            @open-file-path="(filePath) => emit('openFilePath', filePath)"
+            @open-file-path="followFile"
           />
         </div>
         </template>

@@ -61,6 +61,7 @@ watch(() => props.status, (status, previousStatus) => {
         v-if="filePath"
         type="button" variant="link" size="inline"
         class="execution-file-link path-detail"
+        :data-file-path="filePath"
         :title="filePath + ' · ' + $t('chatUi.clickToOpenHint')"
         @click.stop="emit('openFilePath', filePath)"
       ><bdi dir="ltr">{{ detail || filePath }}</bdi></UiButton>

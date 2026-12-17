@@ -1622,6 +1622,9 @@ interface ElectronAPI {
   pickDocumentFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>
   pickOfficeFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>
   importDocument: (filePath: string) => Promise<{ artifact: DocumentArtifactDTO }>
+  resolveLocalFile: (request: import('./shared/local-file-link.js').LocalFileRequest) => Promise<import('./shared/local-file-link.js').LocalFileResult>
+  localFileAction: (filePath: string, action: 'open' | 'reveal') => Promise<void>
+  localFileMenu: (file: import('./shared/local-file-link.js').LocalFileResult, preview: boolean) => Promise<import('./shared/local-file-link.js').LocalFileAction | null>
   createInMemoryDocument: (payload: { title?: string; markdown: string }) => Promise<{ artifactId: string; fileName: string; fileType: DocumentFileType; ephemeral: boolean }>
   listDocuments: () => Promise<DocumentSummaryDTO[]>
   getDocument: (artifactId: string) => Promise<DocumentArtifactDTO | null>

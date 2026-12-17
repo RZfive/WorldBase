@@ -147,6 +147,7 @@ watch(() => `${props.artifact.id}:${props.artifact.render?.generatedAt || ''}`, 
         :tab-id="props.tabId"
         :key="`${props.artifact.id}:${props.artifact.render?.generatedAt || ''}:markdown`"
         :markdown-source="markdownSource"
+        :file-path="props.artifact.ephemeral ? undefined : props.artifact.filePath"
         :artifact-id="props.artifact.id"
         :file-name="props.artifact.fileName"
         @dirty="emit('dirty', $event)"

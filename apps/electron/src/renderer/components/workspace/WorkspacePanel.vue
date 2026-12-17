@@ -6,6 +6,9 @@ import UiInput from '../ui/input/Input.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
+import LocalFileOverview from './tabs/LocalFileOverview.vue'
+import { canOpenLocally, isWorkbenchFile } from '../../../shared/local-file-link.js'
+import { copyTextToClipboard } from '../chat/export-utils'
 import { DEFAULT_WORKSPACE_WIDTH, workspaceWidths } from './workspace-width'
 import {
   getDocumentTabFilePath, hasDirtyWorkspaceTabs, isWorkspaceTabDirty, normalizeDocumentFileKey,
@@ -108,7 +111,10 @@ const bounds = computed(() => workspaceWidths(
   hostWidth.value, activeDefinition.value, props.compact
 ))
 const workspaceWidth = computed(() => bounds.value.width)
-const activeTabComponent = computed(() => activeDefinition.value?.component || null)
+const activeTabComponent = computed(() => {
+  const file = activeTab.value?.kind === 'document' && getDocumentTabFilePath(activeTab.value)
+  return file && !isWorkbenchFile(file) ? LocalFileOverview : activeDefinition.value?.component || null
+})
 
 /** Reactive prop bag resolved by the active tab kind (folder/document read the workspace store). */
 const activeTabProps = computed<Record<string, unknown>>(() => {
@@ -436,12 +442,33 @@ function onTabMouseDown (event: MouseEvent, tab: WorkspaceTabInstance): void {
 
 const CONTEXT_MENU_MIN_WIDTH = 176
 const CONTEXT_MENU_EST_HEIGHT = 116
+const tabActionError = ref('')
+const contextFile = computed(() => {
+  const tab = tabContextMenu.value?.tab
+  return tab?.kind === 'document' ? getDocumentTabFilePath(tab) : null
+})
+
+async function handleContextFile (action: 'copy' | 'open' | 'reveal') {
+  const path = contextFile.value
+  const menu = tabContextMenu.value
+  if (!path || !menu) return
+  try {
+    if (action === 'copy') await copyTextToClipboard(path)
+    else if (window.electronAPI?.localFileAction) await window.electronAPI.localFileAction(path, action)
+    else throw new Error(t('chatUi.fileInvalid'))
+    if (menu === tabContextMenu.value) closeTabContextMenu()
+  } catch (error) {
+    if (menu === tabContextMenu.value) tabActionError.value = (error as Error).message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+  }
+}
 
 function openTabContextMenu (tab: WorkspaceTabInstance, event: MouseEvent): void {
+  tabActionError.value = ''
+  const height = CONTEXT_MENU_EST_HEIGHT + (getDocumentTabFilePath(tab) ? 116 : 0)
   tabContextMenu.value = {
     tab,
     x: Math.max(8, Math.min(event.clientX, window.innerWidth - CONTEXT_MENU_MIN_WIDTH - 8)),
-    y: Math.max(8, Math.min(event.clientY, window.innerHeight - CONTEXT_MENU_EST_HEIGHT - 8))
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8))
   }
 }
 
@@ -796,6 +823,19 @@ watch(
         class="workspace-tab-context-menu"
         :style="{ left: `${tabContextMenu.x}px`, top: `${tabContextMenu.y}px` }"
       >
+        <template v-if="contextFile">
+          <UiButton v-if="canOpenLocally(contextFile)" variant="ghost" size="row" class="workspace-tab-context-option" @click="handleContextFile('open')">
+            {{ t('chatUi.fileOpenLocal') }}
+          </UiButton>
+          <UiButton variant="ghost" size="row" class="workspace-tab-context-option" @click="handleContextFile('reveal')">
+            {{ t('chatUi.fileReveal') }}
+          </UiButton>
+          <UiButton variant="ghost" size="row" class="workspace-tab-context-option" @click="handleContextFile('copy')">
+            {{ t('chatUi.docCopyPath') }}
+          </UiButton>
+          <div v-if="tabActionError" role="alert" class="max-w-56 p-2 break-words text-destructive">{{ tabActionError }}</div>
+          <hr class="my-1 border-border" />
+        </template>
         <UiButton variant="ghost" size="row" class="workspace-tab-context-option" type="button" @click="handleContextCloseTab">
           {{ t('chatUi.closeWorkspaceTab') }}
         </UiButton>

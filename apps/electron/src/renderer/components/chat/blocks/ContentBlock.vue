@@ -9,6 +9,8 @@ import UiButton from '../../ui/button/Button.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { renderMarkdown } from '../markdown'
+import { localFileHref } from '../../../../shared/local-file-link.js'
+import { fileMentions, writtenFileAliases } from './file-mentions'
 import { getContentParts, hasRenderableContent, collapseWhitespace } from '../message-utils'
 import {
   buildAssistantExportBaseName,
@@ -567,102 +569,25 @@ function removeActiveAnnotation (): void {
   emit('removeAnnotation', annotationId)
 }
 
-// ---------------------------------------------------------------------------
-// Written-file links: path mentions of files the AI actually wrote during this
-// conversation become clickable. The candidate set arrives from the message
-// list (the persisted file_preview blocks), so arbitrary paths in text are
-// never linkified — only real written documents. Mirrors the annotation pass:
-// re-applied after every v-html re-render.
-// ---------------------------------------------------------------------------
-
+// Decorate completed answers only. Script-generated files may have a path
+// in the final answer without any preceding file_preview block.
 const writtenFilePaths = inject<Ref<string[]>>('chatWrittenFilePaths', ref([]))
-const writtenFileRevision = computed(() => writtenFilePaths.value.join('\n'))
+const aliases = computed(() => writtenFileAliases(writtenFilePaths.value))
+const mayHaveFileLinks = computed(() => props.role === 'assistant' && !props.isStreamingBlock && (
+  writtenFilePaths.value.length > 0 || contentParts.value.some(part => part.text && /[\\/`[<]/.test(part.text))
+))
 
-interface WrittenFileMatch {
-  needle: string
-  absolutePath: string
-}
-
-function getFileNameOfPath (filePath: string): string {
-  const segments = filePath.split(/[\\/]/)
-  return segments[segments.length - 1] || filePath
-}
-
-function buildWrittenFileMatches (paths: string[]): WrittenFileMatch[] {
-  const basenameCounts = new Map<string, number>()
-  for (const path of paths) {
-    const name = getFileNameOfPath(path).toLowerCase()
-    basenameCounts.set(name, (basenameCounts.get(name) || 0) + 1)
-  }
-  const matches: WrittenFileMatch[] = []
-  for (const path of paths) {
-    const normalized = path.replace(/\\/g, '/')
-    matches.push({ needle: normalized, absolutePath: path })
-    const segments = normalized.split('/')
-    // Relative forms the model typically echoes back: the trailing path
-    // fragments (≥2 segments) and, when unique, the bare file name.
-    for (let start = Math.max(1, segments.length - 2); start < segments.length - 1; start++) {
-      matches.push({ needle: segments.slice(start).join('/'), absolutePath: path })
-    }
-    const basename = getFileNameOfPath(normalized)
-    if (basename && basenameCounts.get(basename.toLowerCase()) === 1) {
-      matches.push({ needle: basename, absolutePath: path })
-    }
-  }
-  // Longest needles win: a full-path mention must link as one anchor, not as
-  // a basename match nested inside it. Overlaps are dropped at scan time.
-  return matches.sort((left, right) => right.needle.length - left.needle.length)
-}
-
-const writtenFileMatches = computed(() => buildWrittenFileMatches(writtenFilePaths.value))
-
-/** Word-ish boundaries: `my-report.md` must not match `report.md`, and `report.md.bak` must not match `report.md`. */
-function isWrittenFileMatchBoundary (text: string, start: number, end: number): boolean {
-  const before = start > 0 ? text[start - 1] : ''
-  const after = end < text.length ? text[end] : ''
-  const beforeOk = before === '' ||
-    /[\s([{'"`<>*_~]/.test(before) ||
-    (before === '.' && start >= 2 && text[start - 2] === '/')
-  const afterOk = after === '' || !/[A-Za-z0-9._\-/]/.test(after)
-  return beforeOk && afterOk
-}
-
-function findWrittenFileMatchesInText (text: string, matches: WrittenFileMatch[]): Array<{ start: number; end: number; absolutePath: string }> {
-  const lower = text.toLowerCase()
-  const found: Array<{ start: number; end: number; absolutePath: string }> = []
-  for (const match of matches) {
-    const needle = match.needle.toLowerCase()
-    if (!needle) continue
-    let from = 0
-    while (from <= lower.length - needle.length) {
-      const at = lower.indexOf(needle, from)
-      if (at < 0) break
-      if (isWrittenFileMatchBoundary(text, at, at + needle.length)) {
-        found.push({ start: at, end: at + needle.length, absolutePath: match.absolutePath })
-      }
-      from = at + 1
-    }
-  }
-  found.sort((left, right) => left.start - right.start || (right.end - right.start) - (left.end - left.start))
-  const accepted: Array<{ start: number; end: number; absolutePath: string }> = []
-  let lastEnd = -1
-  for (const candidate of found) {
-    if (candidate.start >= lastEnd) {
-      accepted.push(candidate)
-      lastEnd = candidate.end
-    }
-  }
-  return accepted
-}
-
-function linkifyWrittenFilePathsInNode (node: Text, matches: WrittenFileMatch[]): void {
-  const accepted = findWrittenFileMatchesInText(node.data, matches)
+function linkifyFilePathsInNode (node: Text): void {
+  const accepted = fileMentions(node.data, aliases.value, !!node.parentElement?.closest('code'))
   // Wrap right-to-left so earlier offsets stay valid while ranges are cut out.
   for (let index = accepted.length - 1; index >= 0; index--) {
-    const { start, end, absolutePath } = accepted[index]
+    const { start, end, path } = accepted[index]
     const anchor = document.createElement('a')
     anchor.className = 'chat-file-link'
-    anchor.dataset.filePath = absolutePath
+    anchor.dataset.filePath = path
+    anchor.title = path
+    anchor.setAttribute('role', 'link')
+    anchor.tabIndex = 0
     const range = document.createRange()
     try {
       range.setStart(node, start)
@@ -673,8 +598,14 @@ function linkifyWrittenFilePathsInNode (node: Text, matches: WrittenFileMatch[])
   }
 }
 
+function activateFileLink (event: KeyboardEvent): void {
+  if (!(event.target instanceof HTMLAnchorElement) || !event.target.hasAttribute('data-file-path')) return
+  event.preventDefault()
+  event.target.click()
+}
+
 function unwrapChatFileLinks (root: HTMLElement): void {
-  for (const anchor of Array.from(root.querySelectorAll('a.chat-file-link'))) {
+  for (const anchor of Array.from(root.querySelectorAll('a.chat-file-link[data-file-path]'))) {
     const parent = anchor.parentNode
     if (!parent) continue
     while (anchor.firstChild) parent.insertBefore(anchor.firstChild, anchor)
@@ -683,28 +614,34 @@ function unwrapChatFileLinks (root: HTMLElement): void {
   }
 }
 
-function applyWrittenFileLinks (): void {
+function applyFileLinks (): void {
   const root = exportCaptureRef.value
   if (!root) return
   unwrapChatFileLinks(root)
-  if (props.isStreamingBlock) return
-  const matches = writtenFileMatches.value
-  if (matches.length === 0) return
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  const nodes: Text[] = []
-  let current = walker.nextNode() as Text | null
-  while (current) {
-    const parent = current.parentElement
-    const inside = parent?.closest('a, pre, .chat-annotation-mark, .markdown-mermaid, .message-selection-quote, [data-file-path], script, style')
-    if (!inside) nodes.push(current)
-    current = walker.nextNode() as Text | null
+  if (!mayHaveFileLinks.value) return
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('.markdown-body a[href]')) {
+    const path = localFileHref(anchor.getAttribute('href') || '')
+    if (path && !anchor.title.includes(path)) anchor.title = anchor.title ? path + ' · ' + anchor.title : path
   }
-  for (const node of nodes) linkifyWrittenFilePathsInNode(node, matches)
+  // Reject entire subtrees, especially large syntax-highlighted code blocks.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode (node) {
+      if (node instanceof Element) {
+        return node.matches('a, button, pre, .markdown-code-block, .chat-annotation-mark, .markdown-mermaid, .katex, .message-selection-quote, [data-file-path], script, style')
+          ? NodeFilter.FILTER_REJECT
+          : NodeFilter.FILTER_SKIP
+      }
+      return node.parentElement?.closest('.markdown-body') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
+    }
+  })
+  const nodes: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text)
+  for (const node of nodes) linkifyFilePathsInNode(node)
 }
 
 let decorated = false
 function scheduleContentDecorations (): void {
-  const hasDecorations = !props.isStreamingBlock && Boolean(props.annotations?.length || writtenFilePaths.value.length)
+  const hasDecorations = !props.isStreamingBlock && Boolean(props.annotations?.length || mayHaveFileLinks.value)
   if (!hasDecorations && !decorated) return
   nextTick(applyContentDecorations)
   decorated = hasDecorations
@@ -712,7 +649,7 @@ function scheduleContentDecorations (): void {
 
 function applyContentDecorations (): void {
   applyAnnotationMarks()
-  applyWrittenFileLinks()
+  applyFileLinks()
 }
 
 // Content revision instead of array identity: fires on new arrays AND on
@@ -726,7 +663,7 @@ const annotationsRevision = computed(() => {
 })
 
 watch(
-  [annotationsRevision, () => props.isStreamingBlock, () => props.block.content, writtenFileRevision],
+  [annotationsRevision, () => props.isStreamingBlock, () => props.block.content, () => props.role, writtenFilePaths],
   scheduleContentDecorations
 )
 
@@ -751,6 +688,7 @@ onBeforeUnmount(() => {
     @mouseover="handleAnnotationMouseOver"
     @mouseout="handleAnnotationMouseLeave"
     @click="handleAnnotationClick"
+    @keydown.enter="activateFileLink"
   >
     <template v-if="hasRenderableContent(props.block.content)">
       <div class="message-content-body">
@@ -978,8 +916,7 @@ onBeforeUnmount(() => {
   border-bottom-color: color-mix(in srgb, var(--app-accent) 65%, transparent);
 }
 
-/* Written-file link: a path mention of a file written in this conversation.
-   Hand-wrapped <a> without href — clicks are delegated by the message list. */
+/* File clicks are delegated to the message list, never native navigation. */
 .message-output :deep(a.chat-file-link) {
   color: var(--app-accent-strong, var(--app-accent));
   text-decoration: underline;
@@ -989,7 +926,7 @@ onBeforeUnmount(() => {
   @apply cursor-pointer;
 }
 
-.message-output :deep(a.chat-file-link:hover) {
+.message-output :deep(a.chat-file-link:is(:hover, :focus-visible)) {
   text-decoration-style: solid;
   text-decoration-color: var(--app-accent);
 }

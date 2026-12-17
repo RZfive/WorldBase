@@ -20,6 +20,8 @@ import type {
 } from '../../../shared/page-automation-types.js'
 import type { ActiveCodeViewContext, FolderWorkspaceFileEntry } from '../../../shared/folder-workspace-types.js'
 import type { WorkspaceTabSummary, WorkspaceTabControlResult } from '../../../shared/workspace-control-types.js'
+import { workspacePathKey } from '../../../shared/workspace-folders.js'
+import { isWorkbenchFile } from '../../../shared/local-file-link.js'
 
 /** Automation handle exposed by a browser tab's embedded webview. */
 export interface WorkspaceBrowserHandle {
@@ -119,10 +121,7 @@ function getDocumentFileName (filePath: string, fallback?: string | null): strin
 }
 
 export function normalizeDocumentFileKey (filePath?: string | null): string {
-  return (filePath || '')
-    .trim()
-    .replace(/\//g, '\\')
-    .toLowerCase()
+  return workspacePathKey(filePath || '')
 }
 
 /** Open document tab for a path, if any (draft-restore fallback uses this). */
@@ -957,7 +956,7 @@ export async function prefetchWorkspaceDocumentTabs (): Promise<void> {
     getDocumentTabs()
       .map(tab => getDocumentTabFilePath(tab))
       // Defer workbook indexing until the user activates the restored tab.
-      .filter((filePath): filePath is string => !!filePath && !/\.xlsx?$/i.test(filePath))
+      .filter((filePath): filePath is string => !!filePath && isWorkbenchFile(filePath) && !/\.xlsx?$/i.test(filePath))
   ))
   if (filePaths.length === 0) return
 

@@ -6,7 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { verifyChatMarkdown, verifyLongHistory } from "./verify-chat-markdown.mjs";
+import { verifyChatMarkdown, verifyLongHistory, verifyFileOutput } from "./verify-chat-markdown.mjs";
 import { verifyCanvasGuide } from "./verify-canvas-guide.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -3974,6 +3974,7 @@ browserTests: try {
   console.log('Computer use: permission labels, targeted settings, app drag, Finder, rechecks, cancel and explicit enable passed');
 
   // Drive the real workspace and both composers. Only the stream transport is simulated.
+  const mainAnswer = '主聊天回复 · [执行清单](/tmp/重跑%20记录/清单.md)';
   await evaluate(`(() => {
     const listeners = new Map();
     const runs = window.__chatRuns = [];
@@ -3990,7 +3991,7 @@ browserTests: try {
       chatStream: (messages, id, conversationId, ...options) => new Promise(resolve => {
         const run = { messages, id, conversationId, temporary: options.at(-1) === true, resolve };
         runs.push(run);
-        const content = ['主聊天回复', '第一条侧聊回复', '第二条侧聊生成中'][runs.length - 1];
+        const content = [${JSON.stringify(mainAnswer)}, '第一条侧聊回复', '第二条侧聊生成中'][runs.length - 1];
         listeners.get(id)({ type: 'token', content });
         if (runs.length === 3) return;
         listeners.get(id)({ type: 'done', message: { role: 'assistant', content } });
@@ -4086,7 +4087,7 @@ browserTests: try {
   assert.equal(new Set(chatRuns.map(run => run.conversationId)).size, 3);
   for (const [index, question] of [[1, '第一条侧聊问题'], [2, '第二条侧聊问题']]) {
     assert.equal(chatRuns[index].temporary, true);
-    assert.deepEqual(chatRuns[index].messages.map(message => message.content), ['主聊天问题', '主聊天回复', question]);
+    assert.deepEqual(chatRuns[index].messages.map(message => message.content), ['主聊天问题', mainAnswer, question]);
   }
   await clickElement(`${tabs}[0].querySelector('[role=tab]')`);
   await waitFor(`${sideInput}?.value === '侧聊草稿' && ${sideChat}.textContent.includes('第一条侧聊回复')`);
@@ -4151,7 +4152,12 @@ browserTests: try {
   await waitFor(codeOption);
   await clickElement(codeOption, false);
   await waitFor("document.querySelector('.code-preview')?.textContent.includes('initialPage')");
-  await waitFor("document.querySelector('.workspace-tree').getAnimations().length === 0");
+  const openWorkspaceTree = async () => {
+    const toggle = "document.querySelector('.workspace-body .tree-toggle')";
+    if (await evaluate(`${toggle}.getAttribute('aria-expanded') === 'false'`)) await clickElement(toggle);
+    await waitFor("document.querySelector('.workspace-tree:not([inert])')?.getAnimations().length === 0");
+  };
+  await openWorkspaceTree();
   await clickElement("document.querySelector('.tree-item[title*=virtualized]')");
   const codeLine = number => `document.querySelector('.code-line[data-line-number="${number}"]')`;
   await waitFor(`${codeLine(2)}?.querySelector('.hljs-keyword') && ${codeLine(2)}.textContent.includes('page1(')`);
@@ -4227,6 +4233,7 @@ browserTests: try {
   }
   console.log('Workspace: aligned headers and themed chat, code, selection and line numbers passed with 51,200 virtualized lines');
 
+  await verifyFileOutput({ evaluate, waitFor, clickElement, closeActiveTab, capturePolish });
   await evaluate('window.__projectRequests = window.__mockProjectWorkspace()');
   await selectGrouping('按项目');
   const browseProjectCode = async name => {
@@ -4245,7 +4252,7 @@ browserTests: try {
   await waitFor(projectPreview);
   assert.deepEqual(await evaluate('window.__projectRequests'), { projects: ['switchwan'], reads: ['main.ts'], picks: 0 },
     'opening a managed project goes directly to its source without opening the picker or reading the executable');
-  await waitFor("document.querySelector('.workspace-tree').getAnimations().length === 0");
+  await openWorkspaceTree();
   await clickElement("document.querySelector('.tree-item[title=switchwan]')");
   await waitFor("document.querySelector('.preview-error')?.textContent.includes('二进制文件')");
   assert.doesNotMatch(await evaluate("document.querySelector('.workspace-preview').textContent"), /Error invoking|Cannot preview|Contents\/MacOS/);

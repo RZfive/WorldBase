@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE } from './abort-utils.js'
 import { isComputerTool } from './computer-use-presentation.js'
@@ -1050,27 +1049,15 @@ const FILE_WRITE_PREVIEW_TOOL_NAMES = new Set([
   'patch_file',
   'doc_write',
   'local_write_file',
-  'write_workspace_file',
-  'edit_workspace_file',
-  'patch_workspace_file',
-  'write_project_file',
-  'edit_project_file'
-])
-
-/** Write tools whose relative result paths resolve against the conversation's folder workspace root. */
-const FOLDER_WORKSPACE_WRITE_TOOLS = new Set([
-  'write_workspace_file',
-  'edit_workspace_file',
-  'patch_workspace_file'
+  ...GENERIC_FILE_WRITE_OPERATIONS.keys()
 ])
 
 /**
  * Native write tools complete atomically inside Rust, so there is no streaming
  * write phase. Map each successful write-style result onto the same
- * file_preview event pair the renderer renders as a written-file card. The
- * result path is resolved to absolute form — probing the roots the tool could
- * have written to — so the card stays clickable after the conversation
- * reloads. Exported for tests.
+ * file_preview event pair the renderer renders as a written-file card.
+ * Mirror each tool's Rust path resolution. A same-named file elsewhere
+ * must never become the preview target when the original goes missing.
  */
 export function fileWritePreviewEvents (
   toolName: string,
@@ -1080,41 +1067,29 @@ export function fileWritePreviewEvents (
   toolArgs?: Record<string, unknown>
 ): StreamEvent[] {
   if (!FILE_WRITE_PREVIEW_TOOL_NAMES.has(toolName)) return []
-  const parsed = parseToolResult(content)
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
-  const record = parsed as Record<string, unknown>
-  const rawPath = typeof record.file_path === 'string' && record.file_path.trim()
-    ? record.file_path.trim()
-    : typeof record.path === 'string' ? record.path.trim() : ''
-  if (!rawPath) return []
+  const record = asRecord(parseToolResult(content))
+  if (!record || record.success === false || record.written === false) return []
+  const rawPath = stringValue(record.file_path) || stringValue(record.path)
+  if (!rawPath || rawPath.includes('\0')) return []
 
-  const workspaceRoot = typeof context.workspaceRoot === 'string' ? context.workspaceRoot.trim() : ''
-  const projectId = typeof toolArgs?.project_id === 'string' ? toolArgs.project_id.trim() : ''
-  const candidateRoots = FOLDER_WORKSPACE_WRITE_TOOLS.has(toolName)
-    ? [workspaceRoot, harnessWorkspace]
-    : toolName === 'write_project_file' || toolName === 'edit_project_file'
-      ? [projectId ? path.join(harnessWorkspace, projectId) : '', workspaceRoot, harnessWorkspace]
-      : [harnessWorkspace, workspaceRoot]
-  const filePath = resolveWrittenFilePath(rawPath, candidateRoots)
+  let filePath = path.normalize(rawPath)
+  if (!path.isAbsolute(rawPath)) {
+    let root = stringValue(harnessWorkspace)
+    if (toolName.endsWith('_workspace_file')) {
+      // Rust requires absolute paths for additional folders. If a folder
+      // was bound mid-run, let the renderer resolve the relative path.
+      root = stringValue(context.workspaceRoot)
+    } else if (toolName.endsWith('_project_file')) {
+      const projectId = stringValue(toolArgs?.project_id) || stringValue(context.targetProjectId)
+      if (!root || !projectId) return []
+      root = path.join(root, projectId)
+    }
+    if (root) filePath = path.join(root, rawPath)
+  }
   return [
     { type: 'file_preview_start', filePath },
     { type: 'file_preview_end', filePath, lineCount: 0, added: 0, removed: 0 }
   ]
-}
-
-function resolveWrittenFilePath (rawPath: string, candidateRoots: string[]): string {
-  if (path.isAbsolute(rawPath)) return path.normalize(rawPath)
-  let fallback = ''
-  for (const root of candidateRoots) {
-    const trimmedRoot = typeof root === 'string' ? root.trim() : ''
-    if (!trimmedRoot) continue
-    const joined = path.join(trimmedRoot, rawPath)
-    if (!fallback) fallback = joined
-    // The file was just written, so the candidate root that already contains
-    // it is the one the tool actually used.
-    if (fs.existsSync(joined)) return joined
-  }
-  return fallback || rawPath
 }
 
 function positiveInteger (value: unknown): number {

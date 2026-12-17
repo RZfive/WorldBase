@@ -9,11 +9,13 @@ import OfficeRuler from './OfficeRuler.vue'
 import UiInput from '../../ui/input/Input.vue'
 import { useOfficeLayout } from './use-office-layout'
 import {
-  ArrowRight, Check, ChevronLeft, ChevronRight, CircleCheck, Columns2, Eye, FilePenLine, History, Maximize,
-  LoaderCircle, Minimize, Minus, PencilLine, Plus, Save, SaveAll, Scan, Trash2, X
+  ArrowRight, Check, ChevronLeft, ChevronRight, CircleCheck, Columns2, Copy, ExternalLink, Eye,
+  FilePenLine, FileSearch, FolderOpen, History, LoaderCircle, Maximize, Minimize, Minus,
+  PencilLine, Plus, Save, SaveAll, Scan, Trash2, X
 } from '@lucide/vue'
 import { clearOfficeChanges, hasDraftEdits, revealOfficeItem, sheetTable } from './office-session'
 import DocumentRenderHost from '../../chat/blocks/DocumentRenderHost.vue'
+import { copyTextToClipboard } from '../../chat/export-utils'
 import {
   clearWorkspaceDocumentDraft,
   ensureWorkspaceTab,
@@ -26,7 +28,6 @@ import type { WorkspaceTabInstance } from '../tab-registry'
 
 type DocumentArtifact = DocumentArtifactDTO
 type SelectionRegion = DocumentSelectionDTO
-type DocumentSummary = DocumentSummaryDTO
 
 interface HighlightSelectionPayload {
   nodeIds?: string[]
@@ -45,17 +46,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-interface DocumentFileSummary {
-  artifactId: string | null
-  filePath: string
-  fileName: string
-  fileType: string
-  fileSize: number
-  selectionCount: number
-  status: 'resolving' | 'ready' | 'missing' | 'error'
-  error?: string
-}
-
 const state = props.tab.state as { filePath?: string; fileName?: string; documentId?: string; ephemeral?: boolean } | undefined
 const documentId = (state?.documentId || '').trim()
 const filePath = (state?.filePath || '').trim()
@@ -63,19 +53,11 @@ const fileName = state?.fileName?.trim() || filePath.split(/[\\/]/).filter(Boole
 const spreadsheet = /\.xlsx?$/i.test(filePath || fileName)
 const isEphemeralDocument = Boolean(documentId)
 
-const documentSummary = ref<DocumentFileSummary>({
-  artifactId: null,
-  filePath,
-  fileName,
-  fileType: 'missing',
-  fileSize: 0,
-  selectionCount: 0,
-  status: 'resolving'
-})
+const loadFailure = ref<{ missing: boolean; message: string } | null>(null)
 const activeArtifact = ref<DocumentArtifact | null>(null)
+const originalPath = computed(() => activeArtifact.value?.filePath || filePath)
 const activeSelections = ref<SelectionRegion[]>([])
 const importError = ref('')
-const previewLoading = ref(false)
 const isResolving = ref(false)
 /** Mirrors onActivated/onDeactivated so cached (KeepAlive) tabs stay passive. */
 const isActiveTab = ref(false)
@@ -92,10 +74,6 @@ const SELECTION_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6',
 let colorIndex = 0
 let resolveToken = 0
 
-const selectedDocument = computed<DocumentFileSummary | null>(() => (
-  documentSummary.value.status === 'resolving' ? null : documentSummary.value
-))
-
 const zoomPercent = computed(() => `${Math.round(zoomScale.value * 100)}%`)
 // Anchor zoom-in at the top-left so the overflow stays reachable by scrolling;
 // zoom-out keeps the top-center anchor so the shrunken page stays centered.
@@ -103,11 +81,6 @@ const canvasStyle = computed(() => officeKind.value || managed.value ? {} : ({
   transform: `scale(${zoomScale.value})`,
   transformOrigin: zoomScale.value > 1 ? '0 0' : '50% 0'
 }))
-
-const hasRenderableDocument = computed(() => (
-  (documentSummary.value.status === 'ready' && Boolean(activeArtifact.value)) ||
-  Boolean(draft.value && draftArtifact.value)
-))
 
 function clampZoom (value: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100))
@@ -127,7 +100,7 @@ function zoomReset (): void {
 
 /** Fits the document to the viewport width; PDF pages are measured directly. */
 async function zoomFit (): Promise<void> {
-  if (documentSummary.value.fileType !== 'pdf') {
+  if (previewArtifact.value?.fileType !== 'pdf') {
     zoomReset()
     return
   }
@@ -155,30 +128,29 @@ function nextColor (): string {
   return color
 }
 
-function isMissingFileError (message: string): boolean {
-  const normalized = message.toLowerCase()
-  return normalized.includes('enoent')
-    || normalized.includes('no such file')
-    || message.includes('路径不是一个文件')
-    || message.includes('不存在')
-    || message.includes('找不到')
+function errorMessage (error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 }
 
-async function listImportedDocumentSummaries (): Promise<DocumentSummary[]> {
-  if (!window.electronAPI?.listDocuments) return []
-  try {
-    return await window.electronAPI.listDocuments() as DocumentSummary[]
-  } catch {
-    return []
+function describeFailure (error: unknown): { missing: boolean; message: string } {
+  const message = errorMessage(error)
+  if (!documentId && /^(?:ENOENT|ENOTDIR)\b/i.test(message)) {
+    return { missing: true, message: t('chatUi.documentMissingHint') }
+  }
+  if (/^(?:EACCES|EPERM)\b/i.test(message)) return { missing: false, message: t('chatUi.documentAccessDenied') }
+  return {
+    missing: false,
+    message: legacyTarget.value ? t('chatUi.docLegacyHint', { format: legacyTarget.value }) : message || t('chatUi.importFailed')
   }
 }
 
-async function ensurePreviewForArtifact (artifactId: string): Promise<void> {
+async function ensurePreviewForArtifact (artifactId: string, token: number): Promise<void> {
   if (!window.electronAPI?.ensureDocumentRenderPreview) return
 
   try {
     const artifact = await window.electronAPI.ensureDocumentRenderPreview(artifactId) as DocumentArtifact | null
-    if (artifact && activeArtifact.value?.id === artifactId) {
+    if (artifact && token === resolveToken && activeArtifact.value?.id === artifactId && !unsaved.value) {
       activeArtifact.value = artifact
     }
   } catch (error) {
@@ -187,157 +159,64 @@ async function ensurePreviewForArtifact (artifactId: string): Promise<void> {
 }
 
 async function loadSelectionsForArtifact (artifactId: string): Promise<void> {
-  if (!window.electronAPI?.getDocumentSelections) {
-    activeSelections.value = []
-    return
-  }
-  activeSelections.value = await window.electronAPI.getDocumentSelections(artifactId) as SelectionRegion[]
+  const selections = await window.electronAPI?.getDocumentSelections?.(artifactId) ?? []
+  if (activeArtifact.value?.id === artifactId) activeSelections.value = selections
 }
 
-async function loadSelectedArtifact (artifactId: string | null): Promise<void> {
-  if (!artifactId || !window.electronAPI?.getDocument) {
-    activeArtifact.value = null
-    activeSelections.value = []
-    return
-  }
-
-  previewLoading.value = true
-  try {
-    activeArtifact.value = await window.electronAPI.getDocument(artifactId) as DocumentArtifact | null
-    if (!activeArtifact.value) {
-      activeSelections.value = []
-      return
+/** The list is a cache, not proof of whether a file exists. A new import
+ * can return a normalized path or succeed while the list is unavailable. */
+async function loadFileArtifact (token: number): Promise<DocumentArtifact | null> {
+  const api = window.electronAPI
+  const summaries = await api?.listDocuments?.().catch(() => []) ?? []
+  const key = normalizeDocumentFileKey(filePath)
+  const summary = summaries.findLast(item => normalizeDocumentFileKey(item.filePath) === key)
+  if (summary && api?.getDocument) {
+    const source = await api.resolveLocalFile?.({ path: filePath })
+    const fresh = !source || (source.kind === 'file' && normalizeDocumentFileKey(source.filePath) === key &&
+      (source.size === undefined || source.size === summary.fileSize) &&
+      (source.mtimeMs === undefined || source.mtimeMs <= Date.parse(summary.importedAt)))
+    if (fresh) {
+      if (activeArtifact.value?.id === summary.id) return activeArtifact.value
+      const cached = await api.getDocument(summary.id).catch(() => null)
+      if (cached) return cached
     }
-
-    await loadSelectionsForArtifact(artifactId)
-    if (!activeArtifact.value.render || activeArtifact.value.render.status !== 'ready') {
-      void ensurePreviewForArtifact(artifactId)
-    }
-  } catch (error) {
-    console.error('[document-file-tab] Failed to load artifact:', error)
-    activeArtifact.value = null
-    activeSelections.value = []
-  } finally {
-    previewLoading.value = false
   }
+  if (token !== resolveToken || unsaved.value) return null
+  return (await api?.importDocument?.(filePath))?.artifact ?? null
 }
 
-/**
- * Resolves this tab's file into an imported artifact, importing it when the
- * store has not seen the path yet. Runs only while the tab is active; the
- * token discards stale resolutions after conversation switches.
- */
 async function resolveDocumentArtifact (): Promise<void> {
-  if (!documentId && !filePath) return
+  if (unsaved.value || draftBusy.value || (!documentId && !filePath)) return
   const token = ++resolveToken
   isResolving.value = true
   importError.value = ''
 
   try {
-    if (documentId) {
-      if (!window.electronAPI?.getDocument) {
-        documentSummary.value = {
-          artifactId: null,
-          filePath: '',
-          fileName,
-          fileType: 'error',
-          fileSize: 0,
-          selectionCount: 0,
-          status: 'error',
-          error: t('chatUi.inMemoryDocumentExpired')
-        }
-        return
-      }
-      const artifact = await window.electronAPI.getDocument(documentId) as DocumentArtifact | null
-      if (token !== resolveToken) return
-      if (!artifact) {
-        documentSummary.value = {
-          artifactId: null,
-          filePath: '',
-          fileName,
-          fileType: 'missing',
-          fileSize: 0,
-          selectionCount: 0,
-          status: 'missing',
-          error: t('chatUi.inMemoryDocumentExpired')
-        }
-        return
-      }
-      documentSummary.value = {
-        artifactId: artifact.id,
-        filePath: artifact.filePath,
-        fileName: artifact.fileName || fileName,
-        fileType: artifact.fileType,
-        fileSize: artifact.fileSize,
-        selectionCount: 0,
-        status: 'ready'
-      }
-      await loadSelectedArtifact(artifact.id)
-      return
-    }
+    const artifact = documentId
+      ? await window.electronAPI?.getDocument?.(documentId)
+      : await loadFileArtifact(token)
+    if (token !== resolveToken || unsaved.value || draftBusy.value) return
+    if (!artifact) throw new Error(t(documentId ? 'chatUi.inMemoryDocumentExpired' : 'chatUi.importFailed'))
 
-    let summaries = await listImportedDocumentSummaries()
-    let summary = summaries.find(item => normalizeDocumentFileKey(item.filePath) === normalizeDocumentFileKey(filePath))
-
-    if (!summary && window.electronAPI?.importDocument) {
-      try {
-        await window.electronAPI.importDocument(filePath)
-        summaries = await listImportedDocumentSummaries()
-        summary = summaries.find(item => normalizeDocumentFileKey(item.filePath) === normalizeDocumentFileKey(filePath))
-      } catch (error) {
-        const message = (error as Error).message || t('chatUi.importFailed')
-        documentSummary.value = {
-          artifactId: null,
-          filePath,
-          fileName,
-          fileType: isMissingFileError(message) ? 'missing' : 'error',
-          fileSize: 0,
-          selectionCount: 0,
-          status: isMissingFileError(message) ? 'missing' : 'error',
-          error: isMissingFileError(message) ? t('chatUi.sourceFileMissingReadd') : message
-        }
-        return
-      }
-    }
-
-    if (token !== resolveToken) return
-
-    if (!summary) {
-      documentSummary.value = {
-        artifactId: null,
-        filePath,
-        fileName,
-        fileType: 'missing',
-        fileSize: 0,
-        selectionCount: 0,
-        status: 'missing',
-        error: t('chatUi.sourceFileMissingReadd')
-      }
-      return
-    }
-
-    documentSummary.value = {
-      artifactId: summary.id,
-      filePath: summary.filePath,
-      fileName: summary.fileName || fileName,
-      fileType: summary.fileType,
-      fileSize: summary.fileSize,
-      selectionCount: summary.selectionCount,
-      status: 'ready'
-    }
-    await loadSelectedArtifact(summary.id)
-    void registerFileWatch()
+    loadFailure.value = null
+    diskChange.value = null
+    if (activeArtifact.value?.id !== artifact.id) activeSelections.value = []
+    activeArtifact.value = artifact
+    if (!documentId) registerFileWatch()
+    if (artifact.render?.status !== 'ready') void ensurePreviewForArtifact(artifact.id, token)
+    // Selections are optional. A failure reading them must not hide the file.
+    void loadSelectionsForArtifact(artifact.id).catch(error => {
+      console.warn('[document-file-tab] Failed to load selections:', error)
+    })
+  } catch (error) {
+    if (token !== resolveToken || unsaved.value || draftBusy.value) return
+    activeArtifact.value = null
+    activeSelections.value = []
+    diskChange.value = null
+    releaseFileWatch()
+    loadFailure.value = describeFailure(error)
   } finally {
     if (token === resolveToken) isResolving.value = false
-  }
-}
-
-async function refreshSelectionCount (): Promise<void> {
-  if (!filePath || documentSummary.value.status !== 'ready') return
-  const summaries = await listImportedDocumentSummaries()
-  const summary = summaries.find(item => normalizeDocumentFileKey(item.filePath) === normalizeDocumentFileKey(filePath))
-  if (summary && documentSummary.value.artifactId === summary.id) {
-    documentSummary.value = { ...documentSummary.value, selectionCount: summary.selectionCount }
   }
 }
 
@@ -440,7 +319,7 @@ function insertSelectionTag (selection: SelectionRegion): void {
 }
 
 async function handleHighlightSelection (payload: HighlightSelectionPayload): Promise<void> {
-  const artifactId = documentSummary.value.artifactId
+  const artifactId = activeArtifact.value?.id
   if (!window.electronAPI?.createDocumentSelection || !activeArtifact.value || !artifactId) return
   const nodeIds = Array.from(new Set(payload.nodeIds?.length ? payload.nodeIds : resolveSelectionNodeIds(payload.text, payload.pageIndex)))
   const existing = sameSelection(nodeIds, payload.text)
@@ -456,37 +335,44 @@ async function handleHighlightSelection (payload: HighlightSelectionPayload): Pr
     })
     if (isActiveTab.value && artifactId === activeArtifact.value?.id) insertSelectionTag(region)
     await loadSelectionsForArtifact(artifactId)
-    await refreshSelectionCount()
   } catch {
     importError.value = t('chatUi.docQuoteError')
   }
 }
 
 async function removeSelection (regionId: string): Promise<void> {
-  const artifactId = documentSummary.value.artifactId
+  const artifactId = activeArtifact.value?.id
   if (!window.electronAPI?.removeDocumentSelection || !activeArtifact.value || !artifactId) return
   await window.electronAPI.removeDocumentSelection(regionId)
   await loadSelectionsForArtifact(artifactId)
-  await refreshSelectionCount()
 }
 
-async function openOriginalFile (): Promise<void> {
-  if (isEphemeralDocument || !activeArtifact.value || !window.electronAPI?.openDocumentOriginal) return
+async function runFileAction (action: 'open' | 'reveal'): Promise<void> {
+  const api = window.electronAPI
+  if (isEphemeralDocument || !originalPath.value || !api) return
   importError.value = ''
   try {
-    const result = await window.electronAPI.openDocumentOriginal(activeArtifact.value.id)
-    if (!result.success) importError.value = t('chatUi.openOriginalFileFailed', { message: result.error || 'unknown error' })
+    await api.localFileAction(originalPath.value, action)
   } catch (error) {
-    importError.value = t('chatUi.openOriginalFileFailed', { message: (error as Error).message })
+    importError.value = errorMessage(error)
   }
 }
 
+function openOriginalFile (): Promise<void> {
+  return runFileAction('open')
+}
+
+function revealFile (): Promise<void> {
+  return runFileAction('reveal')
+}
+
 async function copyFilePath (): Promise<void> {
-  if (!filePath) return
+  if (isEphemeralDocument || !originalPath.value) return
+  importError.value = ''
   try {
-    await navigator.clipboard.writeText(filePath)
-  } catch {
-    // Clipboard writes can fail without permissions; the action is best-effort.
+    await copyTextToClipboard(originalPath.value)
+  } catch (error) {
+    importError.value = errorMessage(error)
   }
 }
 
@@ -733,14 +619,7 @@ async function applyDraftToSource (): Promise<void> {
     activeSelections.value = []
     if (artifact) {
       activeArtifact.value = artifact
-      documentSummary.value = {
-        ...documentSummary.value,
-        artifactId: artifact.id,
-        fileType: artifact.fileType,
-        fileSize: artifact.fileSize,
-        status: 'ready',
-        error: undefined
-      }
+      loadFailure.value = null
     }
   } catch (error) {
     const message = (error as Error).message || t('chatUi.documentDraftActionFailed')
@@ -810,9 +689,9 @@ async function restorePendingDraft (): Promise<void> {
 
 /** Inserts a whole-document reference the chat resolves into full text context. */
 function insertDocumentContextTag (): void {
-  const artifactId = documentSummary.value.artifactId
+  const artifactId = activeArtifact.value?.id
   if (!artifactId) return
-  const label = (documentSummary.value.fileName || fileName).replace(/[\[\]]/g, '')
+  const label = (activeArtifact.value?.fileName || fileName).replace(/[\[\]]/g, '')
   emit('insertSelectionTag', '[[docfile:' + artifactId + '|' + label + ']]')
 }
 
@@ -826,19 +705,30 @@ const diskChange = ref<DocumentFileChangedDTO | null>(null)
 let fileChangedCleanup: (() => void) | null = null
 
 function handleDiskFileChanged (payload: DocumentFileChangedDTO): void {
-  if (normalizeDocumentFileKey(payload.filePath) !== normalizeDocumentFileKey(filePath)) return
+  if (normalizeDocumentFileKey(payload.filePath) !== normalizeDocumentFileKey(originalPath.value)) return
   // 自身触发的写盘（应用/另存/重载）在抑制窗口内不提示。
   if (Date.now() < diskSuppressUntil) return
   diskChange.value = payload
 }
 
-async function registerFileWatch (): Promise<void> {
-  if (!filePath || !window.electronAPI?.watchDocumentFile) return
-  try {
-    await window.electronAPI.watchDocumentFile(filePath)
-  } catch {
-    // 监听失败不影响预览；外部修改只会在下次打开时被 refresh 发现。
-  }
+// Main-process watches are reference counted. Reopening the active tab must
+// not register another watcher, or release another tab's watch on unmount.
+let fileWatch: Promise<{ watched: boolean }> | undefined
+function registerFileWatch (): void {
+  if (!filePath || !isActiveTab.value || fileWatch || !window.electronAPI?.watchDocumentFile) return
+  const request = window.electronAPI.watchDocumentFile(filePath).catch(() => ({ watched: false }))
+  fileWatch = request
+  void request.then(({ watched }) => {
+    if (!watched && fileWatch === request) fileWatch = undefined
+  })
+}
+
+function releaseFileWatch (): void {
+  const request = fileWatch
+  fileWatch = undefined
+  void request?.then(async ({ watched }) => {
+    if (watched) await window.electronAPI?.unwatchDocumentFile?.(filePath)
+  }).catch(() => {})
 }
 
 async function reloadFromDisk (): Promise<void> {
@@ -849,14 +739,7 @@ async function reloadFromDisk (): Promise<void> {
     const { artifact } = await window.electronAPI.refreshDocumentFromDisk(filePath)
     if (artifact) {
       activeArtifact.value = artifact
-      documentSummary.value = {
-        ...documentSummary.value,
-        artifactId: artifact.id,
-        fileType: artifact.fileType,
-        fileSize: artifact.fileSize,
-        status: 'ready',
-        error: undefined
-      }
+      loadFailure.value = null
     }
   } catch (error) {
     importError.value = (error as Error).message || ''
@@ -883,16 +766,16 @@ watch(
 
 // A fresh render invalidates the old fit; return to 100% so the new document
 // never appears cropped.
-watch(() => documentSummary.value.artifactId, () => {
+watch(() => activeArtifact.value?.id, () => {
   zoomScale.value = 1
 })
 
 onActivated(() => {
   isActiveTab.value = true
-  if (documentSummary.value.status === 'resolving' || !documentSummary.value.artifactId) {
+  if (!unsaved.value && (!documentId || !activeArtifact.value)) {
     void resolveDocumentArtifact()
   } else if (filePath) {
-    void registerFileWatch()
+    registerFileWatch()
   }
   void restorePendingDraft()
   window.addEventListener('focus', handleWindowFocus)
@@ -901,30 +784,27 @@ onActivated(() => {
   }
 })
 
-onDeactivated(() => {
-  if (fullScreen.value) void document.exitFullscreen()
+function suspendDocument (): void {
   isActiveTab.value = false
+  ++resolveToken
+  isResolving.value = false
   window.removeEventListener('focus', handleWindowFocus)
   fileChangedCleanup?.()
   fileChangedCleanup = null
   diskChange.value = null
-  if (filePath && window.electronAPI?.unwatchDocumentFile) {
-    void window.electronAPI.unwatchDocumentFile(filePath)
-  }
+  releaseFileWatch()
+}
+
+onDeactivated(() => {
+  if (fullScreen.value) void document.exitFullscreen()
+  suspendDocument()
 })
 
-onBeforeUnmount(() => {
-  isActiveTab.value = false
-  window.removeEventListener('focus', handleWindowFocus)
-  fileChangedCleanup?.()
-  fileChangedCleanup = null
-  if (filePath && window.electronAPI?.unwatchDocumentFile) {
-    void window.electronAPI.unwatchDocumentFile(filePath)
-  }
-})
+onBeforeUnmount(suspendDocument)
 
 defineExpose({
   openOriginalFile,
+  revealFile,
   copyFilePath,
   insertDocumentContextTag
 })
@@ -932,7 +812,7 @@ defineExpose({
 
 <template>
   <div ref="workbenchRoot" class="document-file-tab" :class="{ managed }" :data-office="officeKind" :style="layoutStyle">
-    <DocumentWriting v-if="hasRenderableDocument && previewArtifact" :key="previewArtifact.id"
+    <DocumentWriting v-if="previewArtifact" :key="previewArtifact.id"
       :root="workbenchRoot" :office="officeEditor" :host="renderHost" :file-type="previewArtifact.fileType"
       @quote="handleHighlightSelection" />
     <OfficeWorkbench
@@ -969,12 +849,12 @@ defineExpose({
             :class="{ floating: compact }" @close="setNav(false)" @navigate="navigate($event, true)" />
         </template>
         <div ref="viewportRef" class="doc-viewport"
-          :class="{ 'pdf-active': documentSummary.fileType === 'pdf', 'snap-deck': officeKind === 'slides' && zoomScale <= 1 }"
+          :class="{ 'pdf-active': previewArtifact?.fileType === 'pdf', 'snap-deck': officeKind === 'slides' && zoomScale <= 1 }"
           :tabindex="officeKind === 'slides' ? 0 : undefined" @keydown="onStageKeydown">
           <OfficeRuler v-if="officeKind === 'word' && officeSurface && viewportRef && showRuler"
             :surface="officeSurface" :viewport="viewportRef" :scale="zoomScale" />
           <div ref="canvasRef" class="doc-canvas" :style="canvasStyle">
-            <template v-if="hasRenderableDocument && previewArtifact">
+            <template v-if="previewArtifact">
               <div class="doc-paper">
                 <DocumentRenderHost
                   ref="renderHost"
@@ -990,27 +870,34 @@ defineExpose({
               </div>
             </template>
 
-            <div v-else-if="previewLoading || isResolving" class="preview-state-card" role="status">
+            <div v-else-if="isResolving || (draft && !comparingOriginal && !draftError)" class="preview-state-card" role="status">
               <LoaderCircle v-if="spreadsheet" class="size-5 animate-spin" aria-hidden="true" />
               <div class="preview-state-title">{{ t(spreadsheet ? 'chatUi.workbookPageOpening' : 'chatUi.preparingDocumentPreview') }}</div>
               <div class="preview-state-detail">{{ spreadsheet ? fileName : t('chatUi.preparingDocumentPreviewDetail') }}</div>
             </div>
 
-            <div v-else-if="selectedDocument" class="preview-state-card warning" role="alert">
-              <FilePenLine class="size-6" />
-              <div class="preview-state-title">{{ t(selectedDocument.status === 'missing' ? 'chatUi.documentFileMissing' : 'chatUi.documentUnavailable') }}</div>
-              <div class="preview-state-detail">{{ legacyTarget && selectedDocument.status !== 'missing'
-                ? t('chatUi.docLegacyHint', { format: legacyTarget }) : selectedDocument.error || t('chatUi.deleteAndReaddDocument') }}</div>
-              <div class="preview-state-path">{{ selectedDocument.filePath }}</div>
-              <div class="flex justify-center gap-2">
+            <div v-else-if="loadFailure" class="preview-state-card warning" role="alert">
+              <FileSearch class="size-6 mb-2" aria-hidden="true" />
+              <div class="preview-state-title">{{ t(loadFailure.missing ? 'chatUi.documentFileMissing' : 'chatUi.documentUnavailable') }}</div>
+              <div class="preview-state-detail">{{ loadFailure.message }}</div>
+              <div v-if="filePath" class="preview-state-path" dir="auto">{{ filePath }}</div>
+              <div class="flex flex-wrap justify-center gap-2 mt-4">
                 <UiButton size="sm" @click="resolveDocumentArtifact">{{ t('chatUi.docRetry') }}</UiButton>
-                <UiButton v-if="filePath" size="sm" variant="secondary" @click="copyFilePath">{{ t('chatUi.docCopyPath') }}</UiButton>
+                <template v-if="filePath && !isEphemeralDocument">
+                  <UiButton v-if="!loadFailure.missing" size="sm" variant="secondary" @click="openOriginalFile">
+                    <ExternalLink />{{ t('chatUi.fileOpenLocal') }}
+                  </UiButton>
+                  <UiButton size="sm" variant="secondary" @click="revealFile">
+                    <FolderOpen />{{ t('chatUi.fileReveal') }}
+                  </UiButton>
+                  <UiButton size="sm" variant="ghost" @click="copyFilePath"><Copy />{{ t('chatUi.docCopyPath') }}</UiButton>
+                </template>
               </div>
             </div>
 
             <div v-else class="preview-state-card">
               <div class="preview-state-title">{{ fileName }}</div>
-              <div class="preview-state-detail">{{ $t('chatUi.preparingDocumentPreviewDetail') }}</div>
+              <div class="preview-state-detail">{{ draftError || $t('chatUi.preparingDocumentPreviewDetail') }}</div>
             </div>
           </div>
         </div>
@@ -1105,7 +992,7 @@ defineExpose({
           </UiButton>
         </div>
       </div>
-      <footer v-if="!managed && hasRenderableDocument" class="doc-zoom-cluster" :class="{ 'office-footer': officeKind }">
+      <footer v-if="!managed && previewArtifact" class="doc-zoom-cluster" :class="{ 'office-footer': officeKind }">
         <template v-if="officeKind">
           <span class="doc-mode" :class="{ unsaved: officePending && !draft }" :title="officePending ? t('chatUi.officePending') : ''">
             <Check v-if="draft" /><PencilLine v-else-if="officeEditing" /><Eye v-else />{{ t('chatUi.' + officeMode) }}
@@ -1373,7 +1260,7 @@ defineExpose({
 }
 
 .preview-state-card.warning {
-  @apply text-[#92400e];
+  color: var(--app-warning);
 }
 
 .preview-state-title {
@@ -1384,7 +1271,8 @@ defineExpose({
 
 .preview-state-detail {
   margin-top: 8px;
-  max-width: 420px;
+  max-width: min(100%, 420px);
+  overflow-wrap: anywhere;
   @apply text-ui-caption;
   line-height: 1.6;
   @apply text-muted-foreground text-center;
@@ -1392,8 +1280,9 @@ defineExpose({
 
 .preview-state-path {
   margin-top: 12px;
-  @apply text-ui-caption text-foreground;
-  word-break: break-all;
-  @apply text-center;
+  max-width: min(100%, 520px);
+  overflow-wrap: anywhere;
+  user-select: text;
+  @apply text-ui-caption text-foreground text-center;
 }
 </style>

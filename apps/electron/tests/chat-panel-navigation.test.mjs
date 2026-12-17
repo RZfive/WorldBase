@@ -393,6 +393,77 @@ test('late workspace opens, closes, tab updates and document pickers cannot affe
   checkPanels(state, 'workspace')
 })
 
+test('output links use one resolved target for preview, native actions and copy, even when the path changed', async t => {
+  const actions = []
+  let choice = 'reveal'
+  const original = '/old/personal/重跑/执行清单.md'
+  const resolved = '/personal/重跑/执行清单.md'
+  const { state, api } = await mountChat(t, {
+    resolveLocalFile: async request => {
+      assert.equal(request.rootPath, '/personal')
+      assert.equal(request.path, original)
+      assert.deepEqual(request.writtenPaths, [resolved])
+      return { kind: 'file', filePath: resolved }
+    },
+    localFileMenu: async (file, enabled) => {
+      assert.equal(file.filePath, resolved)
+      assert.equal(enabled, true)
+      return choice
+    },
+    localFileAction: async (file, action) => { actions.push([file, action]) }
+  })
+  await state.loadConversation('chat')
+  const options = { menu: true, writtenPaths: [resolved] }
+  const initialTabs = workspaceStore.tabs.value.map(tab => tab.id)
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => actions.push([value, 'copy']) } })
+  t.after(() => {
+    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+    else delete navigator.clipboard
+  })
+  for (choice of ['reveal', 'open', 'copy', null]) await state.openChatDocument(original, options)
+  assert.deepEqual(actions, [[resolved, 'reveal'], [resolved, 'open'], [resolved, 'copy']])
+  assert.deepEqual(workspaceStore.tabs.value.map(tab => tab.id), initialTabs)
+  choice = 'preview'
+  await state.openChatDocument(original, options)
+  assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, resolved)
+  api.resolveLocalFile = async () => ({ kind: 'file', filePath: '/personal/记录.zip' })
+  await state.openChatDocument('记录.zip')
+  assert.equal(workspaceStore.tabs.value.at(-1).kind, 'document')
+  assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/记录.zip')
+  assert.equal(workspaceStore.folderActiveFilePath.value, null)
+})
+
+test('late path lookups never reveal a file in a different chat, and background tool opens retain their own root', async t => {
+  const pending = Promise.withResolvers()
+  const called = []
+  const { state, api, props } = await mountChat(t, {
+    resolveLocalFile: () => pending.promise,
+    localFileMenu: async () => { called.push('menu'); return 'reveal' },
+    localFileAction: async () => { called.push('reveal') }
+  })
+  await state.loadConversation('chat')
+  const open = state.openChatDocument('private.pdf', { menu: true })
+  sharedChatPanelState.streamingConversationIds.add('chat')
+  await state.loadConversation('room')
+  pending.resolve({ kind: 'file', filePath: '/personal/private.pdf' })
+  await open
+  assert.deepEqual(called, [])
+  api.resolveLocalFile = async request => {
+    called.push([request.rootPath, request.path])
+    return { kind: 'file', filePath: request.rootPath + '/' + request.path }
+  }
+  props.workspaceTabRequest = { seq: 1, conversationId: 'chat', kind: 'document', payload: { filePath: '相对路径/清单.md' } }
+  await flush()
+  assert.deepEqual(called, [['/personal', '相对路径/清单.md']])
+  assert.deepEqual(workspaceStore.tabs.value, [])
+  await state.loadConversation('chat')
+  assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/相对路径/清单.md')
+  props.workspaceTabRequest = { seq: 2, conversationId: 'chat', kind: 'document', payload: { filePath: '结果.csv' } }
+  await flush()
+  assert.equal(workspaceStore.tabs.value.at(-1).state.filePath, '/personal/结果.csv')
+})
+
 test('background document drafts update the streaming conversation without taking over a room or goal', async t => {
   const { state, props } = await mountChat(t)
   await state.loadConversation('chat')

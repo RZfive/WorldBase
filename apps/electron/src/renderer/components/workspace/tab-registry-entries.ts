@@ -1,4 +1,5 @@
 import { registerWorkspaceTab } from './tab-registry'
+import { canOpenLocally, isWorkbenchFile } from '../../../shared/local-file-link.js'
 import { DEFAULT_WORKSPACE_WIDTH, MAX_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace-width'
 import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
 import { sharedChatPanelState } from '../chat/panel/shared-state'
@@ -149,12 +150,16 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
         === normalizeDocumentFileKey(payload?.filePath as string | undefined)
     },
     getActions: (tab) => {
-      const actions = [
+      const file = tab.state?.filePath
+      const actions = typeof file === 'string' && !isWorkbenchFile(file) ? [] : [
         { id: 'insertDocumentContextTag', labelKey: 'chatUi.workspaceActionQuoteToChat' }
       ]
       if (tab.state?.ephemeral !== true) {
+        if (typeof file === 'string' && canOpenLocally(file)) {
+          actions.push({ id: 'openOriginalFile', labelKey: 'chatUi.fileOpenLocal' })
+        }
         actions.push(
-          { id: 'openOriginalFile', labelKey: 'chatUi.openOriginalFile' },
+          { id: 'revealFile', labelKey: 'chatUi.fileReveal' },
           { id: 'copyFilePath', labelKey: 'chatUi.workspaceActionCopyPath' }
         )
       }
