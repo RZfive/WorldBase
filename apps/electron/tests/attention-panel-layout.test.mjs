@@ -51,6 +51,19 @@ test('attention cards expand while their scroll belongs to the card body', async
   assert.match(cssRule(sudoPanel, '.sudo-detail-body'), /overflow-y:\s*auto/)
 })
 
+test('Bot attention floats above the composer and reserves space inside both scroll views', async () => {
+  const botPanel = await readFile(new URL('../src/renderer/components/chat/layout/LongTermGoalPanel.vue', import.meta.url), 'utf8')
+  assert.match(botPanel, /class="compose-area column">\s*<div[^>]+class="attention-float">\s*<slot name="attention"/)
+  assert.match(cssRule(botPanel, '.compose-area'), /position:\s*relative/)
+  const attention = cssRule(botPanel, '.attention-float')
+  assert.match(attention, /position:\s*absolute/)
+  assert.match(attention, /bottom:\s*100%/)
+  assert.match(attention, /pointer-events:\s*none/)
+  assert.match(attention, /--chat-detail-limit:[^;]+var\(--bot-content-height\)/)
+  assert.match(cssRule(botPanel, '.activity-scroll > .column'), /padding-bottom:\s*var\(--bot-attention-inset\)/)
+  assert.match(cssRule(botPanel, '\n.chat'), /--chat-input-card-inset:\s*var\(--bot-attention-inset\)/)
+})
+
 test('approvals and manual handoffs surface ahead of an unfinished answer or progress', async t => {
   const panel = rendererFixture(t).mount(ChatAttentionPanel, {
     authRequest: null, sudoRequest: null, isLoading: true,

@@ -81,6 +81,8 @@ const { t, locale } = useI18n()
 type DialogKind = 'run' | 'intervention' | 'memory' | null
 const root = ref<HTMLElement>()
 const { width } = useElementSize(root)
+const attention = ref<HTMLElement>()
+const { height: attentionHeight } = useElementSize(attention)
 const compact = computed(() => width.value < 820)
 const detailsOpen = ref(false)
 const detailsVisible = computed(() => compact.value ? detailsOpen.value : !detailsOpen.value)
@@ -89,6 +91,10 @@ const rail = ref<HTMLElement>()
 const titleField = ref<HTMLInputElement>()
 const composer = ref<InstanceType<typeof BotComposer>>()
 const view = ref<'activity' | 'chat'>('activity')
+const activityViewport = ref<HTMLElement>()
+const chatViewport = ref<HTMLElement>()
+const contentViewport = computed(() => props.goal && view.value === 'activity' ? activityViewport.value : chatViewport.value)
+const { height: contentHeight } = useElementSize(contentViewport)
 const { pages, openPages } = useBotPages(() => props.goal?.id ?? '')
 const filePreview = { active: false, filePath: '', lineCount: 0, added: 0, removed: 0 }
 const promptSamples = [
@@ -573,7 +579,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
     </header>
 
     <div class="desk-body" :class="{ fresh }">
-      <main :key="goal?.id || 'create'" :inert="compact && detailsOpen">
+      <main :key="goal?.id || 'create'" :inert="compact && detailsOpen"
+        :style="{ '--bot-attention-inset': attentionHeight + 'px', '--bot-content-height': contentHeight + 'px' }">
         <template v-if="goal">
           <div class="nav">
             <UiButton size="inline" variant="ghost" data-bot-activity :aria-pressed="view === 'activity'" @click="view = 'activity'">
@@ -597,7 +604,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
             </template>
           </div>
         </template>
-        <div v-if="goal" v-show="view === 'activity'" class="activity-scroll">
+        <div v-if="goal" v-show="view === 'activity'" ref="activityViewport" class="activity-scroll">
           <div class="column">
             <section class="mission">
               <div class="eyebrow">
@@ -614,7 +621,7 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           <h2>{{ t('chatUi.botDesk.createTitle') }}</h2>
           <p>{{ t('chatUi.botDesk.createIntro') }}</p>
         </div>
-        <div v-else-if="!goal || view === 'chat'" class="chat">
+        <div v-else-if="!goal || view === 'chat'" ref="chatViewport" class="chat">
           <MessageList v-if="!goal || adjustMessages.length" :messages="goal ? adjustMessages : createMessages"
             :file-preview="filePreview" :is-loading="busy" assistant-icon="svg:bot" assistant-name="Bot" />
           <div v-else class="empty-chat column">
@@ -624,7 +631,6 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           </div>
         </div>
         <div v-if="error" class="failure column" role="alert">{{ error }}</div>
-        <slot v-if="!activeDialog" name="attention" />
         <div v-if="goal && draftChangeSets.length && !busy" class="changes column">
           <article v-for="change in draftChangeSets" :key="change.id">
             <strong>{{ t('chatUi.changePreview') }}</strong>
@@ -640,6 +646,9 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
           @cancel="emit('cancelCreation', pendingCreationConfirm!.changeSet.id)"
           @adjust="emit('reviseCreation'); composer?.focus()" />
         <div class="compose-area column">
+          <div v-if="!activeDialog" ref="attention" class="attention-float">
+            <slot name="attention" />
+          </div>
           <BotComposer ref="composer" :busy="busy" :creating="fresh" @send="sendDialogMessage">
             <template v-if="!goal">
               <ProviderModelDropdown v-if="providers.length" :providers="providers"
@@ -783,15 +792,17 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .nav button:hover, .nav button[aria-pressed="true"] { color: var(--app-text-strong); }
 .nav button[aria-pressed="true"]::after { position: absolute; height: 2px; content: ''; background: var(--app-accent-strong); bottom: -1px; left: 0; right: 0; border-radius: 2px; }
 .wake { margin-left: auto; }
-.activity-scroll, .chat { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.activity-scroll, .chat { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; isolation: isolate; }
+.activity-scroll > .column { padding-bottom: var(--bot-attention-inset); }
 .mission { padding: 26px 0 21px; border-bottom: 1px solid var(--app-border); }
 .eyebrow { gap: 10px; color: var(--app-text-muted); font-size: 12px; }
 .eyebrow span:first-child { color: var(--app-accent-strong); font-weight: 500; flex: none; }
 .eyebrow span + span::before { content: '·'; margin-right: 10px; }
 .mission h2 { color: var(--app-text-strong); font-size: clamp(17px, 3cqw, 21px); font-weight: 550; line-height: 1.55; max-height: 9.3em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; text-wrap: pretty; }
-.chat { display: flex; --chat-message-gutter: var(--gutter); overflow: hidden; }
+.chat { display: flex; --chat-message-gutter: var(--gutter); --chat-input-card-inset: var(--bot-attention-inset); overflow: hidden; }
 .chat :deep(.message-date-divider) { display: none; }
-.chat :deep(.chat-messages) { flex: 1; min-height: 0; height: 100%; min-width: 0; }
+.chat :deep(.message-list-shell) { min-width: 0; }
+.chat :deep(.chat-messages) { flex: 1; min-height: 0; min-width: 0; }
 .empty-chat, .welcome { text-align: center; margin-block: auto; color: var(--app-text-muted); text-wrap: balance; }
 .empty-chat svg { font-size: 26px; }
 .empty-chat h2, .welcome h2 { font-size: 18px; color: var(--app-text-strong); font-weight: 600; margin: 12px 0 8px; }
@@ -806,7 +817,17 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .changes p { margin-block: 4px 10px; }
 .changes small { display: block; margin-bottom: 8px; }
 .failure { background: color-mix(in srgb, var(--app-danger) 8%, transparent); }
-.compose-area { padding: 10px 0 20px; flex: none; }
+.compose-area { position: relative; padding: 10px 0 20px; flex: none; }
+.attention-float {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 100%;
+  z-index: 2;
+  display: flow-root;
+  pointer-events: none;
+  /* Leave room for the controls, the card gap and the message viewport padding. */
+  --chat-detail-limit: clamp(96px, calc(var(--bot-content-height) - 84px), 400px);
+}
 .capabilities { max-width: calc(100% - 82px); min-width: 0; padding-inline: 6px; }
 .compose-area :deep(.provider-model-trigger[data-slot="button"]) {
   flex: 0 1 190px; min-width: 0; justify-content: flex-start;
