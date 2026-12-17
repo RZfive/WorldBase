@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiButton from '../../ui/button/Button.vue'
+import UiIcon from '../../ui/icon/UiIcon.vue'
 import UiInput from '../../ui/input/Input.vue'
 import UiSelect from '../../ui/select/Select.vue'
 import UiSelectContent from '../../ui/select/SelectContent.vue'
@@ -988,49 +989,6 @@ function cancelRenameConversation () {
                     >
                   </UiInput>
                   <span v-else class="conv-group-name" :title="entry.label">{{ entry.label }}</span>
-                  <UiButton
-                    v-if="entry.workspaceRoot || entry.project?.rootPath"
-                    type="button" variant="ghost" size="icon-xs"
-                    class="conv-group-btn conv-workspace-edit"
-                    :class="{ 'has-folders': workspaceFolders?.[entry.groupId]?.length }"
-                    :title="workspaceActionTitle(entry)"
-                    :aria-label="$t('chatUi.editWorkspace')"
-                    @click.stop="editWorkspace(entry)"
-                  >
-                    <SidebarIcon name="settings" :size="12" />
-                    <span v-if="workspaceFolders?.[entry.groupId]?.length">{{ workspaceFolders[entry.groupId].length + 1 }}</span>
-                  </UiButton>
-                  <template v-if="entry.groupKind === 'project' && entry.project">
-                    <UiButton variant="ghost" size="icon-xs"
-                      class="conv-group-btn conv-group-add-btn"
-                      type="button"
-                      :data-tip="$t('chatUi.newConversationInProject')"
-                      :aria-label="$t('chatUi.newConversationInProject')"
-                      @click.stop="emit('newConversationInProject', entry.project.id, entry.project.rootPath || null)"
-                    >
-                      <SidebarIcon name="plus" :size="11" />
-                    </UiButton>
-                    <UiButton variant="ghost" size="icon-xs"
-                      v-if="!entry.project.rootPath"
-                      class="conv-group-btn"
-                      type="button"
-                      :data-tip="$t('chatUi.openProject')"
-                      :aria-label="$t('chatUi.openProject')"
-                      @click.stop="emit('openProject', entry.project.id)"
-                    >
-                      <SidebarIcon name="arrowUpRight" :size="11" />
-                    </UiButton>
-                  </template>
-                  <UiButton variant="ghost" size="icon-xs"
-                    v-else-if="entry.groupKind === 'workspace' && entry.workspaceRoot"
-                    class="conv-group-btn conv-group-add-btn"
-                    type="button"
-                    :data-tip="$t('chatUi.newConversationInWorkspace')"
-                    :aria-label="$t('chatUi.newConversationInWorkspace')"
-                    @click.stop="emit('newConversationInWorkspace', entry.workspaceRoot, entry.label)"
-                  >
-                    <SidebarIcon name="plus" :size="11" />
-                  </UiButton>
                   <span class="conv-group-count">
                     <span>{{ entry.items.length }}</span>
                     <UiButton v-if="entry.project || entry.workspaceRoot"
@@ -1043,6 +1001,48 @@ function cancelRenameConversation () {
                       <SidebarIcon name="code" :size="14" />
                     </UiButton>
                   </span>
+                  <UiButton v-if="entry.project && !entry.project.rootPath"
+                    variant="ghost" size="icon-xs"
+                    class="conv-group-btn conv-group-open"
+                    type="button"
+                    :data-tip="$t('chatUi.openProject')"
+                    :aria-label="$t('chatUi.openProject')"
+                    @click.stop="emit('openProject', entry.project.id)"
+                  >
+                    <SidebarIcon name="arrowUpRight" :size="11" />
+                  </UiButton>
+                  <UiButton
+                    v-else-if="entry.workspaceRoot || entry.project?.rootPath"
+                    type="button" variant="ghost" size="icon-xs"
+                    class="conv-group-btn conv-workspace-edit"
+                    :class="{ 'has-folders': workspaceFolders?.[entry.groupId]?.length }"
+                    :title="workspaceActionTitle(entry)"
+                    :aria-label="$t('chatUi.editWorkspace')"
+                    @click.stop="editWorkspace(entry)"
+                  >
+                    <span v-if="workspaceFolders?.[entry.groupId]?.length">{{ workspaceFolders[entry.groupId].length + 1 }}</span>
+                    <UiIcon name="settings" />
+                  </UiButton>
+                  <UiButton v-if="entry.project"
+                    variant="ghost" size="icon-xs"
+                    class="conv-group-btn conv-group-add-btn"
+                    type="button"
+                    :data-tip="$t('chatUi.newConversationInProject')"
+                    :aria-label="$t('chatUi.newConversationInProject')"
+                    @click.stop="emit('newConversationInProject', entry.project.id, entry.project.rootPath || null)"
+                  >
+                    <SidebarIcon name="plus" :size="11" />
+                  </UiButton>
+                  <UiButton variant="ghost" size="icon-xs"
+                    v-else-if="entry.groupKind === 'workspace' && entry.workspaceRoot"
+                    class="conv-group-btn conv-group-add-btn"
+                    type="button"
+                    :data-tip="$t('chatUi.newConversationInWorkspace')"
+                    :aria-label="$t('chatUi.newConversationInWorkspace')"
+                    @click.stop="emit('newConversationInWorkspace', entry.workspaceRoot, entry.label)"
+                  >
+                    <SidebarIcon name="plus" :size="11" />
+                  </UiButton>
                 </div>
                 <div v-if="!entry.collapsed" class="conv-group-body">
                   <ConversationSidebarItemCard
@@ -1116,7 +1116,7 @@ function cancelRenameConversation () {
               variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem"
               @click="editWorkspace(menuProjectGroup)"
             >
-              <SidebarIcon name="settings" :size="12" />
+              <UiIcon name="settings" />
               {{ $t('chatUi.editWorkspace') }}
             </UiButton>
             <UiButton variant="ghost" size="row" class="conv-ctx-item" type="button" role="menuitem" @click="startProjectGroupRename">
@@ -1574,11 +1574,16 @@ function cancelRenameConversation () {
   opacity: 0;
 }
 
+.conv-group-head-project .conv-group-count {
+  min-width: max(20px, 3ch);
+  text-align: center;
+}
+
 .conv-group-count .conv-group-code {
   position: absolute;
-  right: -3px;
+  left: 50%;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translate(-50%, -50%);
 }
 
 .conv-group-btn {

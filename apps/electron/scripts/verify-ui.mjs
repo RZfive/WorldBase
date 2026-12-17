@@ -1481,21 +1481,46 @@ browserTests: try {
   };
   await selectGrouping('按项目');
   const projectRow = "document.querySelector('.conv-group-head-project')";
-  await waitFor(projectRow);
-  const projectBounds = await groupRowBounds(projectRow);
-  await hoverElement(projectRow, false);
-  assert.deepEqual(await groupRowBounds(projectRow), projectBounds, 'hovering a project keeps the row in place');
-  await verifyGroupActions(projectRow, '.conv-group-btn');
-  assert.ok(await evaluate(`(() => {
-    const counts = Array.from(document.querySelectorAll('.conv-group-count'));
-    const count = (${projectRow}).querySelector('.conv-group-count');
-    const projectCount = count.getBoundingClientRect();
-    const code = count.querySelector('.conv-group-code').getBoundingClientRect();
-    return counts.length > 1 && counts.every(count => Math.abs(count.getBoundingClientRect().right - projectCount.right) < 1)
-      && getComputedStyle(count.querySelector('span')).opacity === '0'
-      && code.left < projectCount.right && code.right >= projectCount.right
-      && Array.from((${projectRow}).querySelectorAll(':scope > .conv-group-btn')).every(button => button.getBoundingClientRect().right <= Math.min(projectCount.left, code.left));
-  })()`), 'group counts align at the right edge and the code action replaces the hovered count without overlapping adjacent buttons');
+  const workspaceEdit = "document.querySelector('.conv-workspace-edit')";
+  const workspaceRow = `(${workspaceEdit})?.closest('.conv-group-head')`;
+  const verifyProjectActions = async (row, secondaryAction) => {
+    const inspect = () => evaluate(`(() => {
+      const row = (${row});
+      const add = row.querySelector('.conv-group-add-btn');
+      const count = row.querySelector('.conv-group-count');
+      const code = count.querySelector('.conv-group-code');
+      const secondary = row.querySelector('${secondaryAction}');
+      const bounds = element => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { left, right, top, bottom };
+      };
+      return {
+        position: { row: bounds(row), add: bounds(add), count: bounds(count), code: bounds(code), secondary: bounds(secondary) },
+        add: Number(getComputedStyle(add).opacity),
+        code: Number(getComputedStyle(code).opacity),
+        count: Number(getComputedStyle(count.querySelector('span')).opacity),
+        secondary: Number(getComputedStyle(secondary).opacity),
+        clickable: getComputedStyle(add).pointerEvents !== 'none',
+      };
+    })()`);
+    await waitFor(row);
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+    await evaluate('document.activeElement?.blur()');
+    const before = await inspect();
+    await hoverElement(row, false);
+    await waitFor(`getComputedStyle((${row}).querySelector('.conv-group-code')).opacity === '1'`);
+    const after = await inspect();
+    assert.deepEqual(after.position, before.position, 'project and workspace actions keep their positions on hover');
+    assert.deepEqual([before.add, after.add, before.clickable, after.clickable], [1, 1, true, true]);
+    assert.deepEqual([before.secondary, after.secondary], [0, 1]);
+    assert.deepEqual([before.count, before.code, after.count, after.code], [1, 0, 0, 1]);
+    const { add, count, code, secondary } = after.position;
+    assert.ok(count.right <= secondary.left && secondary.right <= add.left, 'the changing actions precede the persistent add button');
+    assert.ok(code.left < count.right && code.right > count.left && code.right <= secondary.left, 'browse code replaces the count without covering the next action');
+    await verifyGroupActions(row, '.conv-group-btn');
+  };
+  await verifyProjectActions(projectRow, '.conv-group-open');
+  await verifyProjectActions(workspaceRow, '.conv-workspace-edit');
 
   const projectChat = `(${projectRow}).closest('.conv-group').querySelector('.conv-item')`;
   const renameInput = `(${projectChat}).querySelector('.conv-title-rename-input')`;
@@ -1521,7 +1546,6 @@ browserTests: try {
   assert.equal(await evaluate(`(${projectRow}).querySelector('.conv-group-name').textContent`), 'Sidebar project');
   console.log('Project conversations: inline rename supports IME, Enter, Escape and blur without renaming the project');
 
-  const workspaceEdit = "document.querySelector('.conv-workspace-edit')";
   const folderGroup = `(${workspaceEdit}).closest('.conv-group')`;
   const folderEditor = "document.querySelector('.workspace-folders-dialog')";
   const folderPaths = `[...(${folderEditor}).querySelectorAll('.folder-path')].map(el => el.textContent)`;
@@ -1556,6 +1580,9 @@ browserTests: try {
   await clickElement(`(${folderEditor}).querySelector('button[type=submit]')`);
   await waitFor(`!${folderEditor} && (${workspaceEdit}).textContent.trim() === '2'`);
   assert.equal(await evaluate(`(${folderGroup}).querySelector('.conv-group-name').textContent`), '协作项目');
+  await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await evaluate('document.activeElement?.blur()');
+  assert.equal(await evaluate(`getComputedStyle(${workspaceEdit}).opacity`), '1', 'the folder count keeps its settings button visible without hover');
   await clickElement(workspaceEdit);
   await waitFor(folderEditor);
   assert.deepEqual(await evaluate(folderPaths), ['/tmp/frontend', '/tmp/docs']);
@@ -1586,8 +1613,9 @@ browserTests: try {
   await waitFor(`(${groupingSelect}).textContent.trim() === 'Manual folders'`);
   await evaluate("(async () => (await import('/src/renderer/i18n.ts')).setLocale('zh-CN'))()");
   await waitFor(`(${groupingSelect}).textContent.trim() === '手动文件夹'`);
-  console.log('Conversation grouping: the dropdown names all three modes, and project and folder rows stay stable');
+  console.log('Conversation grouping: the dropdown names all three modes, and persistent actions and folder rows stay stable on hover');
   await evaluate("localStorage.removeItem('conversation-sidebar-layout')");
+  if (process.argv.includes('--through-sidebar')) break browserTests;
 
   await evaluate(`(() => {
     localStorage.setItem('studio:maxConcurrentTasks', '2');
