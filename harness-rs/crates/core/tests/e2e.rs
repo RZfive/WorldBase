@@ -928,6 +928,139 @@ mod permission_modes {
     }
 
     #[tokio::test]
+    async fn shell_commands_are_reviewed_with_complete_arguments_before_execution() {
+        // Exercise both the old classifier's safe and unknown branches.
+        for command in [
+            "echo shell-reviewed > reviewed.txt",
+            "printf shell-reviewed > reviewed.txt",
+        ] {
+            let args = json!({"command":command, "timeout_seconds":60});
+            let mut chat = Session::start(
+                "electron",
+                Some("review"),
+                Some("APPROVE"),
+                vec![("run_shell_command", args.clone())],
+            )
+            .await;
+            let EventKind::PermissionRequest {
+                request_id,
+                tool_name,
+                review_status,
+                ..
+            } = chat.next().await
+            else {
+                panic!("expected shell review for {command}");
+            };
+            assert_eq!(tool_name, "run_shell_command");
+            assert_eq!(review_status.as_deref(), Some("reviewing"));
+            tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+                .await
+                .unwrap();
+            assert!(!chat.hub.workspace.join("reviewed.txt").exists());
+            {
+                let calls = chat.model.calls.lock().unwrap();
+                let input: Value = serde_json::from_str(&calls[1].messages[0].text_view()).unwrap();
+                assert_eq!(input["tool"], "run_shell_command");
+                assert_eq!(input["arguments"]["command"], args["command"]);
+                assert_eq!(
+                    input["arguments"]["timeout_seconds"],
+                    args["timeout_seconds"]
+                );
+                assert_eq!(
+                    input["arguments"]["workspace_root"],
+                    json!(chat.hub.workspace.canonicalize().unwrap())
+                );
+            }
+            chat.model.release.notify_one();
+            chat.resolved(&request_id, true).await;
+            chat.finish(false, 3).await;
+            assert_eq!(
+                std::fs::read_to_string(chat.hub.workspace.join("reviewed.txt"))
+                    .unwrap()
+                    .trim(),
+                "shell-reviewed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_review_can_fall_back_to_manual_approval() {
+        let command = "printf shell-reviewed > reviewed.txt";
+        let mut chat = Session::start(
+            "electron",
+            Some("review"),
+            Some("MANUAL"),
+            vec![("run_shell_command", json!({"command":command}))],
+        )
+        .await;
+        let EventKind::PermissionRequest {
+            request_id,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("expected shell review");
+        };
+        assert_eq!(review_status.as_deref(), Some("reviewing"));
+        tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+            .await
+            .unwrap();
+        chat.model.release.notify_one();
+        let EventKind::PermissionRequest {
+            request_id: manual_id,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("expected manual fallback");
+        };
+        assert_eq!(manual_id, request_id);
+        assert_eq!(review_status.as_deref(), Some("manual"));
+        assert!(!chat.hub.workspace.join("reviewed.txt").exists());
+        assert!(chat.respond(&request_id, true).await);
+        chat.resolved(&request_id, true).await;
+        chat.finish(false, 3).await;
+        assert_eq!(
+            std::fs::read_to_string(chat.hub.workspace.join("reviewed.txt")).unwrap(),
+            "shell-reviewed"
+        );
+    }
+
+    #[tokio::test]
+    async fn sed_line_inspection_also_goes_to_the_review_model() {
+        let command = "cd . && sed -n '10825,10860p' harness-rs/crates/core/src/agent.rs";
+        let mut chat = Session::start(
+            "electron",
+            Some("review"),
+            Some("APPROVE"),
+            vec![("run_shell_command", json!({"command": command}))],
+        )
+        .await;
+        let EventKind::PermissionRequest {
+            request_id,
+            tool_name,
+            review_status,
+            ..
+        } = chat.next().await
+        else {
+            panic!("expected sed review");
+        };
+        assert_eq!(tool_name, "run_shell_command");
+        assert_eq!(review_status.as_deref(), Some("reviewing"));
+        tokio::time::timeout(TIMEOUT, chat.model.started.notified())
+            .await
+            .unwrap();
+        {
+            let calls = chat.model.calls.lock().unwrap();
+            let input: Value = serde_json::from_str(&calls[1].messages[0].text_view()).unwrap();
+            assert_eq!(input["arguments"]["command"], command);
+        }
+        chat.model.release.notify_one();
+        chat.resolved(&request_id, true).await;
+        chat.finish(false, 3).await;
+    }
+
+    #[tokio::test]
     async fn switching_to_strict_prevents_an_in_flight_review_from_approving() {
         let (mut chat, id) = Session::pending_review().await;
         assert!(chat.switch("strict").await);
@@ -1008,7 +1141,7 @@ mod permission_modes {
             ),
             (
                 "run_shell_command",
-                json!({"command":"unknown-command-for-permission-test"}),
+                json!({"command":"echo api_key"}),
             ),
             (
                 "mcp_call",

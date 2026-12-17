@@ -163,9 +163,14 @@ pub async fn check_with_risk(
         // root escalates even a textually safe command to the ask path.
         _ if is_command_tool(tool_name) => {
             let cwd_outside = command_cwd_outside_root(args, workspace_root);
+            let review_mode = configured.is_none()
+                && risk.is_none()
+                && policy == "ask"
+                && crate::approval_review::PendingReview::for_run(hub, stream_id, false)
+                    .is_some_and(|pending| pending.review_mode());
             match classify_command_args(args, workspace_root) {
                 SafetyLevel::Deny => false,
-                SafetyLevel::Safe if !cwd_outside => true,
+                SafetyLevel::Safe if !cwd_outside && !review_mode => true,
                 SafetyLevel::Safe | SafetyLevel::Risky => {
                     if auto_approve {
                         return true;
@@ -173,7 +178,19 @@ pub async fn check_with_risk(
                     if !interactive {
                         return false;
                     }
-                    ask_host(hub, stream_id, tool_name, args, abort, AskPolicy::Standard).await
+                    let review_args = if configured.is_none()
+                        && risk.is_none()
+                        && policy == "ask"
+                        && !cwd_outside
+                    {
+                        review_arguments(hub, stream_id, tool_name, args, workspace_root)
+                    } else {
+                        None
+                    };
+                    let ask = review_args
+                        .map(AskPolicy::Reviewable)
+                        .unwrap_or(AskPolicy::Standard);
+                    ask_host(hub, stream_id, tool_name, args, abort, ask).await
                 }
             }
         }
@@ -845,7 +862,8 @@ fn review_arguments(
     if !args.is_object()
         || !matches!(
             tool_name,
-            "coding_edit"
+            "run_shell_command"
+                | "coding_edit"
                 | "coding_apply"
                 | "coding_verify"
                 | "coding_lsp"
@@ -886,7 +904,9 @@ fn review_arguments(
             }
         }
     }
-    let root = if tool_name == "doc_write" {
+    let root = if tool_name == "run_shell_command" {
+        workspace_root?.to_owned()
+    } else if tool_name == "doc_write" {
         // doc_write always resolves against ToolServices.workspace.
         hub.workspace.clone()
     } else if let Some(project_id) = target_project.as_deref() {
@@ -894,8 +914,14 @@ fn review_arguments(
     } else {
         workspace_root?.to_owned()
     };
-    (root.is_absolute() && root.is_dir() && reviewable_arguments(tool_name, args, &root))
-        .then(|| args.clone())
+    if !root.is_absolute() || !root.is_dir() || !reviewable_arguments(tool_name, args, &root) {
+        return None;
+    }
+    let mut review_args = args.clone();
+    if tool_name == "run_shell_command" {
+        review_args["workspace_root"] = json!(root);
+    }
+    Some(review_args)
 }
 
 /// Only relative, non-hidden paths within the active workspace. Reject even
@@ -967,6 +993,15 @@ fn reviewable_arguments(tool_name: &str, args: &Value, root: &Path) -> bool {
             }
     };
     match tool_name {
+        "run_shell_command" => {
+            only(&["command", "cwd", "timeout_seconds", "project_id", "project"])
+                && args["command"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+                && args.get("cwd").is_none_or(Value::is_string)
+                && args.get("timeout_seconds").is_none_or(Value::is_number)
+                && !command_cwd_outside_root(args, Some(root))
+        }
         "coding_edit" => edit(args),
         "coding_apply" => args["edits"]
             .as_array()
@@ -1361,11 +1396,28 @@ mod tests {
             ("coding_verify", json!({"command": "custom"})),
             ("coding_fix_dependencies", json!({"dry_run": false})),
             ("coding_fix_dependencies", json!({"confirm": true})),
-            ("run_shell_command", json!({"command": "custom"})),
             ("computer_action", json!({"action": "click"})),
             ("mcp_call", json!({})),
         ] {
             assert!(!eligible(name, args), "{name} should require manual review");
+        }
+    }
+
+    #[test]
+    fn shell_review_requires_complete_non_sensitive_arguments_and_workspace_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let eligible = |args| reviewable_arguments("run_shell_command", &args, dir.path());
+        assert!(eligible(
+            json!({"command": "custom --inspect", "timeout_seconds": 60})
+        ));
+        for args in [
+            json!({"command": ""}),
+            json!({"command": "echo api_key=secret"}),
+            json!({"command": "x".repeat(MAX_REVIEW_BYTES)}),
+            json!({"command": "pwd", "cwd": ".."}),
+            json!({"command": "pwd", "workspace_root": "/"}),
+        ] {
+            assert!(!eligible(args.clone()), "{args:?}");
         }
     }
 
