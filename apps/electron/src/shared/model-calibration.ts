@@ -1,5 +1,6 @@
-/** Evidence attached to one provider's model. Prices are USD per million tokens. */
+/** Context overrides and evidence attached to one provider's model. Prices are USD per million tokens. */
 export interface ModelCalibration {
+  manualContextWindow?: number
   contextWindow?: number
   contextSource?: 'catalog' | 'builtin' | 'rejection'
   pricing?: { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number }
@@ -14,8 +15,10 @@ export function normalizeCalibrations (
   for (const [id, facts] of Object.entries(input)) {
     if (!Object.hasOwn(windows, id) || Object.hasOwn(Object.prototype, id) || id === 'prototype' || !facts) continue
     const clean: ModelCalibration = {}
-    const { contextSource, pricingSource, pricing } = facts
-    if (facts.contextWindow === windows[id] &&
+    const { manualContextWindow, contextSource, pricingSource, pricing } = facts
+    if (typeof manualContextWindow === 'number' && manualContextWindow > 0 && manualContextWindow === windows[id]) {
+      clean.manualContextWindow = manualContextWindow
+    } else if (facts.contextWindow === windows[id] &&
       (contextSource === 'catalog' || contextSource === 'builtin' || contextSource === 'rejection')) {
       clean.contextWindow = windows[id]
       clean.contextSource = contextSource
@@ -28,7 +31,7 @@ export function normalizeCalibrations (
         ...(pricing.cacheReadPerMillion !== undefined ? { cacheReadPerMillion: pricing.cacheReadPerMillion } : {}) }
       clean.pricingSource = pricingSource
     }
-    if (clean.contextSource || clean.pricingSource) result[id] = clean
+    if (clean.manualContextWindow || clean.contextSource || clean.pricingSource) result[id] = clean
   }
   return Object.keys(result).length ? result : undefined
 }

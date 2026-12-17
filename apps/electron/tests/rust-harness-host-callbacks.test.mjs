@@ -1903,7 +1903,7 @@ test('Electron provider sync preserves saved temperature and thinking defaults',
           temperature: 0.65,
           enableThinking: true,
           modelCapabilities: {},
-          modelContextWindows: {}
+          modelContextWindows: { 'model-1': 65536 }
         },
         {
           id: 'provider-auto-detected',
@@ -1945,6 +1945,7 @@ test('Electron provider sync preserves saved temperature and thinking defaults',
   assert.ok(saved)
   assert.equal(saved.params.provider.temperature, 0.65)
   assert.equal(saved.params.provider.enableThinking, true)
+  assert.equal(saved.params.provider.models[0].contextWindowTokens, 65536)
 
   // The harness always receives a concrete wire protocol: explicit values
   // pass through, auto entries carry their probe result, and unpinned auto

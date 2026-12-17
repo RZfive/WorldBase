@@ -67,7 +67,7 @@ import { INLINE_CHAT_FILE_BYTES, type StageChatAttachmentRequest } from '../../s
 import { readUploadedAttachmentFromBuffer, readUploadedAttachmentFromPath, type UploadedAttachmentBufferPayload } from './media/attachments.js'
 import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
-import { MODEL_CALIBRATION_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
+import { MODEL_CALIBRATION_PROMPT, MODEL_SETTINGS_STORAGE_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
 import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
@@ -1796,7 +1796,7 @@ export function setupIPC (): void {
       const calibrationEnabled = !channelBindingId && canCalibrateModels(runtimeContext)
       const requestOptions = {
         ...(calibrationEnabled ? {
-          customTools: [modelCalibrationTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders)]
+          customTools: [modelCalibrationTool(runtimeContext.providerConfig, undefined, publishCalibratedProviders, false)]
         } : {}),
         agentId: runtimeContext.agent?.id || agentId,
         targetProjectId: runtimeContext.effectiveTargetProjectId,
@@ -1806,6 +1806,7 @@ export function setupIPC (): void {
         activeSurface,
         systemPromptSections: [
           ...runtimeContext.systemPromptSections,
+          ...(!channelBindingId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
           ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
           ...(folderWorkspacePromptSection ? [folderWorkspacePromptSection] : [])
         ],
@@ -2147,6 +2148,7 @@ export function setupIPC (): void {
           systemPromptSections: [
             ...runtimeContext.systemPromptSections,
             OUTPUT_LINK_PROMPT,
+            ...(!channelBindingId && !groupId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
             ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
             ...(workspacePromptSection ? [workspacePromptSection] : [])
           ],
@@ -3252,8 +3254,8 @@ export function setupIPC (): void {
       try {
         const reply = await streamCanvasAgent(harness, {
           conversationId, projectId: request.projectId, content, providerConfig, workspaceRoot: workspace.root,
-          systemPromptSections: [MODEL_CALIBRATION_PROMPT, ...(workspacePrompt ? [workspacePrompt] : [])],
-        }, { tools: [...tools, modelCalibrationTool(providerConfig, signal, publishCalibratedProviders)], signal, publish })
+          systemPromptSections: [MODEL_SETTINGS_STORAGE_PROMPT, MODEL_CALIBRATION_PROMPT, ...(workspacePrompt ? [workspacePrompt] : [])],
+        }, { tools: [...tools, modelCalibrationTool(providerConfig, signal, publishCalibratedProviders, false)], signal, publish })
         clearModelFailure(providerConfig)
         return reply
       } catch (error) {

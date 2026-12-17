@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
+import { modelCalibrationTool } from '../electron/main-process/ai/model-calibration.ts'
+import { mainState } from '../electron/main-process/state.ts'
+import { learnContextLimit } from '../src/main/settings/model-repair.ts'
 import { parseProviderCatalog } from '../src/main/settings/provider-model-service.ts'
 import { suggestProviderCalibration } from '../src/main/settings/provider-calibration.ts'
+import { SettingsStore } from '../src/main/settings/settings-store.ts'
 
 const costs = { modelPricing: [], budgetLimit: 1 }
 const provider = {
@@ -116,4 +123,116 @@ test('built-ins use exact first-party model matches, and live declarations repla
     ...provider, baseUrl: 'https://api.openai.com/v1/', models: ['gpt-4o', 'gpt-4o-custom', 'openai/gpt-4o', 'my-gpt-4o', 'deepseek-flash']
   }, costs)
   assert.deepEqual(exact, [{ model: 'gpt-4o', pricing: { inputPerMillion: 2.5, outputPerMillion: 10 }, pricingSource: 'builtin' }])
+})
+
+function providerToolFixture (t) {
+  const root = mkdtempSync(join(tmpdir(), 'worldbase-provider-tool-'))
+  const oldStore = mainState.settingsStore
+  const store = mainState.settingsStore = new SettingsStore(root)
+  t.after(() => {
+    mainState.settingsStore = oldStore
+    rmSync(root, { recursive: true, force: true })
+  })
+  const alternate = { ...provider, id: 'other', apiKey: 'other-fixture-key', models: ['chat', 'second'],
+    modelContextWindows: { chat: 65536 }, modelCalibrations: { chat: { contextWindow: 65536, contextSource: 'catalog' } } }
+  store.saveProviders({ activeProviderId: provider.id, enabledProviderIds: [provider.id, alternate.id], providers: [provider, alternate] })
+  let writes = 0
+  const publish = async next => { writes++; store.saveProviders(next) }
+  const request = { providerId: provider.id }
+  return { store, request, publish, tool: modelCalibrationTool(request, undefined, publish),
+    reopen: () => new SettingsStore(root), writes: () => writes }
+}
+
+test('the tool inspects then durably updates one provider by reference without emitting its secrets', async t => {
+  const { store, tool, writes } = providerToolFixture(t)
+  const before = store.getProviders()
+  const preview = await tool.handler({ action: 'inspect', scope: 'enabled', field: 'context' })
+  assert.equal(preview.status, 'preview')
+  assert.equal(writes(), 0)
+  assert.doesNotMatch(JSON.stringify(preview), /other-fixture-key|secret|proxy\.example/)
+  const providerRef = preview.reports.find(report => !report.current).providerRef
+  const reordered = { ...before, providers: [...before.providers].reverse() }
+  store.saveProviders(reordered)
+  const args = {
+    action: 'update', scope: 'enabled', providerRef, model: 'chat',
+    updates: { activeModel: 'second', apiProtocol: 'openai-responses', enableThinking: true,
+      temperature: 0, contextWindow: 65536, reasoningEffort: 'medium' }
+  }
+  const updated = await tool.handler(args)
+  assert.deepEqual(updated, { status: 'complete', changes: 6,
+    updated: ['activeModel', 'apiProtocol', 'enableThinking', 'temperature', 'contextWindow', 'reasoningEffort'] })
+  const after = store.getProviders()
+  assert.deepEqual(after.providers.find(row => row.id === provider.id), before.providers[0])
+  const other = after.providers.find(row => row.id === 'other')
+  assert.equal(other.activeModel, 'second')
+  assert.equal(other.apiKey, before.providers[1].apiKey)
+  assert.equal(other.baseUrl, before.providers[1].baseUrl)
+  assert.equal(other.apiProtocol, 'openai-responses')
+  assert.equal(other.enableThinking, true)
+  assert.equal(other.temperature, 0)
+  assert.equal(other.modelContextWindows.chat, 65536, 'explicit context stays exact when changing protocol')
+  assert.equal(other.modelCapabilities.chat.reasoningEffort, 'medium')
+  assert.deepEqual(other.modelCalibrations?.chat, { manualContextWindow: 65536 })
+  assert.equal((await tool.handler(args)).status, 'no_changes')
+  assert.equal(writes(), 1)
+})
+
+test('private model references target the exact model without disclosing it and keep a manual 100000-token limit', async t => {
+  const { store, tool, reopen, writes } = providerToolFixture(t)
+  const privateModel = 'ep-private-deployment-123456'
+  const existing = store.getProviders()
+  const providers = existing.providers.map(row => ({ ...row, models: [...row.models, privateModel],
+    modelCapabilities: { ...row.modelCapabilities, [privateModel]: { languageModel: true } } }))
+  providers[0].modelCalibrations = { [privateModel]: { pricing, pricingSource: 'catalog' } }
+  store.saveProviders({ ...existing, providers })
+  const inspect = { action: 'inspect', scope: 'enabled', field: 'context' }
+  const report = await tool.handler(inspect)
+  assert.doesNotMatch(JSON.stringify(report), new RegExp(privateModel))
+  const current = report.reports.find(row => row.current)
+  const other = report.reports.find(row => !row.current)
+  const { modelRef } = current.models.find(row => row.model.startsWith('private-model-'))
+  assert.match(modelRef, /^[a-f0-9]{24}$/)
+  assert.notEqual(other.models.find(row => row.model.startsWith('private-model-')).modelRef, modelRef)
+  const saved = store.getProviders()
+  store.saveProviders({ ...saved, providers: saved.providers.reverse() })
+  const reordered = await tool.handler(inspect)
+  assert.equal(reordered.reports.find(row => row.current).models.find(row => row.model.startsWith('private-model-')).modelRef, modelRef)
+
+  const update = { action: 'update', scope: 'current', modelRef,
+    updates: { activeModelRef: modelRef, apiProtocol: 'openai-responses', contextWindow: 100000 } }
+  assert.equal((await tool.handler({ ...update, scope: 'enabled', providerRef: other.providerRef })).status, 'target_not_found')
+  assert.equal((await tool.handler({ ...update, model: 'chat' })).status, 'invalid_arguments')
+  const result = await tool.handler(update)
+  assert.deepEqual(result, { status: 'complete', changes: 3, updated: ['activeModel', 'apiProtocol', 'contextWindow'] })
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(privateModel))
+  const reloaded = reopen().getProviders().providers.find(row => row.id === provider.id)
+  assert.equal(reloaded.activeModel, privateModel)
+  assert.equal(reloaded.apiProtocol, 'openai-responses')
+  assert.equal(reloaded.modelContextWindows[privateModel], 100000)
+  assert.deepEqual(reloaded.modelCalibrations[privateModel], { manualContextWindow: 100000 })
+  assert.deepEqual(suggestProviderCalibration(reloaded, costs, { data: [{ id: privateModel, context_length: 65536 }] }), [])
+  assert.equal(learnContextLimit(reloaded, privateModel, 65536), false)
+  assert.equal((await tool.handler(update)).status, 'no_changes')
+  assert.equal(writes(), 1)
+})
+
+test('the tool rejects unsafe, invalid, unavailable and cancelled updates without writing', async t => {
+  const { tool, writes, request, publish } = providerToolFixture(t)
+  const command = { action: 'update', scope: 'current', updates: { temperature: 0.7 } }
+  for (const [input, status] of [
+    [{ ...command, updates: { apiKey: 'should-not-echo', temperature: 0.7 } }, 'unsupported_fields'],
+    [{ ...command, updates: { baseUrl: 'https://example.test' } }, 'unsupported_fields'],
+    [{ ...command, updates: { temperature: 3 } }, 'invalid_arguments'],
+    [{ ...command, updates: { contextWindow: 0x1_0000_0000 }, model: 'chat' }, 'invalid_arguments'],
+    [{ ...command, updates: { activeModel: 'unknown-model' } }, 'target_not_found'],
+    [{ ...command, scope: 'enabled', providerRef: '0'.repeat(24) }, 'target_not_found']
+  ]) {
+    const result = await tool.handler(input)
+    assert.equal(result.status, status)
+    assert.doesNotMatch(JSON.stringify(result), /should-not-echo|example\.test/)
+  }
+  assert.equal((await modelCalibrationTool(request, undefined, publish, false).handler(command)).status, 'unavailable')
+  assert.equal((await modelCalibrationTool(request, AbortSignal.abort(), publish).handler(command)).status, 'cancelled')
+  assert.equal((await modelCalibrationTool(request, undefined, async () => { throw new Error('secret') }).handler(command)).status, 'save_failed')
+  assert.equal(writes(), 0)
 })

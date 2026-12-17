@@ -64,7 +64,8 @@ export function suggestProviderCalibration (provider: AIProvider, costs: CostSet
     // The store materializes its 100k default even for unconfigured models.
     // After calibration, a different current value means the user changed it.
     const current = provider.modelContextWindows?.[model]
-    const automatic = !current || current < 0 || current === (previous?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW)
+    const automatic = previous?.manualContextWindow === undefined &&
+      (!current || current < 0 || current === (previous?.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW))
     const contextWindow = facts?.contextWindow ?? builtin?.contextWindow
     const contextSource = facts?.contextWindow ? 'catalog' : 'builtin'
     if (automatic && contextWindow && previous?.contextSource !== 'rejection' &&

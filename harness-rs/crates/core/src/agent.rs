@@ -8055,6 +8055,7 @@ fn effective_tool_policy(
     hub: &Hub,
     tool: Option<&Arc<dyn worldbase_tools::Tool>>,
     name: &str,
+    input: &serde_json::Value,
 ) -> String {
     if let Some((app, capability, _)) = hub.application_registry.find_capability(name) {
         let grants = hub
@@ -8069,7 +8070,7 @@ fn effective_tool_policy(
         )
         .to_string();
     }
-    worldbase_policy_for(hub.store.as_ref(), tool, name)
+    worldbase_policy_for(hub.store.as_ref(), tool, name, input)
 }
 
 fn write_call_requires_interactive_permission(
@@ -8085,7 +8086,7 @@ fn write_call_requires_interactive_permission(
         return true;
     }
     let tool = tools.iter().find(|tool| tool.name() == call.name);
-    let policy = effective_tool_policy(hub, tool, &call.name);
+    let policy = effective_tool_policy(hub, tool, &call.name, &call.input);
     !matches!(policy.as_str(), "allow" | "deny")
 }
 
@@ -8726,7 +8727,7 @@ async fn execute_tool_for_run(
             "当前处于规划模式，不允许执行写入操作 ({name})。请先退出规划模式。"
         ))
     } else {
-        let policy = effective_tool_policy(hub, tool, &name);
+        let policy = effective_tool_policy(hub, tool, &name, &input);
         let approved_root = crate::permissions::approved_root_for_tool(services, &name, &input);
         let risk = tool.and_then(|tool| tool.risk());
         let allowed = crate::permissions::check_with_risk(
@@ -10825,6 +10826,7 @@ fn worldbase_policy_for(
     store: &worldbase_memory::Store,
     tool: Option<&Arc<dyn worldbase_tools::Tool>>,
     name: &str,
+    input: &serde_json::Value,
 ) -> String {
     // settings.permissions = { tool_name: allow|ask|deny }
     if let Ok(Some(policy)) = store.get_setting("permissions") {
@@ -10832,8 +10834,11 @@ fn worldbase_policy_for(
             return v.to_string();
         }
     }
-    tool.map(|tool| tool.permission().to_string())
-        .unwrap_or_else(|| "allow".into())
+    let fallback = tool.map(|tool| tool.permission()).unwrap_or("allow");
+    if name == "calibrate_models" && input["action"] == "update" && fallback == "allow" {
+        return "ask".into();
+    }
+    fallback.into()
 }
 
 async fn publish(hub: &Hub, channel: &StreamChannel, stream_id: &str, kind: EventKind) {

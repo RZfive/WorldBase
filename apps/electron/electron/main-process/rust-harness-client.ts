@@ -1668,6 +1668,7 @@ export class RustHarnessClient {
       const apiProtocol = provider.apiProtocol || provider.detectedApiProtocol || 'openai-chat'
       const models = (provider.models || []).map(model => {
         const facts = provider.modelCalibrations?.[model]
+        const contextWindow = facts?.contextWindow ?? provider.modelContextWindows?.[model] ?? 0
         const pricing = Object.hasOwn(this.modelPricing, model)
           ? this.modelPricing[model]
           : facts?.pricing ?? resolveModelPricing(model, this.modelPricing)
@@ -1676,7 +1677,8 @@ export class RustHarnessClient {
           contextWindowK: facts?.contextWindow
             ? Math.max(1, Math.floor(facts.contextWindow / 1000))
             : Math.ceil((provider.modelContextWindows?.[model] || 0) / 1000),
-          ...(facts?.contextWindow ? { contextWindowTokens: facts.contextWindow } : {}),
+          ...(Number.isInteger(contextWindow) && contextWindow > 0 && contextWindow <= 0xffff_ffff
+            ? { contextWindowTokens: contextWindow } : {}),
           inputPrice: pricing?.inputPerMillion ?? 0,
           outputPrice: pricing?.outputPerMillion ?? 0,
           cacheReadPrice: pricing?.cacheReadPerMillion ?? 0,

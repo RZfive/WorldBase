@@ -1049,11 +1049,16 @@ export class SettingsStore {
       if (!before || (before.baseUrl === provider.baseUrl && before.apiKey === provider.apiKey &&
         (before.apiProtocol || before.detectedApiProtocol) === (provider.apiProtocol || provider.detectedApiProtocol))) continue
       for (const [model, facts] of Object.entries(before.modelCalibrations || {})) {
-        if (facts.contextWindow && provider.modelContextWindows?.[model] === facts.contextWindow) {
+        if (facts.contextWindow && provider.modelContextWindows?.[model] === facts.contextWindow &&
+          provider.modelCalibrations?.[model]?.contextWindow === facts.contextWindow) {
           provider.modelContextWindows[model] = DEFAULT_MODEL_CONTEXT_WINDOW
         }
       }
-      delete provider.modelCalibrations
+      const manualContexts = Object.entries(provider.modelCalibrations || {})
+        .filter(([, facts]) => facts.manualContextWindow !== undefined)
+        .map(([model, facts]) => [model, { manualContextWindow: facts.manualContextWindow }])
+      if (manualContexts.length) provider.modelCalibrations = Object.fromEntries(manualContexts)
+      else delete provider.modelCalibrations
     }
     // Commit the catalog and the legacy view of its active provider together.
     const active = normalized.providers.find(p => p.id === normalized.activeProviderId)

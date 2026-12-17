@@ -14,7 +14,7 @@ import { SettingsStore } from '../src/main/settings/settings-store.ts'
 import { mainState } from '../electron/main-process/state.ts'
 import { modelCalibrationTool } from '../electron/main-process/ai/model-calibration.ts'
 
-test('a working chat repairs a second provider and a restarted Rust server reuses accepted parameters', {
+test('configuration updates respect strict, review and auto approval across Rust server restarts', {
   skip: !process.env.WORLDBASE_RUST_HARNESS, timeout: 45_000
 }, async t => {
   const env = process.env
@@ -23,7 +23,17 @@ test('a working chat repairs a second provider and a restarted Rust server reuse
   const received = []
   const catalogRequests = []
   const errors = []
+  const approvals = []
+  const writes = []
   let phase = 0
+  const update = contextWindow => ['calibrate_models', {
+    action: 'update', scope: 'current', model: 'fixture-chat', updates: { contextWindow }
+  }]
+  const finish = ['finish_task', { task_summary: 'Checked', final_response: 'All set', status: 'completed' }]
+  const steps = [
+    ['calibrate_models', { action: 'repair', scope: 'enabled', field: 'all' }],
+    update(144444), update(123456), finish, update(234567), finish, update(345678), finish
+  ]
   const server = http.createServer(async (req, res) => {
     try {
       if (req.url.endsWith('/models')) {
@@ -49,10 +59,8 @@ test('a working chat repairs a second provider and a restarted Rust server reuse
       if (!body.tools) {
         chunk({ role: 'assistant', content: 'Checkpoint' }, 'stop')
       } else {
-        const name = phase++ === 0 ? 'calibrate_models' : 'finish_task'
+        const [name, args] = steps[phase++]
         assert.ok(body.tools.some(tool => tool.function.name === name), 'missing ' + name)
-        const args = name === 'calibrate_models' ? { action: 'repair', scope: 'enabled', field: 'all' }
-          : { task_summary: 'Checked', final_response: 'All set', status: 'completed' }
         chunk({ role: 'assistant', tool_calls: [{
           index: 0, id: 'fixture-' + phase, type: 'function', function: { name, arguments: JSON.stringify(args) }
         }] })
@@ -84,28 +92,44 @@ test('a working chat repairs a second provider and a restarted Rust server reuse
   }))
   store.saveProviders({ activeProviderId: 'first', enabledProviderIds: ['first', 'second'], providers })
   const dataDir = path.join(root, 'harness')
-  for (let run = 0; run < 2; run++) {
+  for (const [authMode, limit] of [['strict', 123456], ['auto', 234567], ['review', 345678]]) {
     client = mainState.rustHarness = new RustHarnessClient({ workspace: root, dataDir,
-      getProviders: () => store.getProviders(), onEvent () {}, onPermissionRequest: () => false })
+      getProviders: () => store.getProviders(), onEvent () {}, onPermissionRequest: request => {
+        approvals.push({ tool: request.toolName, before: store.getProviders().providers[0].modelContextWindows['fixture-chat'],
+          reviewStatus: request.reviewStatus })
+        return approvals.length > 1
+      } })
     const engine = new RustHarnessEngine({ client, services: {} })
     const config = { providerId: 'first', model: 'fixture-chat', temperature: 0.2 }
     const tool = modelCalibrationTool(config, undefined, async next => {
       store.saveProviders(next)
+      writes.push(next.providers[0].modelContextWindows['fixture-chat'])
       await client.syncProviders()
     })
-    const reply = await engine.chat([{ role: 'user', content: 'Check my model settings' }], {
-      providerConfig: config, customTools: [tool], authMode: 'strict', allowedToolNames: ['finish_task', 'calibrate_models'],
+    const prompt = `Check my model settings and set the current context limit to ${limit}.`
+    const conversationId = `provider-settings-${authMode}`
+    const reply = await engine.chat([{ role: 'user', content: prompt }], {
+      providerConfig: config, customTools: [tool], authMode, approvalIntent: prompt, conversationId, hostConversationId: conversationId,
+      allowedToolNames: ['finish_task', 'calibrate_models'],
       abortSignal: AbortSignal.timeout(15000)
     })
     assert.deepEqual(errors, [])
     assert.match(JSON.stringify(reply.content), /All set/)
+    const synced = await client.callRunning('provider.list', {})
+    assert.equal(synced.providers.providers.find(provider => provider.id === 'first').models[0].contextWindowTokens, limit)
     client.dispose()
   }
   assert.deepEqual(catalogRequests.sort(), ['/first/models', '/second/models'])
   const saved = new SettingsStore(root).getProviders()
   assert.deepEqual(saved.providers.map(row => row.modelCalibrations['fixture-chat'].pricing.inputPerMillion), [1, 2])
-  assert.deepEqual(saved.providers.map(row => row.modelContextWindows['fixture-chat']), [128000, 65536])
-  assert.deepEqual(received.map(body => Object.hasOwn(body, 'temperature')), [true, false, false, false])
+  assert.deepEqual(saved.providers.map(row => row.modelContextWindows['fixture-chat']), [345678, 65536])
+  assert.deepEqual(approvals, [
+    { tool: 'calibrate_models', before: 128000, reviewStatus: undefined },
+    { tool: 'calibrate_models', before: 128000, reviewStatus: undefined },
+    { tool: 'calibrate_models', before: 234567, reviewStatus: 'manual' }
+  ])
+  assert.deepEqual(writes, [128000, 123456, 234567, 345678], 'denial never reaches the write handler')
+  assert.deepEqual(received.map(body => Object.hasOwn(body, 'temperature')), [true, ...Array(8).fill(false)])
   assert.doesNotMatch(JSON.stringify(received), /fixture-key-/)
   assert.doesNotMatch(fs.readFileSync(path.join(dataDir, 'language-compatibility.json'), 'utf8'), /fixture-key|Check my model settings/)
 })

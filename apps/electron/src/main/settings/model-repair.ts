@@ -68,6 +68,7 @@ function setContext (provider: AIProvider, model: string, tokens: number, source
 // the limit. A tool error, transcript or generated message is not evidence.
 export function learnContextLimit (provider: AIProvider, model: string, tokens: number) {
   if (!languageModels(provider).includes(model) || Object.hasOwn(Object.prototype, model) || model === 'prototype') return false
+  if (provider.modelCalibrations?.[model]?.manualContextWindow !== undefined) return false
   if (!Number.isSafeInteger(tokens) || tokens < 1024 || tokens > 10_000_000 ||
     tokens >= (provider.modelContextWindows?.[model] || 100000)) return false
   setContext(provider, model, tokens, 'rejection')
@@ -84,7 +85,7 @@ export function modelReport (provider: AIProvider, model: string, costs: CostSet
     uses: [...(isLanguageModel(model, caps) ? ['languageModel'] : []),
       ...GENERATION_CAPABILITIES.filter(field => hasGenerationCapability(model, field, caps))],
     contextWindow: provider.modelContextWindows?.[model],
-    contextSource: facts?.contextSource ?? 'manual_or_default',
+    contextSource: facts?.manualContextWindow !== undefined ? 'manual' : facts?.contextSource ?? 'manual_or_default',
     pricingSource: manual ? 'manual' : facts?.pricingSource ?? 'unknown',
     ...(price ? { usdPerMillion: { input: price.inputPerMillion, output: price.outputPerMillion, cacheRead: price.cacheReadPerMillion } } : {}),
     reasoningLevels: caps?.reasoningEfforts?.filter(level => /^(?:none|minimal|low|medium|high|xhigh|max|ultra)$/.test(level))
