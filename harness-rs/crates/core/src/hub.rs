@@ -22,7 +22,7 @@ static TOOL_RESULT_CLEANUP_ONCE: std::sync::Once = std::sync::Once::new();
 /// an arbitrary managed project.
 const SCAFFOLD_APPLICATION_TAG: &str = "worldbase.scaffold";
 
-/// Only root chat streams accept user corrections. Enqueue and normal
+/// Direct chat streams and their active children accept corrections. Enqueue and normal
 /// completion share a lock so a last-moment correction cannot be acknowledged
 /// just as the agent decides to finish.
 #[derive(Default)]
@@ -174,6 +174,8 @@ pub struct Hub {
     pub streams: std::sync::Mutex<HashMap<String, Arc<StreamChannel>>>,
     /// stream_id → 运行句柄。
     pub runs: std::sync::Mutex<HashMap<String, RunHandle>>,
+    /// Shared for the entire lifetime of queued and active children.
+    pub(crate) subagent_controls: std::sync::Mutex<HashMap<String, crate::subagents::ChildControl>>,
     /// request_id → 权限应答 sender。
     pub pending_permissions: std::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
     /// group 会话（内存态；黑板/轮次见 group crate）。
@@ -310,6 +312,7 @@ impl Hub {
             tools,
             streams: std::sync::Mutex::new(HashMap::new()),
             runs: std::sync::Mutex::new(HashMap::new()),
+            subagent_controls: std::sync::Mutex::new(HashMap::new()),
             pending_permissions: std::sync::Mutex::new(HashMap::new()),
             group_sessions: std::sync::Mutex::new(HashMap::new()),
             lan_discovery,
@@ -484,6 +487,11 @@ impl Hub {
         timeout: std::time::Duration,
     ) -> anyhow::Result<serde_json::Value> {
         use worldbase_protocol::event::EventKind;
+        if matches!(kind, "ask_user" | "sudo_password")
+            && crate::subagents::ChildControl::return_user_request(self, stream_id, kind)
+        {
+            anyhow::bail!("Only the main agent can request a user decision");
+        }
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending_host_requests
@@ -509,7 +517,15 @@ impl Hub {
 
         let result = tokio::time::timeout(timeout, rx).await;
         match result {
-            Ok(Ok(value)) => Ok(value),
+            Ok(Ok(value)) => {
+                if kind == "tool.execute" && value["handoff"] == true && value["error"].is_string()
+                {
+                    if let Some(child) = crate::subagents::ChildControl::lookup(self, stream_id) {
+                        child.hand_back(payload["name"].as_str().unwrap_or(kind));
+                    }
+                }
+                Ok(value)
+            }
             _ => anyhow::bail!("host request timeout or cancelled: {kind}"),
         }
     }

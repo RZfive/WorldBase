@@ -51,7 +51,6 @@ export const settingsGroups = [
   {
     key: 'system', icon: 'wrench',
     pages: [
-      { id: 'about', label: 'settings.nav.about', icon: 'info', terms: '关于 检查更新 版本 下载 升级 开源 about updates version download github' },
       { id: 'logs', label: 'settings.nav.logs', icon: 'document', terms: '日志中心 调试 报错 错误 请求 工具调用 ai logs debugging errors requests' },
       { id: 'processes', label: 'settings.nav.processes', icon: 'laptop', terms: '进程管理 内存 端口 停止 后台 cpu process memory port' },
       { id: 'database', label: 'settings.nav.database', icon: 'database', terms: '数据设置 数据库总览 项目 表结构 database sqlite table schema' }
@@ -59,13 +58,14 @@ export const settingsGroups = [
   }
 ] as const satisfies ReadonlyArray<{ key: string; icon: UiIconName; pages: readonly SettingPage[] }>
 
-const generalSections = [
+export const generalSections = [
   { id: 'appearance', icon: 'palette', terms: '外观 显示设置 换主题 颜色 浅色 深色模式 暗色模式 夜间模式 亮色 护眼 appearance theme dark light mode' },
   { id: 'font', icon: 'pencil', terms: '聊天字体 换字体 字号 字太小 字太大 字体大小 font size text' },
   { id: 'language', icon: 'globe', terms: '语言 中文 英文 英语 language english chinese locale' },
   { id: 'privacy', icon: 'shield', terms: '隐私保护 敏感信息 自动脱敏 脱敏开关 脱敏模式 脱敏字段 数据脱敏 最近脱敏 脱敏记录 脱敏历史 privacy recent redactions automatic masking sensitive data pii' },
-  { id: 'execution', icon: 'bell', terms: '执行 通知 权限 任务完成提醒 授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
-  { id: 'transfer', icon: 'arrow-up-from-line', terms: '配置迁移 导入配置 导出配置 加密 备份 transfer import export backup' }
+  { id: 'execution', icon: 'bell', terms: '任务 执行 通知与权限 通知 权限 任务完成提醒 子智能体 子任务 协作 分派 并行上限 并发上限 subagents sub-agent delegate parallel concurrency 授权 电脑操作 电脑使用 操作电脑 录屏 屏幕录制 辅助功能 notifications permissions computer use screen recording accessibility' },
+  { id: 'transfer', icon: 'arrow-up-from-line', terms: '配置迁移 导入配置 导出配置 加密 备份 transfer import export backup' },
+  { id: 'about', icon: 'info', terms: '关于与更新 关于和更新 检查更新 版本 下载 升级 开源 更新内容 about & updates check for updates version download github release notes' }
 ] as const
 
 export type GeneralSectionId = typeof generalSections[number]['id']
@@ -80,6 +80,12 @@ export const expandableGroups = settingsGroups.filter(group => group.key !== 'co
 
 export function isSettingsCategory (id: string): id is CategoryId {
   return settingsPages.some(page => page.id === id)
+}
+
+export function settingsDestination (id: string): SettingsDestination | undefined {
+  // Keep bookmarks and window requests from before About moved into General.
+  if (id === 'about' || id === 'general-about') return { id: 'general', section: 'about' }
+  if (isSettingsCategory(id)) return { id }
 }
 
 interface SearchResult extends SettingsDestination {

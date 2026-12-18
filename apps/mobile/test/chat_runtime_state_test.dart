@@ -18,6 +18,77 @@ EventFrame _frame(
 }
 
 void main() {
+  test('subtasks follow their own call, ignore stale frames and settle on disconnect', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final chat = container.read(chatProvider.notifier);
+    chat.restoreConversationForTesting('a', [
+      UiMessage(id: 'pending', role: 'assistant', streaming: true),
+    ], select: true);
+    chat.startConversationRunForTesting('a', 's');
+    void emit(int i, String kind, Map<String, dynamic> data) =>
+        chat.handleFrameForTesting(_frame('s', i, kind, data));
+    for (final (index, call) in ['a', 'b'].indexed) {
+      emit(index, 'tool_call', {'callId': call, 'name': 'spawn_subagents'});
+    }
+    void update(
+      int seq,
+      String id,
+      String status, {
+      String? parent,
+      String call = 'a',
+    }) {
+      emit(seq, 'subagent_update', {
+        'callId': call,
+        'task': {
+          'taskId': id,
+          'index': 0,
+          'description': id,
+          'status': status,
+          'parentTaskId': parent,
+          'result': '结果',
+        },
+      });
+    }
+
+    List<SubagentTask> tasks(int index) =>
+        container.read(chatProvider)[index].subagents!.ordered;
+    update(2, 'inner', 'running', parent: 'main');
+    update(4, 'main', 'reviewing');
+    update(3, 'main', 'queued');
+    expect(tasks(0).map((t) => t.id), ['main', 'inner']);
+    expect(tasks(0).first.status, SubagentStatus.reviewing);
+    update(5, 'other', 'running', call: 'b');
+    update(6, 'main', 'handoff');
+    update(7, 'main', 'running');
+    update(8, 'inner', 'running', parent: 'main');
+    emit(9, 'tool_result', {
+      'callId': 'a',
+      'name': 'spawn_subagents',
+      'content': '{"results":[{"description":"main","status":"handoff"}]}',
+    });
+    update(10, 'late', 'running');
+    expect(tasks(0).map((t) => t.status), [
+      SubagentStatus.handoff,
+      SubagentStatus.cancelled,
+    ]);
+    expect(tasks(0).first.output, '结果');
+    expect(tasks(1).single.status, SubagentStatus.running);
+    emit(11, 'done', {});
+    expect(tasks(1).single.status, SubagentStatus.cancelled);
+  });
+
+  test('older tool receipts restore public results without live snapshots', () {
+    final batch = SubagentBatch()
+      ..finish(
+        '{"results":[{"description":"甲","status":"completed","result":"已校对"},'
+        '{"description":"乙","status":"failed","error":"缺少文件"}]}',
+      );
+    expect(batch.ordered.map((t) => t.output), ['已校对', '缺少文件']);
+    expect(batch.ordered.last.status, SubagentStatus.failed);
+    expect(batch.update({'index': 'bad'}, 4), isFalse);
+  });
+
   test(
     'tool receipts update in call order, preserve the full output and stop on disconnect',
     () {

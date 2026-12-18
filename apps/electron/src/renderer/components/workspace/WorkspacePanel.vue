@@ -4,7 +4,8 @@ import ChatHeaderBackdrop from '../chat/layout/ChatHeaderBackdrop.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
 import { providePageInteraction } from '../ui/page-interaction'
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, useId, watch } from 'vue'
+import { subagentWorkspaceKey } from './subagent-workspace'
 import { useI18n } from 'vue-i18n'
 import './tab-registry-entries'
 import LocalFileOverview from './tabs/LocalFileOverview.vue'
@@ -51,6 +52,8 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const taskWorkspace = inject(subagentWorkspaceKey, null)
+const taskProgress = computed(() => taskWorkspace?.summary.value)
 const interactive = providePageInteraction(() => props.visible)
 provide(workspaceBrowserSurfacesKey, props.browserSurfaces ?? workspaceBrowserSurfaces)
 
@@ -186,13 +189,16 @@ function getTabLabel (tab: WorkspaceTabInstance): string {
 const tabStatuses = computed(() => {
   const statuses = new Map<string, 'waiting' | 'running'>()
   for (const tab of props.tabs) {
-    const status = getTabDefinition(tab)?.getStatus?.(tab.id)
+    const status = tab.kind === 'subagents' && taskProgress.value?.active
+      ? 'running' : getTabDefinition(tab)?.getStatus?.(tab.id)
     if (status) statuses.set(tab.id, status)
   }
   return statuses
 })
 
 function getTabDetail (tab: WorkspaceTabInstance): string {
+  const progress = tab.kind === 'subagents' && taskProgress.value
+  if (progress) return t('chatUi.subagents.headline.' + progress.status, progress.count[progress.status])
   const status = tabStatuses.value.get(tab.id)
   if (status) return t(status === 'waiting' ? 'chatUi.authReviewManual' : 'chatUi.runningShort')
   if (tab.kind === 'side-chat') return getTabLabel(tab)
@@ -536,6 +542,11 @@ function updateTabsScrollState (): void {
   if (!el) return
   tabsCanScrollLeft.value = el.scrollLeft > 1
   tabsCanScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+  if (taskWorkspace && !props.isolated) {
+    const tab = el.querySelector<HTMLElement>('[data-kind=subagents]')?.getBoundingClientRect()
+    const strip = el.getBoundingClientRect()
+    taskWorkspace.tabInView.value = !!tab && tab.width > 0 && tab.left >= strip.left - 1 && tab.right <= strip.right + 1
+  }
 }
 
 /** Mask vars drive the edge fade; a 0px stop renders as a hard (invisible) edge. */
@@ -559,6 +570,7 @@ function bindTabsScrollObserver (): void {
 }
 
 function unbindTabsScrollObserver (): void {
+  if (taskWorkspace && !props.isolated) taskWorkspace.tabInView.value = false
   tabsScrollObserver?.disconnect()
   tabsScrollObserver = null
 }
@@ -633,6 +645,7 @@ watch(
           <div
             v-for="(tab, index) in tabs"
             :key="tab.id"
+            :data-kind="tab.kind"
             :class="['workspace-tab', { active: tab.id === activeTabId }]"
             role="presentation"
             :title="getTabDetail(tab) === getTabLabel(tab) ? getTabLabel(tab) : getTabLabel(tab) + '\n' + getTabDetail(tab)"
@@ -648,7 +661,11 @@ watch(
             >
               <svg class="workspace-tab-icon" viewBox="0 0 24 24" aria-hidden="true" v-html="getTabDefinition(tab)?.icon || ''"></svg>
               <span class="workspace-tab-label">{{ getTabLabel(tab) }}</span>
-              <span v-if="tabStatuses.has(tab.id)" class="workspace-status" :class="tabStatuses.get(tab.id)"><span class="sr-only">{{ getTabDetail(tab) }}</span></span>
+              <span v-if="tab.kind === 'subagents' && tab.id !== activeTabId && taskProgress?.active" class="workspace-task-count">
+                <span aria-hidden="true">{{ taskProgress.count.completed }}/{{ taskProgress.total }}</span>
+                <span class="sr-only">{{ getTabDetail(tab) }} · {{ t('chatUi.subagents.progress', { done: taskProgress.count.completed, total: taskProgress.total }) }}</span>
+              </span>
+              <span v-else-if="tabStatuses.has(tab.id)" class="workspace-status" :class="tabStatuses.get(tab.id)"><span class="sr-only">{{ getTabDetail(tab) }}</span></span>
               <span v-if="isWorkspaceTabDirty(tab.id)" class="workspace-unsaved" :title="t('chatUi.sidebarWorkUnsaved')"><span class="sr-only">{{ t('chatUi.sidebarWorkUnsaved') }}</span></span>
             </UiButton>
             <UiButton variant="ghost" size="icon-xs"
@@ -769,7 +786,7 @@ watch(
       </header>
 
       <div class="workspace-panel-content" role="tabpanel" :aria-label="activeTab && getTabLabel(activeTab) || undefined">
-        <KeepAlive :max="isolated ? 1 : undefined" exclude="SideChatTab">
+        <KeepAlive :max="isolated ? 1 : undefined" exclude="SideChatTab,SubagentsTab">
           <component
             :is="activeTabComponent"
             v-if="visible && activeTab && activeTabComponent"
@@ -1000,6 +1017,13 @@ watch(
   @apply text-muted-foreground cursor-pointer;
   user-select: none;
   transition: background-color 130ms ease, color 130ms ease;
+}
+
+.workspace-tab[data-kind=subagents] { max-width: min(100%, 172px); }
+.workspace-task-count {
+  color: var(--ui-accent-ink);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
 }
 
 .workspace-tab .workspace-tab-trigger {

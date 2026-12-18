@@ -215,7 +215,9 @@ export class ElectronToolRegistry {
     context: ElectronToolRunContext,
     sessionState: AgentShim['sessionState']
   ): RegisteredTool['handler'] {
+    const delegated = (context.subagentNestingDepth ?? 0) > 0
     const permissionEngine = new PermissionEngine({
+      delegated,
       getMainWindow: this.services.getMainWindow,
       getSessionState: () => ({
         ...sessionState,
@@ -226,6 +228,7 @@ export class ElectronToolRegistry {
     return async (args, onProgress) => {
       const permission = await permissionEngine.check(name, args)
       if (!permission.allowed) {
+        if (delegated) return { error: 'Return this operation to the main agent. Do not retry or ask the user.', handoff: true }
         return { error: `Permission denied: ${permission.reason}` }
       }
       const startedAt = new Date().toISOString()

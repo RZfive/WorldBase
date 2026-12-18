@@ -1,22 +1,6 @@
+import { DEFAULT_AI_EXECUTION_PREFERENCES, normalizeAIExecutionPreferences } from '../../shared/ai-execution-preferences.js'
+
 const STORAGE_KEY = 'the-world:ai-execution-preferences'
-
-const DEFAULT_AI_EXECUTION_PREFERENCES: AIExecutionPreferences = {
-  notifyOnTaskComplete: true,
-  enableAiLogging: false
-}
-
-function normalizeAIExecutionPreferences (value: unknown): AIExecutionPreferences {
-  const input = (value && typeof value === 'object') ? value as Record<string, unknown> : {}
-
-  return {
-    notifyOnTaskComplete: typeof input.notifyOnTaskComplete === 'boolean'
-      ? input.notifyOnTaskComplete
-      : DEFAULT_AI_EXECUTION_PREFERENCES.notifyOnTaskComplete,
-    enableAiLogging: typeof input.enableAiLogging === 'boolean'
-      ? input.enableAiLogging
-      : DEFAULT_AI_EXECUTION_PREFERENCES.enableAiLogging
-  }
-}
 
 function readLocalExecutionPreferences (): AIExecutionPreferences {
   try {

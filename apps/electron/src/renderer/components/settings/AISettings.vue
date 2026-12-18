@@ -8,8 +8,7 @@ import { providePageInteraction } from '../ui/page-interaction'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocalStorage, useResizeObserver } from '@vueuse/core'
 import SettingsNavigation from './SettingsNavigation.vue'
-import { isSettingsCategory, settingsPages, type CategoryId, type GeneralSectionId, type SettingsDestination } from './settings-navigation'
-import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
+import { settingsDestination, settingsPages, type CategoryId, type GeneralSectionId, type SettingsDestination } from './settings-navigation'
 import { appUpdateState } from '../../utils/app-update-state'
 import SkillManager from './SkillManager.vue'
 import PluginManager from './PluginManager.vue'
@@ -80,7 +79,8 @@ function navigate ({ id, section }: SettingsDestination, fromSearch = false) {
 }
 
 watch(() => props.initialCategory, category => {
-  if (category && isSettingsCategory(category)) navigate({ id: category })
+  const target = category && settingsDestination(category)
+  if (target) navigate(target)
 }, { immediate: true })
 
 useResizeObserver(root, ([entry]) => {
@@ -134,8 +134,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
     <SettingsNavigation v-else ref="nav" v-model:expanded="expanded" :compact="false" :current="current" :has-update="updateAvailable" @navigate="navigate" />
 
     <div ref="content" class="cat-content" role="region" tabindex="-1" :aria-label="$t(activePage.label)" :data-page="activeCategoryId">
-      <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection" @section-change="generalSection = $event" />
-      <AboutUpdatesPanel v-else-if="activeCategoryId === 'about'" :active="activeCategoryId === 'about'" @open-web-link="emit('openWebLink', $event)" />
+      <GeneralSettingsPanel v-if="activeCategoryId === 'general'" :section="generalSection"
+        @section-change="generalSection = $event" @open-web-link="emit('openWebLink', $event)" />
       <ProviderPanel
         v-else-if="activeCategoryId === 'providers'"
         ref="providers"

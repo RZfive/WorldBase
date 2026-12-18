@@ -26,21 +26,28 @@ pub struct SubagentTaskRequest {
 pub struct SubagentRunRequest {
     /// Parent stream used by core to route progress and cancellation.
     pub parent_stream_id: String,
+    /// The originating tool call, independent of same-named siblings.
+    pub call_id: String,
+    pub plan_mode_active: bool,
     pub tasks: Vec<SubagentTaskRequest>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubagentTaskStatus {
+    Handoff,
     Completed,
     Failed,
+    Cancelled,
 }
 
 impl SubagentTaskStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Handoff => "handoff",
             Self::Completed => "completed",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 }

@@ -137,6 +137,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
             @click="emit('navigate', item, true)">
             <UiIcon :name="item.icon" />
             <span class="cat-label">{{ item.label }}<small>{{ item.path }}</small></span>
+            <span v-if="item.section === 'about' && hasUpdate" class="cat-update-dot" :title="$t('appShell.updateAvailable')" />
           </UiButton>
         </div>
         <div v-if="!results.length" class="no-results" role="status">
@@ -157,8 +158,6 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
                 {{ $t('settings.navigation.' + group.key) }}
                 <small v-if="!isOpen(group.key)">{{ $t('settings.navigation.preview.' + group.key) }}</small>
               </span>
-              <span v-if="hasUpdate && !isOpen(group.key) && group.key === 'system'"
-                class="cat-update-dot" :title="$t('appShell.updateAvailable')" />
               <UiIcon name="chevron-right" class="group-chevron" />
             </UiButton>
           </h3>
@@ -169,7 +168,7 @@ defineExpose({ focusSearch, revealCurrent, resetSearch, searching })
                 :aria-current="selected(item) ? 'page' : undefined" @click="emit('navigate', item)">
                 <UiIcon :name="item.icon" />
                 <span class="cat-label">{{ $t(item.label) }}</span>
-                <span v-if="item.id === 'about' && hasUpdate" class="cat-update-dot"
+                <span v-if="item.id === 'general' && hasUpdate" class="cat-update-dot"
                   :title="$t('appShell.updateAvailable')" />
               </UiButton>
             </template>

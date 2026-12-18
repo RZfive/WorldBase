@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import { DEFAULT_AI_EXECUTION_PREFERENCES, normalizeAIExecutionPreferences, type AIExecutionPreferences } from '../../shared/ai-execution-preferences.js'
+export { DEFAULT_AI_EXECUTION_PREFERENCES, type AIExecutionPreferences }
 import { normalizeCalibrations, type ModelCalibration } from '../../shared/model-calibration.js'
 import path from 'node:path'
 import { t } from '../i18n/main-i18n.js'
@@ -141,11 +143,6 @@ export type LanguagePreference = 'zh-CN' | 'en-US' | 'system'
 export const DEFAULT_LANGUAGE_PREFERENCE: LanguagePreference = 'system'
 export type { AIExecutionAuthMode } from '../../shared/conversation-metadata.js'
 
-export interface AIExecutionPreferences {
-  notifyOnTaskComplete: boolean
-  enableAiLogging: boolean
-}
-
 /**
  * Chat message font customization. `fontFamily` is empty for the app's default
  * system font stack; otherwise a system font family name returned by the Local
@@ -191,11 +188,6 @@ export interface PortableSettingsConfig {
   webApps: WebAppShortcut[]
   pinnedDockApps: PinnedDockApp[]
   projectLaunchModes: Record<string, 'embed' | 'window'>
-}
-
-export const DEFAULT_AI_EXECUTION_PREFERENCES: AIExecutionPreferences = {
-  notifyOnTaskComplete: true,
-  enableAiLogging: false
 }
 
 export const DEFAULT_CHAT_FONT_PREFERENCES: ChatFontPreferences = {
@@ -468,18 +460,6 @@ function normalizeLanguagePreference (value: unknown): LanguagePreference {
     return value
   }
   return DEFAULT_LANGUAGE_PREFERENCE
-}
-
-function normalizeAIExecutionPreferences (value: unknown): AIExecutionPreferences {
-  const input = (value && typeof value === 'object') ? value as Record<string, unknown> : {}
-  return {
-    notifyOnTaskComplete: typeof input.notifyOnTaskComplete === 'boolean'
-      ? input.notifyOnTaskComplete
-      : DEFAULT_AI_EXECUTION_PREFERENCES.notifyOnTaskComplete,
-    enableAiLogging: typeof input.enableAiLogging === 'boolean'
-      ? input.enableAiLogging
-      : DEFAULT_AI_EXECUTION_PREFERENCES.enableAiLogging
-  }
 }
 
 function clampChatFontSize (value: number): number {

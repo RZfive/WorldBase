@@ -26,8 +26,8 @@ use worldbase_coding::{
 use worldbase_protocol::event::{EventFrame, EventKind, StreamChannel};
 use worldbase_protocol::types::{
     Capabilities, CapabilityAvailability, ChatContentPart, ChatMessage, ChatRunContext,
-    ImageUrl as ProtocolImageUrl, Role, ToolCallRecord, ToolDescriptor, ToolResultRecord,
-    ToolVisibility,
+    ImageUrl as ProtocolImageUrl, Role, SubagentMode, ToolCallRecord, ToolDescriptor,
+    ToolResultRecord, ToolVisibility,
 };
 use worldbase_providers::{
     openai_responses::PersistentReasoningRejected, ChatOptions, ContentBlock, LlmMessage, LlmRole,
@@ -1450,11 +1450,19 @@ fn mcp_tools_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn subagent_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
-    tools.has("spawn_subagents").then(|| {
-        "## Parallel work with subagents\n- Use `spawn_subagents` for independent tasks that materially benefit from parallel work; keep dependent steps sequential.\n- Each task starts without this conversation history, so include a concrete description, complete prompt, relevant paths and constraints, and only visible allowed/denied tool names.\n- Wait for every result, inspect each status and output, then perform the final synthesis yourself. Avoid recursive fan-out."
-            .into()
-    })
+fn subagent_prompt(tools: &PromptToolContext<'_>, context: &ChatRunContext) -> Option<String> {
+    let options = context.subagents.unwrap_or_default();
+    if !tools.has("spawn_subagents") || options.mode == SubagentMode::Off {
+        return None;
+    }
+    let strategy = match options.mode {
+        SubagentMode::Parallel => "The user prefers parallel work. When there are independent parts, split them into concrete assignments and call `spawn_subagents` early in one batch. Handle simple or dependent work directly.",
+        _ => "Use `spawn_subagents` for independent tasks that materially benefit from parallel work. Keep dependent steps sequential.",
+    };
+    Some(format!(
+        "## Parallel work with subagents\n- {strategy} Up to {} subagents may work at a time across the entire tree.\n- Use short, distinct descriptions in the user's language. Each task starts without this conversation history, so include a complete prompt, relevant paths and constraints, and only visible allowed/denied tool names. Assign disjoint write scopes to avoid conflicting edits.\n- Wait for every result, inspect each status and output, then verify and synthesize the results yourself. For a handoff, assess what remains within your own permissions. Only the main agent can request a necessary user decision. Never delegate a blocked operation again. Respect cancelled tasks and do not restart them without a new user request. Avoid recursive fan-out.",
+        options.parallelism()
+    ))
 }
 
 fn runtime_data_api_prompt(tools: &PromptToolContext<'_>) -> Option<String> {
@@ -1721,7 +1729,7 @@ fn static_system_prompt_sections(
         document_tools_prompt(&tools),
         skill_tools_prompt(&tools),
         mcp_tools_prompt(&tools),
-        subagent_prompt(&tools),
+        subagent_prompt(&tools, context),
         runtime_data_api_prompt(&tools),
         ai_application_upgrade_prompt(&tools, context),
         new_project_prompt(&tools, context),
@@ -7720,14 +7728,23 @@ fn start_chat_with_stream_id_and_group_runtime_at_depth(
         root && interactive,
         &capabilities.platform,
     );
-    let steering = if root {
+    let steering = if root || (subagent_nesting_depth > 0 && group_collaboration.is_none()) {
         Arc::new(ChatSteering::open())
     } else {
         Default::default()
     };
     let stream_id = stream_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let channel = hub.register_stream(&stream_id);
-    let abort = CancellationToken::new();
+    let abort = if subagent_nesting_depth > 0 {
+        hub.subagent_controls
+            .lock()
+            .unwrap()
+            .get(&stream_id)
+            .map(|child| child.abort.clone())
+            .unwrap_or_default()
+    } else {
+        CancellationToken::new()
+    };
     // Publish the token before spawning the loop so `chat.send` can return it
     // synchronously. The catalog itself is registered by `run_chat_inner`
     // once the platform/agent policy and discovered MCP tools are known.
@@ -8950,6 +8967,14 @@ async fn execute_tool_for_run(
         Err(anyhow::anyhow!(
             "Skipped because the user updated the request"
         ))
+    } else if name == "ask_user"
+        && crate::subagents::ChildControl::return_user_request(hub, stream_id, &name)
+    {
+        // A model may attempt a parent-only tool even if it is absent from
+        // discovery. Never send its proposed question to a user.
+        Err(anyhow::anyhow!(
+            "Return any missing decision to the main agent."
+        ))
     } else if let Some(error) = tool_input_errors.get(&call_id) {
         Err(anyhow::anyhow!(error.clone()))
     } else if !services.is_tool_allowed_in_plan_mode(&name)
@@ -8988,13 +9013,18 @@ async fn execute_tool_for_run(
                     tokio::select! {
                         biased;
                         _ = abort.cancelled() => Err(anyhow::anyhow!("tool execution aborted: {name}")),
-                        result = tool.execute(input.clone(), services) => result,
+                        result = tool.execute_call(&call_id, input.clone(), services) => result,
                     }
                 }
                 None => Err(anyhow::anyhow!("unknown tool: {name}")),
             }
         } else {
-            Err(anyhow::anyhow!("权限被拒绝：{name}"))
+            if let Some(child) = crate::subagents::ChildControl::lookup(hub, stream_id) {
+                child.hand_back(&name);
+                Err(anyhow::anyhow!("The main agent did not authorize {name}. Stop this operation and report the blocker to the main agent."))
+            } else {
+                Err(anyhow::anyhow!("权限被拒绝：{name}"))
+            }
         }
     };
 
@@ -9115,7 +9145,9 @@ async fn run_chat_inner(
             && (agent_id.is_none() || agent.is_some()),
     );
     apply_persisted_agent_context(&hub, &mut context, agent.as_ref());
-    if subagent_nesting_depth >= MAX_SUBAGENT_NESTING_DEPTH {
+    let subagents_enabled = subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH
+        && context.subagents.unwrap_or_default().mode != SubagentMode::Off;
+    if !subagents_enabled {
         context.denied_tool_names.push("spawn_subagents".into());
         context
             .denied_tool_names
@@ -9373,7 +9405,7 @@ async fn run_chat_inner(
     deferred.restore(&catalog, &context, &full_history, loaded_ledger.as_ref());
     context.inherited_tool_names =
         worldbase_tools::ToolCatalogRuntime::active_tool_names(catalog.as_ref());
-    if subagent_nesting_depth < MAX_SUBAGENT_NESTING_DEPTH {
+    if subagents_enabled {
         services.subagent_runtime = Some(Arc::new(CoreSubagentRuntime::new(
             hub.clone(),
             stream_id.clone(),
@@ -11115,7 +11147,9 @@ async fn publish(hub: &Hub, channel: &StreamChannel, stream_id: &str, kind: Even
 
 fn cleanup(hub: &Hub, stream_id: &str) {
     let run = hub.runs.lock().unwrap().remove(stream_id);
-    if run.is_some_and(|run| run.context.side_chat_history.is_some()) {
+    if run.is_some_and(|run| {
+        run.context.side_chat_history.is_some() || run.subagent_nesting_depth > 0
+    }) {
         hub.remove_stream(stream_id);
     }
     hub.remove_run_catalog(stream_id);

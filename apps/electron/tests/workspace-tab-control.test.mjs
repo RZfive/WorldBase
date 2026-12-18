@@ -19,6 +19,8 @@ import {
   hydrateWorkspaceSnapshot,
   isWorkspaceTabDirty,
   openWorkspaceTabInSnapshot,
+  parkSideChatTabs,
+  restoreSideChatTabs,
   removeWorkspaceTab,
   resetWorkspaceState,
   setWorkspaceAdditionalRoots,
@@ -26,6 +28,8 @@ import {
   workspaceBrowserSurfaces,
   workspaceStore
 } from '../src/renderer/components/workspace/workspace-store.ts'
+import { ref } from 'vue'
+import { provideSubagentWorkspace, subagentReader } from '../src/renderer/components/workspace/subagent-workspace.ts'
 import { openOfficeSession } from '../src/renderer/components/workspace/tabs/office-session.ts'
 import {
   listUserAddableWorkspaceTabDefinitions,
@@ -357,6 +361,59 @@ test('side chats are repeatable, numbered and private to the main chat window', 
   assert.deepEqual(snapshot.tabs, [browserTabA])
   applyWorkspaceState({ tabs: [next, browserTabA], activeTabId: next.id })
   assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
+})
+
+test('subagents stay in an ephemeral workspace tab without taking focus from another tool', async t => {
+  const view = rendererFixture(t)
+  t.after(resetWorkspaceState)
+  const block = builtinDefinitionBlock('subagents')
+  assert.match(block, /singleton:\s*true/)
+  assert.match(block, /userAddable:\s*false/)
+  registerWorkspaceTab({ kind: 'subagents', singleton: true, userAddable: false, titleKey: 'chatUi.subagents.title' })
+  const source = ref([])
+  const drafts = []
+  resetStore([browserTabA])
+  const { state } = view.mount({
+    setup () {
+      return provideSubagentWorkspace(() => source.value, (...args) => drafts.push(args), () => workspaceStore.visible.value)
+    },
+    render: () => null
+  }, {})
+  source.value = [{
+    id: 'side', sessionId: 's', messages: [{ role: 'assistant', toolRuns: [{
+      name: 'spawn_subagents', id: 'start', status: 'running', subagents: [{ taskId: 't', status: 'running', index: 0 }]
+    }] }]
+  }]
+  await flush()
+  assert.equal(state.summary.active, 1)
+  assert.equal(workspaceStore.visible.value, false)
+  assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
+  workspaceStore.visible.value = true
+  await flush()
+  assert.deepEqual(workspaceStore.tabs.value.map(tab => tab.kind), ['browser', 'subagents'])
+  assert.equal(workspaceStore.activeTabId.value, browserTabA.id)
+  const { tab, created } = ensureWorkspaceTab('subagents')
+  assert.equal(created, false)
+  assert.equal(state.entryVisible, true)
+  assert.deepEqual(buildWorkspaceTabSummaries().map(t => t.id), [browserTabA.id])
+  const saved = buildCurrentWorkspaceState()
+  openWorkspaceTabInSnapshot(saved, 'subagents')
+  assert.deepEqual(saved.tabs, [browserTabA])
+  assert.equal(saved.activeTabId, null)
+  subagentReader(tab).query = 'private search'
+  const parked = parkSideChatTabs()
+  applyWorkspaceState({ tabs: [tab, browserTabA], activeTabId: tab.id })
+  assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
+  restoreSideChatTabs(parked)
+  assert.equal(workspaceStore.activeTabId.value, tab.id)
+  assert.equal(subagentReader(workspaceStore.tabs.value[1]).query, 'private search')
+  state.draft('side', 'retry', 'draft')
+  source.value = []
+  await flush()
+  state.draft('side', 'retry', 'late')
+  assert.deepEqual(drafts, [['side', 'retry', 'draft']])
+  assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
+  assert.equal(subagentReader(ensureWorkspaceTab('subagents').tab).query, '')
 })
 
 test('system-managed coding tabs are excluded from the add-tab menu', () => {

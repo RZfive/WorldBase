@@ -9,9 +9,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'chat_attachments.dart';
 import 'harness_client.dart';
 import 'harness_ffi.dart';
+import 'subagent_progress.dart';
 
 export 'harness_client.dart';
 export 'chat_attachments.dart';
+export 'subagent_progress.dart';
 
 export 'harness_client.dart'
     show
@@ -426,6 +428,7 @@ class UiMessage {
     this.toolCallId,
     this.toolPhase,
     this.toolArguments,
+    this.subagents,
     this.isError = false,
     this.streaming = false,
     this.member,
@@ -445,6 +448,7 @@ class UiMessage {
   String? toolCallId;
   ToolPhase? toolPhase;
   String? toolArguments;
+  SubagentBatch? subagents;
   bool isError;
   bool streaming;
   String? member; // 群组成员名
@@ -456,6 +460,7 @@ class UiMessage {
   List<String> imagePrompts;
   List<ChatAttachment> attachments;
   bool get isTool => role == 'tool';
+  bool get isSubagentCall => isTool && toolName == 'spawn_subagents';
   bool get isGroup => role == 'group';
 }
 
@@ -798,15 +803,19 @@ class ChatController extends Notifier<List<UiMessage>> {
       if (callId != null && m.toolCallId != null) return callId == m.toolCallId;
       return m.toolName == receipt.toolName;
     });
+    final call = index < 0 ? null : messages[index];
+    if (receipt.toolName?.isNotEmpty != true) receipt.toolName = call?.toolName;
+    if (receipt.toolName == 'spawn_subagents') {
+      receipt.subagents = (call?.subagents ?? SubagentBatch())
+        ..finish(receipt.text);
+    }
     if (index < 0) {
       final pending = messages.indexWhere((m) => m.id == 'pending');
       messages.insert(pending < 0 ? messages.length : pending, receipt);
       return;
     }
-    final call = messages[index];
-    receipt.toolArguments = call.toolArguments;
-    receipt.toolCallId ??= call.toolCallId;
-    if (receipt.toolName?.isNotEmpty != true) receipt.toolName = call.toolName;
+    receipt.toolArguments = call?.toolArguments;
+    receipt.toolCallId ??= call?.toolCallId;
     messages[index] = receipt;
   }
 
@@ -1119,6 +1128,21 @@ class ChatController extends Notifier<List<UiMessage>> {
           _arguments(frame.data['args']),
           _callId(frame.data),
         );
+      case 'subagent_update':
+        final callId = _callId(frame.data);
+        final messages = _conversationMessages[conversationId];
+        if (callId == null || messages == null) return;
+        final index = messages.lastIndexWhere(
+          (message) =>
+              message.toolName == 'spawn_subagents' &&
+              message.toolCallId == callId &&
+              message.toolPhase == ToolPhase.running,
+        );
+        if (index < 0) return;
+        final batch = messages[index].subagents ??= SubagentBatch();
+        if (batch.update(frame.data['task'], frame.seq)) {
+          _publishMessages(conversationId, messages);
+        }
       case 'tool_result':
         final toolName = frame.data['name'] as String? ?? '';
         final failed =
@@ -1179,6 +1203,7 @@ class ChatController extends Notifier<List<UiMessage>> {
     for (final message
         in _conversationMessages[conversationId] ?? const <UiMessage>[]) {
       if (message.toolPhase == ToolPhase.running) {
+        message.subagents?.stopPending();
         message.toolPhase = ToolPhase.interrupted;
       }
     }

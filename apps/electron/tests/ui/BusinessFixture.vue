@@ -295,6 +295,7 @@ function fixtureReact({message,emoji,active}: {message: ChatMessage; emoji: stri
   online.reactions = active ? [...rows, {peerId:'ui-self',name:'我',emoji,active:true}] : rows
 }
 const category = ref("general");
+const settingsLink = ref("");
 const execution = ref(false);
 const confirm = ref(false);
 async function sendPopMessage() {
@@ -384,6 +385,7 @@ onMounted(() => {
       readIds:()=>visibleReadIds.value,
       setDraft: (value: string) => { draft.value = value },
       draft: () => draft.value,
+      openedSettingsLink: () => settingsLink.value,
       openedProject: () => openedProject.value,
       temperature: () => tuningTemperature.value,
       suggestions: () => { suggestions.value = true },
@@ -508,7 +510,7 @@ onMounted(() => {
     <EmptyStateSuggestions :snapshot="snapshot" @pick="item => picked = item.id" />
   </div>
   <ExecutionPanel v-else-if="execution" />
-  <AISettings v-else :initial-category="category" provider-template="openai" />
+  <AISettings v-else :initial-category="category" provider-template="openai" @open-web-link="settingsLink = $event" />
   <ConfirmDialog
     :visible="confirm"
     message="确认删除测试项目？"

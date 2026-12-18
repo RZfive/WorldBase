@@ -9,7 +9,7 @@ use std::sync::Arc;
 use worldbase_core::dispatcher::ConnectionContext;
 use worldbase_core::Hub;
 use worldbase_project_runtime::{list_manifests, load_manifest, validate_manifest};
-use worldbase_protocol::event::{EventFrame, EventKind};
+use worldbase_protocol::event::{EventFrame, EventKind, SubagentStatus};
 use worldbase_protocol::types::{AppManifest, Capabilities};
 
 #[derive(Parser)]
@@ -325,6 +325,16 @@ fn print_event(frame: &EventFrame) {
         EventKind::Error { message } => println!("\n[错误] {message}"),
         EventKind::Start { model } => println!("[模型] {model}"),
         EventKind::Notice { text } => println!("[通知] {text}"),
+        EventKind::SubagentUpdate { task, .. } => {
+            let state = match task.status {
+                SubagentStatus::Queued => "排队",
+                SubagentStatus::Completed => "完成",
+                SubagentStatus::Failed => "失败",
+                SubagentStatus::Cancelled => "已停止",
+                _ => return,
+            };
+            println!("[子任务 {} · {state}] {}", task.index + 1, task.description);
+        }
         _ => {}
     }
 }

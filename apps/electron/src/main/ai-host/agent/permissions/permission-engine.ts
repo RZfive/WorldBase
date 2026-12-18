@@ -33,6 +33,8 @@ export interface PermissionRule {
  * Context provided during permission checking.
  */
 export interface PermissionContext {
+  /** Subagent callbacks cannot open user prompts. */
+  delegated?: boolean
   getMainWindow?: () => BrowserWindow | null
   getSessionState?: () => SessionState
   getAbortSignal?: () => AbortSignal | undefined
@@ -173,8 +175,8 @@ export class PermissionEngine {
         return { allowed: false, reason: ruleResult.reason || 'Denied by rule', askedUser: false, rule: ruleResult.rule }
       }
       // decision === 'ask' → fall through to user confirmation
-      const approved = await this._askUser(toolName, args, ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation'))
-      return { allowed: approved, reason: ruleResult.reason || 'User decision', askedUser: true, rule: ruleResult.rule }
+      const approved = await this._requestApproval(toolName, args, ruleResult.reason || t('mainDialog.permissionReasonRuleRequiresConfirmation'))
+      return { allowed: approved, reason: ruleResult.reason || 'User decision', askedUser: !this.context.delegated, rule: ruleResult.rule }
     }
 
     // Layer 3: Auto-classification for command tools
@@ -191,8 +193,8 @@ export class PermissionEngine {
       }
 
       if (classification.level === 'risky') {
-        const approved = await this._askUser(toolName, args, this._localizeCommandReason(classification, 'mainDialog.permissionReasonCommandNeedsConfirmation'))
-        return { allowed: approved, reason: classification.reason || 'Risky command', askedUser: true }
+        const approved = await this._requestApproval(toolName, args, this._localizeCommandReason(classification, 'mainDialog.permissionReasonCommandNeedsConfirmation'))
+        return { allowed: approved, reason: classification.reason || 'Risky command', askedUser: !this.context.delegated }
       }
 
       // 'safe' → allow
@@ -202,33 +204,33 @@ export class PermissionEngine {
     }
 
     if (toolName === 'mcp_call' || toolName.startsWith('mcp__')) {
-      const approved = await this._askUser(toolName, args, t('mainDialog.permissionReasonExternalMcp'))
-      return { allowed: approved, reason: 'External MCP tool invocation', askedUser: true }
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonExternalMcp'))
+      return { allowed: approved, reason: 'External MCP tool invocation', askedUser: !this.context.delegated }
     }
 
     if (toolName === 'install_skill') {
-      const approved = await this._askUser(toolName, args, t('mainDialog.permissionReasonInstallSkill'))
-      return { allowed: approved, reason: 'Skill installation requires confirmation', askedUser: true }
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallSkill'))
+      return { allowed: approved, reason: 'Skill installation requires confirmation', askedUser: !this.context.delegated }
     }
 
     if (toolName === 'install_mcp_server') {
-      const approved = await this._askUser(toolName, args, t('mainDialog.permissionReasonInstallMcp'))
-      return { allowed: approved, reason: 'MCP installation requires confirmation', askedUser: true }
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonInstallMcp'))
+      return { allowed: approved, reason: 'MCP installation requires confirmation', askedUser: !this.context.delegated }
     }
 
     if (toolName === 'create_scheduled_task') {
-      const approved = await this._askUser(toolName, args, t('mainDialog.permissionReasonCreateScheduledTask'))
-      return { allowed: approved, reason: 'Scheduled task creation requires confirmation', askedUser: true }
+      const approved = await this._requestApproval(toolName, args, t('mainDialog.permissionReasonCreateScheduledTask'))
+      return { allowed: approved, reason: 'Scheduled task creation requires confirmation', askedUser: !this.context.delegated }
     }
 
     // Layer 4: High-risk tools → always ask
     if (HIGH_RISK_TOOLS.has(toolName)) {
-      const approved = await this._askUser(
+      const approved = await this._requestApproval(
         toolName,
         args,
         t('mainDialog.permissionReasonLocalResourceAccess')
       )
-      return { allowed: approved, reason: 'High-risk tool requires confirmation', askedUser: true }
+      return { allowed: approved, reason: 'High-risk tool requires confirmation', askedUser: !this.context.delegated }
     }
 
     // Layer 5: Default allow (project-scoped tools)
@@ -287,13 +289,18 @@ export class PermissionEngine {
   }
 
   /**
-   * Ask the user for permission via renderer-side dialog.
+   * Only interactive root tools may open a renderer-side dialog.
    */
-  private async _askUser (
+  private async _requestApproval (
     toolName: string,
     args: Record<string, unknown>,
     reason: string
   ): Promise<boolean> {
+    if (this.context.delegated) {
+      // Host-only tools have no local review contract. Preserve the owning
+      // chat's automatic policy, otherwise hand the action back to its agent.
+      return !this.context.getAbortSignal?.()?.aborted && this.context.getSessionState?.().authMode === 'auto'
+    }
     const title = t('mainDialog.permissionToolAuthTitle', { toolName })
     const detail = this._buildAuthDetail(toolName, args, reason)
 

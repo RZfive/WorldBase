@@ -369,7 +369,7 @@ const zhCN = {
     botProgressNotificationTitle: 'Bot「{title}」有新进展',
     scheduledTaskViewReport: '点击查看执行报告',
     scheduledTaskViewFailure: '点击查看失败详情',
-    updateConfigRequired: '请先在关于与更新中保存更新配置后再检查更新。',
+    updateConfigRequired: '请先在「通用设置 → 关于与更新」中保存更新配置。',
     updateApiHttpStatus: '官网更新接口返回 {status}',
     updateCheckTimeout: '官网更新接口请求超时',
     updateCheckFailed: '检查更新失败',
@@ -478,6 +478,52 @@ const zhCN = {
     save: '保存'
   },
   chatUi: {
+    subagents: {
+      locate: '在工作区查看子智能体',
+      title: '子智能体',
+      done: '已结束',
+      empty: '本次对话还没有子任务',
+      previous: '上一项任务',
+      next: '下一项任务',
+      search: '搜索子任务',
+      noMatches: '没有匹配的子任务',
+      more: '显示更多',
+      status: { queued: '排队中', running: '执行中', reviewing: '主智能体审核中', handoff: '已交回主智能体', completed: '已完成', failed: '失败', cancelled: '已停止' },
+      headline: {
+        queued: '{count} 项子任务排队中', running: '正在处理 {count} 项子任务',
+        reviewing: '主智能体审核中', handoff: '{count} 项已交回主智能体',
+        completed: '已完成 {count} 项子任务', failed: '{count} 项子任务失败', cancelled: '已停止 {count} 项子任务'
+      },
+      finished: '已完成',
+      progress: '共 {total} 项，已完成 {done} 项',
+      active: '进行中',
+      attention: '失败与交回',
+      tools: '调用工具 {count} 次',
+      estimate: '预估费用 {amount}',
+      usage: '输入 {input} · 输出 {output} tokens',
+      activity: '最近活动',
+      instruction: '已收到补充指令',
+      result: '任务结果',
+      queuedDetail: '等待空闲的并行名额。',
+      runningDetail: '正在处理任务，有新进展时会在这里更新。',
+      handoffDetail: '这项操作超出子任务的权限，已交由主智能体处理。',
+      reviewingDetail: '主智能体正在核对这项操作是否符合你的要求。',
+      steer: '补充指令',
+      steerHint: '仅发送给这项子任务',
+      send: '发送指令',
+      pending: '指令已排队，等待子智能体接收',
+      undelivered: '任务已结束，这条指令未确认接收。',
+      stop: '停止任务',
+      stopPrompt: '停止这项任务及其下级任务？',
+      stopping: '正在停止',
+      controlFailed: '操作未生效，请检查任务状态后重试。',
+      copyFailed: '复制失败，请手动选择文本复制。',
+      retry: '起草重试请求',
+      retryHint: '将重试请求写入输入框，确认后再发送。',
+      retryDraft: '请只重试子任务「{name}」，保留其他任务已完成的结果。',
+      retryBatch: '重试失败项',
+      retryBatchDraft: '请仅重试以下失败的子任务，保留其他任务已完成的结果。'
+    },
     showAllAgents: '查看全部 {count} 个 Agent',
     showFewerAgents: '收起列表',
     createFirstAgent: '用 AI 或模板创建 Agent',
@@ -1974,7 +2020,7 @@ const zhCN = {
         intelligence: '技能、插件、MCP、应用',
         collaboration: '群聊、消息平台绑定',
         data: '费用统计、空间清理',
-        system: '更新、日志、数据库'
+        system: '日志、进程、数据库'
       },
       expandAll: '全部展开',
       collapseAll: '全部收起',
@@ -2001,8 +2047,7 @@ const zhCN = {
       dailySuggestions: '每日推荐',
       logs: '日志中心',
       database: '数据库总览',
-      processes: '进程管理',
-      about: '关于与更新'
+      processes: '进程管理'
     },
     storage: {
       title: '存储管理',
@@ -2123,6 +2168,7 @@ const zhCN = {
       chartEmpty: '所选范围暂无数据'
     },
     general: {
+      about: { navLabel: '关于与更新' },
       appearance: {
         navLabel: '外观',
         summary: '{label}',
@@ -2193,12 +2239,24 @@ const zhCN = {
         saveFailed: '未能确认脱敏设置已保存，请重试。'
       },
       execution: {
-        navLabel: '通知与权限',
+        navLabel: '任务与权限',
         summaryOn: '系统通知已开启',
         summaryOff: '系统通知已关闭',
         status: '授权模式已移到聊天顶部',
-        title: '通知与权限',
-        description: '设置任务完成提醒，查看和管理 Agent 操作电脑所需的系统权限。',
+        title: '任务与权限',
+        description: '普通对话和临时对话共用协作设置，从下一条消息起生效。',
+        subagents: '子智能体协作',
+        modes: { auto: '自动', parallel: '优先并行', off: '关闭' },
+        hints: {
+          auto: '主智能体按需分派独立任务，统一处理授权。',
+          parallel: '主智能体优先并行分派任务，统一处理授权。可能增加模型用量。',
+          off: '主智能体独立完成任务。'
+        },
+        limit: '并行上限',
+        limitCount: '最多同时执行 {count} 项',
+        limitHint: '超出上限的任务会排队等待。',
+        decrease: '降低并行上限',
+        increase: '提高并行上限',
         notifyTitle: '任务结束后发送系统通知',
         notifyHint: '任务完成、失败或被停止时，通知中心会显示任务名称和状态，适合后台执行场景。',
         notifyOn: '开启任务结束通知',

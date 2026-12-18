@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { computed, reactive, ref } from 'vue'
+import { buildOutgoingChatMessages } from '../src/renderer/components/chat/panel/message-runtime.ts'
 import { createChatMessageSender } from '../src/renderer/components/chat/panel/message-sender.ts'
 import { applyFolderWorkspaceState, resetWorkspaceState, workspaceStore } from '../src/renderer/components/workspace/workspace-store.ts'
+import { subagentRuns, taskSummary, workspaceTasks } from '../src/renderer/components/workspace/subagent-workspace.ts'
 import { addSelectionQuote } from '../src/renderer/components/chat/panel/selection-quote-state.ts'
 import { acknowledgeSteering, beginSteering, clearSteeringQueue, steeringItems } from '../src/renderer/components/chat/panel/steering-queue.ts'
 import { addWebQuote } from '../src/renderer/components/chat/panel/web-quote-state.ts'
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
+import { applySubagentUpdate, orderedSubagents, summarizeSubagents } from '../src/renderer/components/chat/subagent-progress.ts'
 import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
 import {
   formatRoomHandoffMessage,
@@ -762,4 +765,136 @@ test('failed persistence on retry restores history and releases computer use bef
   assert.equal(chat.activeComputerUseConversationId.value, null)
   assert.equal(chat.activeStreamSessionIds.size, 0)
   assert.equal(chat.saves.length, 0)
+})
+
+function childFrame (callId, taskId, seq, status, fields = {}) {
+  return {
+    type: 'subagent_update', callId, seq,
+    task: { taskId, status, index: 0, description: 'Same title', elapsedMs: 1200, toolCount: 0,
+      inputTokens: 1, outputTokens: 2, totalCost: 0, ...fields }
+  }
+}
+
+test('workspace indexes live and restored subagents without mixing conversations or previous turns', () => {
+  const run = (id, startedAt, status) => {
+    const result = { id, name: 'spawn_subagents', status: 'running', startedAt }
+    applySubagentUpdate(result, childFrame(id, 'same-task-id', 1, status).task, 1)
+    if (status === 'completed') result.status = 'completed'
+    return result
+  }
+  const restored = run('a', 1, 'running')
+  const first = run('a', 2, 'completed')
+  const second = run('b', 3, 'running')
+  const side = run('b', 4, 'reviewing')
+  const main = { id: 'main', sessionId: 'new-stream', messages: [
+    { role: 'assistant', toolRuns: [restored] },
+    { role: 'assistant', id: 'turn', blocks: [first, second].map(toolRun => ({ kind: 'tool', toolRun })), toolRuns: [second] }
+  ] }
+  const temporary = { id: 'side', label: 'Side 2', sessionId: 'other-stream',
+    messages: [{ role: 'assistant', id: 'turn', toolRuns: [side] }] }
+  const tasks = () => workspaceTasks(subagentRuns([main, temporary]))
+  const items = tasks()
+  assert.equal(new Set(items.map(item => item.key)).size, 4)
+  assert.deepEqual(items.map(item => [item.task.status, item.sessionId]), [
+    ['reviewing', 'other-stream'], ['running', 'new-stream'], ['completed', undefined], ['cancelled', undefined]
+  ])
+  assert.equal(items[0].sourceLabel, 'Side 2')
+  assert.equal(restored.subagents[0].status, 'running', 'reading history cannot mutate a snapshot')
+  assert.equal(taskSummary(items).total, 3)
+  assert.equal(taskSummary(items).status, 'reviewing')
+  assert.equal(taskSummary(items).count.completed, 1)
+  temporary.messages.push({ role: 'user', content: 'next turn' })
+  assert.equal(tasks()[0].sessionId, undefined)
+  assert.equal(taskSummary(tasks()).total, 2)
+  applySubagentUpdate(second, childFrame('b', 'same-task-id', 2, 'completed').task, 2)
+  assert.equal(taskSummary(workspaceTasks(subagentRuns([main]))).count.completed, 2)
+  assert.equal(taskSummary([]), undefined)
+})
+
+test('late parents restore task order and review takes precedence without making a handoff a failure', () => {
+  const run = { name: 'spawn_subagents', status: 'running' }
+  const update = (id, seq, status, index, parentTaskId) =>
+    applySubagentUpdate(run, childFrame('a', id, seq, status, { index, parentTaskId }).task, seq)
+  update('review', 3, 'reviewing', 1, 'parent')
+  assert.deepEqual(orderedSubagents(run.subagents).map(task => task.taskId), ['review'])
+  update('parent', 1, 'running', 0)
+  update('later', 2, 'queued', 1)
+  update('first', 4, 'handoff', 0, 'parent')
+  update('review', 2, 'running', 1, 'parent')
+  const ordered = orderedSubagents(run.subagents)
+  assert.deepEqual(ordered.map(task => task.taskId), ['parent', 'first', 'review', 'later'])
+  const summary = summarizeSubagents(ordered)
+  assert.equal(summary.primary.taskId, 'review')
+  assert.equal(summary.attention, 1)
+  assert.equal(summary.active, 3)
+  assert.equal(summary.count.failed, 0)
+  update('parent', 5, 'handoff', 0)
+  update('review', 6, 'running', 1, 'parent')
+  assert.deepEqual(orderedSubagents(run.subagents).map(task => task.status), ['handoff', 'handoff', 'cancelled', 'queued'])
+})
+
+test('child updates stay out of chat from the first call and remain available in workspace history', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  const message = fixture.messages.value[1]
+  const segments = computed(() => buildRenderSegments(message.blocks))
+  const children = computed(() => workspaceTasks(subagentRuns([{
+    id: 'conversation', messages: fixture.messages.value, sessionId: fixture.activeStreamSessionIds.get('conversation')
+  }])))
+  assert.deepEqual(children.value, [])
+  for (const callId of ['a', 'b']) stream.emit({ type: 'tool_start', name: 'spawn_subagents', callId })
+  assert.deepEqual(segments.value, [])
+  stream.emit(childFrame('b', 'child2', 3, 'queued'))
+  stream.emit(childFrame('a', 'child1', 4, 'running', { tool: 'read_file', toolCount: 1 }))
+  stream.emit(childFrame('a', 'child1', 5, 'running', { instruction: 'Amend the plan', toolCount: 1 }))
+  stream.emit(childFrame('a', 'child1', 5, 'reviewing'))
+  stream.emit(childFrame('a', 'child1', 2, 'queued'))
+  stream.emit(childFrame('missing', 'child3', 6, 'running'))
+  assert.deepEqual(segments.value, [])
+  assert.equal(taskSummary(children.value).active, 2)
+  assert.ok(children.value.every(child => child.sessionId === fixture.activeStreamSessionIds.get('conversation')))
+  const first = message.blocks[0].toolRun.subagents
+  assert.equal(first.length, 1)
+  assert.deepEqual(first[0].activity.map(item => item.text), ['read_file', 'Amend the plan'])
+  assert.equal(first[0].status, 'running')
+  stream.emit(childFrame('b', 'child2', 7, 'failed', { error: 'No file' }))
+  stream.emit(childFrame('b', 'child2', 8, 'running'))
+  stream.emit(childFrame('a', 'child1', 9, 'completed', { result: 'child result' }))
+  stream.emit({ type: 'tool_end', name: 'spawn_subagents', callId: 'a' })
+  stream.emit({ type: 'tool_end', name: 'spawn_subagents', callId: 'b' })
+  stream.emit({ type: 'done', message: { role: 'assistant', content: 'Final synthesis' } })
+  stream.resolve()
+  await stream.finished
+  const saved = fixture.saves.at(-1)[1]
+  assert.equal(saved.blocks[0].toolRun.subagents[0].result, 'child result')
+  assert.equal(saved.blocks[1].toolRun.subagents[0].error, 'No file')
+  assert.equal(saved.blocks[1].toolRun.subagents[0].status, 'failed')
+  assert.equal(JSON.stringify(saved).split('child result').length, 2)
+  assert.equal(saved.content, 'Final synthesis')
+  assert.equal(taskSummary(children.value).active, 0)
+  assert.equal(taskSummary(children.value).count.failed, 1)
+  assert.deepEqual(segments.value.map(segment => segment.block.kind), ['content'])
+})
+
+test('stopping a branch settles only its active descendants, stopping the conversation settles the rest', async context => {
+  const fixture = createStreamFixture(context, '')
+  const stream = await fixture.send()
+  stream.emit({ type: 'tool_start', name: 'spawn_subagents', callId: 'batch' })
+  const tasks = () => fixture.messages.value[1].blocks[0].toolRun.subagents.map(task => task.status)
+  stream.emit(childFrame('batch', 'branch', 1, 'running'))
+  stream.emit(childFrame('batch', 'nested', 2, 'reviewing', { parentTaskId: 'branch' }))
+  stream.emit(childFrame('batch', 'first', 3, 'completed', { result: 'keep' }))
+  stream.emit(childFrame('batch', 'other', 4, 'running'))
+  stream.emit(childFrame('batch', 'branch', 5, 'cancelled'))
+  assert.deepEqual(tasks(), ['cancelled', 'cancelled', 'completed', 'running'])
+  stream.emit({ type: 'stopped' })
+  stream.resolve()
+  await stream.finished
+  assert.deepEqual(tasks(), ['cancelled', 'cancelled', 'completed', 'cancelled'])
+  assert.equal(fixture.saves.at(-1)[1].blocks[0].toolRun.subagents[2].result, 'keep')
+  const outgoing = buildOutgoingChatMessages([...fixture.saves.at(-1), { role: 'user', content: '继续' }])
+  const summary = outgoing.find(entry => entry.role === 'system').content
+  assert.match(summary, /已完成.*Same title/)
+  assert.match(summary, /已停止.*Same title/)
+  assert.ok(!summary.includes('keep'), 'child output must not become a system instruction')
 })

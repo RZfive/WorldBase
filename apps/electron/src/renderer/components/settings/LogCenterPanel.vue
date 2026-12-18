@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DEFAULT_AI_EXECUTION_PREFERENCES } from '../../../shared/ai-execution-preferences.js'
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
 import UiButton from '../ui/button/Button.vue'
 import UiInput from '../ui/input/Input.vue'
@@ -13,10 +14,7 @@ const loading = ref(false)
 const deleting = ref(false)
 const savingPreferences = ref(false)
 const feedback = ref('')
-const executionPreferences = ref<AIExecutionPreferences>({
-  notifyOnTaskComplete: true,
-  enableAiLogging: false
-})
+const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PREFERENCES)
 const conversations = ref<AILogConversationSummary[]>([])
 const activeConversationId = ref<string | null>(null)
 const activeConversation = ref<AILogConversation | null>(null)
@@ -48,10 +46,7 @@ async function loadPreferences () {
   try {
     executionPreferences.value = await loadAIExecutionPreferences()
   } catch {
-    executionPreferences.value = {
-      notifyOnTaskComplete: true,
-      enableAiLogging: false
-    }
+    executionPreferences.value = DEFAULT_AI_EXECUTION_PREFERENCES
   }
 }
 

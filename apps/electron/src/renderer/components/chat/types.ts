@@ -1,3 +1,4 @@
+import type { SubagentTask } from '../../../shared/subagents.js'
 import type { AgentGroupDirectReply, AgentGroupProgressSnapshot, AgentGroupTranscript, AgentGroupUserInjection, AgentSidechatSession, AuthRequestPayload, RoomReplyStatus, SharedBoardSnapshot } from '../../../shared/agent-workspace-types.js'
 import type { OnlineGroupAttachment, OnlineGroupDelegation } from '../../../shared/online-group-types.js'
 
@@ -23,6 +24,7 @@ export interface TodoItem {
 }
 
 export interface ToolRun {
+  subagents?: SubagentTask[]
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'

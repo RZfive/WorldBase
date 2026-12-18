@@ -441,7 +441,7 @@ function selectFile (index: number): void {
           </div>
           <div class="active-file-actions">
             <span class="change-count">{{ activeFile.changes.length }}</span>
-            <UiButton variant="ghost" size="icon-sm"
+            <UiButton variant="ghost" size="xs"
               type="button"
               class="file-action"
               :disabled="!activeFilePath"
@@ -451,7 +451,7 @@ function selectFile (index: number): void {
             >
               {{ t('chatUi.codingOpenFile') }}
             </UiButton>
-            <UiButton variant="ghost" size="icon-sm"
+            <UiButton variant="ghost" size="xs"
               type="button"
               class="file-action"
               :aria-label="t('chatUi.codingCopyPath')"
@@ -459,7 +459,7 @@ function selectFile (index: number): void {
             >
               {{ isCopied('path') ? t('chatUi.codingCopied') : t('chatUi.codingCopyPath') }}
             </UiButton>
-            <UiButton variant="ghost" size="icon-sm"
+            <UiButton variant="ghost" size="xs"
               type="button"
               class="file-action"
               :aria-label="t('chatUi.codingCopyDiff')"

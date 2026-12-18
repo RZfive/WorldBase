@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { messages } from '../src/locales/index.ts'
-import { expandableGroups, isSettingsCategory, searchSettings, settingsGroups, settingsPages } from '../src/renderer/components/settings/settings-navigation.ts'
+import { expandableGroups, generalSections, isSettingsCategory, settingsDestination, searchSettings, settingsGroups, settingsPages } from '../src/renderer/components/settings/settings-navigation.ts'
 
 const fallbacks = {
   'settings.nav.plugins': { 'zh-CN': '插件', 'en-US': 'Plugins' }
@@ -17,7 +17,7 @@ test('three direct links and five expandable groups retain every original settin
   const ids = settingsPages.map(page => page.id)
   assert.deepEqual(ids.sort(), [
     'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
-    'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes', 'about',
+    'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes',
   ].sort())
   assert.equal(isSettingsCategory('other'), false)
   for (const t of [zh, en]) {
@@ -34,9 +34,10 @@ test('three direct links and five expandable groups retain every original settin
 test('search understands tasks, words from either locale, and deep links into general settings', () => {
   for (const [query, target] of Object.entries({
     画图: 'providers', 换模型: 'providers', 生视频: 'providers', apikey: 'providers', 'API key': 'providers',
-    账单: 'usage', 清理空间: 'storage', 'clear cache': 'storage', 检查更新: 'about', 报错: 'logs',
+    账单: 'usage', 清理空间: 'storage', 'clear cache': 'storage', 检查更新: 'general-about', 关于和更新: 'general-about', 'check for updates': 'general-about', 报错: 'logs',
     调大字体: 'general-font', 'font size': 'general-font', 字太小: 'general-font', 切换语言: 'general-language',
     我想画图: 'providers', 图生视频: 'providers', 'ai model': 'providers', 如何切换到深色模式: 'general-appearance',
+    子智能体: 'general-execution', 并行上限: 'general-execution', 'Subagents': 'general-execution',
     屏幕录制: 'general-execution', 关闭通知: 'general-execution', 'Dark mode': 'general-appearance',
     脱敏: 'general-privacy', 隐私保护: 'general-privacy', redaction: 'general-privacy', Privacy: 'general-privacy',
     导出配置: 'general-transfer', '  ＭＣＰ  ': 'mcp', 'new message unknown': undefined,
@@ -69,4 +70,22 @@ test('plugins live under intelligence, own plugin searches, and applications no 
     assert.equal(searchSettings(query, translate)[0]?.id, expected, query)
   }
   assert.match(searchSettings('插件', zh)[0].label, /插件/)
+})
+
+test('About has one home in General, including release notes search and legacy deep links', () => {
+  assert.equal(isSettingsCategory('about'), false)
+  assert.equal(generalSections.filter(section => section.id === 'about').length, 1)
+  for (const key of ['about', 'general-about']) {
+    assert.deepEqual(settingsDestination(key), { id: 'general', section: 'about' })
+  }
+  assert.deepEqual(settingsDestination('providers'), { id: 'providers' })
+  assert.equal(settingsDestination('unknown'), undefined)
+  for (const t of [zh, en]) {
+    for (const query of ['版本', '关于与更新', 'release notes', 'GitHub', 'About & Updates']) {
+      const [target] = searchSettings(query, t)
+      assert.equal(target.section, 'about', query)
+      assert.equal(target.path, t('settings.nav.general'))
+      assert.equal(target.label, t('settings.general.about.navLabel'))
+    }
+  }
 })

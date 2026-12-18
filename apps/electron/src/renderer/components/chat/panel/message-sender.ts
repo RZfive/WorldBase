@@ -1,3 +1,4 @@
+import { applySubagentUpdate, settleSubagents } from '../subagent-progress'
 import type { Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 import type { RoomMemberMessage } from '../../../../shared/agent-workspace-types.js'
@@ -613,6 +614,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
     const finishRunningTools = (error?: string, stage = t('chatUi.toolStageError')) => {
       for (const toolRun of toolRuns) {
         if (toolRun.status !== 'running') continue
+        settleSubagents(toolRun)
         toolRun.status = error ? 'failed' : 'completed'
         toolRun.endedAt = Date.now()
         if (error) toolRun.progress.push({ stage, detail: error })
@@ -861,6 +863,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
               toolRuns.push(toolRun)
               ensureBlocks(assistantMessage).push(createToolBlock(toolRun))
               syncAssistantToolRuns()
+            } else if (event.type === 'subagent_update' && event.callId && event.task && event.seq != null) {
+              const run = runningCalls.get(event.callId)
+              if (run) applySubagentUpdate(run, event.task, event.seq)
             } else if (event.type === 'todo_update' && Array.isArray(event.items)) {
               flushPendingStreamText()
               syncTodoBlock(assistantMessage, event.items)
@@ -880,6 +885,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
                 : findLastRunningToolRun(toolRuns, event.name) || findLastRunningToolRun(toolRuns)
               if (event.callId) runningCalls.delete(event.callId)
               if (activeToolRun) {
+                settleSubagents(activeToolRun)
                 if (event.error) {
                   activeToolRun.status = 'failed'
                   activeToolRun.progress.push({ stage: 'error', detail: event.error })

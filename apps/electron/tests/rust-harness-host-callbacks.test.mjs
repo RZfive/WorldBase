@@ -3283,3 +3283,251 @@ test('a pre-stream context limit reaches the host even when emergency compaction
   assert.deepEqual(saved, [['a', 'chat', 8192]])
   assert.equal(reply.content, 'continued normally')
 })
+
+const childSnapshot = (id, status = 'running', extra = {}) => ({
+  taskId: id, description: 'Inspect files', index: 0, elapsedMs: 30, toolCount: 1,
+  inputTokens: 12, outputTokens: 7, totalCost: 0, status, ...extra
+})
+
+test('child callbacks use the owner, isolated host handlers and abort signals without leaking private output', async () => {
+  const calls = []
+  const received = []
+  const permissions = []
+  const tools = []
+  const parent = new AbortController()
+  const client = permissionClient(async request => {
+    permissions.push(request)
+    return true
+  })
+  const root = 'root-stream'
+  const child = root + ':subagent:1:' + 'a'.repeat(32)
+  const sibling = root + ':subagent:1:' + 'b'.repeat(32)
+  const nested = child + ':subagent:2:' + 'c'.repeat(32)
+  const progress = (id, status) => client.handleEvent({
+    kind: 'subagent_update', streamId: root, task: childSnapshot(id, status), callId: 'batch'
+  })
+  const runTool = (streamId, name) => client.handleEvent({
+    kind: 'host_request', streamId, requestId: streamId + name, requestKind: 'tool.execute', payload: { name, args: {} }
+  })
+  const registration = (name, handler) => ({ definition: { name, description: name, parameters: { type: 'object' } }, handler })
+  client.callRunning = async (method, params) => {
+    calls.push({ method, params })
+    return { aborted: 1, queued: true, delivered: true }
+  }
+  client.request = async (method, params) => {
+    assert.equal(method, 'chat.send')
+    assert.deepEqual(params.subagents, { mode: 'parallel', maxParallel: 2 })
+    // Even a host callback arriving before chat.send returns must be answered.
+    progress(child, 'running')
+    client.handleEvent({ streamId: child, kind: 'permission_request', requestId: 'early', toolName: 'read_file' })
+    client.handleEvent({ streamId: child, kind: 'thinking_delta', text: 'private' })
+    runTool(child, 'custom')
+    return { streamId: root }
+  }
+  await client.chatStream('session', 'history', 'request', {
+    hostConversationId: 'visible', authMode: 'strict', abortSignal: parent.signal,
+    subagents: { mode: 'parallel', maxParallel: 2 },
+    customTools: [registration('custom', async () => 'root'), registration('manage_providers', async () => 'unsafe')],
+    subagentTools: (id, signal) => [registration('custom', async (_args, notify) => {
+      tools.push({ id, signal })
+      notify('private step')
+      return 'child'
+    })]
+  }, frame => received.push(frame.kind))
+  progress(sibling, 'running')
+  progress(nested, 'reviewing')
+  runTool(sibling, 'custom')
+  runTool(child, 'manage_providers')
+  client.handleEvent({ streamId: nested, kind: 'permission_request', requestId: 'waiting', toolName: 'bash' })
+  client.handleEvent({ streamId: child, kind: 'delta', text: 'unfinished' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(permissions, [], 'a child cannot open a permission prompt, including before the parent stream is bound')
+  assert.equal(calls.find(r => r.params.requestId === 'early').params.allow, false)
+  assert.deepEqual(tools.map(entry => entry.id), [child, sibling])
+  assert.notEqual(tools[0].signal, tools[1].signal)
+  for (const requestKind of ['ask_user', 'sudo_password']) {
+    client.handleEvent({ streamId: nested, kind: 'host_request', requestKind, requestId: requestKind })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.match(calls.find(r => r.params.requestId === requestKind).params.result.error, /main agent/)
+  }
+  assert.equal(calls.find(r => r.params.requestId === child + 'custom').params.result, 'child')
+  assert.match(calls.find(r => r.params.requestId === child + 'manage_providers').params.result.error, /unavailable/)
+  assert.deepEqual(received, Array(3).fill('subagent_update'))
+  assert.equal(client.backlog.size, 0)
+  assert.equal(await client.controlSubagent('other', child, { type: 'stop' }), false)
+  assert.equal(await client.controlSubagent('session', root, { type: 'stop' }), false)
+  assert.equal(await client.controlSubagent('session', sibling, { type: 'steer', text: ' ' }), false)
+  assert.equal(await client.controlSubagent('session', sibling, { type: 'steer', text: ' More context ' }), true)
+  assert.deepEqual(calls.at(-1), { method: 'chat.steer', params: { streamId: sibling, text: 'More context' } })
+  assert.equal(await client.controlSubagent('session', child, { type: 'stop' }), true)
+  assert.deepEqual(calls.at(-1), { method: 'chat.abort', params: { streamId: child } })
+  client.handleEvent({ streamId: child, kind: 'done' })
+  assert.equal(client.hasSession('session'), true)
+  progress(child, 'cancelled')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.find(r => r.params.requestId === 'waiting').params.allow, false)
+  assert.equal(await client.controlSubagent('session', nested, { type: 'stop' }), false)
+  assert.equal(await client.controlSubagent('session', child, { type: 'stop' }), false)
+  assert.equal(tools[0].signal.aborted, true)
+  assert.equal(tools[1].signal.aborted, false)
+  assert.equal(parent.signal.aborted, false)
+  parent.abort()
+  assert.equal(tools[1].signal.aborted, true)
+  client.handleEvent({ streamId: root, kind: 'done' })
+  assert.equal(client.subagents.size, 0)
+  assert.equal(client.subagentFactories.size, 0)
+  assert.equal(client.hasSession('session'), false)
+})
+
+test('Rust facade correlates child snapshots with their parent call and ignores malformed or unrelated frames', async () => {
+  const streamId = 'thread'
+  const id = streamId + ':subagent:1:' + 'f'.repeat(32)
+  const task = childSnapshot(id, 'completed', { result: 'summary' })
+  const engine = new RustHarnessEngine({
+    services: createServices(),
+    client: {
+      ...createNativeToolClient(),
+      async chatStream (_session, _conversation, _text, options, onFrame) {
+        assert.deepEqual(options.subagents, { mode: 'parallel', maxParallel: 2 })
+        assert.equal(typeof options.subagentTools, 'function')
+        const call = { streamId, name: 'spawn_subagents', callId: 'batch' }
+        onFrame({ ...call, kind: 'tool_call', args: { tasks: [] } })
+        onFrame({ ...call, kind: 'subagent_update', task, seq: 7 })
+        onFrame({ ...call, kind: 'subagent_update', task, seq: 8, streamId: 'another' })
+        onFrame({ ...call, kind: 'subagent_update', task: { ...task, inputTokens: -1 }, seq: 9 })
+        onFrame({ ...call, kind: 'tool_result', content: '{}' })
+        onFrame({ streamId, kind: 'delta', text: 'parent synthesis' })
+        onFrame({ streamId, kind: 'done' })
+        return { streamId }
+      }
+    }
+  })
+  const events = []
+  for await (const event of engine.chatStream([{ role: 'user', content: 'Analyze' }], undefined, {
+    subagents: { mode: 'parallel', maxParallel: 2 }
+  })) events.push(event)
+  assert.deepEqual(events.filter(event => event.type === 'subagent_update'), [{ type: 'subagent_update', callId: 'batch', task, seq: 7 }])
+  assert.deepEqual(events.filter(event => event.callId).map(event => event.type), ['tool_start', 'subagent_update', 'tool_end'])
+  assert.equal(events.at(-1).message.content, 'parent synthesis')
+})
+
+test('native app server delegates through the Electron stream and only the parent reviews child actions', {
+  skip: !process.env.WORLDBASE_RUST_HARNESS,
+  timeout: 25_000
+}, async t => {
+  const { createServer } = await import('node:http')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-subagent-'))
+  const calls = []
+  const questions = []
+  const controller = new AbortController()
+  const client = new RustHarnessClient({
+    workspace: dir, dataDir: dir, onEvent () {},
+    onPermissionRequest: request => {
+      questions.push(['permission', request.sessionId])
+      return false
+    },
+    onHostRequest: request => {
+      questions.push([request.requestKind, request.conversationId])
+      return { answers: [{ answer: 'Yes' }] }
+    }
+  })
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { messages, tools = [] } = JSON.parse(body)
+    const user = messages.find(m => m.role === 'user')?.content
+    const hasTool = messages.some(m => m.role === 'tool')
+    calls.push({ user, hasTool, names: tools.map(tool => tool.function.name) })
+    const invoke = (id, name, args) => ({
+      tool_calls: [{ index: 0, type: 'function', id, function: { name, arguments: JSON.stringify(args) } }]
+    })
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if (user === 'wait for stop') {
+      res.write('data: {"choices":[{"delta":{"content":"unfinished draft"}}]}\n\n')
+      return
+    }
+    let delta
+    if (messages.some(m => m.role === 'system' && m.content.includes('Review a single'))) {
+      delta = { content: 'APPROVE' }
+    } else if (user === 'delegate' && !hasTool) {
+      delta = invoke('batch', 'spawn_subagents', { tasks: [
+        { description: 'Interrupt', prompt: 'wait for stop' },
+        { description: 'Write note', prompt: 'write a note' }
+      ] })
+    } else if (user === 'write a note' && !hasTool) {
+      delta = invoke('write-note', 'doc_write', { path: 'notes.md', kind: 'markdown', content: 'reviewed' })
+    } else {
+      delta = invoke('finish', 'finish_task', { task_summary: user === 'write a note' ? 'confirmed' : 'synthesis' })
+    }
+    res.end('data: ' + JSON.stringify({
+      choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: 25, completion_tokens: 10 }
+    }) + '\n\ndata: [DONE]\n\n')
+  })
+  t.after(async () => {
+    controller.abort()
+    client.dispose()
+    server.closeAllConnections()
+    server.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve))
+  await client.call('settings.set', { key: 'provider', value: {
+    kind: 'openai', model: 'fixture', apiKey: 'local-test',
+    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1/chat/completions'
+  } })
+  const engine = new RustHarnessEngine({ client, services: createServices() })
+  const events = []
+  let stopped = false
+  for await (const event of engine.chatStream([{ role: 'user', content: 'delegate' }], undefined, {
+    sessionId: 'session', conversationId: 'chat', hostConversationId: 'chat',
+    authMode: 'review', approvalIntent: 'write notes.md', workspaceRoot: dir, abortSignal: controller.signal,
+    subagents: { mode: 'parallel', maxParallel: 1 }
+  })) {
+    events.push(toRendererStreamEvent(event))
+    if (!stopped && event.type === 'subagent_update' && event.task.index === 0 && event.task.status === 'running') {
+      stopped = await client.controlSubagent('session', event.task.taskId, { type: 'stop' })
+    }
+  }
+  const children = events.filter(e => e.type === 'subagent_update')
+  assert.ok(calls[0].names.includes('spawn_subagents'))
+  assert.ok(stopped)
+  assert.ok(children.every(e => e.callId === 'batch' && Number.isInteger(e.seq)))
+  assert.ok(!calls.find(call => call.user === 'write a note').names.includes('ask_user'))
+  const review = calls.find(call => typeof call.user === 'string' && call.user.includes('userIntents'))
+  assert.deepEqual(JSON.parse(review.user).userIntents, ['write notes.md'])
+  assert.equal(review.names.length, 0)
+  assert.match(await fs.readFile(path.join(dir, 'notes.md'), 'utf8'), /reviewed/)
+  assert.deepEqual(children.filter(e => ['completed', 'cancelled'].includes(e.task.status)).map(e => [e.task.status, e.task.result]), [
+    ['cancelled', undefined], ['completed', '## 任务小结\n\nconfirmed']
+  ])
+  assert.deepEqual(questions, [])
+  assert.deepEqual(events.filter(e => e.type === 'token').map(e => e.content), ['## 任务小结\n\nsynthesis'])
+  assert.equal(events.at(-1).message.content, '## 任务小结\n\nsynthesis')
+  assert.equal(client.subagents.size, 0)
+})
+
+test('desktop-only child tools honor the main chat policy without ever opening a window', async () => {
+  let mode = 'strict'
+  let invoked = 0
+  const controller = new AbortController()
+  const registry = new ElectronToolRegistry({
+    services: { ...createServices(), getMainWindow () { assert.fail('child requested a user dialog') } },
+    getNativeToolDefinitions: () => []
+  })
+  const registration = registry.createExternalRegistration({
+    subagentNestingDepth: 2, getAuthMode: () => mode, abortSignal: controller.signal
+  }, {
+    definition: { name: 'install_skill', description: 'fake host action', parameters: { type: 'object' } },
+    handler: () => { invoked++; return 'authorized by main chat' }
+  })
+  for (mode of ['strict', 'review']) {
+    assert.equal((await registration.handler({})).handoff, true)
+    assert.equal(invoked, 0)
+  }
+  mode = 'auto'
+  assert.equal(await registration.handler({}), 'authorized by main chat')
+  controller.abort()
+  assert.equal((await registration.handler({})).handoff, true)
+  assert.equal(invoked, 1)
+})

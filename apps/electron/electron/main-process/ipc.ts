@@ -1,3 +1,4 @@
+import type { SubagentAction } from '../../src/shared/subagents.js'
 import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
@@ -2132,6 +2133,7 @@ export function setupIPC (): void {
         const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
         const requestOptions = {
           sideChat,
+          subagents: executionPreferences.subagents,
           ...(calibrationEnabled || providerConfigEnabled ? {
             customTools: [
               ...(calibrationEnabled ? [modelCalibrationTool(runtimeContext.providerConfig, abortController.signal, publishCalibratedProviders)] : []),
@@ -2259,6 +2261,13 @@ export function setupIPC (): void {
       await mainState.rustHarness.setSessionAuthMode(sessionId, next)
     }
     return { ok: true, updated: true }
+  })
+
+  ipcMain.handle('ai:controlSubagent', async (event: IpcMainInvokeEvent, sessionId: string, taskId: string, action: SubagentAction) => {
+    const session = activeChatSessions.get(sessionId)
+    if (!session || session.isGroup || session.senderId !== event.sender.id || session.abortController.signal.aborted ||
+        typeof taskId !== 'string' || !action || (action.type !== 'stop' && action.type !== 'steer')) return false
+    return await mainState.rustHarness?.controlSubagent(sessionId, taskId, action) === true
   })
 
   ipcMain.handle('ai:steer', async (event: IpcMainInvokeEvent, sessionId: string, text: string) => {

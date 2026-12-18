@@ -100,6 +100,19 @@ Flutter/FFI 不依赖 Electron host handler，使用 Rust 原生实现，并在�
 
 详细边界见 [docs/rust-harness-architecture.md](docs/rust-harness-architecture.md)；新增 provider、工具、RPC、事件或文档能力按 [docs/rust-harness-development.md](docs/rust-harness-development.md) 执行。
 
+## 子智能体协作
+
+单聊和临时对话使用「通用设置 → 任务与权限」里的协作偏好。桌面端在每次发送时把偏好放进 `chat.send` 的可选字段 `subagents`。旧客户端可以省略这个字段。
+
+- `mode` 默认为 `auto`。主智能体按任务决定是否拆分。选用 `parallel` 会优先并行处理独立步骤，选用 `off` 会从本轮工具集中移除 `spawn_subagents`。
+- `maxParallel` 默认为 4，范围为 1 至 6。两层子任务共享一个并发上限，等待下级结果的任务可让出自己的执行位置。
+- 主流的 `subagent_update` 事件用 `callId` 定位批次，用 `task.taskId` 和可选的 `task.parentTaskId` 定位任务。按流内的 `seq` 合并快照，忽略重复和过期事件。重连时可通过 `chat.resume` 续传。子任务的思考过程、工具参数和原始工具输出不进入主流。
+- `chat.steer` 可以通过 `streamId` 指向正在运行的子任务。入队后等任务收到补充指令再显示已送达。`chat.abort` 可以停止单个排队中或运行中的任务及其下级，同批其他任务继续执行。
+
+桌面端保留所属消息中按批次保存的公开快照，主对话渲染时跳过 `spawn_subagents`。工作区的「子智能体」标签只读取当前对话和仍然打开的临时对话，不向工作区自动化工具公开，也不将标签、搜索条件或未发送的指令写入历史。只有当前活动流的子任务可以接收指令。手机端同样从工作区查看任务，历史回执按顺序恢复已结束的任务。
+
+所有层级都由最初的主智能体负责授权。子任务遵守主任务当前的权限模式、工作区和工具限制。审核模式会结合主任务的用户要求审查符合条件的本地操作。子任务无法自行向用户请求授权、密码或回答。需要人工决定、无法审核或被拒绝的操作不会执行，子任务用 `handoff` 将阻塞事项和已有结果交回主智能体。只有主智能体可以在确实需要时向用户确认。
+
 ## 构建与运行
 
 ```bash

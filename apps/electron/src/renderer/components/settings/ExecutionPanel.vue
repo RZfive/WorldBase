@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import UiCheckbox from '../ui/checkbox/Checkbox.vue'
-import UiInput from '../ui/input/Input.vue'
+import { DEFAULT_AI_EXECUTION_PREFERENCES } from '../../../shared/ai-execution-preferences.js'
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { loadAIExecutionPreferences, persistAIExecutionPreferences } from '../../utils/ai-execution-preferences'
 
 const FEEDBACK_DISPLAY_DURATION_MS = 1800
 const { t } = useI18n()
-const executionPreferences = ref<AIExecutionPreferences>({
-  notifyOnTaskComplete: true,
-  enableAiLogging: false
-})
+const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PREFERENCES)
 const loading = ref(true)
 const saving = ref(false)
 const feedback = ref('')
@@ -20,10 +17,7 @@ async function loadPreferences () {
   try {
     executionPreferences.value = await loadAIExecutionPreferences()
   } catch {
-    executionPreferences.value = {
-      notifyOnTaskComplete: true,
-      enableAiLogging: false
-    }
+    executionPreferences.value = DEFAULT_AI_EXECUTION_PREFERENCES
   } finally {
     loading.value = false
   }
