@@ -8,7 +8,7 @@ import { computed } from 'vue'
 import SidebarIcon from '../layout/SidebarIcon.vue'
 import { useI18n } from 'vue-i18n'
 import { buildMessageBlocks, getContentText, hasRenderableContent } from '../message-utils'
-import { buildRenderSegments } from '../message-segments'
+import { buildRenderSegments, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
@@ -124,6 +124,11 @@ const roomReplyStatusLabel = computed(() => {
 const renderSegments = computed(() => buildRenderSegments(blocks.value, {
   roomReply: Boolean(props.msg.roomReplyStatus)
 }))
+// A turn can start with delegation alone. Keep its index for history and
+// annotations, but wait for parent content before drawing a speaker row.
+const workspaceOnly = computed(() => props.msg.role === 'assistant' && !props.msg.online && !props.msg.roomReplyStatus
+  && !renderSegments.value.some(segment => segment.type === 'group' || hasRenderableBlock(segment.block))
+  && blocks.value.some(isSubagentBlock))
 const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value === 'running') || isStreamingAssistantMessage.value)
 
 // Only the trailing work group belongs to the live turn; older groups in the
@@ -131,7 +136,12 @@ const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value
 const lastGroupSegmentIndex = computed(() => {
   for (let i = renderSegments.value.length - 1; i >= 0; i--) {
     const segment = renderSegments.value[i]
-    if (segment.type === 'group') return i
+    if (segment.type === 'group') {
+      const last = segment.groupEntries.at(-1)?.blockIndex ?? segment.blockIndex
+      if (blocks.value.slice(last + 1).some(isSubagentBlock) &&
+          !segment.groupEntries.some(({ block }) => block.kind === 'tool' && block.toolRun.status === 'running')) return -1
+      return i
+    }
     if (segment.block.kind === 'content' && hasRenderableBlock(segment.block)) break
   }
   return -1
@@ -173,7 +183,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 </script>
 
 <template>
-  <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
+  <article v-if="!workspaceOnly" class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
     <div class="message-column" :class="props.msg.role">
       <div v-if="props.msg.role === 'assistant' && !props.continuation" class="message-meta">
         <span class="message-agent-avatar" aria-hidden="true">

@@ -1,4 +1,4 @@
-import { computed, ref, type InjectionKey, type Ref } from 'vue'
+import { computed, ref, shallowReactive, type InjectionKey, type Ref } from 'vue'
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
 import { workspaceStore } from '../../workspace/workspace-store'
 import { createChatAttachmentState, discardTemporary } from './attachment-state'
@@ -7,6 +7,7 @@ import { createChatMessageBranching } from './message-branching'
 import { createChatMessageSender, releaseDraftQuotes, type ChatMessageSenderOptions } from './message-sender'
 import { sharedChatPanelState as shared } from './shared-state'
 import { clearConversationSteering } from './steering-queue'
+import { appendSubagentDraft } from '../subagent-progress'
 import type { AIExecutionAuthMode, ChatMessage, PendingAttachment, PendingImage } from './types'
 
 interface SideChatHost {
@@ -32,6 +33,7 @@ function createSession (tabId: string) {
     currentConversationId: ref<string | null>(tabId),
     messages: ref<ChatMessage[]>([]),
     inputText: ref(''),
+    focusDraft: ref(false),
     currentAuthMode: ref(shared.currentAuthMode.value),
     taggedProjectId: ref<string | null>(null),
     pendingImages: ref<PendingImage[]>([]),
@@ -44,7 +46,21 @@ function createSession (tabId: string) {
   }
 }
 
-const sessions = new Map<string, ReturnType<typeof createSession>>()
+const sessions = shallowReactive(new Map<string, ReturnType<typeof createSession>>())
+
+export function sideChatSubagentSource (tabId: string) {
+  const state = sessions.get(tabId)
+  if (!state) return
+  return { id: tabId, messages: state.messages.value, sessionId: shared.activeStreamSessionIds.get(tabId) }
+}
+
+export function appendSideChatTaskDraft (tabId: string, action: 'quote' | 'retry', text: string): boolean {
+  const state = sessions.get(tabId)
+  if (!state) return false
+  state.inputText.value = appendSubagentDraft(state.inputText.value, action, text)
+  state.focusDraft.value = true
+  return true
+}
 
 function clearSideChatRequests (tabId: string) {
   shared.pendingAuthRequestsByConversation.delete(tabId)

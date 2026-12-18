@@ -37,6 +37,9 @@ import OnlineGroupAddAgentDialog from '../layout/OnlineGroupAddAgentDialog.vue'
 import QuickAskPopover from '../layout/QuickAskPopover.vue'
 import { generateId } from './message-blocks'
 import WorkspacePanel from '../../workspace/WorkspacePanel.vue'
+import { provideSubagentWorkspace, type SubagentSource } from '../../workspace/subagent-workspace'
+import { appendSubagentDraft } from '../subagent-progress'
+import { appendSideChatTaskDraft, sideChatSubagentSource } from './side-chat-sessions'
 import { openWorkspaceFileKey, workspaceFilePath, type FileLinkOptions } from '../../workspace/workspace-file'
 import { copyTextToClipboard } from '../export-utils'
 import { useChatDock } from '../layout/useChatDock'
@@ -79,6 +82,7 @@ import {
   getDocumentTabs,
   getWorkspaceDocumentDraft,
   hydrateWorkspaceSnapshot,
+  isConversationOnlyTab,
   openWorkspaceTabInSnapshot,
   removeWorkspaceTab,
   setWorkspaceAdditionalRoots,
@@ -589,6 +593,30 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   if (conversationId) await deleteConversation(conversationId)
   if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
+
+provideSubagentWorkspace(() => {
+  if (!workspaceAvailable.value) return []
+  const sources: SubagentSource[] = []
+  if (currentConversationId.value) {
+    sources.push({
+      id: currentConversationId.value, messages: messages.value,
+      sessionId: activeStreamSessionId.value ?? undefined
+    })
+  }
+  for (const tab of workspaceStore.tabs.value) {
+    if (tab.kind !== 'side-chat') continue
+    const side = sideChatSubagentSource(tab.id)
+    if (side) sources.push({ ...side, label: [t('chatUi.workspaceTabSideChat'), tab.state?.number].filter(Boolean).join(' ') })
+  }
+  return sources
+}, (owner, action, text) => {
+  if (owner !== currentConversationId.value) {
+    if (appendSideChatTaskDraft(owner, action, text)) activateWorkspaceTab(owner)
+    return
+  }
+  inputText.value = appendSubagentDraft(inputText.value, action, text)
+  void nextTick(focusComposer)
+}, () => workspaceVisible.value)
 
 function handleAddSelectionToContext (text: string): void {
   addSelectionQuoteToInput(text)
@@ -2232,7 +2260,7 @@ watch(
   () => props.workspaceTabRequest,
   (request) => {
     if (!request || typeof request.kind !== 'string') return
-    if (request.kind === 'side-chat' || isSideChatId(request.conversationId)) {
+    if (isConversationOnlyTab(request.kind) || isSideChatId(request.conversationId)) {
       emit('workspaceTabRequestConsumed')
       return
     }
@@ -2254,7 +2282,7 @@ watch(
 // width animation and last-tab panel collapse stay identical.
 function resolveWorkspaceTabControlTarget (request: WorkspaceTabControlRequest): WorkspaceTabInstance | null {
   if (request.tabId) {
-    return workspaceStore.tabs.value.find(tab => tab.kind !== 'side-chat' && tab.id === request.tabId) || null
+    return workspaceStore.tabs.value.find(tab => !isConversationOnlyTab(tab.kind) && tab.id === request.tabId) || null
   }
   const match: Record<string, unknown> = {}
   if (request.url) match.url = request.url
@@ -2355,7 +2383,7 @@ watch([currentConversationId, currentCodingDiff], ([conversationId, diff], [prev
   if (autoFocusedCodingDiffAt.has(conversationId)) return
   autoFocusedCodingDiffAt.set(conversationId, diff.updatedAt)
   ensureCodingDiffTab(conversationId)
-  if (workspaceVisible.value && getActiveWorkspaceTab()?.kind === 'side-chat') return
+  if (workspaceVisible.value && isConversationOnlyTab(getActiveWorkspaceTab()?.kind ?? '')) return
   const diffTab = findWorkspaceTabs('coding-diff', { conversationId })[0]
   if (diffTab) activateWorkspaceTab(diffTab.id)
   void openWorkspace()
@@ -2567,6 +2595,7 @@ watch(
         :inert="!conversationReady"
         :workspace-visible="workspaceVisible"
         @toggle-workspace="toggleWorkspace"
+        @open-subagents="openWorkspaceTab('subagents')"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
         :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human' && !(activeOnlineGroup?.hosted && member.peerId === activeOnlineGroup?.ownerPeerId)).length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"

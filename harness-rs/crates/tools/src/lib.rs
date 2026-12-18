@@ -358,6 +358,16 @@ pub trait Tool: Send + Sync {
         None
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value>;
+    /// A host-supplied ID for tools that stream per-call updates. Never
+    /// inject the ID into model arguments or shared mutable services.
+    async fn execute_call(
+        &self,
+        _call_id: &str,
+        input: Value,
+        services: &ToolServices,
+    ) -> Result<Value> {
+        self.execute(input, services).await
+    }
 }
 
 /// An inexpensive compatibility wrapper for a tool whose operation is the

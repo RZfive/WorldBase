@@ -1100,6 +1100,8 @@ onUnmounted(() => {
   margin-inline: auto;
 }
 
+.message-item:empty { display: none; }
+
 .message-item.with-leading-gap {
   padding-top: 15px;
 }

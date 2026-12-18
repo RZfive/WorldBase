@@ -369,7 +369,7 @@ const enUS: MessageSchema = {
     botProgressNotificationTitle: 'Bot “{title}” has an update',
     scheduledTaskViewReport: 'Click to view the execution report',
     scheduledTaskViewFailure: 'Click to view failure details',
-    updateConfigRequired: 'Save the update configuration in About & Updates before checking for updates.',
+    updateConfigRequired: 'Save the update configuration in General → About & Updates before checking for updates.',
     updateApiHttpStatus: 'Official update API returned {status}',
     updateCheckTimeout: 'Official update API request timed out',
     updateCheckFailed: 'Failed to check for updates',
@@ -478,6 +478,53 @@ const enUS: MessageSchema = {
     save: 'Save'
   },
   chatUi: {
+    subagents: {
+      locate: 'View subagents in the workspace',
+      title: 'Subagents',
+      done: 'Done',
+      empty: 'No subtasks in this chat yet',
+      previous: 'Previous task',
+      next: 'Next task',
+      search: 'Search subtasks',
+      noMatches: 'No matching subtasks',
+      more: 'Show more',
+      status: { queued: 'Queued', running: 'Running', reviewing: 'Under review', handoff: 'Back with main agent', completed: 'Completed', failed: 'Failed', cancelled: 'Stopped' },
+      headline: {
+        queued: '1 subtask queued | {count} subtasks queued', running: '1 subtask running | {count} subtasks running',
+        reviewing: 'Main agent reviewing', handoff: '1 task returned to the main agent | {count} tasks returned to the main agent',
+        completed: '1 subtask completed | {count} subtasks completed', failed: '1 subtask failed | {count} subtasks failed',
+        cancelled: '1 subtask stopped | {count} subtasks stopped'
+      },
+      finished: 'Completed',
+      progress: 'Completed {done} of {total} tasks',
+      active: 'Active',
+      attention: 'Failed or returned',
+      tools: 'Tool calls · {count}',
+      estimate: 'Estimated cost {amount}',
+      usage: '{input} input · {output} output tokens',
+      activity: 'Recent activity',
+      instruction: 'Instruction received',
+      result: 'Result',
+      queuedDetail: 'Waiting for a parallel slot.',
+      runningDetail: 'Working on this task. Updates will appear here.',
+      handoffDetail: 'The main agent will handle the operation that exceeded this subtask’s permissions.',
+      reviewingDetail: 'The main agent is checking whether this action matches your request.',
+      steer: 'Add instructions',
+      steerHint: 'Send instructions to this task only',
+      send: 'Send instructions',
+      pending: 'Instruction queued for this subagent',
+      undelivered: 'The task ended before receipt was confirmed.',
+      stop: 'Stop task',
+      stopPrompt: 'Stop this task and its subtasks?',
+      stopping: 'Stopping',
+      controlFailed: 'Action failed. Check the task status and try again.',
+      copyFailed: 'Could not copy. Select the text to copy manually.',
+      retry: 'Draft retry',
+      retryHint: 'Add a retry request to your draft for review.',
+      retryDraft: 'Retry only the subtask “{name}”. Keep the results from the other completed tasks.',
+      retryBatch: 'Retry failed tasks',
+      retryBatchDraft: 'Retry only the following failed subtasks. Keep the results from the other completed tasks.'
+    },
     showAllAgents: 'Show all {count} agents',
     showFewerAgents: 'Show fewer',
     createFirstAgent: 'Create with AI or a template',
@@ -1975,7 +2022,7 @@ const enUS: MessageSchema = {
         intelligence: 'Skills, plugins, MCP, apps',
         collaboration: 'Groups, IM bindings',
         data: 'Costs, disk cleanup',
-        system: 'Updates, logs, data'
+        system: 'Logs, processes, data'
       },
       expandAll: 'Expand all',
       collapseAll: 'Collapse all',
@@ -2002,8 +2049,7 @@ const enUS: MessageSchema = {
       dailySuggestions: 'Daily Picks',
       logs: 'Log Center',
       database: 'Databases',
-      processes: 'Processes',
-      about: 'About & Updates'
+      processes: 'Processes'
     },
     storage: {
       title: 'Storage',
@@ -2124,6 +2170,7 @@ const enUS: MessageSchema = {
       chartEmpty: 'No data for the selected range'
     },
     general: {
+      about: { navLabel: 'About & Updates' },
       appearance: {
         navLabel: 'Appearance',
         summary: '{label}',
@@ -2194,12 +2241,24 @@ const enUS: MessageSchema = {
         saveFailed: 'Could not confirm that the redaction setting was saved. Please try again.'
       },
       execution: {
-        navLabel: 'Notifications & permissions',
+        navLabel: 'Tasks & permissions',
         summaryOn: 'System notifications on',
         summaryOff: 'System notifications off',
         status: 'Authorization mode moved to chat header',
-        title: 'Notifications & permissions',
-        description: 'Choose when to receive task notifications and manage system permissions for computer use.',
+        title: 'Tasks & permissions',
+        description: 'Subagent settings apply to regular and temporary chats from your next message.',
+        subagents: 'Subagents',
+        modes: { auto: 'Automatic', parallel: 'Prefer parallel', off: 'Off' },
+        hints: {
+          auto: 'The main agent delegates independent work as needed and handles all approvals.',
+          parallel: 'The main agent favors parallel work and handles all approvals. This may increase model usage.',
+          off: 'The main agent works alone.'
+        },
+        limit: 'Parallel task limit',
+        limitCount: 'Up to {count} at a time',
+        limitHint: 'Extra tasks wait in the queue.',
+        decrease: 'Decrease parallel task limit',
+        increase: 'Increase parallel task limit',
         notifyTitle: 'Notify when tasks end',
         notifyHint: 'When a task completes, fails, or is stopped, the notification center shows its name and status — handy for background work.',
         notifyOn: 'Turn on task-end notifications',

@@ -5,6 +5,7 @@ import { normalizeDocumentFileKey, workspaceStore } from './workspace-store'
 import { sharedChatPanelState } from '../chat/panel/shared-state'
 import { disposeSideChat } from '../chat/panel/side-chat-sessions'
 import SideChatTab from './tabs/SideChatTab.vue'
+import SubagentsTab from './tabs/SubagentsTab.vue'
 import FolderWorkspaceTab from './tabs/FolderWorkspaceTab.vue'
 import DocumentFileTab from './tabs/DocumentFileTab.vue'
 import BrowserWorkspaceTab from './tabs/BrowserWorkspaceTab.vue'
@@ -23,6 +24,14 @@ const FOLDER_ICON = `
   <path d="M3.5 6.5A2.5 2.5 0 0 1 6 4h4l2 2h6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-10Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
   <path d="m10 12-2 2 2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="m14 12 2 2-2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+`
+
+const SUBAGENTS_ICON = `
+  <g stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="9" y="2" width="6" height="6" rx="2"/>
+    <path d="M12 8v4m-7 4v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/>
+    <rect x="2" y="16" width="6" height="6" rx="2"/><rect x="16" y="16" width="6" height="6" rx="2"/>
+  </g>
 `
 
 const SIDE_CHAT_ICON = `
@@ -109,6 +118,18 @@ export function ensureBuiltinWorkspaceTabsRegistered (): void {
       { id: 'refreshWorkspace', labelKey: 'chatUi.refresh' },
       { id: 'copyRootPath', labelKey: 'chatUi.workspaceActionCopyPath' }
     ]
+  })
+
+  registerWorkspaceTab({
+    kind: 'subagents',
+    titleKey: 'chatUi.subagents.title',
+    icon: SUBAGENTS_ICON,
+    singleton: true,
+    userAddable: false,
+    minWidth: MIN_WORKSPACE_WIDTH,
+    maxWidth: MAX_WORKSPACE_WIDTH,
+    defaultWidth: DEFAULT_WORKSPACE_WIDTH,
+    component: SubagentsTab
   })
 
   registerWorkspaceTab({

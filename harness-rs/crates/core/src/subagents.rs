@@ -10,9 +10,11 @@ use async_trait::async_trait;
 use futures::future::join_all;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::{watch, Semaphore};
 use tokio_util::sync::CancellationToken;
-use worldbase_protocol::event::EventKind;
-use worldbase_protocol::types::{Capabilities, ChatRunContext};
+use worldbase_protocol::event::{EventKind, SubagentProgress, SubagentStatus};
+use worldbase_protocol::types::{Capabilities, ChatRunContext, SubagentMode};
 use worldbase_tools::{
     GroupCollaborationRuntime, SubagentRunRequest, SubagentRunResponse, SubagentRuntime,
     SubagentTaskRequest, SubagentTaskResult, SubagentTaskStatus, SubagentTokenUsage,
@@ -20,6 +22,57 @@ use worldbase_tools::{
 
 pub(crate) const MAX_SUBAGENT_NESTING_DEPTH: u8 = 2;
 const BLOCK_ALL_TOOLS_SENTINEL: &str = "__blocked_subagent_tools__";
+
+#[derive(Clone)]
+pub(crate) struct ChildControl {
+    pub(crate) abort: CancellationToken,
+    slots: Arc<Semaphore>,
+    // Set only by the spawning runtime, never derived from an incoming ID.
+    pub(crate) approval_root: String,
+    reviews: watch::Sender<usize>,
+    blocked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ChildControl {
+    pub(crate) fn lookup(hub: &Hub, stream_id: &str) -> Option<Self> {
+        hub.subagent_controls
+            .lock()
+            .unwrap()
+            .get(stream_id)
+            .cloned()
+    }
+
+    pub(crate) fn return_user_request(hub: &Hub, stream_id: &str, kind: &str) -> bool {
+        if let Some(child) = Self::lookup(hub, stream_id) {
+            child.hand_back(kind);
+            return true;
+        }
+        // A cancelled scope can be removed before its last tool finishes.
+        hub.runs
+            .lock()
+            .unwrap()
+            .get(stream_id)
+            .is_some_and(|run| run.subagent_nesting_depth > 0)
+    }
+
+    pub(crate) fn reviewing(&self) -> impl Drop {
+        struct Review(watch::Sender<usize>);
+        impl Drop for Review {
+            fn drop(&mut self) {
+                self.0.send_modify(|count| *count -= 1);
+            }
+        }
+        self.reviews.send_modify(|count| *count += 1);
+        Review(self.reviews.clone())
+    }
+
+    pub(crate) fn hand_back(&self, tool: &str) {
+        let mut blocked = self.blocked.lock().unwrap();
+        if !blocked.iter().any(|value| value == tool) {
+            blocked.push(tool.to_owned());
+        }
+    }
+}
 
 pub(crate) struct CoreSubagentRuntime {
     hub: Arc<Hub>,
@@ -33,6 +86,8 @@ pub(crate) struct CoreSubagentRuntime {
     context: ChatRunContext,
     group_collaboration: Option<Arc<dyn GroupCollaborationRuntime>>,
     nesting_depth: u8,
+    slots: Arc<Semaphore>,
+    borrowed_slot: Option<Semaphore>,
 }
 
 impl CoreSubagentRuntime {
@@ -50,6 +105,21 @@ impl CoreSubagentRuntime {
         group_collaboration: Option<Arc<dyn GroupCollaborationRuntime>>,
         nesting_depth: u8,
     ) -> Self {
+        // Descendants share the root's limit. While a parent waits for its
+        // children, one child can use the parent's already-reserved slot.
+        // This also prevents deadlocks at a limit of one.
+        let inherited = hub
+            .subagent_controls
+            .lock()
+            .unwrap()
+            .get(&parent_stream_id)
+            .map(|child| child.slots.clone());
+        let borrowed_slot = inherited.as_ref().map(|_| Semaphore::new(1));
+        let slots = inherited.unwrap_or_else(|| {
+            Arc::new(Semaphore::new(
+                context.subagents.unwrap_or_default().parallelism(),
+            ))
+        });
         Self {
             hub,
             parent_stream_id,
@@ -59,86 +129,172 @@ impl CoreSubagentRuntime {
             agent_id,
             provider_id,
             model,
+            slots,
+            borrowed_slot,
             context,
             group_collaboration,
             nesting_depth,
         }
     }
 
-    async fn notice(&self, text: impl Into<String>) {
+    async fn acquire_slot(&self) -> Result<tokio::sync::SemaphorePermit<'_>> {
+        if let Some(borrowed) = &self.borrowed_slot {
+            tokio::select! {
+                biased;
+                permit = borrowed.acquire() => Ok(permit?),
+                permit = self.slots.acquire() => Ok(permit?),
+            }
+        } else {
+            Ok(self.slots.acquire().await?)
+        }
+    }
+
+    async fn update(&self, call_id: &str, task: &SubagentProgress) {
         self.hub
             .emit(
                 &self.parent_stream_id,
-                EventKind::Notice { text: text.into() },
+                EventKind::SubagentUpdate {
+                    call_id: call_id.to_owned(),
+                    task: Box::new(task.clone()),
+                },
             )
             .await;
     }
 
-    async fn run_task(&self, task: SubagentTaskRequest) -> SubagentTaskResult {
-        let description = normalized_label(&task.description);
-        match self.run_task_inner(&description, task).await {
-            Ok((result, token_usage)) => {
-                self.notice(format!("[{description}] 子 Agent 已完成"))
-                    .await;
-                SubagentTaskResult {
-                    description,
-                    result,
-                    status: SubagentTaskStatus::Completed,
-                    error: None,
-                    token_usage: Some(token_usage),
+    async fn run_task(
+        &self,
+        call_id: &str,
+        index: usize,
+        task: SubagentTaskRequest,
+        planning: bool,
+    ) -> SubagentTaskResult {
+        let mut progress = SubagentProgress {
+            task_id: format!(
+                "{}:subagent:{}:{}",
+                self.parent_stream_id,
+                self.nesting_depth + 1,
+                uuid::Uuid::new_v4().simple()
+            ),
+            parent_task_id: (self.nesting_depth > 0).then(|| self.parent_stream_id.clone()),
+            index,
+            description: normalized_label(&task.description),
+            status: SubagentStatus::Queued,
+            elapsed_ms: 0,
+            tool_count: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            total_cost: 0.0,
+            model: self.model.clone(),
+            tool: None,
+            instruction: None,
+            result: None,
+            error: None,
+        };
+        let mut guard = ChildGuard::new(
+            &self.hub,
+            progress.task_id.clone(),
+            self.parent_abort.child_token(),
+            self.slots.clone(),
+            &self.parent_stream_id,
+        );
+        self.update(call_id, &progress).await;
+        let result = self
+            .run_task_inner(call_id, task, planning, &mut progress, &mut guard)
+            .await;
+        progress.tool = None;
+        progress.elapsed_ms = guard.elapsed_ms();
+        let blocked = guard.blocked.lock().unwrap().clone();
+        let status = match result {
+            Ok(text) if !blocked.is_empty() => {
+                if let Some(parent) = ChildControl::lookup(&self.hub, &self.parent_stream_id) {
+                    for tool in &blocked {
+                        parent.hand_back(tool);
+                    }
                 }
+                progress.result = Some(text);
+                progress.status = SubagentStatus::Handoff;
+                SubagentTaskStatus::Handoff
+            }
+            Ok(text) => {
+                progress.result = Some(text);
+                progress.status = SubagentStatus::Completed;
+                SubagentTaskStatus::Completed
             }
             Err(error) => {
-                let error = error.to_string();
-                self.notice(format!("[{description}] 子 Agent 失败: {error}"))
-                    .await;
-                SubagentTaskResult {
-                    description,
-                    result: String::new(),
-                    status: SubagentTaskStatus::Failed,
-                    error: Some(error),
-                    token_usage: None,
+                progress.error = Some(error.to_string());
+                if guard.abort.is_cancelled() || progress.status == SubagentStatus::Cancelled {
+                    progress.status = SubagentStatus::Cancelled;
+                    SubagentTaskStatus::Cancelled
+                } else {
+                    progress.status = SubagentStatus::Failed;
+                    SubagentTaskStatus::Failed
                 }
             }
+        };
+        self.update(call_id, &progress).await;
+        SubagentTaskResult {
+            description: progress.description,
+            result: if status == SubagentTaskStatus::Handoff {
+                format!("{}\n\nReturned to the main agent for a decision. These tools were not authorized: {}.", progress.result.unwrap_or_default(), blocked.join(", "))
+            } else {
+                progress.result.unwrap_or_default()
+            },
+            status,
+            error: progress.error,
+            token_usage: Some(SubagentTokenUsage {
+                input_tokens: progress.input_tokens,
+                output_tokens: progress.output_tokens,
+                total_cost: progress.total_cost,
+            }),
         }
     }
 
     async fn run_task_inner(
         &self,
-        description: &str,
+        call_id: &str,
         task: SubagentTaskRequest,
-    ) -> Result<(String, SubagentTokenUsage)> {
-        anyhow::ensure!(
-            self.nesting_depth < MAX_SUBAGENT_NESTING_DEPTH,
-            "subagent nesting limit reached"
-        );
-        anyhow::ensure!(
-            !self.parent_abort.is_cancelled(),
-            "parent agent was cancelled"
-        );
-
+        planning: bool,
+        progress: &mut SubagentProgress,
+        guard: &mut ChildGuard<'_>,
+    ) -> Result<String> {
+        let _slot = tokio::select! {
+            biased;
+            _ = self.parent_abort.cancelled() => anyhow::bail!("parent agent was cancelled"),
+            _ = guard.abort.cancelled() => anyhow::bail!("subagent was cancelled"),
+            permit = self.acquire_slot() => permit?,
+        };
         let child_depth = self.nesting_depth + 1;
         let mut context = self.context.clone();
-        // Only the originating desktop stream owns provider/plugin
-        // configuration and embedded Lua plugin installation.
-        context.custom_tools.retain(|tool| {
-            tool.name != "calibrate_models"
-                && tool.name != "manage_providers"
-                && tool.name != "manage_plugins"
-        });
+        // Prefer parallel work on the root only. Planning can have changed
+        // since creation of the runtime; a child cannot end its parent's plan.
+        if let Some(options) = &mut context.subagents {
+            options.mode = SubagentMode::Auto;
+        }
+        context.plan_mode_active = planning;
+        if planning {
+            context.denied_tool_names.push("exit_plan_mode".into());
+        }
+        // User decisions and desktop configuration belong to the main agent.
+        // Remove both native tools and host overrides, including discovery.
+        let parent_only = [
+            "ask_user",
+            "calibrate_models",
+            "manage_providers",
+            "manage_plugins",
+        ];
+        context
+            .custom_tools
+            .retain(|tool| !parent_only.contains(&tool.name.as_str()));
         context.system_prompt_sections.retain(|section| {
             !section.starts_with("For model configuration problems use calibrate_models")
                 && !section.starts_with("For provider configuration changes use manage_providers")
                 && !section.starts_with("For embedded Lua plugins use manage_plugins")
                 && !section.starts_with("## Embedded Lua plugins")
+                && !section.starts_with("## Nested subagent execution")
         });
-        // `manage_plugins` is a Rust-native builtin, so it is not reached by
-        // the custom-tool filter above. Deny it for every child like the
-        // manage_providers custom tool.
-        context.denied_tool_names = merge_denied_tool_names(
-            &context.denied_tool_names,
-            Some(&["manage_plugins".to_string()]),
-        );
+        context
+            .denied_tool_names
+            .extend(parent_only.map(str::to_owned));
         // The parent may have rebound its workspace since this runtime was built.
         if let Some(parent) = self.hub.runs.lock().unwrap().get(&self.parent_stream_id) {
             context
@@ -180,28 +336,25 @@ impl CoreSubagentRuntime {
             nested_subagent_prompt(child_depth),
         );
 
+        // Subscribe before starting the run. The queued token becomes the
+        // run token, so a stop racing this transition cannot miss the child.
+        let child_stream_id = progress.task_id.clone();
+        let channel = self.hub.register_stream(&child_stream_id);
+        let mut receiver = channel.tx.subscribe();
+        let mut after_seq = -1;
+
+        anyhow::ensure!(!guard.abort.is_cancelled(), "subagent was cancelled");
         let conversation_id = if context.side_chat_history.is_some() {
             uuid::Uuid::new_v4().to_string()
         } else {
             self.hub
                 .store
                 .create_conversation(
-                    &format!("[子 Agent] {description}"),
+                    &format!("[子 Agent] {}", progress.description),
                     self.agent_id.as_deref(),
                 )?
                 .id
         };
-        let child_stream_id = format!(
-            "{}:subagent:{}:{}",
-            self.parent_stream_id,
-            child_depth,
-            uuid::Uuid::new_v4().simple()
-        );
-        let channel = self.hub.register_stream(&child_stream_id);
-        let mut receiver = channel.tx.subscribe();
-        let mut after_seq = channel.latest_seq().await;
-
-        self.notice(format!("[{description}] 子 Agent 启动")).await;
         let run = start_subagent_chat(
             self.hub.clone(),
             conversation_id,
@@ -220,100 +373,110 @@ impl CoreSubagentRuntime {
             run.stream_id == child_stream_id,
             "subagent was assigned an unexpected stream"
         );
+        guard.started = Some(Instant::now());
+        progress.status = SubagentStatus::Running;
+        self.update(call_id, progress).await;
 
-        // `spawn_subagents` itself is cancelled by dropping its future. Keep
-        // cancellation tied to this waiter's lifetime so its spawned chat
-        // cannot continue executing tools after the parent has moved on.
-        let mut cancel_guard = CancelChildRunOnDrop::new(self.hub.clone(), child_stream_id.clone());
         let mut last_assistant_message = String::new();
-        let mut token_usage = SubagentTokenUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-            total_cost: 0.0,
-        };
-
+        let mut tools = Vec::new();
+        // Only scan the replay buffer on lag. Scanning after every token
+        // makes a long response quadratic in its number of deltas.
+        let mut replay = Vec::new().into_iter();
         loop {
-            for frame in channel.replay(after_seq).await {
-                after_seq = after_seq.max(frame.seq as i64);
-                if let Some(result) = self
-                    .handle_child_event(
-                        description,
-                        frame.kind,
-                        &mut last_assistant_message,
-                        &mut token_usage,
-                    )
-                    .await?
-                {
-                    cancel_guard.disarm();
-                    return Ok((result, token_usage));
-                }
-            }
-
-            let received = tokio::select! {
-                biased;
-                _ = self.parent_abort.cancelled() => {
-                    anyhow::bail!("parent agent was cancelled")
-                }
-                received = receiver.recv() => received,
-            };
-            match received {
-                Ok(frame) if frame.seq as i64 > after_seq => {
-                    after_seq = frame.seq as i64;
-                    if let Some(result) = self
-                        .handle_child_event(
-                            description,
-                            frame.kind,
-                            &mut last_assistant_message,
-                            &mut token_usage,
-                        )
-                        .await?
-                    {
-                        cancel_guard.disarm();
-                        return Ok((result, token_usage));
+            let frame = if let Some(frame) = replay.next() {
+                frame
+            } else {
+                let received = tokio::select! {
+                    biased;
+                    _ = self.parent_abort.cancelled() => anyhow::bail!("parent agent was cancelled"),
+                    Ok(()) = guard.reviews.changed() => {
+                        progress.status = guard.status();
+                        progress.elapsed_ms = guard.elapsed_ms();
+                        self.update(call_id, progress).await;
+                        continue;
+                    }
+                    received = receiver.recv() => received,
+                };
+                match received {
+                    Ok(frame) => frame,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        replay = channel.replay(after_seq).await.into_iter();
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        anyhow::bail!("subagent stream closed unexpectedly")
                     }
                 }
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    anyhow::bail!("subagent stream closed unexpectedly")
+            };
+            if frame.seq as i64 <= after_seq {
+                continue;
+            }
+            after_seq = frame.seq as i64;
+            match frame.kind {
+                EventKind::Start { model } => progress.model = Some(model),
+                EventKind::AssistantMessage { content, .. } => {
+                    last_assistant_message = content;
+                    continue;
                 }
+                EventKind::Steered { content } => {
+                    last_assistant_message.clear();
+                    progress.instruction = Some(content);
+                }
+                EventKind::ToolCall { call_id, name, .. } => {
+                    progress.tool_count += 1;
+                    tools.push((call_id, name));
+                    progress.tool = tools.last().map(|(_, name)| name.clone());
+                }
+                EventKind::ToolResult { call_id, .. } => {
+                    tools.retain(|(id, _)| id != &call_id);
+                    progress.tool = tools.last().map(|(_, name)| name.clone());
+                }
+                EventKind::Usage {
+                    total_input_tokens,
+                    total_output_tokens,
+                    total_cost,
+                    ..
+                } => {
+                    progress.input_tokens = total_input_tokens;
+                    progress.output_tokens = total_output_tokens;
+                    progress.total_cost = total_cost;
+                }
+                EventKind::SubagentUpdate { task, .. } => {
+                    // A nested run belongs in the same card as its direct parent.
+                    self.update(call_id, &task).await;
+                    continue;
+                }
+                EventKind::Done { stop_reason } => {
+                    guard.finished = true;
+                    if stop_reason == "aborted" {
+                        progress.status = SubagentStatus::Cancelled;
+                        anyhow::bail!("subagent was cancelled");
+                    }
+                    anyhow::ensure!(
+                        !matches!(
+                            stop_reason.as_str(),
+                            "budget_exceeded"
+                                | "max_duration"
+                                | "length"
+                                | "max_tokens"
+                                | "content_filter"
+                        ),
+                        "subagent stopped: {stop_reason}"
+                    );
+                    anyhow::ensure!(
+                        !last_assistant_message.trim().is_empty(),
+                        "subagent returned no answer"
+                    );
+                    return Ok(last_assistant_message);
+                }
+                EventKind::Error { message } => anyhow::bail!(message),
+                _ => continue,
             }
+            progress.status = guard.status();
+            progress.elapsed_ms = guard.elapsed_ms();
+            self.update(call_id, progress).await;
+            progress.instruction = None;
         }
-    }
-
-    async fn handle_child_event(
-        &self,
-        description: &str,
-        kind: EventKind,
-        last_assistant_message: &mut String,
-        token_usage: &mut SubagentTokenUsage,
-    ) -> Result<Option<String>> {
-        match kind {
-            EventKind::AssistantMessage { content, .. } => {
-                *last_assistant_message = content;
-            }
-            EventKind::ToolCall { name, .. } => {
-                self.notice(format!("[{description}] 正在调用 {name}"))
-                    .await;
-            }
-            EventKind::Usage {
-                total_input_tokens,
-                total_output_tokens,
-                total_cost,
-                ..
-            } => {
-                token_usage.input_tokens = total_input_tokens;
-                token_usage.output_tokens = total_output_tokens;
-                token_usage.total_cost = total_cost;
-            }
-            EventKind::Done { stop_reason } => {
-                anyhow::ensure!(stop_reason != "aborted", "subagent was cancelled");
-                return Ok(Some(last_assistant_message.clone()));
-            }
-            EventKind::Error { message } => anyhow::bail!(message),
-            _ => {}
-        }
-        Ok(None)
     }
 }
 
@@ -328,50 +491,93 @@ impl SubagentRuntime for CoreSubagentRuntime {
             self.nesting_depth < MAX_SUBAGENT_NESTING_DEPTH,
             "subagent nesting limit reached"
         );
-
-        self.notice(format!("启动 {} 个并行子 Agent", request.tasks.len()))
-            .await;
-        let results = join_all(request.tasks.into_iter().map(|task| self.run_task(task))).await;
-        let completed = results
-            .iter()
-            .filter(|result| result.status == SubagentTaskStatus::Completed)
-            .count();
-        self.notice(format!(
-            "所有子 Agent 已返回: {completed}/{} 成功",
-            results.len()
-        ))
+        anyhow::ensure!(
+            self.context.subagents.unwrap_or_default().mode != SubagentMode::Off,
+            "subagents are disabled"
+        );
+        let results = join_all(request.tasks.into_iter().enumerate().map(|(index, task)| {
+            self.run_task(&request.call_id, index, task, request.plan_mode_active)
+        }))
         .await;
         Ok(SubagentRunResponse { results })
     }
 }
 
-struct CancelChildRunOnDrop {
-    hub: Arc<Hub>,
+/// Also runs when the outer tool future is dropped during cancellation.
+struct ChildGuard<'a> {
+    hub: &'a Hub,
     stream_id: String,
-    armed: bool,
+    abort: CancellationToken,
+    started: Option<Instant>,
+    finished: bool,
+    reviews: watch::Receiver<usize>,
+    blocked: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-impl CancelChildRunOnDrop {
-    fn new(hub: Arc<Hub>, stream_id: String) -> Self {
+impl<'a> ChildGuard<'a> {
+    fn new(
+        hub: &'a Hub,
+        stream_id: String,
+        abort: CancellationToken,
+        slots: Arc<Semaphore>,
+        parent_stream_id: &str,
+    ) -> Self {
+        let mut children = hub.subagent_controls.lock().unwrap();
+        let approval_root = children
+            .get(parent_stream_id)
+            .map(|parent| parent.approval_root.clone())
+            .unwrap_or_else(|| parent_stream_id.to_owned());
+        let (tx, reviews) = watch::channel(0);
+        let blocked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        children.insert(
+            stream_id.clone(),
+            ChildControl {
+                abort: abort.clone(),
+                slots,
+                approval_root,
+                reviews: tx,
+                blocked: blocked.clone(),
+            },
+        );
         Self {
+            reviews,
+            blocked,
             hub,
             stream_id,
-            armed: true,
+            abort,
+            started: None,
+            finished: false,
         }
     }
 
-    fn disarm(&mut self) {
-        self.armed = false;
+    fn status(&self) -> SubagentStatus {
+        if *self.reviews.borrow() > 0 {
+            SubagentStatus::Reviewing
+        } else {
+            SubagentStatus::Running
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.started
+            .map_or(0, |start| start.elapsed().as_millis() as u64)
     }
 }
 
-impl Drop for CancelChildRunOnDrop {
+impl Drop for ChildGuard<'_> {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
+        self.hub
+            .subagent_controls
+            .lock()
+            .unwrap()
+            .remove(&self.stream_id);
+        if !self.finished {
+            self.abort.cancel();
         }
-        if let Some(run) = self.hub.runs.lock().unwrap().get(&self.stream_id) {
-            run.abort.cancel();
+        // Once started, the agent's cleanup owns its stream, including the
+        // case where cancellation drops this guard before the run exits.
+        if self.started.is_none() {
+            self.hub.remove_stream(&self.stream_id);
         }
     }
 }
@@ -434,6 +640,7 @@ fn nested_subagent_prompt(depth: u8) -> String {
     let mut lines = vec![
         "## Nested subagent execution".to_string(),
         format!("- You are a spawned subagent at nesting depth {depth}."),
+        "- Never request user approval, passwords or clarification. The main agent owns all decisions. If a tool is denied, do not retry it or seek another way around the denial. Return the specific blocker and any useful partial results to the main agent.".into(),
         "- The parent receives your final result; complete the assigned task directly and return concrete findings or changes.".into(),
         "- If you call `spawn_subagents`, wait for every result and inspect every returned status before continuing.".into(),
     ];
@@ -532,6 +739,111 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn human_only_actions_and_password_requests_are_never_forwarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(worldbase_memory::Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+                .unwrap();
+        let guard = ChildGuard::new(
+            &hub,
+            "child".into(),
+            CancellationToken::new(),
+            Arc::new(Semaphore::new(1)),
+            "main",
+        );
+        let mut events = hub.event_tx.subscribe();
+        for request in ["sudo_password", "ask_user"] {
+            let response = hub
+                .host_request(
+                    "child",
+                    request,
+                    serde_json::json!({}),
+                    std::time::Duration::from_millis(10),
+                )
+                .await;
+            assert!(response.is_err());
+        }
+        for risk in [
+            worldbase_protocol::types::CapabilityRisk::WriteDestructive,
+            worldbase_protocol::types::CapabilityRisk::ExternalEffect,
+        ] {
+            assert!(
+                !crate::permissions::check_with_risk(
+                    &hub,
+                    "child",
+                    "allow",
+                    "example",
+                    &serde_json::json!({}),
+                    None,
+                    true,
+                    true,
+                    Some(&guard.abort),
+                    Some(risk)
+                )
+                .await
+            );
+        }
+        assert_eq!(
+            *guard.blocked.lock().unwrap(),
+            ["sudo_password", "ask_user"]
+        );
+        assert!(events.try_recv().is_err());
+        assert!(hub.pending_permissions.lock().unwrap().is_empty());
+        assert!(hub.pending_host_requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nested_batches_borrow_one_slot_and_cannot_multiply_the_limit() {
+        use futures::FutureExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(worldbase_memory::Store::open(&dir.path().join("test.sqlite")).unwrap());
+        let hub =
+            Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+                .unwrap();
+        let new_runtime = |stream_id: &str, depth: u8| {
+            CoreSubagentRuntime::new(
+                hub.clone(),
+                stream_id.into(),
+                CancellationToken::new(),
+                Capabilities::desktop(),
+                true,
+                None,
+                None,
+                None,
+                ChatRunContext {
+                    subagents: Some(worldbase_protocol::types::SubagentOptions {
+                        mode: SubagentMode::Auto,
+                        max_parallel: Some(2),
+                    }),
+                    ..Default::default()
+                },
+                None,
+                depth,
+            )
+        };
+        let root = new_runtime("root", 0);
+        let _first = root.acquire_slot().await.unwrap();
+        let second = root.acquire_slot().await.unwrap();
+        let _guard = ChildGuard::new(
+            &hub,
+            "branch".into(),
+            CancellationToken::new(),
+            root.slots.clone(),
+            "root",
+        );
+        let branch = new_runtime("branch", 1);
+        let _borrowed = branch.acquire_slot().now_or_never().unwrap().unwrap();
+        assert!(branch.acquire_slot().now_or_never().is_none());
+        drop(second);
+        let _free_slot = branch.acquire_slot().now_or_never().unwrap().unwrap();
+        assert!(root.acquire_slot().now_or_never().is_none());
+        assert!(branch.acquire_slot().now_or_never().is_none());
+    }
+
     #[test]
     fn child_allow_list_intersects_parent_without_widening() {
         let parent = vec!["read_file".into(), "grep".into()];
@@ -603,6 +915,8 @@ mod tests {
         );
         let response = runtime
             .run_parallel(SubagentRunRequest {
+                call_id: "batch-1".into(),
+                plan_mode_active: false,
                 parent_stream_id: "parent-stream".into(),
                 tasks: vec![
                     SubagentTaskRequest {
@@ -657,14 +971,26 @@ mod tests {
         }
         drop(requests);
 
-        let notices = hub
+        let updates: Vec<_> = hub
             .register_stream("parent-stream")
             .replay(-1)
             .await
             .into_iter()
-            .filter(|frame| matches!(frame.kind, EventKind::Notice { .. }))
-            .count();
-        assert!(notices >= 6);
+            .filter_map(|frame| match frame.kind {
+                EventKind::SubagentUpdate { call_id, task } if call_id == "batch-1" => Some(task),
+                _ => None,
+            })
+            .collect();
+        let completed: Vec<_> = updates
+            .iter()
+            .filter(|task| task.status == SubagentStatus::Completed)
+            .collect();
+        assert_eq!(completed.len(), 2);
+        assert_ne!(completed[0].task_id, completed[1].task_id);
+        assert!(completed.iter().all(|task| task.input_tokens == 11
+            && task.output_tokens == 7
+            && task.result.is_some()));
+        assert!(hub.subagent_controls.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(workspace);
     }
 
@@ -704,6 +1030,8 @@ mod tests {
         let task = tokio::spawn(async move {
             runtime
                 .run_parallel(SubagentRunRequest {
+                    call_id: "batch-1".into(),
+                    plan_mode_active: false,
                     parent_stream_id: "cancel-parent".into(),
                     tasks: vec![SubagentTaskRequest {
                         description: "blocked child".into(),
@@ -726,7 +1054,7 @@ mod tests {
             .expect("subagent runtime task panicked")
             .expect("batch should report task-level cancellation");
         assert_eq!(response.results.len(), 1);
-        assert_eq!(response.results[0].status, SubagentTaskStatus::Failed);
+        assert_eq!(response.results[0].status, SubagentTaskStatus::Cancelled);
         assert!(response.results[0]
             .error
             .as_deref()
@@ -791,6 +1119,8 @@ mod tests {
         );
         let response = runtime
             .run_parallel(SubagentRunRequest {
+                call_id: "batch-1".into(),
+                plan_mode_active: false,
                 parent_stream_id: "parent-stream".into(),
                 tasks: vec![SubagentTaskRequest {
                     description: "plugins".into(),

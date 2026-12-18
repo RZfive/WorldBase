@@ -328,7 +328,11 @@ export function hasWorkspaceTabKind (kind: string): boolean {
  * kind; multi-instance kinds dedupe through the definition's `matches`
  * (document by file path, browser by URL). Payload becomes the tab state.
  */
-export function ensureWorkspaceTab (kind: string, payload?: Record<string, unknown>): { tab: WorkspaceTabInstance; created: boolean } | null {
+export function ensureWorkspaceTab (
+  kind: string,
+  payload?: Record<string, unknown>,
+  { background = false } = {}
+): { tab: WorkspaceTabInstance; created: boolean } | null {
   const definition = getWorkspaceTabDefinition(kind)
   if (!definition) return null
 
@@ -342,7 +346,7 @@ export function ensureWorkspaceTab (kind: string, payload?: Record<string, unkno
     if (payload) {
       existing.state = { ...(existing.state || {}), ...payload }
     }
-    workspaceStore.activeTabId.value = existing.id
+    if (!background) workspaceStore.activeTabId.value = existing.id
     return { tab: existing, created: false }
   }
 
@@ -357,7 +361,7 @@ export function ensureWorkspaceTab (kind: string, payload?: Record<string, unkno
     tab.state = { number: Number(last?.state?.number ?? 0) + 1 }
   }
   workspaceStore.tabs.value = [...workspaceStore.tabs.value, tab]
-  workspaceStore.activeTabId.value = tab.id
+  if (!background || !workspaceStore.activeTabId.value) workspaceStore.activeTabId.value = tab.id
   return { tab, created: true }
 }
 
@@ -398,13 +402,19 @@ export function activateWorkspaceTab (tabId: string): void {
   workspaceStore.activeTabId.value = tabId
 }
 
+// Both tabs are bound to live conversation state. Child snapshots already
+// live in their owning message, never in the tab or in its automation data.
+export function isConversationOnlyTab (kind: string): boolean {
+  return kind === 'side-chat' || kind === 'subagents'
+}
+
 // Keep temporary tabs apart from the snapshot used by both history and AI
 // tools. A background run can change that snapshot or finish while parked.
 export function parkSideChatTabs () {
-  const tabs = workspaceStore.tabs.value.flatMap((tab, index) => tab.kind === 'side-chat' ? [{ tab, index }] : [])
+  const tabs = workspaceStore.tabs.value.flatMap((tab, index) => isConversationOnlyTab(tab.kind) ? [{ tab, index }] : [])
   if (!tabs.length) return undefined
   const active = getActiveWorkspaceTab()
-  return { tabs, activeTabId: active?.kind === 'side-chat' ? active.id : null, width: workspaceStore.width.value }
+  return { tabs, activeTabId: active && isConversationOnlyTab(active.kind) ? active.id : null, width: workspaceStore.width.value }
 }
 
 export function restoreSideChatTabs (parked: ReturnType<typeof parkSideChatTabs>): void {
@@ -434,7 +444,7 @@ export function findWorkspaceTabs (kind?: string, match?: Record<string, unknown
   const definition = kind ? getWorkspaceTabDefinition(kind) : null
   if (kind && !definition) return []
   return workspaceStore.tabs.value.filter(tab => {
-    if (tab.kind === 'side-chat') return false
+    if (isConversationOnlyTab(tab.kind)) return false
     if (kind && tab.kind !== kind) return false
     if (!definition?.matches || !match) return true
     return definition.matches(tab, match)
@@ -589,7 +599,7 @@ export function openWorkspaceTabInSnapshot (
   payload?: Record<string, unknown>
 ): void {
   const definition = getWorkspaceTabDefinition(kind)
-  if (!definition || kind === 'side-chat') return
+  if (!definition || isConversationOnlyTab(kind)) return
   const tabs = ensureSnapshotTabIds(state)
 
   if (kind === 'folder') {
@@ -735,7 +745,7 @@ export function buildCurrentWorkspaceState (): ConversationWorkspaceState | unde
   if (folderState && !hasWorkspaceTabKind('folder')) tabs.push({ kind: 'folder', state: { ...folderState } })
 
   for (const tab of workspaceStore.tabs.value) {
-    if (tab.kind === 'side-chat') continue
+    if (isConversationOnlyTab(tab.kind)) continue
     if (tab.kind === 'folder') {
       if (folderState) tabs.push({ id: tab.id, kind: 'folder', state: { ...folderState } })
       continue
@@ -798,7 +808,7 @@ export function applyWorkspaceState (
 
   for (const entry of state?.tabs || []) {
     if (!entry || typeof entry.kind !== 'string') continue
-    if (entry.kind === 'side-chat' || !getWorkspaceTabDefinition(entry.kind)) continue
+    if (isConversationOnlyTab(entry.kind) || !getWorkspaceTabDefinition(entry.kind)) continue
 
     if (entry.kind === 'folder') {
       if (folderApplied) continue

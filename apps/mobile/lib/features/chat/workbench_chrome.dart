@@ -60,12 +60,14 @@ class WorkbenchBar extends StatelessWidget {
     required this.leading,
     required this.onChange,
     required this.onNew,
+    this.activity,
   });
 
   final bool remote;
   final Widget leading;
   final ValueChanged<bool> onChange;
   final VoidCallback onNew;
+  final Widget? activity;
 
   @override
   Widget build(BuildContext context) {
@@ -166,11 +168,17 @@ class WorkbenchBar extends StatelessWidget {
                   ),
                 ),
               ),
-              WorkbenchIcon(
-                key: const ValueKey('new-chat'),
-                label: remote ? '新建协作对话' : '新建本机对话',
-                icon: CupertinoIcons.plus,
-                onTap: onNew,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ?activity,
+                  WorkbenchIcon(
+                    key: const ValueKey('new-chat'),
+                    label: remote ? '新建协作对话' : '新建本机对话',
+                    icon: CupertinoIcons.plus,
+                    onTap: onNew,
+                  ),
+                ],
               ),
             ],
           ),

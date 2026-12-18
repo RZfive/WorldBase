@@ -16,6 +16,7 @@ import 'package:worldbase_mobile/features/chat/room_setup.dart';
 import 'package:worldbase_mobile/features/chat/room_join.dart';
 import 'package:worldbase_mobile/core/providers.dart';
 import 'package:worldbase_mobile/features/chat/local_tools.dart';
+import 'package:worldbase_mobile/features/chat/chat_tab.dart';
 import 'package:worldbase_mobile/features/chat/task_execution.dart';
 import 'package:worldbase_mobile/features/chat/workbench_tools.dart';
 import 'package:worldbase_mobile/features/common/model_picker.dart';
@@ -293,30 +294,40 @@ Map<String, dynamic> _config() => {
   ],
 };
 
-Widget _app(Widget home, {double scale = 1, bool dark = false}) =>
-    ProviderScope(
-      retry: (_, _) => null,
-      overrides: [
-        studioQueueProvider.overrideWith(_Queue.new),
-        onlineGroupsProvider.overrideWith(_Online.new),
-        agentGroupsProvider.overrideWith(_Groups.new),
-        roomChatProvider('g').overrideWith(_Room.new),
-        conversationsProvider.overrideWith(_Conversations.new),
-        agentsProvider.overrideWith(_Agents.new),
-        dailySuggestionsProvider.overrideWith(_Ideas.new),
-        providersProvider.overrideWith(_Models.new),
-      ],
-      child: MaterialApp(
-        theme: dark ? buildDawnDarkTheme() : buildIosTheme(),
-        home: home,
-        builder: (ctx, child) => MediaQuery(
-          data: MediaQuery.of(
-            ctx,
-          ).copyWith(textScaler: TextScaler.linear(scale)),
-          child: child!,
-        ),
-      ),
-    );
+class _WorkspaceChat extends ChatController {
+  @override
+  List<UiMessage> build() => [UiMessage(id: 'u', role: 'user', text: '检查交互')];
+
+  void publish(UiMessage message) => state = [state.first, message];
+}
+
+Widget _app(
+  Widget home, {
+  double scale = 1,
+  bool dark = false,
+  _WorkspaceChat? chat,
+}) => ProviderScope(
+  retry: (_, _) => null,
+  overrides: [
+    if (chat != null) chatProvider.overrideWith(() => chat),
+    studioQueueProvider.overrideWith(_Queue.new),
+    onlineGroupsProvider.overrideWith(_Online.new),
+    agentGroupsProvider.overrideWith(_Groups.new),
+    roomChatProvider('g').overrideWith(_Room.new),
+    conversationsProvider.overrideWith(_Conversations.new),
+    agentsProvider.overrideWith(_Agents.new),
+    dailySuggestionsProvider.overrideWith(_Ideas.new),
+    providersProvider.overrideWith(_Models.new),
+  ],
+  child: MaterialApp(
+    theme: dark ? buildDawnDarkTheme() : buildIosTheme(),
+    home: home,
+    builder: (ctx, child) => MediaQuery(
+      data: MediaQuery.of(ctx).copyWith(textScaler: TextScaler.linear(scale)),
+      child: child!,
+    ),
+  ),
+);
 
 void _phone(WidgetTester tester, [Size size = const Size(320, 568)]) {
   tester.view.devicePixelRatio = 1;
@@ -451,6 +462,80 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('subagents stay in their workspace at ${scale}x', (
+      tester,
+    ) async {
+      _phone(tester);
+      final chat = _WorkspaceChat();
+      await tester.pumpWidget(
+        _app(const ChatTab(), scale: scale, dark: scale > 1, chat: chat),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1/2'), findsNothing);
+      await tester.enterText(find.byKey(const ValueKey('local-input')), '原草稿');
+      final batch = SubagentBatch();
+      batch.update({
+        'taskId': 'a',
+        'index': 0,
+        'description': '收集资料',
+        'status': 'completed',
+        'result': '整理结果',
+      }, 1);
+      batch.update({
+        'taskId': 'b',
+        'index': 1,
+        'description': '核对页面的键盘导航',
+        'status': 'reviewing',
+      }, 2);
+      final message = UiMessage(
+        id: 'batch',
+        role: 'tool',
+        toolName: 'spawn_subagents',
+        toolCallId: 'call',
+        toolPhase: ToolPhase.running,
+        subagents: batch,
+        toolArguments: '{"prompt":"private instructions"}',
+      );
+      chat.publish(message);
+      await tester.pumpAndSettle();
+      expect(find.byType(TaskExecution), findsNothing);
+      expect(find.text('收集资料'), findsNothing);
+      expect(find.text('主智能体审核中'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('共 2 项，已完成 1 项')), findsOneWidget);
+      await tester.tap(find.text('1/2'));
+      await tester.pumpAndSettle();
+      expect(find.text('进行中 · 1'), findsOneWidget);
+      expect(find.text('已结束 · 1'), findsOneWidget);
+      expect(find.text('主智能体审核中'), findsOneWidget);
+      expect(find.textContaining('private instructions'), findsNothing);
+      expect(find.text('授权'), findsNothing);
+      batch.update({
+        'taskId': 'b',
+        'index': 1,
+        'description': '核对页面的键盘导航',
+        'status': 'handoff',
+      }, 3);
+      message.toolPhase = ToolPhase.completed;
+      chat.publish(message);
+      await tester.pumpAndSettle();
+      expect(find.text('已交回主智能体'), findsOneWidget);
+      expect(find.text('已结束 · 2'), findsOneWidget);
+      await tester.tap(find.text('收集资料'));
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkbenchReader), findsOneWidget);
+      await tester.tap(find.text('引用并追问'));
+      await tester.pumpAndSettle();
+      expect(find.text('收集资料'), findsNothing);
+      expect(find.byType(TaskExecution), findsNothing);
+      final input = tester.widget<CupertinoTextField>(
+        find.byKey(const ValueKey('local-input')),
+      );
+      expect(input.controller!.text, contains('原草稿\n> 整理结果'));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'task card exposes both arguments and untruncated output on demand',

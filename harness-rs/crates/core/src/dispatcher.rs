@@ -1163,6 +1163,12 @@ fn chat_abort(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let p: ChatAbortParams =
         serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
     let mut aborted = 0;
+    if let Some(id) = &p.stream_id {
+        if let Some(child) = hub.subagent_controls.lock().unwrap().get(id) {
+            child.abort.cancel();
+            return Ok(json!({ "aborted": 1 }));
+        }
+    }
     for (stream_id, run) in hub.runs.lock().unwrap().iter() {
         let matches = p.stream_id.as_deref() == Some(stream_id.as_str())
             || p.conversation_id.as_deref() == Some(run.conversation_id.as_str());

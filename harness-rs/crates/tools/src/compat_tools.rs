@@ -8032,8 +8032,11 @@ fn normalize_subagent_tasks(input: &Value) -> Vec<crate::SubagentTaskRequest> {
                 .iter()
                 .filter_map(|task| {
                     let task = task.as_object()?;
-                    let description = task.get("description")?.as_str()?.to_string();
+                    let description = task.get("description")?.as_str()?.trim().to_string();
                     let prompt = task.get("prompt")?.as_str()?.to_string();
+                    if description.is_empty() || prompt.trim().is_empty() {
+                        return None;
+                    }
                     let system_prompt_sections = task
                         .get("system_prompt")
                         .and_then(Value::as_str)
@@ -8110,13 +8113,21 @@ impl Tool for SpawnSubagentsTool {
         })
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
+        self.execute_call("", input, services).await
+    }
+    async fn execute_call(
+        &self,
+        call_id: &str,
+        input: Value,
+        services: &ToolServices,
+    ) -> Result<Value> {
         let Some(runtime) = services.subagent_runtime.clone() else {
             return Ok(json!({
                 "error": "Subagent service is not available in this runtime context."
             }));
         };
         let tasks = normalize_subagent_tasks(&input);
-        if tasks.is_empty() {
+        if tasks.is_empty() || input["tasks"].as_array().map(Vec::len) != Some(tasks.len()) {
             return Ok(json!({
                 "error": "tasks must be a non-empty array with valid description and prompt fields."
             }));
@@ -8128,6 +8139,8 @@ impl Tool for SpawnSubagentsTool {
         let response = runtime
             .run_parallel(crate::SubagentRunRequest {
                 parent_stream_id,
+                call_id: call_id.into(),
+                plan_mode_active: services.plan_mode_active(),
                 tasks,
             })
             .await?;
@@ -8147,7 +8160,15 @@ impl Tool for SpawnSubagentsTool {
             .iter()
             .filter(|result| result.status == crate::SubagentTaskStatus::Failed)
             .count();
-        let overall_status = if failed_count > 0 {
+        let handoff_count = response
+            .results
+            .iter()
+            .filter(|result| result.status == crate::SubagentTaskStatus::Handoff)
+            .count();
+        let cancelled_count = task_count - completed_count - failed_count - handoff_count;
+        let overall_status = if handoff_count > 0 && failed_count == 0 && cancelled_count == 0 {
+            "handoff"
+        } else if completed_count != task_count {
             "completed_with_failures"
         } else {
             "completed"
@@ -8164,12 +8185,18 @@ impl Tool for SpawnSubagentsTool {
             "all_tasks_finished": true,
             "completed_count": completed_count,
             "failed_count": failed_count,
+            "cancelled_count": cancelled_count,
+            "handoff_count": handoff_count,
             "duration_ms": duration_ms,
             "results": results,
             "summary": format!(
                 "{completed_count}/{task_count} 个子 Agent 成功完成，耗时 {elapsed_seconds}s"
             ),
-            "next_step": if failed_count > 0 {
+            "next_step": if handoff_count > 0 {
+                "请主智能体评估交回的操作，只在自身权限范围内继续。不要重新分派被拒绝或已停止的操作。"
+            } else if cancelled_count > 0 {
+                "用户已停止部分任务。请保留其他结果，不要自行重启已停止的任务。"
+            } else if failed_count > 0 {
                 "所有任务都已返回。请先检查失败任务和已完成结果，再决定是否重试或继续。"
             } else {
                 "所有任务都已返回。请先阅读结果，再决定是否继续细化或直接回答。"

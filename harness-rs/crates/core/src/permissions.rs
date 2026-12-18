@@ -131,6 +131,10 @@ pub async fn check_with_risk(
     abort: Option<&CancellationToken>,
     risk: Option<CapabilityRisk>,
 ) -> bool {
+    let child = crate::subagents::ChildControl::lookup(hub, stream_id);
+    let approval_owner = child
+        .as_ref()
+        .map_or(stream_id, |child| child.approval_root.as_str());
     let configured = configured_rule_decision(hub, tool_name, args);
     let policy = configured.as_deref().unwrap_or(policy);
     // An explicit deny always wins, including for application capabilities.
@@ -166,7 +170,7 @@ pub async fn check_with_risk(
             let review_mode = configured.is_none()
                 && risk.is_none()
                 && policy == "ask"
-                && crate::approval_review::PendingReview::for_run(hub, stream_id, false)
+                && crate::approval_review::PendingReview::for_run(hub, approval_owner, false)
                     .is_some_and(|pending| pending.review_mode());
             match classify_command_args(args, workspace_root) {
                 SafetyLevel::Deny => false,
@@ -874,9 +878,24 @@ fn review_arguments(
         return None;
     }
     let target_project = {
+        let child = crate::subagents::ChildControl::lookup(hub, stream_id);
         let runs = hub.runs.lock().ok()?;
         let run = runs.get(stream_id)?;
-        run.approval.as_ref()?;
+        let owner = match child {
+            Some(child) => {
+                let owner = runs.get(&child.approval_root)?;
+                if run.context.workspace_root != owner.context.workspace_root
+                    || run.context.additional_workspace_roots
+                        != owner.context.additional_workspace_roots
+                    || run.context.target_project_id != owner.context.target_project_id
+                {
+                    return None;
+                }
+                owner
+            }
+            None => run,
+        };
+        owner.approval.as_ref()?;
         if run
             .context
             .custom_tools
@@ -1065,6 +1084,38 @@ async fn ask_host(
     abort: Option<&CancellationToken>,
     policy: AskPolicy,
 ) -> bool {
+    // Resolve delegated work before allocating a human request ID or
+    // publishing any permission frame. Never fall back to the UI on denial.
+    if let Some(child) = crate::subagents::ChildControl::lookup(hub, stream_id) {
+        if abort.is_some_and(CancellationToken::is_cancelled)
+            || matches!(policy, AskPolicy::HumanOnly)
+        {
+            return false;
+        }
+        let Some(owner) =
+            crate::approval_review::PendingReview::for_run(hub, &child.approval_root, false)
+        else {
+            return false;
+        };
+        let review_args = match policy {
+            AskPolicy::Reviewable(args) => Some(args),
+            _ => None,
+        };
+        return owner
+            .decide_for_child(hub, &child, tool_name, review_args)
+            .await
+            && !abort.is_some_and(CancellationToken::is_cancelled);
+    }
+    // Cancellation can remove a child control just before the run exits.
+    if hub
+        .runs
+        .lock()
+        .unwrap()
+        .get(stream_id)
+        .is_some_and(|run| run.subagent_nesting_depth > 0)
+    {
+        return false;
+    }
     let request_id = uuid::Uuid::new_v4().to_string();
     let args_summary = match tool_name {
         "computer_action" => computer_action_summary(args).to_string(),
@@ -1136,8 +1187,7 @@ async fn ask_host(
         }
         None => rx.await,
     };
-    let allowed = result.unwrap_or(false);
-    allowed && !abort.is_some_and(CancellationToken::is_cancelled)
+    result.unwrap_or(false) && !abort.is_some_and(CancellationToken::is_cancelled)
 }
 
 /// Approval events are also used in chat history. Send display-safe fields

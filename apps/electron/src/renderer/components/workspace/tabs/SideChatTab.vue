@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MessagesSquare } from '@lucide/vue'
-import { computed, inject, nextTick, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
 import ChatAttentionPanel from '../../chat/layout/ChatAttentionPanel.vue'
@@ -19,7 +19,7 @@ const host = inject(sideChatHostKey)!
 const { currentAssistantName, currentAssistantIcon, toggleSkill, selectAllSkills, clearSkills } = host
 const { activeSkillIds, availableSkills, activeComputerUseConversationId, computerUsePermissionGranted } = shared
 const {
-  messages, inputText, filePreview, isLoading, activeStreamSessionId, send, stopCurrentStream,
+  messages, inputText, focusDraft, filePreview, isLoading, activeStreamSessionId, send, stopCurrentStream,
   editingMessageId, startEditMessage, cancelEditMessage, submitEdit,
   pendingFiles, pendingImages, isUploadingFiles, uploadFeedback, addAttachments, removeFile, removeImage,
   currentAuthMode, changeAuthMode, computerUseEnabled, toggleComputerUse, computerPermissionDialogOpen,
@@ -28,6 +28,11 @@ const {
 } = useSideChat(props.tab.id, host)
 
 const composer = ref<InstanceType<typeof ChatInput> | null>(null)
+onMounted(() => {
+  if (!focusDraft.value) return
+  focusDraft.value = false
+  void nextTick(() => composer.value?.focus())
+})
 const showSkillPicker = ref(false)
 const activeTodoItems = computed(() => getLatestVisibleTodoItems(messages.value, isLoading.value))
 function addToContext (text: string) {
@@ -43,7 +48,8 @@ function openLink (url: string) {
 <template>
   <section class="side-chat" :aria-label="t('chatUi.workspaceTabSideChat')">
     <MessageList
-      :messages="messages" :is-loading="isLoading" :file-preview="filePreview"
+      :messages="messages" :is-loading="isLoading"
+      :file-preview="filePreview"
       :assistant-icon="currentAssistantIcon" :assistant-name="currentAssistantName"
       side-chat :editing-message-id="editingMessageId"
       @request-edit-message="startEditMessage" @cancel-edit="cancelEditMessage"

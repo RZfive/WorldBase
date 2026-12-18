@@ -1,3 +1,4 @@
+import type { SubagentOptions, SubagentProgress } from '../../shared/subagents.js'
 import type { AILogSessionLogger } from '../settings/ai-log-store.js'
 import type { AIExecutionAuthMode } from '../settings/settings-store.js'
 import type { ChatMessage, ToolDefinition } from './contracts.js'
@@ -20,6 +21,7 @@ export interface ProgressCallback {
 }
 
 export type StreamEvent =
+  | { type: 'subagent_update'; task: SubagentProgress; callId: string; seq: number }
   | { type: 'steered'; content: string }
   | { type: 'token'; content: string }
   | { type: 'thinking'; content: string }
@@ -63,6 +65,7 @@ export interface ActiveSurfaceContext {
 }
 
 export interface AIRequestOptions {
+  subagents?: SubagentOptions
   /**
    * The selected agent is a run-scoped identity. Keeping it on the request
    * prevents the Rust conversation record from being rebound to a default

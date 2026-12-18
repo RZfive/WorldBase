@@ -9,6 +9,7 @@ import { resolveResourcesPath } from '../../src/main/app-update/hot-payload-stor
 import { USER_ABORT_MESSAGE } from '../../src/main/ai-harness/abort-utils.js'
 import { resolveModelPricing, type ModelPricing } from '../../src/main/ai-harness/cost-tracker.js'
 import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/conversation-metadata.js'
+import { isSubagentProgress, subagentActive, subagentRoot, type SubagentAction, type SubagentOptions } from '../../src/shared/subagents.js'
 import { languageModels } from '../../src/shared/generation-models.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
@@ -271,6 +272,8 @@ export type RustCustomToolDefinition = Omit<RustCustomToolRegistration, 'handler
 type NativeGroupToolFactory = (streamId: string, signal: AbortSignal) => RustCustomToolRegistration[]
 
 export interface RustChatOptions {
+  subagents?: SubagentOptions
+  subagentTools?: (streamId: string, signal: AbortSignal) => RustCustomToolRegistration[]
   providerId?: string
   model?: string
   agentId?: string
@@ -471,6 +474,13 @@ export class RustHarnessClient {
   private readonly backlog = new Map<string, RustEventFrame[]>()
   private readonly terminalWaiters = new Map<string, Set<() => void>>()
   private readonly sessionCustomTools = new Map<string, Map<string, RustCustomToolRegistration>>()
+  private readonly subagentFactories = new Map<string, NonNullable<RustChatOptions['subagentTools']>>()
+  private readonly subagents = new Map<string, {
+    sessionId: string
+    controller: AbortController
+    signal: AbortSignal
+    tools?: Map<string, RustCustomToolRegistration>
+  }>()
   /** Electron stream session -> durable Rust group session. */
   private readonly nativeGroups = new Map<string, string>()
   /** Electron stream session -> factory for isolated native-group member tools. */
@@ -1099,6 +1109,7 @@ export class RustHarnessClient {
     const handler = (frame: RustEventFrame) => onEvent ? onEvent(frame) : this.options.onEvent(sessionId, frame)
     this.handlers.set(sessionId, handler)
     this.sessionToConversation.set(sessionId, conversationId)
+    if (options?.subagentTools) this.subagentFactories.set(sessionId, options.subagentTools)
     if (options?.hostConversationId) {
       this.sessionHostContexts.set(sessionId, {
         conversationId: options.hostConversationId,
@@ -1142,6 +1153,7 @@ export class RustHarnessClient {
       const result = await this.request<{ streamId?: string; stream_id?: string }>('chat.send', {
         conversationId,
         text,
+        subagents: options?.subagents,
         ...(options?.sideChat ? { sideChatHistory: normalizeSyncMessages(options.history ?? []) } : {}),
         ...(options?.hostConversationId && options.approvalIntent !== undefined
           ? { authMode, approvalIntent: options.approvalIntent }
@@ -1226,6 +1238,21 @@ export class RustHarnessClient {
     const streamId = this.sessionToStream.get(sessionId)
     if (!streamId || this.nativeGroups.has(sessionId) || this.stopRequested.has(sessionId) || !text.trim()) return false
     const result = await this.callRunning<{ queued: boolean }>('chat.steer', { streamId, text: text.trim() })
+    return result.queued === true
+  }
+
+  async controlSubagent (sessionId: string, taskId: string, action: SubagentAction): Promise<boolean> {
+    const child = this.subagents.get(taskId)
+    if (!child || child.sessionId !== sessionId || child.signal.aborted || this.stopRequested.has(sessionId) ||
+        subagentRoot(taskId) !== this.sessionToStream.get(sessionId)) return false
+    if (action.type === 'stop') {
+      const result = await this.callRunning<{ aborted: number }>('chat.abort', { streamId: taskId })
+      if (result.aborted > 0) child.controller.abort(new Error(USER_ABORT_MESSAGE))
+      return result.aborted > 0
+    }
+    if (action.type !== 'steer' || typeof action.text !== 'string' || !action.text.trim() ||
+        Buffer.byteLength(action.text.trim()) > 65536) return false
+    const result = await this.callRunning<{ queued: boolean }>('chat.steer', { streamId: taskId, text: action.text.trim() })
     return result.queued === true
   }
 
@@ -1572,6 +1599,7 @@ export class RustHarnessClient {
    */
   dispose (): void {
     this.disposed = true
+    this.releaseSubagents()
     this.cancelManagedPermissions()
     this.reader?.close()
     this.reader = null
@@ -2021,12 +2049,58 @@ export class RustHarnessClient {
     }
   }
 
+  private ensureSubagent (sessionId: string, taskId: string) {
+    const existing = this.subagents.get(taskId)
+    if (existing) return existing
+    const controller = new AbortController()
+    const parent = this.sessionHostContexts.get(sessionId)?.signal
+    const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal
+    const child = { sessionId, controller, signal }
+    this.subagents.set(taskId, child)
+    return child
+  }
+
+  private releaseSubagents (sessionId?: string, taskId?: string): void {
+    for (const [id, child] of this.subagents) {
+      if ((sessionId && child.sessionId !== sessionId) || (taskId && id !== taskId && !id.startsWith(taskId + ':subagent:'))) continue
+      child.controller.abort(new Error(USER_ABORT_MESSAGE))
+      this.subagents.delete(id)
+    }
+    if (!sessionId) this.subagentFactories.clear()
+    else if (!taskId) this.subagentFactories.delete(sessionId)
+  }
+
   private handleEvent (frame: RustEventFrame): void {
     // An event for the host itself is under no session's stream. Looked up
     // below like any other frame, it would be parked in the backlog for a
     // reader that does not exist.
     if (frame.kind === 'host_event') {
       this.handleHostEvent(frame)
+      return
+    }
+    const root = subagentRoot(frame.streamId)
+    if (root) {
+      // Core publishes structured progress on the parent. Never enqueue a
+      // child's private deltas or let its terminal frame end the root chat.
+      // Older engines may still send a child approval. Decline it locally,
+      // even while the root stream is starting, without opening a user card.
+      if (frame.kind === 'permission_request' && frame.requestId) {
+        void this.callRunning('chat.respond', { requestId: frame.requestId, allow: false })
+          .catch(error => console.warn('[rust-harness] Could not close child permission request:', error))
+        return
+      }
+      if (frame.kind !== 'host_request') return
+      const owner = this.streamToSession.get(root)
+      if (!owner) {
+        if (this.startingSessions.size) {
+          const queue = this.backlog.get(root) || []
+          queue.push(frame)
+          this.backlog.set(root, queue)
+        }
+        return
+      }
+      this.ensureSubagent(owner, frame.streamId)
+      void this.handleHostRequest(frame, owner)
       return
     }
     const directSessionId = this.streamToSession.get(frame.streamId)
@@ -2052,6 +2126,10 @@ export class RustHarnessClient {
     }
     const groupId = this.nativeGroups.get(sessionId)
     const isNativeGroupMemberFrame = Boolean(nativeGroupSession && groupId)
+    if (frame.kind === 'subagent_update' && isSubagentProgress(frame.task) && subagentRoot(frame.task.taskId) === frame.streamId) {
+      if (subagentActive(frame.task.status)) this.ensureSubagent(sessionId, frame.task.taskId)
+      else this.releaseSubagents(sessionId, frame.task.taskId)
+    }
     const routedFrame = isNativeGroupMemberFrame
       ? {
           ...frame,
@@ -2155,9 +2233,10 @@ export class RustHarnessClient {
       return
     }
     const context = this.sessionHostContexts.get(sessionId)
+    const signal = context?.signal
     const pending: ManagedPermission | undefined = frame.managed === true ? { sessionId } : undefined
     if (pending) {
-      if (this.stopRequested.has(sessionId) || context?.signal?.aborted) return
+      if (this.stopRequested.has(sessionId) || signal?.aborted) return
       this.managedPermissions.set(requestId, pending)
     }
     let allow = false
@@ -2175,9 +2254,9 @@ export class RustHarnessClient {
           }
         } : {}),
         sessionId,
-        ...(context ? { conversationId: context.conversationId, signal: context.signal } : {})
+        ...(context ? { conversationId: context.conversationId, signal } : {})
       })
-      allow = !context?.signal?.aborted && (
+      allow = !signal?.aborted && (
         (!pending && this.sessionAuthModes.get(sessionId) === 'auto') ||
         Boolean(await (context ? context.runInContext(ask) : ask()))
       )
@@ -2190,7 +2269,7 @@ export class RustHarnessClient {
     try {
       // A permission dialog may resolve after the run has been cancelled or
       // the process has exited. Replies belong only to the current process.
-      await this.callRunning('chat.respond', { requestId, allow: allow && !context?.signal?.aborted })
+      await this.callRunning('chat.respond', { requestId, allow: allow && !signal?.aborted })
     } catch (error) {
       if (pending && this.managedPermissions.get(requestId) === pending) {
         this.updateManagedPermission(sessionId, requestId, { approved: false })
@@ -2206,6 +2285,9 @@ export class RustHarnessClient {
     if (!requestId) return
     try {
       const requestKind = String(frame.requestKind || '')
+      if (subagentRoot(frame.streamId) && (requestKind === 'ask_user' || requestKind === 'sudo_password')) {
+        throw new Error('Only the main agent can request a user decision')
+      }
       const memberStreamId = typeof frame.groupMemberStreamId === 'string'
         ? frame.groupMemberStreamId
         : ''
@@ -2223,9 +2305,10 @@ export class RustHarnessClient {
       const context = this.sessionHostContexts.get(sessionId)
       const hostConversationId = context?.conversationId ?? this.sessionToConversation.get(sessionId)
       if (hostConversationId) request.conversationId = hostConversationId
-      if (context?.signal) request.signal = context.signal
+      const signal = this.subagents.get(frame.streamId)?.signal ?? context?.signal
+      if (signal) request.signal = signal
       const execute = () => {
-        if (context?.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
+        if (request.signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
         // A document draft can be generated in a side chat. Its optional
         // preview must not open or retarget the main conversation's panel.
         if (context?.sideChat && request.requestKind === 'document.draftStaged') return { success: false }
@@ -2263,12 +2346,25 @@ export class RustHarnessClient {
     const memberStream = this.nativeGroupSessionForMemberStream(request.streamId) === sessionId
       ? request.streamId
       : ''
-    const tools = memberStream
+    const child = this.subagents.get(request.streamId)
+    if (child && !child.tools) {
+      // Isolate mutable host state (read tracking, abort signal, etc.) while
+      // retaining the root's allowed catalog. No configuration tools here.
+      const registered = this.sessionCustomTools.get(sessionId)
+      const isolated = this.subagentFactories.get(sessionId)?.(request.streamId, child.signal)
+      child.tools = new Map(registered)
+      for (const tool of isolated ?? []) {
+        if (registered?.has(tool.definition.name)) child.tools.set(tool.definition.name, tool)
+      }
+      for (const key of ['ask_user', 'calibrate_models', 'manage_providers', 'manage_plugins']) child.tools.delete(key)
+    }
+    const tools = child ? child.tools : memberStream
       ? this.nativeGroupToolsForStream(sessionId, memberStream)
       : this.sessionCustomTools.get(sessionId)
     const tool = tools?.get(name)
     if (!tool) throw new Error(`Rust requested unavailable Electron custom tool: ${name || '(missing name)'}`)
     const result = await tool.handler(args, (stage, detail) => {
+      if (child) return
       const groupId = memberStream ? this.nativeGroups.get(sessionId) : null
       this.handlers.get(sessionId)?.({
         streamId: groupId || request.streamId,
@@ -2370,6 +2466,7 @@ export class RustHarnessClient {
   }
 
   private completeSession (sessionId: string, streamId = this.sessionToStream.get(sessionId)): void {
+    this.releaseSubagents(sessionId)
     this.cancelManagedPermissions(sessionId)
     this.sessionToStream.delete(sessionId)
     if (streamId) this.streamToSession.delete(streamId)

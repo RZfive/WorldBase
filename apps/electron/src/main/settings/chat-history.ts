@@ -1,3 +1,4 @@
+import type { SubagentTask } from '../../shared/subagents.js'
 import type { ConversationStorageDetails } from '../../shared/storage-management.js'
 import { Worker } from 'node:worker_threads'
 import type { ConversationMetadataPatch } from '../../shared/conversation-metadata.js'
@@ -23,6 +24,7 @@ export interface TodoItem {
 }
 
 export interface ToolRun {
+  subagents?: SubagentTask[]
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'

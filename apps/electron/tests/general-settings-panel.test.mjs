@@ -192,3 +192,57 @@ test('IME composition stays in font search, then Escape closes it and restores f
   assert.equal(focus.mock.callCount(), 1)
   assert.equal(saveChatFontPreferences.mock.callCount(), 0)
 })
+
+test('subagent defaults are global and saving either setting preserves other task preferences', async t => {
+  const writes = []
+  const { state } = await mountGeneral(t, {
+    getAIExecutionPreferences: async () => ({ notifyOnTaskComplete: false, enableAiLogging: true }),
+    saveAIExecutionPreferences: async value => { writes.push(value) }
+  })
+  assert.deepEqual(state.subagents, { mode: 'auto', maxParallel: 4 })
+  await state.saveSubagents({ mode: 'auto' })
+  assert.equal(writes.length, 0)
+  await state.saveSubagents({ mode: 'parallel' })
+  await state.saveSubagents({ maxParallel: 6 })
+  await state.saveTaskNotificationPreference(true)
+  assert.deepEqual(writes.at(-1), { notifyOnTaskComplete: true, enableAiLogging: true, subagents: { mode: 'parallel', maxParallel: 6 } })
+  await state.saveSubagents({ mode: 'off' })
+  assert.deepEqual(writes.at(-1).subagents, { mode: 'off', maxParallel: 6 })
+})
+
+test('subagent preferences recover if the settings store rejects the save', async t => {
+  const { state } = await mountGeneral(t, {
+    getAIExecutionPreferences: async () => ({ subagents: { mode: 'parallel', maxParallel: 2 } }),
+    saveAIExecutionPreferences: async () => { throw new Error('disk full') }
+  })
+  await state.saveSubagents({ mode: 'off' })
+  assert.deepEqual(state.subagents, { mode: 'parallel', maxParallel: 2 })
+  assert.equal(state.savingExecution, false)
+  assert.match(state.feedback, /disk full/)
+})
+
+test('existing settings gain automatic delegation and the saved policy survives a restart', async t => {
+  const { SettingsStore } = await import('../src/main/settings/settings-store.ts')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'worldbase-execution-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const store = new SettingsStore(dir)
+  store.write({ aiExecutionPreferences: { notifyOnTaskComplete: false, enableAiLogging: true } })
+  const previous = store.getAIExecutionPreferences()
+  assert.deepEqual(previous.subagents, { mode: 'auto', maxParallel: 4 })
+  store.saveAIExecutionPreferences({ ...previous, subagents: { mode: 'parallel', maxParallel: 3 } })
+  assert.deepEqual(new SettingsStore(dir).getAIExecutionPreferences(), {
+    notifyOnTaskComplete: false, enableAiLogging: true, subagents: { mode: 'parallel', maxParallel: 3 }
+  })
+  assert.deepEqual(previous.subagents, { mode: 'auto', maxParallel: 4 }, 'the running chat keeps its own policy')
+  for (const [mode, maxParallel, expected] of [
+    ['parallel', 80, 6], ['off', 0, 1], ['auto', 3.5, 4], ['unknown', '3', 4]
+  ]) {
+    store.saveAIExecutionPreferences({ ...previous, subagents: { mode, maxParallel } })
+    assert.deepEqual(store.getAIExecutionPreferences().subagents, {
+      mode: mode === 'unknown' ? 'auto' : mode, maxParallel: expected
+    })
+  }
+})

@@ -1,3 +1,5 @@
+import { appendSubagentDraft } from './components/chat/subagent-progress'
+import { subagentPreview } from '../../tests/ui/subagent-preview'
 import { createApp, defineComponent, h, ref } from 'vue'
 import '../style.css'
 import { i18n } from './i18n'
@@ -8,6 +10,9 @@ import ChatInput from './components/chat/layout/ChatInput.vue'
 import { acknowledgeSteering, beginSteering } from './components/chat/panel/steering-queue'
 import { useChatDock } from './components/chat/layout/useChatDock'
 import ChatAttentionPanel from './components/chat/layout/ChatAttentionPanel.vue'
+import WorkspacePanel from './components/workspace/WorkspacePanel.vue'
+import { provideSubagentWorkspace } from './components/workspace/subagent-workspace'
+import { activateWorkspaceTab, ensureWorkspaceTab, removeWorkspaceTab, workspaceStore } from './components/workspace/workspace-store'
 import CodingDiffTab from './components/workspace/tabs/CodingDiffTab.vue'
 import type { ChatMessage } from './components/chat/types'
 import type { AIExecutionAuthMode } from './components/chat/panel/types'
@@ -123,7 +128,6 @@ const blockedCodingStatus: CodingStatus = {
 const App = defineComponent({
   setup () {
     const text = ref('')
-    const authMode = ref<AIExecutionAuthMode>('strict')
     // ?busy=1 renders the running state (runtime bar + amber/stop key),
     // ?auth=1 additionally shows the auth strip in the attention zone —
     // handy for eyeballing the attention-zone anchoring against the
@@ -149,7 +153,20 @@ const App = defineComponent({
     // ?new=1 renders a brand-new conversation (interactive agent picker in
     // the header); default is a bound conversation (subdued agent badge).
     const isNew = params.get('new') === '1'
-    const isLoading = busy || auth || codingLoading
+    const agents = params.get('subagents') === '1'
+    if (agents && params.has('withDiff')) {
+      sharedChatPanelState.codingDiffByConversation.set(previewConversationId, codingDiff)
+      ensureWorkspaceTab('coding-diff', { conversationId: previewConversationId })
+      workspaceStore.visible.value = true
+    }
+    const authMode = ref<AIExecutionAuthMode>(agents ? 'review' : 'strict')
+    const previewMessages = agents ? subagentPreview(params.has('complete')) : messages
+    if (agents) provideSubagentWorkspace(
+      () => [{ id: previewConversationId, messages: previewMessages, sessionId: 'preview-stream' }],
+      (_owner, action, draft) => { text.value = appendSubagentDraft(text.value, action, draft) },
+      () => workspaceStore.visible.value
+    )
+    const isLoading = busy || auth || codingLoading || agents
     const dock = useChatDock()
     const sudo = params.get('sudo') === '1'
     if (params.get('queue') === '1') {
@@ -159,16 +176,22 @@ const App = defineComponent({
     }
     return () => h('div',{class:'preview-shell'},[
       h(ConversationSidebar,{agentItems,groupItems,longTermGoalItems:goalItems,conversationItems,conversationListLoaded:true,onNewConversation:()=>{},onToggleCollapse:()=>{},onSelectConversation:()=>{},onOpenAgent:()=>{},onOpenGroup:()=>{},onOpenLongTermGoal:()=>{},onNewLongTermGoal:()=>{},onDeleteLongTermGoal:()=>{},onDeleteConversation:()=>{},onRenameConversation:()=>{}}),
-      h('main',{class:'preview-chat'},[
-        h(ChatHeader,{contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,showAgentSelector:isNew,availableAgents:[{id:'a1',name:'前端工程师',icon:'🤖'},{id:'a2',name:'文案作者',icon:'✍️'}],selectedAgentId:'',codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},'onUpdate:selectedAgentId':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
-        h(MessageList,{messages,isLoading,filePreview:{active:false,filePath:'',lineCount:0,added:0,removed:0},assistantName:'前端工程师'}),
+      h('main',{class:'preview-chat', style: agents ? { minWidth: '0' } : undefined},[
+        h(ChatHeader,{
+          workspaceVisible: workspaceStore.visible.value,
+          onToggleWorkspace: () => { workspaceStore.visible.value = !workspaceStore.visible.value },
+          onOpenSubagents: () => { ensureWorkspaceTab('subagents'); workspaceStore.visible.value = true },
+          contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,showAgentSelector:isNew,availableAgents:[{id:'a1',name:'前端工程师',icon:'🤖'},{id:'a2',name:'文案作者',icon:'✍️'}],selectedAgentId:'',codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},'onUpdate:selectedAgentId':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
+        h(MessageList,{messages:previewMessages,isLoading,
+          onAddToContext:(quote:string)=>{text.value = quote},
+          filePreview:{active:false,filePath:'',lineCount:0,added:0,removed:0},assistantName:'前端工程师'}),
         h('div',{class:'preview-dock',ref:dock},[
         h('div',{class:'preview-attention'},[
           h(ChatAttentionPanel, {
             authRequest: auth ? { requestId: 'r1', title: '运行命令', detail: 'pnpm run test:ui', reviewStatus: 'manual' } : null,
             authCount: 2,
             sudoRequest: sudo ? { requestId: 's1', command: '查看系统诊断信息' } : null,
-            items: [
+            items: agents ? [] : [
               { id: 1, title: '定位表格渲染瓶颈', status: 'completed' },
               { id: 2, title: '实现虚拟滚动窗口', status: 'in-progress' },
               { id: 3, title: '补充性能回归数据', status: 'not-started' }
@@ -189,6 +212,15 @@ const App = defineComponent({
         })
         ])
       ]),
+      ...(agents ? [h(WorkspacePanel, {
+        visible: workspaceStore.visible.value, tabs: workspaceStore.tabs.value,
+        activeTabId: workspaceStore.activeTabId.value, workspaceWidth: workspaceStore.width.value,
+        conversationId: previewConversationId,
+        onClose: () => { workspaceStore.visible.value = false },
+        onCloseTab: (id: string) => { removeWorkspaceTab(id); if (!workspaceStore.tabs.value.length) workspaceStore.visible.value = false },
+        onActivateTab: activateWorkspaceTab,
+        onUpdateWidth: (width: number) => { workspaceStore.width.value = width }
+      })] : []),
       ...(coding ? [h('aside',{class:'preview-workspace'},[
         h('div',{class:'preview-workspace-tabs'},[
           h('button',{type:'button',class:{active:true}},'Diff')

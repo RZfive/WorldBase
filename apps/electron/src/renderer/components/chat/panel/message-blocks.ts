@@ -28,7 +28,8 @@ function createBlockId (prefix: string): string {
 }
 
 export function cloneToolRuns (toolRuns: ToolRun[]): ToolRun[] {
-  return toolRuns.map(toolRun => ({
+  // The canonical block already owns the child results and activity log.
+  return toolRuns.map(({ subagents: _subagents, ...toolRun }) => ({
     ...toolRun,
     progress: toolRun.progress.map(step => ({ ...step }))
   }))

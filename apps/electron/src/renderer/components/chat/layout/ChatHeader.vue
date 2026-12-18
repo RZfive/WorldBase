@@ -2,7 +2,9 @@
 import UiIconText from '../../ui/icon/UiIconText.vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { CircleAlert, CircleCheck, CircleStop, Clock3, CornerUpLeft, Network, ShieldCheck } from '@lucide/vue'
+import { subagentWorkspaceKey } from '../../workspace/subagent-workspace'
 import { useI18n } from 'vue-i18n'
 import {
   CODING_STOP_REASON_LABEL_KEYS,
@@ -90,6 +92,7 @@ const emit = defineEmits<{
   (e: 'openGroupSettings'): void
   (e: 'toggleGroupMembers'): void
   (e: 'toggleWorkspace'): void
+  (e: 'openSubagents'): void
 }>()
 
 function onChannelBindingChange (event: Event) {
@@ -105,6 +108,23 @@ const showAgentPicker = computed(() => Boolean(
 // The trigger reads the selected agent (falling back to the default agent
 // label) instead of a static prompt, so the header states who will answer.
 const { t, locale } = useI18n()
+const agentWorkspace = inject(subagentWorkspaceKey, null)
+const tasks = computed(() => !agentWorkspace?.entryVisible.value ? agentWorkspace?.summary.value : undefined)
+const taskIcons = {
+  queued: Clock3, running: Network, reviewing: ShieldCheck, handoff: CornerUpLeft,
+  completed: CircleCheck, failed: CircleAlert, cancelled: CircleStop
+}
+function openSubagents (event: MouseEvent) {
+  if (agentWorkspace) agentWorkspace.keyboardOpen.value = event.detail === 0
+  emit('openSubagents')
+}
+const taskHint = computed(() => {
+  const summary = tasks.value
+  if (!summary) return ''
+  const status = t('chatUi.subagents.headline.' + summary.status, summary.count[summary.status])
+  return [t('chatUi.subagents.locate'), status,
+    t('chatUi.subagents.progress', { done: summary.count.completed, total: summary.total })].join(' · ')
+})
 const agentPickerLabel = computed(() => {
   if (props.selectedAgentId) {
     const found = (props.availableAgents || []).find(agent => agent.id === props.selectedAgentId)
@@ -525,6 +545,14 @@ onBeforeUnmount(() => {
         />
       </div>
 
+      <UiButton v-if="tasks && !onlineGroupMode" type="button" variant="ghost" size="xs"
+        class="workspace-agents-link" :data-state="tasks.status" :aria-label="taskHint" :title="taskHint"
+        @click="openSubagents">
+        <component :is="taskIcons[tasks.status]" aria-hidden="true" />
+        <span class="workspace-agents-label">{{ $t('chatUi.subagents.title') }}</span>
+        <span v-if="tasks.active" class="workspace-agents-count">{{ tasks.count.completed }}/{{ tasks.total }}</span>
+        <span v-else-if="tasks.count.failed" class="workspace-agents-count">{{ tasks.count.failed }}</span>
+      </UiButton>
       <UiButton v-if="!onlineGroupMode" variant="ghost" size="icon-sm" class="header-workspace-toggle" :class="{ active: workspaceVisible }" :aria-pressed="Boolean(workspaceVisible)" :aria-label="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" :title="$t(workspaceVisible ? 'chatUi.closeWorkspace' : 'chatUi.workspace')" type="button" @click="emit('toggleWorkspace')">
         <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path  d="M5.5000 4.0000L18.5000 4.0000L18.5000 4.0000L19.0924 4.0151L19.4613 4.0605L19.7675 4.1361L20.0314 4.2418L20.2600 4.3775L20.4566 4.5434L20.6225 4.7400L20.7582 4.9686L20.8639 5.2325L20.9395 5.5387L20.9849 5.9076L21.0000 6.5000L21.0000 17.5000L20.9849 18.0924L20.9395 18.4613L20.8639 18.7675L20.7582 19.0314L20.6225 19.2600L20.4566 19.4566L20.2600 19.6225L20.0314 19.7582L19.7675 19.8639L19.4613 19.9395L19.0924 19.9849L18.5000 20.0000L5.5000 20.0000L4.9076 19.9849L4.5387 19.9395L4.2325 19.8639L3.9686 19.7582L3.7400 19.6225L3.5434 19.4566L3.3775 19.2600L3.2418 19.0314L3.1361 18.7675L3.0605 18.4613L3.0151 18.0924L3.0000 17.5000L3.0000 6.5000L3.0151 5.9076L3.0605 5.5387L3.1361 5.2325L3.2418 4.9686L3.3775 4.7400L3.5434 4.5434L3.7400 4.3775L3.9686 4.2418L4.2325 4.1361L4.5387 4.0605L4.9076 4.0151L5.5000 4.0000Z" /><path d="M14.5 4v16"/><path :d="workspaceVisible ? 'm10 8 4 4-4 4' : 'm12 8-4 4 4 4'"/></svg>
       </UiButton>
@@ -675,7 +703,24 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.workspace-agents-link {
+  @apply shrink-0 gap-1.5 px-2 text-ui-caption font-medium;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-agents-link:is([data-state=running],[data-state=reviewing],[data-state=queued]) {
+  color: var(--ui-accent-ink);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.workspace-agents-link[data-state=failed] { color: var(--app-danger); }
+.workspace-agents-link:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.workspace-agents-count { font-size: 11px; }
+@container chat-header (max-width: 700px) {
+  .workspace-agents-label { display: none; }
+  .workspace-agents-link { @apply gap-1 px-1.5; }
+}
 @container chat-header (max-width: 530px) {
+  .header-controls:has(.workspace-agents-link) .header-model-picker { max-width: 46cqi; }
   .header-model-picker { max-width: min(245px, 62cqi); }
   .header-model-picker :deep(.provider-model-source) { display: none; }
 }

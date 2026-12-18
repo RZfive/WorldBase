@@ -12,7 +12,7 @@ const UPDATE_PENDING_STATUSES: ReadonlySet<AppUpdateState['status']> = new Set([
  * gear, settings nav) without each component holding its own listener.
  */
 export function createAppUpdateState (
-  getAPI: () => UpdateAPI | undefined = () => window.electronAPI
+  getAPI: () => UpdateAPI | undefined = () => globalThis.window?.electronAPI
 ) {
   const state = shallowRef<AppUpdateState | null>(null)
   const updateAvailable = computed(() =>
@@ -21,7 +21,7 @@ export function createAppUpdateState (
 
   function start (): void {
     const api = getAPI()
-    if (!api) return
+    if (!api?.onAppUpdateStateChanged || !api.getAppUpdateState) return
 
     // Subscribe before the initial fetch; if a broadcast lands in between it
     // wins and the stale fetch response is dropped.

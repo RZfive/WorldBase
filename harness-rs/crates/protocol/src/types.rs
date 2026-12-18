@@ -320,6 +320,29 @@ pub enum AuthMode {
     Auto,
 }
 
+/// The preference never grants tools that an agent or the host denied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentMode {
+    #[default]
+    Auto,
+    Parallel,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubagentOptions {
+    pub mode: SubagentMode,
+    pub max_parallel: Option<u8>,
+}
+
+impl SubagentOptions {
+    pub fn parallelism(self) -> usize {
+        self.max_parallel.unwrap_or(4).clamp(1, 6) as usize
+    }
+}
+
 /// Ephemeral execution context passed by a host for one agent run.
 /// It is intentionally separate from the persisted conversation and agent
 /// definition: settings, group state and a selected folder can change between
@@ -327,6 +350,8 @@ pub enum AuthMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRunContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<SubagentOptions>,
     /// The host owns this side chat's history. Even an empty array starts
     /// an isolated in-memory transcript and never syncs a saved conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]

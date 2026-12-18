@@ -18,6 +18,7 @@ import '../settings/settings_tab.dart';
 import '../studio/studio_tab.dart';
 import 'group_page.dart';
 import 'local_tools.dart';
+import 'subagent_workspace.dart';
 import 'task_execution.dart';
 import 'chat_composer.dart';
 import 'chat_transcript.dart';
@@ -593,6 +594,11 @@ class _ChatTabState extends ConsumerState<ChatTab> {
                                       remote: _remote,
                                       onChange: _selectSpace,
                                       onNew: _newChat,
+                                      activity: _remote
+                                          ? null
+                                          : SubagentWorkspaceLink(
+                                              onInsert: _insert,
+                                            ),
                                     ),
                                   Expanded(
                                     child: Center(
@@ -660,7 +666,10 @@ class _ChatTabState extends ConsumerState<ChatTab> {
   );
 
   Widget _local(WidgetRef ref) {
-    final messages = ref.watch(chatProvider);
+    final messages = ref
+        .watch(chatProvider)
+        .where((message) => !message.isSubagentCall)
+        .toList(growable: false);
     final chat = ref.read(chatProvider.notifier);
     return LayoutBuilder(
       builder: (context, pane) {

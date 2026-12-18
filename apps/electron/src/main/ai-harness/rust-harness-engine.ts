@@ -1,3 +1,4 @@
+import { isSubagentProgress, subagentRoot } from '../../shared/subagents.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { USER_ABORT_MESSAGE } from './abort-utils.js'
@@ -381,6 +382,13 @@ export class RustHarnessEngine implements AIHarness {
 
     try {
       const chatOptions: RustChatOptions = {
+        subagents: options?.subagents,
+        subagentTools: (childId, signal) => this.createElectronHostToolRegistrations({
+          ...runOptions, sessionId: childId, abortSignal: signal,
+          subagentNestingDepth: childId.includes(':subagent:2:') ? 2 : 1,
+          hostSessionId: runOptions.hostSessionId ?? sessionId,
+          hostConversationId: runOptions.hostConversationId ?? conversationId
+        }),
         providerId: effectiveConfig.providerId,
         model: effectiveConfig.model,
         agentId: options?.agentId || undefined,
@@ -1131,6 +1139,10 @@ function normalizeAssistantParts (value: unknown): ChatContentPart[] {
 
 function frameToStreamEvent (frame: RustEventFrame, assistantContent: MessageContent): StreamEvent | null {
   switch (frame.kind) {
+    case 'subagent_update':
+      if (typeof frame.callId !== 'string' || !isSubagentProgress(frame.task) ||
+          subagentRoot(frame.task.taskId) !== frame.streamId) return null
+      return { type: 'subagent_update', task: frame.task, callId: frame.callId, seq: frame.seq }
     case 'steered':
       return typeof frame.content === 'string' ? { type: 'steered', content: frame.content } : null
     case 'delta':

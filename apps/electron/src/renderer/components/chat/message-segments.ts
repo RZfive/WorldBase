@@ -1,6 +1,10 @@
 import type { ChatMessageBlock } from './types'
 import { hasRenderableContent } from './message-utils'
 
+export function isSubagentBlock (block: ChatMessageBlock): boolean {
+  return block.kind === 'tool' && block.toolRun.name === 'spawn_subagents'
+}
+
 export interface BuildRenderSegmentsOptions {
   roomReply?: boolean
 }
@@ -52,6 +56,9 @@ export function buildRenderSegments (
   }
 
   blocks.forEach((block, blockIndex) => {
+    // The workspace owns delegation from the first tool_call, even before a
+    // child has reported its first snapshot. Preserve original block indexes.
+    if (isSubagentBlock(block)) return
     switch (block.kind) {
       case 'todo': // Rendered in the pinned task list, never in the message.
       case 'agent_sidechat':

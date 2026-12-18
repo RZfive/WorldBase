@@ -2097,11 +2097,47 @@ class HarnessClient {
     }
   }
 
+  static final _childStream = RegExp(
+    r':subagent:1:[a-f0-9]{32}(:subagent:2:[a-f0-9]{32})?$',
+  );
+
+  Future<void> _declineChildRequest(EventFrame frame) async {
+    final id = frame.data['requestId'];
+    if (id is! String || id.isEmpty) return;
+    try {
+      if (frame.kind == 'permission_request') {
+        await respondPermission(id, false);
+      } else {
+        await respondHost(id, {
+          'error': 'Only the main agent can request a user decision',
+        });
+      }
+    } catch (_) {
+      // The child may have stopped or disconnected before the response.
+    }
+  }
+
   void _dispatchFrame(EventFrame frame) {
     // Rust host broadcasts (including onlineGroups.changed) all use seq=0.
     // They are not replayable chat streams and must never enter that cache.
     if (frame.kind == 'host_event') {
       _allFramesCtrl.add(frame);
+      return;
+    }
+    // The parent owns the public subagent_update snapshots and their replay.
+    // Do not cache private child transcripts or let legacy child prompts open
+    // a global dialog. Non-interactive host services can still answer.
+    if (_childStream.hasMatch(frame.streamId)) {
+      if (frame.kind == 'permission_request' ||
+          frame.kind == 'host_request' &&
+              const {
+                'ask_user',
+                'sudo_password',
+              }.contains(frame.data['requestKind'])) {
+        unawaited(_declineChildRequest(frame));
+      } else if (frame.kind == 'host_request') {
+        _publishHostRequest(frame);
+      }
       return;
     }
     final last = _lastSeq[frame.streamId] ?? -1;
@@ -2141,16 +2177,19 @@ class HarnessClient {
         ),
       );
     } else if (frame.kind == 'host_request') {
-      _hostRequestsCtrl.add(
-        HostRequest(
-          streamId: frame.streamId,
-          requestId: frame.data['requestId'] as String? ?? '',
-          kind: frame.data['requestKind'] as String? ?? '',
-          payload:
-              (frame.data['payload'] as Map?)?.cast<String, dynamic>() ?? {},
-        ),
-      );
+      _publishHostRequest(frame);
     }
+  }
+
+  void _publishHostRequest(EventFrame frame) {
+    _hostRequestsCtrl.add(
+      HostRequest(
+        streamId: frame.streamId,
+        requestId: frame.data['requestId'] as String? ?? '',
+        kind: frame.data['requestKind'] as String? ?? '',
+        payload: (frame.data['payload'] as Map?)?.cast<String, dynamic>() ?? {},
+      ),
+    );
   }
 
   Future<void> respondPermission(String requestId, bool allow) =>

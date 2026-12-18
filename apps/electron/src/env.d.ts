@@ -1,4 +1,7 @@
 /// <reference types="vite/client" />
+type SubagentAction = import('./shared/subagents.js').SubagentAction
+type SubagentTask = import('./shared/subagents.js').SubagentTask
+type SubagentProgress = import('./shared/subagents.js').SubagentProgress
 type UploadedAttachmentResult = import('./shared/chat-attachments.js').UploadedAttachmentResult
 
 type RelayConfig = import('./shared/relay-types.js').RelayConfig
@@ -240,10 +243,12 @@ declare module '*.vue' {
 }
 
 interface StreamEvent {
-  type: 'token' | 'thinking' | 'steered' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
+  type: 'token' | 'thinking' | 'steered' | 'subagent_update' | 'tool_start' | 'tool_end' | 'progress' | 'todo_update' | 'file_preview_start' | 'file_preview_end' | 'room_message' | 'room_member_status' | 'group_session_state' | 'group_progress' | 'group_user_injection' | 'group_peer_message' | 'web_search_result' | 'web_fetch_result' | 'coding_status' | 'coding_diff' | 'reset' | 'done' | 'error' | 'stopped'
   content?: string
   name?: string
   callId?: string
+  task?: SubagentProgress
+  seq?: number
   /** Compact argument summary for tool_start rows (built host-side). */
   summary?: string
   message?: { role: string; content: MessageContent }
@@ -683,6 +688,7 @@ interface TodoItem {
 }
 
 interface ToolRun {
+  subagents?: SubagentTask[]
   id: string
   name: string
   status: 'running' | 'completed' | 'failed'
@@ -912,10 +918,7 @@ type ThemePreference = 'system' | 'light' | 'dark'
 type LanguagePreference = 'zh-CN' | 'en-US' | 'system'
 type AIExecutionAuthMode = import('./shared/conversation-metadata.js').AIExecutionAuthMode
 
-interface AIExecutionPreferences {
-  notifyOnTaskComplete: boolean
-  enableAiLogging: boolean
-}
+type AIExecutionPreferences = import('./shared/ai-execution-preferences.js').AIExecutionPreferences
 
 interface ChatFontPreferences {
   fontFamily: string
@@ -1384,6 +1387,7 @@ interface ElectronAPI {
   chat: (messages: Array<{ role: string; content: MessageContent }>, providerId?: string, modelId?: string, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, targetProjectId?: string, activePageContext?: ActivePageAutomationContext, folderWorkspaceRoot?: string) => Promise<{ role: string; content: MessageContent }>
   chatStream: (messages: Array<{ role: string; content: MessageContent }>, sessionId: string, conversationId?: string, providerId?: string, modelId?: string, targetProjectId?: string, authMode?: AIExecutionAuthMode, reasoningStrength?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra', agentId?: string, groupId?: string, channelBindingId?: string, activePageContext?: ActivePageAutomationContext, temperature?: number, folderWorkspaceRoot?: FolderWorkspaceBinding, computerUseEnabled?: boolean, activeTerminalContext?: ActiveTerminalContext, activeCodeContext?: ActiveCodeViewContext, codingWorkspaceRoot?: string, persistentReasoning?: boolean, approvalIntent?: string, sideChat?: boolean) => Promise<ChatStreamResult>
   updateChatSessionAuthMode: (sessionId: string, authMode: AIExecutionAuthMode) => Promise<{ ok: boolean; updated: boolean }>
+  controlSubagent: (sessionId: string, taskId: string, action: SubagentAction) => Promise<boolean>
   steerChatStream: (sessionId: string, text: string) => Promise<{ queued: boolean }>
   stopChatStream: (sessionId: string) => Promise<{ ok: boolean; stopped: boolean }>
   injectGroupClarification: (sessionId: string, groupId: string, content: string, targetAgentIds?: string[]) => Promise<{ ok: boolean; injected: boolean; injection?: AgentGroupUserInjection; error?: string }>

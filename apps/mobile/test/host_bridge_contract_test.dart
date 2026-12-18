@@ -85,6 +85,89 @@ class _FakeHarnessServer {
 
 void main() {
   test(
+    'the parent owns progress and user decisions for nested tasks',
+    () async {
+      final fake = await _FakeHarnessServer.start();
+      final client = HarnessClient.instance;
+      final frames = <String>[];
+      final approvals = <String>[];
+      final services = <String>[];
+      final subscriptions = [
+        client.events.listen((frame) => frames.add(frame.kind)),
+        client.permissionRequests.listen(
+          (request) => approvals.add(request.requestId),
+        ),
+        client.hostRequests.listen((request) => services.add(request.kind)),
+      ];
+      addTearDown(() async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+        client.dispose();
+        await fake.close();
+      });
+      client.configure(
+        host: '127.0.0.1',
+        port: fake.server.port,
+        authToken: 'test',
+      );
+      await client.connect();
+      final child = 'root:subagent:1:${'a' * 32}';
+      final nested = '$child:subagent:2:${'b' * 32}';
+      final delivered = client.events.firstWhere(
+        (frame) =>
+            frame.kind == 'permission_request' && frame.streamId == 'root',
+      );
+      fake.emitEvent(
+        streamId: child,
+        seq: 0,
+        kind: 'delta',
+        data: {'text': 'private'},
+      );
+      fake.emitEvent(
+        streamId: child,
+        seq: 1,
+        kind: 'permission_request',
+        data: {'requestId': 'child-approval'},
+      );
+      for (final (seq, kind) in [
+        'ask_user',
+        'sudo_password',
+        'page_automation',
+      ].indexed) {
+        fake.emitEvent(
+          streamId: nested,
+          seq: seq,
+          kind: 'host_request',
+          data: {'requestId': 'req-$seq', 'requestKind': kind},
+        );
+      }
+      fake.emitEvent(streamId: 'root', seq: 0, kind: 'subagent_update');
+      fake.emitEvent(
+        streamId: 'root',
+        seq: 1,
+        kind: 'permission_request',
+        data: {'requestId': 'root-approval'},
+      );
+      await delivered.timeout(const Duration(seconds: 3));
+      await client.call('ping', {});
+      expect(frames, ['subagent_update', 'permission_request']);
+      expect(approvals, ['root-approval']);
+      expect(services, ['page_automation']);
+      expect(
+        fake.requests
+            .where((r) => r['method'] == 'chat.respond')
+            .single['params'],
+        {'requestId': 'child-approval', 'allow': false},
+      );
+      expect(
+        fake.requests.where((r) => r['method'] == 'host.respond'),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
     'personal chat opts into Rust review only with the original user words',
     () async {
       final fake = await _FakeHarnessServer.start();

@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import { DEFAULT_AI_EXECUTION_PREFERENCES } from '../../../shared/ai-execution-preferences.js'
+import { MAX_SUBAGENT_PARALLELISM, SUBAGENT_MODES, normalizeSubagentOptions, type SubagentOptions } from '../../../shared/subagents.js'
+import NumberStepper from '../ui/number-stepper/NumberStepper.vue'
+import UiNativeSelect from '../ui/native-select/NativeSelect.vue'
+import { ChevronDown } from '@lucide/vue'
 import UiPageTeleport from '../ui/PageTeleport.vue'
 import UiIcon from '../ui/icon/UiIcon.vue'
 import UiBadge from "../ui/badge/Badge.vue";
@@ -48,7 +53,9 @@ import {
 } from "../../utils/chat-font-preferences";
 import { DEFAULT_CHAT_FONT_SIZE } from "../../../shared/chat-font-preferences";
 
-import type { GeneralSectionId } from './settings-navigation'
+import { generalSections as sections, type GeneralSectionId } from './settings-navigation'
+import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
+import { appUpdateState } from '../../utils/app-update-state'
 
 interface ThemeOption {
   id: ThemePreference;
@@ -65,16 +72,8 @@ interface LanguageOption {
 }
 
 const props = defineProps<{ section?: GeneralSectionId }>();
-const emit = defineEmits<{ sectionChange: [id: GeneralSectionId] }>();
-
-const sections: Array<{ id: GeneralSectionId; icon: string }> = [
-  { id: "appearance", icon: "palette" },
-  { id: "font", icon: "Aa" },
-  { id: "language", icon: "globe" },
-  { id: "privacy", icon: "shield" },
-  { id: "execution", icon: "bell" },
-  { id: "transfer", icon: "refresh" },
-];
+const emit = defineEmits<{ sectionChange: [id: GeneralSectionId]; openWebLink: [url: string] }>();
+const { updateAvailable, state: updateState } = appUpdateState;
 
 const FEEDBACK_DISPLAY_DURATION_MS = 2200;
 const { t, te } = useI18n();
@@ -127,10 +126,9 @@ const languagePreference = ref<LanguagePreference>("system");
 const pageInteractive = usePageInteraction();
 const redaction = ref<PrivacyRedaction | null>(null);
 const redactionBusy = ref(false);
-const executionPreferences = ref<AIExecutionPreferences>({
-  notifyOnTaskComplete: true,
-  enableAiLogging: false,
-});
+const executionPreferences = ref<AIExecutionPreferences>(DEFAULT_AI_EXECUTION_PREFERENCES);
+const subagents = computed(() => executionPreferences.value.subagents);
+const showParallelLimit = ref(false);
 const savingTheme = ref(false);
 const savingLanguage = ref(false);
 const savingExecution = ref(false);
@@ -224,6 +222,9 @@ const sectionSummaries = computed<Record<GeneralSectionId, string>>(() => ({
     : importing.value
       ? t("settings.general.transfer.summaryImporting")
       : t("settings.general.transfer.summaryIdle"),
+  about: updateAvailable.value
+    ? t("appShell.updateAvailable")
+    : updateState.value?.currentVersion ? `v${updateState.value.currentVersion}` : "WorldBase",
 }));
 
 watch(() => props.section, (section) => {
@@ -521,14 +522,11 @@ async function savePrivacyRedaction(enabled: boolean) {
   }
 }
 
-async function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
+async function saveExecutionPreferences(patch: Partial<AIExecutionPreferences>) {
   if (savingExecution.value) return;
 
-  const previousValue = executionPreferences.value.notifyOnTaskComplete;
-  executionPreferences.value = {
-    ...executionPreferences.value,
-    notifyOnTaskComplete,
-  };
+  const previous = executionPreferences.value;
+  executionPreferences.value = { ...previous, ...patch };
 
   savingExecution.value = true;
   feedback.value = "";
@@ -537,14 +535,21 @@ async function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
     await persistAIExecutionPreferences(executionPreferences.value);
     setFeedback(t("common.saved"));
   } catch (err) {
-    executionPreferences.value = {
-      ...executionPreferences.value,
-      notifyOnTaskComplete: previousValue,
-    };
+    executionPreferences.value = previous;
     setFeedback(t("common.saveFailed", { message: (err as Error).message }));
   } finally {
     savingExecution.value = false;
   }
+}
+
+function saveSubagents(patch: Partial<SubagentOptions>) {
+  const next = normalizeSubagentOptions({ ...subagents.value, ...patch });
+  if (next.mode === subagents.value.mode && next.maxParallel === subagents.value.maxParallel) return;
+  return saveExecutionPreferences({ subagents: next });
+}
+
+function saveTaskNotificationPreference(notifyOnTaskComplete: boolean) {
+  return saveExecutionPreferences({ notifyOnTaskComplete });
 }
 
 function toggleTaskNotificationPreference() {
@@ -664,9 +669,10 @@ function handleFontReposition() {
         @click="selectSection(item.id)"
       >
         <span class="gs-nav-label">
-          <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">{{ item.icon }}</span>
+          <span v-if="item.id === 'font'" class="gs-type-icon" aria-hidden="true">Aa</span>
           <UiIcon v-else :name="item.icon" aria-hidden="true" />
           {{ $t(`settings.general.${item.id}.navLabel`) }}
+          <span v-if="item.id === 'about' && updateAvailable" class="gs-update-dot" aria-hidden="true" />
         </span>
         <span class="gs-nav-summary" aria-hidden="true">{{ sectionSummaries[item.id] }}</span>
       </UiTabsTrigger>
@@ -918,6 +924,36 @@ function handleFontReposition() {
     <UiTabsContent value="execution" class="gs-detail">
       <div class="gs-detail-shell">
         <p class="gs-detail-desc">{{ $t("settings.general.execution.description") }}</p>
+          <section class="gs-control-card gs-subagents">
+            <div class="gs-control-copy">
+              <span class="gs-control-title">{{ $t('settings.general.execution.subagents') }}</span>
+              <p class="gs-control-hint">{{ $t('settings.general.execution.hints.' + subagents.mode) }}</p>
+              <UiButton v-if="subagents.mode !== 'off'" variant="ghost" size="xs" type="button"
+                class="gs-limit-disclosure" :aria-expanded="showParallelLimit" @click="showParallelLimit = !showParallelLimit">
+                {{ $t('settings.general.execution.limitCount', { count: subagents.maxParallel }) }}
+                <ChevronDown aria-hidden="true" />
+              </UiButton>
+            </div>
+            <UiNativeSelect as-child>
+              <select class="gs-subagent-mode" :aria-label="$t('settings.general.execution.subagents')"
+                :disabled="savingExecution" :value="subagents.mode"
+                @change="saveSubagents({ mode: ($event.target as HTMLSelectElement).value as SubagentOptions['mode'] })">
+                <option v-for="mode in SUBAGENT_MODES" :key="mode" :value="mode">
+                  {{ $t('settings.general.execution.modes.' + mode) }}
+                </option>
+              </select>
+            </UiNativeSelect>
+            <div v-if="showParallelLimit && subagents.mode !== 'off'" class="gs-subagent-limit">
+              <div class="gs-control-copy">
+                <span class="gs-control-title">{{ $t('settings.general.execution.limit') }}</span>
+                <p class="gs-control-hint">{{ $t('settings.general.execution.limitHint') }}</p>
+              </div>
+              <NumberStepper :model-value="subagents.maxParallel" :max="MAX_SUBAGENT_PARALLELISM"
+                :disabled="savingExecution" :label="$t('settings.general.execution.limit')"
+                :decrease-label="$t('settings.general.execution.decrease')" :increase-label="$t('settings.general.execution.increase')"
+                @update:model-value="saveSubagents({ maxParallel: $event })" />
+            </div>
+          </section>
           <section class="gs-control-card">
             <div class="gs-control-copy">
               <span class="gs-control-title">{{
@@ -1055,6 +1091,9 @@ function handleFontReposition() {
           </div>
       </div>
     </UiTabsContent>
+    <UiTabsContent value="about" class="gs-detail">
+      <AboutUpdatesPanel :active="activeSectionId === 'about'" @open-web-link="emit('openWebLink', $event)" />
+    </UiTabsContent>
   </UiTabs>
 </template>
 
@@ -1086,7 +1125,7 @@ function handleFontReposition() {
 
 .gs-nav-list {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) repeat(2, minmax(max-content, 1fr)) minmax(max-content, 1.5fr) minmax(0, 1.5fr);
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, 1.35fr) repeat(2, minmax(max-content, 1fr)) repeat(3, minmax(max-content, 1.5fr));
   width: 100%;
   max-width: 980px;
   height: auto;
@@ -1135,6 +1174,11 @@ function handleFontReposition() {
 .gs-type-icon {
   font-weight: 600;
   letter-spacing: -0.03em;
+}
+
+.gs-update-dot {
+  @apply size-2 shrink-0 rounded-full;
+  background: var(--app-success);
 }
 
 .gs-feedback {
@@ -1351,6 +1395,34 @@ function handleFontReposition() {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.gs-control-card.gs-subagents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  row-gap: 12px;
+}
+.gs-limit-disclosure {
+  color: var(--ui-accent-ink);
+  justify-self: start;
+  align-self: flex-start;
+  padding: 2px 6px;
+  height: auto;
+  margin-left: -6px;
+}
+.gs-limit-disclosure[aria-expanded=true] svg { transform: rotate(180deg); }
+.gs-subagent-limit {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ui-stroke);
+}
+@container general (max-width: 460px) {
+  .gs-control-card.gs-subagents { grid-template-columns: minmax(0, 1fr); }
+  .gs-subagent-limit { flex-wrap: wrap; }
 }
 
 .gs-control-copy {
@@ -1600,7 +1672,7 @@ function handleFontReposition() {
   font-variant-numeric: tabular-nums;
 }
 
-@container general (max-width: 840px) {
+@container general (max-width: 940px) {
   .gs-nav-item {
     padding-inline: 9px;
   }
@@ -1611,7 +1683,7 @@ function handleFontReposition() {
   }
 }
 
-@container general (max-width: 700px) {
+@container general (max-width: 800px) {
   .gs-nav-list {
     display: flex;
     justify-content: flex-start;

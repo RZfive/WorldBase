@@ -6,6 +6,46 @@ use serde_json::Value;
 /// 事件通知 method 名。
 pub const EVENT_METHOD: &str = "event";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentStatus {
+    Queued,
+    Running,
+    Reviewing,
+    Handoff,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// A replayable snapshot for the parent. Private prompts, reasoning, raw
+/// arguments and tool output stay on the child's own stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentProgress {
+    pub task_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+    pub index: usize,
+    pub description: String,
+    pub status: SubagentStatus,
+    pub elapsed_ms: u64,
+    pub tool_count: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_cost: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFrame {
@@ -37,6 +77,10 @@ pub enum EventKind {
     /// A mid-run user message was committed, after any preceding tool results.
     Steered {
         content: String,
+    },
+    SubagentUpdate {
+        call_id: String,
+        task: Box<SubagentProgress>,
     },
     /// 文本增量。
     Delta {
@@ -176,6 +220,7 @@ impl EventKind {
             EventKind::Start { .. } => "start",
             EventKind::UserMessage { .. } => "user_message",
             EventKind::Steered { .. } => "steered",
+            EventKind::SubagentUpdate { .. } => "subagent_update",
             EventKind::Delta { .. } => "delta",
             EventKind::ThinkingDelta { .. } => "thinking_delta",
             EventKind::ReasoningFallback => "reasoning_fallback",

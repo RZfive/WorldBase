@@ -17,6 +17,7 @@ import {
   buildCurrentWorkspaceState,
   discardSideChatTabs,
   ensureWorkspaceTab,
+  isConversationOnlyTab,
   parkSideChatTabs,
   removeWorkspaceTab,
   resetWorkspaceState,
@@ -466,7 +467,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     navigationVersion.value++
     resetConversationMessages()
     for (const tab of workspaceStore.tabs.value) {
-      if (tab.kind === 'side-chat') removeWorkspaceTab(tab.id)
+      if (isConversationOnlyTab(tab.kind)) removeWorkspaceTab(tab.id)
     }
     conversationDetailState.value = 'ready'
     conversationDetailError.value = null
