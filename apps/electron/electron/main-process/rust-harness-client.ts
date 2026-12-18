@@ -12,7 +12,7 @@ import { normalizeAuthMode, type AIExecutionAuthMode } from '../../src/shared/co
 import { languageModels } from '../../src/shared/generation-models.js'
 import { supportsPersistentReasoning } from '../../src/shared/reasoning-effort.js'
 import type { MCPServerSnapshot, MCPStateSnapshot } from '../../src/main/mcp/mcp-service.js'
-import type { AIProvidersConfig, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
+import type { AIProvidersConfig, ConcreteApiProtocol, MCPServerConfig, ProviderApiProtocol } from '../../src/main/settings/settings-store.js'
 import type { UsageRecordInput } from '../../src/main/settings/usage-store.js'
 import type { AgentDefinition, AgentGroupDefinition, MemoryEmbeddingRuntimeConfig, MemoryIndexStatus, MemoryEntry, MemorySearchScope, MemoryType } from '../../src/shared/agent-workspace-types.js'
 import type { LocalAgentKind, RoomLocalWorker, RoomLocalWorkerOptions } from '../../src/shared/local-agent-types.js'
@@ -89,6 +89,8 @@ export function requestTimeoutMs (method: string): number {
   // Protocol detection probes up to three wire protocols sequentially.
   if (method === 'permissions.computerUse') return 2_000
   if (method === 'provider.detectProtocol') return 90_000
+  if (method === 'plugin.test') return 60_000
+  if (method === 'plugin.save' || method === 'plugin.validate') return 30_000
   if (method === 'doc.rewrite') return 130_000 // Rust bounds the complete model call to 120 seconds.
   return 15_000
 }
@@ -163,6 +165,64 @@ export interface RustToolDescriptor {
   permission?: string
   /** Rust owns execution in Electron; no TypeScript host override is needed. */
   electronNative?: boolean
+}
+
+/** JSON Schema subset understood by plugin `configSchema`. */
+export type PluginConfigSchemaProperty = {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'enum'
+  title?: string
+  description?: string
+  default?: unknown
+  enum?: unknown[]
+  minimum?: number
+  maximum?: number
+}
+export type PluginConfigSchema = {
+  type: 'object'
+  properties: Record<string, PluginConfigSchemaProperty>
+  required?: string[]
+  [key: string]: unknown
+}
+
+/** Plugin registry records returned by the Rust harness `plugin.*` RPCs. */
+export type PluginSummary = {
+  id: string
+  name: string
+  version: string
+  description: string
+  kind: string
+  capabilities: string[]
+  luaApiVersion: number
+  enabled: boolean
+  source: string
+  configSchema?: PluginConfigSchema | null
+  config: Record<string, unknown>
+  dir: string
+  error?: string
+}
+export type PluginFile = { path: string; content: string; size: number }
+export type PluginDetail = PluginSummary & { manifest: Record<string, unknown>; files: PluginFile[] }
+export type PluginLogEntry = { ts: number; level: string; message: string }
+export type PluginCheck = { name: string; ok: boolean; message?: string }
+export type PluginTestUsage = { inputTokens: number; outputTokens: number }
+export type PluginTestResult = {
+  ok: boolean
+  checks: PluginCheck[]
+  errors: string[]
+  reply?: string
+  usage?: PluginTestUsage
+}
+export type PluginValidation = { ok: boolean; errors: string[] }
+export type PluginSaveInput = {
+  manifest: Record<string, unknown>
+  files: Record<string, string>
+  source?: 'ai' | 'manual' | 'import'
+}
+export type PluginTestInput = {
+  id: string
+  mode?: 'offline' | 'live'
+  providerId?: string
+  model?: string
 }
 
 /** A Rust Studio image record emitted on the `studio.generate` event stream. */
@@ -251,6 +311,10 @@ export interface RustChatOptions {
   memoryEmbedding?: MemoryEmbeddingRuntimeConfig
   /** Explicit per-run opt-in for OS-level Computer Use tools. */
   computerUseEnabled?: boolean
+  /** Bot runs may search/read other persisted Electron conversations. */
+  crossConversationRecall?: boolean
+  /** Managed project ids bound to this run; empty denies all projects. */
+  allowedProjectIds?: string[]
   /**
    * Unattended-run (scheduled task) tool-permission grant: the Rust engine
    * treats ask-policy tools (including shell) as allowed. Destructive
@@ -1110,6 +1174,8 @@ export class RustHarnessClient {
         memoryQuery: normalizeOptionalString(options?.memoryQuery ?? text),
         ...(memoryEmbedding ? { memoryEmbedding } : {}),
         computerUseEnabled: options?.computerUseEnabled === true,
+        crossConversationRecall: options?.crossConversationRecall === true,
+        ...(options?.allowedProjectIds !== undefined ? { allowedProjectIds: options.allowedProjectIds } : {}),
         autoApprovePermissions: options?.autoApprovePermissions === true
       })
       const streamId = result.streamId || result.stream_id
@@ -1466,6 +1532,30 @@ export class RustHarnessClient {
     return Array.isArray(result?.messages) ? result.messages as RustConversationMessageRow[] : []
   }
 
+  /** Mirror one Electron catalog conversation (real title, timestamp and
+   * images) into Rust so Bot cross-conversation tools can search it. */
+  async syncCatalogConversation (input: {
+    id: string
+    title: string
+    updatedAt?: string
+    messages: RustSyncMessage[]
+  }): Promise<void> {
+    await this.call('conversation.sync', {
+      id: input.id,
+      title: input.title,
+      authoritative: true,
+      listed: true,
+      catalogMirror: true,
+      ...(input.updatedAt ? { updatedAt: input.updatedAt } : {}),
+      messages: normalizeSyncMessages(input.messages)
+    })
+  }
+
+  /** Remove catalog listing from conversations deleted/renamed away on Electron. */
+  async pruneConversationCatalog (ids: string[]): Promise<{ listed?: number; unlisted?: number }> {
+    return await this.call('conversation.pruneCatalog', { ids }) as { listed?: number; unlisted?: number }
+  }
+
   private async syncConversationHistory (conversationId: string, messages: RustSyncMessage[]): Promise<void> {
     await this.call('conversation.sync', {
       id: conversationId,
@@ -1642,19 +1732,24 @@ export class RustHarnessClient {
    * reports the first protocol that answers with a matching response shape.
    */
   async detectProviderProtocol (input: { baseUrl: string; apiKey: string; model: string }): Promise<{
-    protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | null
+    protocol: ConcreteApiProtocol | null
     probes: Array<{ protocol: string; ok: boolean; error?: string }>
   }> {
     const result = await this.request<{
-      protocol?: 'openai-chat' | 'openai-responses' | 'anthropic' | null
+      protocol?: unknown
       probes?: Array<{ protocol?: unknown; ok?: unknown; error?: unknown }>
     }>('provider.detectProtocol', {
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,
       model: input.model
     })
+    const rawProtocol = typeof result.protocol === 'string' ? result.protocol : ''
+    const protocol = rawProtocol === 'openai-chat' || rawProtocol === 'openai-responses' || rawProtocol === 'anthropic'
+      || /^plugin:[a-z][a-z0-9-]{1,40}$/.test(rawProtocol)
+      ? rawProtocol as ConcreteApiProtocol
+      : null
     return {
-      protocol: result.protocol ?? null,
+      protocol,
       probes: (result.probes || []).map(probe => ({
         protocol: typeof probe.protocol === 'string' ? probe.protocol : '',
         ok: probe.ok === true,
@@ -1683,6 +1778,66 @@ export class RustHarnessClient {
           : []
       }
     }
+  }
+
+  // --- Embedded Lua plugins (`plugin.*` RPCs) ---
+
+  async listPlugins (): Promise<{ plugins: PluginSummary[] }> {
+    const result = await this.call<{ plugins?: PluginSummary[] }>('plugin.list', {})
+    return { plugins: Array.isArray(result?.plugins) ? result.plugins : [] }
+  }
+
+  async getPlugin (id: string): Promise<{ plugin: PluginDetail }> {
+    return await this.call<{ plugin: PluginDetail }>('plugin.get', { id }) as { plugin: PluginDetail }
+  }
+
+  async savePlugin (input: PluginSaveInput): Promise<{ plugin: PluginSummary }> {
+    return await this.call<{ plugin: PluginSummary }>('plugin.save', {
+      manifest: input.manifest,
+      files: input.files,
+      ...(input.source ? { source: input.source } : {})
+    }) as { plugin: PluginSummary }
+  }
+
+  async validatePlugin (input: { manifest: Record<string, unknown>; files: Record<string, string> }): Promise<PluginValidation> {
+    return await this.call<{ ok?: boolean; errors?: string[] }>('plugin.validate', {
+      manifest: input.manifest,
+      files: input.files
+    }).then(result => ({ ok: result?.ok === true, errors: Array.isArray(result?.errors) ? result.errors : [] }))
+  }
+
+  async deletePlugin (id: string): Promise<{ ok: boolean }> {
+    const result = await this.call<{ ok?: boolean }>('plugin.delete', { id })
+    return { ok: result?.ok !== false }
+  }
+
+  async setPluginEnabled (id: string, enabled: boolean): Promise<{ plugin: PluginSummary }> {
+    return await this.call<{ plugin: PluginSummary }>('plugin.setEnabled', { id, enabled }) as { plugin: PluginSummary }
+  }
+
+  async setPluginConfig (id: string, config: Record<string, unknown>): Promise<{ plugin: PluginSummary }> {
+    return await this.call<{ plugin: PluginSummary }>('plugin.setConfig', { id, config }) as { plugin: PluginSummary }
+  }
+
+  async testPlugin (input: PluginTestInput): Promise<PluginTestResult> {
+    const result = await this.call<PluginTestResult>('plugin.test', {
+      id: input.id,
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.providerId ? { providerId: input.providerId } : {}),
+      ...(input.model ? { model: input.model } : {})
+    })
+    return {
+      ok: result?.ok === true,
+      checks: Array.isArray(result?.checks) ? result.checks : [],
+      errors: Array.isArray(result?.errors) ? result.errors : [],
+      ...(result?.reply !== undefined ? { reply: result.reply } : {}),
+      ...(result?.usage !== undefined ? { usage: result.usage } : {})
+    }
+  }
+
+  async getPluginLogs (id: string): Promise<{ entries: PluginLogEntry[] }> {
+    const result = await this.call<{ entries?: PluginLogEntry[] }>('plugin.logs', { id })
+    return { entries: Array.isArray(result?.entries) ? result.entries : [] }
   }
 
   private async syncProviderSettings (): Promise<void> {
@@ -2375,7 +2530,9 @@ function nativeGroupContext (options?: RustChatOptions, additionalTools: RustCus
     memoryScopes: Array.isArray(options?.memoryScopes) ? options.memoryScopes : [],
     memoryQuery: normalizeOptionalString(options?.memoryQuery),
     ...(options?.memoryEmbedding ? { memoryEmbedding: options.memoryEmbedding } : {}),
-    computerUseEnabled: options?.computerUseEnabled === true
+    computerUseEnabled: options?.computerUseEnabled === true,
+    crossConversationRecall: options?.crossConversationRecall === true,
+    ...(options?.allowedProjectIds !== undefined ? { allowedProjectIds: options.allowedProjectIds } : {})
   }
 }
 

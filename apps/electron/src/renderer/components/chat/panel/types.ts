@@ -112,6 +112,13 @@ export interface ChatPanelProps {
   workspaceDraftRequest?: { payload: DocumentDraftPayloadDTO & { conversationId?: string }; seq: number } | null
   onlineGroupOpenRequest?: { groupId: string } | null
   agentOpenRequest?: string | null
+  /** Settings → Plugins "author with AI" jump-back request; consumed on first watch. */
+  pluginAuthoringRequest?: PluginAuthoringRequest | null
+}
+
+export interface PluginAuthoringRequest {
+  id: string | null
+  name: string | null
 }
 
 export interface ChatPanelEmit {
@@ -121,6 +128,7 @@ export interface ChatPanelEmit {
   (e: 'workspaceDraftRequestConsumed'): void
   (e: 'onlineGroupOpenRequestConsumed'): void
   (e: 'agentOpenRequestConsumed'): void
+  (e: 'pluginAuthoringRequestConsumed'): void
   /** A background conversation opened/activated a browser or project tab. */
   (e: 'backgroundWorkspaceTabOpened', payload: BackgroundWorkspaceTabOpenedPayload): void
   /** A background conversation closed a workspace tab. */

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiPageTeleport from '../../ui/PageTeleport.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { computerUsePermissions } from '../../../utils/computer-use-permissions'
 import ComputerUsePermissionDialog from '../../ComputerUsePermissionDialog.vue'
@@ -13,11 +13,37 @@ import UiInput from '../../ui/input/Input.vue'
 import UiRadio from '../../ui/radio/Radio.vue'
 import UiSwitch from '../../ui/switch/Switch.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
+import ProviderModelDropdown from './ProviderModelDropdown.vue'
+import ModelTuningBar from './ModelTuningBar.vue'
 import { botSettings, type BotSettings } from '../panel/bot-settings'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, resolveModelStrength } from '../../../../shared/reasoning-effort'
+import type { ReasoningStrength } from '../panel/types'
+import { languageModels, type GenerationCapabilities } from '../../../../shared/generation-models'
+import type { BotWorkspaceInfo } from '../../../../shared/bot-workspace'
+
+interface ProviderSummary {
+  id: string
+  name: string
+  models: string[]
+  activeModel?: string
+}
+
+interface ProviderConfigLike extends ProviderSummary {
+  temperature?: number
+  modelCapabilities?: Record<string, GenerationCapabilities & {
+    reasoningEfforts?: string[]
+    defaultReasoningEffort?: string
+    reasoningEffort?: string
+    allowedReasoningEfforts?: string[]
+  }>
+}
 
 const props = defineProps<{
   value: Partial<LongTermGoalDefinition>
   running?: boolean
+  providers?: ProviderSummary[]
+  activeProviderId?: string
+  selectedModel?: string
   save: (changes: BotSettings) => Promise<void>
 }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
@@ -28,7 +54,7 @@ const error = ref('')
 const { status, granted } = computerUsePermissions
 const computerPermissionDialogOpen = ref(false)
 
-const pages = ['mode', 'access', 'local', 'integrations'] as const
+const pages = ['mode', 'model', 'workspace', 'access', 'local', 'integrations'] as const
 type Page = typeof pages[number]
 const page = ref<Page>('mode')
 const search = ref('')
@@ -58,6 +84,90 @@ interface Entry {
 const entries = ref<Partial<Record<ListKey, Entry[]>>>({})
 const loading = ref<Partial<Record<ListKey, boolean>>>({})
 const failed = ref<Partial<Record<ListKey, boolean>>>({})
+const providerConfigs = ref<ProviderConfigLike[]>([])
+const goalId = computed(() => typeof props.value?.id === 'string' ? props.value.id.trim() : '')
+const workspace = ref<BotWorkspaceInfo | null>(null)
+const workspaceLoading = ref(false)
+const workspaceFailed = ref(false)
+const workspaceBusy = ref(false)
+const workspaceNotice = ref('')
+const workspaceError = ref('')
+let workspaceRequest = 0
+type WorkspaceEntry = BotWorkspaceInfo['entries'][number]
+const workspaceRows = computed<Array<{ entry: WorkspaceEntry; depth: number }>>(() => {
+  const rows: Array<{ entry: WorkspaceEntry; depth: number }> = []
+  const walk = (entries: WorkspaceEntry[] | undefined, depth: number): void => {
+    for (const entry of entries || []) {
+      rows.push({ entry, depth })
+      if (entry.type === 'directory') walk(entry.children, depth + 1)
+    }
+  }
+  walk(workspace.value?.entries, 0)
+  return rows
+})
+let alive = true
+onBeforeUnmount(() => { alive = false })
+const modelProviders = computed<ProviderSummary[]>(() => {
+  if (providerConfigs.value.length) {
+    return providerConfigs.value.map(({ id, name, models, activeModel }) => ({ id, name, models, activeModel }))
+  }
+  return props.providers || []
+})
+// Saved values may point at a provider/model that is no longer available.
+// Only prefer them while they are selectable; otherwise use the active
+// selection the panel already resolved against its own provider list.
+const selectedProviderId = computed(() => {
+  const available = (id?: string | null) => typeof id === 'string' && id.length > 0 &&
+    modelProviders.value.some(item => item.id === id)
+  if (available(draft.value.providerId)) return draft.value.providerId as string
+  if (available(props.activeProviderId)) return props.activeProviderId as string
+  return modelProviders.value[0]?.id || ''
+})
+const selectedModelId = computed(() => {
+  const provider = modelProviders.value.find(item => item.id === selectedProviderId.value)
+  const available = (model?: string | null) => typeof model === 'string' && model.length > 0 &&
+    (!provider || provider.models.includes(model))
+  if (available(draft.value.modelId)) return draft.value.modelId as string
+  if (available(props.selectedModel)) return props.selectedModel as string
+  return provider?.activeModel || provider?.models[0] || ''
+})
+const currentProviderConfig = computed(() => providerConfigs.value.find(item => item.id === selectedProviderId.value))
+const currentModelCaps = computed(() => currentProviderConfig.value?.modelCapabilities?.[selectedModelId.value])
+const strengthView = computed(() => resolveModelStrength(currentModelCaps.value, {
+  remembered: draft.value.reasoningEffort || undefined,
+  current: draft.value.reasoningEffort || 'max'
+}))
+const effectiveStrength = computed(() => strengthView.value.active as ReasoningStrength)
+const reasoningLevels = computed(() => strengthView.value.levels)
+const defaultTemperature = computed(() => {
+  const value = currentProviderConfig.value?.temperature
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(2, Math.max(0, value)) : 0.3
+})
+const temperatureValue = computed(() => draft.value.temperature ?? defaultTemperature.value)
+
+function selectProviderModel (payload: { providerId: string; model: string }): void {
+  if (saving.value) return
+  draft.value.providerId = payload.providerId || null
+  draft.value.modelId = payload.model || null
+  const provider = providerConfigs.value.find(item => item.id === payload.providerId)
+  const view = resolveModelStrength(provider?.modelCapabilities?.[payload.model], {
+    remembered: draft.value.reasoningEffort || undefined,
+    current: draft.value.reasoningEffort || 'max'
+  })
+  draft.value.reasoningEffort = normalizeReasoningEffortLevel(view.active) ?? null
+}
+
+function setReasoningStrength (value: string): void {
+  if (saving.value) return
+  const level = normalizeReasoningEffortLevel(value)
+  if (level) draft.value.reasoningEffort = level
+}
+
+function setTemperature (value: number | null): void {
+  if (saving.value) return
+  draft.value.temperature = normalizeTemperatureSetting(value) ?? null
+}
+
 const counts = computed(() => ({
   access: Number(draft.value.browserUseEnabled) + Number(draft.value.computerUseEnabled),
   local: draft.value.selectedLocalAgentIds.length + draft.value.targetProjectIds.length,
@@ -151,6 +261,138 @@ function refreshPage (): void {
 onMounted(() => {
   void computerUsePermissions.initialize()
   for (const group of groups) void load(group.key)
+  void (async () => {
+    try {
+      const api = window.electronAPI as unknown as {
+        getProviders?: () => Promise<{
+          providers?: ProviderConfigLike[]
+          enabledProviderIds?: string[]
+          activeProviderId?: string
+        }>
+      } | undefined
+      if (!api?.getProviders) return
+      const config = await api.getProviders()
+      if (!alive) return
+      const providers = (config.providers || [])
+        .map(provider => {
+          const models = languageModels(provider)
+          return {
+            ...provider,
+            models,
+            activeModel: typeof provider.activeModel === 'string' && models.includes(provider.activeModel)
+              ? provider.activeModel
+              : models[0] ?? ''
+          }
+        })
+        .filter(provider => provider.models.length > 0)
+      const enabledIds = new Set(
+        (config.enabledProviderIds?.length ? config.enabledProviderIds : [config.activeProviderId || ''])
+          .filter(Boolean)
+      )
+      const enabled = providers.filter(provider => enabledIds.has(provider.id))
+      providerConfigs.value = enabled.length ? enabled : providers
+    } catch {
+      // Fall back to the provider list supplied by the panel.
+    }
+  })()
+})
+
+async function loadWorkspace (clearMessages = false): Promise<void> {
+  const id = goalId.value
+  if (!id) return
+  if (clearMessages) {
+    workspaceNotice.value = ''
+    workspaceError.value = ''
+  }
+  const request = ++workspaceRequest
+  workspaceLoading.value = true
+  workspaceFailed.value = false
+  try {
+    const api = window.electronAPI
+    if (!api) throw new Error('Desktop API unavailable')
+    const info = await api.getBotWorkspaceInfo(id)
+    if (!alive || request !== workspaceRequest) return
+    workspace.value = info
+  } catch {
+    if (!alive || request !== workspaceRequest) return
+    workspaceFailed.value = true
+  } finally {
+    if (request === workspaceRequest) workspaceLoading.value = false
+  }
+}
+
+async function openWorkspaceFolder (): Promise<void> {
+  const id = goalId.value
+  if (!id || workspaceBusy.value) return
+  workspaceBusy.value = true
+  workspaceNotice.value = ''
+  workspaceError.value = ''
+  try {
+    const api = window.electronAPI
+    if (!api) throw new Error('Desktop API unavailable')
+    const result = await api.openBotWorkspaceFolder(id)
+    if (!alive) return
+    if (!result?.ok) workspaceError.value = t(preferences + 'workspaceOpenFailed', { error: result?.error || '' })
+  } catch (cause) {
+    if (!alive) return
+    workspaceError.value = t(preferences + 'workspaceOpenFailed', { error: cause instanceof Error ? cause.message : String(cause) })
+  } finally {
+    if (alive) workspaceBusy.value = false
+  }
+}
+
+async function importWorkspaceFiles (): Promise<void> {
+  const id = goalId.value
+  if (!id || workspaceBusy.value) return
+  workspaceBusy.value = true
+  workspaceNotice.value = ''
+  workspaceError.value = ''
+  try {
+    const api = window.electronAPI
+    if (!api) throw new Error('Desktop API unavailable')
+    const result = await api.pickBotWorkspaceFiles(id)
+    if (!alive) return
+    if (result?.canceled) return
+    if (result?.info) workspace.value = result.info
+    else await loadWorkspace()
+    const notices: string[] = []
+    if (result?.imported?.length) notices.push(t(preferences + 'workspaceImported', { count: result.imported.length }))
+    if (result?.skipped?.length) notices.push(t(preferences + 'workspaceSkipped', { count: result.skipped.length }))
+    workspaceNotice.value = notices.join(' ')
+    if (result?.failed?.length) {
+      workspaceError.value = t(preferences + 'workspaceImportFailed', {
+        error: result.failed.map(item => `${item.name}: ${item.error}`).join('; ')
+      })
+    }
+  } catch (cause) {
+    if (!alive) return
+    workspaceError.value = t(preferences + 'workspaceImportFailed', { error: cause instanceof Error ? cause.message : String(cause) })
+  } finally {
+    if (alive) workspaceBusy.value = false
+  }
+}
+
+function formatFileSize (bytes?: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
+}
+
+watch(page, next => {
+  if (next === 'workspace' && goalId.value) void loadWorkspace(true)
+})
+
+watch(goalId, () => {
+  workspaceRequest += 1
+  workspace.value = null
+  workspaceLoading.value = false
+  workspaceFailed.value = false
+  workspaceBusy.value = false
+  workspaceNotice.value = ''
+  workspaceError.value = ''
+  if (page.value === 'workspace' && goalId.value) void loadWorkspace(true)
 })
 
 function toggle (key: ListKey, item: Entry): void {
@@ -165,7 +407,22 @@ async function commit (): Promise<void> {
   saving.value = true
   error.value = ''
   try {
-    await props.save(botSettings(draft.value))
+    const changes = botSettings(draft.value)
+    // A saved provider/model that is no longer selectable was shown as the
+    // resolved selection; persist what the user actually saw. Unset values
+    // keep following the active provider/model.
+    if (changes.providerId && selectedProviderId.value && changes.providerId !== selectedProviderId.value) {
+      changes.providerId = selectedProviderId.value
+    }
+    if (changes.modelId && selectedModelId.value && changes.modelId !== selectedModelId.value) {
+      changes.modelId = selectedModelId.value
+    }
+    if (changes.reasoningEffort) {
+      // Persist the level the control actually shows when a saved strength is
+      // outside what the selected model accepts.
+      changes.reasoningEffort = normalizeReasoningEffortLevel(effectiveStrength.value) ?? changes.reasoningEffort
+    }
+    await props.save(changes)
     emit('close')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
@@ -196,7 +453,7 @@ async function commit (): Promise<void> {
                   @click="navigate(item)"
                 >
                   <span>{{ t(preferences + item) }}</span>
-                  <small v-if="item !== 'mode'" :aria-label="item === 'access' ? t(preferences + 'accessSummary', { count: counts.access }) : t(preferences + 'selection', { count: counts[item] })">
+                  <small v-if="item === 'access' || item === 'local' || item === 'integrations'" :aria-label="item === 'access' ? t(preferences + 'accessSummary', { count: counts.access }) : t(preferences + 'selection', { count: counts[item] })">
                     {{ counts[item] }}{{ item === 'access' ? '/2' : '' }}
                   </small>
                 </UiButton>
@@ -245,6 +502,39 @@ async function commit (): Promise<void> {
                     </label>
                   </template>
 
+                  <template v-else-if="page === 'model'">
+                    <section class="model-settings">
+                      <div class="model-field">
+                        <strong>{{ t(preferences + 'model') }}</strong>
+                        <small>{{ t(preferences + 'modelHint') }}</small>
+                        <ProviderModelDropdown
+                          v-if="modelProviders.length"
+                          :providers="modelProviders"
+                          :active-provider-id="selectedProviderId"
+                          :selected-model="selectedModelId"
+                          :disabled="saving"
+                          :title="t(preferences + 'modelTitle')"
+                          @select="selectProviderModel"
+                        />
+                        <small v-else class="empty">{{ t(preferences + 'noProviders') }}</small>
+                      </div>
+                      <div class="model-field tuning">
+                        <ModelTuningBar
+                          :strength="effectiveStrength"
+                          :levels="reasoningLevels"
+                          :persistent-available="false"
+                          :persistent="false"
+                          :group="false"
+                          :temperature="temperatureValue"
+                          :default-temperature="defaultTemperature"
+                          :can-reset="draft.temperature != null"
+                          @update:strength="setReasoningStrength"
+                          @update:temperature="setTemperature"
+                        />
+                      </div>
+                    </section>
+                  </template>
+
                   <template v-else-if="page === 'access'">
                     <fieldset class="policy-group approval-modes">
                       <legend>{{ t(preferences + 'authModeTitle') }}</legend>
@@ -285,6 +575,56 @@ async function commit (): Promise<void> {
                       <ComputerUsePermissionDialog v-if="computerPermissionDialogOpen" @close="computerPermissionDialogOpen = false" />
                     </div>
                     <p class="access-note">{{ t(preferences + 'accessNote') }}</p>
+                  </template>
+
+                  <template v-else-if="page === 'workspace'">
+                    <div v-if="!goalId" class="workspace-panel" role="status">
+                      <strong>{{ t(preferences + 'workspace') }}</strong>
+                      <small>{{ t(preferences + 'workspaceAfterCreate') }}</small>
+                    </div>
+                    <div v-else class="workspace-panel">
+                      <div class="copy">
+                        <strong>{{ t(preferences + 'workspace') }}</strong>
+                        <small>{{ t(preferences + 'workspaceHint') }}</small>
+                      </div>
+                      <div class="workspace-path">
+                        <small>{{ t(preferences + 'workspacePath') }}</small>
+                        <code :title="workspace?.rootPath">{{ workspace?.rootPath || '…' }}</code>
+                      </div>
+                      <div class="workspace-actions">
+                        <UiButton type="button" size="sm" variant="outline" :disabled="workspaceBusy" @click="openWorkspaceFolder">
+                          <UiIcon name="folder-open" />{{ t(preferences + 'workspaceOpen') }}
+                        </UiButton>
+                        <UiButton type="button" size="sm" :disabled="workspaceBusy" @click="importWorkspaceFiles">
+                          <UiIcon name="paperclip" />{{ t(preferences + 'workspaceAdd') }}
+                        </UiButton>
+                        <UiButton
+                          type="button" size="icon-sm" variant="ghost" :disabled="workspaceLoading || workspaceBusy"
+                          :title="t(preferences + 'workspaceRefresh')" :aria-label="t(preferences + 'workspaceRefresh')"
+                          @click="loadWorkspace(true)"
+                        >
+                          <UiIcon name="refresh" />
+                        </UiButton>
+                      </div>
+                      <small v-if="workspaceNotice" role="status">{{ workspaceNotice }}</small>
+                      <small v-if="workspaceError" role="alert">{{ workspaceError }}</small>
+                      <small v-if="workspaceLoading && !workspace" class="empty" role="status">{{ t('common.loading') }}</small>
+                      <div v-else-if="workspaceFailed" class="row empty" role="alert">
+                        <small>{{ t(preferences + 'workspaceLoadFailed') }}</small>
+                        <UiButton type="button" size="xs" variant="outline" @click="loadWorkspace(true)">{{ t('common.retry') }}</UiButton>
+                      </div>
+                      <div v-else-if="!workspaceRows.length" class="empty" role="status">
+                        <small>{{ t(preferences + 'workspaceEmpty') }}</small>
+                      </div>
+                      <ul v-else class="workspace-files" :aria-label="t(preferences + 'workspaceFiles')">
+                        <li v-for="row in workspaceRows" :key="row.entry.path" :style="{ paddingLeft: `${8 + row.depth * 16}px` }">
+                          <UiIcon :name="row.entry.type === 'directory' ? 'folder' : 'file'" />
+                          <span class="name" :title="row.entry.path">{{ row.entry.name }}</span>
+                          <small v-if="row.entry.type === 'file'">{{ formatFileSize(row.entry.size) }}</small>
+                        </li>
+                      </ul>
+                      <small v-if="workspace?.truncated">{{ t(preferences + 'workspaceTruncated', { count: workspace.totalEntries }) }}</small>
+                    </div>
                   </template>
 
                   <template v-else>
@@ -405,6 +745,41 @@ strong { font-weight: 500; }
 .permission { flex-direction: column; align-items: flex-start; gap: 6px; }
 .permission .row { width: 100%; }
 .access-note { padding-top: 14px; border-top: 1px solid var(--app-border); }
+.model-settings { display: grid; gap: 18px; }
+.model-field { display: grid; gap: 6px; }
+.model-field strong { font-weight: 600; }
+.model-field.tuning { margin: 0 -8px; }
+.model-field.tuning :deep(.provider-model-tuning) { border-bottom: 0; border-radius: var(--ui-radius-control); }
+
+.workspace-panel { display: grid; gap: 10px; align-content: start; }
+.workspace-panel > .empty { padding: 12px 0; }
+.workspace-panel .copy { gap: 4px; }
+.workspace-panel .copy strong { font-weight: 600; }
+.workspace-panel > small[role="status"] { color: var(--app-text-soft); }
+.workspace-path {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  background: var(--ui-content-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-control);
+}
+.workspace-path code { @apply text-ui-caption; overflow-wrap: anywhere; color: var(--app-text-soft); }
+.workspace-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.workspace-actions button { gap: 6px; }
+.workspace-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.workspace-files li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-block: 6px;
+  padding-right: 8px;
+  border-radius: var(--ui-radius-control);
+}
+.workspace-files li:hover { background: var(--app-panel-subtle); }
+.workspace-files .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-files small { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .filters { padding: 14px var(--inset) 10px; border-bottom: 1px solid var(--app-border); }
 .filters :deep([data-slot="search-field"]) { flex: 1 1 0; }
 .row { justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }

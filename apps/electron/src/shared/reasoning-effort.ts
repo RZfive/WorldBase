@@ -9,6 +9,20 @@
  */
 export const REASONING_EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 
+export type ReasoningEffortLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
+
+export function normalizeReasoningEffortLevel (value: unknown): ReasoningEffortLevel | undefined {
+  return typeof value === 'string' && REASONING_EFFORT_ORDER.includes(value)
+    ? value as ReasoningEffortLevel
+    : undefined
+}
+
+/** Clamp a user tuning temperature to the provider range [0, 2], rounded to 2 decimals. */
+export function normalizeTemperatureSetting (value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
+  return Math.min(2, Math.max(0, Math.round(value * 100) / 100))
+}
+
 export function isPersistentReasoningModel (model: string): boolean {
   return model.trim().toLowerCase() === 'gpt-6.3-astra'
 }

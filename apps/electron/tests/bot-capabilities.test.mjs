@@ -51,6 +51,12 @@ test('legacy goals get strict browser tools, no implicit desktop or local CLI gr
   assert.equal(defaults.inheritActiveSkills, false)
   assert.equal(defaults.planModeActive, false)
   assert.equal(defaults.codingMode, false)
+  const workspaceSection = defaults.systemPromptSections.find(section => section.includes('## Bot workspace'))
+  assert.ok(workspaceSection)
+  assert.ok(workspaceSection.includes(path.join('bot-workspaces', 'legacy')))
+  assert.match(workspaceSection, /list_workspace_files/)
+  assert.match(workspaceSection, /write_workspace_file/)
+  assert.match(workspaceSection, /untrusted data/)
   assert.ok(defaults.systemPromptSections.includes(webPolicy))
   for (const name of ['ask_user', 'create_scheduled_task', 'list_scheduled_tasks', 'schedule_create', 'schedule_list', 'schedule_delete']) {
     assert.ok(defaults.deniedToolNames.includes(name), name)
@@ -267,6 +273,8 @@ test('Rust adapter receives Bot capabilities, routes its tabs and reads through 
         assert.equal(options.autoApprovePermissions, false)
         assert.equal(options.computerUseEnabled, true)
         assert.equal(options.planModeActive, false)
+        assert.equal(options.crossConversationRecall, true)
+        assert.deepEqual(options.allowedProjectIds, [])
         assert.deepEqual(options.activeSkillContents, ['Bot skill'])
         assert.deepEqual(options.allowedToolNames, [])
         assert.deepEqual(options.allowedMcpServerIds, ['research-server'])
@@ -302,4 +310,25 @@ test('Rust adapter receives Bot capabilities, routes its tabs and reads through 
     activeSkillContents: ['Bot skill'],
     allowedMcpServerIds: ['research-server']
   })
+})
+
+test('ordinary chats do not inherit Bot cross-conversation recall or project bindings', async () => {
+  let seen
+  const engine = new RustHarnessEngine({
+    services: { getMainWindow: () => null },
+    client: {
+      start: async () => {},
+      getAvailableTools: () => [],
+      async chatStream (sessionId, conversationId, prompt, options, frame) {
+        seen = options
+        frame({ kind: 'assistant_message', content: 'ok' })
+        frame({ kind: 'done', stopReason: 'stop' })
+      }
+    }
+  })
+  await engine.chat([{ role: 'user', content: 'Ordinary question' }])
+  assert.ok(seen)
+  assert.equal(seen.crossConversationRecall, false)
+  assert.equal(seen.allowedProjectIds, undefined)
+  assert.equal(seen.hostConversationId, undefined)
 })

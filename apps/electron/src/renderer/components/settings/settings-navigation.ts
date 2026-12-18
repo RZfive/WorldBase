@@ -29,8 +29,9 @@ export const settingsGroups = [
     key: 'intelligence', icon: 'puzzle',
     pages: [
       { id: 'skills', label: 'settings.nav.skills', icon: 'puzzle', terms: '技能 安装技能 导入技能 技能包 文件夹 skill zip folder install' },
+      { id: 'plugins', label: 'settings.nav.plugins', icon: 'package', terms: '插件 供应商插件 lua 自定义协议 接口接入 plugin plugins lua provider protocol script' },
       { id: 'mcp', label: 'settings.nav.mcp', icon: 'plug', terms: 'mcp 管理 服务器 工具 资源 server tools resources stdio sse' },
-      { id: 'applications', label: 'settings.nav.applications', icon: 'box', terms: '应用能力 插件 授权 审计 应用权限 application access permissions plugins audit' }
+      { id: 'applications', label: 'settings.nav.applications', icon: 'box', terms: '应用能力 授权 审计 应用权限 application access permissions audit' }
     ]
   },
   {

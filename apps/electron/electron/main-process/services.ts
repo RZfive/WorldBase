@@ -16,7 +16,8 @@ import { ProjectDataAccess } from '../../src/main/project-data-access/data-acces
 import { SqliteAdapter } from '../../src/main/project-data-access/adapters/sqlite-adapter.js'
 import { SystemService, type HarnessProjectRuntimeSnapshot, type RestartPolicy, type ServiceEntry } from '../../src/main/system-capabilities/system-service.js'
 import { SettingsStore } from '../../src/main/settings/settings-store.js'
-import { ChatHistoryStore } from '../../src/main/settings/chat-history.js'
+import { ChatHistoryStore, type Conversation } from '../../src/main/settings/chat-history.js'
+import { syncConversationCatalogEntry, syncConversationCatalogToRust } from '../../src/main/settings/conversation-harness-sync.js'
 import { AILogStore } from '../../src/main/settings/ai-log-store.js'
 import { ImageLibraryStore } from '../../src/main/settings/image-library-store.js'
 import { StudioTaskStore } from '../../src/main/settings/studio-task-store.js'
@@ -72,6 +73,139 @@ import { buildDocumentRenderPreview, readDocumentRenderAsset } from '../../src/m
 import type { DocumentFileType } from '../../src/main/document-workbench/document-types.js'
 
 let electronMcpParkedForRust = false
+
+let conversationCatalogSyncTimer: ReturnType<typeof setTimeout> | null = null
+let conversationCatalogSyncPromise: Promise<void> | null = null
+let conversationCatalogSyncQueued = false
+let conversationCatalogEntrySyncTimer: ReturnType<typeof setTimeout> | null = null
+let conversationCatalogEntrySyncQueued = false
+const pendingConversationCatalogEntries = new Map<string, Conversation>()
+
+function clearPendingConversationCatalogEntries (): void {
+  if (conversationCatalogEntrySyncTimer) {
+    clearTimeout(conversationCatalogEntrySyncTimer)
+    conversationCatalogEntrySyncTimer = null
+  }
+  pendingConversationCatalogEntries.clear()
+  conversationCatalogEntrySyncQueued = false
+}
+
+function scheduleConversationCatalogEntrySync (delayMs = 800): void {
+  if (!mainState.chatHistory || !mainState.rustHarness) return
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  if (conversationCatalogEntrySyncTimer) clearTimeout(conversationCatalogEntrySyncTimer)
+  conversationCatalogEntrySyncTimer = setTimeout(() => {
+    conversationCatalogEntrySyncTimer = null
+    void runConversationCatalogEntrySync()
+  }, Math.max(0, delayMs))
+  conversationCatalogEntrySyncTimer.unref?.()
+}
+
+/** Debounced incremental mirror for a single saved conversation. Heavy chat
+ * saves no longer rescan/rewrite the whole catalog on every streaming flush. */
+export function scheduleConversationCatalogSave (conversation: Conversation, delayMs = 800): void {
+  if (!mainState.chatHistory || !mainState.rustHarness) return
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  const id = typeof conversation?.id === 'string' ? conversation.id.trim() : ''
+  if (!id) return
+  // A pending full sync reads the persisted history, including this save.
+  if (conversationCatalogSyncTimer) return
+  pendingConversationCatalogEntries.set(id, conversation)
+  scheduleConversationCatalogEntrySync(delayMs)
+}
+
+async function runConversationCatalogEntrySync (): Promise<void> {
+  if (!mainState.chatHistory || !mainState.rustHarness) return
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  if (conversationCatalogSyncPromise) {
+    conversationCatalogEntrySyncQueued = true
+    return await conversationCatalogSyncPromise
+  }
+  if (pendingConversationCatalogEntries.size === 0) return
+  const entries = [...pendingConversationCatalogEntries.values()]
+  pendingConversationCatalogEntries.clear()
+  const client = mainState.rustHarness
+  conversationCatalogSyncPromise = (async () => {
+    try {
+      for (const conversation of entries) {
+        if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+        try {
+          await syncConversationCatalogEntry(conversation, client)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          console.warn(`[main:bot] Conversation catalog sync failed for ${conversation?.id}: ${message}`)
+        }
+      }
+    } finally {
+      conversationCatalogSyncPromise = null
+      if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+      if (conversationCatalogSyncQueued) {
+        conversationCatalogSyncQueued = false
+        clearPendingConversationCatalogEntries()
+        scheduleConversationCatalogSync(300)
+      } else if (conversationCatalogEntrySyncQueued) {
+        conversationCatalogEntrySyncQueued = false
+        if (pendingConversationCatalogEntries.size > 0) scheduleConversationCatalogEntrySync(300)
+      } else if (pendingConversationCatalogEntries.size > 0) {
+        scheduleConversationCatalogEntrySync(300)
+      }
+    }
+  })()
+  await conversationCatalogSyncPromise
+}
+
+/** Debounced Electron -> Rust conversation catalog mirror for Bot recall. */
+export function scheduleConversationCatalogSync (delayMs = 800): void {
+  if (!mainState.chatHistory || !mainState.rustHarness) return
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  // A full scan reads the latest persisted history, subsuming queued saves.
+  clearPendingConversationCatalogEntries()
+  if (conversationCatalogSyncTimer) clearTimeout(conversationCatalogSyncTimer)
+  conversationCatalogSyncTimer = setTimeout(() => {
+    conversationCatalogSyncTimer = null
+    void runConversationCatalogSync()
+  }, Math.max(0, delayMs))
+  conversationCatalogSyncTimer.unref?.()
+}
+
+async function runConversationCatalogSync (): Promise<void> {
+  if (!mainState.chatHistory || !mainState.rustHarness) return
+  if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  if (conversationCatalogSyncPromise) {
+    conversationCatalogSyncQueued = true
+    return await conversationCatalogSyncPromise
+  }
+  const history = mainState.chatHistory
+  const client = mainState.rustHarness
+  conversationCatalogSyncPromise = (async () => {
+    try {
+      const result = await syncConversationCatalogToRust(history, client, {
+        shouldStop: () => mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup,
+        onError: (id, error) => {
+          const message = error instanceof Error ? error.message : String(error)
+          console.warn(`[main:bot] Conversation catalog sync failed for ${id}: ${message}`)
+        }
+      })
+      if (result.failed > 0) {
+        console.warn(`[main:bot] Conversation catalog sync finished with ${result.failed} failure(s) (${result.synced}/${result.total} synced)`)
+      }
+    } catch (error) {
+      console.warn('[main:bot] Conversation catalog sync failed:', error instanceof Error ? error.message : error)
+    } finally {
+      conversationCatalogSyncPromise = null
+      if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+      if (conversationCatalogSyncQueued) {
+        conversationCatalogSyncQueued = false
+        conversationCatalogEntrySyncQueued = false
+        scheduleConversationCatalogSync(300)
+      } else if (conversationCatalogEntrySyncQueued) {
+        conversationCatalogEntrySyncQueued = false
+        if (pendingConversationCatalogEntries.size > 0) scheduleConversationCatalogEntrySync(300)
+      }
+    }
+  })()
+  await conversationCatalogSyncPromise
+}
 
 const hostCapabilityRegistry = createHostCapabilityRegistry()
 
@@ -1727,6 +1861,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
 
   mainState.longTermGoalService = new LongTermGoalService({
     store: mainState.longTermGoalStore,
+    userDataPath,
     buildBotCapabilities: createBotCapabilities({
       registry: mainState.localAgentRegistry,
       userDataPath,
@@ -1836,6 +1971,8 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
 /** Warm up optional services without holding the desktop window open. */
 export async function warmDesktopServices (): Promise<void> {
   if (mainState.isQuitCleanupRunning || mainState.hasFinishedQuitCleanup) return
+  // Backfill real titles, messages and images for Bot cross-conversation recall.
+  scheduleConversationCatalogSync(1_200)
   void (async () => {
     try {
       await migrateScheduledTasksToRust()

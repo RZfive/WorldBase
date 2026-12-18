@@ -44,6 +44,7 @@ import type { CreativeCanvasAudioAsset, CreativeCanvasAudioJob, CreativeCanvasAu
 import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store.js'
 import type { ActiveCodeViewContext, FolderWorkspaceBinding, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
+import type { BotWorkspaceImportResult, BotWorkspaceInfo, BotWorkspaceOpenResult } from '../src/shared/bot-workspace.js'
 import type { OfficeEditRequest, DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
 import type { DocumentRewriteRequest, DocumentRewriteResult } from '../src/main/document-edit/document-writing-service.js'
 import type { DailySuggestionPreferences, DailySuggestionSnapshot } from '../src/shared/daily-suggestion-types.js'
@@ -206,8 +207,8 @@ interface AIProvider {
   name: string
   baseUrl: string
   apiKey: string
-  apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'
-  detectedApiProtocol?: 'openai-chat' | 'openai-responses' | 'anthropic'
+  apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`
+  detectedApiProtocol?: 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`
   models: string[]
   modelContextWindows?: Record<string, number>
   modelCapabilities?: Record<string, GenerationCapabilities & {
@@ -593,6 +594,93 @@ interface SystemStatusSnapshot {
   }
 }
 
+interface PluginConfigSchemaProperty {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'enum'
+  title?: string
+  description?: string
+  default?: unknown
+  enum?: unknown[]
+  minimum?: number
+  maximum?: number
+}
+
+interface PluginConfigSchema {
+  type: 'object'
+  properties: Record<string, PluginConfigSchemaProperty>
+  required?: string[]
+  [key: string]: unknown
+}
+
+interface PluginSummary {
+  id: string
+  name: string
+  version: string
+  description: string
+  kind: string
+  capabilities: string[]
+  luaApiVersion: number
+  enabled: boolean
+  source: string
+  configSchema?: PluginConfigSchema | null
+  config: Record<string, unknown>
+  dir: string
+  error?: string
+}
+
+interface PluginFile {
+  path: string
+  content: string
+  size: number
+}
+
+interface PluginDetail extends PluginSummary {
+  manifest: Record<string, unknown>
+  files: PluginFile[]
+}
+
+interface PluginLogEntry {
+  ts: number
+  level: string
+  message: string
+}
+
+interface PluginCheck {
+  name: string
+  ok: boolean
+  message?: string
+}
+
+interface PluginTestUsage {
+  inputTokens: number
+  outputTokens: number
+}
+
+interface PluginTestResult {
+  ok: boolean
+  checks: PluginCheck[]
+  errors: string[]
+  reply?: string
+  usage?: PluginTestUsage
+}
+
+interface PluginValidation {
+  ok: boolean
+  errors: string[]
+}
+
+interface PluginSaveInput {
+  manifest: Record<string, unknown>
+  files: Record<string, string>
+  source?: 'ai' | 'manual' | 'import'
+}
+
+interface PluginTestInput {
+  id: string
+  mode?: 'offline' | 'live'
+  providerId?: string
+  model?: string
+}
+
 /**
  * API shape exposed to the renderer via contextBridge.
  * Must stay in sync with the ElectronAPI declaration in src/env.d.ts.
@@ -851,8 +939,8 @@ export interface ElectronAPI {
   getAISettings: () => Promise<AISettings>
   saveAISettings: (config: AISettings) => Promise<{ success: boolean }>
   getProviders: () => Promise<AIProvidersConfig>
-  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
-  detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => Promise<{ protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | null; probes: Array<{ protocol: string; ok: boolean; error?: string }> }>
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => Promise<{ models: string[]; modelMetadata?: Record<string, { supportedReasoningEfforts: string[]; defaultReasoningEffort?: string; contextWindow?: number }> }>
+  detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => Promise<{ protocol: 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}` | null; probes: Array<{ protocol: string; ok: boolean; error?: string }> }>
   saveProviders: (config: AIProvidersConfig) => Promise<{ success: boolean }>
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => Promise<{ ok: boolean; dimensions?: number; latencyMs?: number; error?: string }>
   onProvidersChanged: (callback: (config: AIProvidersConfig) => void) => () => void
@@ -908,8 +996,8 @@ export interface ElectronAPI {
   deleteLongTermGoalMemory: (goalId: string, memoryId: string) => Promise<LongTermGoalSnapshot>
   runLongTermGoalNow: (goalId: string) => Promise<ScheduledTaskRunReport>
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => Promise<LongTermGoalSnapshot>
-  sendLongTermGoalMessage: (goalId: string, content: string) => Promise<LongTermGoalMessageResult>
-  streamLongTermGoalMessage: (goalId: string, content: string, streamId: string) => Promise<LongTermGoalMessageResult>
+  sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => Promise<LongTermGoalMessageResult>
+  streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => Promise<LongTermGoalMessageResult>
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => Promise<LongTermGoalMessageResult>
   applyLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
   cancelLongTermGoalChangeSet: (changeSetId: string) => Promise<LongTermGoalChangeSet>
@@ -921,6 +1009,9 @@ export interface ElectronAPI {
   onLongTermGoalInterventionRequested: (callback: (intervention: LongTermGoalIntervention) => void) => () => void
   onLongTermGoalStreamEvent: (streamId: string, callback: (event: LongTermGoalStreamEvent) => void) => () => void
   onLongTermGoalRunProgress: (callback: (payload: { goalId: string; run: LongTermGoalRun }) => void) => () => void
+  getBotWorkspaceInfo: (goalId: string) => Promise<BotWorkspaceInfo>
+  pickBotWorkspaceFiles: (goalId: string) => Promise<BotWorkspaceImportResult>
+  openBotWorkspaceFolder: (goalId: string) => Promise<BotWorkspaceOpenResult>
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>
@@ -930,6 +1021,21 @@ export interface ElectronAPI {
   deleteSkill: (id: string) => Promise<boolean>
   setActiveSkills: (skillIds: string[]) => Promise<{ success: boolean; count: number }>
   onSkillsChanged: (callback: (event: { action: string; count?: number; id?: string }) => void) => () => void
+
+  // Plugins
+  plugins: {
+    list: () => Promise<{ plugins: PluginSummary[] }>
+    get: (id: string) => Promise<{ plugin: PluginDetail }>
+    save: (input: PluginSaveInput) => Promise<{ plugin: PluginSummary }>
+    validate: (input: { manifest: Record<string, unknown>; files: Record<string, string> }) => Promise<PluginValidation>
+    delete: (id: string) => Promise<{ ok: boolean }>
+    setEnabled: (id: string, enabled: boolean) => Promise<{ plugin: PluginSummary }>
+    setConfig: (id: string, config: Record<string, unknown>) => Promise<{ plugin: PluginSummary }>
+    test: (input: PluginTestInput | string, mode?: 'offline' | 'live') => Promise<PluginTestResult>
+    logs: (id: string) => Promise<{ entries: PluginLogEntry[] }>
+    reveal: (id: string) => Promise<{ ok: boolean }>
+    onChanged: (callback: (payload?: { id?: string }) => void) => () => void
+  }
 
   // Window controls
   minimizeWindow: () => Promise<void>
@@ -1351,7 +1457,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAISettings: () => ipcRenderer.invoke('settings:getAI'),
   saveAISettings: (config: AISettings) => ipcRenderer.invoke('settings:saveAI', config),
   getProviders: () => ipcRenderer.invoke('settings:getProviders'),
-  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => ipcRenderer.invoke('settings:fetchProviderModels', input),
+  fetchProviderModels: (input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => ipcRenderer.invoke('settings:fetchProviderModels', input),
   detectProviderProtocol: (input: { baseUrl: string; apiKey: string; model: string }) => ipcRenderer.invoke('settings:detectProviderProtocol', input),
   saveProviders: (config: AIProvidersConfig) => ipcRenderer.invoke('settings:saveProviders', config),
   testEmbeddingModel: (input: { providerId: string; modelId: string }) => ipcRenderer.invoke('settings:testEmbeddingModel', input),
@@ -1429,8 +1535,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deleteLongTermGoalMemory: (goalId: string, memoryId: string) => ipcRenderer.invoke('longTermGoals:deleteMemory', goalId, memoryId),
   runLongTermGoalNow: (goalId: string) => ipcRenderer.invoke('longTermGoals:runNow', goalId),
   compactLongTermGoalMemory: (goalId: string, streamId?: string) => ipcRenderer.invoke('longTermGoals:compactMemory', goalId, streamId),
-  sendLongTermGoalMessage: (goalId: string, content: string) => ipcRenderer.invoke('longTermGoals:message', goalId, content),
-  streamLongTermGoalMessage: (goalId: string, content: string, streamId: string) => ipcRenderer.invoke('longTermGoals:streamMessage', goalId, content, streamId),
+  sendLongTermGoalMessage: (goalId: string, content: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:message', goalId, content, images),
+  streamLongTermGoalMessage: (goalId: string, content: string, streamId: string, images?: string[]) => ipcRenderer.invoke('longTermGoals:streamMessage', goalId, content, streamId, images),
   streamLongTermGoalCreate: (content: string, options: BotCreationOptions | undefined, streamId: string) => ipcRenderer.invoke('longTermGoals:streamCreate', content, options, streamId),
   applyLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:applyChangeSet', changeSetId),
   cancelLongTermGoalChangeSet: (changeSetId: string) => ipcRenderer.invoke('longTermGoals:cancelChangeSet', changeSetId),
@@ -1463,6 +1569,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('longTermGoals:runProgress', handler)
     return () => { ipcRenderer.removeListener('longTermGoals:runProgress', handler) }
   },
+  getBotWorkspaceInfo: (goalId: string) => ipcRenderer.invoke('botWorkspace:info', goalId),
+  pickBotWorkspaceFiles: (goalId: string) => ipcRenderer.invoke('botWorkspace:pickFiles', goalId),
+  openBotWorkspaceFolder: (goalId: string) => ipcRenderer.invoke('botWorkspace:openFolder', goalId),
 
   // Plan Mode
   setPlanMode: (active: boolean) => ipcRenderer.invoke('ai:setPlanMode', active),
@@ -1487,6 +1596,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e: Electron.IpcRendererEvent, event: { action: string; count?: number; id?: string }) => callback(event)
     ipcRenderer.on('skills:changed', handler)
     return () => { ipcRenderer.removeListener('skills:changed', handler) }
+  },
+
+  // Plugins
+  plugins: {
+    list: () => ipcRenderer.invoke('plugins:list'),
+    get: (id: string) => ipcRenderer.invoke('plugins:get', id),
+    save: (input: PluginSaveInput) => ipcRenderer.invoke('plugins:save', input),
+    validate: (input: { manifest: Record<string, unknown>; files: Record<string, string> }) => ipcRenderer.invoke('plugins:validate', input),
+    delete: (id: string) => ipcRenderer.invoke('plugins:delete', id),
+    setEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('plugins:setEnabled', id, enabled),
+    setConfig: (id: string, config: Record<string, unknown>) => ipcRenderer.invoke('plugins:setConfig', id, config),
+    test: (input: PluginTestInput | string, mode?: 'offline' | 'live') => typeof input === 'string'
+      ? ipcRenderer.invoke('plugins:test', { id: input, ...(mode ? { mode } : {}) })
+      : ipcRenderer.invoke('plugins:test', input),
+    logs: (id: string) => ipcRenderer.invoke('plugins:logs', id),
+    reveal: (id: string) => ipcRenderer.invoke('plugins:reveal', id),
+    onChanged: (callback: (payload?: { id?: string }) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, payload?: { id?: string }) => callback(payload)
+      ipcRenderer.on('plugins:changed', handler)
+      return () => { ipcRenderer.removeListener('plugins:changed', handler) }
+    }
   },
 
   // Window controls

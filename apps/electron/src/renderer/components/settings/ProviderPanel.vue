@@ -42,6 +42,10 @@ interface ModelPricingEntry {
   cacheReadPerMillion: number
 }
 
+type PluginApiProtocol = `plugin:${string}`
+type ChatApiProtocol = '' | 'openai-chat' | 'openai-responses' | 'anthropic' | PluginApiProtocol
+type ConcreteChatApiProtocol = Exclude<ChatApiProtocol, ''>
+
 interface AIProvider {
   id: string
   name: string
@@ -51,9 +55,9 @@ interface AIProvider {
   catalogSecretAccessKey?: string
   catalogEdition?: 'personal' | 'enterprise'
   /** '' = auto-detect (probe-based, cached in detectedApiProtocol). */
-  apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'
+  apiProtocol?: ChatApiProtocol
   /** Last successful probe-based detection result while apiProtocol is ''. */
-  detectedApiProtocol?: 'openai-chat' | 'openai-responses' | 'anthropic'
+  detectedApiProtocol?: ConcreteChatApiProtocol
   models: string[]
   modelContextWindows?: Record<string, number>
   modelCalibrations?: Record<string, ModelCalibration>
@@ -657,6 +661,7 @@ function isArkAgentPlanUrl (baseUrl: string): boolean {
 const canFetchRemoteModels = computed(() => {
   const draft = editDraft.value
   if (!draft?.baseUrl.trim()) return false
+  if (isPluginProtocol(draft.apiProtocol)) return true
   return Boolean(draft.apiKey.trim()) || Boolean(
     isArkAgentPlanProvider.value && draft.catalogAccessKeyId?.trim() && draft.catalogSecretAccessKey?.trim()
   )
@@ -844,7 +849,7 @@ function updateModelPersistentReasoning (model: string, enabled: boolean): void 
 }
 
 /** Select proxy with '' meaning "auto-detect via protocol probing". */
-const editApiProtocol = computed<'' | 'openai-chat' | 'openai-responses' | 'anthropic'>({
+const editApiProtocol = computed<ChatApiProtocol>({
   get: () => editDraft.value?.apiProtocol ?? '',
   set: (value) => {
     if (editDraft.value) {
@@ -853,16 +858,73 @@ const editApiProtocol = computed<'' | 'openai-chat' | 'openai-responses' | 'anth
   }
 })
 
-function protocolDisplayName (protocol: 'openai-chat' | 'openai-responses' | 'anthropic'): string {
+const PLUGIN_PROTOCOL_PATTERN = /^plugin:[a-z][a-z0-9-]{1,40}$/
+
+function isPluginProtocol (protocol: string | undefined): protocol is PluginApiProtocol {
+  return typeof protocol === 'string' && PLUGIN_PROTOCOL_PATTERN.test(protocol)
+}
+
+function pluginIdFromProtocol (protocol: string): string {
+  return protocol.startsWith('plugin:') ? protocol.slice('plugin:'.length) : ''
+}
+
+const providerPlugins = ref<PluginSummary[]>([])
+let pluginsChangedCleanup: (() => void) | null = null
+
+const chatProviderPlugins = computed(() => providerPlugins.value.filter(plugin =>
+  Boolean(plugin) && plugin.kind === 'provider' && Array.isArray(plugin.capabilities) && plugin.capabilities.includes('provider.chat')))
+
+function findProviderPlugin (id: string): PluginSummary | undefined {
+  return chatProviderPlugins.value.find(plugin => plugin.id === id)
+}
+
+async function loadProviderPlugins (): Promise<void> {
+  const api = window.electronAPI?.plugins
+  if (!api?.list) return
+  try {
+    const result = await api.list()
+    providerPlugins.value = Array.isArray(result?.plugins) ? result.plugins : []
+  } catch {
+    // A failed plugin listing must never block the built-in protocol choices.
+  }
+}
+
+const protocolPluginOptions = computed(() => chatProviderPlugins.value.map(plugin => ({
+  value: `plugin:${plugin.id}` as PluginApiProtocol,
+  label: plugin.enabled === false
+    ? `${t('settings.provider.apiProtocolPluginOption', { name: plugin.name })} · ${t('settings.plugins.disabled')}`
+    : t('settings.provider.apiProtocolPluginOption', { name: plugin.name })
+})))
+
+// A saved provider can reference a plugin that was deleted or is not installed;
+// keep an option for it so the select never renders blank.
+const selectedMissingPluginProtocol = computed<PluginApiProtocol | ''>(() => {
+  const protocol = editDraft.value?.apiProtocol
+  if (!isPluginProtocol(protocol)) return ''
+  return findProviderPlugin(pluginIdFromProtocol(protocol)) ? '' : protocol
+})
+
+const protocolHintText = computed(() => {
+  const protocol = editDraft.value?.apiProtocol
+  if (isPluginProtocol(protocol)) return t('settings.provider.apiProtocolPluginHint')
+  if (!protocol && !chatProviderPlugins.value.length) return t('settings.provider.apiProtocolPluginDisabled')
+  return t('settings.provider.apiProtocolHint')
+})
+
+function protocolDisplayName (protocol: string): string {
+  if (isPluginProtocol(protocol)) {
+    const plugin = findProviderPlugin(pluginIdFromProtocol(protocol))
+    return plugin
+      ? t('settings.provider.apiProtocolPluginLabel', { name: plugin.name })
+      : protocol
+  }
   if (protocol === 'anthropic') return t('settings.provider.apiProtocolAnthropic')
   if (protocol === 'openai-responses') return t('settings.provider.apiProtocolOpenAIResponses')
   return t('settings.provider.apiProtocolOpenAIChat')
 }
 
 function providerProtocolLabel (provider: AIProvider): string {
-  if (provider.apiProtocol === 'anthropic') return t('settings.provider.apiProtocolAnthropic')
-  if (provider.apiProtocol === 'openai-responses') return t('settings.provider.apiProtocolOpenAIResponses')
-  if (provider.apiProtocol === 'openai-chat') return t('settings.provider.apiProtocolOpenAIChat')
+  if (provider.apiProtocol) return protocolDisplayName(provider.apiProtocol)
   if (provider.detectedApiProtocol) {
     return `${t('settings.provider.apiProtocolAuto')} · ${protocolDisplayName(provider.detectedApiProtocol)}`
   }
@@ -882,6 +944,10 @@ onMounted(async () => {
     clearReview()
     if (!editing.value) void loadSettings()
   }) || null
+  pluginsChangedCleanup = window.electronAPI?.plugins?.onChanged?.(() => {
+    void loadProviderPlugins()
+  }) || null
+  void loadProviderPlugins()
   await loadSettings()
   const target = props.reviewProviderId
   if (target && !editing.value && !selectedTemplateId.value && providers.value.some(item => item.id === target)) {
@@ -894,13 +960,14 @@ onBeforeUnmount(() => {
   settingsRevision++
   window.removeEventListener('focus', onWindowFocus)
   providersChangedCleanup?.()
+  pluginsChangedCleanup?.()
   if (remoteModelsTimer !== undefined) window.clearTimeout(remoteModelsTimer)
   remoteModelsRequestId += 1
 })
 
 watch(
   () => [editDraft.value?.baseUrl.trim() ?? '', editDraft.value?.apiKey.trim() ?? '', editDraft.value?.apiProtocol ?? '', editDraft.value?.catalogAccessKeyId?.trim() ?? '', editDraft.value?.catalogSecretAccessKey?.trim() ?? ''],
-  ([baseUrl, apiKey, , catalogAccessKeyId, catalogSecretAccessKey]) => {
+  ([baseUrl, apiKey, apiProtocol, catalogAccessKeyId, catalogSecretAccessKey]) => {
     if (remoteModelsTimer !== undefined) window.clearTimeout(remoteModelsTimer)
     remoteModelsRequestId += 1
     remoteModels.value = []
@@ -909,7 +976,7 @@ watch(
     remoteModelsError.value = ''
     remoteModelsLoading.value = false
     const canUseArkCatalogAuth = isArkAgentPlanUrl(baseUrl) && Boolean(catalogAccessKeyId && catalogSecretAccessKey)
-    if (!editing.value || !baseUrl || (!apiKey && !canUseArkCatalogAuth)) return
+    if (!editing.value || !baseUrl || (!apiKey && !canUseArkCatalogAuth && !isPluginProtocol(apiProtocol))) return
     remoteModelsTimer = window.setTimeout(() => void fetchRemoteModels(), 700)
   }
 )
@@ -1032,6 +1099,10 @@ function protocolLabelShort (protocol: string): string {
   if (protocol === 'anthropic') return 'Anthropic'
   if (protocol === 'openai-responses') return 'Responses'
   if (protocol === 'openai-chat') return 'Chat Completions'
+  if (isPluginProtocol(protocol)) {
+    const plugin = findProviderPlugin(pluginIdFromProtocol(protocol))
+    return plugin ? plugin.name : protocol
+  }
   return protocol || '?'
 }
 
@@ -1995,7 +2066,13 @@ function formatContextWindow (value: number): string {
                   <option value="openai-chat">OpenAI Chat Completions</option>
                   <option value="openai-responses">OpenAI Responses</option>
                   <option value="anthropic">{{ $t('settings.provider.apiProtocolAnthropic') }}</option>
+                  <optgroup v-if="protocolPluginOptions.length" :label="$t('settings.provider.apiProtocolPlugin')">
+                    <option v-for="option in protocolPluginOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                  </optgroup>
+                  <option v-if="selectedMissingPluginProtocol" :value="selectedMissingPluginProtocol">{{ $t('settings.provider.apiProtocolPluginMissing', { id: selectedMissingPluginProtocol }) }}</option>
                 </select></UiNativeSelect>
+                <span class="pp-hint">{{ protocolHintText }}</span>
+                <span v-if="selectedMissingPluginProtocol" class="pp-hint">{{ $t('settings.provider.apiProtocolPluginUnavailable') }}</span>
                 <div v-if="editApiProtocol === ''" class="pp-protocol-detect">
                   <UiButton variant="ghost" size="sm"
                     class="pp-btn-ghost pp-btn-small"

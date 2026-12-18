@@ -28,10 +28,20 @@ export interface AISettingsInput {
  * - `'openai-chat'` — OpenAI Chat Completions, the de-facto gateway standard
  * - `'openai-responses'` — OpenAI's newer native Responses API
  * - `'anthropic'` — native Anthropic Messages API
+ * - `` `plugin:<id>` `` — an embedded Lua plugin installed under the plugins root
  */
-export type ProviderApiProtocol = '' | 'openai-chat' | 'openai-responses' | 'anthropic'
+export type PluginApiProtocol = `plugin:${string}`
+export type ProviderApiProtocol = '' | 'openai-chat' | 'openai-responses' | 'anthropic' | PluginApiProtocol
 /** A concrete (non-auto) wire protocol. */
-export type ConcreteApiProtocol = 'openai-chat' | 'openai-responses' | 'anthropic'
+export type ConcreteApiProtocol = 'openai-chat' | 'openai-responses' | 'anthropic' | PluginApiProtocol
+
+/** Plugin ids match the Rust registry's `is_valid_plugin_id` rule. */
+export const PLUGIN_API_PROTOCOL_PATTERN = /^plugin:[a-z][a-z0-9-]{1,40}$/
+
+/** True when `value` is a well-formed `plugin:<id>` protocol. */
+export function isPluginApiProtocol (value: unknown): value is PluginApiProtocol {
+  return typeof value === 'string' && PLUGIN_API_PROTOCOL_PATTERN.test(value)
+}
 
 /** A saved AI provider configuration */
 export interface AIProvider {
@@ -231,12 +241,20 @@ function normalizeBaseUrl (value: unknown): string {
 function normalizeApiProtocol (value: unknown): ProviderApiProtocol {
   if (value === 'anthropic' || value === 'openai-chat' || value === 'openai-responses' || value === '') return value
   if (value === 'openai') return 'openai-chat'
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (PLUGIN_API_PROTOCOL_PATTERN.test(trimmed)) return trimmed as PluginApiProtocol
+  }
   return ''
 }
 
 function normalizeDetectedApiProtocol (value: unknown): ConcreteApiProtocol | undefined {
   if (value === 'anthropic' || value === 'openai-chat' || value === 'openai-responses') return value
   if (value === 'openai') return 'openai-chat'
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (PLUGIN_API_PROTOCOL_PATTERN.test(trimmed)) return trimmed as PluginApiProtocol
+  }
   return undefined
 }
 

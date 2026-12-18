@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createI18n } from 'vue-i18n'
 import './register-ts-hooks.mjs'
@@ -872,4 +873,196 @@ test('editing a provider name never turns learned prices into global overrides f
   assert.deepEqual(state.providers.map(row => row.modelPricing.chat.inputPerMillion), [1, 2])
   await state.loadSettings()
   assert.deepEqual(state.providers.map(row => row.modelPricing.chat.inputPerMillion), [1, 2])
+})
+
+const zhSettings = messages['zh-CN'].settings
+
+function plugin (overrides = {}) {
+  return {
+    id: 'demo-chat', name: 'Demo Chat', version: '1.0.0', description: 'Demo provider',
+    kind: 'provider', capabilities: ['provider.chat'], luaApiVersion: 1, enabled: true,
+    source: 'manual', config: {}, dir: '/plugins/demo-chat', ...overrides
+  }
+}
+
+test('provider panel lists chat provider plugins as protocol choices and preserves plugin:<id>', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  const demo = plugin()
+  const disabled = plugin({ id: 'disabled-chat', name: 'Disabled Chat', enabled: false })
+  const nonChat = [
+    plugin({ id: 'some-tool', name: 'Some Tool', kind: 'tool' }),
+    plugin({ id: 'embeddings', name: 'Embeddings', capabilities: ['provider.embeddings'] })
+  ]
+  let listResult = { plugins: [demo, disabled, ...nonChat] }
+  let changed = null
+  let unsubscribed = false
+  const fetches = []
+  let config = {
+    providers: [
+      {
+        id: 'plugin-provider', name: 'Plugin Provider', baseUrl: 'https://plugin.example/v1', apiKey: '',
+        apiProtocol: 'plugin:demo-chat', models: ['chat'], activeModel: 'chat'
+      },
+      {
+        id: 'missing-provider', name: 'Missing Provider', baseUrl: 'https://missing.example/v1', apiKey: '',
+        apiProtocol: 'plugin:gone', models: ['chat'], activeModel: 'chat'
+      }
+    ],
+    activeProviderId: 'plugin-provider',
+    enabledProviderIds: ['plugin-provider', 'missing-provider']
+  }
+  const savedConfigs = []
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    saveProviders: async updated => { config = updated; savedConfigs.push(structuredClone(updated)) },
+    saveCostSettings: async () => {},
+    fetchProviderModels: async input => { fetches.push(input); return { models: ['chat', 'new-model'] } },
+    detectProviderProtocol: async () => { throw new Error('an explicit plugin protocol must not be probed') },
+    plugins: {
+      list: async () => structuredClone(listResult),
+      onChanged: listener => { changed = listener; return () => { unsubscribed = true } }
+    }
+  }
+  const mounted = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  await flush()
+  const { state } = mounted
+
+  assert.deepEqual(state.chatProviderPlugins.map(item => item.id), ['demo-chat', 'disabled-chat'])
+  assert.deepEqual(state.protocolPluginOptions.map(option => option.value), ['plugin:demo-chat', 'plugin:disabled-chat'])
+  assert.equal(
+    state.protocolPluginOptions[0].label,
+    zhSettings.provider.apiProtocolPluginOption.replace('{name}', 'Demo Chat')
+  )
+  assert.equal(
+    state.protocolPluginOptions[1].label,
+    `${zhSettings.provider.apiProtocolPluginOption.replace('{name}', 'Disabled Chat')} · ${zhSettings.plugins.disabled}`
+  )
+  assert.equal(state.protocolDisplayName('plugin:demo-chat'), zhSettings.provider.apiProtocolPluginLabel.replace('{name}', 'Demo Chat'))
+  assert.equal(state.protocolDisplayName('plugin:gone'), 'plugin:gone')
+  assert.equal(state.selectedProvider.id, 'plugin-provider')
+  assert.equal(
+    state.providerProtocolLabel(state.selectedProvider),
+    zhSettings.provider.apiProtocolPluginLabel.replace('{name}', 'Demo Chat')
+  )
+
+  // A saved provider pointing at a missing plugin keeps an explicit option.
+  state.selectProvider('missing-provider')
+  state.startEdit()
+  await flush()
+  assert.equal(state.selectedMissingPluginProtocol, 'plugin:gone')
+  assert.equal(state.protocolHintText, zhSettings.provider.apiProtocolPluginHint)
+  state.cancelEdit()
+
+  // Plugin protocols can fetch remote models without an API key and survive save.
+  state.selectProvider('plugin-provider')
+  state.startEdit()
+  await flush()
+  assert.equal(state.protocolHintText, zhSettings.provider.apiProtocolPluginHint)
+  assert.equal(state.canFetchRemoteModels, true)
+  await state.fetchRemoteModels()
+  await flush()
+  assert.equal(fetches.length, 1)
+  assert.equal(fetches[0].apiProtocol, 'plugin:demo-chat')
+  assert.equal(fetches[0].apiKey, '')
+  state.editDraft.name = 'Renamed Plugin Provider'
+  await state.saveEdit()
+  const saved = savedConfigs.at(-1).providers.find(row => row.id === 'plugin-provider')
+  assert.equal(saved.apiProtocol, 'plugin:demo-chat')
+
+  // plugins:changed triggers a fresh plugin list.
+  const second = plugin({ id: 'second-chat', name: 'Second Chat' })
+  listResult = { plugins: [demo, disabled, second] }
+  assert.equal(typeof changed, 'function')
+  changed({ id: 'second-chat' })
+  await flush()
+  await flush()
+  assert.equal(state.chatProviderPlugins.some(item => item.id === 'second-chat'), true)
+
+  mounted.app.unmount()
+  assert.equal(unsubscribed, true)
+})
+
+test('provider panel hints when no provider plugins are installed and keeps missing plugin options selectable', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  fixture.window.electronAPI = {
+    getProviders: async () => ({ providers: [], activeProviderId: '', enabledProviderIds: [] }),
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    plugins: {
+      list: async () => ({ plugins: [plugin({ id: 'tool-only', kind: 'tool' })] }),
+      onChanged: () => () => {}
+    }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  await flush()
+  assert.equal(state.chatProviderPlugins.length, 0)
+  assert.equal(state.protocolPluginOptions.length, 0)
+  state.startAdd()
+  await flush()
+  assert.equal(state.protocolHintText, zhSettings.provider.apiProtocolPluginDisabled)
+  state.editDraft.apiProtocol = 'openai-chat'
+  await flush()
+  assert.equal(state.protocolHintText, zhSettings.provider.apiProtocolHint)
+  state.editDraft.apiProtocol = 'plugin:demo-chat'
+  await flush()
+  assert.equal(state.protocolHintText, zhSettings.provider.apiProtocolPluginHint)
+  assert.equal(state.selectedMissingPluginProtocol, 'plugin:demo-chat')
+})
+
+test('protocol detection can detect an installed plugin protocol and show its name', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fixture = rendererFixture(t)
+  const probes = []
+  const config = {
+    providers: [{
+      id: 'auto', name: 'Auto', baseUrl: 'https://auto.example/v1', apiKey: 'key', apiProtocol: '',
+      models: ['chat'], activeModel: 'chat'
+    }],
+    activeProviderId: 'auto',
+    enabledProviderIds: ['auto']
+  }
+  fixture.window.electronAPI = {
+    getProviders: async () => config,
+    getCostSettings: async () => ({ modelPricing: [], budgetLimit: null }),
+    detectProviderProtocol: async input => { probes.push(input); return { protocol: 'plugin:demo-chat', probes: [] } },
+    plugins: {
+      list: async () => ({ plugins: [plugin()] }),
+      onChanged: () => () => {}
+    }
+  }
+  const { state } = fixture.mount(ProviderPanel, {}, [i18n()])
+  await flush()
+  await flush()
+  state.startEdit()
+  await flush()
+  await state.runDetection('manual')
+  assert.deepEqual(probes, [{ baseUrl: 'https://auto.example/v1', apiKey: 'key', model: 'chat' }])
+  assert.equal(state.editDraft.detectedApiProtocol, 'plugin:demo-chat')
+  assert.ok(state.detectionStatusMessage.includes(zhSettings.provider.apiProtocolPluginLabel.replace('{name}', 'Demo Chat')))
+})
+
+test('provider panel source renders plugin protocol options, hints and i18n keys', () => {
+  const source = readFileSync(new URL('../src/renderer/components/settings/ProviderPanel.vue', import.meta.url), 'utf8')
+  for (const key of [
+    'settings.provider.apiProtocolPluginOption',
+    'settings.provider.apiProtocolPluginLabel',
+    'settings.provider.apiProtocolPluginHint',
+    'settings.provider.apiProtocolPluginDisabled',
+    'settings.provider.apiProtocolPluginMissing',
+    'settings.provider.apiProtocolPluginUnavailable',
+    'settings.provider.apiProtocolPlugin',
+    'settings.plugins.disabled'
+  ]) {
+    assert.ok(source.includes(key), `missing ${key}`)
+  }
+  assert.ok(source.includes('electronAPI?.plugins'))
+  assert.ok(source.includes('api?.list'))
+  assert.ok(source.includes('plugins?.onChanged'))
+  assert.ok(source.includes('apiProtocol: draft.apiProtocol || draft.detectedApiProtocol'))
+  assert.ok(source.includes('<optgroup'))
+  assert.ok(source.includes('selectedMissingPluginProtocol'))
 })

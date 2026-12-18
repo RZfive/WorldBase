@@ -3,7 +3,7 @@ import { register } from 'node:module'
 import test from 'node:test'
 import './register-ts-hooks.mjs'
 import { mainState } from '../electron/main-process/state.ts'
-import { RustHarnessClient } from '../electron/main-process/rust-harness-client.ts'
+import { RustHarnessClient, requestTimeoutMs } from '../electron/main-process/rust-harness-client.ts'
 
 // Exercise the real metadata refresh without initializing Electron windows.
 const windows = 'data:text/javascript,' + encodeURIComponent(`
@@ -232,4 +232,73 @@ test('the chat assistant can target only one provider and one field when models 
   assert.deepEqual(other.modelCalibrations.chat.pricing, price)
   assert.equal(other.modelContextWindows, undefined)
   assert.equal((await tool.handler({ ...request, providerNumber: 0 })).status, 'invalid_arguments')
+})
+
+test('plugin RPC timeouts and typed wrappers forward to the harness RPCs', async () => {
+  assert.equal(requestTimeoutMs('plugin.test'), 60_000)
+  assert.equal(requestTimeoutMs('plugin.save'), 30_000)
+  assert.equal(requestTimeoutMs('plugin.validate'), 30_000)
+  assert.equal(requestTimeoutMs('plugin.list'), 15_000)
+
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: process.cwd(), getProviders: () => config('chat')
+  })
+  client.start = async () => {}
+  const calls = []
+  client.request = async (method, params) => {
+    calls.push({ method, params })
+    if (method === 'plugin.list') return { plugins: [{ id: 'demo-chat' }] }
+    if (method === 'plugin.get') return { plugin: { id: params.id, files: [] } }
+    if (method === 'plugin.validate') return { ok: true, errors: [] }
+    if (method === 'plugin.save') return { plugin: { id: 'demo-chat' } }
+    if (method === 'plugin.delete') return { ok: true }
+    if (method === 'plugin.setEnabled') return { plugin: { id: params.id, enabled: params.enabled } }
+    if (method === 'plugin.setConfig') return { plugin: { id: params.id, config: params.config } }
+    if (method === 'plugin.test') return { ok: true, checks: [{ name: 'offline', ok: true }], errors: [] }
+    if (method === 'plugin.logs') return { entries: [{ ts: 1, level: 'info', message: 'hi' }] }
+    return {}
+  }
+
+  assert.deepEqual(await client.listPlugins(), { plugins: [{ id: 'demo-chat' }] })
+  assert.deepEqual(await client.getPlugin('demo-chat'), { plugin: { id: 'demo-chat', files: [] } })
+  assert.deepEqual(await client.validatePlugin({ manifest: { id: 'demo-chat' }, files: { 'main.lua': 'return {}' } }), { ok: true, errors: [] })
+  assert.deepEqual(await client.savePlugin({ manifest: { id: 'demo-chat' }, files: { 'main.lua': 'return {}' }, source: 'ai' }), { plugin: { id: 'demo-chat' } })
+  assert.deepEqual(await client.deletePlugin('demo-chat'), { ok: true })
+  assert.deepEqual(await client.setPluginEnabled('demo-chat', false), { plugin: { id: 'demo-chat', enabled: false } })
+  assert.deepEqual(await client.setPluginConfig('demo-chat', { token: 'x' }), { plugin: { id: 'demo-chat', config: { token: 'x' } } })
+  assert.deepEqual(await client.testPlugin({ id: 'demo-chat', mode: 'live', providerId: 'p1', model: 'm1' }),
+    { ok: true, checks: [{ name: 'offline', ok: true }], errors: [] })
+  assert.deepEqual(await client.getPluginLogs('demo-chat'), { entries: [{ ts: 1, level: 'info', message: 'hi' }] })
+
+  assert.deepEqual(calls.map(call => call.method), [
+    'plugin.list', 'plugin.get', 'plugin.validate', 'plugin.save', 'plugin.delete',
+    'plugin.setEnabled', 'plugin.setConfig', 'plugin.test', 'plugin.logs'
+  ])
+  assert.deepEqual(calls[3].params, {
+    manifest: { id: 'demo-chat' }, files: { 'main.lua': 'return {}' }, source: 'ai'
+  })
+  assert.deepEqual(calls[7].params, { id: 'demo-chat', mode: 'live', providerId: 'p1', model: 'm1' })
+})
+
+test('provider sync and detection pass plugin:<id> protocols through to Rust', async () => {
+  const current = config('chat')
+  current.providers[0].apiProtocol = 'plugin:demo-chat'
+  const client = new RustHarnessClient({
+    workspace: process.cwd(), dataDir: process.cwd(), getProviders: () => current
+  })
+  client.start = async () => {}
+  const writes = []
+  let detectResult = { protocol: 'plugin:demo-chat', probes: [] }
+  client.request = async (method, params) => {
+    if (method === 'provider.save') writes.push(params.provider.apiProtocol)
+    if (method === 'provider.detectProtocol') return detectResult
+    return {}
+  }
+  await client.syncProviders()
+  assert.deepEqual(writes, ['plugin:demo-chat'])
+
+  assert.deepEqual(await client.detectProviderProtocol({ baseUrl: 'https://x', apiKey: 'k', model: 'm' }),
+    { protocol: 'plugin:demo-chat', probes: [] })
+  detectResult = { protocol: 'not-a-protocol', probes: [] }
+  assert.equal((await client.detectProviderProtocol({ baseUrl: 'https://x', apiKey: 'k', model: 'm' })).protocol, null)
 })

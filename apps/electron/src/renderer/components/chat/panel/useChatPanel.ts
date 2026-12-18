@@ -403,6 +403,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     openGroupWorkspaceConversation: openGroupFromCatalog,
     prepareLongTermGoalWorkspace,
     startOptimizationConversation,
+    startPluginAuthoringConversation,
     startProjectConversation,
     updateFolderWorkspaceState,
     updateWorkspaceTabState
@@ -882,6 +883,7 @@ export function useChatPanel (props: ChatPanelProps, bindings: UseChatPanelBindi
     startBlankConversation,
     targetProjectId,
     startOptimizationConversation,
+    startPluginAuthoringConversation,
     backgroundStreamMessages,
     updateBackgroundConversationWorkspace,
     ...onlineGroupChat,

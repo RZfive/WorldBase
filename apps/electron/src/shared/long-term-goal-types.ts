@@ -1,4 +1,5 @@
 import type { AIExecutionAuthMode } from './conversation-metadata.js'
+import type { ReasoningEffortLevel } from './reasoning-effort.js'
 
 export type LongTermGoalStatus = 'active' | 'paused' | 'completed' | 'archived'
 export type LongTermGoalRunStatus = 'running' | 'reviewing' | 'completed' | 'failed'
@@ -106,6 +107,12 @@ export interface BotSettings {
   computerUseEnabled?: boolean
   successCriteria?: string
   completionPolicy?: 'continuous' | 'until_verified'
+  /** Optional per-Bot provider/model selection. Unset follows the active provider/model. */
+  providerId?: string | null
+  modelId?: string | null
+  /** Optional per-Bot model tuning. Unset follows the provider/model default. */
+  reasoningEffort?: ReasoningEffortLevel | null
+  temperature?: number | null
 }
 
 export interface BotCreationOptions extends BotSettings {
@@ -115,6 +122,8 @@ export interface BotCreationOptions extends BotSettings {
   selectedMcpServerIds?: string[]
   selectedSkillIds?: string[]
   targetProjectIds?: string[]
+  /** Inline image data URLs attached to this creation message. */
+  images?: string[]
 }
 
 export interface LongTermGoalDefinition extends BotSettings {
@@ -246,6 +255,8 @@ export interface LongTermGoalConversationTurn {
   goalId: string
   role: 'user' | 'assistant'
   content: string
+  /** Inline data URLs attached to a user turn (images). */
+  images?: string[]
   thinking?: string
   toolRuns?: LongTermGoalRunToolRun[]
   createdAt: string

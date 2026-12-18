@@ -1,4 +1,5 @@
 import { normalizeAuthMode } from '../../../../shared/conversation-metadata.js'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../../../shared/reasoning-effort.js'
 import type { LongTermGoalDefinition } from '../../../../shared/long-term-goal-types.js'
 
 /** Only fields the operator can configure. Never copy a live run into a save. */
@@ -13,7 +14,11 @@ export function botSettings (source: Partial<LongTermGoalDefinition> = {}) {
     selectedLocalAgentIds: [...(source.selectedLocalAgentIds || [])],
     targetProjectIds: [...(source.targetProjectIds || [])],
     selectedSkillIds: [...(source.selectedSkillIds || [])],
-    selectedMcpServerIds: [...(source.selectedMcpServerIds || [])]
+    selectedMcpServerIds: [...(source.selectedMcpServerIds || [])],
+    providerId: source.providerId || null,
+    modelId: source.modelId || null,
+    reasoningEffort: normalizeReasoningEffortLevel(source.reasoningEffort) ?? null,
+    temperature: normalizeTemperatureSetting(source.temperature) ?? null
   }
 }
 

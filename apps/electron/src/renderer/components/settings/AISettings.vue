@@ -12,6 +12,7 @@ import { isSettingsCategory, settingsPages, type CategoryId, type GeneralSection
 import AboutUpdatesPanel from './AboutUpdatesPanel.vue'
 import { appUpdateState } from '../../utils/app-update-state'
 import SkillManager from './SkillManager.vue'
+import PluginManager from './PluginManager.vue'
 import AgentWorkspacePanel from './AgentWorkspacePanel.vue'
 import ApplicationsPanel from './ApplicationsPanel.vue'
 import MemorySettingsPanel from './MemorySettingsPanel.vue'
@@ -40,6 +41,7 @@ const emit = defineEmits<{
   (e: 'createAgentConsumed'): void
   (e: 'startChat', agentId: string): void
   (e: 'openWebLink', url: string): void
+  (e: 'authorPlugin', request: { id: string | null; name: string | null }): void
 }>()
 
 const root = ref<HTMLElement>()
@@ -145,6 +147,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onSearchShortcut, tr
       <StoragePanel v-else-if="activeCategoryId === 'storage'" />
       <MCPSettingsPanel v-else-if="activeCategoryId === 'mcp'" />
       <SkillManager v-else-if="activeCategoryId === 'skills'" />
+      <PluginManager v-else-if="activeCategoryId === 'plugins'" @author-plugin="emit('authorPlugin', $event)" />
       <MemorySettingsPanel v-else-if="activeCategoryId === 'memory'" />
       <AgentWorkspacePanel
         v-else-if="editorSection"

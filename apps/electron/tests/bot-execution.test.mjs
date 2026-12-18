@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
 import { LongTermGoalService } from '../src/main/long-term-goals/long-term-goal-service.ts'
-import { createBotCapabilities } from '../src/main/long-term-goals/bot-capabilities.ts'
+import { createBotCapabilities, BOT_CONTEXT_READ_TOOL_NAMES } from '../src/main/long-term-goals/bot-capabilities.ts'
 import { ScheduledTaskService } from '../src/main/scheduler/scheduled-task-service.ts'
 import { ScheduledTaskStore } from '../src/main/settings/scheduled-task-store.ts'
 import { LongTermGoalStore } from '../src/main/settings/long-term-goal-store.ts'
@@ -75,6 +75,7 @@ function fixture (t, ...steps) {
     scheduler.start()
     bot = new LongTermGoalService({
       aiEngine, store: new LongTermGoalStore(root), scheduledTaskService: scheduler,
+      userDataPath: root,
       buildBotCapabilities: createBotCapabilities({ registry: {}, userDataPath: root, webPolicy: 'browser policy' }),
       skillStore: { getPromptContent: id => 'skill-' + id }
     })
@@ -113,7 +114,7 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   const second = await bot.createGoalViaConversation('v2', { draftGoalId: first.goal.id })
   assert.equal(second.goal.id, first.goal.id)
   assert.match(JSON.stringify(calls[1].messages), /Which version/)
-  assert.deepEqual(calls[0].options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_propose_update'])
+  assert.deepEqual(calls[0].options.allowedToolNames, ['web_search', 'long_term_goal_get_context', 'long_term_goal_propose_update'])
   assert.equal(calls[0].options.authMode, 'strict')
   assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
   const saved = bot.applyGoalCreation(second.changeSet.id)
@@ -160,6 +161,28 @@ test('saved Bot approval modes reach execution without changing daily review or 
   await tick()
   assert.equal(calls[2].options.authMode, 'strict')
   assert.equal(calls[2].options.approvalIntent, undefined)
+})
+
+test('Bot execution mounts its dedicated file workspace while review keeps no folder workspace', async t => {
+  const { bot, scheduler, root, tick, calls } = fixture(t, response(), response({}, { name: null }))
+  const { id } = bot.saveGoal(base)
+  const workspaceRoot = path.join(fs.realpathSync(root), 'bot-workspaces', id)
+  assert.equal(fs.existsSync(workspaceRoot), false)
+  bot.runGoalNow(id)
+  await tick()
+  assert.equal(calls[0].options.workspaceRoot, workspaceRoot)
+  assert.equal(calls[0].options.codingMode, false)
+  assert.ok(fs.statSync(workspaceRoot).isDirectory())
+  assert.match(calls[0].messages[0].content, /## 工作区/)
+  assert.ok(calls[0].messages[0].content.includes(workspaceRoot))
+  assert.ok(calls[0].options.systemPromptSections.some(section =>
+    section.includes('## Bot workspace') && section.includes(workspaceRoot)))
+
+  scheduler.runNow(bot.getGoal(id).reviewScheduleTaskId)
+  await tick()
+  assert.equal(calls[1].options.workspaceRoot, null)
+  assert.ok(!calls[1].options.systemPromptSections.some(section => section.includes('## Bot workspace')))
+  assert.doesNotMatch(calls[1].messages[0].content, /## 工作区/)
 })
 
 test('scheduled actions persist evidence, use scoped tools, then stop after verified completion', async t => {
@@ -260,7 +283,7 @@ test('review has no execution capabilities and cannot skip an action due during 
   await tick(30 * min)
   assert.equal(calls.length, 1)
   const { options } = calls[0]
-  assert.deepEqual(options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_record_run_result'])
+  assert.deepEqual(options.allowedToolNames, ['long_term_goal_get_context', 'long_term_goal_record_run_result', ...BOT_CONTEXT_READ_TOOL_NAMES])
   assert.equal(options.computerUseEnabled, false)
   assert.deepEqual(options.activeSkillContents, [])
   release()

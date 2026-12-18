@@ -1,17 +1,73 @@
 import { randomUUID } from 'node:crypto'
-import type { AIProvider, AIProvidersConfig, ProviderApiProtocol } from '../../../src/main/settings/settings-store.js'
+import { isPluginApiProtocol, type AIProvider, type AIProvidersConfig, type ProviderApiProtocol } from '../../../src/main/settings/settings-store.js'
 import type { ProviderEmbeddingModel } from '../../../src/shared/agent-workspace-types.js'
 import type { AIConfigInput, CustomToolRegistration } from '../../../src/main/ai-harness/types.js'
 import { languageModels } from '../../../src/shared/generation-models.js'
 import { mainState } from '../state.js'
 import type { ProviderCatalogCredentialStore } from '../provider-catalog-credentials.js'
+import type { PluginSummary } from '../rust-harness-client.js'
 
-export const PROVIDER_CONFIG_PROMPT = 'For provider configuration changes use manage_providers. Call list first to get exact provider IDs, then add, update, delete or set_default. It can change credentials, endpoints, protocols, model lists, reasoning defaults and embedding models. Never invent or guess API keys or secrets; use only values the user explicitly supplied, and never repeat stored secrets in replies or tool results. Mutating actions require user approval.'
+export const PROVIDER_CONFIG_PROMPT = 'For provider configuration changes use manage_providers. Call list first to get exact provider IDs, then add, update, delete or set_default. It can change credentials, endpoints, protocols, model lists, reasoning defaults and embedding models. apiProtocol may be "" (auto-detect), "openai-chat", "openai-responses", "anthropic", or "plugin:<id>" for an installed provider plugin (kind "provider" with capability "provider.chat"); check that the plugin exists and is enabled with manage_plugins list or the plugin list before assigning it (disabled plugins can be assigned but only work once enabled). Never invent or guess API keys or secrets; use only values the user explicitly supplied, and never repeat stored secrets in replies or tool results. Mutating actions require user approval.'
 
 type Publish = (config: AIProvidersConfig) => Promise<void>
 
 const apiProtocols = ['', 'openai-chat', 'openai-responses', 'anthropic'] as const
 const catalogEditions = ['personal', 'enterprise'] as const
+
+const PLUGIN_PROTOCOL_ERROR = (id: string) => `plugin ${id} is not installed or is not a chat provider plugin`
+
+type PluginSummaryOutput = { id: string; name: string; version: string; enabled: boolean }
+
+function pluginSummaryOutput (plugin: PluginSummary): PluginSummaryOutput {
+  return { id: plugin.id, name: plugin.name, version: plugin.version, enabled: plugin.enabled === true }
+}
+
+function pluginIdFromProtocol (protocol: ProviderApiProtocol | undefined): string | null {
+  return isPluginApiProtocol(protocol) ? protocol.slice('plugin:'.length) : null
+}
+
+/** Best-effort plugin catalog for annotating provider list results. */
+async function loadPluginSummaries (): Promise<PluginSummary[]> {
+  const harness = mainState.rustHarness
+  if (!harness) return []
+  try {
+    const result = await harness.call('plugin.list', {}) as { plugins?: PluginSummary[] }
+    return Array.isArray(result?.plugins) ? result.plugins.filter(plugin => Boolean(plugin && typeof plugin.id === 'string')) : []
+  } catch {
+    return []
+  }
+}
+
+type PluginResolution =
+  | { plugin?: PluginSummary }
+  | { failure: { status: string; changes: number; message: string } }
+
+/**
+ * Validate that a `plugin:<id>` protocol points at an installed chat provider
+ * plugin (kind "provider", capability "provider.chat"). Disabled plugins are
+ * accepted: a provider may be configured before the plugin is enabled.
+ */
+async function resolvePluginForProtocol (protocol: ProviderApiProtocol | undefined): Promise<PluginResolution> {
+  const pluginId = pluginIdFromProtocol(protocol)
+  if (!pluginId) return {}
+  const harness = mainState.rustHarness
+  if (!harness) {
+    return { failure: failure('unavailable', 'Plugin management requires the Rust harness, which is not initialized.') }
+  }
+  let plugins: PluginSummary[]
+  try {
+    const result = await harness.call('plugin.list', {}) as { plugins?: PluginSummary[] }
+    plugins = Array.isArray(result?.plugins) ? result.plugins : []
+  } catch (error) {
+    return { failure: failure('unavailable', error instanceof Error ? error.message : String(error)) }
+  }
+  const plugin = plugins.find(item => item && item.id === pluginId)
+  if (!plugin || plugin.error || plugin.kind !== 'provider' ||
+    !Array.isArray(plugin.capabilities) || !plugin.capabilities.includes('provider.chat')) {
+    return { failure: failure('invalid_arguments', PLUGIN_PROTOCOL_ERROR(pluginId)) }
+  }
+  return { plugin }
+}
 
 const embeddingModelProperties = {
   id: { type: 'string' },
@@ -28,7 +84,7 @@ const providerProperties = {
   name: { type: 'string', description: 'Display name for the provider.' },
   baseUrl: { type: 'string', description: 'Provider API base URL, for example https://api.openai.com/v1.' },
   apiKey: { type: 'string', description: 'API key. Use only a user-supplied value; an empty string clears it.' },
-  apiProtocol: { type: 'string', enum: apiProtocols, description: 'Chat wire protocol. An empty string selects auto detection.' },
+  apiProtocol: { type: 'string', description: 'Chat wire protocol: "" auto-detects; "openai-chat", "openai-responses", "anthropic", or "plugin:<id>" for an installed provider plugin (kind "provider" with capability "provider.chat"; prefer enabled plugins).' },
   models: { type: 'array', items: { type: 'string' }, description: 'Complete replacement list of model IDs for this provider.' },
   activeModel: { type: 'string', description: 'Default chat model. Must be one of the configured language models.' },
   temperature: { type: 'number', minimum: 0, maximum: 2 },
@@ -173,8 +229,15 @@ function parseMutationFields (raw: Record<string, unknown>): ParsedMutation | { 
     fields.push('apiKey')
   }
   if (Object.hasOwn(raw, 'apiProtocol')) {
-    const protocol = apiProtocols.find(value => value === raw.apiProtocol)
-    if (protocol === undefined) return { error: 'apiProtocol must be one of the supported protocols.' }
+    const value = typeof raw.apiProtocol === 'string' ? raw.apiProtocol.trim() : null
+    const protocol = value === null
+      ? undefined
+      : apiProtocols.includes(value as typeof apiProtocols[number])
+        ? value as ProviderApiProtocol
+        : isPluginApiProtocol(value) ? value : undefined
+    if (protocol === undefined) {
+      return { error: 'apiProtocol must be "", openai-chat, openai-responses, anthropic, or plugin:<id>.' }
+    }
     values.apiProtocol = protocol
     fields.push('apiProtocol')
   }
@@ -303,25 +366,32 @@ async function listProviders (request: AIConfigInput | undefined) {
   const store = mainState.settingsStore
   if (!store) return failure('unavailable', 'Provider settings are unavailable.')
   const config = store.getProviders()
+  const pluginProtocols = config.providers.some(provider => isPluginApiProtocol(provider.apiProtocol))
+  const pluginSummaries = pluginProtocols ? await loadPluginSummaries() : []
   return {
     status: 'ok',
     defaultProviderId: config.activeProviderId,
-    providers: config.providers.map(provider => ({
-      id: provider.id,
-      name: provider.name,
-      baseUrl: displayBaseUrl(provider.baseUrl),
-      apiProtocol: provider.apiProtocol ?? '',
-      models: [...provider.models],
-      activeModel: provider.activeModel,
-      enabled: config.enabledProviderIds.includes(provider.id),
-      default: provider.id === config.activeProviderId,
-      current: provider.id === request?.providerId,
-      hasApiKey: Boolean(provider.apiKey),
-      hasCatalogCredentials: hasCatalogCredentials(mainState.providerCatalogCredentials, provider.id),
-      ...(provider.temperature !== undefined ? { temperature: provider.temperature } : {}),
-      enableThinking: provider.enableThinking === true,
-      embeddingModels: (provider.embeddingModels ?? []).map(model => model.id)
-    }))
+    providers: config.providers.map(provider => {
+      const pluginId = pluginIdFromProtocol(provider.apiProtocol)
+      const plugin = pluginId ? pluginSummaries.find(item => item.id === pluginId) : undefined
+      return {
+        id: provider.id,
+        name: provider.name,
+        baseUrl: displayBaseUrl(provider.baseUrl),
+        apiProtocol: provider.apiProtocol ?? '',
+        ...(plugin ? { plugin: pluginSummaryOutput(plugin) } : {}),
+        models: [...provider.models],
+        activeModel: provider.activeModel,
+        enabled: config.enabledProviderIds.includes(provider.id),
+        default: provider.id === config.activeProviderId,
+        current: provider.id === request?.providerId,
+        hasApiKey: Boolean(provider.apiKey),
+        hasCatalogCredentials: hasCatalogCredentials(mainState.providerCatalogCredentials, provider.id),
+        ...(provider.temperature !== undefined ? { temperature: provider.temperature } : {}),
+        enableThinking: provider.enableThinking === true,
+        embeddingModels: (provider.embeddingModels ?? []).map(model => model.id)
+      }
+    })
   }
 }
 
@@ -336,6 +406,10 @@ async function addProvider (args: Record<string, unknown>, signal: AbortSignal |
   if (!values.name || !values.baseUrl || (!values.models?.length && !values.embeddingModels?.length)) {
     return failure('invalid_arguments', 'provider.name, provider.baseUrl and provider.models are required (or embeddingModels when there are no chat models).')
   }
+  if (signal?.aborted) return failure('cancelled', 'The request was cancelled before saving.')
+  const pluginResolution = await resolvePluginForProtocol(values.apiProtocol)
+  if ('failure' in pluginResolution) return pluginResolution.failure
+  const resolvedPlugin = pluginResolution.plugin
   if (signal?.aborted) return failure('cancelled', 'The request was cancelled before saving.')
   const store = mainState.settingsStore
   if (!store) return failure('unavailable', 'Provider settings are unavailable.')
@@ -384,7 +458,17 @@ async function addProvider (args: Record<string, unknown>, signal: AbortSignal |
     action: 'add',
     providerId: id,
     changes: parsed.fields.length || 1,
-    updated: parsed.fields
+    updated: parsed.fields,
+    provider: {
+      id,
+      name: provider.name,
+      baseUrl: displayBaseUrl(provider.baseUrl),
+      apiProtocol: provider.apiProtocol ?? '',
+      models: [...provider.models],
+      activeModel: provider.activeModel,
+      enabled
+    },
+    ...(resolvedPlugin ? { plugin: pluginSummaryOutput(resolvedPlugin) } : {})
   }
 }
 
@@ -402,6 +486,11 @@ async function updateProvider (args: Record<string, unknown>, signal: AbortSigna
   if ('error' in parsed) return failure('invalid_arguments', parsed.error)
   const values = parsed.values
   if (signal?.aborted) return failure('cancelled', 'The request was cancelled before saving.')
+  const pluginResolution = values.apiProtocol !== undefined
+    ? await resolvePluginForProtocol(values.apiProtocol)
+    : {}
+  if ('failure' in pluginResolution) return pluginResolution.failure
+  const resolvedPlugin = 'plugin' in pluginResolution ? pluginResolution.plugin : undefined
   const store = mainState.settingsStore
   if (!store) return failure('unavailable', 'Provider settings are unavailable.')
   const original = JSON.stringify(store.getProviders())
@@ -507,7 +596,23 @@ async function updateProvider (args: Record<string, unknown>, signal: AbortSigna
     if (parsed.catalog) restoreCatalogCredentials(provider.id, previousCatalog)
     return failure('save_failed', 'The tool could not verify the save. List providers before retrying.')
   }
-  return { status: 'complete', action: 'update', providerId: provider.id, changes: updated.length, updated }
+  return {
+    status: 'complete',
+    action: 'update',
+    providerId: provider.id,
+    changes: updated.length,
+    updated,
+    provider: {
+      id: provider.id,
+      name: provider.name,
+      baseUrl: displayBaseUrl(provider.baseUrl),
+      apiProtocol: provider.apiProtocol ?? '',
+      models: [...provider.models],
+      activeModel: provider.activeModel,
+      enabled: config.enabledProviderIds.includes(provider.id)
+    },
+    ...(resolvedPlugin ? { plugin: pluginSummaryOutput(resolvedPlugin) } : {})
+  }
 }
 
 async function deleteProvider (args: Record<string, unknown>, signal: AbortSignal | undefined, publish: Publish) {
@@ -602,7 +707,7 @@ export function providerConfigTool (request: AIConfigInput | undefined, signal: 
   return {
     definition: {
       name: 'manage_providers',
-      description: 'List and configure AI model providers in app settings: add, update, delete or set the default provider. Can change credentials, endpoints, protocols, model lists, reasoning defaults and embedding models. Never returns stored secrets. Mutating actions require user approval.' +
+      description: 'List and configure AI model providers in app settings: add, update, delete or set the default provider. Can change credentials, endpoints, protocols, model lists, reasoning defaults and embedding models. apiProtocol accepts "", openai-chat, openai-responses, anthropic, or plugin:<id> for an installed provider plugin (kind "provider" with capability "provider.chat"; prefer enabled plugins). Never returns stored secrets. Mutating actions require user approval.' +
         (allowMutations ? '' : ' This run is read-only: only list is available.'),
       parameters: {
         type: 'object',

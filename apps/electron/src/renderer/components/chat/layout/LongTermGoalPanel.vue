@@ -42,8 +42,8 @@ const props = defineProps<{
   saveSettings: (goal: LongTermGoalDefinition, patch: Partial<LongTermGoalDefinition>) => Promise<void>
   confirmingCreation?: boolean
   error?: string
-  streamingAdjust?: { userContent: string; message: ChatMessage } | null
-  streamingCreate?: { userContent: string; message: ChatMessage } | null
+  streamingAdjust?: { userContent: string; message: ChatMessage; images?: string[] } | null
+  streamingCreate?: { userContent: string; message: ChatMessage; images?: string[] } | null
   streamingRun?: { goalId: string; run: LongTermGoalRun } | null
   memoryCompaction?: LongTermGoalMemoryCompactionProgress | null
   createConversationHistory?: ChatMessage[]
@@ -60,7 +60,7 @@ const emit = defineEmits<{
   (e: 'archive', goal: LongTermGoalDefinition): void
   (e: 'delete-goal', goal: LongTermGoalDefinition): void
   (e: 'save-goal', goal: LongTermGoalDefinition, patch: Partial<LongTermGoalDefinition>): void
-  (e: 'sendMessage', goalId: string, content: string): void
+  (e: 'sendMessage', goalId: string, content: string, images?: string[]): void
   (e: 'compactMemory', goalId: string): void
   (e: 'deleteMemory', goalId: string, memoryId: string): void
   (e: 'applyChangeSet', changeSetId: string): void
@@ -186,6 +186,17 @@ const currentModelId = computed(() => {
   return provider?.activeModel || provider?.models[0] || ''
 })
 
+const settingsProviderId = computed(() => props.goal ? currentProviderId.value : createProviderId.value)
+const settingsModelId = computed(() => props.goal ? currentModelId.value : createModelId.value)
+const settingsValue = computed(() => {
+  if (props.goal) return props.goal
+  return {
+    ...createSettings.value,
+    providerId: createProviderId.value || null,
+    modelId: createModelId.value || null
+  }
+})
+
 const fresh = computed(() => !props.goal && !props.streamingCreate && !props.createConversationHistory?.length && !props.pendingCreationConfirm)
 const busy = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate || !!props.confirmingCreation)
 const phase = computed(() => [...new Set([props.goal?.currentPhase, props.goal?.todayFocus].filter(Boolean))].join(' · '))
@@ -219,7 +230,7 @@ watch(
 )
 
 watch(
-  () => [props.activeProviderId, props.selectedModel, providers.value.length],
+  () => [props.activeProviderId, props.selectedModel, providers.value.map(provider => provider.id).join('|')],
   () => {
     if (createProviderId.value && providers.value.some(provider => provider.id === createProviderId.value)) return
     createProviderId.value = props.activeProviderId || providers.value[0]?.id || ''
@@ -227,6 +238,11 @@ watch(
     createModelId.value = props.selectedModel && provider?.models.includes(props.selectedModel)
       ? props.selectedModel
       : provider?.activeModel || provider?.models[0] || ''
+    createSettings.value = {
+      ...createSettings.value,
+      providerId: createProviderId.value || null,
+      modelId: createModelId.value || null
+    }
   },
   { immediate: true }
 )
@@ -321,14 +337,39 @@ function memoizeMessage (key: string, sig: string, build: () => ChatMessage): Ch
   return msg
 }
 
-function asUserMessage (content: string): ChatMessage {
+function normalizeImageList (images?: string[]): string[] {
+  return Array.isArray(images) ? images.filter(url => typeof url === 'string' && url.length > 0) : []
+}
+
+function asUserMessage (content: string, images?: string[]): ChatMessage {
+  const imageList = normalizeImageList(images)
+  if (imageList.length === 0) {
+    return memoizeMessage(
+      `user:${content}`,
+      content,
+      () => ({
+        role: 'user',
+        content,
+        blocks: [{ id: `goal_user_${hashStr(content)}`, kind: 'content', content }]
+      })
+    )
+  }
+  const signature = imageList.map(url => `${url.length}:${hashStr(url)}`).join(',')
+  const imageParts = imageList.map(url => ({ type: 'image_url' as const, image_url: { url } }))
+  const parts = [
+    ...(content ? [{ type: 'text' as const, text: content }] : []),
+    ...imageParts
+  ]
+  const blocks: ChatMessageBlock[] = []
+  if (content) blocks.push({ id: `goal_user_text_${hashStr(content)}`, kind: 'content', content })
+  blocks.push({ id: `goal_user_images_${hashStr(signature)}`, kind: 'content', content: imageParts })
   return memoizeMessage(
-    `user:${content}`,
-    content,
+    `user:${hashStr(content)}:${signature}`,
+    `${content}::${signature}`,
     () => ({
       role: 'user',
-      content,
-      blocks: [{ id: `goal_user_${hashStr(content)}`, kind: 'content', content }]
+      content: parts,
+      blocks
     })
   )
 }
@@ -365,9 +406,9 @@ const adjustMessages = computed<ChatMessage[]>(() => {
   const turns = [...conversations.value]
     .filter(turn => turn.goalId === props.goal?.id)
     .reverse()
-    .map(turn => turn.role === 'user' ? asUserMessage(turn.content) : asConversationTurnMessage(turn))
+    .map(turn => turn.role === 'user' ? asUserMessage(turn.content, turn.images) : asConversationTurnMessage(turn))
   if (props.streamingAdjust) {
-    return [...turns, asUserMessage(props.streamingAdjust.userContent), props.streamingAdjust.message]
+    return [...turns, asUserMessage(props.streamingAdjust.userContent, props.streamingAdjust.images), props.streamingAdjust.message]
   }
   if (props.streamingReplan?.goalId === props.goal?.id && props.streamingReplan) return [...turns, props.streamingReplan.message]
   return turns
@@ -376,25 +417,28 @@ const adjustMessages = computed<ChatMessage[]>(() => {
 const createMessages = computed<ChatMessage[]>(() => {
   const base = props.createConversationHistory || []
   if (props.streamingCreate) {
-    return [...base, asUserMessage(props.streamingCreate.userContent), props.streamingCreate.message]
+    return [...base, asUserMessage(props.streamingCreate.userContent, props.streamingCreate.images), props.streamingCreate.message]
   }
   return base
 })
 
-function sendDialogMessage (text: string): void {
+function sendDialogMessage (text: string, images?: string[]): void {
   const goal = props.goal
   text = text.trim()
-  if (busy.value || !text) return
+  const imageList = normalizeImageList(images)
+  if (busy.value || (!text && imageList.length === 0)) return
   if (!goal) {
     emit('create', text, {
       ...botSettings(createSettings.value),
       providerId: createProviderId.value || null,
-      modelId: createModelId.value || null
+      modelId: createModelId.value || null,
+      ...(imageList.length ? { images: imageList } : {})
     })
     return
   }
   talk()
-  emit('sendMessage', goal.id, text)
+  if (imageList.length) emit('sendMessage', goal.id, text, imageList)
+  else emit('sendMessage', goal.id, text)
 }
 
 async function saveBotSettings (patch: BotSettings): Promise<void> {
@@ -403,7 +447,13 @@ async function saveBotSettings (patch: BotSettings): Promise<void> {
   if (props.goal) {
     await props.saveSettings(props.goal, patch)
   } else {
-    createSettings.value = patch
+    if (patch.providerId && providers.value.some(provider => provider.id === patch.providerId)) {
+      if (patch.providerId !== createProviderId.value && props.pendingCreationConfirm) emit('reviseCreation')
+      createProviderId.value = patch.providerId
+    }
+    if (patch.modelId && patch.modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
+    if (patch.modelId) createModelId.value = patch.modelId
+    createSettings.value = botSettings(patch)
     // Regenerate a preview with these exact settings before the user confirms.
     if (props.pendingCreationConfirm) emit('reviseCreation')
   }
@@ -463,11 +513,17 @@ function setCreateProvider (providerId: string): void {
   if (!provider?.models.includes(createModelId.value)) {
     createModelId.value = provider?.activeModel || provider?.models[0] || ''
   }
+  createSettings.value = {
+    ...createSettings.value,
+    providerId: createProviderId.value || null,
+    modelId: createModelId.value || null
+  }
 }
 
 function setCreateModel (modelId: string): void {
   if (modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
   createModelId.value = modelId
+  createSettings.value = { ...createSettings.value, modelId: modelId || null }
 }
 
 function confirmDeleteGoal (): void {
@@ -742,7 +798,8 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
         </div>
       </GoalConversationDialog>
     </template>
-    <BotSettingsDialog v-if="settingsOpen" :value="goal || createSettings" :running="running"
+    <BotSettingsDialog v-if="settingsOpen" :value="settingsValue" :running="running"
+      :providers="providers" :active-provider-id="settingsProviderId" :selected-model="settingsModelId"
       :save="saveBotSettings" @close="settingsOpen = false" />
   </section>
 </template>

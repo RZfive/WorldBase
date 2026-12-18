@@ -1,4 +1,4 @@
-import { callRelay } from './services.js'
+import { callRelay, scheduleConversationCatalogSave, scheduleConversationCatalogSync } from './services.js'
 import { trackStudioGeneration } from './task-link.js'
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, session, shell, systemPreferences, webContents, type Debugger as ElectronDebugger, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -30,7 +30,7 @@ import { decryptPortableSettingsConfig, encryptPortableSettingsConfig, PORTABLE_
 import { parseProviderCatalog } from '../../src/main/settings/provider-model-service.js'
 import { ProviderCatalogCredentialStore, type ProviderCatalogCredentials } from './provider-catalog-credentials.js'
 import { isAllowedExternalUrl } from '../../src/shared/provider-templates.js'
-import type { AIExecutionAuthMode, AIExecutionPreferences, AIProvidersConfig, ChatFontPreferences, LanguagePreference, LaunchpadLayout, PinnedDockApp, PortableSettingsConfig, WebAppShortcut } from '../../src/main/settings/settings-store.js'
+import type { AIExecutionAuthMode, AIExecutionPreferences, AIProvidersConfig, ChatFontPreferences, LanguagePreference, LaunchpadLayout, PinnedDockApp, PortableSettingsConfig, ProviderApiProtocol, WebAppShortcut } from '../../src/main/settings/settings-store.js'
 import { setMainLocale, t } from '../../src/main/i18n/main-i18n.js'
 import type { Conversation } from '../../src/main/settings/chat-history.js'
 import { getHarnessRecoveryAnchor, restoreLostHarnessMessages } from '../../src/main/settings/chat-history-reconcile.js'
@@ -55,6 +55,7 @@ import { TEXT_DOCUMENT_EXTENSIONS } from '../../src/shared/text-document.js'
 import { textDocumentCopyOptions, writeTextDocumentCopy } from '../../src/main/document-workbench/text-document-copy.js'
 import type { DocumentEditExportRequest, OfficeEditRequest } from '../../src/shared/document-edit-types.js'
 import { assertFolderWorkspaceRoot, getFolderWorkspaceRootName, listFolderWorkspaceFiles, readFolderWorkspaceFile, resolveAdditionalWorkspaceRoots } from '../../src/main/folder-workspace/folder-workspace-fs.js'
+import { ensureBotWorkspace, importBotWorkspaceFiles, listBotWorkspace } from '../../src/main/long-term-goals/bot-workspace-fs.js'
 import { localFileAction, resolveLocalFile } from '../../src/main/folder-workspace/local-file.js'
 import { canOpenLocally, type LocalFileAction, type LocalFileRequest, type LocalFileResult } from '../../src/shared/local-file-link.js'
 import { calculateDocumentSha256, exportDocumentCopy, readDocumentEditImage } from '../../src/main/document-edit/document-edit-service.js'
@@ -69,11 +70,12 @@ import { ensureDocumentRenderPreview } from './media/document-preview.js'
 import { DocumentFileWatcher } from './document-file-watcher.js'
 import { MODEL_CALIBRATION_PROMPT, MODEL_SETTINGS_STORAGE_PROMPT, canCalibrateModels, clearModelFailure, modelCalibrationTool, recordModelFailure } from './ai/model-calibration.js'
 import { PROVIDER_CONFIG_PROMPT, canManageProviderConfig, providerConfigTool } from './ai/provider-config-tool.js'
+import { PLUGIN_AUTHORING_PROMPT, resolvePluginAuthoringAccess } from './ai/plugin-authoring.js'
 import { applyActiveProviderToAiEngine, publishCalibratedProviders, notifyAgentWorkspaceChanged, notifyAiTaskStatus, refreshProviderReasoningMetadata, resolveAgentRuntimeContext, resolveMemoryEmbeddingRuntimeConfig, resolveProviderConfig } from './ai/agent-context.js'
 import { toRendererStreamEvent } from './ai/stream-event-contract.js'
 import { startSelectedRustHarness } from './ai/selected-execution-engine.js'
 import { onlineGroupIpcListeners } from './lan-bridge.js'
-import type { JsonRpcResult } from './rust-harness-client.js'
+import type { JsonRpcResult, PluginDetail, PluginSaveInput, PluginSummary, PluginTestInput, PluginTestResult } from './rust-harness-client.js'
 import { getConversationTitleFromMessages, getLastUserMessageText, getMessageText } from './chat-message-utils.js'
 import { clearNativeRoomContext, deleteNativeRoom, formatRoomReplies, hasNativeRustGroupSession, injectNativeRustGroup, isNativeRoomRunning, runNativeRoom } from './ai/native-rust-room.js'
 import type { RoomProgressEvent } from './ai/room-progress.js'
@@ -1796,6 +1798,7 @@ export function setupIPC (): void {
     return await runWithAiRequestWindow(requestWindow, async () => {
       const calibrationEnabled = !channelBindingId && canCalibrateModels(runtimeContext)
       const providerConfigEnabled = !channelBindingId && canManageProviderConfig(runtimeContext)
+      const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { channelBindingId, groupId })
       const requestOptions = {
         ...(calibrationEnabled || providerConfigEnabled ? {
           customTools: [
@@ -1814,10 +1817,11 @@ export function setupIPC (): void {
           ...(!channelBindingId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
           ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
           ...(providerConfigEnabled ? [PROVIDER_CONFIG_PROMPT] : []),
+          ...(pluginAuthoring.enabled ? [PLUGIN_AUTHORING_PROMPT] : []),
           ...(folderWorkspacePromptSection ? [folderWorkspacePromptSection] : [])
         ],
         allowedToolNames: runtimeContext.allowedToolNames,
-        deniedToolNames: runtimeContext.deniedToolNames,
+        deniedToolNames: pluginAuthoring.deniedToolNames,
         // Rust-side semantic recall needs scopes + query + embedding config;
         // the TS engine ignores these fields.
         memoryScopes: runtimeContext.memoryScopes,
@@ -2125,6 +2129,7 @@ export function setupIPC (): void {
       await runWithAiRequestWindow(senderWindow, async () => {
         const calibrationEnabled = !sideChat && !channelBindingId && !groupId && canCalibrateModels(runtimeContext)
         const providerConfigEnabled = !sideChat && !channelBindingId && !groupId && canManageProviderConfig(runtimeContext)
+        const pluginAuthoring = resolvePluginAuthoringAccess(runtimeContext, { sideChat, channelBindingId, groupId })
         const requestOptions = {
           sideChat,
           ...(calibrationEnabled || providerConfigEnabled ? {
@@ -2161,10 +2166,11 @@ export function setupIPC (): void {
             ...(!channelBindingId && !groupId ? [MODEL_SETTINGS_STORAGE_PROMPT] : []),
             ...(calibrationEnabled ? [MODEL_CALIBRATION_PROMPT] : []),
             ...(providerConfigEnabled ? [PROVIDER_CONFIG_PROMPT] : []),
+            ...(pluginAuthoring.enabled ? [PLUGIN_AUTHORING_PROMPT] : []),
             ...(workspacePromptSection ? [workspacePromptSection] : [])
           ],
           allowedToolNames: runtimeContext.allowedToolNames,
-          deniedToolNames: runtimeContext.deniedToolNames,
+          deniedToolNames: pluginAuthoring.deniedToolNames,
           // Rust-side semantic recall needs scopes + query + embedding config;
           // the TS engine ignores these fields.
           memoryScopes: runtimeContext.memoryScopes,
@@ -2335,16 +2341,20 @@ export function setupIPC (): void {
 
   ipcMain.handle('conversations:save', async (_event: IpcMainInvokeEvent, conversation: Conversation) => {
     const summary = await chatHistory!.save(conversation)
+    scheduleConversationCatalogSave(conversation)
     return { success: true, summary }
   })
 
   ipcMain.handle('conversations:updateMetadata', async (_event: IpcMainInvokeEvent, id: string, patch: ConversationMetadataPatch) => {
     const summary = await chatHistory!.updateMetadata(id, validateConversationMetadata(patch))
+    if (summary) scheduleConversationCatalogSync()
     return { success: Boolean(summary), summary }
   })
 
   ipcMain.handle('conversations:rename', async (_event: IpcMainInvokeEvent, id: string, title: string) => {
-    return { success: await chatHistory!.rename(id, title) }
+    const renamed = await chatHistory!.rename(id, title)
+    if (renamed) scheduleConversationCatalogSync()
+    return { success: renamed }
   })
 
   const roomConversationIds = async (groupId: string) => (await chatHistory.list())
@@ -2367,11 +2377,17 @@ export function setupIPC (): void {
     }
     if (!conversation?.groupId) {
       terminal()?.killConversationSessions(id)
-      return await chatHistory.delete(id)
+      const deleted = await chatHistory.delete(id)
+      if (deleted) scheduleConversationCatalogSync()
+      return deleted
     }
 
     const client = await selectedRustProjectClient()
-    if (!await client.getAgentGroup(conversation.groupId)) return await chatHistory.delete(id)
+    if (!await client.getAgentGroup(conversation.groupId)) {
+      const deleted = await chatHistory.delete(id)
+      if (deleted) scheduleConversationCatalogSync()
+      return deleted
+    }
     const conversationIds = [...new Set([id, ...await roomConversationIds(conversation.groupId)])]
     await clearNativeRoomContext(client, conversation.groupId, mainState.localAgentRegistry, async group => {
       const updatedAt = new Date().toISOString()
@@ -2380,6 +2396,7 @@ export function setupIPC (): void {
         if (roomConversation?.groupId === group.id) await chatHistory.save({ ...roomConversation, messages: [], updatedAt })
       }
       notifyRoomGroupChanged(group, 'cleared')
+      scheduleConversationCatalogSync()
     }, conversationIds)
     return true
   })
@@ -2667,6 +2684,7 @@ export function setupIPC (): void {
       const conversationIds = await roomConversationIds(id)
       return await deleteNativeRoom(rustClient, id, mainState.localAgentRegistry, async () => {
         await Promise.all(conversationIds.map(conversationId => chatHistory.delete(conversationId)))
+        scheduleConversationCatalogSync()
         // Remove the handoff mirror as well; Rust remains the source of truth
         // for all reads until the user explicitly switches back to TypeScript.
         agentGroupStore?.delete(id)
@@ -4366,7 +4384,7 @@ export function setupIPC (): void {
     return probe
   })
 
-  ipcMain.handle('settings:fetchProviderModels', async (_event: IpcMainInvokeEvent, input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: '' | 'openai-chat' | 'openai-responses' | 'anthropic'; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => {
+  ipcMain.handle('settings:fetchProviderModels', async (_event: IpcMainInvokeEvent, input: { providerId?: string; baseUrl: string; apiKey: string; apiProtocol?: ProviderApiProtocol; catalogAccessKeyId?: string; catalogSecretAccessKey?: string; catalogEdition?: 'personal' | 'enterprise' }) => {
     const client = mainState.rustHarness
     if (!client) throw new Error('Provider model discovery requires the Rust harness, which is not initialized.')
     let catalogCredentials: ProviderCatalogCredentials | undefined
@@ -4775,6 +4793,82 @@ export function setupIPC (): void {
     return { success: true, count: contents.length }
   })
 
+  // --- Embedded Lua plugin management (Rust owns the registry; IPC forwards) ---
+  const callPlugin = async (method: string, params: Record<string, unknown>): Promise<JsonRpcResult> => {
+    const engine = mainState.rustHarnessEngine
+    const client = mainState.rustHarness
+    if (!engine || !client) throw new Error('Plugin management requires the Rust harness, which is not initialized.')
+    if (!client.isAvailable()) await engine.start()
+    return await client.call(method, params)
+  }
+
+  ipcMain.handle('plugins:list', async () => await callPlugin('plugin.list', {}))
+
+  ipcMain.handle('plugins:get', async (_event: IpcMainInvokeEvent, id: string) => {
+    return await callPlugin('plugin.get', { id })
+  })
+
+  ipcMain.handle('plugins:save', async (_event: IpcMainInvokeEvent, input: PluginSaveInput) => {
+    const result = await callPlugin('plugin.save', {
+      manifest: input?.manifest,
+      files: input?.files,
+      ...(input?.source ? { source: input.source } : {})
+    }) as { plugin?: PluginSummary }
+    if (result?.plugin?.id) broadcastToAppWindows('plugins:changed', { id: result.plugin.id })
+    return result
+  })
+
+  ipcMain.handle('plugins:validate', async (_event: IpcMainInvokeEvent, input: { manifest: Record<string, unknown>; files: Record<string, string> }) => {
+    return await callPlugin('plugin.validate', { manifest: input?.manifest, files: input?.files })
+  })
+
+  ipcMain.handle('plugins:delete', async (_event: IpcMainInvokeEvent, id: string) => {
+    const result = await callPlugin('plugin.delete', { id }) as { ok?: boolean }
+    broadcastToAppWindows('plugins:changed', { id })
+    return result ?? { ok: true }
+  })
+
+  ipcMain.handle('plugins:setEnabled', async (_event: IpcMainInvokeEvent, id: string, enabled: boolean) => {
+    const result = await callPlugin('plugin.setEnabled', { id, enabled: enabled === true }) as { plugin?: PluginSummary }
+    if (result?.plugin?.id) broadcastToAppWindows('plugins:changed', { id: result.plugin.id })
+    return result
+  })
+
+  ipcMain.handle('plugins:setConfig', async (_event: IpcMainInvokeEvent, id: string, config: Record<string, unknown>) => {
+    const result = await callPlugin('plugin.setConfig', { id, config }) as { plugin?: PluginSummary }
+    if (result?.plugin?.id) broadcastToAppWindows('plugins:changed', { id: result.plugin.id })
+    return result
+  })
+
+  ipcMain.handle('plugins:test', async (_event: IpcMainInvokeEvent, input: PluginTestInput | string, mode?: 'offline' | 'live') => {
+    const request: PluginTestInput = typeof input === 'string'
+      ? { id: input, ...(mode ? { mode } : {}) }
+      : (input || { id: '' })
+    const result = await callPlugin('plugin.test', {
+      id: request.id,
+      ...(request.mode ? { mode: request.mode } : {}),
+      ...(request.providerId ? { providerId: request.providerId } : {}),
+      ...(request.model ? { model: request.model } : {})
+    }) as PluginTestResult
+    if (request.id) broadcastToAppWindows('plugins:changed', { id: request.id })
+    return result
+  })
+
+  ipcMain.handle('plugins:logs', async (_event: IpcMainInvokeEvent, id: string) => {
+    return await callPlugin('plugin.logs', { id })
+  })
+
+  ipcMain.handle('plugins:reveal', async (_event: IpcMainInvokeEvent, id: string) => {
+    if (typeof id !== 'string' || !/^[a-z][a-z0-9-]{1,40}$/.test(id)) throw new Error('Invalid plugin ID.')
+    const result = await callPlugin('plugin.get', { id }) as { plugin?: PluginDetail }
+    const dir = result?.plugin?.dir
+    if (typeof dir !== 'string' || !dir || !path.isAbsolute(dir) || path.basename(dir) !== id) {
+      throw new Error('Plugin directory is unavailable.')
+    }
+    shell.showItemInFolder(dir)
+    return { ok: true }
+  })
+
   // --- Launch mode preferences ---
   ipcMain.handle('settings:getLaunchMode', async (_event: IpcMainInvokeEvent, projectId: string) => {
     return settingsStore!.getLaunchMode(projectId)
@@ -5067,11 +5161,11 @@ export function setupIPC (): void {
     return await longTermGoalService!.compactGoalMemoryWithAI(goalId, onEvent)
   })
 
-  ipcMain.handle('longTermGoals:message', async (_event: IpcMainInvokeEvent, goalId: string, content: string) => {
-    return longTermGoalService!.appendGoalMessage(goalId, content)
+  ipcMain.handle('longTermGoals:message', async (_event: IpcMainInvokeEvent, goalId: string, content: string, images?: string[]) => {
+    return longTermGoalService!.appendGoalMessage(goalId, content, undefined, images)
   })
 
-  ipcMain.handle('longTermGoals:streamMessage', async (event: IpcMainInvokeEvent, goalId: string, content: string, streamId: string) => {
+  ipcMain.handle('longTermGoals:streamMessage', async (event: IpcMainInvokeEvent, goalId: string, content: string, streamId: string, images?: string[]) => {
     const sender = event.sender
     const channel = `longTermGoals:stream-event:${streamId}`
     const onEvent = (goalStreamEvent: LongTermGoalStreamEvent) => {
@@ -5082,7 +5176,7 @@ export function setupIPC (): void {
         console.error('[longTermGoals:streamMessage] Failed to forward stream event:', sendErr)
       }
     }
-    return await longTermGoalService!.appendGoalMessage(goalId, content, onEvent)
+    return await longTermGoalService!.appendGoalMessage(goalId, content, onEvent, images)
   })
 
   ipcMain.handle('longTermGoals:streamCreate', async (event: IpcMainInvokeEvent, content: string, options: BotCreationOptions | undefined, streamId: string) => {
@@ -5130,6 +5224,46 @@ export function setupIPC (): void {
         }
       : undefined
     return longTermGoalService!.answerIntervention(goalId, interventionId, answers, onEvent)
+  })
+
+  // --- Bot file workspaces ---
+  const requireBotGoalId = (goalId: unknown): string => {
+    const id = typeof goalId === 'string' ? goalId.trim() : ''
+    if (!id || !longTermGoalService.getGoal(id)) {
+      throw new Error(t('chatUi.bot.preferences.workspaceBotMissing'))
+    }
+    return id
+  }
+
+  ipcMain.handle('botWorkspace:info', async (_event: IpcMainInvokeEvent, goalId: unknown) => {
+    return await listBotWorkspace(dataPath, requireBotGoalId(goalId))
+  })
+
+  ipcMain.handle('botWorkspace:pickFiles', async (event: IpcMainInvokeEvent, goalId: unknown) => {
+    const id = requireBotGoalId(goalId)
+    const senderWindow = getSenderWindow(event) || getMainWindow()
+    const dialogOptions = {
+      title: t('chatUi.bot.preferences.workspacePickTitle'),
+      properties: ['openFile' as const, 'multiSelections' as const]
+    }
+    const picked = senderWindow
+      ? await dialog.showOpenDialog(senderWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
+    if (picked.canceled || picked.filePaths.length === 0) {
+      return { canceled: true, imported: [], skipped: [], failed: [] }
+    }
+    return await importBotWorkspaceFiles(dataPath, id, picked.filePaths)
+  })
+
+  ipcMain.handle('botWorkspace:openFolder', async (_event: IpcMainInvokeEvent, goalId: unknown) => {
+    try {
+      const id = requireBotGoalId(goalId)
+      const rootPath = ensureBotWorkspace(dataPath, id)
+      const error = await shell.openPath(rootPath)
+      return error ? { ok: false, error } : { ok: true }
+    } catch (cause) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+    }
   })
 
   // --- Open project in standalone window ---

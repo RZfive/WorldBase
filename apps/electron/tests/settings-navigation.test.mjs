@@ -4,7 +4,10 @@ import './register-ts-hooks.mjs'
 import { messages } from '../src/locales/index.ts'
 import { expandableGroups, isSettingsCategory, searchSettings, settingsGroups, settingsPages } from '../src/renderer/components/settings/settings-navigation.ts'
 
-const translate = locale => key => key.split('.').reduce((obj, part) => obj?.[part], messages[locale])
+const fallbacks = {
+  'settings.nav.plugins': { 'zh-CN': '插件', 'en-US': 'Plugins' }
+}
+const translate = locale => key => key.split('.').reduce((obj, part) => obj?.[part], messages[locale]) ?? fallbacks[key]?.[locale]
 const zh = translate('zh-CN')
 const en = translate('en-US')
 
@@ -13,7 +16,7 @@ test('three direct links and five expandable groups retain every original settin
   assert.equal(expandableGroups.length, 5)
   const ids = settingsPages.map(page => page.id)
   assert.deepEqual(ids.sort(), [
-    'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'mcp', 'applications',
+    'general', 'daily-suggestions', 'providers', 'agent-workspace', 'memory', 'skills', 'plugins', 'mcp', 'applications',
     'group-chats', 'im-bindings', 'usage', 'storage', 'database', 'logs', 'processes', 'about',
   ].sort())
   assert.equal(isSettingsCategory('other'), false)
@@ -44,4 +47,26 @@ test('search understands tasks, words from either locale, and deep links into ge
   assert.equal(searchSettings('屏幕录制', zh)[0].path, '通用设置')
   assert.equal(searchSettings('记忆', zh)[0].id, 'memory')
   assert.deepEqual(searchSettings(' ', zh), [])
+})
+
+test('plugins live under intelligence, own plugin searches, and applications no longer claim them', () => {
+  const intelligence = settingsGroups.find(group => group.key === 'intelligence')
+  const plugins = intelligence.pages.find(page => page.id === 'plugins')
+  assert.ok(plugins)
+  assert.equal(plugins.label, 'settings.nav.plugins')
+  assert.equal(plugins.icon, 'package')
+  assert.ok(isSettingsCategory('plugins'))
+  const applications = intelligence.pages.find(page => page.id === 'applications')
+  assert.ok(applications)
+  assert.doesNotMatch(applications.terms, /插件|plugins?/i)
+  assert.deepEqual(searchSettings('插件', zh).map(item => item.id), ['plugins'])
+  assert.deepEqual(searchSettings('Plugins', en).map(item => item.id), ['plugins'])
+  for (const [query, translate] of [
+    ['插件', zh], ['供应商插件', zh], ['自定义协议', zh], ['lua', zh], ['lua', en],
+    ['Plugins', en], ['plugin', en], ['provider protocol', en], ['应用能力', zh],
+  ]) {
+    const expected = query === '应用能力' ? 'applications' : 'plugins'
+    assert.equal(searchSettings(query, translate)[0]?.id, expected, query)
+  }
+  assert.match(searchSettings('插件', zh)[0].label, /插件/)
 })

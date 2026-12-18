@@ -54,6 +54,7 @@ function buildConversationIndex (messages: ChatMessage[]): Pick<ConversationList
   return { previewText }
 }
 
+
 function measureAttachments (messages: ChatMessage[]): ConversationStorageDetails {
   const details = { messageCount: messages.length, attachmentCount: 0, attachmentBytes: 0 }
   function include (value: object) {

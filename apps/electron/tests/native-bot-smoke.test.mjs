@@ -158,6 +158,7 @@ test('native Bot calls Codex, routes strict approval to its workspace and saves 
   scheduler.start()
   service = new LongTermGoalService({
     store: new LongTermGoalStore(userDataPath), scheduledTaskService: scheduler, aiEngine,
+    userDataPath,
     buildBotCapabilities: createBotCapabilities({ registry, userDataPath, webPolicy: 'Use scoped tabs.' })
   })
   service.start()

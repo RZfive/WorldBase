@@ -45,7 +45,7 @@ export interface AIConfigInput {
   apiKey?: string
   baseUrl?: string
   model?: string
-  apiProtocol?: 'openai' | 'openai-chat' | 'openai-responses' | 'anthropic'
+  apiProtocol?: 'openai' | 'openai-chat' | 'openai-responses' | 'anthropic' | `plugin:${string}`
   providerId?: string
   providerName?: string
   imageGeneration?: boolean
@@ -111,6 +111,10 @@ export interface AIRequestOptions {
   subagentNestingDepth?: number
   /** Explicit per-run opt-in for OS-level Computer Use tools. */
   computerUseEnabled?: boolean
+  /** Bot runs may search/read other Electron conversations via Rust tools. */
+  crossConversationRecall?: boolean
+  /** Managed project ids bound to this run; an empty list denies projects. */
+  allowedProjectIds?: string[]
   /**
    * 无人值守运行（定时任务）的工具权限授权：把 ask 类工具（含 shell）视为
    * 允许，毁灭性命令仍由 Rust 权限引擎拒绝。只应由任务保存的 toolPolicy

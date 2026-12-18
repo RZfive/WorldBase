@@ -287,6 +287,7 @@ const {
   getConversationProject,
   assignConversationProject,
   startProjectConversation,
+  startPluginAuthoringConversation,
   startBlankConversation,
   backgroundStreamMessages,
   updateBackgroundConversationWorkspace,
@@ -507,6 +508,17 @@ watch([() => props.agentOpenRequest, conversationsLoaded, availableAgents], ([ag
   if (!agentId || !loaded || !agents.some(agent => agent.id === agentId)) return
   emit('agentOpenRequestConsumed')
   void openAgentWorkspaceConversation(agentId)
+}, { immediate: true })
+
+watch(() => props.pluginAuthoringRequest, (request) => {
+  if (!request) return
+  void startPluginAuthoringConversation(request)
+    .catch(error => console.error('[plugin-authoring] failed to start conversation:', error))
+    .finally(async () => {
+      emit('pluginAuthoringRequestConsumed')
+      await nextTick()
+      window.dispatchEvent(new CustomEvent('world:focus-composer'))
+    })
 }, { immediate: true })
 
 async function decideOnlineDelegation (delegationId: string, approved: boolean): Promise<void> {

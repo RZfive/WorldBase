@@ -7,6 +7,7 @@ import { rawOnlineGroupId } from './online-group-catalog'
 import { getPinnedAgentConversation, getPinnedGroupConversation } from './provider-utils'
 import { DEFAULT_REASONING_STRENGTH } from './shared-state'
 import { clearConversationSteering } from './steering-queue'
+import { addPluginTask, NEW_PLUGIN_ID } from './plugin-task-state'
 import {
   activateWorkspaceTab,
   applyFolderWorkspaceState,
@@ -299,6 +300,35 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     if (version === navigationVersion.value) conversationDetailState.value = 'ready'
   }
 
+  async function startPluginAuthoringConversation (request: { id: string | null; name: string | null }): Promise<void> {
+    const pluginId = request.id?.trim() || NEW_PLUGIN_ID
+    const isUpdate = Boolean(request.id?.trim())
+    const name = request.name?.trim() || (isUpdate ? pluginId : t('chatUi.pluginAuthoringCreateLabel'))
+    const titleOverride = isUpdate
+      ? t('chatUi.pluginAuthoringUpdateTitle', { name })
+      : t('chatUi.pluginAuthoringCreateTitle')
+    const prompt = isUpdate
+      ? t('chatUi.pluginAuthoringUpdatePrompt')
+      : t('chatUi.pluginAuthoringCreatePrompt')
+    const tag = addPluginTask({ id: pluginId, name })
+    const conversationId = generateId()
+    const version = beginNavigation(conversationId)
+    targetProjectId.value = null
+    selectedAgentId.value = getDefaultAgentId()
+    syncProviderSelectionForAgent(selectedAgentId.value)
+    inputText.value = `${tag}\n${prompt}`
+    setConversationTarget(conversationId, null)
+    setConversationProject(conversationId, null)
+
+    await saveConversation(conversationId, [], {
+      titleOverride,
+      targetProjectId: null,
+      projectId: null,
+      allowEmpty: true
+    })
+    if (version === navigationVersion.value) conversationDetailState.value = 'ready'
+  }
+
   /**
    * New conversation pre-assigned to a project. `options.rootPath` (registered
    * folder project or workspace group "＋") additionally attaches the folder
@@ -516,6 +546,7 @@ export function createChatConversationNavigation (options: ChatConversationNavig
     openGroupWorkspaceConversation,
     prepareLongTermGoalWorkspace,
     startOptimizationConversation,
+    startPluginAuthoringConversation,
     startProjectConversation,
     updateFolderWorkspaceState,
     updateWorkspaceTabState

@@ -26,7 +26,7 @@ import {
 } from './message-blocks'
 import { canRunBot } from './bot-settings'
 import { getMessageTextContent } from './message-runtime'
-import type { ChatMessage, ToolRun, WebFetchResultEntry } from './types'
+import type { ChatMessage, ChatMessageBlock, MessageContent, ToolRun, WebFetchResultEntry } from './types'
 
 interface LongTermGoalMemoryCompactionProgress {
   goalId: string
@@ -55,6 +55,29 @@ const pendingGoalTitleOverrides = new Map<string, string>()
 const pendingGoalStatusOverrides = new Map<string, LongTermGoalDefinition['status']>()
 const STREAM_RENDER_FLUSH_INTERVAL_MS = 50
 
+function normalizeTurnImages (images?: unknown): string[] {
+  if (!Array.isArray(images)) return []
+  return images.filter((url): url is string => typeof url === 'string' && url.length > 0).slice(0, 4)
+}
+
+function buildUserTurnPayload (text: string, images: string[]): { content: MessageContent; blocks: ChatMessageBlock[] } {
+  if (images.length === 0) {
+    return {
+      content: text,
+      blocks: text ? [{ id: `goal_user_${generateId()}`, kind: 'content', content: text }] : []
+    }
+  }
+  const imageParts = images.map(url => ({ type: 'image_url', image_url: { url } }))
+  const content: MessageContent = [
+    ...(text ? [{ type: 'text' as const, text }] : []),
+    ...imageParts
+  ]
+  const blocks: ChatMessageBlock[] = []
+  if (text) blocks.push({ id: `goal_user_text_${generateId()}`, kind: 'content', content: text })
+  blocks.push({ id: `goal_user_images_${generateId()}`, kind: 'content', content: imageParts })
+  return { content, blocks }
+}
+
 export function createLongTermGoalState (options: LongTermGoalStateOptions) {
   const {
     t,
@@ -68,8 +91,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     startNewConversation
   } = options
 
-  const streamingAdjust = ref<{ userContent: string; message: ChatMessage } | null>(null)
-  const streamingCreate = ref<{ userContent: string; message: ChatMessage } | null>(null)
+  const streamingAdjust = ref<{ userContent: string; message: ChatMessage; images?: string[] } | null>(null)
+  const streamingCreate = ref<{ userContent: string; message: ChatMessage; images?: string[] } | null>(null)
   const streamingRun = ref<{ goalId: string; run: LongTermGoalRun } | null>(null)
   const streamingReplan = ref<{ goalId: string; message: ChatMessage } | null>(null)
   const memoryCompaction = ref<LongTermGoalMemoryCompactionProgress | null>(null)
@@ -173,7 +196,8 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
 
   async function createLongTermGoal (seed?: string, options?: BotCreationOptions): Promise<void> {
     const normalizedSeed = typeof seed === 'string' ? seed.trim() : ''
-    if (!normalizedSeed) {
+    const images = normalizeTurnImages(options?.images)
+    if (!normalizedSeed && images.length === 0) {
       startLongTermGoalCreation()
       return
     }
@@ -188,17 +212,21 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    streamingCreate.value = { userContent: normalizedSeed, message }
-    const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalCreate!(normalizedSeed, {
+    streamingCreate.value = { userContent: normalizedSeed, message, ...(images.length ? { images } : {}) }
+    const createOptions: BotCreationOptions = {
       ...options,
       draftGoalId,
       providerId: options?.providerId || activeProviderId.value || null,
       modelId: options?.modelId || selectedModel.value || null
-    }, streamId))
+    }
+    if (images.length) createOptions.images = images
+    else delete createOptions.images
+    const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalCreate!(normalizedSeed, createOptions, streamId))
     if (request !== creationRequest) return
     streamingCreate.value = null
+    const userPayload = buildUserTurnPayload(normalizedSeed, images)
     if (!result) {
-      createConversationHistory.value.push({ role: 'user', content: normalizedSeed }, message)
+      createConversationHistory.value.push({ role: 'user', ...userPayload }, message)
       return
     }
     draftGoalId = result.goal.id
@@ -208,8 +236,7 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     const finalContent = result.assistantTurn?.content || (typeof message.content === 'string' ? message.content : '')
     createConversationHistory.value = [...createConversationHistory.value, {
       role: 'user',
-      content: normalizedSeed,
-      blocks: [{ id: `goal_create_user_${generateId()}`, kind: 'content', content: normalizedSeed }]
+      ...userPayload
     }, {
       role: 'assistant',
       content: finalContent,
@@ -625,8 +652,9 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
     await loadLongTermGoalSnapshot(goalId)
   }
 
-  async function sendLongTermGoalMessage (goalId: string, content: string): Promise<void> {
+  async function sendLongTermGoalMessage (goalId: string, content: string, images?: string[]): Promise<void> {
     if (!window.electronAPI?.streamLongTermGoalMessage) return
+    const normalizedImages = normalizeTurnImages(images)
     const streamId = generateId()
     const message = reactive<ChatMessage>({
       role: 'assistant',
@@ -634,9 +662,11 @@ export function createLongTermGoalState (options: LongTermGoalStateOptions) {
       speakerName: 'Bot',
       blocks: [createContentBlock('')]
     })
-    streamingAdjust.value = { userContent: content, message }
+    streamingAdjust.value = { userContent: content, message, ...(normalizedImages.length ? { images: normalizedImages } : {}) }
     const adjustment = streamingAdjust.value
-    const result = await streamGoalConversation(message, streamId, () => window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
+    const result = await streamGoalConversation(message, streamId, () => normalizedImages.length
+      ? window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId, normalizedImages)
+      : window.electronAPI!.streamLongTermGoalMessage!(goalId, content, streamId))
     if (result) {
       longTermGoals.value = longTermGoals.value.map(item => item.id === result.goal.id ? mergeGoalTitleState(result.goal, item) : item)
     }

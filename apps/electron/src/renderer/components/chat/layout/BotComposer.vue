@@ -7,11 +7,11 @@ import UiInput from '../../ui/input/Input.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { INLINE_CHAT_FILE_BYTES } from '../../../../shared/chat-attachments.js'
 import { discardTemporary, prepareChatAttachment } from '../panel/attachment-state'
-import { buildUploadedFilesPrompt, formatFileSize, getElectronFilePath } from '../panel/attachment-utils'
+import { buildUploadedFilesPrompt, formatFileSize, getElectronFilePath, isImageAttachment, readFileAsDataUrl, MAX_IMAGE_ATTACHMENT_SIZE_BYTES } from '../panel/attachment-utils'
 import type { PendingAttachment } from '../panel/types'
 
 const props = defineProps<{ creating?: boolean; busy?: boolean }>()
-const emit = defineEmits<{ send: [text: string] }>()
+const emit = defineEmits<{ send: [text: string, images?: string[]] }>()
 const editor = ref<HTMLTextAreaElement>()
 const fileInput = ref<HTMLInputElement>()
 let disposed = false
@@ -20,6 +20,8 @@ const inputText = ref('')
 const uploading = ref(false)
 const uploadFeedback = ref('')
 const pendingFiles = ref<PendingAttachment[]>([])
+const pendingImages = ref<Array<{ id: string; name: string; dataUrl: string }>>([])
+const SUPPORTED_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp);base64,/i
 
 function focus (seed?: string) {
   if (seed) inputText.value = [inputText.value.trim(), seed].filter(Boolean).join('\n')
@@ -58,12 +60,20 @@ onBeforeUnmount(() => {
 
 function send (): void {
   const text = inputText.value.trim()
-  if (props.busy || uploading.value || (!text && pendingFiles.value.length === 0)) return
+  if (props.busy || uploading.value || (!text && pendingFiles.value.length === 0 && pendingImages.value.length === 0)) return
   const attachmentText = buildUploadedFilesPrompt(pendingFiles.value)
-  emit('send', [text, attachmentText].filter(Boolean).join('\n\n'))
+  const content = [text, attachmentText].filter(Boolean).join('\n\n')
+  const images = pendingImages.value.map(image => image.dataUrl)
+  if (images.length) emit('send', content, images)
+  else emit('send', content)
   inputText.value = ''
   pendingFiles.value = []
+  pendingImages.value = []
   uploadFeedback.value = ''
+}
+
+function removeImage (id: string): void {
+  pendingImages.value = pendingImages.value.filter(image => image.id !== id)
 }
 
 
@@ -86,6 +96,14 @@ async function handleAddAttachments (files: File[]): Promise<void> {
   try {
     for (const file of files) {
       try {
+        if (isImageAttachment(file)) {
+          if (file.size > MAX_IMAGE_ATTACHMENT_SIZE_BYTES) throw new Error(t('chatUi.botDesk.imageTooLarge'))
+          const dataUrl = await readFileAsDataUrl(file, t('chatUi.readFileFailed', { name: file.name }))
+          if (!SUPPORTED_IMAGE_DATA_URL.test(dataUrl)) throw new Error(t('chatUi.botDesk.unsupportedImage'))
+          if (disposed) break
+          pendingImages.value.push({ id: crypto.randomUUID(), name: file.name, dataUrl })
+          continue
+        }
         if (file.size > INLINE_CHAT_FILE_BYTES || (file.size > 1024 * 1024 && isTextFile(file))) {
           const staged = await prepareChatAttachment(file, t)
           if (disposed) {
@@ -116,7 +134,11 @@ async function handleAddAttachments (files: File[]): Promise<void> {
 
 <template>
   <div class="bot-composer" :class="{ creating }" @dragover.prevent @drop="onDrop">
-    <div v-if="pendingFiles.length || uploadFeedback" class="files">
+    <div v-if="pendingImages.length || pendingFiles.length || uploadFeedback" class="files">
+      <UiButton v-for="image in pendingImages" :key="image.id" type="button" size="xs" variant="secondary"
+        class="image-chip" :title="image.name" @click="removeImage(image.id)">
+        <img :src="image.dataUrl" class="chip-thumb" alt="" /><span>{{ image.name }}</span><UiIcon name="x" />
+      </UiButton>
       <UiButton v-for="file in pendingFiles" :key="file.id" type="button" size="xs" variant="secondary"
         :title="file.name" @click="removeFile(file.id)">
         <UiIcon name="file" /><span>{{ file.name }}</span><UiIcon name="x" />
@@ -136,7 +158,7 @@ async function handleAddAttachments (files: File[]): Promise<void> {
       </UiButton>
       <slot />
       <UiButton type="button" size="icon-sm" class="submit" :title="t('chatUi.botDesk.send')" :aria-label="t('chatUi.botDesk.send')"
-        :disabled="busy || uploading || (!inputText.trim() && !pendingFiles.length)" @click="send">
+        :disabled="busy || uploading || (!inputText.trim() && !pendingFiles.length && !pendingImages.length)" @click="send">
         <UiIcon :name="busy ? 'hourglass' : 'arrow-up'" />
       </UiButton>
     </div>
@@ -173,4 +195,6 @@ async function handleAddAttachments (files: File[]): Promise<void> {
 .files { overflow-x: auto; margin: 0 4px 8px; }
 .files span { max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .files [role="alert"] { color: var(--app-danger); font-size: 12px; white-space: normal; }
+.image-chip { padding-left: 4px; }
+.chip-thumb { width: 18px; height: 18px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
 </style>

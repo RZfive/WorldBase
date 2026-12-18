@@ -1,5 +1,6 @@
 import type { AIExecutionPreferences, AIProvidersConfig, AIProvider } from '../../../src/main/settings/settings-store.js'
 import type { MessageContent } from '../../../src/main/ai-harness/contracts.js'
+import type { AIConfigInput } from '../../../src/main/ai-harness/types.js'
 import type { AgentDefinition, AgentGroupDefinition, AgentMemoryScope, ChannelBinding, MemoryEmbeddingRuntimeConfig } from '../../../src/shared/agent-workspace-types.js'
 import { t } from '../../../src/main/i18n/main-i18n.js'
 import { runModelCalibration } from './model-calibration.js'
@@ -174,7 +175,8 @@ export function applyActiveProviderToAiEngine (): AIProvidersConfig {
     baseUrl: active?.baseUrl ?? '',
     model: active?.activeModel ?? '',
     // Auto entries carry their probe result; never guess from the base URL.
-    apiProtocol: active?.apiProtocol || active?.detectedApiProtocol || undefined,
+    // Plugin protocols pass through as `plugin:<id>` strings.
+    apiProtocol: (active?.apiProtocol || active?.detectedApiProtocol || undefined) as AIConfigInput['apiProtocol'],
     imageGeneration: active?.activeModel ? active.modelCapabilities?.[active.activeModel]?.imageGeneration === true : false,
     imageEditing: active?.activeModel ? active.modelCapabilities?.[active.activeModel]?.imageEditing === true : false,
     enableThinking: active?.enableThinking ?? false,
@@ -242,7 +244,7 @@ export function resolveProviderConfig (requestedProviderId?: string, requestedMo
     baseUrl: provider.baseUrl,
     model: resolvedModel,
     // Auto entries carry their probe result; never guess from the base URL.
-    apiProtocol: provider.apiProtocol || provider.detectedApiProtocol || undefined,
+    apiProtocol: (provider.apiProtocol || provider.detectedApiProtocol || undefined) as AIConfigInput['apiProtocol'],
     providerId: provider.id,
     providerName: provider.name,
     imageGeneration: provider.modelCapabilities?.[resolvedModel]?.imageGeneration === true,

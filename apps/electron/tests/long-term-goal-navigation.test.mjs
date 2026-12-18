@@ -209,3 +209,53 @@ test('Bot run now guards duplicate clicks, decisions, reviews and terminal state
   await first
   assert.equal(goals.startingBotIds.size, 0)
 })
+
+test('Bot chat forwards image attachments and supports image-only creation and adjustments', async t => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const creates = []
+  const sends = []
+  const goals = goalFixture(t, {
+    streamLongTermGoalCreate: async (content, options) => {
+      creates.push({ content, options: structuredClone(options) })
+      return { goal: { id: 'draft-a' }, assistantTurn: { content: 'Ready' } }
+    },
+    streamLongTermGoalMessage: async (...args) => {
+      sends.push(structuredClone(args))
+      return { goal: { id: 'a' } }
+    }
+  })
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('', { images: [png], providerId: 'p1', modelId: 'm1', reasoningEffort: 'high', temperature: 0.4 })
+  assert.equal(creates.length, 1)
+  assert.equal(creates[0].content, '')
+  assert.deepEqual(creates[0].options.images, [png])
+  assert.equal(creates[0].options.reasoningEffort, 'high')
+  assert.equal(creates[0].options.temperature, 0.4)
+  const history = goals.createConversationHistory.value
+  assert.equal(history.length, 2)
+  assert.equal(Array.isArray(history[0].content), true)
+  assert.deepEqual(history[0].content.filter(part => part.type === 'image_url'), [{ type: 'image_url', image_url: { url: png } }])
+  assert.ok(history[0].blocks.some(block => Array.isArray(block.content) && block.content.some(part => part.type === 'image_url')))
+
+  await goals.createLongTermGoal('text only')
+  assert.equal(creates[1].content, 'text only')
+  assert.equal(Object.hasOwn(creates[1].options, 'images'), false)
+  goals.startLongTermGoalCreation()
+  await goals.createLongTermGoal('')
+  assert.equal(creates.length, 2)
+
+  await goals.sendLongTermGoalMessage('a', '', [png])
+  assert.equal(sends[0].length, 4)
+  assert.equal(sends[0][0], 'a')
+  assert.equal(sends[0][1], '')
+  assert.equal(typeof sends[0][2], 'string')
+  assert.ok(sends[0][2].length > 0)
+  assert.deepEqual(sends[0][3], [png])
+  await goals.sendLongTermGoalMessage('a', 'hello')
+  assert.equal(sends[1].length, 3)
+  assert.equal(sends[1][0], 'a')
+  assert.equal(sends[1][1], 'hello')
+  assert.equal(typeof sends[1][2], 'string')
+  assert.ok(sends[1][2].length > 0)
+  assert.notEqual(sends[1][2], sends[0][2])
+})

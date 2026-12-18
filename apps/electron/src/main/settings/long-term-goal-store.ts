@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
+import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../shared/reasoning-effort.js'
 import type {
   LongTermGoalActivityArtifact,
   LongTermGoalActivityEvent,
@@ -239,6 +240,8 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     computerUseEnabled: record.computerUseEnabled === true,
     completionPolicy: record.completionPolicy === 'until_verified' ? 'until_verified' : 'continuous',
     successCriteria: normalizeString(record.successCriteria) || undefined,
+    reasoningEffort: normalizeReasoningEffortLevel(record.reasoningEffort),
+    temperature: normalizeTemperatureSetting(record.temperature),
     lastEvidence: normalizeStringArray(record.lastEvidence).slice(0, 8),
     stalledRuns: Math.floor(normalizeNumber(record.stalledRuns, 0, 0, 1000)),
     consecutiveFailures: Math.floor(normalizeNumber(record.consecutiveFailures, 0, 0, 1000)),
@@ -450,12 +453,18 @@ function normalizeConversationTurn (value: unknown): LongTermGoalConversationTur
   const id = normalizeString(record.id)
   const goalId = normalizeString(record.goalId)
   const content = normalizeString(record.content)
-  if (!id || !goalId || !content) return null
+  const images = Array.isArray(record.images)
+    ? record.images
+        .filter((item): item is string => typeof item === 'string' && /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(item))
+        .slice(0, 4)
+    : []
+  if (!id || !goalId || (!content && images.length === 0)) return null
   return {
     id,
     goalId,
     role: record.role === 'assistant' ? 'assistant' : 'user',
     content,
+    ...(images.length ? { images } : {}),
     thinking: normalizeString(record.thinking) || undefined,
     toolRuns: Array.isArray(record.toolRuns)
       ? record.toolRuns.map(normalizeRunToolRun).filter((item): item is LongTermGoalRunToolRun => Boolean(item))

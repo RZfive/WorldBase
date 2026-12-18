@@ -10,7 +10,7 @@ import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import { computerUsePermissions } from './renderer/utils/computer-use-permissions'
 import ChatPanel from './renderer/components/chat/ChatPanel.vue'
-import type { OpenSettingsOptions } from './renderer/components/chat/panel/types'
+import type { OpenSettingsOptions, PluginAuthoringRequest } from './renderer/components/chat/panel/types'
 import Launchpad from './renderer/components/launchpad/Launchpad.vue'
 import AISettings from './renderer/components/settings/AISettings.vue'
 import PluginWorkbench from './renderer/plugins/PluginWorkbench.vue'
@@ -466,6 +466,7 @@ let schedulerReportRequestedCleanup: (() => void) | null = null
 let onlineGroupOpenRequestedCleanup: (() => void) | null = null
 const onlineGroupOpenRequest = ref<{ groupId: string } | null>(null)
 const agentOpenRequest = ref<string | null>(null)
+const pluginAuthoringRequest = ref<PluginAuthoringRequest | null>(null)
 let pageAutomationRequestCleanup: (() => void) | null = null
 /** Bumped on every AI-originated workspace tab request; consumed by the chat shell once. */
 let workspaceTabRequestSeq = 0
@@ -1872,6 +1873,16 @@ function startAgentChat (agentId: string) {
   agentOpenRequest.value = agentId
 }
 
+/** Settings → Plugins "author with AI": jump back to chat with a fresh request object. */
+function handleAuthorPlugin (request: PluginAuthoringRequest) {
+  openChat()
+  pluginAuthoringRequest.value = { id: request.id ?? null, name: request.name ?? null }
+}
+
+function handlePluginAuthoringRequestConsumed () {
+  pluginAuthoringRequest.value = null
+}
+
 function openStudio () {
   appChatPresentation.value = 'full'
   currentView.value = 'studio'
@@ -2879,6 +2890,7 @@ onUnmounted(() => {
                   :workspace-draft-request="workspaceDraftRequest"
                   :online-group-open-request="onlineGroupOpenRequest"
                   :agent-open-request="agentOpenRequest"
+                  :plugin-authoring-request="pluginAuthoringRequest"
                   :visible="chatShellMode !== 'hidden'"
                   @contextConsumed="chatProjectContext = null"
                   @current-conversation-change="chatCurrentConversationId = $event"
@@ -2889,6 +2901,7 @@ onUnmounted(() => {
                   @workspace-draft-request-consumed="workspaceDraftRequest = null"
                   @online-group-open-request-consumed="onlineGroupOpenRequest = null"
                   @agent-open-request-consumed="agentOpenRequest = null"
+                  @plugin-authoring-request-consumed="handlePluginAuthoringRequestConsumed"
                   @page-surface-change="workspacePageSurface = $event"
                   @terminal-surface-change="workspaceTerminalSurface = $event"
                   @open-web-link="openWebLinkInApp"
@@ -2930,6 +2943,7 @@ onUnmounted(() => {
             @provider-template-consumed="settingsProviderTemplate = null"
             @create-agent-consumed="settingsCreateAgent = false"
             @start-chat="startAgentChat"
+            @author-plugin="handleAuthorPlugin"
             @open-web-link="openWebLinkInApp"
           />
 

@@ -24,6 +24,12 @@ import {
   WEB_QUOTE_TAG_PATTERN
 } from './web-quote-state'
 import {
+  buildPluginTasksPrompt,
+  extractPluginTaskRefs,
+  PLUGIN_TASK_TAG_PATTERN,
+  removePluginTask
+} from './plugin-task-state'
+import {
   appendFinalContentBlock,
   createAttachmentBlock,
   createContentBlock,
@@ -185,6 +191,7 @@ export function buildSelectionQuotesPrompt (quoteIds: string[]): string {
 export function releaseDraftQuotes (draft: string): void {
   for (const [, id] of draft.matchAll(SELECTION_QUOTE_TAG_PATTERN)) removeSelectionQuote(id)
   for (const [, id] of draft.matchAll(WEB_QUOTE_TAG_PATTERN)) removeWebQuote(id)
+  for (const [, id] of draft.matchAll(PLUGIN_TASK_TAG_PATTERN)) removePluginTask(id)
 }
 
 export function createChatMessageSender (options: ChatMessageSenderOptions) {
@@ -374,6 +381,7 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
         .replace(CODE_TAG_PATTERN, '')
         .replace(SELECTION_QUOTE_TAG_PATTERN, '')
         .replace(WEB_QUOTE_TAG_PATTERN, '')
+        .replace(PLUGIN_TASK_TAG_PATTERN, '')
         .trim()
 
       const attachments = boundedAttachments(pendingFiles.value, t('chatUi.attachmentExcerpt'))
@@ -388,7 +396,8 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
       const codeExtract = extractCodeTagRefs(docfileExtract.normalizedText, CODE_TAG_PATTERN)
       const quoteExtract = extractSelectionQuoteRefs(codeExtract.normalizedText, SELECTION_QUOTE_TAG_PATTERN)
       const webQuoteExtract = extractWebQuoteRefs(quoteExtract.normalizedText, WEB_QUOTE_TAG_PATTERN)
-      const normalizedText = webQuoteExtract.normalizedText
+      const pluginExtract = extractPluginTaskRefs(webQuoteExtract.normalizedText, PLUGIN_TASK_TAG_PATTERN)
+      const normalizedText = pluginExtract.normalizedText
 
       let docSelectionsPrompt = ''
       if (referencedDocumentRegionIds.length > 0 && window.electronAPI?.buildDocumentSelectionsPrompt) {
@@ -406,8 +415,9 @@ export function createChatMessageSender (options: ChatMessageSenderOptions) {
 
       const quotesPrompt = buildSelectionQuotesPrompt(quoteExtract.quoteIds)
       const webQuotesPrompt = buildWebQuotesPrompt(webQuoteExtract.quoteIds)
+      const pluginPrompt = buildPluginTasksPrompt(pluginExtract.pluginIds)
 
-      const combinedText = [quotesPrompt, webQuotesPrompt, normalizedText, filePrompt, docSelectionsPrompt, docfileContextPrompt].filter(Boolean).join('\n\n')
+      const combinedText = [quotesPrompt, webQuotesPrompt, pluginPrompt, normalizedText, filePrompt, docSelectionsPrompt, docfileContextPrompt].filter(Boolean).join('\n\n')
 
       if (normalizedText) {
         userBlocks.push(createContentBlock(normalizedText))

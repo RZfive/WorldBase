@@ -3,7 +3,7 @@ import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { usePageInteraction } from '../../ui/page-interaction'
 import {
   ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder,
-  Monitor, MonitorCheck, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
+  Monitor, MonitorCheck, Package, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
 } from '@lucide/vue'
 import Popover from '../../ui/popover/Popover.vue'
 import PopoverContent from '../../ui/popover/PopoverContent.vue'
@@ -25,6 +25,7 @@ import SteeringQueue from './SteeringQueue.vue'
 import { acknowledgeSteering, beginSteering, dismissSteering, steeringItems, type SteeringEntry } from '../panel/steering-queue'
 import { removeSelectionQuote, SELECTION_QUOTE_TAG_PATTERN } from '../panel/selection-quote-state'
 import { removeWebQuote, WEB_QUOTE_TAG_PATTERN } from '../panel/web-quote-state'
+import { PLUGIN_TASK_TAG_PATTERN, removePluginTask } from '../panel/plugin-task-state'
 import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, PendingAttachment } from '../panel/types'
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import type { GalleryImage } from '../types'
@@ -56,6 +57,12 @@ interface SelectionQuoteChip {
 }
 
 interface WebQuoteChip {
+  id: string
+  label: string
+  raw: string
+}
+
+interface PluginTaskChip {
   id: string
   label: string
   raw: string
@@ -412,6 +419,23 @@ const webQuoteTags = computed<WebQuoteChip[]>(() => {
 
   return tags
 })
+const pluginTags = computed<PluginTaskChip[]>(() => {
+  const seenIds = new Set<string>()
+  const tags: PluginTaskChip[] = []
+
+  for (const match of props.modelValue.matchAll(PLUGIN_TASK_TAG_PATTERN)) {
+    const pluginId = match[1]
+    if (!pluginId || seenIds.has(pluginId)) continue
+    seenIds.add(pluginId)
+    tags.push({
+      id: pluginId,
+      label: match[2]?.trim() || t('chatUi.pluginTaskFallback'),
+      raw: match[0]
+    })
+  }
+
+  return tags
+})
 // A prefilled project is context. Its separator must not hide the placeholder
 // or enable sending an otherwise empty message.
 const draftWithoutProjects = computed(() => {
@@ -424,6 +448,7 @@ const plainDraftText = computed(() => {
     .replace(CODE_TAG_PATTERN, '')
     .replace(SELECTION_QUOTE_TAG_PATTERN, '')
     .replace(WEB_QUOTE_TAG_PATTERN, '')
+    .replace(PLUGIN_TASK_TAG_PATTERN, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
     .replace(/[ \t]{2,}/g, ' ')
@@ -435,6 +460,24 @@ const hasDraftContent = computed(() => {
 const showMessageHint = computed(() => !isGroupChat.value && !props.isLoading &&
   !plainDraftText.value && canCompose.value)
 watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
+let lastPluginTagIds = new Set<string>()
+let lastPluginTagOwner = props.conversationId ?? null
+// Keep the pending plugin-task store in step with the draft when the tag is
+// deleted by editing the textarea directly. Switching conversations resets the
+// baseline instead of pruning, because other drafts keep their own tags.
+watch(() => props.modelValue, () => {
+  const owner = props.conversationId ?? null
+  const currentIds = new Set(pluginTags.value.map(tag => tag.id))
+  if (owner !== lastPluginTagOwner) {
+    lastPluginTagOwner = owner
+    lastPluginTagIds = currentIds
+    return
+  }
+  for (const id of lastPluginTagIds) {
+    if (!currentIds.has(id)) removePluginTask(id)
+  }
+  lastPluginTagIds = currentIds
+}, { immediate: true })
 const canSubmit = computed(() => canCompose.value && !isInjecting.value && (canInject.value
   ? Boolean(plainDraftText.value.trim())
   : hasDraftContent.value))
@@ -593,7 +636,8 @@ function buildDraftValue (tags: DocumentTagChip[], text: string): string {
   const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
   const quoteSegment = quoteTags.value.map(tag => tag.raw).join(' ')
   const webSegment = webQuoteTags.value.map(tag => tag.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   if (tagSegment && text) return `${tagSegment}\n${text}`
   return tagSegment || text
 }
@@ -604,7 +648,8 @@ function buildTaggedDraftValue (text: string): string {
   const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
   const quoteSegment = quoteTags.value.map(tag => tag.raw).join(' ')
   const webSegment = webQuoteTags.value.map(tag => tag.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   if (tagSegment && text) return `${tagSegment}\n${text}`
   return tagSegment || text
 }
@@ -663,7 +708,8 @@ function removeProjectTag (projectId: string) {
   const codeSegment = codeTags.value.map(t => t.raw).join(' ')
   const quoteSegment = quoteTags.value.map(t => t.raw).join(' ')
   const webSegment = webQuoteTags.value.map(t => t.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(t => t.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   const text = plainDraftText.value
   if (tagSegment && text) { emit('update:modelValue', `${tagSegment}\n${text}`); return }
   emit('update:modelValue', tagSegment || text)
@@ -688,7 +734,8 @@ function removeCodeTag (id: string) {
   const codeSegment = codeTags.value.filter(tag => tag.id !== id).map(tag => tag.raw).join(' ')
   const quoteSegment = quoteTags.value.map(tag => tag.raw).join(' ')
   const webSegment = webQuoteTags.value.map(tag => tag.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   const text = plainDraftText.value
   if (tagSegment && text) { emit('update:modelValue', `${tagSegment}\n${text}`); return }
   emit('update:modelValue', tagSegment || text)
@@ -700,7 +747,8 @@ function removeQuoteTag (id: string) {
   const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
   const quoteSegment = quoteTags.value.filter(tag => tag.id !== id).map(tag => tag.raw).join(' ')
   const webSegment = webQuoteTags.value.map(tag => tag.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   const text = plainDraftText.value
   if (tagSegment && text) { emit('update:modelValue', `${tagSegment}\n${text}`); return }
   emit('update:modelValue', tagSegment || text)
@@ -713,11 +761,26 @@ function removeWebQuoteTag (id: string) {
   const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
   const quoteSegment = quoteTags.value.map(tag => tag.raw).join(' ')
   const webSegment = webQuoteTags.value.filter(tag => tag.id !== id).map(tag => tag.raw).join(' ')
-  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment].filter(Boolean).join(' ')
+  const pluginSegment = pluginTags.value.map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
   const text = plainDraftText.value
   if (tagSegment && text) { emit('update:modelValue', `${tagSegment}\n${text}`); return }
   emit('update:modelValue', tagSegment || text)
   removeWebQuote(id)
+}
+
+function removePluginTaskTag (id: string) {
+  const projectSegment = projectTags.value.map(tag => tag.raw).join(' ')
+  const docSegment = documentTags.value.map(tag => tag.raw).join(' ')
+  const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
+  const quoteSegment = quoteTags.value.map(tag => tag.raw).join(' ')
+  const webSegment = webQuoteTags.value.map(tag => tag.raw).join(' ')
+  const pluginSegment = pluginTags.value.filter(tag => tag.id !== id).map(tag => tag.raw).join(' ')
+  const tagSegment = [projectSegment, docSegment, codeSegment, quoteSegment, webSegment, pluginSegment].filter(Boolean).join(' ')
+  const text = plainDraftText.value
+  if (tagSegment && text) { emit('update:modelValue', `${tagSegment}\n${text}`); return }
+  emit('update:modelValue', tagSegment || text)
+  removePluginTask(id)
 }
 
 function handleKeydown (e: KeyboardEvent) {
@@ -764,6 +827,11 @@ function handleKeydown (e: KeyboardEvent) {
     if (webQuoteTags.value.length > 0) {
       e.preventDefault()
       removeWebQuoteTag(webQuoteTags.value[webQuoteTags.value.length - 1].id)
+      return
+    }
+    if (pluginTags.value.length > 0) {
+      e.preventDefault()
+      removePluginTaskTag(pluginTags.value[pluginTags.value.length - 1].id)
       return
     }
     if (projectTags.value.length > 0) {
@@ -1129,7 +1197,7 @@ onUnmounted(() => {
           <UiButton variant="ghost" size="icon-sm" class="image-remove" type="button" @click.stop="emit('removeImage', idx)">×</UiButton>
         </div>
       </div>
-      <div v-if="documentTags.length || codeTags.length || quoteTags.length || webQuoteTags.length" class="composer-quotes">
+      <div v-if="documentTags.length || codeTags.length || quoteTags.length || webQuoteTags.length || pluginTags.length" class="composer-quotes">
         <div v-for="tag in documentTags" :key="'documentTags-' + tag.regionId" class="document-tag-chip">
           <span class="document-tag-chip-prefix"><FileText v-if="tag.whole" /><Quote v-else />{{ t(tag.whole ? 'chatUi.docQuoteWhole' : 'chatUi.docQuoteSelection') }}</span>
           <span class="document-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
@@ -1149,6 +1217,11 @@ onUnmounted(() => {
           <span class="quote-tag-chip-prefix"><UiIcon name="globe" /></span>
           <span class="quote-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
           <UiButton variant="ghost" size="icon-xs" class="quote-tag-chip-remove" @click="removeWebQuoteTag(tag.id)" :aria-label="t('chatUi.removeWebQuote')" :title="t('chatUi.removeWebQuote')"><X /></UiButton>
+        </div>
+        <div v-for="tag in pluginTags" :key="'pluginTags-' + tag.id" class="quote-tag-chip plugin-tag-chip">
+          <span class="quote-tag-chip-prefix"><Package class="size-3.5" aria-hidden="true" /></span>
+          <span class="quote-tag-chip-label" :title="tag.label">{{ tag.label }}</span>
+          <UiButton variant="ghost" size="icon-xs" class="quote-tag-chip-remove" @click="removePluginTaskTag(tag.id)" :aria-label="t('chatUi.removePluginTask')" :title="t('chatUi.removePluginTask')"><X /></UiButton>
         </div>
       </div>
       <div v-if="replyPreview" class="composer-reply-preview">

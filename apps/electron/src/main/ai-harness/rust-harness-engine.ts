@@ -412,6 +412,8 @@ export class RustHarnessEngine implements AIHarness {
         planModeActive,
         budgetLimit: this.budgetLimit,
         computerUseEnabled: options?.computerUseEnabled === true,
+        crossConversationRecall: options?.crossConversationRecall === true,
+        allowedProjectIds: options?.allowedProjectIds,
         autoApprovePermissions: options?.autoApprovePermissions === true
       }
       // MCP/tool discovery above can await for a while. Re-check immediately
