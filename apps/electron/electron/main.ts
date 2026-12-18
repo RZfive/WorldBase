@@ -8,6 +8,7 @@ import { mainState } from './main-process/state.js'
 import { initializeServices, warmDesktopServices } from './main-process/services.js'
 import { setupIPC } from './main-process/ipc.js'
 import { startSelectedRustHarness } from './main-process/ai/selected-execution-engine.js'
+import { botAskUserBroker } from '../src/main/long-term-goals/bot-ask-user-broker.js'
 import { focusMainWindow } from '../src/main/notifications.js'
 import { setMainLocale } from '../src/main/i18n/main-i18n.js'
 import { createWindow, getProjectsDir, setupEmbeddedAppCorsWorkaround } from './main-process/windows.js'
@@ -283,6 +284,9 @@ app.on('before-quit', (event) => {
   void (async () => {
     try {
       // Abort browser and CLI work before disposing their backing services.
+      mainState.botTriggerService?.dispose()
+      mainState.botHandoffService?.dispose()
+      botAskUserBroker.cancelAll()
       mainState.scheduledTaskService?.dispose()
       mainState.terminalManager?.disposeAll()
       if (mainState.mcpService) {

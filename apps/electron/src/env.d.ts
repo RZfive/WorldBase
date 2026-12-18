@@ -147,6 +147,11 @@ type LongTermGoalStreamEvent = import('./shared/long-term-goal-types.js').LongTe
 type BotWorkspaceInfo = import('./shared/bot-workspace.js').BotWorkspaceInfo
 type BotWorkspaceImportResult = import('./shared/bot-workspace.js').BotWorkspaceImportResult
 type BotWorkspaceOpenResult = import('./shared/bot-workspace.js').BotWorkspaceOpenResult
+type BotHandoffRecord = import('./shared/bot-handoff-types.js').BotHandoffRecord
+type BotTriggerInput = import('./shared/bot-trigger-types.js').BotTriggerInput
+type BotTriggerSnapshot = import('./shared/bot-trigger-types.js').BotTriggerSnapshot
+type BotAskUserAnswer = import('./shared/bot-ask-user-types.js').BotAskUserAnswer
+type BotAskUserPendingRequest = import('./shared/bot-ask-user-types.js').BotAskUserPendingRequest
 type DailySuggestionPreferences = import('./shared/daily-suggestion-types.js').DailySuggestionPreferences
 type DailySuggestionSnapshot = import('./shared/daily-suggestion-types.js').DailySuggestionSnapshot
 
@@ -1689,6 +1694,18 @@ interface ElectronAPI {
   getBotWorkspaceInfo: (goalId: string) => Promise<BotWorkspaceInfo>
   pickBotWorkspaceFiles: (goalId: string) => Promise<BotWorkspaceImportResult>
   openBotWorkspaceFolder: (goalId: string) => Promise<BotWorkspaceOpenResult>
+  listBotTriggers: (goalId: string) => Promise<BotTriggerSnapshot>
+  saveBotTrigger: (goalId: string, input: BotTriggerInput) => Promise<BotTriggerSnapshot>
+  deleteBotTrigger: (goalId: string, triggerId: string) => Promise<BotTriggerSnapshot>
+  onBotTriggersChanged: (callback: (snapshot: BotTriggerSnapshot) => void) => () => void
+  resolveBotCapabilityRequest: (goalId: string, requestId: string, decision: 'approve' | 'reject') => Promise<LongTermGoalSnapshot>
+  listBotHandoffs: (goalId?: string) => Promise<BotHandoffRecord[]>
+  onBotHandoffsChanged: (callback: (records: BotHandoffRecord[]) => void) => () => void
+  pickBotExtraFolder: () => Promise<string | null>
+  listBotAskUserRequests: () => Promise<BotAskUserPendingRequest[]>
+  answerBotAskUserRequest: (requestId: string, answers: BotAskUserAnswer[]) => Promise<{ ok: boolean; error?: string }>
+  onBotAskUserRequest: (callback: (request: BotAskUserPendingRequest) => void) => () => void
+  onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => () => void
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>

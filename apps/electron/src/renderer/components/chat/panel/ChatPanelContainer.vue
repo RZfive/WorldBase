@@ -139,7 +139,6 @@ const {
   activeSkillIds,
   activeTodoItems,
   addSelectionQuoteToInput,
-  agentSelectorValue,
   agentSidebarItems,
   availableChannelBindings,
   availableAgents,
@@ -174,7 +173,6 @@ const {
   groupSidebarItems,
   longTermGoalSidebarItems,
   longTermGoalSnapshot,
-  handleAgentSelectionChange,
   handleAuthModeChange: updateAuthMode,
   handleChannelBindingSelectionChange,
   handleProviderModelSelectionChange,
@@ -190,7 +188,6 @@ const {
   messages,
   navigationVersion,
   newConversation,
-  nonDefaultAgents,
   openAgentWorkspaceConversation,
   openGroupWorkspaceConversation,
   pauseLongTermGoal,
@@ -594,7 +591,7 @@ async function deleteCurrentOnlineGroup (): Promise<void> {
   if (currentConversationId.value === conversationId && activeOnlineGroupId.value === groupId) newConversation()
 }
 
-provideSubagentWorkspace(() => {
+const subagentWorkspace = provideSubagentWorkspace(() => {
   if (!workspaceAvailable.value) return []
   const sources: SubagentSource[] = []
   if (currentConversationId.value) {
@@ -617,6 +614,12 @@ provideSubagentWorkspace(() => {
   inputText.value = appendSubagentDraft(inputText.value, action, text)
   void nextTick(focusComposer)
 }, () => workspaceVisible.value)
+
+function openSubagentsInWorkspace (taskId?: string, keyboard = false): void {
+  if (!workspaceAvailable.value) return
+  subagentWorkspace.focusTask(taskId, keyboard)
+  void openWorkspaceTab('subagents')
+}
 
 function handleAddSelectionToContext (text: string): void {
   addSelectionQuoteToInput(text)
@@ -2595,7 +2598,6 @@ watch(
         :inert="!conversationReady"
         :workspace-visible="workspaceVisible"
         @toggle-workspace="toggleWorkspace"
-        @open-subagents="openWorkspaceTab('subagents')"
         :context-label="currentContextLabel"
         :context-detail="currentContextDetail"
         :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human' && !(activeOnlineGroup?.hosted && member.peerId === activeOnlineGroup?.ownerPeerId)).length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"
@@ -2617,9 +2619,6 @@ watch(
         :group-members-collapsed="groupMembersCollapsed || workspaceVisible"
         :group-members-hovered="groupMembersHovered"
         :group-settings-open="groupSettingsDrawerOpen"
-        :show-agent-selector="!currentConversationId"
-        :available-agents="nonDefaultAgents"
-        :selected-agent-id="agentSelectorValue"
         :coding-status="currentCodingStatus"
         :coding-diff-file-count="currentCodingDiff?.files.length || 0"
         :coding-loading="isLoading"
@@ -2627,7 +2626,6 @@ watch(
         @select-provider-model="handleProviderModelSelectionChange"
         @update:reasoning-strength="handleReasoningStrengthChange"
         @update:temperature="handleTemperatureChange"
-        @update:selected-agent-id="handleAgentSelectionChange"
         @open-coding-diff="openCodingDiff"
         @cancel-coding="stopCurrentStream"
         @retry-coding="retryLastUserMessage"
@@ -2735,6 +2733,8 @@ watch(
             @open-quick-ask="handleOpenQuickAsk"
             @remove-message-annotation="removeMessageAnnotation"
             @open-annotation-thread="handleOpenAnnotationThread"
+            @open-subagent="openSubagentsInWorkspace"
+            @open-subagents="keyboard => openSubagentsInWorkspace(undefined, keyboard)"
           >
             <template v-if="showEmptyStateSuggestions" #empty>
               <EmptyStateSuggestions

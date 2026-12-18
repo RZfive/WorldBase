@@ -120,7 +120,10 @@ export function provideSubagentWorkspace (
   const summary = computed(() => taskSummary(items.value))
   // Only show a separate header shortcut when the tab is out of sight.
   const tabInView = ref(false)
-  const keyboardOpen = ref(false)
+  const focusRequest = ref<{ taskId?: string; keyboard: boolean; nonce: number } | null>(null)
+  function focusTask (taskId?: string, keyboard = false) {
+    focusRequest.value = { taskId, keyboard, nonce: (focusRequest.value?.nonce ?? 0) + 1 }
+  }
   const entryVisible = computed(() => visible() && (tabInView.value || workspaceStore.tabs.value.some(tab =>
     tab.id === workspaceStore.activeTabId.value && tab.kind === 'subagents')))
 
@@ -137,7 +140,7 @@ export function provideSubagentWorkspace (
   function draft (owner: string, action: DraftAction, text: string) {
     if (sources().some(source => source.id === owner)) placeDraft(owner, action, text)
   }
-  const workspace = { items, summary, tabInView, entryVisible, keyboardOpen, draft }
+  const workspace = { items, summary, tabInView, entryVisible, focusRequest, focusTask, draft }
   provide(subagentWorkspaceKey, workspace)
   return workspace
 }

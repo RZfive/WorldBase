@@ -9,6 +9,8 @@ export interface BotCheck {
   needsUserInput: boolean
   blockers: string[]
   userQuestions: unknown[]
+  /** False when host-run structured acceptance checks did not all pass. */
+  acceptancePassed?: boolean
 }
 
 /** Only an observed, successful call can support a claim of completion. A
@@ -25,7 +27,8 @@ export function assessBotProgress (goal: LongTermGoalDefinition, report: Schedul
     } else successful.add(step.toolName)
   }
   const verified = check.evidence.length > 0 && successful.has(check.verificationTool)
-  const canFinish = goal.completionPolicy === 'until_verified' && check.goalReached && verified && !denied &&
+  const acceptancePassed = check.acceptancePassed !== false
+  const canFinish = goal.completionPolicy === 'until_verified' && check.goalReached && verified && acceptancePassed && !denied &&
     check.nextPlan.length === 0 && !check.needsUserInput && !check.blockers.length && !check.userQuestions.length
   // An unchanged result is legitimate for a monitor if it actually re-checked
   // the source. A finite project needs new evidence or a new strategy.

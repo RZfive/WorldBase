@@ -833,7 +833,7 @@ test('late parents restore task order and review takes precedence without making
   assert.deepEqual(orderedSubagents(run.subagents).map(task => task.status), ['handoff', 'handoff', 'cancelled', 'queued'])
 })
 
-test('child updates stay out of chat from the first call and remain available in workspace history', async context => {
+test('delegation cards stay in chat while child transcripts remain in the workspace', async context => {
   const fixture = createStreamFixture(context, '')
   const stream = await fixture.send()
   const message = fixture.messages.value[1]
@@ -843,14 +843,17 @@ test('child updates stay out of chat from the first call and remain available in
   }])))
   assert.deepEqual(children.value, [])
   for (const callId of ['a', 'b']) stream.emit({ type: 'tool_start', name: 'spawn_subagents', callId })
-  assert.deepEqual(segments.value, [])
+  assert.equal(segments.value.length, 2)
+  assert.ok(segments.value.every(segment => segment.type === 'single' && segment.block.kind === 'tool' &&
+    segment.block.toolRun.name === 'spawn_subagents'))
   stream.emit(childFrame('b', 'child2', 3, 'queued'))
   stream.emit(childFrame('a', 'child1', 4, 'running', { tool: 'read_file', toolCount: 1 }))
   stream.emit(childFrame('a', 'child1', 5, 'running', { instruction: 'Amend the plan', toolCount: 1 }))
   stream.emit(childFrame('a', 'child1', 5, 'reviewing'))
   stream.emit(childFrame('a', 'child1', 2, 'queued'))
   stream.emit(childFrame('missing', 'child3', 6, 'running'))
-  assert.deepEqual(segments.value, [])
+  assert.equal(segments.value.length, 2)
+  assert.ok(segments.value.every(segment => segment.block.kind === 'tool'))
   assert.equal(taskSummary(children.value).active, 2)
   assert.ok(children.value.every(child => child.sessionId === fixture.activeStreamSessionIds.get('conversation')))
   const first = message.blocks[0].toolRun.subagents
@@ -873,7 +876,8 @@ test('child updates stay out of chat from the first call and remain available in
   assert.equal(saved.content, 'Final synthesis')
   assert.equal(taskSummary(children.value).active, 0)
   assert.equal(taskSummary(children.value).count.failed, 1)
-  assert.deepEqual(segments.value.map(segment => segment.block.kind), ['content'])
+  assert.deepEqual(segments.value.map(segment => segment.block.kind), ['tool', 'tool', 'content'])
+  assert.equal(segments.value[2].block.content, 'Final synthesis')
 })
 
 test('stopping a branch settles only its active descendants, stopping the conversation settles the rest', async context => {

@@ -10,10 +10,12 @@ import { copyTextToClipboard } from '../../chat/export-utils'
 import { describeTool } from '../../chat/tool-labels'
 import MarkdownBody from '../../chat/blocks/MarkdownBody.vue'
 import type { ThreadState } from '../subagent-workspace'
-import SubagentIcon from './SubagentIcon.vue'
+import SubagentAvatar from '../../subagents/SubagentAvatar.vue'
+import type { SubagentIdentity } from '../../subagents/identity'
 
 const props = defineProps<{
   task: SubagentTask
+  identity: SubagentIdentity
   state: ThreadState
   now: number
   sessionId?: string
@@ -136,9 +138,14 @@ function retry () {
 <template>
   <article ref="root" class="agent-thread" :data-status="task.status">
     <header class="thread-heading">
-      <h3 class="task-title" tabindex="-1">{{ task.description }}</h3>
+      <div class="thread-identity">
+        <SubagentAvatar :identity="identity" :status="task.status" size="lg" />
+        <h3 class="task-title" tabindex="-1">
+          <span class="thread-agent-name">{{ identity.name }}</span>
+          <span class="thread-agent-desc">{{ task.description }}</span>
+        </h3>
+      </div>
       <div class="thread-status">
-        <SubagentIcon :status="task.status" />
         <span class="task-status" role="status">{{ statusText }}</span>
         <span class="task-duration">{{ elapsed }}</span>
       </div>
@@ -214,7 +221,10 @@ function retry () {
 @reference '../../../../tailwind.css';
 .agent-thread { @apply min-w-0; padding: 8px 20px 28px; overflow-wrap: anywhere; }
 .thread-heading { @apply mb-3; }
-.task-title { @apply m-0 font-semibold; font-size: 17px; color: var(--ui-ink); line-height: 1.45; outline: none; }
+.thread-identity { @apply flex min-w-0 items-start gap-2.5; }
+.task-title { @apply m-0 flex min-w-0 flex-col gap-0.5 font-semibold; outline: none; }
+.thread-agent-name { color: var(--ui-ink); font-size: 17px; line-height: 1.35; }
+.thread-agent-desc { color: var(--ui-muted); font-size: 13px; font-weight: 400; line-height: 1.5; }
 .thread-status { @apply mt-3 flex items-center gap-2 text-ui-caption; color: var(--ui-muted); }
 .task-duration { @apply ml-auto shrink-0; font-variant-numeric: tabular-nums; }
 :is([data-status=running], [data-status=reviewing], [data-status=handoff]) .task-status { color: var(--ui-accent-ink); }

@@ -41,6 +41,8 @@ import type { ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStud
 import type { ScheduledTaskDefinition } from '../../src/main/settings/scheduled-task-store.js'
 import type { UsageRecord, UsageSummary } from '../../src/main/settings/usage-store.js'
 import type { BotCreationOptions, LongTermGoalSaveInput, LongTermGoalStreamEvent } from '../../src/shared/long-term-goal-types.js'
+import type { BotTriggerInput } from '../../src/shared/bot-trigger-types.js'
+import { botAskUserBroker } from '../../src/main/long-term-goals/bot-ask-user-broker.js'
 import type { MCPServerConfig } from '../../src/main/settings/settings-store.js'
 import type { AppUpdateChannel, AppUpdateConfig, AppUpdateWebsiteKind } from '../../src/shared/app-update-types.js'
 import type { ActivePageAutomationContext, BrowserAutomationNetworkEntry, BrowserPageKeyDispatchRequest, BrowserPageKeyDispatchResult, BrowserPageScreenshotRequest, BrowserPageScreenshotResult, PageAutomationResponseEnvelope } from '../../src/shared/page-automation-types.js'
@@ -1184,6 +1186,8 @@ export function setupIPC (): void {
   const channelBindingStore = mainState.channelBindingStore!
   const scheduledTaskService = mainState.scheduledTaskService!
   const longTermGoalService = mainState.longTermGoalService!
+  const botTriggerService = mainState.botTriggerService
+  const botHandoffService = mainState.botHandoffService
   const documentStore = mainState.documentStore!
   // 文档文件监听：变化广播给所有应用窗口，由打开对应文档页的渲染层过滤。
   documentFileWatcher.onChange((change) => {
@@ -5273,6 +5277,64 @@ export function setupIPC (): void {
     } catch (cause) {
       return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
     }
+  })
+
+  ipcMain.handle('botWorkspace:pickExtraFolder', async (event: IpcMainInvokeEvent) => {
+    const senderWindow = getSenderWindow(event) || getMainWindow()
+    const dialogOptions: Electron.OpenDialogOptions = {
+      properties: ['openDirectory']
+    }
+    const picked = senderWindow
+      ? await dialog.showOpenDialog(senderWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    return picked.filePaths[0] || null
+  })
+
+  // --- Bot capability requests / triggers / handoffs / ask_user ---
+  ipcMain.handle('longTermGoals:resolveCapabilityRequest', async (_event: IpcMainInvokeEvent, goalId: unknown, requestId: unknown, decision: unknown) => {
+    const id = requireBotGoalId(goalId)
+    if (typeof requestId !== 'string' || !requestId.trim()) throw new Error('Invalid capability request id')
+    if (decision !== 'approve' && decision !== 'reject') throw new Error('Invalid capability request decision')
+    return longTermGoalService.resolveCapabilityRequest(id, requestId.trim(), decision)
+  })
+
+  ipcMain.handle('botTriggers:list', async (_event: IpcMainInvokeEvent, goalId?: unknown) => {
+    if (!botTriggerService) throw new Error('Bot trigger service is not initialized.')
+    const id = typeof goalId === 'string' && goalId.trim() ? goalId.trim() : undefined
+    return botTriggerService.getSnapshot(id)
+  })
+
+  ipcMain.handle('botTriggers:save', async (_event: IpcMainInvokeEvent, goalId: unknown, input: unknown) => {
+    if (!botTriggerService) throw new Error('Bot trigger service is not initialized.')
+    const id = requireBotGoalId(goalId)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Trigger input is required')
+    botTriggerService.save({ ...(input as BotTriggerInput), goalId: id })
+    return botTriggerService.getSnapshot(id)
+  })
+
+  ipcMain.handle('botTriggers:delete', async (_event: IpcMainInvokeEvent, goalId: unknown, triggerId: unknown) => {
+    if (!botTriggerService) throw new Error('Bot trigger service is not initialized.')
+    const id = requireBotGoalId(goalId)
+    const trigger = typeof triggerId === 'string' ? triggerId.trim() : ''
+    if (!trigger) throw new Error('Trigger id is required')
+    botTriggerService.remove(trigger, id)
+    return botTriggerService.getSnapshot(id)
+  })
+
+  ipcMain.handle('botHandoffs:list', async (_event: IpcMainInvokeEvent, goalId?: unknown) => {
+    if (!botHandoffService) return []
+    const id = typeof goalId === 'string' && goalId.trim() ? goalId.trim() : undefined
+    return id ? botHandoffService.listForGoal(id, 100) : botHandoffService.listAll()
+  })
+
+  ipcMain.handle('botAskUser:list', async () => {
+    return botAskUserBroker.list()
+  })
+
+  ipcMain.handle('botAskUser:answer', async (_event: IpcMainInvokeEvent, requestId: unknown, answers: unknown) => {
+    if (typeof requestId !== 'string' || !requestId.trim()) return { ok: false, error: 'Invalid ask_user request id' }
+    return botAskUserBroker.answer(requestId.trim(), answers)
   })
 
   // --- Open project in standalone window ---

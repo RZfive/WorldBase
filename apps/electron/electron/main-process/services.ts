@@ -35,6 +35,12 @@ import { isBotTask, ScheduledTaskService } from '../../src/main/scheduler/schedu
 import { createBotCapabilities } from '../../src/main/long-term-goals/bot-capabilities.js'
 import { botWorkspaceId, isBotWorkspaceId } from '../../src/shared/bot-workspace.js'
 import { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
+import { BotTriggerStore } from '../../src/main/long-term-goals/bot-trigger-store.js'
+import { BotTriggerService } from '../../src/main/long-term-goals/bot-triggers.js'
+import { BotHandoffStore } from '../../src/main/long-term-goals/bot-handoff-store.js'
+import { BotHandoffService } from '../../src/main/long-term-goals/bot-handoffs.js'
+import { botAskUserBroker } from '../../src/main/long-term-goals/bot-ask-user-broker.js'
+import type { BotAskUserPendingRequest } from '../../src/shared/bot-ask-user-types.js'
 import { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-store.js'
 import { DailySuggestionService, type SuggestionProjectContext } from '../../src/main/suggestions/daily-suggestion-service.js'
 import { localAgentCatalogEntry } from '../../src/main/local-agents/catalog.js'
@@ -1028,10 +1034,25 @@ async function handleRustHostRequest (request: RustHostRequest): Promise<JsonRpc
   }
 
   if (request.requestKind === 'ask_user') {
-    const win = getActiveAiRequestWindow()
-    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw new Error('No active Electron window for ask_user')
     const questions = normalizeRustAskUserQuestions(request.payload, request.requestId)
     if (questions.length === 0) throw new Error('Rust ask_user request has no valid questions')
+    if (isBotWorkspaceId(request.conversationId)) {
+      const goalId = request.conversationId.slice('bot:'.length)
+      const answers = await botAskUserBroker.ask({
+        requestId: request.requestId,
+        goalId,
+        questions: questions.map(question => ({
+          id: question.id,
+          question: question.question,
+          options: [...question.options]
+        })),
+        signal: request.signal
+      })
+      if (!answers) return null
+      return normalizeRustAskUserResponse(answers, questions)
+    }
+    const win = getActiveAiRequestWindow()
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw new Error('No active Electron window for ask_user')
     return await new Promise<JsonRpcResult>((resolve) => {
       let settled = false
       const finish = (value: JsonRpcResult) => {
@@ -1833,6 +1854,7 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     getNotificationPreference: () => mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete ?? true,
     resolveTaskPrompt: (task) => mainState.longTermGoalService?.resolveScheduledTaskPrompt(task),
     resolveTaskOptions: (task, signal) => mainState.longTermGoalService?.resolveScheduledTaskOptions(task, signal),
+    prepareTask: task => mainState.longTermGoalService?.prepareScheduledTask(task),
     resolveTaskGroup: task => mainState.longTermGoalService?.listGoals()
       .find(goal => goal.scheduleTaskId === task.id || goal.reviewScheduleTaskId === task.id)?.id,
     resolveBotForNotification: goalId => mainState.longTermGoalService?.getGoal(goalId),
@@ -1859,13 +1881,68 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
   mainState.scheduledTaskService.retireNodeLoop()
   mainState.scheduledTaskService.start()
 
+  mainState.botTriggerService = new BotTriggerService({
+    store: new BotTriggerStore(path.join(userDataPath, 'bot-triggers.json')),
+    userDataPath,
+    listGoals: () => mainState.longTermGoalService?.listGoals() || [],
+    canWake: goalId => mainState.longTermGoalService?.canWakeGoal(goalId) ?? false,
+    onWake: goalId => {
+      queueMicrotask(() => {
+        mainState.longTermGoalService?.wakeGoalNow(goalId)
+      })
+    },
+    onChanged: snapshot => {
+      broadcastToAppWindows('botTriggers:changed', snapshot)
+    }
+  })
+  mainState.botHandoffService = new BotHandoffService({
+    store: new BotHandoffStore(path.join(userDataPath, 'bot-handoffs.json')),
+    listGoals: () => mainState.longTermGoalService?.listGoals() || [],
+    canWake: goalId => mainState.longTermGoalService?.canWakeGoal(goalId) ?? false,
+    onWake: goalId => {
+      queueMicrotask(() => {
+        mainState.longTermGoalService?.wakeGoalNow(goalId)
+      })
+    },
+    onChanged: records => {
+      broadcastToAppWindows('botHandoffs:changed', records)
+    }
+  })
+
+  botAskUserBroker.setHandlers({
+    resolveGoalTitle: goalId => mainState.longTermGoalService?.getGoal(goalId)?.title,
+    onRequest: (pending: BotAskUserPendingRequest) => {
+      broadcastToAppWindows('botAskUser:request', pending)
+      try {
+        const mainWindow = mainState.mainWindow
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused() &&
+          mainState.settingsStore?.getAIExecutionPreferences().notifyOnTaskComplete !== false) {
+          showAppNotification(
+            t('mainDialog.botWaitingNotificationTitle', { title: pending.goalTitle }),
+            pending.questions[0]?.question || '',
+            () => focusMainWindow(mainWindow)
+          )
+        }
+      } catch (error) {
+        console.warn('[bot] Could not display ask_user notification:', error)
+      }
+    },
+    onCancelled: payload => {
+      broadcastToAppWindows('botAskUser:cancelled', payload)
+    },
+    onChanged: () => {
+      broadcastToAppWindows('botAskUser:changed', botAskUserBroker.list())
+    }
+  })
+
   mainState.longTermGoalService = new LongTermGoalService({
     store: mainState.longTermGoalStore,
     userDataPath,
     buildBotCapabilities: createBotCapabilities({
       registry: mainState.localAgentRegistry,
       userDataPath,
-      webPolicy: buildWebCapabilityPolicySection()
+      webPolicy: buildWebCapabilityPolicySection(),
+      resolveMemoryEmbedding: () => resolveMemoryEmbeddingRuntimeConfig()
     }),
     releaseBotSessions: id => mainState.localAgentRegistry?.releaseRoomSessionsWhenIdle(botWorkspaceId(id)),
     scheduledTaskService: mainState.scheduledTaskService,
@@ -1873,6 +1950,28 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     resolveAiEngine: getSelectedExecutionEngine,
     skillStore: mainState.skillStore!,
     projectFS: mainState.projectFS!,
+    resolveMemoryEmbedding: () => resolveMemoryEmbeddingRuntimeConfig(),
+    triggerFeed: {
+      pendingEvents: goalId => mainState.botTriggerService?.pendingEvents(goalId) || [],
+      ackEvents: (goalId, ids) => {
+        mainState.botTriggerService?.ackEvents(goalId, ids)
+      },
+      deleteForGoal: goalId => {
+        mainState.botTriggerService?.deleteForGoal(goalId)
+      }
+    },
+    handoffFeed: {
+      claimPending: (goalId, runKey) => mainState.botHandoffService?.claimPending(goalId, runKey) || [],
+      completeClaimed: (goalId, runKey, outcome) => mainState.botHandoffService?.completeClaimed(goalId, runKey, outcome) || [],
+      sendHandoff: async input => {
+        if (!mainState.botHandoffService) throw new Error('Bot handoff service is not initialized.')
+        return await mainState.botHandoffService.sendHandoff(input)
+      },
+      listForGoal: (goalId, limit) => mainState.botHandoffService?.listForGoal(goalId, limit) || [],
+      cancelForGoal: goalId => {
+        mainState.botHandoffService?.cancelForGoal(goalId)
+      }
+    },
     resolveProviderConfig: (providerId, modelId, reasoningEffort, temperature) => resolveProviderConfig(providerId || undefined, modelId || undefined, reasoningEffort, temperature),
     onGoalsChanged: (goals) => {
       broadcastToAppWindows('longTermGoals:goalsChanged', goals)
@@ -1888,6 +1987,8 @@ export async function initializeServices (rendererReady?: Promise<void>): Promis
     }
   })
   mainState.longTermGoalService.start()
+  mainState.botTriggerService.start()
+  mainState.botHandoffService.start()
 
   mainState.dailySuggestionService = new DailySuggestionService({
     store: mainState.dailySuggestionStore,

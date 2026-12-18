@@ -15,11 +15,22 @@ import UiSwitch from '../../ui/switch/Switch.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
 import ProviderModelDropdown from './ProviderModelDropdown.vue'
 import ModelTuningBar from './ModelTuningBar.vue'
+import BotAcceptanceChecksSection from './BotAcceptanceChecksSection.vue'
+import BotTriggersSection from './BotTriggersSection.vue'
+import UiNativeSelect from '../../ui/native-select/NativeSelect.vue'
 import { botSettings, type BotSettings } from '../panel/bot-settings'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting, resolveModelStrength } from '../../../../shared/reasoning-effort'
 import type { ReasoningStrength } from '../panel/types'
 import { languageModels, type GenerationCapabilities } from '../../../../shared/generation-models'
 import type { BotWorkspaceInfo } from '../../../../shared/bot-workspace'
+import type {
+  BotAcceptanceCheck,
+  BotCommandCheck,
+  BotFileContainsCheck,
+  BotFileExistsCheck,
+  BotHttpCheck,
+  BotJsonEqualsCheck
+} from '../../../../shared/bot-acceptance-types'
 
 interface ProviderSummary {
   id: string
@@ -48,13 +59,75 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (event: 'close'): void }>()
 const { t } = useI18n()
-const draft = ref(botSettings(props.value))
+
+type ExtraFolderEntry = { path: string; mode: 'read' | 'read-write' }
+type MemoryShareScopeEntry = 'agent' | 'project' | 'user'
+interface ExtendedSettings {
+  localAgentWriteEnabled: boolean
+  extraWorkspaceFolders: ExtraFolderEntry[]
+  memoryShareScopes: MemoryShareScopeEntry[]
+  acceptanceChecks: BotAcceptanceCheck[]
+}
+type BotSettingsDraft = ReturnType<typeof botSettings> & ExtendedSettings & {
+  acceptanceValueTexts: Record<string, string>
+}
+
+const memoryScopes: MemoryShareScopeEntry[] = ['agent', 'project', 'user']
+
+function normalizeExtraFolders (value: unknown): ExtraFolderEntry[] {
+  if (!Array.isArray(value)) return []
+  const byPath = new Map<string, ExtraFolderEntry>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const candidate = item as { path?: unknown; mode?: unknown }
+    const path = typeof candidate.path === 'string' ? candidate.path.trim() : ''
+    if (!path) continue
+    const mode: 'read' | 'read-write' = candidate.mode === 'read-write' ? 'read-write' : 'read'
+    byPath.set(path, { path, mode })
+  }
+  return [...byPath.values()]
+}
+
+function normalizeMemoryScopes (value: unknown): MemoryShareScopeEntry[] {
+  if (!Array.isArray(value)) return ['agent', 'project']
+  const selected = new Set(value.filter((item): item is MemoryShareScopeEntry =>
+    item === 'agent' || item === 'project' || item === 'user'))
+  return memoryScopes.filter(scope => selected.has(scope))
+}
+
+function cloneAcceptanceCheck (check: BotAcceptanceCheck): BotAcceptanceCheck {
+  try {
+    return JSON.parse(JSON.stringify(check)) as BotAcceptanceCheck
+  } catch {
+    return { ...check }
+  }
+}
+
+function extendedSettingsFrom (source: Partial<LongTermGoalDefinition>): ExtendedSettings {
+  return {
+    localAgentWriteEnabled: source.localAgentWriteEnabled === true,
+    extraWorkspaceFolders: normalizeExtraFolders(source.extraWorkspaceFolders),
+    memoryShareScopes: normalizeMemoryScopes(source.memoryShareScopes),
+    acceptanceChecks: Array.isArray(source.acceptanceChecks) ? source.acceptanceChecks.map(cloneAcceptanceCheck) : []
+  }
+}
+
+function createDraft (source: Partial<LongTermGoalDefinition>): BotSettingsDraft {
+  const extended = extendedSettingsFrom(source)
+  const acceptanceValueTexts: Record<string, string> = {}
+  for (const check of extended.acceptanceChecks) {
+    if (check.kind === 'json_equals') acceptanceValueTexts[check.id] = JSON.stringify(check.value ?? null)
+  }
+  return { ...botSettings(source), ...extended, acceptanceValueTexts }
+}
+
+const draft = ref<BotSettingsDraft>(createDraft(props.value))
 const saving = ref(false)
 const error = ref('')
 const { status, granted } = computerUsePermissions
 const computerPermissionDialogOpen = ref(false)
 
-const pages = ['mode', 'model', 'workspace', 'access', 'local', 'integrations'] as const
+const pages = ['mode', 'model', 'workspace', 'triggers', 'access', 'local', 'integrations'] as const
 type Page = typeof pages[number]
 const page = ref<Page>('mode')
 const search = ref('')
@@ -402,12 +475,167 @@ function toggle (key: ListKey, item: Entry): void {
   else if (!item.unavailable && !failed.value[key]) ids.push(item.id)
 }
 
+const extraFolderError = ref('')
+const extraFolderBusy = ref(false)
+const extraFolderApiAvailable = computed(() => {
+  const api = window.electronAPI as unknown as { pickBotExtraFolder?: () => Promise<string | null> } | undefined
+  return typeof api?.pickBotExtraFolder === 'function'
+})
+
+async function addExtraFolder (): Promise<void> {
+  if (saving.value || extraFolderBusy.value) return
+  const api = window.electronAPI as unknown as { pickBotExtraFolder?: () => Promise<string | null> } | undefined
+  if (typeof api?.pickBotExtraFolder !== 'function') return
+  extraFolderBusy.value = true
+  extraFolderError.value = ''
+  try {
+    const picked = await api.pickBotExtraFolder()
+    if (!alive) return
+    const path = typeof picked === 'string' ? picked.trim() : ''
+    if (!path) return
+    if (!draft.value.extraWorkspaceFolders.some(item => item.path === path)) {
+      draft.value.extraWorkspaceFolders = [...draft.value.extraWorkspaceFolders, { path, mode: 'read' }]
+    }
+  } catch (cause) {
+    if (!alive) return
+    extraFolderError.value = t(preferences + 'extraFolderPickFailed', { error: cause instanceof Error ? cause.message : String(cause) })
+  } finally {
+    if (alive) extraFolderBusy.value = false
+  }
+}
+
+function removeExtraFolder (path: string): void {
+  if (saving.value) return
+  draft.value.extraWorkspaceFolders = draft.value.extraWorkspaceFolders.filter(item => item.path !== path)
+}
+
+function setExtraFolderMode (path: string, mode: string): void {
+  if (saving.value) return
+  const normalized: 'read' | 'read-write' = mode === 'read-write' ? 'read-write' : 'read'
+  draft.value.extraWorkspaceFolders = draft.value.extraWorkspaceFolders.map(item =>
+    item.path === path ? { ...item, mode: normalized } : item)
+}
+
+function toggleMemoryScope (scope: MemoryShareScopeEntry): void {
+  if (saving.value) return
+  const selected = new Set(draft.value.memoryShareScopes)
+  if (selected.has(scope)) selected.delete(scope)
+  else selected.add(scope)
+  draft.value.memoryShareScopes = memoryScopes.filter(item => selected.has(item))
+}
+
+function updateAcceptanceChecks (value: BotAcceptanceCheck[]): void {
+  draft.value.acceptanceChecks = value
+}
+
+function updateAcceptanceValueTexts (value: Record<string, string>): void {
+  draft.value.acceptanceValueTexts = value
+}
+
+function finiteNumber (value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function buildAcceptanceChecks (): BotAcceptanceCheck[] {
+  return draft.value.acceptanceChecks.map(check => {
+    const name = (check.description || '').trim() || check.id
+    const description = (check.description || '').trim() || undefined
+    if (check.kind === 'file_exists') {
+      const path = check.path.trim()
+      if (!path) throw new Error(t(preferences + 'acceptanceRequired', { name }))
+      const built: BotFileExistsCheck = { id: check.id, kind: 'file_exists', path }
+      if (description) built.description = description
+      return built
+    }
+    if (check.kind === 'file_contains') {
+      const path = check.path.trim()
+      const pattern = check.pattern.trim()
+      const flags = (check.flags || '').trim()
+      if (!path || !pattern) throw new Error(t(preferences + 'acceptanceRequired', { name }))
+      if (!/^[ims]*$/.test(flags)) throw new Error(t(preferences + 'acceptanceInvalidPattern', { name }))
+      try {
+        new RegExp(pattern, flags)
+      } catch {
+        throw new Error(t(preferences + 'acceptanceInvalidPattern', { name }))
+      }
+      const built: BotFileContainsCheck = { id: check.id, kind: 'file_contains', path, pattern }
+      if (description) built.description = description
+      if (flags) built.flags = flags
+      return built
+    }
+    if (check.kind === 'json_equals') {
+      const path = check.path.trim()
+      if (!path) throw new Error(t(preferences + 'acceptanceRequired', { name }))
+      const text = draft.value.acceptanceValueTexts[check.id] ?? JSON.stringify(check.value ?? null)
+      let value: unknown
+      try {
+        value = JSON.parse(text)
+      } catch {
+        throw new Error(t(preferences + 'acceptanceInvalidJson', { name }))
+      }
+      const built: BotJsonEqualsCheck = { id: check.id, kind: 'json_equals', path, value }
+      if (description) built.description = description
+      const jsonPath = (check.jsonPath || '').trim()
+      if (jsonPath) built.jsonPath = jsonPath
+      return built
+    }
+    if (check.kind === 'command') {
+      const command = check.command.trim()
+      if (!command) throw new Error(t(preferences + 'acceptanceRequired', { name }))
+      const built: BotCommandCheck = { id: check.id, kind: 'command', command }
+      if (description) built.description = description
+      const cwd = (check.cwd || '').trim()
+      if (cwd) built.cwd = cwd
+      const expectExitCode = finiteNumber(check.expectExitCode)
+      if (expectExitCode !== undefined) built.expectExitCode = expectExitCode
+      const stdoutContains = (check.stdoutContains || '').trim()
+      if (stdoutContains) built.stdoutContains = stdoutContains
+      const timeoutSeconds = finiteNumber(check.timeoutSeconds)
+      if (timeoutSeconds !== undefined) built.timeoutSeconds = timeoutSeconds
+      return built
+    }
+    const rawUrl = check.url.trim()
+    if (!rawUrl) throw new Error(t(preferences + 'acceptanceRequired', { name }))
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('unsupported protocol')
+    } catch {
+      throw new Error(t(preferences + 'acceptanceInvalidUrl', { name }))
+    }
+    const built: BotHttpCheck = { id: check.id, kind: 'http', url: rawUrl }
+    if (description) built.description = description
+    built.method = check.method === 'HEAD' ? 'HEAD' : 'GET'
+    const expectStatus = finiteNumber(check.expectStatus)
+    if (expectStatus !== undefined) built.expectStatus = expectStatus
+    const bodyContains = (check.bodyContains || '').trim()
+    if (bodyContains) built.bodyContains = bodyContains
+    const timeoutSeconds = finiteNumber(check.timeoutSeconds)
+    if (timeoutSeconds !== undefined) built.timeoutSeconds = timeoutSeconds
+    return built
+  })
+}
+
 async function commit (): Promise<void> {
   if (saving.value) return
   saving.value = true
   error.value = ''
   try {
-    const changes = botSettings(draft.value)
+    const changes: ReturnType<typeof botSettings> & Partial<ExtendedSettings> = botSettings(draft.value)
+    const initialExtended = extendedSettingsFrom(props.value)
+    const nextExtended = extendedSettingsFrom(draft.value)
+    if (nextExtended.localAgentWriteEnabled !== initialExtended.localAgentWriteEnabled) {
+      changes.localAgentWriteEnabled = nextExtended.localAgentWriteEnabled
+    }
+    if (JSON.stringify(nextExtended.extraWorkspaceFolders) !== JSON.stringify(initialExtended.extraWorkspaceFolders)) {
+      changes.extraWorkspaceFolders = nextExtended.extraWorkspaceFolders
+    }
+    if (JSON.stringify(nextExtended.memoryShareScopes) !== JSON.stringify(initialExtended.memoryShareScopes)) {
+      changes.memoryShareScopes = nextExtended.memoryShareScopes
+    }
+    const acceptanceChecks = buildAcceptanceChecks()
+    if (JSON.stringify(acceptanceChecks) !== JSON.stringify(initialExtended.acceptanceChecks)) {
+      changes.acceptanceChecks = acceptanceChecks
+    }
     // A saved provider/model that is no longer selectable was shown as the
     // resolved selection; persist what the user actually saw. Unset values
     // keep following the active provider/model.
@@ -500,6 +728,26 @@ async function commit (): Promise<void> {
                       </span>
                       <UiSwitch v-model="draft.keepAppOpen" :aria-label="t('chatUi.bot.keepAppOpen')" />
                     </label>
+                    <fieldset class="policy-group memory-scopes">
+                      <legend>{{ t(preferences + 'memoryScopesTitle') }}</legend>
+                      <small>{{ t(preferences + 'memoryScopesHint') }}</small>
+                      <div class="scope-choices">
+                        <label v-for="scope in memoryScopes" :key="scope" class="choice scope-choice">
+                          <UiCheckbox as-child><input
+                            type="checkbox" :checked="draft.memoryShareScopes.includes(scope)" :disabled="saving"
+                            @change="toggleMemoryScope(scope)"
+                          ></UiCheckbox>
+                          <span class="copy"><strong>{{ t(preferences + 'memoryScope_' + scope) }}</strong></span>
+                        </label>
+                      </div>
+                    </fieldset>
+                    <BotAcceptanceChecksSection
+                      :checks="draft.acceptanceChecks"
+                      :texts="draft.acceptanceValueTexts"
+                      :disabled="saving"
+                      @update:checks="updateAcceptanceChecks"
+                      @update:texts="updateAcceptanceValueTexts"
+                    />
                   </template>
 
                   <template v-else-if="page === 'model'">
@@ -625,9 +873,54 @@ async function commit (): Promise<void> {
                       </ul>
                       <small v-if="workspace?.truncated">{{ t(preferences + 'workspaceTruncated', { count: workspace.totalEntries }) }}</small>
                     </div>
+                    <div class="extra-folders">
+                      <div class="copy">
+                        <strong>{{ t(preferences + 'extraFolders') }}</strong>
+                        <small>{{ t(preferences + 'extraFoldersHint') }}</small>
+                      </div>
+                      <div class="workspace-actions">
+                        <UiButton type="button" size="sm" variant="outline" :disabled="saving || extraFolderBusy || !extraFolderApiAvailable" @click="addExtraFolder">
+                          <UiIcon name="folder-open" />{{ t(preferences + 'extraFolderAdd') }}
+                        </UiButton>
+                      </div>
+                      <small v-if="extraFolderError" role="alert">{{ extraFolderError }}</small>
+                      <small v-if="!draft.extraWorkspaceFolders.length" class="empty">{{ t(preferences + 'extraFolderEmpty') }}</small>
+                      <ul v-else class="extra-folder-list">
+                        <li v-for="folder in draft.extraWorkspaceFolders" :key="folder.path">
+                          <code :title="folder.path">{{ folder.path }}</code>
+                          <UiNativeSelect as-child>
+                            <select :value="folder.mode" :disabled="saving" :aria-label="t(preferences + 'extraFolderMode')"
+                              @change="setExtraFolderMode(folder.path, ($event.target as HTMLSelectElement).value)">
+                              <option value="read">{{ t(preferences + 'extraFolderModeRead') }}</option>
+                              <option value="read-write">{{ t(preferences + 'extraFolderModeReadWrite') }}</option>
+                            </select>
+                          </UiNativeSelect>
+                          <UiButton type="button" size="icon-xs" variant="ghost" :disabled="saving"
+                            :aria-label="t(preferences + 'extraFolderRemove')" :title="t(preferences + 'extraFolderRemove')"
+                            @click="removeExtraFolder(folder.path)">
+                            <UiIcon name="x" />
+                          </UiButton>
+                        </li>
+                      </ul>
+                    </div>
+                  </template>
+
+                  <template v-else-if="page === 'triggers'">
+                    <div v-if="!goalId" class="workspace-panel" role="status">
+                      <strong>{{ t(preferences + 'triggers') }}</strong>
+                      <small>{{ t(preferences + 'triggersAfterCreate') }}</small>
+                    </div>
+                    <BotTriggersSection v-else :goal-id="goalId" />
                   </template>
 
                   <template v-else>
+                    <label v-if="page === 'local'" class="tool local-write">
+                      <span class="copy">
+                        <strong>{{ t(preferences + 'localWrite') }}</strong>
+                        <small>{{ t(preferences + 'localWriteHint') }}</small>
+                      </span>
+                      <UiSwitch v-model="draft.localAgentWriteEnabled" :disabled="saving" :aria-label="t(preferences + 'localWrite')" />
+                    </label>
                     <div v-if="!filteredLists.length" class="no-results" role="status">
                       <strong>{{ t(preferences + (search.trim() ? 'noMatches' : 'noSelected')) }}</strong>
                       <UiButton type="button" size="sm" variant="ghost" @click="clearFilters">{{ t(preferences + 'reset') }}</UiButton>
@@ -756,6 +1049,34 @@ strong { font-weight: 500; }
 .workspace-panel .copy { gap: 4px; }
 .workspace-panel .copy strong { font-weight: 600; }
 .workspace-panel > small[role="status"] { color: var(--app-text-soft); }
+.extra-folders {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-border);
+}
+.extra-folders .copy { gap: 4px; }
+.extra-folders .copy strong { font-weight: 600; }
+.extra-folders > .empty { padding: 0; }
+.extra-folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.extra-folder-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-content-surface);
+}
+.extra-folder-list code { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; @apply text-ui-caption; }
+.extra-folder-list select { height: 28px; padding-block: 0; @apply text-ui-caption; }
+.memory-scopes { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--app-border); }
+.memory-scopes > small { display: block; margin-top: 4px; }
+.scope-choices { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 8px; }
+.scope-choice { margin: 0; padding: 6px 8px; flex: 1 1 140px; }
+.scope-choice:has(:checked) strong { color: var(--app-accent-strong); }
 .workspace-path {
   display: grid;
   gap: 2px;

@@ -29,6 +29,14 @@ function preview (id, active = false, filePath = '/tmp/report.md') {
   return { id, kind: 'file_preview', filePath, lineCount: 0, added: 0, removed: 0, active }
 }
 
+function delegation (id = 'delegate', status = 'running') {
+  return {
+    id,
+    kind: 'tool',
+    toolRun: { id, name: 'spawn_subagents', status, progress: [], startedAt: 1000, subagents: [] }
+  }
+}
+
 function shapeOf (segments) {
   return segments.map(segment => segment.type === 'group'
     ? { work: segment.groupEntries.map(({ block, blockIndex }) => [block.id, blockIndex]) }
@@ -287,4 +295,33 @@ test('rich web results replace an adjacent empty wrapper without losing diagnost
   call.toolRun.status = 'failed'
   call.toolRun.progress.push({ stage: 'error', detail: 'Timeout' })
   assert.deepEqual(summarizeWork(entries).visible, entries)
+})
+
+test('delegation cards render as standalone output and split surrounding work bursts', () => {
+  const blocks = [
+    tool('read'),
+    content('先分派出去。', 'intro'),
+    delegation('first'),
+    tool('write'),
+    delegation('second', 'completed'),
+    content('汇总结果。', 'final')
+  ]
+  for (const roomReply of [false, true]) {
+    const segments = buildRenderSegments(blocks, { roomReply })
+    assert.deepEqual(shapeOf(segments), [
+      { work: [['read', 0]] },
+      { output: ['intro', 1] },
+      { output: ['first', 2] },
+      { work: [['write', 3]] },
+      { output: ['second', 4] },
+      { output: ['final', 5] }
+    ])
+    assert.equal(segments[2].type, 'single')
+    assert.equal(segments[2].block.toolRun.name, 'spawn_subagents')
+    assert.equal(segments[4].block.toolRun.status, 'completed')
+  }
+  assert.deepEqual(shapeOf(buildRenderSegments([delegation('a'), delegation('b')])), [
+    { output: ['a', 0] },
+    { output: ['b', 1] }
+  ])
 })

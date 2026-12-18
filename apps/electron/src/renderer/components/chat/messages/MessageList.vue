@@ -85,6 +85,8 @@ const emit = defineEmits<{
   (e: 'openQuickAsk', payload: { text: string; locator?: MessageAnnotationLocator; messageId: string | null; messageIndex: number; anchor: { left: number; top: number; right: number; bottom: number } }): void
   (e: 'removeMessageAnnotation', payload: { messageId: string | null; messageIndex: number; annotationId: string }): void
   (e: 'openAnnotationThread', payload: { messageId: string | null; messageIndex: number; annotationId: string; anchor: { left: number; top: number; right: number; bottom: number } }): void
+  (e: 'openSubagent', taskId: string, keyboard: boolean): void
+  (e: 'openSubagents', keyboard: boolean): void
 }>()
 
 const messagesContainer = ref<HTMLElement | null>(null)
@@ -966,6 +968,8 @@ onUnmounted(() => {
             @remove-annotation="(annotationId) => emit('removeMessageAnnotation', { messageId: msg.id || null, messageIndex: index, annotationId })"
             @open-annotation-thread="({ annotationId, anchor }) => emit('openAnnotationThread', { messageId: msg.id || null, messageIndex: index, annotationId, anchor })"
             @open-file-path="followFile"
+            @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
+            @open-subagents="keyboard => emit('openSubagents', keyboard)"
           />
         </div>
         </template>

@@ -18,6 +18,7 @@ import { creativeCanvasManifest } from '@worldbase/creative-canvas/manifest'
 import { canvasWorkspaceId, isCanvasWorkspaceId } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import { createScopedWorkspaces } from './renderer/components/workspace/scoped-workspaces'
 import BotPagesDialog from './renderer/components/workspace/BotPagesDialog.vue'
+import BotAskUserDialog from './renderer/components/chat/layout/BotAskUserDialog.vue'
 import { provideBotPages } from './renderer/components/workspace/bot-pages'
 import { botWorkspaceId, isBotWorkspaceId } from './shared/bot-workspace'
 import AutomationTasks from './renderer/components/settings/ScheduledTasksPanel.vue'
@@ -3041,6 +3042,8 @@ onUnmounted(() => {
           </div></UiDialogSurface>
         </div></UiDialogFrame>
       </Teleport>
+
+      <BotAskUserDialog />
 
       <TitleBar
         floating

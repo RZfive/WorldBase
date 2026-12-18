@@ -56,9 +56,13 @@ export function buildRenderSegments (
   }
 
   blocks.forEach((block, blockIndex) => {
-    // The workspace owns delegation from the first tool_call, even before a
-    // child has reported its first snapshot. Preserve original block indexes.
-    if (isSubagentBlock(block)) return
+    // Delegation is visible output: keep its own card and split surrounding
+    // work bursts so the card stays where the turn dispatched the work.
+    if (isSubagentBlock(block)) {
+      finishGroup()
+      segments.push(singleSegment(block, blockIndex))
+      return
+    }
     switch (block.kind) {
       case 'todo': // Rendered in the pinned task list, never in the message.
       case 'agent_sidechat':

@@ -2,7 +2,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { normalizeAuthMode } from '../../shared/conversation-metadata.js'
 import { normalizeReasoningEffortLevel, normalizeTemperatureSetting } from '../../shared/reasoning-effort.js'
+import { normalizeBotAcceptanceChecks } from '../long-term-goals/bot-acceptance.js'
+import { normalizeBotCapabilityRequest } from '../long-term-goals/bot-capability-requests.js'
+import { normalizeExtraWorkspaceFolders } from '../long-term-goals/bot-extra-folders.js'
 import type {
+  BotAcceptanceCheckKind,
+  BotAcceptanceCheckResult,
+  BotAcceptanceRunResult
+} from '../../shared/bot-acceptance-types.js'
+import type { BotCapabilityRequest } from '../../shared/bot-capability-request-types.js'
+import type {
+  BotMemoryShareScope,
   LongTermGoalActivityArtifact,
   LongTermGoalActivityEvent,
   LongTermGoalChangeSet,
@@ -64,6 +74,47 @@ function normalizeTimeOfDay (value: unknown): string | null {
     return null
   }
   return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`
+}
+
+function normalizeMemoryShareScopes (value: unknown): BotMemoryShareScope[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const allowed: BotMemoryShareScope[] = ['agent', 'project', 'user']
+  const present = new Set(value.filter((item): item is BotMemoryShareScope => allowed.includes(item as BotMemoryShareScope)))
+  return allowed.filter(scope => present.has(scope))
+}
+
+function normalizeAcceptanceCheckResult (value: unknown): BotAcceptanceCheckResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const checkId = normalizeString(record.checkId)
+  const kinds: BotAcceptanceCheckKind[] = ['file_exists', 'file_contains', 'json_equals', 'command', 'http']
+  const kind = normalizeString(record.kind) as BotAcceptanceCheckKind
+  if (!checkId || !kinds.includes(kind)) return null
+  return {
+    checkId,
+    kind,
+    description: normalizeString(record.description) || undefined,
+    passed: record.passed === true,
+    detail: normalizeString(record.detail),
+    durationMs: Math.max(0, Math.round(normalizeNumber(record.durationMs, 0, 0, 24 * 60 * 60 * 1000)))
+  }
+}
+
+function normalizeAcceptanceRunResult (value: unknown): BotAcceptanceRunResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const results = Array.isArray(record.results)
+    ? record.results.map(normalizeAcceptanceCheckResult).filter((item): item is BotAcceptanceCheckResult => Boolean(item))
+    : []
+  const passedCount = results.filter(item => item.passed).length
+  return {
+    passed: results.length > 0 ? passedCount === results.length : record.passed !== false,
+    total: results.length,
+    passedCount,
+    failedCount: results.length - passedCount,
+    results,
+    checkedAt: normalizeIsoDate(record.checkedAt) || new Date().toISOString()
+  }
 }
 
 function normalizeWeekdays (value: unknown): number[] {
@@ -242,6 +293,10 @@ function normalizeGoal (value: unknown): LongTermGoalDefinition | null {
     successCriteria: normalizeString(record.successCriteria) || undefined,
     reasoningEffort: normalizeReasoningEffortLevel(record.reasoningEffort),
     temperature: normalizeTemperatureSetting(record.temperature),
+    localAgentWriteEnabled: record.localAgentWriteEnabled === true,
+    extraWorkspaceFolders: normalizeExtraWorkspaceFolders(record.extraWorkspaceFolders),
+    acceptanceChecks: normalizeBotAcceptanceChecks(record.acceptanceChecks),
+    memoryShareScopes: normalizeMemoryShareScopes(record.memoryShareScopes),
     lastEvidence: normalizeStringArray(record.lastEvidence).slice(0, 8),
     stalledRuns: Math.floor(normalizeNumber(record.stalledRuns, 0, 0, 1000)),
     consecutiveFailures: Math.floor(normalizeNumber(record.consecutiveFailures, 0, 0, 1000)),
@@ -296,7 +351,7 @@ function normalizeActivity (value: unknown): LongTermGoalActivityEvent | null {
   if (!id || !goalId || !title || !summary) return null
   const actor = record.actor === 'user' || record.actor === 'system' || record.actor === 'tool' ? record.actor : 'ai'
   const type = normalizeString(record.type) as LongTermGoalActivityEvent['type']
-  const allowedTypes: LongTermGoalActivityEvent['type'][] = ['goal_created', 'goal_changed', 'run_started', 'task_completed', 'gap_found', 'plan_updated', 'memory_written', 'memory_compacted', 'user_decision', 'blocked', 'milestone_completed', 'review_completed', 'project_bound', 'replan']
+  const allowedTypes: LongTermGoalActivityEvent['type'][] = ['goal_created', 'goal_changed', 'run_started', 'task_completed', 'gap_found', 'plan_updated', 'memory_written', 'memory_compacted', 'user_decision', 'blocked', 'milestone_completed', 'review_completed', 'project_bound', 'replan', 'capability_requested', 'capability_resolved', 'handoff_created', 'handoff_completed', 'trigger_wake']
   return {
     id,
     goalId,
@@ -442,6 +497,8 @@ function normalizeRun (value: unknown): LongTermGoalRun | null {
       : [],
     error: normalizeString(record.error) || undefined,
     notificationLevel: record.notificationLevel === 'notify' || record.notificationLevel === 'badge' ? record.notificationLevel : 'silent',
+    ...(normalizeAcceptanceRunResult(record.acceptanceChecks) ? { acceptanceChecks: normalizeAcceptanceRunResult(record.acceptanceChecks) } : {}),
+    ...(normalizeStringArray(record.triggerEventIds).length ? { triggerEventIds: normalizeStringArray(record.triggerEventIds) } : {}),
     createdAt,
     updatedAt: normalizeIsoDate(record.updatedAt) || createdAt
   }
@@ -509,7 +566,10 @@ function normalizeSnapshot (value: unknown): LongTermGoalSnapshot {
     activities: Array.isArray(record.activities) ? record.activities.map(normalizeActivity).filter((item): item is LongTermGoalActivityEvent => Boolean(item)) : [],
     memories: Array.isArray(record.memories) ? record.memories.map(normalizeMemory).filter((item): item is LongTermGoalMemoryEntry => Boolean(item)) : [],
     conversations: Array.isArray(record.conversations) ? record.conversations.map(normalizeConversationTurn).filter((item): item is LongTermGoalConversationTurn => Boolean(item)) : [],
-    changeSets: Array.isArray(record.changeSets) ? record.changeSets.map(normalizeChangeSet).filter((item): item is LongTermGoalChangeSet => Boolean(item)) : []
+    changeSets: Array.isArray(record.changeSets) ? record.changeSets.map(normalizeChangeSet).filter((item): item is LongTermGoalChangeSet => Boolean(item)) : [],
+    capabilityRequests: Array.isArray(record.capabilityRequests)
+      ? record.capabilityRequests.map(normalizeBotCapabilityRequest).filter((item): item is BotCapabilityRequest => Boolean(item))
+      : []
   }
 }
 

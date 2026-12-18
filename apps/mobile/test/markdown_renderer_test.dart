@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import 'package:worldbase_mobile/core/html_preview_document.dart';
 import 'package:worldbase_mobile/core/markdown_renderer.dart';
 
 void main() {
@@ -404,6 +405,91 @@ $$''',
       ),
     );
     expect(find.byType(MarkdownMessage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('builds sandboxed HTML preview documents with theme variables', () {
+    final html = buildHtmlPreviewDocument(
+      '<button id="go">Try</button><script>document.title="ok"</script>',
+      darkMode: true,
+    );
+    expect(html, startsWith('<!doctype html>'));
+    expect(html, contains('Content-Security-Policy'));
+    expect(html, contains("connect-src 'none'"));
+    expect(html, contains("form-action 'none'"));
+    expect(html, contains('data-theme="dark"'));
+    expect(html, contains('--wb-bg: #151d29'));
+    expect(html, contains('HtmlPreviewBridge'));
+    expect(
+      html.indexOf('Content-Security-Policy'),
+      lessThan(html.indexOf('document.title')),
+    );
+
+    final full = buildHtmlPreviewDocument(
+      '<!doctype html><html><head><script>window.x=1</script></head>'
+      '<body><div id="app"></div></body></html>',
+      darkMode: false,
+    );
+    expect(
+      full.indexOf('Content-Security-Policy'),
+      lessThan(full.indexOf('window.x=1')),
+    );
+    expect(full, contains('<div id="app"></div><script>'));
+    expect(full, contains('</script></body></html>'));
+  });
+
+  test('sanitizes provided HTML preview theme variables', () {
+    final resolved = resolveHtmlPreviewVariables(false, {
+      '--wb-text': '#112233',
+      '--wb-accent': 'red; } </style><script>alert(1)</script>',
+      '--wb-border': 'var(--host-secret)',
+      '--other': 'red',
+    });
+    expect(resolved['--wb-text'], '#112233');
+    expect(resolved['--wb-accent'], '#5262b3');
+    expect(resolved['--wb-border'], 'rgba(29, 33, 51, 0.12)');
+    expect(resolved.containsKey('--other'), isFalse);
+  });
+
+  testWidgets('renders complete html fences as preview cards while streaming', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(390, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownMessage(
+              data: '```html\n<button>Run</button>\n```',
+              isUser: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(HtmlPreviewCard), findsOneWidget);
+    expect(find.text('HTML 演示'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MarkdownMessage(
+              data: '```html\n<button>Run</button>',
+              isUser: false,
+              isStreaming: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(HtmlPreviewCard), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

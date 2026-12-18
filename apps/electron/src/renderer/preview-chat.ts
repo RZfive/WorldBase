@@ -150,8 +150,7 @@ const App = defineComponent({
     }
     // ?coding=1 exposes the real diagnostics tab; switch to the diff tab to
     // exercise the new per-file open/copy actions.
-    // ?new=1 renders a brand-new conversation (interactive agent picker in
-    // the header); default is a bound conversation (subdued agent badge).
+    // ?new=1 renders a brand-new conversation with the plain agent badge.
     const isNew = params.get('new') === '1'
     const agents = params.get('subagents') === '1'
     if (agents && params.has('withDiff')) {
@@ -161,11 +160,17 @@ const App = defineComponent({
     }
     const authMode = ref<AIExecutionAuthMode>(agents ? 'review' : 'strict')
     const previewMessages = agents ? subagentPreview(params.has('complete')) : messages
-    if (agents) provideSubagentWorkspace(
+    const subagentWorkspace = agents ? provideSubagentWorkspace(
       () => [{ id: previewConversationId, messages: previewMessages, sessionId: 'preview-stream' }],
       (_owner, action, draft) => { text.value = appendSubagentDraft(text.value, action, draft) },
       () => workspaceStore.visible.value
-    )
+    ) : undefined
+    function openSubagent (taskId: string | undefined, keyboard: boolean) {
+      if (!subagentWorkspace) return
+      subagentWorkspace.focusTask(taskId, keyboard)
+      ensureWorkspaceTab('subagents')
+      workspaceStore.visible.value = true
+    }
     const isLoading = busy || auth || codingLoading || agents
     const dock = useChatDock()
     const sudo = params.get('sudo') === '1'
@@ -180,10 +185,11 @@ const App = defineComponent({
         h(ChatHeader,{
           workspaceVisible: workspaceStore.visible.value,
           onToggleWorkspace: () => { workspaceStore.visible.value = !workspaceStore.visible.value },
-          onOpenSubagents: () => { ensureWorkspaceTab('subagents'); workspaceStore.visible.value = true },
-          contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,showAgentSelector:isNew,availableAgents:[{id:'a1',name:'前端工程师',icon:'🤖'},{id:'a2',name:'文案作者',icon:'✍️'}],selectedAgentId:'',codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},'onUpdate:selectedAgentId':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
+          contextLabel:isNew?'💬 新对话':'🤖 主 Agent',contextDetail:'',availableChannelBindings:[],selectedChannelBindingId:'',providers:[{id:'anthropic',name:'Anthropic',models:['Opus 4.8']}],activeProviderId:'anthropic',selectedModel:'Opus 4.8',showProviderSelector:true,reasoningStrength:'high',temperature:null,providerDefaultTemperature:1,isGroupConversation:false,codingStatus:coding?previewCodingStatus:null,codingDiffFileCount:coding?2:0,codingLoading,onSelectProviderModel:()=>{},'onUpdate:reasoningStrength':()=>{},'onUpdate:temperature':()=>{},onOpenCodingDiff:()=>{},onCancelCoding:()=>{},onRetryCoding:()=>{}}),
         h(MessageList,{messages:previewMessages,isLoading,
           onAddToContext:(quote:string)=>{text.value = quote},
+          onOpenSubagent:(taskId:string,keyboard:boolean)=>openSubagent(taskId,keyboard),
+          onOpenSubagents:(keyboard:boolean)=>openSubagent(undefined,keyboard),
           filePreview:{active:false,filePath:'',lineCount:0,added:0,removed:0},assistantName:'前端工程师'}),
         h('div',{class:'preview-dock',ref:dock},[
         h('div',{class:'preview-attention'},[

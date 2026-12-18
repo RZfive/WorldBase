@@ -29,6 +29,8 @@ import type { MCPService } from '../../src/main/mcp/mcp-service.js'
 import type { ScheduledTaskService } from '../../src/main/scheduler/scheduled-task-service.js'
 import type { TerminalManager } from './terminal/terminal-manager.js'
 import type { LongTermGoalService } from '../../src/main/long-term-goals/long-term-goal-service.js'
+import type { BotTriggerService } from '../../src/main/long-term-goals/bot-triggers.js'
+import type { BotHandoffService } from '../../src/main/long-term-goals/bot-handoffs.js'
 import type { DailySuggestionStore } from '../../src/main/settings/daily-suggestion-store.js'
 import type { DailySuggestionService } from '../../src/main/suggestions/daily-suggestion-service.js'
 import type { PageAutomationRendererResult } from '../../src/shared/page-automation-types.js'
@@ -109,6 +111,8 @@ export const mainState = {
   customProjectStore: null as import('../../src/main/settings/custom-project-store.js').CustomProjectStore | null,
   longTermGoalStore: null as LongTermGoalStore | null,
   longTermGoalService: null as LongTermGoalService | null,
+  botTriggerService: null as BotTriggerService | null,
+  botHandoffService: null as BotHandoffService | null,
   dailySuggestionStore: null as DailySuggestionStore | null,
   dailySuggestionService: null as DailySuggestionService | null,
   documentStore: null as DocumentStore | null,

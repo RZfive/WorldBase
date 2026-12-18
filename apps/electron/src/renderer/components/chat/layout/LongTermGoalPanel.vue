@@ -76,7 +76,7 @@ const emit = defineEmits<{
   (e: 'open-file-path', path: string): void
 }>()
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 
 type DialogKind = 'run' | 'intervention' | 'memory' | null
 const root = ref<HTMLElement>()
@@ -122,7 +122,56 @@ const activeDialog = ref<DialogKind>(null)
 const activeRunId = ref<string | null>(null)
 const activeInterventionId = ref<string | null>(null)
 const settingsOpen = ref(false)
-const createSettings = ref(botSettings())
+type ExtendedBotSettings = {
+  localAgentWriteEnabled?: boolean
+  extraWorkspaceFolders?: LongTermGoalDefinition['extraWorkspaceFolders']
+  acceptanceChecks?: LongTermGoalDefinition['acceptanceChecks']
+  memoryShareScopes?: LongTermGoalDefinition['memoryShareScopes']
+}
+type FullBotSettings = BotSettings & ExtendedBotSettings
+type CapabilityRequest = NonNullable<LongTermGoalSnapshot['capabilityRequests']>[number]
+
+function extendedSettings (source: Partial<LongTermGoalDefinition>): FullBotSettings {
+  return {
+    ...botSettings(source),
+    localAgentWriteEnabled: source.localAgentWriteEnabled === true,
+    extraWorkspaceFolders: Array.isArray(source.extraWorkspaceFolders) ? source.extraWorkspaceFolders : [],
+    memoryShareScopes: Array.isArray(source.memoryShareScopes) ? source.memoryShareScopes : ['agent', 'project'],
+    acceptanceChecks: Array.isArray(source.acceptanceChecks) ? source.acceptanceChecks : []
+  }
+}
+
+function mergeExtendedSettings (current: Partial<LongTermGoalDefinition>, patch: FullBotSettings): FullBotSettings {
+  const base = botSettings(patch)
+  const has = (key: keyof ExtendedBotSettings) => Object.prototype.hasOwnProperty.call(patch, key)
+  return {
+    ...base,
+    localAgentWriteEnabled: has('localAgentWriteEnabled')
+      ? patch.localAgentWriteEnabled === true
+      : current.localAgentWriteEnabled === true,
+    extraWorkspaceFolders: has('extraWorkspaceFolders') && Array.isArray(patch.extraWorkspaceFolders)
+      ? patch.extraWorkspaceFolders
+      : (Array.isArray(current.extraWorkspaceFolders) ? current.extraWorkspaceFolders : []),
+    memoryShareScopes: has('memoryShareScopes') && Array.isArray(patch.memoryShareScopes)
+      ? patch.memoryShareScopes
+      : (Array.isArray(current.memoryShareScopes) ? current.memoryShareScopes : ['agent', 'project']),
+    acceptanceChecks: has('acceptanceChecks') && Array.isArray(patch.acceptanceChecks)
+      ? patch.acceptanceChecks
+      : (Array.isArray(current.acceptanceChecks) ? current.acceptanceChecks : [])
+  }
+}
+
+function creationOptions (): FullBotSettings {
+  const options: FullBotSettings = botSettings(createSettings.value)
+  if (createSettings.value.localAgentWriteEnabled === true) options.localAgentWriteEnabled = true
+  if (createSettings.value.extraWorkspaceFolders?.length) options.extraWorkspaceFolders = createSettings.value.extraWorkspaceFolders
+  const scopes = createSettings.value.memoryShareScopes
+  if (Array.isArray(scopes) && JSON.stringify(scopes) !== JSON.stringify(['agent', 'project'])) options.memoryShareScopes = scopes
+  if (createSettings.value.acceptanceChecks?.length) options.acceptanceChecks = createSettings.value.acceptanceChecks
+  return options
+}
+
+const createSettings = ref<FullBotSettings>(extendedSettings({}))
 const selectedAnswers = ref<Record<string, string>>({})
 const customAnswers = ref<Record<string, string>>({})
 const titleDraft = ref('')
@@ -197,6 +246,83 @@ const settingsValue = computed(() => {
   }
 })
 
+interface BotCapabilityApi {
+  resolveBotCapabilityRequest?: (goalId: string, requestId: string, decision: 'approve' | 'reject') => Promise<unknown>
+}
+
+const resolvedCapabilityRequestIds = ref<string[]>([])
+const capabilityBusy = ref<Record<string, boolean>>({})
+const capabilityError = ref('')
+const pendingCapabilityRequests = computed(() => {
+  const goalId = props.goal?.id
+  if (!goalId) return []
+  return (props.snapshot?.capabilityRequests || []).filter(request =>
+    request.goalId === goalId &&
+    request.status === 'pending' &&
+    !resolvedCapabilityRequestIds.value.includes(request.id))
+})
+
+function capabilityKindLabel (kind: CapabilityRequest['kind']): string {
+  const key = `chatUi.bot.capabilityKinds.${kind}`
+  return te(key) ? t(key) : kind
+}
+
+const CAPABILITY_PAYLOAD_KEYS = [
+  'path', 'mode', 'projectId', 'title', 'serverId', 'name', 'skillId', 'agentId',
+  'providerId', 'modelId', 'reasoningEffort', 'temperature', 'authMode',
+  'completionPolicy', 'successCriteria', 'enabled', 'details'
+]
+
+function payloadValueText (value: unknown): string {
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function capabilityPayloadSummary (payload: unknown): string {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return ''
+  const record = payload as Record<string, unknown>
+  const keys = [...CAPABILITY_PAYLOAD_KEYS.filter(key => key in record), ...Object.keys(record).filter(key => !CAPABILITY_PAYLOAD_KEYS.includes(key))]
+  const parts: string[] = []
+  for (const key of keys) {
+    const raw = record[key]
+    if (raw === undefined || raw === null) continue
+    const text = payloadValueText(raw)
+    if (!text) continue
+    parts.push(`${key}: ${text.length > 120 ? `${text.slice(0, 120)}…` : text}`)
+    if (parts.length >= 6) break
+  }
+  return parts.join(' · ')
+}
+
+async function resolveCapabilityRequest (request: CapabilityRequest, decision: 'approve' | 'reject'): Promise<void> {
+  const goal = props.goal
+  if (!goal || capabilityBusy.value[request.id]) return
+  const api = window.electronAPI as unknown as BotCapabilityApi | undefined
+  if (typeof api?.resolveBotCapabilityRequest !== 'function') {
+    capabilityError.value = t('chatUi.bot.capabilityRequestUnavailable')
+    return
+  }
+  capabilityError.value = ''
+  capabilityBusy.value = { ...capabilityBusy.value, [request.id]: true }
+  try {
+    await api.resolveBotCapabilityRequest(goal.id, request.id, decision)
+    resolvedCapabilityRequestIds.value = [...resolvedCapabilityRequestIds.value, request.id]
+  } catch (cause) {
+    capabilityError.value = t('chatUi.bot.capabilityRequestFailed', {
+      error: cause instanceof Error ? cause.message : String(cause)
+    })
+  } finally {
+    const next = { ...capabilityBusy.value }
+    delete next[request.id]
+    capabilityBusy.value = next
+  }
+}
+
 const fresh = computed(() => !props.goal && !props.streamingCreate && !props.createConversationHistory?.length && !props.pendingCreationConfirm)
 const busy = computed(() => props.goal ? !!props.streamingAdjust || !!props.streamingReplan : !!props.streamingCreate || !!props.confirmingCreation)
 const phase = computed(() => [...new Set([props.goal?.currentPhase, props.goal?.todayFocus].filter(Boolean))].join(' · '))
@@ -213,7 +339,10 @@ watch(
     titleDraft.value = props.goal?.title || ''
     editingTitle.value = false
     settingsOpen.value = false
-    createSettings.value = botSettings()
+    createSettings.value = extendedSettings({})
+    resolvedCapabilityRequestIds.value = []
+    capabilityBusy.value = {}
+    capabilityError.value = ''
     closeDialog()
     detailsOpen.value = false
     menuOpen.value = false
@@ -429,7 +558,7 @@ function sendDialogMessage (text: string, images?: string[]): void {
   if (busy.value || (!text && imageList.length === 0)) return
   if (!goal) {
     emit('create', text, {
-      ...botSettings(createSettings.value),
+      ...creationOptions(),
       providerId: createProviderId.value || null,
       modelId: createModelId.value || null,
       ...(imageList.length ? { images: imageList } : {})
@@ -441,11 +570,13 @@ function sendDialogMessage (text: string, images?: string[]): void {
   else emit('sendMessage', goal.id, text)
 }
 
-async function saveBotSettings (patch: BotSettings): Promise<void> {
-  const current = botSettings(props.goal || createSettings.value)
-  if (JSON.stringify(current) === JSON.stringify(patch)) return
+async function saveBotSettings (patch: FullBotSettings): Promise<void> {
+  const currentSource = props.goal || createSettings.value
+  const current = extendedSettings(currentSource)
+  const merged = mergeExtendedSettings(currentSource, patch)
+  if (JSON.stringify(current) === JSON.stringify(merged)) return
   if (props.goal) {
-    await props.saveSettings(props.goal, patch)
+    await props.saveSettings(props.goal, merged)
   } else {
     if (patch.providerId && providers.value.some(provider => provider.id === patch.providerId)) {
       if (patch.providerId !== createProviderId.value && props.pendingCreationConfirm) emit('reviseCreation')
@@ -453,7 +584,7 @@ async function saveBotSettings (patch: BotSettings): Promise<void> {
     }
     if (patch.modelId && patch.modelId !== createModelId.value && props.pendingCreationConfirm) emit('reviseCreation')
     if (patch.modelId) createModelId.value = patch.modelId
-    createSettings.value = botSettings(patch)
+    createSettings.value = merged
     // Regenerate a preview with these exact settings before the user confirms.
     if (props.pendingCreationConfirm) emit('reviseCreation')
   }
@@ -658,6 +789,24 @@ watch(() => props.autoOpenCreate && !props.goal, active => {
                 <b>{{ t('chatUi.botDesk.answer') }}</b><UiIcon name="chevron-right" />
               </UiButton>
             </template>
+          </div>
+          <div v-if="pendingCapabilityRequests.length || capabilityError" class="capability-requests">
+            <p v-if="capabilityError" role="alert" class="capability-error">{{ capabilityError }}</p>
+            <article v-for="request in pendingCapabilityRequests" :key="request.id" class="capability-request">
+              <div class="request-head">
+                <span class="request-kind">{{ capabilityKindLabel(request.kind) }}</span>
+                <strong>{{ request.title }}</strong>
+              </div>
+              <p v-if="request.summary" class="request-summary">{{ request.summary }}</p>
+              <p v-if="request.reason" class="request-reason">{{ request.reason }}</p>
+              <code v-if="capabilityPayloadSummary(request.payload)" class="request-payload">{{ capabilityPayloadSummary(request.payload) }}</code>
+              <div class="request-actions">
+                <UiButton type="button" size="sm" variant="secondary" :disabled="!!capabilityBusy[request.id]"
+                  @click="resolveCapabilityRequest(request, 'reject')">{{ t('chatUi.bot.capabilityRequestReject') }}</UiButton>
+                <UiButton type="button" size="sm" variant="default" :disabled="!!capabilityBusy[request.id]"
+                  @click="resolveCapabilityRequest(request, 'approve')">{{ t('chatUi.bot.capabilityRequestApprove') }}</UiButton>
+              </div>
+            </article>
           </div>
         </template>
         <div v-if="goal" v-show="view === 'activity'" ref="activityViewport" class="activity-scroll">
@@ -865,6 +1014,31 @@ aside.drawer { position: absolute; inset: 0 0 0 auto; width: min(320px, 93%); z-
 .empty-chat h2, .welcome h2 { font-size: 18px; color: var(--app-text-strong); font-weight: 600; margin: 12px 0 8px; }
 .empty-chat p, .welcome p { line-height: 1.7; }
 .decisions, .changes, .failure { overflow: auto; max-height: 24vh; margin-block: 12px 0; border-radius: 12px; background: var(--app-warning-soft); }
+.capability-requests {
+  width: min(calc(100% - var(--gutter) * 2), 780px); margin: 12px auto 0; flex: none;
+  display: grid; gap: 8px; max-height: 32vh; overflow: auto; overscroll-behavior: contain;
+}
+.capability-request {
+  display: grid; gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid var(--app-border); background: var(--app-panel-muted);
+}
+.request-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.request-head strong { color: var(--app-text-strong); font-weight: 600; overflow-wrap: anywhere; }
+.request-kind {
+  flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  color: var(--app-accent-strong); background: var(--app-accent-soft);
+}
+.request-summary, .request-reason { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.request-reason { color: var(--app-text-muted); font-size: 12px; }
+.request-payload {
+  display: block; padding: 6px 8px; border-radius: 8px; background: var(--app-chat-canvas);
+  font-size: 12px; color: var(--app-text-soft); overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.request-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.capability-error {
+  margin: 0; padding: 8px 12px; border-radius: 10px; overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--app-danger) 8%, transparent); color: var(--app-danger);
+}
 .decisions p, .changes article, .failure { padding: 12px 15px; overflow-wrap: anywhere; }
 .decision { width: 100%; color: var(--app-warning-strong); }
 .decision span { flex: 1; white-space: normal; overflow-wrap: anywhere; }

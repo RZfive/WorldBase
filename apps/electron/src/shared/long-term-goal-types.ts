@@ -1,5 +1,10 @@
 import type { AIExecutionAuthMode } from './conversation-metadata.js'
 import type { ReasoningEffortLevel } from './reasoning-effort.js'
+import type { BotAcceptanceCheck, BotAcceptanceRunResult } from './bot-acceptance-types.js'
+import type { BotCapabilityRequest } from './bot-capability-request-types.js'
+import type { BotExtraWorkspaceFolder } from './bot-workspace-extension-types.js'
+
+export type BotMemoryShareScope = 'agent' | 'project' | 'user'
 
 export type LongTermGoalStatus = 'active' | 'paused' | 'completed' | 'archived'
 export type LongTermGoalRunStatus = 'running' | 'reviewing' | 'completed' | 'failed'
@@ -20,6 +25,11 @@ export type LongTermGoalActivityType =
   | 'review_completed'
   | 'project_bound'
   | 'replan'
+  | 'capability_requested'
+  | 'capability_resolved'
+  | 'handoff_created'
+  | 'handoff_completed'
+  | 'trigger_wake'
 
 export type LongTermGoalMemoryKind =
   | 'goal_profile'
@@ -113,6 +123,14 @@ export interface BotSettings {
   /** Optional per-Bot model tuning. Unset follows the provider/model default. */
   reasoningEffort?: ReasoningEffortLevel | null
   temperature?: number | null
+  /** Allow local CLI agents backing this Bot to write inside the Bot workspace. */
+  localAgentWriteEnabled?: boolean
+  /** Extra folders bound to this Bot (read = read-only host tools, read-write = workspace roots). */
+  extraWorkspaceFolders?: BotExtraWorkspaceFolder[]
+  /** Structured acceptance checks evaluated by the host before a run can complete. */
+  acceptanceChecks?: BotAcceptanceCheck[]
+  /** Which shared memory scopes this Bot can search (default agent + project). */
+  memoryShareScopes?: BotMemoryShareScope[]
 }
 
 export interface BotCreationOptions extends BotSettings {
@@ -246,6 +264,8 @@ export interface LongTermGoalRun {
   toolRuns: LongTermGoalRunToolRun[]
   error?: string
   notificationLevel: LongTermGoalNotificationLevel
+  acceptanceChecks?: BotAcceptanceRunResult | null
+  triggerEventIds?: string[]
   createdAt: string
   updatedAt: string
 }
@@ -296,6 +316,8 @@ export interface LongTermGoalSnapshot {
   memories: LongTermGoalMemoryEntry[]
   conversations: LongTermGoalConversationTurn[]
   changeSets: LongTermGoalChangeSet[]
+  /** Pending / resolved capability requests (model may request, only the user approves). */
+  capabilityRequests?: BotCapabilityRequest[]
 }
 
 export type LongTermGoalSaveInput = Partial<LongTermGoalDefinition> & {

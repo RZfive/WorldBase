@@ -114,7 +114,7 @@ test('multi-turn Bot creation has no external actions and only honors user-selec
   const second = await bot.createGoalViaConversation('v2', { draftGoalId: first.goal.id })
   assert.equal(second.goal.id, first.goal.id)
   assert.match(JSON.stringify(calls[1].messages), /Which version/)
-  assert.deepEqual(calls[0].options.allowedToolNames, ['web_search', 'long_term_goal_get_context', 'long_term_goal_propose_update'])
+  assert.deepEqual(calls[0].options.allowedToolNames, ['web_search', 'long_term_goal_get_context', 'long_term_goal_propose_update', 'long_term_goal_request_capability'])
   assert.equal(calls[0].options.authMode, 'strict')
   assert.equal(scheduler.listTasks({ includeHidden: true }).length, 0)
   const saved = bot.applyGoalCreation(second.changeSet.id)

@@ -1,39 +1,57 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, useId, watchPostEffect } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, useId, watchPostEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { createMarkdownView, type MarkdownDiagram } from '../markdown'
+import { createMarkdownView, type MarkdownDiagram, type MarkdownHtmlPreview } from '../markdown'
 import { preloadMermaid } from '../mermaid'
 import { setCodeCopyState } from '../markdown-code-controls'
 import { copyTextToClipboard } from '../export-utils'
 import { stabilizeMarkdownImages } from '../media/image-stability'
+import HtmlPreviewCard from '../media/HtmlPreviewCard.vue'
 
-const props = defineProps<{
+defineOptions({ inheritAttrs: false })
+
+const props = withDefaults(defineProps<{
   text: string
   mentionNames?: readonly string[]
   streaming?: boolean
   diagrams?: boolean
-}>()
+  interactiveHtml?: boolean
+}>(), { interactiveHtml: true })
 const emit = defineEmits<{ (e: 'diagrams', diagrams: MarkdownDiagram[]): void }>()
 const { t } = useI18n()
 const body = ref<HTMLElement>()
 const update = createMarkdownView()
 const footnotePrefix = useId() + '-'
+const htmlPreviews = shallowRef<MarkdownHtmlPreview[]>([])
+let renderedPreviews: MarkdownHtmlPreview[] = []
 let hasDiagrams = false
+
+function sameHtmlPreviews (next: MarkdownHtmlPreview[]): boolean {
+  return next.length === renderedPreviews.length && next.every(
+    (preview, index) => preview.target === renderedPreviews[index]?.target && preview.code === renderedPreviews[index]?.code
+  )
+}
+
 watchPostEffect(() => {
   if (!body.value) return
-  const diagrams = update(body.value, props.text, {
+  const result = update(body.value, props.text, {
     mentionNames: /[@＠]/.test(props.text) ? props.mentionNames : undefined,
     codeCopyLabel: t('chatUi.copy'),
     footnotePrefix,
     streaming: props.streaming,
     diagrams: props.diagrams,
+    htmlPreviews: props.interactiveHtml !== false,
     onFragment (root) {
       if (props.diagrams && props.streaming && root.querySelector('.md-diagram-pending')) preloadMermaid()
       if (root.getElementsByTagName('img').length) stabilizeMarkdownImages(root)
     }
   })
-  if (diagrams.length || hasDiagrams) emit('diagrams', diagrams)
-  hasDiagrams = diagrams.length > 0
+  if (!sameHtmlPreviews(result.htmlPreviews)) {
+    renderedPreviews = result.htmlPreviews
+    htmlPreviews.value = result.htmlPreviews
+  }
+  if (result.diagrams.length || hasDiagrams) emit('diagrams', result.diagrams)
+  hasDiagrams = result.diagrams.length > 0
 })
 
 const resetTimers = new Set<ReturnType<typeof setTimeout>>()
@@ -76,5 +94,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="body" class="markdown-body chat-markdown" @click="handleClick" @scroll.capture.passive="handleScroll" />
+  <div ref="body" class="markdown-body chat-markdown" v-bind="$attrs" @click="handleClick" @scroll.capture.passive="handleScroll" />
+  <!-- The parser supplies the actual position, even inside a list or quote.
+       Vue keeps the same interactive preview instance as the answer grows. -->
+  <Teleport v-for="(preview, index) in htmlPreviews" :key="index" :to="preview.target">
+    <HtmlPreviewCard :code="preview.code" />
+  </Teleport>
 </template>

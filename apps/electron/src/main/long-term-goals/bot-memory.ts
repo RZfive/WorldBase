@@ -1,13 +1,20 @@
+import { createHash } from 'node:crypto'
 import type {
   BotMemoryStats, LongTermGoalDefinition as Goal, LongTermGoalMemoryEntry as Memory
 } from '../../shared/long-term-goal-types.js'
+import { cosineSimilarity } from './bot-memory-embedding.js'
 
 export const MEMORY_LIMITS = {
-  entries: 64,
-  storage: 48 * 1024,
+  entries: 256,
+  storage: 192 * 1024,
   context: 6 * 1024,
-  organization: 12 * 1024
+  organization: 24 * 1024
 } as const
+
+export interface MemorySearchOptions {
+  queryVector?: number[] | null
+  vectorFor?: (entry: Memory) => number[] | null
+}
 
 /** Count the encoded data, including punctuation, rather than estimating tokens from JS length. */
 export function clipBytes (text: string, limit: number): string {
@@ -78,6 +85,41 @@ function sameSlot (entry: Memory): string {
   return isTransient(entry.kind) ? entry.kind + ':' + entry.title : ''
 }
 
+function protectedEntry (entry: Memory): boolean {
+  return entry.kind === 'decision'
+}
+
+function validVector (value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 &&
+    value.every(item => typeof item === 'number' && Number.isFinite(item))
+}
+
+interface SemanticContext {
+  queryVector: number[]
+  vectorFor: (entry: Memory) => number[] | null
+}
+
+function semanticContext (options?: MemorySearchOptions): SemanticContext | null {
+  if (!options || typeof options.vectorFor !== 'function') return null
+  if (!validVector(options.queryVector)) return null
+  return { queryVector: options.queryVector, vectorFor: options.vectorFor }
+}
+
+function entryCosine (entry: Memory, context: SemanticContext): number {
+  try {
+    return cosineSimilarity(context.vectorFor(entry), context.queryVector)
+  } catch {
+    return 0
+  }
+}
+
+const SEMANTIC_SEARCH_WEIGHT = 0.7
+const SEMANTIC_CURATE_WEIGHT = 40
+const SUMMARY_TITLE = '自动整理的历史摘要'
+const SUMMARY_CONTENT_LIMIT = 6 * 1024
+const MERGE_MIN_AGE_MS = 7 * 86400000
+const MERGE_EXCLUDED_KINDS = new Set<Memory['kind']>(['decision', 'skill', 'achievement', 'artifact'])
+
 export function remember (entries: Memory[], input: Memory): void {
   const next = canonical(input)
   const slot = sameSlot(next)
@@ -126,7 +168,7 @@ function diversify (entries: Memory[]): Memory[] {
   return [...first, ...rest]
 }
 
-export function curateMemory (goal: Goal, entries: Memory[], now = Date.now()): {
+export function curateMemory (goal: Goal, entries: Memory[], now = Date.now(), options?: MemorySearchOptions): {
   memories: Memory[]; context: string; stats: BotMemoryStats
 } {
   const focus = [
@@ -134,6 +176,7 @@ export function curateMemory (goal: Goal, entries: Memory[], now = Date.now()): 
     goal.successCriteria, goal.objective
   ].map(value => clipBytes(value || '', 768)).join(' ')
   const query = terms(focus)
+  const semantic = semanticContext(options)
   const seen = new Set<string>()
   const slots = new Set<string>()
   const ids = new Set<string>()
@@ -160,8 +203,9 @@ export function curateMemory (goal: Goal, entries: Memory[], now = Date.now()): 
     })
     .map(item => {
       const age = Math.max(0, now - Date.parse(item.updatedAt)) / 86400000
+      const boost = semantic ? entryCosine(item, semantic) * SEMANTIC_CURATE_WEIGHT : 0
       const score = (confirmed(item) ? 150 : weight[item.kind]) + 32 * item.importance +
-        20 / (1 + age / 7) + 4 * matches(item, query)
+        20 / (1 + age / 7) + 4 * matches(item, query) + boost
       return { item, score }
     })
     .sort((a, b) => b.score - a.score || b.item.updatedAt.localeCompare(a.item.updatedAt))
@@ -194,13 +238,30 @@ export function curateMemory (goal: Goal, entries: Memory[], now = Date.now()): 
   }
 }
 
-export function searchMemory (entries: Memory[], goalId: string, selected: string[], text: string): string[] {
+export function searchMemory (
+  entries: Memory[], goalId: string, selected: string[], text: string, options?: MemorySearchOptions
+): string[] {
+  const semantic = semanticContext(options)
   const query = terms(clipBytes(text, 256))
-  if (!query.size) return []
-  return entries.filter(entry => entry.goalId === goalId && !selected.includes(entry.id))
-    .map(entry => ({ entry, hits: matches(entry, query) }))
-    .filter(item => item.hits > 0)
-    .sort((a, b) => b.hits - a.hits)
+  if (!semantic) {
+    if (!query.size) return []
+    return entries.filter(entry => entry.goalId === goalId && !selected.includes(entry.id))
+      .map(entry => ({ entry, hits: matches(entry, query) }))
+      .filter(item => item.hits > 0)
+      .sort((a, b) => b.hits - a.hits)
+      .slice(0, 3)
+      .map(({ entry }) => clipBytes(line(entry), 512))
+  }
+  return entries.filter(entry => entry.goalId === goalId && entry.kind !== 'goal_profile' &&
+    entry.kind !== 'execution_brief' && !selected.includes(entry.id))
+    .map(entry => {
+      const hits = matches(entry, query)
+      const cosine = entryCosine(entry, semantic)
+      const score = hits / 8 + cosine * SEMANTIC_SEARCH_WEIGHT
+      return { entry, hits, cosine, score }
+    })
+    .filter(item => item.cosine >= 0.25 || item.hits > 0)
+    .sort((a, b) => b.score - a.score)
     .slice(0, 3)
     .map(({ entry }) => clipBytes(line(entry), 512))
 }
@@ -208,4 +269,192 @@ export function searchMemory (entries: Memory[], goalId: string, selected: strin
 export function organizationBatch (entries: Memory[]): Memory[] {
   return fitEntries(entries.filter(item => item.kind !== 'decision')
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)), MEMORY_LIMITS.organization)
+}
+
+interface TrackedMemory {
+  entry: Memory
+  index: number
+}
+
+function timeValue (value: string | undefined): number {
+  const parsed = value ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : -Infinity
+}
+
+function newerFirst (a: TrackedMemory, b: TrackedMemory): number {
+  const aUpdated = timeValue(a.entry.updatedAt)
+  const bUpdated = timeValue(b.entry.updatedAt)
+  if (aUpdated !== bUpdated) return aUpdated > bUpdated ? -1 : 1
+  const aImportance = Number.isFinite(a.entry.importance) ? a.entry.importance : 0
+  const bImportance = Number.isFinite(b.entry.importance) ? b.entry.importance : 0
+  if (aImportance !== bImportance) return bImportance - aImportance
+  const aCreated = timeValue(a.entry.createdAt)
+  const bCreated = timeValue(b.entry.createdAt)
+  if (aCreated !== bCreated) return aCreated > bCreated ? -1 : 1
+  return a.index - b.index
+}
+
+function serializedBytes (entries: Memory[]): number {
+  return Buffer.byteLength(JSON.stringify(entries))
+}
+
+function rawEntriesBytes (entries: Memory[]): number {
+  return entries.reduce((total, entry) => total + Buffer.byteLength(JSON.stringify(entry)), 0)
+}
+
+function buildSummaryEntry (goalId: string, merged: Memory[], now: number, mergedBytes: number): Memory | null {
+  const stamp = new Date(now).toISOString()
+  const lines: string[] = []
+  let used = 0
+  const reserve = 48
+  let included = 0
+  for (const entry of merged) {
+    const title = compact(entry.title) || '未命名'
+    const body = compact(entry.content)
+    const lineText = clipBytes(`- [${entry.kind}] ${title}${body ? '：' + body : ''}`, 180)
+    const lineBytes = Buffer.byteLength(lineText) + (lines.length ? 1 : 0)
+    if (used + lineBytes + reserve > SUMMARY_CONTENT_LIMIT && lines.length > 0) break
+    lines.push(lineText)
+    used += lineBytes
+    included++
+  }
+  const remaining = merged.length - included
+  let content = lines.join('\n')
+  if (remaining > 0) content += `\n…另 ${remaining} 条`
+  content = clipBytes(content, SUMMARY_CONTENT_LIMIT)
+  if (!content) return null
+  const id = 'auto_summary_' + createHash('sha256')
+    .update(goalId + '\0' + now + '\0' + merged.map(item => item.id).join('\0'))
+    .digest('hex').slice(0, 12)
+  const build = (text: string): Memory => ({
+    id, goalId, kind: 'progress_summary', title: SUMMARY_TITLE, content: text,
+    importance: 0.35, sourceRunId: null, createdAt: stamp, updatedAt: stamp
+  })
+  let summary = build(content)
+  let guard = 0
+  while (Buffer.byteLength(JSON.stringify(summary)) >= mergedBytes && guard < 24) {
+    const bytes = Buffer.byteLength(summary.content)
+    if (bytes <= 0) break
+    const next = clipBytes(summary.content, Math.floor(bytes * 0.7))
+    if (next === summary.content) break
+    summary = build(next)
+    guard++
+  }
+  if (!summary.content || Buffer.byteLength(JSON.stringify(summary)) >= mergedBytes) return null
+  return summary
+}
+
+/**
+ * Deterministic (non-AI) memory maintenance for one goal: expires stale
+ * transient notes, removes duplicates, folds old low-value history into a
+ * bounded progress_summary when over budget, and evicts further unprotected
+ * entries until the entry/size limits are met. Input objects are not mutated.
+ */
+export function autoCompactMemory (
+  entries: Memory[],
+  goalId: string,
+  options: { now?: number; maxEntries?: number; maxBytes?: number } = {}
+): { memories: Memory[]; removed: number; merged: number; summary?: string } {
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const maxEntries = typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries)
+    ? Math.max(0, Math.floor(options.maxEntries))
+    : Math.floor(MEMORY_LIMITS.entries * 0.75)
+  const maxBytes = typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes)
+    ? Math.max(0, Math.floor(options.maxBytes))
+    : Math.floor(MEMORY_LIMITS.storage * 0.8)
+  const original = entries.filter(item => item.goalId === goalId)
+  if (original.length === 0) return { memories: entries.map(item => ({ ...item })), removed: 0, merged: 0 }
+  const others = entries.filter(item => item.goalId !== goalId)
+  let pool: TrackedMemory[] = original.map((entry, index) => ({ entry, index }))
+  const beforeCount = pool.length
+  let expired = 0
+  let deduped = 0
+  let mergedCount = 0
+  let evicted = 0
+
+  pool = pool.filter(item => {
+    if (!isTransient(item.entry.kind) || protectedEntry(item.entry)) return true
+    const updated = timeValue(item.entry.updatedAt)
+    if (updated === -Infinity) return true
+    if (now - updated > transientDays[item.entry.kind] * 2 * 86400000) {
+      expired++
+      return false
+    }
+    return true
+  })
+
+  const grouped = new Map<string, TrackedMemory[]>()
+  for (const item of pool) {
+    if (protectedEntry(item.entry)) continue
+    const canon = canonical(item.entry)
+    const slot = sameSlot(canon)
+    const key = slot ? 'slot:' + slot : 'exact:' + canon.kind + '\0' + canon.title + '\0' + canon.content
+    const list = grouped.get(key)
+    if (list) list.push(item)
+    else grouped.set(key, [item])
+  }
+  const dropped = new Set<number>()
+  for (const list of grouped.values()) {
+    if (list.length < 2) continue
+    const ordered = [...list].sort(newerFirst)
+    for (const item of ordered.slice(1)) dropped.add(item.index)
+  }
+  deduped = dropped.size
+  if (deduped > 0) pool = pool.filter(item => !dropped.has(item.index))
+
+  const overLimit = (items: TrackedMemory[]): boolean =>
+    items.length > maxEntries || serializedBytes(items.map(item => item.entry)) > maxBytes
+
+  if (overLimit(pool)) {
+    const mergeable = pool.filter(item => {
+      if (protectedEntry(item.entry) || MERGE_EXCLUDED_KINDS.has(item.entry.kind)) return false
+      const updated = timeValue(item.entry.updatedAt)
+      return updated !== -Infinity && now - updated > MERGE_MIN_AGE_MS
+    })
+    if (mergeable.length > 0) {
+      const ordered = [...mergeable].sort(newerFirst)
+      const mergedEntries = ordered.map(item => item.entry)
+      const summaryEntry = buildSummaryEntry(goalId, mergedEntries, now, rawEntriesBytes(mergedEntries))
+      if (summaryEntry) {
+        const mergedIndexes = new Set(ordered.map(item => item.index))
+        const survivors = pool.filter(item => !mergedIndexes.has(item.index))
+        pool = [{ entry: summaryEntry, index: -1 }, ...survivors]
+        mergedCount = mergedEntries.length
+      }
+    }
+  }
+
+  const importanceOf = (entry: Memory): number => Number.isFinite(entry.importance) ? entry.importance : 0
+  while (overLimit(pool)) {
+    const evictable = pool.filter(item => !protectedEntry(item.entry))
+    if (evictable.length === 0) break
+    evictable.sort((a, b) => {
+      const ai = importanceOf(a.entry)
+      const bi = importanceOf(b.entry)
+      if (ai !== bi) return ai - bi
+      const at = timeValue(a.entry.updatedAt)
+      const bt = timeValue(b.entry.updatedAt)
+      if (at !== bt) return at < bt ? -1 : 1
+      return a.index - b.index
+    })
+    const victim = evictable[0]
+    evicted++
+    pool = pool.filter(item => item !== victim)
+  }
+
+  const processed = pool.map(item => ({ ...item.entry }))
+  const removed = beforeCount - processed.length
+  const changed = removed > 0 || mergedCount > 0
+  if (!changed) return { memories: entries.map(item => ({ ...item })), removed: 0, merged: 0 }
+  const parts: string[] = []
+  if (mergedCount > 0) parts.push(`合并 ${mergedCount} 条历史为摘要`)
+  if (expired > 0) parts.push(`清理过期 ${expired} 条`)
+  if (deduped > 0) parts.push(`去重 ${deduped} 条`)
+  if (evicted > 0) parts.push(`淘汰 ${evicted} 条`)
+  return {
+    memories: [...processed, ...others.map(item => ({ ...item }))],
+    removed,
+    merged: mergedCount,
+    summary: `自动整理记忆：${parts.join('，')}。`
+  }
 }

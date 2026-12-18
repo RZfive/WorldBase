@@ -386,6 +386,12 @@ test('subagents stay in an ephemeral workspace tab without taking focus from ano
   }]
   await flush()
   assert.equal(state.summary.active, 1)
+  assert.equal(state.focusRequest, null)
+  state.focusTask('t', true)
+  assert.deepEqual(
+    [state.focusRequest.taskId, state.focusRequest.keyboard],
+    ['t', true]
+  )
   assert.equal(workspaceStore.visible.value, false)
   assert.deepEqual(workspaceStore.tabs.value, [browserTabA])
   workspaceStore.visible.value = true

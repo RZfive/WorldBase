@@ -17,9 +17,9 @@
 }
 .the-world-chat-export-active .markdown-body { color-scheme: light; }
 
-/* Mermaid measures its own HTML labels before insertion. Keep the Markdown
-   styles on the card wrapper and out of the rendered diagram. */
-@scope (.markdown-body) to (.markdown-mermaid > *) {
+/* Mermaid measures its own HTML labels before insertion, and interactive HTML
+   previews own their layout. Keep the Markdown styles on the card wrapper. */
+@scope (.markdown-body) to (.markdown-mermaid > *, .markdown-html-preview > *) {
   :scope :where(ul, ol, dl, blockquote, pre, figure, details) { margin: .8em 0; }
   :scope p { margin: .75em 0; }
   :scope strong { font-weight: 650; color: var(--app-text-strong); }
@@ -84,6 +84,7 @@
   :scope :where(.hljs-regexp, .hljs-addition) { color: var(--md-syntax-string); }
   :scope .hljs-deletion { color: var(--app-danger); }
   :scope .markdown-mermaid { margin: 1em 0; min-width: 0; }
+  :scope .markdown-html-preview { margin: 1em 0; min-width: 0; }
   :scope .markdown-code-block {
     margin: 1em 0; min-width: 0;
     border: 1px solid var(--md-rule); border-radius: var(--ui-radius-panel);

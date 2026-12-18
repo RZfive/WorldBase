@@ -114,6 +114,7 @@ const marked = new Marked({
       const closing = fence && /\n {0,3}(`{3,}|~{3,})[ \t]*\n?$/.exec(raw)?.[1]
       const complete = !!fence && !!closing && closing.startsWith(fence)
       const diagramClass = language !== 'mermaid' ? '' : complete ? ' md-diagram-ready' : ' md-diagram-pending'
+      const htmlClass = language !== 'html' && language !== 'htm' ? '' : complete ? ' md-html-ready' : ' md-html-pending'
       const hasLanguage = !!language && hljs.getLanguage(language)
       // Keep a growing large fence readable without re-highlighting the entire
       // program on every token. Finish highlighting on closure or stream end.
@@ -124,7 +125,7 @@ const marked = new Marked({
       const languageLabel = `<div class="markdown-code-header"><span class="markdown-code-language">${escapeHtml(language || 'text')}</span></div>`
 
       return [
-        `<div class="markdown-code-block${diagramClass}">`,
+        `<div class="markdown-code-block${diagramClass}${htmlClass}">`,
         languageLabel,
         `<div class="markdown-code-viewport"><pre><code class="hljs${hasLanguage ? ` language-${escapeHtmlAttr(language)}` : ''}">${highlighted}</code></pre></div>`,
         '</div>'
@@ -677,7 +678,22 @@ export interface MarkdownDiagram {
   code: string
 }
 
-function renderTokens (tokens: Token[], options: RenderMarkdownOptions, diagrams?: MarkdownDiagram[]): HTMLDivElement {
+export interface MarkdownHtmlPreview {
+  target: HTMLElement
+  code: string
+}
+
+export interface MarkdownViewResult {
+  diagrams: MarkdownDiagram[]
+  htmlPreviews: MarkdownHtmlPreview[]
+}
+
+function renderTokens (
+  tokens: Token[],
+  options: RenderMarkdownOptions,
+  diagrams?: MarkdownDiagram[],
+  htmlPreviews?: MarkdownHtmlPreview[]
+): HTMLDivElement {
   const parserOptions = { ...marked.defaults, streaming: options.streaming }
   const raw = marked.parser(tokens, parserOptions)
   const root = sanitizeFragment(raw)
@@ -715,6 +731,16 @@ function renderTokens (tokens: Token[], options: RenderMarkdownOptions, diagrams
       target.className = 'markdown-mermaid'
       block.replaceWith(target)
       diagrams.push({ code, target })
+    }
+  }
+  if (htmlPreviews && raw.includes('md-html-ready')) {
+    for (const block of root.querySelectorAll('.markdown-code-block.md-html-ready')) {
+      const code = block.querySelector('pre code')?.textContent ?? ''
+      if (!code.trim()) continue
+      const target = doc.createElement('div')
+      target.className = 'markdown-html-preview'
+      block.replaceWith(target)
+      htmlPreviews.push({ code, target })
     }
   }
   // Generated controls are added after sanitization; raw Markdown cannot add
@@ -770,6 +796,7 @@ interface StreamPrefix {
   lastNode: ChildNode
   settings: string
   diagrams: MarkdownDiagram[]
+  htmlPreviews: MarkdownHtmlPreview[]
 }
 
 /**
@@ -783,9 +810,9 @@ export function createMarkdownView () {
   return function update (
     body: HTMLElement,
     text: string,
-    options: RenderMarkdownOptions & { diagrams: boolean; onFragment: (root: HTMLElement) => void }
-  ): MarkdownDiagram[] {
-    const settings = JSON.stringify([options.codeCopyLabel, options.mentionNames, options.diagrams])
+    options: RenderMarkdownOptions & { diagrams: boolean; htmlPreviews?: boolean; onFragment: (root: HTMLElement) => void }
+  ): MarkdownViewResult {
+    const settings = JSON.stringify([options.codeCopyLabel, options.mentionNames, options.diagrams, options.htmlPreviews])
     const canSplit = !text.includes(']:') && !text.includes('\r')
     const reuse = canSplit && prefix && prefix.settings === settings &&
       prefix.lastNode.parentNode === body && text.startsWith(prefix.source) ? prefix : undefined
@@ -793,9 +820,10 @@ export function createMarkdownView () {
     const prepared = prepareMarkdown(text.slice(start), options)
     const tokens = prepared.tokens
     const diagrams = reuse?.diagrams.slice() || []
+    const htmlPreviews = reuse?.htmlPreviews.slice() || []
     const append = (blocks: Token[]) => {
       if (!blocks.length) return
-      const root = renderTokens(blocks, prepared.options, options.diagrams ? diagrams : undefined)
+      const root = renderTokens(blocks, prepared.options, options.diagrams ? diagrams : undefined, options.htmlPreviews ? htmlPreviews : undefined)
       options.onFragment(root)
       while (root.firstChild) fragment.appendChild(root.firstChild)
     }
@@ -823,7 +851,7 @@ export function createMarkdownView () {
       }
       append(tokens.slice(0, split))
       const lastNode = fragment.lastChild || reuse?.lastNode
-      if (lastNode) prefix = { source: text.slice(0, end), lastNode, settings, diagrams: diagrams.slice() }
+      if (lastNode) prefix = { source: text.slice(0, end), lastNode, settings, diagrams: diagrams.slice(), htmlPreviews: htmlPreviews.slice() }
     }
     append(tokens.slice(split))
     if (reuse) {
@@ -832,6 +860,6 @@ export function createMarkdownView () {
     } else {
       body.replaceChildren(fragment)
     }
-    return diagrams
+    return { diagrams, htmlPreviews }
   }
 }

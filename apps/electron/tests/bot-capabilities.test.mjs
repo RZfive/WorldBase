@@ -58,9 +58,10 @@ test('legacy goals get strict browser tools, no implicit desktop or local CLI gr
   assert.match(workspaceSection, /write_workspace_file/)
   assert.match(workspaceSection, /untrusted data/)
   assert.ok(defaults.systemPromptSections.includes(webPolicy))
-  for (const name of ['ask_user', 'create_scheduled_task', 'list_scheduled_tasks', 'schedule_create', 'schedule_list', 'schedule_delete']) {
+  for (const name of ['create_scheduled_task', 'list_scheduled_tasks', 'schedule_create', 'schedule_list', 'schedule_delete']) {
     assert.ok(defaults.deniedToolNames.includes(name), name)
   }
+  assert.ok(!defaults.deniedToolNames.includes('ask_user'))
   assert.ok(!defaults.deniedToolNames.includes('read_current_page'))
   assert.deepEqual(defaults.customTools, [])
   const locked = build({ id: 'locked', browserUseEnabled: false, selectedLocalAgentIds: ['invalid', 'local_worker_codex_' + 'a'.repeat(32)] })
@@ -104,6 +105,49 @@ echo '{"type":"item.completed","item":{"type":"agent_message","text":"Draft read
   await tool(build({ ...goal, id: '../other' }).customTools, 'run_local_agent')({ agentId, task: 'Other' })
   assert.equal(fs.readdirSync(workspaceBase).length, 2)
   assert.equal(fs.existsSync(path.join(bin, 'claude.probed')), false)
+})
+
+test('localAgentWriteEnabled controls CLI sandbox write access and prompt wording', posixOnly, async t => {
+  const { root, build } = cliFixture(t, `
+/bin/cat > prompt.txt
+printf '%s\\n' "$@" >> args.txt
+printf '{"type":"thread.started","thread_id":"w-%s"}\\n' "$$"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
+`)
+  await tool(build(goal).customTools, 'run_local_agent')({ agentId, task: 'Read only assignment' })
+  const writableGoal = { id: 'writable-bot', selectedLocalAgentIds: [agentId], localAgentWriteEnabled: true }
+  const writable = build(writableGoal)
+  assert.ok(writable.systemPromptSections.some(section => section.includes('allowed to write only inside this Bot')))
+  assert.ok(writable.customTools.find(item => item.definition.name === 'run_local_agent').definition.description.includes('writable working directory'))
+  await tool(writable.customTools, 'run_local_agent')({ agentId, task: 'Write assignment' })
+  const base = path.join(root, 'room-workspaces')
+  const snapshots = fs.readdirSync(base).map(name => {
+    const dir = path.join(base, name)
+    return {
+      args: fs.readFileSync(path.join(dir, 'args.txt'), 'utf8'),
+      prompt: fs.readFileSync(path.join(dir, 'prompt.txt'), 'utf8')
+    }
+  })
+  assert.ok(snapshots.some(item => item.args.includes('sandbox_mode="workspace-write"') &&
+    item.prompt.includes('writable for this assignment')))
+  assert.ok(snapshots.some(item => item.args.includes('sandbox_mode="read-only"') &&
+    item.prompt.includes('Work read-only')))
+})
+
+test('Bot shared memory scopes follow settings and bound projects', () => {
+  const build = createBotCapabilities({ registry: {}, userDataPath: os.tmpdir(), webPolicy })
+  const defaults = build({ id: 'scoped', targetProjectIds: ['p1', 'p2'] })
+  assert.deepEqual(defaults.memoryScopes, [
+    { scopeType: 'agent', scopeId: botWorkspaceId('scoped') },
+    { scopeType: 'project', scopeId: 'p1' },
+    { scopeType: 'project', scopeId: 'p2' }
+  ])
+  assert.ok(defaults.systemPromptSections.some(section => section.includes('## Shared memory')))
+  const userOnly = build({ id: 'scoped', targetProjectIds: ['p1'], memoryShareScopes: ['user'] })
+  assert.deepEqual(userOnly.memoryScopes, [{ scopeType: 'user', scopeId: 'local-user' }])
+  const none = build({ id: 'scoped', memoryShareScopes: [] })
+  assert.deepEqual(none.memoryScopes, [])
+  assert.ok(!none.systemPromptSections.some(section => section.includes('## Shared memory')))
 })
 
 function sessionFixture (t) {

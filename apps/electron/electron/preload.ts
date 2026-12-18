@@ -46,6 +46,9 @@ import type { UsageRecord, UsageSummary } from '../src/main/settings/usage-store
 import type { ActiveCodeViewContext, FolderWorkspaceBinding, ConversationFolderWorkspaceState, FolderWorkspaceChangeEvent, FolderWorkspaceListResult, FolderWorkspacePickResult, FolderWorkspaceReadResult } from '../src/shared/folder-workspace-types.js'
 import type { BotCreationOptions, LongTermGoalChangeSet, LongTermGoalDefinition, LongTermGoalIntervention, LongTermGoalMessageResult, LongTermGoalRun, LongTermGoalSaveInput, LongTermGoalSnapshot, LongTermGoalStreamEvent } from '../src/shared/long-term-goal-types.js'
 import type { BotWorkspaceImportResult, BotWorkspaceInfo, BotWorkspaceOpenResult } from '../src/shared/bot-workspace.js'
+import type { BotHandoffRecord } from '../src/shared/bot-handoff-types.js'
+import type { BotTriggerInput, BotTriggerSnapshot } from '../src/shared/bot-trigger-types.js'
+import type { BotAskUserAnswer, BotAskUserPendingRequest } from '../src/shared/bot-ask-user-types.js'
 import type { OfficeEditRequest, DocumentEditExportRequest, DocumentEditExportResult, DocumentEditImagePickResult, DocumentEditSourceState } from '../src/shared/document-edit-types.js'
 import type { DocumentRewriteRequest, DocumentRewriteResult } from '../src/main/document-edit/document-writing-service.js'
 import type { DailySuggestionPreferences, DailySuggestionSnapshot } from '../src/shared/daily-suggestion-types.js'
@@ -1014,6 +1017,18 @@ export interface ElectronAPI {
   getBotWorkspaceInfo: (goalId: string) => Promise<BotWorkspaceInfo>
   pickBotWorkspaceFiles: (goalId: string) => Promise<BotWorkspaceImportResult>
   openBotWorkspaceFolder: (goalId: string) => Promise<BotWorkspaceOpenResult>
+  listBotTriggers: (goalId: string) => Promise<BotTriggerSnapshot>
+  saveBotTrigger: (goalId: string, input: BotTriggerInput) => Promise<BotTriggerSnapshot>
+  deleteBotTrigger: (goalId: string, triggerId: string) => Promise<BotTriggerSnapshot>
+  onBotTriggersChanged: (callback: (snapshot: BotTriggerSnapshot) => void) => () => void
+  resolveBotCapabilityRequest: (goalId: string, requestId: string, decision: 'approve' | 'reject') => Promise<LongTermGoalSnapshot>
+  listBotHandoffs: (goalId?: string) => Promise<BotHandoffRecord[]>
+  onBotHandoffsChanged: (callback: (records: BotHandoffRecord[]) => void) => () => void
+  pickBotExtraFolder: () => Promise<string | null>
+  listBotAskUserRequests: () => Promise<BotAskUserPendingRequest[]>
+  answerBotAskUserRequest: (requestId: string, answers: BotAskUserAnswer[]) => Promise<{ ok: boolean; error?: string }>
+  onBotAskUserRequest: (callback: (request: BotAskUserPendingRequest) => void) => () => void
+  onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => () => void
 
   // Skills
   listSkills: () => Promise<SkillInfo[]>
@@ -1575,6 +1590,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getBotWorkspaceInfo: (goalId: string) => ipcRenderer.invoke('botWorkspace:info', goalId),
   pickBotWorkspaceFiles: (goalId: string) => ipcRenderer.invoke('botWorkspace:pickFiles', goalId),
   openBotWorkspaceFolder: (goalId: string) => ipcRenderer.invoke('botWorkspace:openFolder', goalId),
+  listBotTriggers: (goalId: string) => ipcRenderer.invoke('botTriggers:list', goalId),
+  saveBotTrigger: (goalId: string, input: BotTriggerInput) => ipcRenderer.invoke('botTriggers:save', goalId, input),
+  deleteBotTrigger: (goalId: string, triggerId: string) => ipcRenderer.invoke('botTriggers:delete', goalId, triggerId),
+  onBotTriggersChanged: (callback: (snapshot: BotTriggerSnapshot) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, snapshot: BotTriggerSnapshot) => callback(snapshot)
+    ipcRenderer.on('botTriggers:changed', handler)
+    return () => { ipcRenderer.removeListener('botTriggers:changed', handler) }
+  },
+  resolveBotCapabilityRequest: (goalId: string, requestId: string, decision: 'approve' | 'reject') =>
+    ipcRenderer.invoke('longTermGoals:resolveCapabilityRequest', goalId, requestId, decision),
+  listBotHandoffs: (goalId?: string) => ipcRenderer.invoke('botHandoffs:list', goalId),
+  onBotHandoffsChanged: (callback: (records: BotHandoffRecord[]) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, records: BotHandoffRecord[]) => callback(records)
+    ipcRenderer.on('botHandoffs:changed', handler)
+    return () => { ipcRenderer.removeListener('botHandoffs:changed', handler) }
+  },
+  pickBotExtraFolder: () => ipcRenderer.invoke('botWorkspace:pickExtraFolder'),
+  listBotAskUserRequests: () => ipcRenderer.invoke('botAskUser:list'),
+  answerBotAskUserRequest: (requestId: string, answers: BotAskUserAnswer[]) =>
+    ipcRenderer.invoke('botAskUser:answer', requestId, answers),
+  onBotAskUserRequest: (callback: (request: BotAskUserPendingRequest) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, request: BotAskUserPendingRequest) => callback(request)
+    ipcRenderer.on('botAskUser:request', handler)
+    return () => { ipcRenderer.removeListener('botAskUser:request', handler) }
+  },
+  onBotAskUserCancelled: (callback: (payload: { requestId: string }) => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { requestId: string }) => callback(payload)
+    ipcRenderer.on('botAskUser:cancelled', handler)
+    return () => { ipcRenderer.removeListener('botAskUser:cancelled', handler) }
+  },
 
   // Plan Mode
   setPlanMode: (active: boolean) => ipcRenderer.invoke('ai:setPlanMode', active),

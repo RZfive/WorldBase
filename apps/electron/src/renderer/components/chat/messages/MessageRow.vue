@@ -12,6 +12,7 @@ import { buildRenderSegments, isSubagentBlock } from '../message-segments'
 import type { ChatMessage, ChatMessageBlock, FilePreviewState } from '../types'
 import ThinkingBlock from '../blocks/ThinkingBlock.vue'
 import ToolGroupBlock from '../blocks/ToolGroupBlock.vue'
+import SubagentDelegationBlock from '../blocks/SubagentDelegationBlock.vue'
 import GroupProgressBlock from '../blocks/GroupProgressBlock.vue'
 import GroupDirectReplyBlock from '../blocks/GroupDirectReplyBlock.vue'
 import GroupUserInjectionBlock from '../blocks/GroupUserInjectionBlock.vue'
@@ -62,6 +63,8 @@ const emit = defineEmits<{
   (e: 'removeAnnotation', annotationId: string): void
   (e: 'openAnnotationThread', payload: { annotationId: string; anchor: { left: number; top: number; right: number; bottom: number } }): void
   (e: 'openFilePath', filePath: string): void
+  (e: 'openSubagent', taskId: string, keyboard: boolean): void
+  (e: 'openSubagents', keyboard: boolean): void
 }>()
 
 function getBlocks (): ChatMessageBlock[] {
@@ -124,11 +127,6 @@ const roomReplyStatusLabel = computed(() => {
 const renderSegments = computed(() => buildRenderSegments(blocks.value, {
   roomReply: Boolean(props.msg.roomReplyStatus)
 }))
-// A turn can start with delegation alone. Keep its index for history and
-// annotations, but wait for parent content before drawing a speaker row.
-const workspaceOnly = computed(() => props.msg.role === 'assistant' && !props.msg.online && !props.msg.roomReplyStatus
-  && !renderSegments.value.some(segment => segment.type === 'group' || hasRenderableBlock(segment.block))
-  && blocks.value.some(isSubagentBlock))
 const isWorkStreaming = computed(() => (props.isLoading && roomReplyStatus.value === 'running') || isStreamingAssistantMessage.value)
 
 // Only the trailing work group belongs to the live turn; older groups in the
@@ -183,7 +181,7 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
 </script>
 
 <template>
-  <article v-if="!workspaceOnly" class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
+  <article class="message-row" :class="[props.msg.role, { 'remote-human': isHumanMessage && !isUserMessage, 'joins-next': props.joinsNext }]">
     <div class="message-column" :class="props.msg.role">
       <div v-if="props.msg.role === 'assistant' && !props.continuation" class="message-meta">
         <span class="message-agent-avatar" aria-hidden="true">
@@ -239,8 +237,15 @@ const hasImages = computed(() => Array.isArray(props.msg.content) && props.msg.c
             <!-- Single (ungrouped) blocks only: a group renders its own members,
                  so this chain can never duplicate a block that lives inside one. -->
             <template v-else>
+              <SubagentDelegationBlock
+                v-if="segment.block.kind === 'tool' && segment.block.toolRun.name === 'spawn_subagents'"
+                :run="segment.block.toolRun"
+                @open-subagent="(taskId, keyboard) => emit('openSubagent', taskId, keyboard)"
+                @open-subagents="keyboard => emit('openSubagents', keyboard)"
+              />
+
               <ThinkingBlock
-                v-if="segment.block.kind === 'thinking' && hasRenderableBlock(segment.block)"
+                v-else-if="segment.block.kind === 'thinking' && hasRenderableBlock(segment.block)"
                 :block="segment.block"
                 :is-streaming="isStreamingThinkingBlock(segment.block, segment.blockIndex)"
                 :is-collapsed="props.collapsedThinking[segment.block.id] !== false"

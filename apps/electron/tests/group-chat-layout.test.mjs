@@ -82,6 +82,15 @@ test('chat header identity text keeps its original non-blended styling', async (
   assert.ok(chatHeader.indexOf('class="header-online-group-tag"') < chatHeader.indexOf('class="header-meta-separator"'))
 })
 
+test('new conversations drop the header agent switcher and subagent chip', async () => {
+  const [chatHeader, chatPanel] = await Promise.all([
+    readFile(layoutUrl('ChatHeader.vue'), 'utf8'),
+    readFile(chatPanelUrl, 'utf8')
+  ])
+  assert.doesNotMatch(chatHeader, /header-agent-picker|showAgentSelector|workspace-agents-link|openSubagents/)
+  assert.doesNotMatch(chatPanel, /:show-agent-selector=|:available-agents="nonDefaultAgents"|:selected-agent-id="agentSelectorValue"|update:selected-agent-id=|@open-subagents="openWorkspaceTab/)
+})
+
 test('the sidebar and collapsed chat keep their glass corners rounded', async () => {
   const [app, chatPanel] = await Promise.all([
     readFile(new URL('../src/App.vue', import.meta.url), 'utf8'),

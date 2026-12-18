@@ -628,7 +628,7 @@ function applyFileLinks (): void {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode (node) {
       if (node instanceof Element) {
-        return node.matches('a, button, pre, .markdown-code-block, .chat-annotation-mark, .markdown-mermaid, .katex, .message-selection-quote, [data-file-path], script, style')
+        return node.matches('a, button, pre, .markdown-code-block, .chat-annotation-mark, .markdown-mermaid, .markdown-html-preview, .katex, .message-selection-quote, [data-file-path], script, style')
           ? NodeFilter.FILTER_REJECT
           : NodeFilter.FILTER_SKIP
       }

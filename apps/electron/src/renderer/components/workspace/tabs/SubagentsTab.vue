@@ -9,11 +9,12 @@ import UiButton from '../../ui/button/Button.vue'
 import UiInput from '../../ui/input/Input.vue'
 import type { WorkspaceTabInstance } from '../tab-registry'
 import { subagentReader, subagentWorkspaceKey, type WorkspaceTask } from '../subagent-workspace'
-import SubagentIcon from './SubagentIcon.vue'
+import SubagentAvatar from '../../subagents/SubagentAvatar.vue'
+import { subagentIdentities, subagentIdentity } from '../../subagents/identity'
 import SubagentThread from './SubagentThread.vue'
 
 defineOptions({ inheritAttrs: false })
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const workspace = inject(subagentWorkspaceKey)!
 const props = defineProps<{ tab: WorkspaceTabInstance }>()
 const reader = subagentReader(props.tab)
@@ -21,14 +22,19 @@ const { selectedId, query, attentionOnly, limit, visit } = toRefs(reader)
 const { items, summary } = workspace
 const byKey = computed(() => new Map(items.value.map(item => [item.key, item])))
 const selected = computed(() => byKey.value.get(selectedId.value))
+const identities = computed(() => subagentIdentities(items.value.map(item => item.task.taskId), locale.value))
+function identityOf (item: WorkspaceTask) {
+  return identities.value.get(item.task.taskId) ?? subagentIdentity(item.task.taskId, locale.value)
+}
 const list = ref<HTMLElement>()
 const thread = ref<HTMLElement>()
 const pageSize = 24
 const showSearch = computed(() => items.value.length > 7 || query.value.length > 0)
 const matched = computed(() => {
   const q = query.value.trim().toLocaleLowerCase()
-  return q ? items.value.filter(({ task, sourceLabel }) =>
-    [task.description, sourceLabel, task.model, task.error, task.result].some(text => text?.toLocaleLowerCase().includes(q))) : items.value
+  return q ? items.value.filter(item =>
+    [identityOf(item).name, item.task.description, item.sourceLabel, item.task.model, item.task.error, item.task.result]
+      .some(text => text?.toLocaleLowerCase().includes(q))) : items.value
 })
 const active = computed(() => matched.value.filter(({ task }) => subagentActive(task.status)))
 const ended = computed(() => matched.value.filter(({ task }) => !subagentActive(task.status)))
@@ -89,18 +95,41 @@ function restorePosition () {
   if (selected.value && thread.value) thread.value.scrollTop = reader.positions.get(selectedId.value) ?? 0
   else if (list.value) list.value.scrollTop = reader.listTop
 }
+let mounted = false
+async function consumeFocus (request: { taskId?: string; keyboard: boolean }) {
+  const activeElement = document.activeElement
+  const safe = !activeElement || activeElement === document.body ||
+    (activeElement instanceof HTMLElement && Boolean(activeElement.closest('.subagent-delegation')))
+  if (request.taskId) {
+    const item = items.value.find(entry => entry.task.taskId === request.taskId) ??
+      items.value.find(entry => entry.key === request.taskId)
+    if (item) await open(item.key, safe)
+    return
+  }
+  if (selectedId.value) {
+    savePosition()
+    selectedId.value = ''
+  }
+  await nextTick()
+  restorePosition()
+  if (request.keyboard && safe) list.value?.querySelector<HTMLElement>('.subagent-item, input')?.focus()
+}
 onBeforeUnmount(savePosition)
 onMounted(() => {
+  mounted = true
   restorePosition()
-  if (!workspace.keyboardOpen.value) return
-  workspace.keyboardOpen.value = false
-  // The split may have taken time to open. Never interrupt a new edit.
-  if (document.activeElement !== document.body && !document.activeElement?.matches('.workspace-agents-link')) return
-  if (selected.value) thread.value?.querySelector<HTMLElement>('.task-title')?.focus({ preventScroll: true })
-  else list.value?.querySelector<HTMLElement>('.subagent-item, input')?.focus()
+  const request = workspace.focusRequest.value
+  if (!request) return
+  workspace.focusRequest.value = null
+  void consumeFocus(request)
+})
+watch(() => workspace.focusRequest.value, request => {
+  if (!mounted || !request) return
+  workspace.focusRequest.value = null
+  void consumeFocus(request)
 })
 
-async function open (id: string) {
+async function open (id: string, focus = true) {
   const item = byKey.value.get(id)
   if (!item) return
   savePosition()
@@ -115,7 +144,7 @@ async function open (id: string) {
   selectedId.value = id
   await nextTick()
   restorePosition()
-  thread.value?.querySelector<HTMLElement>('.task-title')?.focus({ preventScroll: true })
+  if (focus) thread.value?.querySelector<HTMLElement>('.task-title')?.focus({ preventScroll: true })
 }
 async function back () {
   const previous = selectedId.value
@@ -184,9 +213,12 @@ function handleEscape (event: KeyboardEvent) {
               class="subagent-item" :data-task-id="item.key" :data-status="item.task.status"
               :class="{ nested: item.parentName }" @click="open(item.key)">
               <CornerDownRight v-if="item.parentName" class="agent-indent size-3" aria-hidden="true" />
-              <SubagentIcon :status="item.task.status" />
+              <SubagentAvatar :identity="identityOf(item)" :status="item.task.status" size="md" />
               <span class="agent-copy">
-                <span class="agent-name" :title="item.task.description">{{ item.task.description }}</span>
+                <span class="agent-name-row">
+                  <span class="agent-name">{{ identityOf(item).name }}</span>
+                  <span class="agent-task" :title="item.task.description">{{ item.task.description }}</span>
+                </span>
                 <span class="agent-hint">{{ hint(item) }}</span>
               </span>
               <span class="agent-time">{{ elapsed(item) }}</span>
@@ -226,8 +258,8 @@ function handleEscape (event: KeyboardEvent) {
         class="thread-parent" @click="open(selected.parentKey)">
         <CornerDownRight aria-hidden="true" /><span class="truncate">{{ selected.parentName }}</span>
       </UiButton>
-      <SubagentThread v-if="selected" :key="selected.key" :state="reader.threads.get(selected.key)!" :task="selected.task" :now="now"
-        :session-id="selected.sessionId"
+      <SubagentThread v-if="selected" :key="selected.key" :state="reader.threads.get(selected.key)!" :task="selected.task"
+        :identity="identityOf(selected)" :now="now" :session-id="selected.sessionId"
         @add-to-context="workspace.draft(selected.owner, 'quote', $event)"
         @draft-subagent-retry="workspace.draft(selected.owner, 'retry', $event)" />
     </div>
@@ -271,7 +303,9 @@ function handleEscape (event: KeyboardEvent) {
 .subagent-item:hover, .subagent-item:focus-visible { background: var(--ui-field); }
 .subagent-item .agent-indent { flex-shrink: 0; margin-left: 5px; }
 .agent-copy { @apply flex min-w-0 flex-1 flex-col gap-0.5; }
-.agent-name { @apply truncate font-medium; color: var(--ui-ink); font-size: 13px; line-height: 20px; }
+.agent-name-row { @apply flex min-w-0 items-baseline gap-1.5; }
+.agent-name { @apply shrink-0 font-semibold; color: var(--ui-ink); font-size: 13px; line-height: 20px; }
+.agent-task { @apply min-w-0 truncate; color: var(--ui-muted); font-size: 12px; line-height: 20px; }
 .agent-hint { @apply truncate text-ui-caption; line-height: 18px; }
 .subagent-item:is([data-status=running],[data-status=reviewing],[data-status=handoff]) .agent-hint { color: var(--ui-accent-ink); }
 .subagent-item[data-status=failed] .agent-hint { color: var(--app-danger); }

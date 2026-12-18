@@ -1073,9 +1073,10 @@ fn role_and_core_rules_prompt(tools: &PromptToolContext<'_>) -> String {
 
 /// Output-format capabilities the chat renderer actually supports. Without this
 /// the model falls back to plain prose and does not reach for diagrams, even
-/// when a flow or architecture is far easier to read as a graph.
+/// when a flow or architecture is far easier to read as a graph, or for
+/// interactive HTML demos when a small live example would explain more.
 fn response_formatting_prompt() -> String {
-    "## Response formatting\nUse GitHub-flavored Markdown and LaTeX ($...$ or $$...$$). Default to a ```mermaid diagram for flows, architecture, relationships or timelines. Choose flowchart, sequenceDiagram, erDiagram or another fitting type. Keep labels short and skip redundant prose. Respect requests for plain text.".into()
+    "## Response formatting\nUse GitHub-flavored Markdown and LaTeX ($...$ or $$...$$). Default to a ```mermaid diagram for flows, architecture, relationships or timelines. Choose flowchart, sequenceDiagram, erDiagram or another fitting type. Keep labels short and skip redundant prose. Proactively include a compact interactive ```html block whenever a live demo helps the user explore, compare, calculate, or understand something (for example sliders, calculators, toggles, charts, step-through visuals, or before/after comparisons); renderers show complete html fences as sandboxed live previews. Keep it self-contained and short: inline CSS and JavaScript only, no external files, libraries, fonts, or network requests, and style it with the optional variables --wb-bg, --wb-surface, --wb-text, --wb-text-strong, --wb-muted, --wb-border, --wb-accent (with fallbacks) so light and dark themes stay readable. Respect requests for plain text.".into()
 }
 
 fn execution_safety_prompt(tools: &PromptToolContext<'_>) -> String {
@@ -3632,6 +3633,13 @@ mod tests {
             prompt.contains("sequenceDiagram") && prompt.contains("erDiagram"),
             "the model must know which diagram types are available"
         );
+        assert!(
+            prompt.contains("Proactively include a compact interactive ```html block"),
+            "the model must know the chat renderer supports live HTML demos"
+        );
+        assert!(prompt.contains("sandboxed live previews"));
+        assert!(prompt.contains("--wb-bg") && prompt.contains("--wb-accent"));
+        assert!(prompt.contains("no external files, libraries, fonts, or network requests"));
         assert!(
             prompt.contains("GitHub-flavored Markdown"),
             "the renderer's output formats must be advertised to the model"

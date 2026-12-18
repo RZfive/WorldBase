@@ -23,8 +23,10 @@ interface ScheduledTaskServiceOptions {
   getMainWindow?: () => BrowserWindow | null
   resolveProviderConfig?: (task?: ScheduledTaskDefinition) => AIConfigInput | undefined
   getNotificationPreference?: () => boolean
-  resolveTaskPrompt?: (task: ScheduledTaskDefinition) => string | undefined
-  resolveTaskOptions?: (task: ScheduledTaskDefinition, signal: AbortSignal) => AIRequestOptions | undefined
+  resolveTaskPrompt?: (task: ScheduledTaskDefinition) => string | undefined | Promise<string | undefined>
+  resolveTaskOptions?: (task: ScheduledTaskDefinition, signal: AbortSignal) => AIRequestOptions | undefined | Promise<AIRequestOptions | undefined>
+  /** Optional async preparation before prompt/options resolution (e.g. Bot semantic memory recall). */
+  prepareTask?: (task: ScheduledTaskDefinition) => void | Promise<void>
   /** The execution and review of a Bot must serialize even though their schedule IDs differ. */
   resolveTaskGroup?: (task: ScheduledTaskDefinition) => string | undefined
   resolveBotForNotification?: (groupId: string) => LongTermGoalDefinition | null | undefined
@@ -949,8 +951,10 @@ export class ScheduledTaskService {
         .map(skillId => this.options.skillStore?.getPromptContent(skillId) || '')
         .filter(Boolean)
 
-      const resolvedPrompt = this.options.resolveTaskPrompt?.(task)
-      const taskOptions = this.options.resolveTaskOptions?.(task, signal)
+      if (this.options.prepareTask) await this.options.prepareTask(task)
+      signal.throwIfAborted()
+      const resolvedPrompt = await this.options.resolveTaskPrompt?.(task)
+      const taskOptions = await this.options.resolveTaskOptions?.(task, signal)
       // Never replay a saved Bot prompt if its owner disappeared. It may
       // describe an outdated objective and would lack the Bot's tool policy.
       if (isBot && ((this.options.resolveTaskPrompt && !resolvedPrompt) ||

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useIntervalFn, useNow } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import type { LongTermGoalDailyReview, LongTermGoalDefinition, LongTermGoalRun } from '../../../../shared/long-term-goal-types'
+import type { BotHandoffRecord } from '../../../../shared/bot-handoff-types'
 import { botAgentName, useBotActionLabel } from '../panel/bot-display'
 import UiButton from '../../ui/button/Button.vue'
 import UiIcon from '../../ui/icon/UiIcon.vue'
@@ -30,14 +31,108 @@ const emit = defineEmits<{
   adjust: []
   selectModel: [providerId: string, modelId: string]
 }>()
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const showAllSteps = ref(false)
 const showAllEvidence = ref(false)
 const showSchedule = ref(false)
+
+interface BotHandoffApi {
+  listBotHandoffs?: (goalId?: string) => Promise<BotHandoffRecord[]>
+  onBotHandoffsChanged?: (callback: (records: BotHandoffRecord[]) => void) => (() => void) | void
+}
+
+const handoffs = ref<BotHandoffRecord[]>([])
+let cleanupHandoffs: (() => void) | null = null
+let alive = true
+
+function botHandoffApi (): BotHandoffApi | undefined {
+  return (window as unknown as { electronAPI?: BotHandoffApi }).electronAPI
+}
+
+function setHandoffs (records: BotHandoffRecord[]): void {
+  if (!Array.isArray(records)) return
+  handoffs.value = records.filter(record => record && typeof record.id === 'string')
+}
+
+async function loadHandoffs (): Promise<void> {
+  const api = botHandoffApi()
+  if (typeof api?.listBotHandoffs !== 'function') {
+    handoffs.value = []
+    return
+  }
+  try {
+    const records = await api.listBotHandoffs(props.goal.id)
+    if (alive) setHandoffs(records)
+  } catch {
+    // Handoffs are supplementary; keep the rail usable if loading fails.
+  }
+}
+
+onMounted(() => {
+  alive = true
+  const api = botHandoffApi()
+  if (typeof api?.onBotHandoffsChanged === 'function') {
+    try {
+      const cleanup = api.onBotHandoffsChanged(records => {
+        if (alive) setHandoffs(records)
+      })
+      if (typeof cleanup === 'function') cleanupHandoffs = cleanup
+    } catch { /* ignore */ }
+  }
+  void loadHandoffs()
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  const cleanup = cleanupHandoffs
+  cleanupHandoffs = null
+  if (typeof cleanup === 'function') {
+    try { cleanup() } catch { /* ignore */ }
+  }
+})
+
+const visibleHandoffs = computed(() => handoffs.value
+  .filter(record => record.fromGoalId === props.goal.id || record.toGoalId === props.goal.id)
+  .slice()
+  .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+  .slice(0, 5))
+
+function handoffDirection (record: BotHandoffRecord): string {
+  if (record.fromGoalId === props.goal.id) {
+    return t(record.kind === 'response' ? 'chatUi.botRail.handoffResponse' : 'chatUi.botRail.handoffSent')
+  }
+  return t('chatUi.botRail.handoffReceived')
+}
+
+function handoffDirectionIcon (record: BotHandoffRecord): string {
+  if (record.fromGoalId === props.goal.id) return record.kind === 'response' ? 'arrow-left' : 'arrow-up-right'
+  return 'arrow-right'
+}
+
+function handoffStatusLabel (status: BotHandoffRecord['status']): string {
+  const key = `chatUi.botRail.handoffStatus_${status}`
+  return te(key) ? t(key) : status
+}
+
+function truncate (value: string | undefined | null, max: number): string {
+  const text = (value || '').trim()
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function handoffTask (record: BotHandoffRecord): string {
+  return truncate(record.task, 90)
+}
+
+function handoffResult (record: BotHandoffRecord): string {
+  return truncate(record.resultSummary || record.error || '', 120)
+}
+
 watch(() => props.goal.id, () => {
   showAllSteps.value = false
   showAllEvidence.value = false
   showSchedule.value = false
+  handoffs.value = []
+  void loadHandoffs()
 })
 
 const closed = computed(() => ['completed', 'archived'].includes(props.goal.status))
@@ -130,6 +225,12 @@ const tools = computed(() => {
   if (interaction.length) groups.push({ icon: goal.browserUseEnabled !== false ? 'globe' : 'laptop', value: interaction.join(' · ') })
   if (local.length) groups.push({ icon: 'code', value: local.join(' · ') })
   if (resources.length) groups.push({ icon: 'layers', value: resources.join(' · ') })
+  const extensions = [
+    goal.localAgentWriteEnabled && t('chatUi.botRail.localWrite'),
+    goal.extraWorkspaceFolders?.length && t('chatUi.botRail.extraFoldersCount', { count: goal.extraWorkspaceFolders.length }),
+    goal.acceptanceChecks?.length && t('chatUi.botRail.acceptanceCount', { count: goal.acceptanceChecks.length })
+  ].filter(Boolean)
+  if (extensions.length) groups.push({ icon: 'folder-open', value: extensions.join(' · ') })
   if (goal.keepAppOpen) groups.push({ icon: 'timer', value: t('chatUi.bot.background') })
   return groups
 })
@@ -195,6 +296,23 @@ const tools = computed(() => {
         </UiButton>
       </div>
       <p v-else class="muted empty-evidence">{{ t('chatUi.botRail.noEvidence') }}</p>
+    </section>
+
+    <section v-if="visibleHandoffs.length" class="handoffs">
+      <div class="section-heading">
+        <h3>{{ t('chatUi.botRail.handoffs') }}</h3>
+      </div>
+      <ul>
+        <li v-for="record in visibleHandoffs" :key="record.id" class="handoff" :data-kind="record.kind" :data-status="record.status">
+          <div class="handoff-head">
+            <UiIcon :name="handoffDirectionIcon(record)" />
+            <span class="handoff-direction">{{ handoffDirection(record) }}</span>
+            <span class="handoff-status">{{ handoffStatusLabel(record.status) }}</span>
+          </div>
+          <p class="handoff-task">{{ handoffTask(record) }}</p>
+          <p v-if="handoffResult(record)" class="handoff-result muted">{{ handoffResult(record) }}</p>
+        </li>
+      </ul>
     </section>
 
     <section>
@@ -289,4 +407,16 @@ h4 { @apply text-ui-caption font-medium; color: var(--ui-online-badge-text); }
 .rail-action[aria-expanded='true'] .ui-icon:last-child { transform: rotate(90deg); }
 .rail-action .ui-icon { color: var(--ui-muted); }
 .mission-rail .ui-icon { font-size: 14px; }
+.handoffs ul { display: grid; gap: 10px; }
+.handoff {
+  min-width: 0; padding: 9px 10px; border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--app-border); background: var(--app-panel-muted);
+}
+.handoff-head { display: flex; align-items: center; gap: 6px; @apply text-ui-caption; }
+.handoff-direction { font-weight: 500; color: var(--ui-ink); }
+.handoff-status { margin-left: auto; color: var(--ui-muted); }
+.handoff[data-status='failed'] .handoff-status { color: var(--app-danger); }
+.handoff[data-status='completed'] .handoff-status { color: var(--app-success); }
+.handoff-task { margin-top: 4px; overflow-wrap: anywhere; }
+.handoff-result { margin-top: 3px; overflow-wrap: anywhere; }
 </style>

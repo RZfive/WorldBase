@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'glass.dart';
+import 'html_preview_document.dart';
 import 'workbench.dart';
 
 /// Markdown renderer shared by one-to-one and group conversations.
@@ -1680,6 +1681,11 @@ class CodeBlockBuilder extends MarkdownElementBuilder {
       return MermaidDiagramCard(code: code, isUser: isUser);
     }
 
+    if (language == 'html' || language == 'htm') {
+      if (isStreaming) return _codeFallback(code, language, isUser);
+      return HtmlPreviewCard(code: code, isUser: isUser);
+    }
+
     return _codeFallback(code, language, isUser);
   }
 }
@@ -2239,6 +2245,410 @@ class _MermaidWebViewState extends State<_MermaidWebView> {
     // Keep the native view mounted from the first frame. Waiting for a Dart
     // callback before mounting it can deadlock platform views, and a missing
     // callback must not hide an SVG that was successfully rendered in HTML.
+    return WebViewWidget(controller: controller);
+  }
+}
+
+String _cssPreviewColor(Color color) {
+  final r = (color.r * 255).round();
+  final g = (color.g * 255).round();
+  final b = (color.b * 255).round();
+  final a = color.a;
+  if (a >= 0.999) {
+    return '#${r.toRadixString(16).padLeft(2, '0')}'
+        '${g.toRadixString(16).padLeft(2, '0')}'
+        '${b.toRadixString(16).padLeft(2, '0')}';
+  }
+  return 'rgba($r, $g, $b, ${a.toStringAsFixed(3)})';
+}
+
+Map<String, String> _htmlPreviewVariables(DawnPalette p, bool isUser) {
+  final dark = isUser || p.isDark;
+  return {
+    '--wb-bg': _cssPreviewColor(
+      isUser ? const Color(0xFF1F2937) : p.cardBg,
+    ),
+    '--wb-surface': _cssPreviewColor(
+      dark ? const Color(0xFF2A2D37) : const Color(0xFFF3F5FA),
+    ),
+    '--wb-text': _cssPreviewColor(isUser ? Colors.white : p.ink),
+    '--wb-text-strong': _cssPreviewColor(isUser ? Colors.white : p.ink),
+    '--wb-muted': _cssPreviewColor(isUser ? Colors.white70 : p.ink2),
+    '--wb-border': _cssPreviewColor(isUser ? Colors.white24 : p.separator),
+    '--wb-accent': _cssPreviewColor(
+      isUser ? const Color(0xFFADB8FF) : p.indigo,
+    ),
+    '--wb-accent-strong': _cssPreviewColor(p.indigo),
+    '--wb-accent-soft': _cssPreviewColor(p.indigo.withValues(alpha: .14)),
+    '--wb-danger': _cssPreviewColor(const Color(0xFFE25555)),
+    '--wb-success': _cssPreviewColor(const Color(0xFF1F9D6B)),
+  };
+}
+
+class HtmlPreviewCard extends StatefulWidget {
+  const HtmlPreviewCard({required this.code, required this.isUser, super.key});
+
+  final String code;
+  final bool isUser;
+
+  @override
+  State<HtmlPreviewCard> createState() => _HtmlPreviewCardState();
+}
+
+class _HtmlPreviewCardState extends State<HtmlPreviewCard> {
+  static const _defaultHeight = 180.0;
+  static const _minHeight = 72.0;
+  static const _maxHeight = 520.0;
+
+  bool _showingCode = false;
+  bool _copied = false;
+  double _height = _defaultHeight;
+  int _reloadSeed = 0;
+  Timer? _copyTimer;
+
+  @override
+  void didUpdateWidget(covariant HtmlPreviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.code != widget.code) {
+      _height = _defaultHeight;
+      _showingCode = false;
+      _copied = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _copyTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    final code = widget.code;
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted || code != widget.code) return;
+    setState(() => _copied = true);
+    _copyTimer?.cancel();
+    _copyTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  void _setHeight(double height) {
+    if (!mounted) return;
+    final next = height.clamp(_minHeight, _maxHeight).toDouble();
+    if ((next - _height).abs() < 0.5) return;
+    setState(() => _height = next);
+  }
+
+  void _reload() {
+    setState(() {
+      _height = _defaultHeight;
+      _reloadSeed++;
+    });
+  }
+
+  void _openDialog() {
+    final p = DawnPalette.of(context);
+    final vars = _htmlPreviewVariables(p, widget.isUser);
+    final dark = widget.isUser || p.isDark;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(12),
+        backgroundColor: p.cardBg,
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * 0.82,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 6, 6, 0),
+                child: Row(
+                  children: [
+                    Text(
+                      'HTML 交互预览',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: p.ink,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      tooltip: '关闭',
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                  child: _HtmlPreviewWebView(
+                    code: widget.code,
+                    isUser: widget.isUser,
+                    darkMode: dark,
+                    variables: vars,
+                    fallback: _codeFallback(
+                      widget.code,
+                      'html',
+                      widget.isUser,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _action({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onPressed,
+    required Color color,
+  }) {
+    return IconButton(
+      icon: Icon(icon, size: 17),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+      visualDensity: VisualDensity.compact,
+      color: color,
+      disabledColor: color.withValues(alpha: .38),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DawnPalette.of(context);
+    final vars = _htmlPreviewVariables(p, widget.isUser);
+    final dark = widget.isUser || p.isDark;
+    final foreground = widget.isUser ? Colors.white : p.ink;
+    final muted = widget.isUser ? Colors.white70 : p.ink2;
+    final card = Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: widget.isUser ? const Color(0xFF1F2937) : p.cardBg,
+        border: Border.all(
+          color: widget.isUser ? Colors.white24 : p.separator,
+        ),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 0),
+            child: Row(
+              children: [
+                Icon(Icons.code_rounded, size: 15, color: foreground),
+                const SizedBox(width: 6),
+                Text(
+                  'HTML 演示',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: foreground,
+                  ),
+                ),
+                const Spacer(),
+                _action(
+                  icon: _showingCode
+                      ? Icons.visibility_outlined
+                      : Icons.code_rounded,
+                  tooltip: _showingCode ? '查看预览' : '查看代码',
+                  onPressed: () =>
+                      setState(() => _showingCode = !_showingCode),
+                  color: muted,
+                ),
+                _action(
+                  icon: Icons.refresh_rounded,
+                  tooltip: '重新运行',
+                  onPressed: _showingCode ? null : _reload,
+                  color: muted,
+                ),
+                _action(
+                  icon: _copied ? Icons.check_rounded : Icons.copy_rounded,
+                  tooltip: _copied ? '已复制' : '复制代码',
+                  onPressed: _copy,
+                  color: muted,
+                ),
+                _action(
+                  icon: Icons.open_in_full_rounded,
+                  tooltip: '展开放大',
+                  onPressed: _openDialog,
+                  color: muted,
+                ),
+              ],
+            ),
+          ),
+          Offstage(
+            offstage: _showingCode,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+              child: SizedBox(
+                height: _height,
+                child: _HtmlPreviewWebView(
+                  key: ValueKey(
+                    'inline-${widget.code.hashCode}-$_reloadSeed',
+                  ),
+                  code: widget.code,
+                  isUser: widget.isUser,
+                  darkMode: dark,
+                  variables: vars,
+                  fallback: _codeFallback(widget.code, 'html', widget.isUser),
+                  onHeight: _setHeight,
+                ),
+              ),
+            ),
+          ),
+          if (_showingCode)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              child: _codeFallback(widget.code, 'html', widget.isUser),
+            ),
+        ],
+      ),
+    );
+    return card;
+  }
+}
+
+class _HtmlPreviewWebView extends StatefulWidget {
+  const _HtmlPreviewWebView({
+    required this.code,
+    required this.isUser,
+    required this.darkMode,
+    required this.variables,
+    required this.fallback,
+    this.onHeight,
+    super.key,
+  });
+
+  final String code;
+  final bool isUser;
+  final bool darkMode;
+  final Map<String, String> variables;
+  final Widget fallback;
+  final ValueChanged<double>? onHeight;
+
+  @override
+  State<_HtmlPreviewWebView> createState() => _HtmlPreviewWebViewState();
+}
+
+class _HtmlPreviewWebViewState extends State<_HtmlPreviewWebView> {
+  WebViewController? _controller;
+  late final Future<void> _controllerReady;
+  var _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _controller = WebViewController();
+      _controllerReady = _configureController();
+    } catch (_) {
+      // Widget tests and unsupported desktop targets do not register a WebView
+      // platform. Keep the HTML source visible instead of throwing.
+      _failed = true;
+      _controllerReady = Future<void>.value();
+    }
+  }
+
+  Future<void> _configureController() async {
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      if (defaultTargetPlatform != TargetPlatform.macOS) {
+        try {
+          await controller.setBackgroundColor(
+            widget.isUser
+                ? const Color(0xFF1F2937)
+                : widget.darkMode
+                ? const Color(0xFF1F2129)
+                : Colors.white,
+          );
+        } catch (_) {}
+      }
+      await controller.addJavaScriptChannel(
+        'HtmlPreviewBridge',
+        onMessageReceived: (message) {
+          if (!mounted) return;
+          try {
+            final data = jsonDecode(message.message);
+            if (data is Map && data['event'] == 'resize') {
+              final height = data['height'];
+              if (height is num && height.isFinite && height > 0) {
+                widget.onHeight?.call(height.toDouble());
+              }
+            }
+          } catch (_) {}
+        },
+      );
+      await controller.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final uri = Uri.tryParse(request.url);
+            // Inline demos only run from the local document we supply.
+            return uri?.scheme == 'about' || uri?.scheme == 'data'
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
+          onWebResourceError: (_) {
+            if (!mounted) return;
+            setState(() => _failed = true);
+          },
+        ),
+      );
+      await _loadDocument();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _failed = true);
+    }
+  }
+
+  Future<void> _loadDocument() async {
+    final controller = _controller;
+    if (controller == null) return;
+    final document = buildHtmlPreviewDocument(
+      widget.code,
+      darkMode: widget.darkMode,
+      variables: widget.variables,
+    );
+    await controller.loadHtmlString(document);
+  }
+
+  @override
+  void didUpdateWidget(covariant _HtmlPreviewWebView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.code == widget.code &&
+        oldWidget.isUser == widget.isUser &&
+        oldWidget.darkMode == widget.darkMode &&
+        mapEquals(oldWidget.variables, widget.variables)) {
+      return;
+    }
+    _failed = false;
+    unawaited(
+      _controllerReady
+          .then((_) => mounted ? _loadDocument() : null)
+          .catchError((Object _) {
+            if (mounted) setState(() => _failed = true);
+          }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    if (controller == null || _failed) return widget.fallback;
     return WebViewWidget(controller: controller);
   }
 }
