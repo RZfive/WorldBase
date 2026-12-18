@@ -456,6 +456,8 @@ impl Store {
                 "ALTER TABLE conversations ADD COLUMN forked_from_conversation_id TEXT",
                 "ALTER TABLE conversations ADD COLUMN forked_from_message_id INTEGER",
                 "ALTER TABLE conversations ADD COLUMN fork_depth INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE conversations ADD COLUMN catalog_listed INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE conversations ADD COLUMN catalog_mirror_only INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE messages ADD COLUMN parts_json TEXT NOT NULL DEFAULT '[]'",
                 "ALTER TABLE images ADD COLUMN folder TEXT NOT NULL DEFAULT ''",
                 "ALTER TABLE images ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
@@ -553,7 +555,7 @@ impl Store {
             conn: Mutex::new(conn),
             redactions: Mutex::default(),
             memory_conn: Mutex::new(memory_conn),
-            memory_path: memory_path.clone(),
+            memory_path: path.to_path_buf(),
             memory_compaction_status: Mutex::new(empty_memory_compaction_status()),
         })
     }
@@ -1665,6 +1667,107 @@ impl Store {
         Ok(())
     }
 
+    /// Update catalog metadata without touching message rows. The Electron
+    /// catalog sync supplies real titles and sidebar timestamps; normal chat
+    /// syncing leaves them unset so it cannot reset them to placeholders.
+    pub fn update_conversation_metadata(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        listed: Option<bool>,
+        updated_at: Option<&str>,
+    ) -> Result<bool> {
+        let title = title.map(str::trim).filter(|value| !value.is_empty());
+        let updated_at = updated_at.map(str::trim).filter(|value| !value.is_empty());
+        let listed = listed.map(|value| if value { 1i64 } else { 0i64 });
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE conversations
+             SET title = COALESCE(?2, title),
+                 catalog_listed = COALESCE(?3, catalog_listed),
+                 updated_at = COALESCE(?4, updated_at)
+             WHERE id = ?1",
+            params![id, title, listed, updated_at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Conversations explicitly marked as part of the user-visible catalog.
+    /// Bot cross-conversation recall reads only these rows so internally
+    /// generated conversations (group members, scheduled runs, ...) stay out.
+    pub fn list_catalog_conversations(&self, limit: u32) -> Result<Vec<ConversationMeta>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
+             FROM conversations c
+             WHERE c.catalog_listed = 1
+               AND NOT (c.id GLOB 'group-*' AND c.agent_id IS NOT NULL)
+             ORDER BY c.updated_at DESC, c.rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], Self::row_to_meta)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Clear the catalog marker for every listed conversation that is no
+    /// longer present in Electron's catalog. Messages are retained; only the
+    /// cross-conversation listing visibility changes.
+    pub fn unlist_conversations_except(&self, ids: &[String]) -> Result<u64> {
+        let selected = serde_json::to_string(ids)?;
+        let conn = self.conn.lock().unwrap();
+        let changed = conn.execute(
+            "UPDATE conversations SET catalog_listed = 0
+             WHERE catalog_listed = 1
+               AND id NOT IN (SELECT value FROM json_each(?1))",
+            params![selected],
+        )?;
+        Ok(changed as u64)
+    }
+
+    /// Whether a conversation is part of the user-visible catalog that
+    /// cross-conversation Bot tools may read. Internal group conversations stay
+    /// excluded even if a catalog marker was set on the row.
+    pub fn is_catalog_listed(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let found = conn
+            .query_row(
+                "SELECT 1 FROM conversations
+                 WHERE id = ?1
+                   AND catalog_listed = 1
+                   AND NOT (id GLOB 'group-*' AND agent_id IS NOT NULL)
+                 LIMIT 1",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Whether this conversation's Rust messages are only a flattened catalog
+    /// mirror (awaiting real provider history), so catalog snapshots may
+    /// refresh them without risking richer provider state.
+    pub fn is_catalog_mirror_only(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let flag = conn
+            .query_row(
+                "SELECT catalog_mirror_only FROM conversations WHERE id = ?1",
+                params![id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(flag.unwrap_or(0) != 0)
+    }
+
+    /// Mark whether this conversation's messages came from a catalog snapshot
+    /// (true) or from real provider history (false).
+    pub fn set_catalog_mirror_only(&self, id: &str, mirror_only: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE conversations SET catalog_mirror_only = ?2 WHERE id = ?1",
+            params![id, if mirror_only { 1i64 } else { 0i64 }],
+        )?;
+        Ok(())
+    }
+
     // ---------- messages ----------
 
     pub fn append_message(&self, conversation_id: &str, msg: &ChatMessage) -> Result<i64> {
@@ -1738,10 +1841,6 @@ impl Store {
                 ])?;
             }
         }
-        tx.execute(
-            "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
-            params![conversation_id, now_ts()],
-        )?;
         tx.commit()?;
         Ok(())
     }

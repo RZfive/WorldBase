@@ -1,8 +1,10 @@
 //! 供应商条目解析与图像生成。
 
 use super::Provider;
-use crate::api_protocol::ApiProtocol;
-use crate::{AnthropicProvider, MockProvider, OpenAIProvider, OpenAIResponsesProvider};
+use crate::api_protocol::{plugin_protocol_id, ApiProtocol};
+use crate::{
+    AnthropicProvider, LuaChatProvider, MockProvider, OpenAIProvider, OpenAIResponsesProvider,
+};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use worldbase_protocol::types::ProviderEntry;
@@ -76,7 +78,45 @@ pub fn resolve_protocol(entry: &ProviderEntry) -> ApiProtocol {
 }
 
 /// 由供应商条目构建 chat provider；无 api_key 时回退 mock（保持全链路可演示）。
+///
+/// Plugin protocols (`plugin:<id>`) have no built-in runtime: callers must load
+/// the plugin through `PluginRegistry` and use
+/// [`create_provider_from_entry_with_config`]. This entry point fails with a
+/// clear error instead of silently falling back to Chat/Mock.
 pub fn create_provider_from_entry(entry: &ProviderEntry) -> Result<std::sync::Arc<dyn Provider>> {
+    create_provider_from_entry_with_config(entry, None)
+}
+
+/// Build a chat provider for `entry`, injecting the already-loaded plugin
+/// runtime when `api_protocol` is `plugin:<id>`.
+///
+/// The plugin branch is checked before the empty-key Mock fallback: a local
+/// plugin endpoint may legitimately not require an API key. `plugin` is
+/// ignored for built-in protocols.
+pub fn create_provider_from_entry_with_config(
+    entry: &ProviderEntry,
+    plugin: Option<worldbase_plugins::ProviderPlugin>,
+) -> Result<std::sync::Arc<dyn Provider>> {
+    if let Some(id) = plugin_protocol_id(&entry.api_protocol) {
+        let Some(plugin) = plugin else {
+            bail!("plugin provider runtime is missing for plugin {id}");
+        };
+        if plugin.id != id {
+            bail!(
+                "plugin provider runtime mismatch: provider expects plugin {id} but got {}",
+                plugin.id
+            );
+        }
+        if !plugin.manifest.has_capability("provider.chat") {
+            bail!("plugin {id} does not support provider.chat");
+        }
+        return Ok(std::sync::Arc::new(LuaChatProvider::new(
+            plugin,
+            entry.base_url.clone(),
+            entry.api_key.clone(),
+            entry.active_model.clone(),
+        )));
+    }
     if entry.api_key.trim().is_empty() {
         return Ok(std::sync::Arc::new(MockProvider::default_script(
             entry.active_model.clone(),

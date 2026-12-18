@@ -80,7 +80,9 @@ fn hub_with_manifest(
     fs::create_dir_all(&projects_root).expect("create projects root");
     write_manifest(&projects_root, project_id, manifest);
     let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).expect("open store"));
-    let hub = Hub::new(projects_root.clone(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(projects_root.clone(), store, projects_root.join("plugins"))
+            .expect("create hub");
     (hub, projects_root)
 }
 

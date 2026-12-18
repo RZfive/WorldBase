@@ -1,6 +1,15 @@
 //! Chat wire-protocol selection shared by provider dispatch, the remote model
 //! catalog, and auto-detection.
 
+/// Plugin provider protocols are stored as `plugin:<id>`. Callers must check
+/// this before `ApiProtocol::from_stored`, which only understands the built-in
+/// protocols and would otherwise fall back to Chat Completions.
+pub fn plugin_protocol_id(api_protocol: &str) -> Option<&str> {
+    worldbase_plugins::plugin_id_from_protocol(api_protocol)
+}
+
+pub use worldbase_plugins::plugin_id_from_protocol;
+
 /// Normalized runtime form of a provider entry's stored `apiProtocol` string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiProtocol {
@@ -19,6 +28,9 @@ impl ApiProtocol {
     /// pins auto entries through probe-based detection before syncing them
     /// here, so runtime resolution never guesses from the base URL. Unknown
     /// values also fall back to Chat Completions as the safest default.
+    ///
+    /// Plugin protocols (`plugin:<id>`) are resolved by the entry/remote-model
+    /// dispatch via [`plugin_protocol_id`] before this function is consulted.
     pub fn from_stored(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "anthropic" => ApiProtocol::Anthropic,

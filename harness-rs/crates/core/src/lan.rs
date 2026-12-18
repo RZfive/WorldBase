@@ -471,7 +471,17 @@ impl Lan {
         params: Value,
     ) -> Result<Value, ErrorObject> {
         if let Some(name) = method.strip_prefix("lan.channel.") {
-            if !matches!(name, "start" | "stop" | "status" | "taskAccess" | "relayStatus" | "configureRelay" | "previewInvite" | "redeemInvite") {
+            if !matches!(
+                name,
+                "start"
+                    | "stop"
+                    | "status"
+                    | "taskAccess"
+                    | "relayStatus"
+                    | "configureRelay"
+                    | "previewInvite"
+                    | "redeemInvite"
+            ) {
                 return Err(ErrorObject::method_not_found(method));
             }
             let answer = match self.channel.dispatch(method, params).await {
@@ -767,7 +777,9 @@ impl HostBridge for LanHost {
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| HUB_GONE.to_string())?;
-        use worldbase_lan::channel::task_link::{HOST_COMMAND, HOST_HISTORY, HOST_LIST, HOST_ROOMS};
+        use worldbase_lan::channel::task_link::{
+            HOST_COMMAND, HOST_HISTORY, HOST_LIST, HOST_ROOMS,
+        };
         if kind == HOST_ROOMS {
             return rooms::catalog(&hub);
         }
@@ -965,7 +977,8 @@ mod tests {
             worldbase_memory::Store::open(&directory.join("harness.sqlite"))
                 .expect("the test store opens"),
         );
-        Hub::new(projects, store).expect("a hub")
+        Hub::new_with_plugins_root(projects.clone(), store, projects.join("plugins"))
+            .expect("a hub")
     }
 
     /// A harness whose LAN services' discovery only records.
@@ -1757,31 +1770,45 @@ mod tests {
             subagent_nesting_depth: 0,
             approval: None,
         };
-        run.context.system_prompt_sections.push("private-system".into());
+        run.context
+            .system_prompt_sections
+            .push("private-system".into());
         let abort = run.abort.clone();
         let steering = run.steering.clone();
         lock(&hub.runs).insert("active".into(), run);
-        let schedule = hub.scheduler.create("Daily review", "0 9 * * *", "private-prompt").unwrap();
+        let schedule = hub
+            .scheduler
+            .create("Daily review", "0 9 * * *", "private-prompt")
+            .unwrap();
         let mut events = hub.event_tx.subscribe();
         let host = rig.lan.host.clone();
-        let listing = tokio::spawn(async move {
-            host.request(HOST_LIST, json!({})).await
-        });
+        let listing = tokio::spawn(async move { host.request(HOST_LIST, json!({})).await });
         let (request, kind, _) = next_host_request(&mut events).await;
         assert_eq!(kind, HOST_LIST);
-        assert!(hub.host_respond(&request, json!([
-            {"kind":"terminal","title":"Terminal","id":"term","status":"running"},
-            {"kind":"chat","title":"not a native handle","id":"bogus","status":"running"}
-        ])));
+        assert!(hub.host_respond(
+            &request,
+            json!([
+                {"kind":"terminal","title":"Terminal","id":"term","status":"running"},
+                {"kind":"chat","title":"not a native handle","id":"bogus","status":"running"}
+            ])
+        ));
         let rows = listing.await.unwrap().unwrap();
         let tasks = rows.as_array().unwrap();
         assert_eq!(tasks.len(), 3);
-        assert!(tasks.iter().any(|s| s["id"] == schedule.id && s["actions"] == json!(["run"])));
-        assert!(tasks.iter().any(|s| s["title"] == "Current chat" && s["actions"] == json!(["stop", "steer"])));
+        assert!(tasks
+            .iter()
+            .any(|s| s["id"] == schedule.id && s["actions"] == json!(["run"])));
+        assert!(tasks
+            .iter()
+            .any(|s| s["title"] == "Current chat" && s["actions"] == json!(["stop", "steer"])));
         assert!(!rows.to_string().contains("private-"));
         let host = &rig.lan.host;
-        let steer = json!({"kind":"chat", "id":"active", "action":"steer","text":"focus on release notes"});
-        assert_eq!(host.request(HOST_COMMAND, steer.clone()).await.unwrap(), true);
+        let steer =
+            json!({"kind":"chat", "id":"active", "action":"steer","text":"focus on release notes"});
+        assert_eq!(
+            host.request(HOST_COMMAND, steer.clone()).await.unwrap(),
+            true
+        );
         assert_eq!(steering.drain(), vec!["focus on release notes"]);
         let stop = json!({"kind":"chat", "id":"active", "action":"stop"});
         assert_eq!(host.request(HOST_COMMAND, stop).await.unwrap(), true);

@@ -1,10 +1,10 @@
 //! Remote model catalog discovery for OpenAI-compatible and Anthropic APIs.
 
 use crate::api_protocol::ApiProtocol;
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use reqwest::{Response, StatusCode, Url};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -42,6 +42,50 @@ pub async fn fetch_remote_catalog(
     catalog_secret_access_key: Option<&str>,
     catalog_edition: &str,
 ) -> Result<Value> {
+    fetch_remote_catalog_with_config(
+        base_url,
+        api_key,
+        api_protocol,
+        catalog_access_key_id,
+        catalog_secret_access_key,
+        catalog_edition,
+        None,
+    )
+    .await
+}
+
+/// Fetch the remote model catalog. For `plugin:<id>` protocols the matching
+/// plugin runtime must be supplied and must declare `provider.models`; other
+/// protocols ignore `plugin`.
+pub async fn fetch_remote_catalog_with_config(
+    base_url: &str,
+    api_key: &str,
+    api_protocol: &str,
+    catalog_access_key_id: Option<&str>,
+    catalog_secret_access_key: Option<&str>,
+    catalog_edition: &str,
+    plugin: Option<&worldbase_plugins::ProviderPlugin>,
+) -> Result<Value> {
+    if let Some(plugin_id) = crate::api_protocol::plugin_protocol_id(api_protocol) {
+        let Some(plugin) = plugin else {
+            bail!("plugin provider runtime is missing for plugin {plugin_id}");
+        };
+        if plugin.id != plugin_id {
+            bail!(
+                "plugin provider runtime mismatch: provider expects plugin {plugin_id} but got {}",
+                plugin.id
+            );
+        }
+        if !plugin.manifest.has_capability("provider.models") {
+            bail!("plugin {plugin_id} does not support provider.models");
+        }
+        let provider = crate::LuaChatProvider::from_plugin(plugin, base_url, api_key, "");
+        let catalog = provider.fetch_models_catalog().await?;
+        if parse_remote_models(&catalog).is_empty() {
+            bail!("provider returned no models");
+        }
+        return Ok(catalog);
+    }
     let base_url = base_url.trim();
     let api_key = api_key.trim();
     let parsed_base_url = Url::parse(base_url).context("invalid base URL")?;
@@ -394,11 +438,9 @@ mod tests {
         let request = server.await.unwrap();
 
         assert!(request.starts_with("GET /v1/models HTTP/1.1"));
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer secret")
-        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret"));
         assert_eq!(models, vec!["a-model", "z-model"]);
     }
 
@@ -454,11 +496,9 @@ mod tests {
         let request = server.await.unwrap();
 
         assert!(request.starts_with("GET /v1/models HTTP/1.1"));
-        assert!(
-            request
-                .to_ascii_lowercase()
-                .contains("authorization: bearer secret")
-        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret"));
         assert_eq!(models, vec!["gpt-5.1"]);
     }
 
@@ -519,27 +559,19 @@ mod tests {
         let requests = server.await.unwrap();
 
         assert!(requests[0].starts_with("GET /models HTTP/1.1"));
-        assert!(
-            requests[0]
-                .to_ascii_lowercase()
-                .contains("authorization: bearer secret")
-        );
+        assert!(requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret"));
         assert!(requests[1].starts_with("GET /v1/models HTTP/1.1"));
-        assert!(
-            requests[1]
-                .to_ascii_lowercase()
-                .contains("x-api-key: secret")
-        );
-        assert!(
-            requests[1]
-                .to_ascii_lowercase()
-                .contains("authorization: bearer secret")
-        );
-        assert!(
-            requests[1]
-                .to_ascii_lowercase()
-                .contains("anthropic-version: 2023-06-01")
-        );
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("x-api-key: secret"));
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret"));
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains("anthropic-version: 2023-06-01"));
         assert_eq!(catalog["data"][0]["id"], "claude-sonnet");
     }
 

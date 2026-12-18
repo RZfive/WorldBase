@@ -59,7 +59,9 @@ fn rust_library_read_generates_webp_thumbnails_and_falls_back_for_unsupported_so
     std::fs::create_dir_all(&workspace).unwrap();
 
     let store = Arc::new(worldbase_memory::Store::open(&data_dir.join("app.sqlite")).unwrap());
-    let hub = Hub::new(workspace, store.clone()).unwrap();
+    let hub =
+        Hub::new_with_plugins_root(workspace.clone(), store.clone(), workspace.join("plugins"))
+            .unwrap();
     let ctx = ConnectionContext::new(Capabilities::desktop());
 
     // A legacy gallery file with no `thumbName` metadata. Generate it through

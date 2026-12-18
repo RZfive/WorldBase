@@ -286,7 +286,8 @@ mod tests {
         let store = Arc::new(
             worldbase_memory::Store::open(&temporary.path().join("harness.sqlite")).unwrap(),
         );
-        let hub = Hub::new(projects, store).unwrap();
+        let hub =
+            Hub::new_with_plugins_root(projects, store, temporary.path().join("plugins")).unwrap();
         let responses = run_requests(
             hub,
             vec![
@@ -416,7 +417,8 @@ mod tests {
         let store = Arc::new(
             worldbase_memory::Store::open(&temporary.path().join("harness.sqlite")).unwrap(),
         );
-        let hub = Hub::new(projects, store).unwrap();
+        let hub =
+            Hub::new_with_plugins_root(projects, store, temporary.path().join("plugins")).unwrap();
 
         // A small request first (like the Electron handshake), then one line
         // padded well past the BufReader capacity (8 KiB) with WouldBlock

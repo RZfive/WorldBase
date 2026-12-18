@@ -24,6 +24,7 @@ worldbase-docs = { path = "../docs" }
 worldbase-search = { path = "../search" }
 worldbase-protocol = { path = "../protocol" }
 worldbase-providers = { path = "../providers" }
+worldbase-plugins = { path = "../plugins" }
 worldbase-privacy = { path = "../privacy" }
 worldbase-tools = { path = "../tools" }
 worldbase-memory = { path = "../memory" }

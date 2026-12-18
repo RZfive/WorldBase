@@ -110,7 +110,12 @@ mod tests {
     fn only_current_public_room_lines_sync_with_the_native_catalog() {
         let home = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&home.path().join("app.sqlite")).unwrap());
-        let hub = Hub::new(home.path().into(), store.clone()).unwrap();
+        let hub = Hub::new_with_plugins_root(
+            home.path().into(),
+            store.clone(),
+            home.path().join("plugins"),
+        )
+        .unwrap();
         let mut group = json!({
             "id":"test", "name":"审稿", "coordinatorAgentId":"reviewer",
             "memberAgentIds":["reviewer","helper"], "workspaceRoot":"/private/path",

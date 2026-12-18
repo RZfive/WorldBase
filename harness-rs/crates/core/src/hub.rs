@@ -163,6 +163,8 @@ pub struct Hub {
     /// 后台循环在此进程内消费共享的 `embedding_jobs` 表。
     pub memory_queue: Arc<worldbase_memory::MemoryEmbeddingQueue>,
     pub skills: Arc<SkillRegistry>,
+    /// 内嵌 Lua 插件注册表（目录 `$WORLDBASE_HOME/plugins/<id>/`）。
+    pub plugins: Arc<worldbase_plugins::PluginRegistry>,
     pub scheduler: Arc<Scheduler>,
     pub mcp: Arc<McpManager>,
     pub projects: Arc<worldbase_project_runtime::ProjectRuntime>,
@@ -214,7 +216,27 @@ impl Drop for PendingHostRequestGuard<'_> {
 
 impl Hub {
     pub fn new(workspace: PathBuf, store: Arc<Store>) -> Result<Arc<Self>> {
-        Self::built(workspace, store, worldbase_tools::builtin_tools())
+        Self::new_with_plugins_root(
+            workspace,
+            store,
+            worldbase_plugins::worldbase_default_plugins_dir(),
+        )
+    }
+
+    /// Build a hub whose plugin registry lives under `plugins_root` instead
+    /// of the default `$WORLDBASE_HOME/plugins`. Tests use this so they never
+    /// touch (or create) the real user plugins directory.
+    pub fn new_with_plugins_root(
+        workspace: PathBuf,
+        store: Arc<Store>,
+        plugins_root: PathBuf,
+    ) -> Result<Arc<Self>> {
+        Self::built(
+            workspace,
+            store,
+            worldbase_tools::builtin_tools(),
+            plugins_root,
+        )
     }
 
     /// A hub with `tools` in place of the built-in ones, for the tests that
@@ -227,13 +249,14 @@ impl Hub {
         store: Arc<Store>,
         tools: Vec<Arc<dyn Tool>>,
     ) -> Result<Arc<Self>> {
-        Self::built(workspace, store, tools)
+        Self::built(workspace.clone(), store, tools, workspace.join("plugins"))
     }
 
     fn built(
         workspace: PathBuf,
         store: Arc<Store>,
         tools: Vec<Arc<dyn Tool>>,
+        plugins_root: PathBuf,
     ) -> Result<Arc<Self>> {
         TOOL_RESULT_CLEANUP_ONCE.call_once(|| {
             let storage_dir = Store::default_dir().join("tool-results");
@@ -249,6 +272,10 @@ impl Hub {
         });
         let (event_tx, _rx) = tokio::sync::broadcast::channel(4096);
         let skills = Arc::new(SkillRegistry::new(SkillRegistry::default_dirs(&workspace)));
+        let plugins = Arc::new(
+            worldbase_plugins::PluginRegistry::new(store.clone(), plugins_root)
+                .map_err(|error| anyhow::anyhow!("failed to open plugin registry: {error}"))?,
+        );
         let scheduler = Arc::new(Scheduler::new(store.clone()));
         let memory_queue = worldbase_memory::MemoryEmbeddingQueue::new(store.clone());
         let application_registry = ApplicationRegistry::new(store.clone());
@@ -270,6 +297,7 @@ impl Hub {
             store,
             memory_queue,
             skills,
+            plugins,
             scheduler,
             mcp: Arc::new(McpManager::default()),
             // Electron starts the app-server with its actual `projects`
@@ -538,6 +566,22 @@ impl Hub {
         &self,
         entry: &worldbase_protocol::types::ProviderEntry,
     ) -> Result<Arc<dyn worldbase_providers::Provider>> {
+        // `plugin:<id>` providers are backed by an embedded Lua plugin; the
+        // registry resolves and validates (enabled + capability + hooks) the
+        // runtime before the provider is constructed. Every other protocol
+        // keeps the existing built-in path.
+        if let Some(plugin_id) = worldbase_plugins::plugin_id_from_protocol(&entry.api_protocol) {
+            let plugin = self.plugins.provider_plugin(plugin_id).map_err(|error| {
+                anyhow::anyhow!(
+                    "plugin provider `{plugin_id}` is unavailable ({}): {}",
+                    error.code_str(),
+                    error.message
+                )
+            })?;
+            return Ok(self.guard_provider(
+                worldbase_providers::create_provider_from_entry_with_config(entry, Some(plugin))?,
+            ));
+        }
         Ok(self.guard_provider(worldbase_providers::create_provider_from_entry(entry)?))
     }
 
@@ -647,7 +691,10 @@ impl Hub {
             usage.output_tokens,
             cost,
         );
-        (cost, input + usage.cache_read_tokens + usage.cache_creation_tokens)
+        (
+            cost,
+            input + usage.cache_read_tokens + usage.cache_creation_tokens,
+        )
     }
 
     /// 模型单价（每 1M tokens）：输入、输出、缓存读取，按 entry 内模型匹配。
@@ -717,6 +764,8 @@ impl Hub {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: self.store.clone(),
             memory_queue: Some(self.memory_queue.clone()),
             memory_scopes: Vec::new(),
@@ -726,6 +775,7 @@ impl Hub {
             projects: self.projects.clone(),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: Some(self.plugins.clone()),
             host: std::sync::Arc::new(host),
             current_stream: std::sync::Arc::new(std::sync::Mutex::new(String::new())),
             abort: None,
@@ -904,7 +954,9 @@ mod tests {
     fn missing_bound_relay_never_falls_back_to_another_provider() {
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
-        let hub = Hub::new(temp.path().to_owned(), store).unwrap();
+        let hub =
+            Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+                .unwrap();
         hub.store
             .set_setting(
                 "providers",
@@ -937,7 +989,8 @@ mod tests {
         let store = Arc::new(
             Store::open(&workspace.join("app.sqlite")).expect("open MCP policy test store"),
         );
-        let hub = Hub::new(workspace.clone(), store).expect("create MCP policy test hub");
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create MCP policy test hub");
 
         assert!(hub
             .services_for_run(None, None, None)

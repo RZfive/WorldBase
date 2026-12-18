@@ -38,6 +38,7 @@ worldbase-coding = { path = "../coding" }
 worldbase-project-runtime = { path = "../project-runtime" }
 worldbase-scaffold = { path = "../scaffold" }
 worldbase-providers = { path = "../providers" }
+worldbase-plugins = { path = "../plugins" }
 rusqlite = { workspace = true }
 
 [dev-dependencies]

@@ -1,9 +1,12 @@
 //! 协议自动探测：用最简消息 `hi` 逐个尝试所有 chat 协议，第一个成功者
 //! 即为检测结果。顺序 Responses → Chat Completions → Anthropic，使 OpenAI
-//! 官方端点优先命中更新的 Responses 协议。
+//! 官方端点优先命中更新的 Responses 协议。内置协议全部失败后再按传入顺序
+//! 探测插件协议（`plugin:<id>`）。
 
 use crate::api_protocol::ApiProtocol;
+use crate::{ChatOptions, LlmMessage, LlmRole, LuaChatProvider, Provider, StreamChunk};
 use anyhow::{bail, Context, Result};
+use futures::StreamExt;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -15,25 +18,59 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 单个协议的探测结果（error 为 None 表示成功）。
 pub struct ProtocolProbe {
-    pub protocol: ApiProtocol,
+    /// Stored protocol id: `openai-responses` / `openai-chat` / `anthropic`
+    /// or `plugin:<id>`.
+    pub protocol: String,
     pub error: Option<String>,
 }
 
-/// 探测总结果：detected 为 None 表示全部协议失败（保留逐项错误供 UI 展示）。
+/// 探测总结果：detected 为 None 表示没有内置协议命中（插件命中见
+/// `detected_plugin`，保留逐项错误供 UI 展示）。
 pub struct DetectProtocolResult {
     pub detected: Option<ApiProtocol>,
+    pub detected_plugin: Option<String>,
     pub probes: Vec<ProtocolProbe>,
 }
 
 pub async fn detect_protocol(base_url: &str, api_key: &str, model: &str) -> DetectProtocolResult {
-    detect_protocol_with_client(&crate::http::client(), base_url, api_key, model).await
+    detect_protocol_with_plugins(base_url, api_key, model, &[]).await
 }
 
+/// Probe built-in protocols first (current order), then each plugin in the
+/// given order. A plugin probe sends `"hi"` with a 16-token budget and a 20s
+/// budget, and succeeds once the stream yields `Completed`.
+pub async fn detect_protocol_with_plugins(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    plugins: &[worldbase_plugins::ProviderPlugin],
+) -> DetectProtocolResult {
+    detect_protocol_with_client_and_plugins(
+        &crate::http::client(),
+        base_url,
+        api_key,
+        model,
+        plugins,
+    )
+    .await
+}
+
+#[cfg(test)]
 async fn detect_protocol_with_client(
     client: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
+) -> DetectProtocolResult {
+    detect_protocol_with_client_and_plugins(client, base_url, api_key, model, &[]).await
+}
+
+async fn detect_protocol_with_client_and_plugins(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    plugins: &[worldbase_plugins::ProviderPlugin],
 ) -> DetectProtocolResult {
     let session_id = uuid::Uuid::new_v4().to_string();
     let order = [
@@ -46,11 +83,32 @@ async fn detect_protocol_with_client(
         match probe_protocol(client, protocol, base_url, api_key, model, &session_id).await {
             Ok(()) => {
                 probes.push(ProtocolProbe {
-                    protocol,
+                    protocol: protocol.as_str().to_string(),
                     error: None,
                 });
                 return DetectProtocolResult {
                     detected: Some(protocol),
+                    detected_plugin: None,
+                    probes,
+                };
+            }
+            Err(error) => probes.push(ProtocolProbe {
+                protocol: protocol.as_str().to_string(),
+                error: Some(format!("{error:#}")),
+            }),
+        }
+    }
+    for plugin in plugins {
+        let protocol = format!("{}{}", worldbase_plugins::PLUGIN_PROTOCOL_PREFIX, plugin.id);
+        match probe_plugin(plugin, base_url, api_key, model).await {
+            Ok(()) => {
+                probes.push(ProtocolProbe {
+                    protocol,
+                    error: None,
+                });
+                return DetectProtocolResult {
+                    detected: None,
+                    detected_plugin: Some(plugin.id.clone()),
                     probes,
                 };
             }
@@ -62,7 +120,47 @@ async fn detect_protocol_with_client(
     }
     DetectProtocolResult {
         detected: None,
+        detected_plugin: None,
         probes,
+    }
+}
+
+async fn probe_plugin(
+    plugin: &worldbase_plugins::ProviderPlugin,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<()> {
+    let base_url = base_url.trim();
+    let model = model.trim();
+    if base_url.is_empty() {
+        bail!("base URL is required");
+    }
+    if model.is_empty() {
+        bail!("a model id is required to probe the chat protocol");
+    }
+    let provider = LuaChatProvider::from_plugin(plugin, base_url, api_key.trim(), model);
+    let probe = async {
+        let mut stream = provider
+            .chat_stream(
+                None,
+                vec![LlmMessage::text(LlmRole::User, PROBE_MESSAGE)],
+                Vec::new(),
+                PROBE_MAX_TOKENS,
+                ChatOptions::default(),
+            )
+            .await?;
+        while let Some(chunk) = stream.next().await {
+            match chunk? {
+                StreamChunk::Completed { .. } => return Ok(()),
+                StreamChunk::TextDelta(_) | StreamChunk::ThinkingDelta(_) => {}
+            }
+        }
+        bail!("plugin stream ended without completion")
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
+        Ok(result) => result,
+        Err(_) => bail!("plugin probe timed out after {}s", PROBE_TIMEOUT.as_secs()),
     }
 }
 
@@ -424,5 +522,186 @@ mod tests {
             ApiProtocol::Anthropic,
             r#"{"choices":[]}"#
         ));
+    }
+
+    #[tokio::test]
+    async fn detects_plugin_after_builtin_probes_fail() {
+        use crate::lua_provider::test_support::{load_plugin, test_manifest, TestPluginDir};
+        let dir = TestPluginDir::new();
+        let manifest = test_manifest();
+        let plugin = load_plugin(
+            &dir,
+            &manifest,
+            json!({"apiVersion": "1", "path": "/plugin/chat"}),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (head, body) = read_http_request(&mut socket).await;
+                let path = head.split_whitespace().nth(1).unwrap().to_string();
+                let payload = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+                seen.push((path.clone(), payload));
+                if path == "/plugin/chat" {
+                    write_response(&mut socket, "200 OK", r#"{"text":"hi there"}"#).await;
+                } else {
+                    write_response(
+                        &mut socket,
+                        "404 Not Found",
+                        r#"{"error":{"message":"no such endpoint"}}"#,
+                    )
+                    .await;
+                }
+            }
+            seen
+        });
+
+        let result = detect_protocol_with_plugins(
+            &format!("http://{address}"),
+            "test-key",
+            "demo-model",
+            &[plugin],
+        )
+        .await;
+        let seen = server.await.unwrap();
+
+        assert_eq!(result.detected, None);
+        assert_eq!(result.detected_plugin.as_deref(), Some("demo-chat"));
+        assert_eq!(result.probes.len(), 4);
+        assert_eq!(result.probes[0].protocol, "openai-responses");
+        assert_eq!(result.probes[1].protocol, "openai-chat");
+        assert_eq!(result.probes[2].protocol, "anthropic");
+        assert_eq!(result.probes[3].protocol, "plugin:demo-chat");
+        assert!(result.probes[..3].iter().all(|probe| probe.error.is_some()));
+        assert!(result.probes[3].error.is_none());
+
+        let (path, payload) = &seen[3];
+        assert_eq!(path, "/plugin/chat");
+        assert_eq!(payload["model"], "demo-model");
+        assert_eq!(payload["max_tokens"], 16);
+        assert_eq!(payload["messages"][0]["content"][0]["text"], "hi");
+        assert!(payload["system_prompt"].is_null());
+        assert_eq!(payload["tools"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn plugin_probe_failure_falls_through_to_the_next_plugin() {
+        use crate::lua_provider::test_support::{load_plugin, test_manifest, TestPluginDir};
+        let first_dir = TestPluginDir::new();
+        let first_manifest = test_manifest();
+        let mut first_manifest = first_manifest;
+        first_manifest["id"] = json!("first-chat");
+        first_manifest["name"] = json!("First Chat");
+        std::fs::write(
+            first_dir.path.join("plugin.json"),
+            serde_json::to_string_pretty(&first_manifest).unwrap(),
+        )
+        .unwrap();
+        let first = load_plugin(
+            &first_dir,
+            &first_manifest,
+            json!({"apiVersion": "1", "path": "/first/chat"}),
+        );
+
+        let second_dir = TestPluginDir::new();
+        let second_manifest = test_manifest();
+        let mut second_manifest = second_manifest;
+        second_manifest["id"] = json!("second-chat");
+        second_manifest["name"] = json!("Second Chat");
+        std::fs::write(
+            second_dir.path.join("plugin.json"),
+            serde_json::to_string_pretty(&second_manifest).unwrap(),
+        )
+        .unwrap();
+        let second = load_plugin(
+            &second_dir,
+            &second_manifest,
+            json!({"apiVersion": "1", "path": "/second/chat"}),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut paths = Vec::new();
+            for _ in 0..5 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (head, _) = read_http_request(&mut socket).await;
+                let path = head.split_whitespace().nth(1).unwrap().to_string();
+                paths.push(path.clone());
+                if path == "/first/chat" {
+                    write_response(
+                        &mut socket,
+                        "500 Internal Server Error",
+                        r#"{"error":{"message":"boom"}}"#,
+                    )
+                    .await;
+                } else if path == "/second/chat" {
+                    write_response(&mut socket, "200 OK", r#"{"text":"ok"}"#).await;
+                } else {
+                    write_response(&mut socket, "404 Not Found", r#"{"error":"nope"}"#).await;
+                }
+            }
+            paths
+        });
+
+        let result = detect_protocol_with_plugins(
+            &format!("http://{address}"),
+            "test-key",
+            "demo-model",
+            &[first, second],
+        )
+        .await;
+        let paths = server.await.unwrap();
+
+        assert_eq!(result.detected, None);
+        assert_eq!(result.detected_plugin.as_deref(), Some("second-chat"));
+        assert_eq!(result.probes.len(), 5);
+        assert_eq!(result.probes[3].protocol, "plugin:first-chat");
+        assert!(result.probes[3].error.as_deref().unwrap().contains("500"));
+        assert_eq!(result.probes[4].protocol, "plugin:second-chat");
+        assert!(result.probes[4].error.is_none());
+        assert_eq!(
+            paths,
+            vec![
+                "/responses",
+                "/chat/completions",
+                "/v1/messages",
+                "/first/chat",
+                "/second/chat"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_plugins_keeps_builtin_only_result_shape() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut socket).await;
+                write_response(&mut socket, "404 Not Found", r#"{"error":"nope"}"#).await;
+            }
+        });
+        let result = detect_protocol_with_plugins(
+            &format!("http://{address}"),
+            "probe-key",
+            "any-model",
+            &[],
+        )
+        .await;
+        server.await.unwrap();
+        assert_eq!(result.detected, None);
+        assert_eq!(result.detected_plugin, None);
+        assert_eq!(
+            result
+                .probes
+                .iter()
+                .map(|probe| probe.protocol.as_str())
+                .collect::<Vec<_>>(),
+            vec!["openai-responses", "openai-chat", "anthropic"]
+        );
     }
 }

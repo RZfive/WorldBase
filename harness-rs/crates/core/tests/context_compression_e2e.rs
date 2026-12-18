@@ -417,7 +417,12 @@ async fn transcript_recovery_tools_are_marked_as_untrusted_evidence() {
         .expect("append recoverable tool result");
 
     let workspace = tempfile::tempdir().expect("create hub workspace");
-    let hub = Hub::new(workspace.path().to_path_buf(), fixture.store.clone()).expect("create hub");
+    let hub = Hub::new_with_plugins_root(
+        workspace.path().to_path_buf(),
+        fixture.store.clone(),
+        workspace.path().join("plugins"),
+    )
+    .expect("create hub");
     let mut services = hub.services();
     services.conversation_id = Some(fixture.conversation.id.clone());
     let tools = worldbase_tools::builtin_tools();
@@ -1043,7 +1048,12 @@ async fn compaction_checkpoint_never_appears_in_provider_system_prompt() {
     );
 
     let workspace = tempfile::tempdir().expect("create hub workspace");
-    let hub = Hub::new(workspace.path().to_path_buf(), fixture.store.clone()).expect("create hub");
+    let hub = Hub::new_with_plugins_root(
+        workspace.path().to_path_buf(),
+        fixture.store.clone(),
+        workspace.path().join("plugins"),
+    )
+    .expect("create hub");
     let provider = Arc::new(CapturingCompactionProvider::default());
     hub.set_custom_provider(provider.clone());
     let mut events = hub.event_tx.subscribe();

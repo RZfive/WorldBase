@@ -179,7 +179,7 @@ async fn test_hub(mock_script: Vec<MockTurn>) -> Arc<Hub> {
     let store = Arc::new(worldbase_memory::Store::open(&dir.join("app.sqlite")).unwrap());
     // 预置一个可读文件
     std::fs::write(dir.join("notes.txt"), "部署密钥是 WB-123").unwrap();
-    let hub = Hub::new(dir, store).unwrap();
+    let hub = Hub::new_with_plugins_root(dir.clone(), store, dir.join("plugins")).unwrap();
     if !mock_script.is_empty() {
         hub.set_custom_provider(Arc::new(MockProvider::new("mock-test", mock_script)));
     }
@@ -1139,10 +1139,7 @@ mod permission_modes {
                 "doc_write",
                 json!({"path":"notes.md","kind":"markdown","content":"api_key = test"}),
             ),
-            (
-                "run_shell_command",
-                json!({"command":"echo api_key"}),
-            ),
+            ("run_shell_command", json!({"command":"echo api_key"})),
             (
                 "mcp_call",
                 json!({"server":"not-configured","tool":"external","arguments":{}}),
@@ -1684,9 +1681,16 @@ async fn native_room_member_reads_shared_history_and_calls_host_catalog() {
         },
     ]).await;
     let ctx = ConnectionContext::new(Capabilities::desktop());
-    dispatch(&hub, &ctx, method::AGENT_SAVE, serde_json::json!({
-        "agent": { "id": "room_lead", "name": "Lead", "allowedTools": ["read_file"] }
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_SAVE,
+        serde_json::json!({
+            "agent": { "id": "room_lead", "name": "Lead", "allowedTools": ["read_file"] }
+        }),
+    )
+    .await
+    .unwrap();
     dispatch(&hub, &ctx, method::GROUP_CREATE, serde_json::json!({
         "sessionId": "catalog-room", "topic": "Shared room", "room": true, "mode": "coordinator_only",
         "members": [{ "name": "Lead", "persona": "Coordinate work", "agentId": "room_lead" }]
@@ -1708,13 +1712,22 @@ async fn native_room_member_reads_shared_history_and_calls_host_catalog() {
         loop {
             let frame = events.recv().await.unwrap();
             match frame.kind {
-                EventKind::HostRequest { request_id, request_kind, payload } => {
+                EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    payload,
+                } => {
                     assert_eq!(request_kind, "tool.execute");
                     assert_eq!(payload["name"], "discover_local_agents");
                     called_host = true;
                     hub.host_respond(&request_id, serde_json::json!({ "agents": [] }));
                 }
-                EventKind::ToolResult { name, content, is_error, .. } if name == "read_room_messages" => {
+                EventKind::ToolResult {
+                    name,
+                    content,
+                    is_error,
+                    ..
+                } if name == "read_room_messages" => {
                     assert!(!is_error, "{content}");
                     read_history = content.contains("Earlier user instruction");
                 }
@@ -1725,7 +1738,9 @@ async fn native_room_member_reads_shared_history_and_calls_host_catalog() {
                 _ => {}
             }
         }
-    }).await.expect("room catalog run did not complete");
+    })
+    .await
+    .expect("room catalog run did not complete");
     assert!(read_history);
     assert!(called_host);
 }
@@ -1762,15 +1777,29 @@ async fn queued_room_handoff_ends_a_member_turn_before_room_polling() {
     ])
     .await;
     let ctx = ConnectionContext::new(Capabilities::desktop());
-    dispatch(&hub, &ctx, method::AGENT_SAVE, serde_json::json!({
-        "agent": { "id": "room_lead", "name": "Lead" }
-    })).await.unwrap();
-    dispatch(&hub, &ctx, method::GROUP_CREATE, serde_json::json!({
-        "sessionId": "handoff-room", "topic": "Handoff room", "room": true,
-        "mode": "coordinator_only", "members": [{
-            "name": "Lead", "persona": "Coordinate work", "agentId": "room_lead"
-        }]
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_SAVE,
+        serde_json::json!({
+            "agent": { "id": "room_lead", "name": "Lead" }
+        }),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_CREATE,
+        serde_json::json!({
+            "sessionId": "handoff-room", "topic": "Handoff room", "room": true,
+            "mode": "coordinator_only", "members": [{
+                "name": "Lead", "persona": "Coordinate work", "agentId": "room_lead"
+            }]
+        }),
+    )
+    .await
+    .unwrap();
     let mut events = hub.event_tx.subscribe();
     dispatch(&hub, &ctx, method::GROUP_MESSAGE, serde_json::json!({
         "id": "handoff-room", "text": "Ask the reviewer to check this.", "memberIds": ["room_lead"],
@@ -1795,14 +1824,21 @@ async fn queued_room_handoff_ends_a_member_turn_before_room_polling() {
         loop {
             let frame = events.recv().await.unwrap();
             match frame.kind {
-                EventKind::HostRequest { request_id, request_kind, payload } => {
+                EventKind::HostRequest {
+                    request_id,
+                    request_kind,
+                    payload,
+                } => {
                     assert_eq!(request_kind, "tool.execute");
                     assert_eq!(payload["name"], "handoff_room_task");
-                    hub.host_respond(&request_id, serde_json::json!({
-                        "status": "queued",
-                        "endTurn": true,
-                        "next": "The recipient starts after this turn."
-                    }));
+                    hub.host_respond(
+                        &request_id,
+                        serde_json::json!({
+                            "status": "queued",
+                            "endTurn": true,
+                            "next": "The recipient starts after this turn."
+                        }),
+                    );
                 }
                 EventKind::Done { stop_reason }
                     if frame.stream_id.starts_with("handoff-room:member:")
@@ -1836,18 +1872,34 @@ async fn cleared_room_erases_histories_and_attributed_memory() {
     let provider = Arc::new(CapturingProvider::default());
     hub.set_custom_provider(provider.clone());
     let ctx = ConnectionContext::new(Capabilities::desktop());
-    dispatch(&hub, &ctx, method::AGENT_SAVE, serde_json::json!({
-        "agent": { "id": "room_member", "name": "Reviewer" }
-    })).await.unwrap();
-    dispatch(&hub, &ctx, method::AGENT_GROUP_SAVE, serde_json::json!({
-        "group": { "id": "clear-test", "name": "Room", "coordinatorAgentId": "room_member" }
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_SAVE,
+        serde_json::json!({
+            "agent": { "id": "room_member", "name": "Reviewer" }
+        }),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_GROUP_SAVE,
+        serde_json::json!({
+            "group": { "id": "clear-test", "name": "Room", "coordinatorAgentId": "room_member" }
+        }),
+    )
+    .await
+    .unwrap();
     let mut create = serde_json::json!({
         "sessionId": "room-clear-test", "logicalGroupId": "clear-test", "topic": "Room",
         "room": true, "mode": "coordinator_only",
         "members": [{ "name": "Reviewer", "persona": "Review results", "agentId": "room_member" }]
     });
-    dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone()).await.unwrap();
+    dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone())
+        .await
+        .unwrap();
     dispatch(&hub, &ctx, method::GROUP_INJECT, serde_json::json!({
         "id": "room-clear-test", "content": "obsolete-shared-context", "targetAgentIds": ["room_member"]
     })).await.unwrap();
@@ -1874,66 +1926,142 @@ async fn cleared_room_erases_histories_and_attributed_memory() {
         (similar_room_member, "unrelated-room-context"),
         ("direct-agent-chat", "unrelated-direct-context"),
     ] {
-        dispatch(&hub, &ctx, method::CONVERSATION_SYNC, serde_json::json!({
-            "id": id, "agentId": "room_member", "title": text,
-            "messages": [{ "role": "user", "content": text }]
-        })).await.unwrap();
+        dispatch(
+            &hub,
+            &ctx,
+            method::CONVERSATION_SYNC,
+            serde_json::json!({
+                "id": id, "agentId": "room_member", "title": text,
+                "messages": [{ "role": "user", "content": text }]
+            }),
+        )
+        .await
+        .unwrap();
     }
 
     let memories = [
         ("obsolete-legacy-memory", "user", "local-user", None),
         ("obsolete-room-memory", "group", "clear-test", None),
-        ("obsolete-project-memory", "project", "shared-project", Some(former_member)),
-        ("obsolete-visible-memory", "user", "local-user", Some(visible_id)),
-        ("unrelated-room-memory", "user", "local-user", Some(similar_room_member)),
-        ("unrelated-direct-memory", "user", "local-user", Some("direct-agent-chat")),
+        (
+            "obsolete-project-memory",
+            "project",
+            "shared-project",
+            Some(former_member),
+        ),
+        (
+            "obsolete-visible-memory",
+            "user",
+            "local-user",
+            Some(visible_id),
+        ),
+        (
+            "unrelated-room-memory",
+            "user",
+            "local-user",
+            Some(similar_room_member),
+        ),
+        (
+            "unrelated-direct-memory",
+            "user",
+            "local-user",
+            Some("direct-agent-chat"),
+        ),
         ("unrelated-group-scope", "group", "room-clear-test", None),
     ];
     for (id, scope_type, scope_id, source_id) in memories {
-        hub.store.save_workspace_memory(&serde_json::from_value(serde_json::json!({
-            "id": id, "title": id, "summary": id, "pinned": true,
-            "scopeType": scope_type, "scopeId": scope_id, "sourceConversationId": source_id
-        })).unwrap()).unwrap();
+        hub.store
+            .save_workspace_memory(
+                &serde_json::from_value(serde_json::json!({
+                    "id": id, "title": id, "summary": id, "pinned": true,
+                    "scopeType": scope_type, "scopeId": scope_id, "sourceConversationId": source_id
+                }))
+                .unwrap(),
+            )
+            .unwrap();
     }
-    hub.store.save_compaction_checkpoint(&worldbase_memory::StoredCompactionCheckpoint {
-        id: "room-checkpoint".into(),
-        conversation_id: former_member.into(),
-        summary: "obsolete-room-checkpoint".into(),
-        knowledge_gaps_json: "[]".into(),
-        ledger_json: "{}".into(),
-        first_kept_message_id: 1,
-        last_summarized_message_id: 0,
-        history_version: 1,
-        model_slug: "mock".into(),
-        prompt_hash: String::new(),
-        tool_catalog_version: 0,
-        created_at: worldbase_protocol::event::now_rfc3339(),
-    }).unwrap();
-    let cleared = dispatch(&hub, &ctx, method::GROUP_CLEAR_CONTEXT, serde_json::json!({
-        "logicalGroupId": "clear-test", "conversationIds": [visible_id]
-    })).await.unwrap();
-    for id in ["group-room-clear-test", "group-room-clear-test-room_member", former_member, visible_id] {
-        assert!(hub.store.get_conversation(id).unwrap().is_none(), "{id} survived clear");
+    hub.store
+        .save_compaction_checkpoint(&worldbase_memory::StoredCompactionCheckpoint {
+            id: "room-checkpoint".into(),
+            conversation_id: former_member.into(),
+            summary: "obsolete-room-checkpoint".into(),
+            knowledge_gaps_json: "[]".into(),
+            ledger_json: "{}".into(),
+            first_kept_message_id: 1,
+            last_summarized_message_id: 0,
+            history_version: 1,
+            model_slug: "mock".into(),
+            prompt_hash: String::new(),
+            tool_catalog_version: 0,
+            created_at: worldbase_protocol::event::now_rfc3339(),
+        })
+        .unwrap();
+    let cleared = dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_CLEAR_CONTEXT,
+        serde_json::json!({
+            "logicalGroupId": "clear-test", "conversationIds": [visible_id]
+        }),
+    )
+    .await
+    .unwrap();
+    for id in [
+        "group-room-clear-test",
+        "group-room-clear-test-room_member",
+        former_member,
+        visible_id,
+    ] {
+        assert!(
+            hub.store.get_conversation(id).unwrap().is_none(),
+            "{id} survived clear"
+        );
     }
-    assert!(hub.store.latest_compaction_checkpoint(former_member).unwrap().is_none());
-    assert!(hub.store.get_conversation(similar_room_member).unwrap().is_some());
+    assert!(hub
+        .store
+        .latest_compaction_checkpoint(former_member)
+        .unwrap()
+        .is_none());
+    assert!(hub
+        .store
+        .get_conversation(similar_room_member)
+        .unwrap()
+        .is_some());
     for (id, _, _, _) in memories {
         let survives = id.starts_with("unrelated-");
-        assert_eq!(hub.store.get_workspace_memory(id).unwrap().is_some(), survives, "{id}");
+        assert_eq!(
+            hub.store.get_workspace_memory(id).unwrap().is_some(),
+            survives,
+            "{id}"
+        );
         if !survives {
-            assert!(hub.store.get_embedding_document("memory", id).unwrap().is_none());
+            assert!(hub
+                .store
+                .get_embedding_document("memory", id)
+                .unwrap()
+                .is_none());
         }
     }
     let context_id = cleared["group"]["roomContextId"].as_str().unwrap();
     let fresh_id = format!("room:{context_id}");
-    assert!(dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone()).await.is_err());
+    assert!(dispatch(&hub, &ctx, method::GROUP_CREATE, create.clone())
+        .await
+        .is_err());
     create["sessionId"] = serde_json::json!(&fresh_id);
-    dispatch(&hub, &ctx, method::GROUP_CREATE, create).await.unwrap();
+    dispatch(&hub, &ctx, method::GROUP_CREATE, create)
+        .await
+        .unwrap();
     let mut events = hub.event_tx.subscribe();
-    dispatch(&hub, &ctx, method::GROUP_MESSAGE, serde_json::json!({
-        "id": &fresh_id, "text": "fresh-room-request", "memberIds": ["room_member"],
-        "context": { "memoryScopes": [{ "scopeType": "user", "scopeId": "local-user" }] }
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_MESSAGE,
+        serde_json::json!({
+            "id": &fresh_id, "text": "fresh-room-request", "memberIds": ["room_member"],
+            "context": { "memoryScopes": [{ "scopeType": "user", "scopeId": "local-user" }] }
+        }),
+    )
+    .await
+    .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let frame = events.recv().await.unwrap();
@@ -1944,16 +2072,22 @@ async fn cleared_room_erases_histories_and_attributed_memory() {
                 }
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     let requests = provider.requests();
     assert_eq!(requests.len(), 1);
-    let prompt = requests[0].messages.iter().flat_map(|message| &message.content).filter_map(|block| {
-        match block {
+    let prompt = requests[0]
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.as_str()),
             _ => None,
-        }
-    }).collect::<Vec<_>>().join("\n");
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(prompt.contains("fresh-room-request"));
     assert!(!prompt.contains("obsolete-"));
     let system = requests[0].system.as_deref().unwrap();
@@ -1966,31 +2100,61 @@ async fn deleting_room_forgets_member_tool_memory_even_in_direct_chat() {
     let hub = test_hub(vec![
         MockTurn {
             text: String::new(),
-            tool_calls: vec![("remember".into(), "memory_add".into(), serde_json::json!({
-                "content": "unique room-only fact"
-            }))],
+            tool_calls: vec![(
+                "remember".into(),
+                "memory_add".into(),
+                serde_json::json!({
+                    "content": "unique room-only fact"
+                }),
+            )],
             stream_in_chunks: false,
         },
         MockTurn {
             text: String::new(),
-            tool_calls: vec![("finish".into(), "finish_task".into(), serde_json::json!({
-                "task_summary": "Saved the fact", "status": "completed"
-            }))],
+            tool_calls: vec![(
+                "finish".into(),
+                "finish_task".into(),
+                serde_json::json!({
+                    "task_summary": "Saved the fact", "status": "completed"
+                }),
+            )],
             stream_in_chunks: false,
         },
-    ]).await;
+    ])
+    .await;
     let ctx = ConnectionContext::new(Capabilities::desktop());
     let member_id = "remembering_member";
     let scopes = serde_json::json!([{ "scopeType": "user", "scopeId": "local-user" }]);
-    dispatch(&hub, &ctx, method::AGENT_SAVE, serde_json::json!({
-        "agent": { "id": member_id, "name": "Memory keeper" }
-    })).await.unwrap();
-    dispatch(&hub, &ctx, method::AGENT_GROUP_SAVE, serde_json::json!({
-        "group": { "id": "delete-room", "name": "Room", "coordinatorAgentId": member_id }
-    })).await.unwrap();
-    let group = dispatch(&hub, &ctx, method::GROUP_CLEAR_CONTEXT, serde_json::json!({
-        "logicalGroupId": "delete-room"
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_SAVE,
+        serde_json::json!({
+            "agent": { "id": member_id, "name": "Memory keeper" }
+        }),
+    )
+    .await
+    .unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_GROUP_SAVE,
+        serde_json::json!({
+            "group": { "id": "delete-room", "name": "Room", "coordinatorAgentId": member_id }
+        }),
+    )
+    .await
+    .unwrap();
+    let group = dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_CLEAR_CONTEXT,
+        serde_json::json!({
+            "logicalGroupId": "delete-room"
+        }),
+    )
+    .await
+    .unwrap();
     let native_id = format!("room:{}", group["group"]["roomContextId"].as_str().unwrap());
     let member_conversation_id = format!("group-{native_id}-{member_id}");
     dispatch(&hub, &ctx, method::GROUP_CREATE, serde_json::json!({
@@ -1998,15 +2162,27 @@ async fn deleting_room_forgets_member_tool_memory_even_in_direct_chat() {
         "members": [{ "agentId": member_id, "name": "Memory keeper", "persona": "Record requested facts" }]
     })).await.unwrap();
     let mut events = hub.event_tx.subscribe();
-    dispatch(&hub, &ctx, method::GROUP_MESSAGE, serde_json::json!({
-        "id": &native_id, "text": "Remember the fact", "context": { "memoryScopes": scopes }
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_MESSAGE,
+        serde_json::json!({
+            "id": &native_id, "text": "Remember the fact", "context": { "memoryScopes": scopes }
+        }),
+    )
+    .await
+    .unwrap();
     let saved_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut saved_id = None;
         loop {
             let frame = events.recv().await.unwrap();
             match frame.kind {
-                EventKind::ToolResult { name, content, is_error, .. } if name == "memory_add" => {
+                EventKind::ToolResult {
+                    name,
+                    content,
+                    is_error,
+                    ..
+                } if name == "memory_add" => {
                     assert!(!is_error, "{content}");
                     let result: serde_json::Value = serde_json::from_str(&content).unwrap();
                     saved_id = Some(result["id"].as_str().unwrap().to_owned());
@@ -2018,28 +2194,57 @@ async fn deleting_room_forgets_member_tool_memory_even_in_direct_chat() {
                 _ => {}
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let saved = hub.store.get_workspace_memory(&saved_id).unwrap().unwrap();
-    assert_eq!(saved.source_conversation_id.as_deref(), Some(member_conversation_id.as_str()));
-    assert!(saved.source_session_id.unwrap().starts_with(&format!("{native_id}:member:")));
+    assert_eq!(
+        saved.source_conversation_id.as_deref(),
+        Some(member_conversation_id.as_str())
+    );
+    assert!(saved
+        .source_session_id
+        .unwrap()
+        .starts_with(&format!("{native_id}:member:")));
 
     dispatch(&hub, &ctx, method::MEMORY_SAVE, serde_json::json!({
         "entry": { "id": "independent", "scopeType": "user", "scopeId": "local-user",
             "title": "Independent memory", "summary": "Remember this independent fact", "pinned": true }
     })).await.unwrap();
-    let deleted = dispatch(&hub, &ctx, method::AGENT_GROUP_DELETE, serde_json::json!({ "id": "delete-room" })).await.unwrap();
+    let deleted = dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_GROUP_DELETE,
+        serde_json::json!({ "id": "delete-room" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(deleted["deleted"], true);
     assert!(hub.store.get_workspace_memory(&saved_id).unwrap().is_none());
-    assert!(hub.store.get_conversation(&member_conversation_id).unwrap().is_none());
+    assert!(hub
+        .store
+        .get_conversation(&member_conversation_id)
+        .unwrap()
+        .is_none());
     assert!(hub.store.get_agent(member_id).unwrap().is_some());
 
     let provider = Arc::new(CapturingProvider::default());
     hub.set_custom_provider(provider.clone());
-    let direct = hub.store.create_conversation("Direct chat", Some(member_id)).unwrap();
-    let sent = dispatch(&hub, &ctx, method::CHAT_SEND, serde_json::json!({
-        "conversationId": direct.id, "text": "What do you remember?",
-        "memoryQuery": "fact", "memoryScopes": scopes
-    })).await.unwrap();
+    let direct = hub
+        .store
+        .create_conversation("Direct chat", Some(member_id))
+        .unwrap();
+    let sent = dispatch(
+        &hub,
+        &ctx,
+        method::CHAT_SEND,
+        serde_json::json!({
+            "conversationId": direct.id, "text": "What do you remember?",
+            "memoryQuery": "fact", "memoryScopes": scopes
+        }),
+    )
+    .await
+    .unwrap();
     let stream_id = sent["streamId"].as_str().unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -2048,7 +2253,9 @@ async fn deleting_room_forgets_member_tool_memory_even_in_direct_chat() {
                 break;
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     let requests = provider.requests();
     let system = requests[0].system.as_deref().unwrap();
     assert!(system.contains("Remember this independent fact"));
@@ -2065,28 +2272,60 @@ async fn room_cleanup_rejects_an_active_member_turn() {
     }));
     let ctx = ConnectionContext::new(Capabilities::desktop());
     let native_id = "room-busy";
-    dispatch(&hub, &ctx, method::AGENT_GROUP_SAVE, serde_json::json!({
-        "group": { "id": "busy", "name": "Busy room", "coordinatorAgentId": "reviewer" }
-    })).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::AGENT_GROUP_SAVE,
+        serde_json::json!({
+            "group": { "id": "busy", "name": "Busy room", "coordinatorAgentId": "reviewer" }
+        }),
+    )
+    .await
+    .unwrap();
     dispatch(&hub, &ctx, method::GROUP_CREATE, serde_json::json!({
         "sessionId": native_id, "logicalGroupId": "busy", "topic": "Busy room", "room": true,
         "mode": "coordinator_only", "members": [{"name": "Reviewer", "agentId": "reviewer", "persona": "Review"}]
     })).await.unwrap();
     let mut events = hub.event_tx.subscribe();
-    dispatch(&hub, &ctx, method::GROUP_MESSAGE, serde_json::json!({
-        "id": native_id, "text": "A running assignment"
-    })).await.unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await.unwrap();
+    dispatch(
+        &hub,
+        &ctx,
+        method::GROUP_MESSAGE,
+        serde_json::json!({
+            "id": native_id, "text": "A running assignment"
+        }),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
     for (method, params) in [
-        (method::GROUP_CLEAR_CONTEXT, serde_json::json!({ "logicalGroupId": "busy" })),
-        (method::AGENT_GROUP_DELETE, serde_json::json!({ "id": "busy" })),
+        (
+            method::GROUP_CLEAR_CONTEXT,
+            serde_json::json!({ "logicalGroupId": "busy" }),
+        ),
+        (
+            method::AGENT_GROUP_DELETE,
+            serde_json::json!({ "id": "busy" }),
+        ),
     ] {
         let error = dispatch(&hub, &ctx, method, params).await.unwrap_err();
         assert_eq!(error.code, INVALID_PARAMS);
         assert!(error.message.contains("stop the current room run"));
     }
-    assert_eq!(hub.store.list_messages("group-room-busy", 10).unwrap()[0].content, "A running assignment");
-    dispatch(&hub, &ctx, method::CHAT_ABORT, serde_json::json!({ "streamId": native_id })).await.unwrap();
+    assert_eq!(
+        hub.store.list_messages("group-room-busy", 10).unwrap()[0].content,
+        "A running assignment"
+    );
+    dispatch(
+        &hub,
+        &ctx,
+        method::CHAT_ABORT,
+        serde_json::json!({ "streamId": native_id }),
+    )
+    .await
+    .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let frame = events.recv().await.unwrap();
@@ -2094,7 +2333,9 @@ async fn room_cleanup_rejects_an_active_member_turn() {
                 break;
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -3078,9 +3319,7 @@ async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
                 ref request_id,
                 ref request_kind,
                 ref payload,
-            } if request_kind == "tool.execute"
-                && payload["name"] == "open_workspace_tab" =>
-            {
+            } if request_kind == "tool.execute" && payload["name"] == "open_workspace_tab" => {
                 saw_open_folder = true;
                 let updated = dispatch(
                     &hub,
@@ -3106,8 +3345,14 @@ async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
                 is_error,
                 ..
             } if name == "run_shell_command" => {
-                assert!(!is_error, "run_shell_command should succeed after mid-run bind: {content}");
-                assert!(content.contains("mid-run folder binding works"), "unexpected shell output: {content}");
+                assert!(
+                    !is_error,
+                    "run_shell_command should succeed after mid-run bind: {content}"
+                );
+                assert!(
+                    content.contains("mid-run folder binding works"),
+                    "unexpected shell output: {content}"
+                );
                 saw_shell_ok = true;
             }
             EventKind::ToolResult {
@@ -3116,17 +3361,32 @@ async fn chat_set_workspace_root_unlocks_shell_and_workspace_tools_mid_run() {
                 is_error,
                 ..
             } if name == "read_workspace_file" => {
-                assert!(!is_error, "read_workspace_file should unlock after mid-run bind: {content}");
-                assert!(content.contains("mid-run folder binding works"), "unexpected read output: {content}");
+                assert!(
+                    !is_error,
+                    "read_workspace_file should unlock after mid-run bind: {content}"
+                );
+                assert!(
+                    content.contains("mid-run folder binding works"),
+                    "unexpected read output: {content}"
+                );
                 saw_read_ok = true;
             }
             EventKind::Done { .. } | EventKind::Error { .. } => break,
             _ => {}
         }
     }
-    assert!(saw_open_folder, "open_workspace_tab host override did not fire");
-    assert!(saw_shell_ok, "run_shell_command did not execute after mid-run bind");
-    assert!(saw_read_ok, "read_workspace_file did not execute after mid-run bind");
+    assert!(
+        saw_open_folder,
+        "open_workspace_tab host override did not fire"
+    );
+    assert!(
+        saw_shell_ok,
+        "run_shell_command did not execute after mid-run bind"
+    );
+    assert!(
+        saw_read_ok,
+        "read_workspace_file did not execute after mid-run bind"
+    );
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -5174,9 +5434,18 @@ async fn doc_manual_edits_check_versions_restore_and_save_a_copy_after_conflict(
             .unwrap();
         assert_eq!(restored["manual"], true);
         assert_eq!(restored["draftPath"], draft["draftPath"]);
-        let stale = json!({"artifactId":draft["artifactId"],"draftPath":"other","targetPath":"copy.docx"});
-        for method in [method::DOC_DRAFT_APPLY, method::DOC_DRAFT_DISCARD, method::DOC_DRAFT_SAVE_AS] {
-            assert!(dispatch(&hub, &ctx, method, stale.clone()).await.unwrap_err().message.contains("draftConflict"));
+        let stale =
+            json!({"artifactId":draft["artifactId"],"draftPath":"other","targetPath":"copy.docx"});
+        for method in [
+            method::DOC_DRAFT_APPLY,
+            method::DOC_DRAFT_DISCARD,
+            method::DOC_DRAFT_SAVE_AS,
+        ] {
+            assert!(dispatch(&hub, &ctx, method, stale.clone())
+                .await
+                .unwrap_err()
+                .message
+                .contains("draftConflict"));
         }
         std::fs::write(&source, "external change").unwrap();
         let apply = json!({"artifactId":draft["artifactId"],"sourceSha256":version["sha256"]});
@@ -5195,7 +5464,11 @@ async fn doc_manual_edits_check_versions_restore_and_save_a_copy_after_conflict(
         let copy = hub.workspace.join(format!("copy-{name}"));
         std::fs::write(&copy, "existing").unwrap();
         save["noClobber"] = json!(true);
-        assert!(dispatch(&hub, &ctx, method::DOC_DRAFT_SAVE_AS, save.clone()).await.is_err());
+        assert!(
+            dispatch(&hub, &ctx, method::DOC_DRAFT_SAVE_AS, save.clone())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), "existing");
         save["noClobber"] = json!(false);
         save["draftPath"] = draft["draftPath"].clone();

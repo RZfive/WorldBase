@@ -25,6 +25,7 @@ pub mod coding_verify;
 pub mod command;
 pub mod compat_tools;
 pub mod computer_use;
+pub mod conversation_tools;
 pub mod document;
 pub mod document_artifacts;
 mod electron_contract;
@@ -37,6 +38,7 @@ pub mod lightapp_tool;
 pub mod mcp_tools;
 mod media_tools;
 pub mod memory_tools;
+pub mod plugin_tools;
 pub mod project_tools;
 pub mod recall_context;
 pub mod schedule_tools;
@@ -45,6 +47,7 @@ pub mod skill_tools;
 pub mod subagent;
 pub mod todo;
 pub mod transcript_tools;
+pub mod view_image;
 pub mod web;
 pub mod work_file_guard;
 pub mod work_mode;
@@ -70,6 +73,7 @@ pub use compat_tools::{
     WorkspaceReadFileTool, WorkspaceShellCommandTool, WorkspaceWriteFileTool,
 };
 pub use computer_use::{ComputerActionTool, ComputerObserveTool};
+pub use conversation_tools::SearchConversationsTool;
 pub use document::{DocDraftTool, DocParseTool, DocWriteTool};
 pub use folder_workspace::FolderWorkspace;
 pub use fs_tools::{
@@ -92,6 +96,7 @@ pub use mcp_tools::{
     McpListServersTool, McpReadResourceTool,
 };
 pub use memory_tools::{MemoryAddTool, MemoryDeleteTool, MemorySearchTool};
+pub use plugin_tools::ManagePluginsTool;
 pub use project_tools::{
     ProjectCreateTool, ProjectDevRestartTool, ProjectDevStartTool, ProjectDevStopTool,
     ProjectListTool, ProjectRestartServerTool, ProjectStartServerTool, ProjectStatusTool,
@@ -107,6 +112,7 @@ pub use subagent::{
 };
 pub use todo::{TodoReadTool, TodoWriteTool};
 pub use transcript_tools::{ReadTranscriptRangeTool, SearchTranscriptTool};
+pub use view_image::ViewImageTool;
 pub use web::{FetchWebpageTool, WebFetchTool, WebSearchTool};
 pub use worldbase_search::{glob as search_glob, grep as search_grep, GrepHit};
 
@@ -153,6 +159,12 @@ pub struct ToolServices {
     /// Conversation that owns this tool call. Direct `tool.call` requests have
     /// no conversation and leave it unset.
     pub conversation_id: Option<String>,
+    /// Bot runs may search/read conversations beyond `conversation_id`.
+    /// Ordinary chats keep this false so transcript tools stay isolated.
+    pub cross_conversation_recall: bool,
+    /// Managed project IDs bound to this run. `None` permits any existing
+    /// project; `Some([])` denies project-scoped file access.
+    pub allowed_project_ids: Option<Vec<String>>,
     pub store: Arc<worldbase_memory::Store>,
     /// Shared memory embedding queue. Present in chat runs; test fixtures may
     /// leave it unset. Enables semantic (vector) recall in memory_search.
@@ -171,6 +183,10 @@ pub struct ToolServices {
     /// Per-run subagent executor supplied by core. It captures the parent
     /// cancellation/progress context and enforces the nesting limit.
     pub subagent_runtime: Option<Arc<dyn SubagentRuntime>>,
+    /// Installed embedded Lua plugin registry. Present in core chat runs and
+    /// in direct `tool.call` services; tests that do not exercise plugins may
+    /// leave it unset.
+    pub plugins: Option<Arc<worldbase_plugins::PluginRegistry>>,
 }
 
 impl ToolServices {
@@ -700,6 +716,8 @@ pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(RecallContextTool),
         Arc::new(ReadTranscriptRangeTool),
         Arc::new(SearchTranscriptTool),
+        Arc::new(SearchConversationsTool),
+        Arc::new(ViewImageTool),
         Arc::new(SkillListTool),
         Arc::new(SkillRunTool),
         Arc::new(ScheduleCreateTool),
@@ -785,6 +803,7 @@ pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(DocumentReadTool),
         Arc::new(CreateScheduledTaskTool),
         Arc::new(ListScheduledTasksTool),
+        Arc::new(ManagePluginsTool),
     ];
 
     // The Electron agent uses these names in prompts and persisted tool
@@ -1385,6 +1404,8 @@ mod tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store,
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -1400,6 +1421,7 @@ mod tests {
             )),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         };
         assert!(services
             .ensure_workspace_path(&services.workspace_path("../outside.txt"))
@@ -1433,6 +1455,8 @@ mod tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store,
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -1448,6 +1472,7 @@ mod tests {
             )),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         };
 
         assert!(services.enter_plan_mode("inspect before editing"));

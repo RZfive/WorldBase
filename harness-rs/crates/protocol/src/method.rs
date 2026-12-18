@@ -14,6 +14,7 @@ pub const CONVERSATION_MESSAGES: &str = "conversation.messages";
 pub const CONVERSATION_SYNC: &str = "conversation.sync";
 pub const CONVERSATION_DELETE: &str = "conversation.delete";
 pub const CONVERSATION_RENAME: &str = "conversation.rename";
+pub const CONVERSATION_PRUNE_CATALOG: &str = "conversation.pruneCatalog";
 
 pub const CHAT_SEND: &str = "chat.send";
 pub const CHAT_STEER: &str = "chat.steer";
@@ -201,6 +202,17 @@ pub const PROVIDER_SAVE: &str = "provider.save";
 pub const PROVIDER_DELETE: &str = "provider.delete";
 pub const PROVIDER_SET_ACTIVE: &str = "provider.setActive";
 
+/// Embedded Lua plugin management (installed under `$WORLDBASE_HOME/plugins`).
+pub const PLUGIN_LIST: &str = "plugin.list";
+pub const PLUGIN_GET: &str = "plugin.get";
+pub const PLUGIN_SAVE: &str = "plugin.save";
+pub const PLUGIN_VALIDATE: &str = "plugin.validate";
+pub const PLUGIN_DELETE: &str = "plugin.delete";
+pub const PLUGIN_SET_ENABLED: &str = "plugin.setEnabled";
+pub const PLUGIN_SET_CONFIG: &str = "plugin.setConfig";
+pub const PLUGIN_TEST: &str = "plugin.test";
+pub const PLUGIN_LOGS: &str = "plugin.logs";
+
 pub const AGENT_LIST: &str = "agent.list";
 pub const AGENT_GET: &str = "agent.get";
 pub const AGENT_SAVE: &str = "agent.save";
@@ -358,6 +370,7 @@ pub const ALL_METHODS: &[&str] = &[
     CONVERSATION_MESSAGES,
     CONVERSATION_DELETE,
     CONVERSATION_RENAME,
+    CONVERSATION_PRUNE_CATALOG,
     CHAT_SEND,
     CHAT_STEER,
     CHAT_RESUME,
@@ -487,6 +500,15 @@ pub const ALL_METHODS: &[&str] = &[
     PROVIDER_SAVE,
     PROVIDER_DELETE,
     PROVIDER_SET_ACTIVE,
+    PLUGIN_LIST,
+    PLUGIN_GET,
+    PLUGIN_SAVE,
+    PLUGIN_VALIDATE,
+    PLUGIN_DELETE,
+    PLUGIN_SET_ENABLED,
+    PLUGIN_SET_CONFIG,
+    PLUGIN_TEST,
+    PLUGIN_LOGS,
     AGENT_LIST,
     AGENT_GET,
     AGENT_SAVE,
@@ -548,6 +570,30 @@ mod tests {
         assert!(ALL_METHODS.iter().all(|method| !method.trim().is_empty()));
         let unique = ALL_METHODS.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), ALL_METHODS.len(), "duplicate RPC method");
+    }
+
+    #[test]
+    fn plugin_methods_are_registered_with_provider_and_skill_domain() {
+        for method in [
+            PLUGIN_LIST,
+            PLUGIN_GET,
+            PLUGIN_SAVE,
+            PLUGIN_VALIDATE,
+            PLUGIN_DELETE,
+            PLUGIN_SET_ENABLED,
+            PLUGIN_SET_CONFIG,
+            PLUGIN_TEST,
+            PLUGIN_LOGS,
+        ] {
+            assert!(ALL_METHODS.contains(&method), "{method}");
+            // plugin.* shares the domain of provider.* / skill.* / application.*.
+            assert_eq!(
+                method_domain(method),
+                method_domain(PROVIDER_LIST),
+                "{method}"
+            );
+            assert_eq!(method_domain(method), "core", "{method}");
+        }
     }
 
     #[test]

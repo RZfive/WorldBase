@@ -195,6 +195,38 @@ fn selected_folder_workspace(services: &ToolServices) -> Result<&crate::FolderWo
         .ok_or_else(|| anyhow::anyhow!("no folder workspace is selected for this conversation"))
 }
 
+/// Whether a managed project may be accessed by this run. `None` or an empty
+/// `allowed_project_ids` list means unrestricted (normal chats and Bots without
+/// bound projects); a non-empty list restricts project tools to those projects
+/// plus any project created during this same run.
+pub(crate) fn project_is_allowed(services: &ToolServices, project_id: &str) -> bool {
+    let Some(allowed) = services
+        .allowed_project_ids
+        .as_deref()
+        .filter(|ids| !ids.is_empty())
+    else {
+        return true;
+    };
+    let id = project_id.trim();
+    if allowed.iter().any(|allowed_id| allowed_id.trim() == id) {
+        return true;
+    }
+    services
+        .created_project_id
+        .lock()
+        .ok()
+        .and_then(|value| value.clone())
+        .is_some_and(|created| created == id)
+}
+
+pub(crate) fn ensure_project_allowed(services: &ToolServices, project_id: &str) -> Result<()> {
+    anyhow::ensure!(
+        project_is_allowed(services, project_id),
+        "This project is not bound to this Bot."
+    );
+    Ok(())
+}
+
 /// Resolve the managed project selected by the conversation. Command tools use
 /// this as a fallback when the conversation has no folder workspace, so a
 /// project conversation still runs in its project root.
@@ -207,6 +239,7 @@ fn target_project_workspace(services: &ToolServices) -> Result<Option<(String, P
     else {
         return Ok(None);
     };
+    ensure_project_allowed(services, project_id)?;
     let root = services.projects.project_root(project_id)?;
     Ok(Some((project_id.to_string(), root)))
 }
@@ -218,6 +251,7 @@ pub(crate) fn project_path(input: &Value, services: &ToolServices) -> Result<(St
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing required string parameter: project_id"))?;
     let id = id.trim();
+    ensure_project_allowed(services, id)?;
     let path = services.projects.project_root(id)?;
     Ok((id.to_string(), path))
 }
@@ -227,6 +261,7 @@ fn project_relative_path(
     project_id: &str,
     relative_path: &str,
 ) -> Result<PathBuf> {
+    ensure_project_allowed(services, project_id)?;
     services.projects.project_path(project_id, relative_path)
 }
 
@@ -250,6 +285,7 @@ impl CodingWorkspace {
         relative_path: &str,
     ) -> Result<PathBuf> {
         if let Some(project_id) = self.project_id.as_deref() {
+            ensure_project_allowed(services, project_id)?;
             return services.projects.project_path(project_id, relative_path);
         }
         let (_, path) = selected_folder_workspace(services)?.resolve(Path::new(relative_path))?;
@@ -284,6 +320,7 @@ pub(crate) fn resolve_coding_workspace(
         .map(str::to_string)
         .or(created_project);
     if let Some(project_id) = project_id {
+        ensure_project_allowed(services, &project_id)?;
         let root = services.projects.project_root(&project_id)?;
         return Ok(CodingWorkspace {
             project_id: Some(project_id),
@@ -2826,6 +2863,8 @@ mod command_status_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -2835,6 +2874,7 @@ mod command_status_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -3406,6 +3446,8 @@ mod local_file_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -3415,6 +3457,7 @@ mod local_file_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -4475,6 +4518,8 @@ mod project_analysis_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -4484,6 +4529,7 @@ mod project_analysis_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -4875,6 +4921,7 @@ impl Tool for OpenProjectAppTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let id = require_str(&input, "project_id")?;
+        ensure_project_allowed(services, id)?;
         let stream = services.current_stream.lock().unwrap().clone();
         services
             .host
@@ -4980,6 +5027,7 @@ impl Tool for OpenWorkspaceTabTool {
             payload["activeFilePath"] = Value::String(active.to_string());
         }
         if let Some(project) = project_id {
+            ensure_project_allowed(services, project)?;
             payload["projectId"] = Value::String(project.to_string());
         }
         services
@@ -5273,6 +5321,8 @@ mod todo_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -5282,6 +5332,7 @@ mod todo_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -6724,6 +6775,8 @@ mod mcp_install_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -6733,6 +6786,7 @@ mod mcp_install_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -7297,6 +7351,8 @@ mod agent_workspace_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -7306,6 +7362,7 @@ mod agent_workspace_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 
@@ -7816,6 +7873,7 @@ impl Tool for StartAsyncTaskTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let project = require_str(&input, "project_id")?.to_string();
+        ensure_project_allowed(services, &project)?;
         anyhow::ensure!(
             input.get("task").and_then(Value::as_str) == Some("rebuild"),
             "only rebuild async task is supported"
@@ -9249,6 +9307,8 @@ mod workspace_native_parity_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -9260,6 +9320,7 @@ mod workspace_native_parity_tests {
             )),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 

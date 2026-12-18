@@ -244,7 +244,9 @@ fn setup(turns: Vec<LlmMessage>) -> TestContext {
         .create_conversation("application agent", None)
         .expect("create conversation")
         .id;
-    let hub = Hub::new(dir.path().to_path_buf(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .expect("create hub");
     let provider = Arc::new(ScriptedProvider::new(turns));
     hub.set_custom_provider(provider.clone());
     TestContext {
@@ -276,7 +278,9 @@ fn setup_with_skill(
         .create_conversation("application skill", None)
         .expect("create conversation")
         .id;
-    let hub = Hub::new(dir.path().to_path_buf(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .expect("create hub");
     let provider = Arc::new(ScriptedProvider::new(turns));
     hub.set_custom_provider(provider.clone());
     TestContext {
@@ -446,7 +450,9 @@ async fn application_agent_run_token_resolves_catalog_and_is_cleaned_up() {
         .create_conversation("application token", None)
         .expect("create conversation")
         .id;
-    let hub = Hub::new(dir.path().to_path_buf(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .expect("create hub");
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     hub.set_custom_provider(Arc::new(GatedProvider {
@@ -513,7 +519,9 @@ async fn application_agent_abort_removes_the_run_catalog_and_token() {
         .create_conversation("application abort", None)
         .expect("create conversation")
         .id;
-    let hub = Hub::new(dir.path().to_path_buf(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .expect("create hub");
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     hub.set_custom_provider(Arc::new(GatedProvider {
@@ -614,7 +622,9 @@ async fn application_agent_scheduled_run_builds_and_cleans_its_run_catalog() {
     let store = Arc::new(
         worldbase_memory::Store::open(&dir.path().join("app.sqlite")).expect("open test store"),
     );
-    let hub = Hub::new(dir.path().to_path_buf(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .expect("create hub");
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     hub.set_custom_provider(Arc::new(GatedProvider {

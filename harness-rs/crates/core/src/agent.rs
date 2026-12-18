@@ -117,7 +117,10 @@ fn extract_tool_images(serialized: String) -> (String, Vec<String>) {
         .and_then(|object| object.remove("image_url"))
         .and_then(|image| image.as_str().map(ToOwned::to_owned))
     {
-        if image.starts_with("data:image/") {
+        if image
+            .get(..11)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:image/"))
+        {
             images.push(image);
         }
     }
@@ -2165,6 +2168,19 @@ mod tests {
     use worldbase_protocol::types::{ToolCallRecord, ToolResultRecord};
     use worldbase_providers::{ChunkStream, Provider, TokenUsage};
 
+    #[test]
+    fn tool_image_extraction_accepts_case_insensitive_data_url_prefix() {
+        let (_, images) = extract_tool_images(
+            serde_json::json!({ "image_url": "DATA:IMAGE/PNG;base64,aGVsbG8=" }).to_string(),
+        );
+        assert_eq!(images, vec!["DATA:IMAGE/PNG;base64,aGVsbG8=".to_string()]);
+
+        let (serialized, images) =
+            extract_tool_images(serde_json::json!({ "image_url": "https://example.test/a.png" }).to_string());
+        assert!(images.is_empty());
+        assert!(serialized.contains("https://example.test/a.png"));
+    }
+
     #[tokio::test]
     async fn collect_scheduled_output_joins_assistant_messages_after_seq() {
         let channel = StreamChannel::new();
@@ -2424,7 +2440,8 @@ mod tests {
             .unwrap()
             .id;
         let hub = match verify {
-            None => Hub::new(workspace.clone(), store).unwrap(),
+            None => Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+                .unwrap(),
             Some(verify) => {
                 let mut tools = worldbase_tools::builtin_tools();
                 tools.retain(|tool| tool.name() != "coding_verify");
@@ -2602,7 +2619,8 @@ mod tests {
             .create_conversation("retry protocol", None)
             .unwrap()
             .id;
-        let hub = Hub::new(workspace, store).unwrap();
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .unwrap();
         let provider = Arc::new(RetryProvider {
             mixed_response,
             ..Default::default()
@@ -3756,7 +3774,8 @@ mod tests {
             worldbase_memory::Store::open(&workspace.join("app.sqlite"))
                 .expect("open memory prompt test store"),
         );
-        Hub::new(workspace, store).expect("memory prompt test hub")
+        Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("memory prompt test hub")
     }
 
     fn memory_prompt_context(query: &str) -> ChatRunContext {
@@ -4275,6 +4294,13 @@ mod tests {
         // managed-project conversations via its project_id argument.
         assert!(tool_visible_for_run("run_shell_command", &empty));
         assert!(tool_visible_for_run("read_project_file", &empty));
+        assert!(!tool_visible_for_run("search_conversations", &empty));
+
+        let bot = ChatRunContext {
+            cross_conversation_recall: true,
+            ..ChatRunContext::default()
+        };
+        assert!(tool_visible_for_run("search_conversations", &bot));
 
         let selected = ChatRunContext {
             workspace_root: Some("/tmp/project".into()),
@@ -6884,6 +6910,194 @@ mod tests {
 
         tokio::fs::remove_dir_all(&storage_dir).await.unwrap();
     }
+
+    #[test]
+    fn manage_plugins_plan_mode_blocks_execution_and_mutations_only() {
+        for action in ["list", "get", "validate"] {
+            let input = serde_json::json!({ "action": action });
+            assert!(
+                !blocked_by_plan_mode(true, "manage_plugins", &input),
+                "{action} should be allowed in plan mode"
+            );
+        }
+        for action in ["save", "delete", "set_enabled", "set_config", "test"] {
+            let input = serde_json::json!({ "action": action });
+            assert!(
+                blocked_by_plan_mode(true, "manage_plugins", &input),
+                "{action} should be blocked in plan mode"
+            );
+        }
+        // Missing or unknown actions are treated conservatively while planning.
+        assert!(blocked_by_plan_mode(
+            true,
+            "manage_plugins",
+            &serde_json::json!({})
+        ));
+        assert!(blocked_by_plan_mode(
+            true,
+            "manage_plugins",
+            &serde_json::json!({ "action": "unknown" })
+        ));
+        // Inactive plan mode never blocks.
+        assert!(!blocked_by_plan_mode(
+            false,
+            "manage_plugins",
+            &serde_json::json!({ "action": "save" })
+        ));
+    }
+
+    #[test]
+    fn manage_plugins_policy_falls_back_to_ask_for_execution_and_mutations() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = worldbase_memory::Store::open(&temp.path().join("app.sqlite")).unwrap();
+        let tool: std::sync::Arc<dyn worldbase_tools::Tool> =
+            std::sync::Arc::new(worldbase_tools::ManagePluginsTool);
+        for action in ["list", "get", "validate"] {
+            let input = serde_json::json!({ "action": action });
+            assert_eq!(
+                worldbase_policy_for(&store, Some(&tool), "manage_plugins", &input),
+                "allow",
+                "{action} keeps the tool's allow permission"
+            );
+        }
+        for action in ["save", "delete", "set_enabled", "set_config", "test"] {
+            let input = serde_json::json!({ "action": action });
+            assert_eq!(
+                worldbase_policy_for(&store, Some(&tool), "manage_plugins", &input),
+                "ask",
+                "{action} asks by default"
+            );
+        }
+        assert_eq!(
+            worldbase_policy_for(
+                &store,
+                Some(&tool),
+                "manage_plugins",
+                &serde_json::json!({})
+            ),
+            "ask"
+        );
+        // An explicit user permission still wins over the fallback.
+        store
+            .set_setting(
+                "permissions",
+                &serde_json::json!({ "manage_plugins": "deny" }),
+            )
+            .unwrap();
+        assert_eq!(
+            worldbase_policy_for(
+                &store,
+                Some(&tool),
+                "manage_plugins",
+                &serde_json::json!({ "action": "save" })
+            ),
+            "deny"
+        );
+    }
+
+    struct DummyGroupRuntime;
+
+    #[async_trait::async_trait]
+    impl worldbase_tools::GroupCollaborationRuntime for DummyGroupRuntime {
+        async fn message_agent(&self, _target_agent_id: &str, _message: &str) -> Result<String> {
+            Ok(String::new())
+        }
+
+        async fn read_board(&self) -> Result<serde_json::Value> {
+            Ok(serde_json::json!({}))
+        }
+
+        async fn read_room_messages(
+            &self,
+            _before_id: i64,
+            _limit: u32,
+        ) -> Result<serde_json::Value> {
+            Ok(serde_json::json!({ "messages": [] }))
+        }
+
+        async fn update_board(
+            &self,
+            _field: &str,
+            _op: &str,
+            _payload: serde_json::Value,
+            _reason: Option<&str>,
+        ) -> Result<serde_json::Value> {
+            Ok(serde_json::json!({}))
+        }
+
+        async fn reply_to_user(&self, _content: &str) -> Result<serde_json::Value> {
+            Ok(serde_json::json!({}))
+        }
+    }
+
+    #[tokio::test]
+    async fn group_member_runs_drop_manage_plugins_from_the_catalog() {
+        let (hub, provider, workspace, conversation_id) = protocol_test_hub(vec![
+            LlmMessage::text(LlmRole::Assistant, "normal run"),
+            LlmMessage::text(LlmRole::Assistant, "group run"),
+        ]);
+
+        // A regular desktop run keeps the plugin tool.
+        run_protocol_chat(hub.clone(), &conversation_id).await;
+        {
+            let requests = provider.requests();
+            assert_eq!(requests.len(), 1);
+            let names: std::collections::HashSet<&str> = requests[0]
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(names.contains("manage_plugins"), "{names:?}");
+        }
+
+        // A native group member run must never see manage_plugins, so neither
+        // the model nor search_tools discovery can mutate local plugins.
+        let mut receiver = hub.event_tx.subscribe();
+        let stream_id = "group-policy-stream".to_string();
+        let run = start_chat_with_stream_id_and_group_runtime(
+            hub.clone(),
+            conversation_id.clone(),
+            "group run".into(),
+            vec![],
+            Capabilities::desktop(),
+            false,
+            None,
+            None,
+            None,
+            ChatRunContext::default(),
+            Some(stream_id.clone()),
+            Some(Arc::new(DummyGroupRuntime)),
+        )
+        .unwrap();
+        assert_eq!(run.stream_id, stream_id);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let frame = receiver.recv().await.unwrap();
+                if frame.stream_id != stream_id {
+                    continue;
+                }
+                match frame.kind {
+                    EventKind::Done { .. } => break,
+                    EventKind::Error { message } => panic!("group run failed: {message}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("group run did not finish");
+        {
+            let requests = provider.requests();
+            assert_eq!(requests.len(), 2);
+            let names: std::collections::HashSet<&str> = requests[1]
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(!names.contains("manage_plugins"), "{names:?}");
+            assert!(names.contains("read_room_messages"), "{names:?}");
+        }
+        let _ = std::fs::remove_dir_all(&workspace);
+    }
 }
 
 #[derive(Default)]
@@ -6994,6 +7208,9 @@ fn is_folder_workspace_tool(name: &str) -> bool {
 
 fn tool_visible_for_run(name: &str, context: &ChatRunContext) -> bool {
     if worldbase_tools::computer_use::is_computer_tool(name) && !context.computer_use_enabled {
+        return false;
+    }
+    if name == "search_conversations" && !context.cross_conversation_recall {
         return false;
     }
     !is_folder_workspace_tool(name)
@@ -7260,7 +7477,9 @@ fn apply_persisted_agent_context(
         return;
     };
 
-    context.temperature = context.temperature.or_else(|| agent.temperature.map(|value| value as f32));
+    context.temperature = context
+        .temperature
+        .or_else(|| agent.temperature.map(|value| value as f32));
     if context.reasoning_effort.is_none()
         && matches!(
             agent.reasoning_strength.as_str(),
@@ -8700,7 +8919,14 @@ fn scaffold_tool_project_id(
 fn blocked_by_plan_mode(plan_mode_active: bool, name: &str, input: &serde_json::Value) -> bool {
     plan_mode_active
         && ((name == "calibrate_models" && input["action"] != "inspect")
-            || (name == "manage_providers" && input["action"] != "list"))
+            || (name == "manage_providers" && input["action"] != "list")
+            // `manage_plugins` mutates plugin files/state and `test` executes
+            // plugin Lua (offline and live). Only pure reads pass planning.
+            || (name == "manage_plugins"
+                && !matches!(
+                    input["action"].as_str(),
+                    Some("list" | "get" | "validate")
+                )))
 }
 
 async fn execute_tool_for_run(
@@ -8878,7 +9104,9 @@ async fn run_chat_inner(
         .filter(|agent_id| !agent_id.is_empty())
         .map(ToOwned::to_owned)
         .or(conversation_agent_id);
-    let agent = agent_id.as_deref().and_then(|id| hub.store.get_agent(id).ok().flatten());
+    let agent = agent_id
+        .as_deref()
+        .and_then(|id| hub.store.get_agent(id).ok().flatten());
     let mut turn_memory = local_memory::TurnMemory::begin(
         &mut context,
         agent.as_ref(),
@@ -8894,6 +9122,12 @@ async fn run_chat_inner(
             .push("spawn_subagentstasks".into());
     }
     let mut tool_policy = run_tool_policy(&context, agent.as_ref());
+    if group_collaboration.is_some() {
+        // Group-room members act on the room's behalf, not on this machine's
+        // plugin installation. Keep plugin mutations out of their run catalog
+        // so neither the model nor `search_tools` discovery can reach them.
+        tool_policy.denied.insert("manage_plugins".into());
+    }
     if let (Some(_), Some(allowed)) = (&group_collaboration, &mut tool_policy.allowed) {
         allowed.insert("read_room_messages".into());
         for tool in &context.custom_tools {
@@ -9003,6 +9237,8 @@ async fn run_chat_inner(
         .collect();
     services.abort = Some(abort.clone());
     services.group_collaboration = group_collaboration.clone();
+    services.cross_conversation_recall = context.cross_conversation_recall;
+    services.allowed_project_ids = context.allowed_project_ids.clone();
     services.set_current_stream(&stream_id);
     if context.plan_mode_active {
         // The desktop UI may enter plan mode before this stream begins. Keep
@@ -9031,7 +9267,11 @@ async fn run_chat_inner(
         catalog_custom_tools.retain(|tool| {
             !matches!(
                 tool.name.as_str(),
-                "message_agent" | "read_board" | "read_room_messages" | "update_board" | "reply_to_user"
+                "message_agent"
+                    | "read_board"
+                    | "read_room_messages"
+                    | "update_board"
+                    | "reply_to_user"
             )
         });
     }
@@ -9115,6 +9355,8 @@ async fn run_chat_inner(
     hub.register_run_catalog(&stream_id, &run_capability_token, catalog.clone());
     services.catalog_runtime = Some(catalog.clone());
     services.conversation_id = Some(conversation_id.clone());
+    services.cross_conversation_recall = context.cross_conversation_recall;
+    services.allowed_project_ids = context.allowed_project_ids.clone();
     // A subagent inherits every tool the parent already activated. The base
     // catalog is policy-filtered, so activation cannot widen the child.
     if !context.inherited_tool_names.is_empty() {
@@ -10476,8 +10718,10 @@ async fn run_chat_inner(
                 llm_messages.push(assistant_msg);
                 continue;
             }
-            if !matches!(stop_reason.as_str(), "length" | "max_tokens" | "content_filter")
-                && (!assistant_content.is_empty() || !record.parts.is_empty())
+            if !matches!(
+                stop_reason.as_str(),
+                "length" | "max_tokens" | "content_filter"
+            ) && (!assistant_content.is_empty() || !record.parts.is_empty())
             {
                 turn_memory.complete(&hub.store, &conversation_id, agent.as_ref(), &context);
             }
@@ -10846,6 +11090,12 @@ fn worldbase_policy_for(
         return "ask".into();
     }
     if name == "manage_providers" && input["action"] != "list" && fallback == "allow" {
+        return "ask".into();
+    }
+    if name == "manage_plugins"
+        && !matches!(input["action"].as_str(), Some("list" | "get" | "validate"))
+        && fallback == "allow"
+    {
         return "ask".into();
     }
     fallback.into()

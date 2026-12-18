@@ -1070,6 +1070,7 @@ async fn ask_host(
         "computer_action" => computer_action_summary(args).to_string(),
         "computer_observe" => "Share a desktop screenshot with the current model.".to_string(),
         "manage_providers" => provider_config_summary(args).to_string(),
+        "manage_plugins" => plugin_action_summary(args).to_string(),
         _ => summarize_args(args),
     };
     let managed = crate::approval_review::PendingReview::for_run(
@@ -1227,6 +1228,137 @@ pub(crate) fn provider_config_summary(args: &Value) -> Value {
     summary
 }
 
+/// `manage_plugins` approval cards show what the model is about to do without
+/// ever echoing Lua source text: action, plugin identity, file names with
+/// byte counts, optional provider binding, and redacted config values.
+/// Sensitive keys (api_key/apikey/key/token/secret/password/authorization,
+/// case-insensitive) and secret-looking string values become `***`; long
+/// strings are truncated; URLs that embed credentials are hidden.
+pub(crate) fn plugin_action_summary(args: &Value) -> Value {
+    const REDACTED: &str = "***";
+    const SENSITIVE_KEY_PARTS: &[&str] = &[
+        "api_key",
+        "apikey",
+        "key",
+        "token",
+        "secret",
+        "password",
+        "authorization",
+    ];
+
+    fn sensitive_key(key: &str) -> bool {
+        let lower = key.to_ascii_lowercase();
+        SENSITIVE_KEY_PARTS.iter().any(|part| lower.contains(part))
+    }
+
+    fn sensitive_value(key: &str, value: &str) -> bool {
+        let lower = value.to_ascii_lowercase();
+        ((key.eq_ignore_ascii_case("baseUrl") || key.eq_ignore_ascii_case("base_url"))
+            && value.contains('@'))
+            || lower.contains("bearer")
+            || lower.contains("sk-")
+    }
+
+    fn redact_config_value(key: &str, value: &Value) -> Value {
+        if sensitive_key(key) && !value.is_null() {
+            return json!(REDACTED);
+        }
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(child_key, child)| {
+                        (child_key.clone(), redact_config_value(child_key, child))
+                    })
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| redact_config_value(key, item))
+                    .collect(),
+            ),
+            Value::String(text) if sensitive_value(key, text) => json!(REDACTED),
+            Value::String(text) => json!(truncate_utf8(text.clone(), 80)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        }
+    }
+
+    fn redact_config(config: &Value) -> Value {
+        match config {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, value)| (key.clone(), redact_config_value(key, value)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    let mut summary = json!({ "action": args["action"].as_str().unwrap_or("") });
+    for key in ["id", "source", "mode", "providerId", "model"] {
+        if let Some(value) = args[key].as_str() {
+            if !value.is_empty() {
+                summary[key] = json!(truncate_utf8(value.to_string(), 80));
+            }
+        }
+    }
+    if let Some(enabled) = args["enabled"].as_bool() {
+        summary["enabled"] = json!(enabled);
+    }
+    if let Some(manifest) = args.get("manifest").and_then(Value::as_object) {
+        let mut identity = serde_json::Map::new();
+        for key in ["id", "name", "version", "description", "kind", "entry"] {
+            if let Some(value) = manifest.get(key).and_then(Value::as_str) {
+                identity.insert(key.to_string(), json!(truncate_utf8(value.to_string(), 80)));
+            }
+        }
+        for key in ["schemaVersion", "luaApiVersion"] {
+            if let Some(value) = manifest.get(key) {
+                identity.insert(key.to_string(), value.clone());
+            }
+        }
+        if let Some(capabilities) = manifest.get("capabilities") {
+            let listed = capabilities
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|value| truncate_utf8(value.to_string(), 80))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            identity.insert("capabilities".into(), json!(listed));
+        }
+        summary["manifest"] = Value::Object(identity);
+    }
+    if let Some(files) = args.get("files").and_then(Value::as_object) {
+        // Only path + byte count: never the Lua (or other file) contents.
+        let mut entries = files
+            .iter()
+            .map(|(path, content)| {
+                let bytes = content
+                    .as_str()
+                    .map(str::len)
+                    .unwrap_or_else(|| content.to_string().len());
+                (path.as_str(), bytes)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(right.0));
+        summary["files"] = entries
+            .into_iter()
+            .map(|(path, bytes)| json!({ "path": truncate_utf8(path.to_string(), 120), "bytes": bytes }))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    if let Some(config) = args.get("config") {
+        if !config.is_null() {
+            summary["config"] = redact_config(config);
+        }
+    }
+    summary
+}
+
 fn summarize_args(args: &Value) -> String {
     match args {
         Value::Object(map) => map
@@ -1282,8 +1414,8 @@ pub fn request_payload(request: &PermissionRequest) -> Value {
 mod tests {
     use super::{
         is_wait_only_terminal_write, path_args_inside_root, permission_rule_matches,
-        provider_config_summary, reviewable_arguments, risk_gate, summarize_args, PermissionRule,
-        RiskGate, SafetyLevel, MAX_REVIEW_BYTES,
+        plugin_action_summary, provider_config_summary, reviewable_arguments, risk_gate,
+        summarize_args, PermissionRule, RiskGate, SafetyLevel, MAX_REVIEW_BYTES,
     };
     use serde_json::json;
     use std::path::Path;
@@ -1654,6 +1786,107 @@ mod tests {
         assert_eq!(field("baseUrl"), json!("[redacted]"));
         assert_eq!(field("temperature"), json!("0.7"));
         assert!(summary.get("provider").is_none());
+    }
+
+    #[test]
+    fn plugin_action_summary_lists_files_without_source_and_redacts_config() {
+        let lua = "function chat_build_request(ctx)\n  return { path = '/v1/chat', headers = { Authorization = 'Bearer topsecret-value' } }\nend\n";
+        let summary = plugin_action_summary(&json!({
+            "action": "save",
+            "manifest": {
+                "schemaVersion": 1,
+                "id": "demo-chat",
+                "name": "Demo Chat",
+                "version": "1.0.0",
+                "description": "x".repeat(200),
+                "kind": "provider",
+                "capabilities": ["provider.chat"],
+                "luaApiVersion": 1,
+                "entry": "main.lua"
+            },
+            "files": { "main.lua": lua, "lib/helper.lua": "-- helper" },
+            "config": {
+                "apiKey": "sk-live-secret",
+                "API_KEY": "plain-secret",
+                "Authorization": "Bearer abc123",
+                "token": "tok-123",
+                "clientSecret": "client-secret",
+                "password": "pw-123",
+                "note": "Bearer embedded-token",
+                "baseUrl": "https://user:pass@proxy.example/v1",
+                "displayName": "x".repeat(200),
+                "nested": { "auth_key": "nested-secret" },
+                "timeoutSeconds": 30
+            }
+        }));
+        let text = summary.to_string();
+        for secret in [
+            "sk-live-secret",
+            "plain-secret",
+            "Bearer abc123",
+            "tok-123",
+            "client-secret",
+            "pw-123",
+            "embedded-token",
+            "user:pass",
+            "nested-secret",
+            "topsecret-value",
+            "chat_build_request(ctx)",
+        ] {
+            assert!(!text.contains(secret), "leaked {secret}: {text}");
+        }
+        assert_eq!(summary["action"], "save");
+        assert_eq!(summary["manifest"]["id"], "demo-chat");
+        assert_eq!(summary["manifest"]["kind"], "provider");
+        assert_eq!(summary["manifest"]["capabilities"][0], "provider.chat");
+        assert_eq!(summary["manifest"]["schemaVersion"], 1);
+        let description = summary["manifest"]["description"].as_str().unwrap();
+        assert!(description.ends_with('…') && description.len() <= 84);
+        let files = summary["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["path"], "lib/helper.lua");
+        assert_eq!(files[0]["bytes"], "-- helper".len());
+        assert_eq!(files[1]["path"], "main.lua");
+        assert_eq!(files[1]["bytes"], lua.len());
+        let config = &summary["config"];
+        assert_eq!(config["apiKey"], "***");
+        assert_eq!(config["API_KEY"], "***");
+        assert_eq!(config["Authorization"], "***");
+        assert_eq!(config["token"], "***");
+        assert_eq!(config["clientSecret"], "***");
+        assert_eq!(config["password"], "***");
+        assert_eq!(config["note"], "***");
+        assert_eq!(config["baseUrl"], "***");
+        assert_eq!(config["nested"]["auth_key"], "***");
+        assert_eq!(config["timeoutSeconds"], 30);
+        let display = config["displayName"].as_str().unwrap();
+        assert!(display.ends_with('…') && display.len() <= 84);
+    }
+
+    #[test]
+    fn plugin_action_summary_carries_action_targets_without_source() {
+        let summary = plugin_action_summary(&json!({
+            "action": "test",
+            "id": "demo-chat",
+            "mode": "live",
+            "providerId": "gateway",
+            "model": "demo-model"
+        }));
+        assert_eq!(summary["action"], "test");
+        assert_eq!(summary["id"], "demo-chat");
+        assert_eq!(summary["mode"], "live");
+        assert_eq!(summary["providerId"], "gateway");
+        assert_eq!(summary["model"], "demo-model");
+        assert!(summary.get("files").is_none());
+
+        let toggle = plugin_action_summary(&json!({
+            "action": "set_enabled",
+            "id": "demo-chat",
+            "enabled": false
+        }));
+        assert_eq!(toggle["action"], "set_enabled");
+        assert_eq!(toggle["enabled"], false);
+        assert_eq!(toggle["id"], "demo-chat");
     }
 
     #[test]

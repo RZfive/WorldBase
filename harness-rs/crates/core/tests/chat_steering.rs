@@ -77,7 +77,9 @@ async fn exercise(tools: bool) {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(worldbase_memory::Store::open(&dir.path().join("test.sqlite")).unwrap());
     let id = store.create_conversation("steer", None).unwrap().id;
-    let hub = Hub::new(dir.path().to_path_buf(), store).unwrap();
+    let hub =
+        Hub::new_with_plugins_root(dir.path().to_path_buf(), store, dir.path().join("plugins"))
+            .unwrap();
     let provider = Arc::new(ObserveRequests::default());
     hub.set_custom_provider(provider.clone());
     let ctx = ConnectionContext::new(if tools {

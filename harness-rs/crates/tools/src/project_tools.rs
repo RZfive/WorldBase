@@ -1695,6 +1695,7 @@ impl Tool for ProjectUpgradeTool {
             !project_id.is_empty(),
             "upgrade_project 的 project_id 不能为空。"
         );
+        crate::compat_tools::ensure_project_allowed(services, &project_id)?;
         let dry_run = input
             .get("dry_run")
             .and_then(Value::as_bool)
@@ -1898,6 +1899,7 @@ impl Tool for ProjectStartServerTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let project_id = require_str(&input, "project_id")?;
+        crate::compat_tools::ensure_project_allowed(services, project_id)?;
         // `start_dev` returns the existing handle when one is active; label
         // that case the way Electron's StartResult did.
         let already_running = services
@@ -1953,6 +1955,7 @@ impl Tool for ProjectRestartServerTool {
     }
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let project_id = require_str(&input, "project_id")?;
+        crate::compat_tools::ensure_project_allowed(services, project_id)?;
         let _ = services.projects.stop_dev(project_id).await?;
         let info = services.projects.start_dev(project_id).await?;
         project_server_result(services, project_id, info.status.as_str(), &info).await
@@ -1979,7 +1982,12 @@ impl Tool for ProjectListTool {
         true
     }
     async fn execute(&self, _input: Value, services: &ToolServices) -> Result<Value> {
-        let list = services.projects.list_projects()?;
+        let list = services
+            .projects
+            .list_projects()?
+            .into_iter()
+            .filter(|project| crate::compat_tools::project_is_allowed(services, &project.id))
+            .collect::<Vec<_>>();
         // Electron's list_projects attaches the live runtime status to every
         // entry; keep that shape for the alias the model sees.
         let mut projects = Vec::with_capacity(list.len());
@@ -2043,6 +2051,7 @@ impl Tool for ProjectDevStartTool {
             .or_else(|| input.get("project"))
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing required string parameter: project_id"))?;
+        crate::compat_tools::ensure_project_allowed(services, project)?;
         if install_requested(&input) {
             let path = services.projects.list_projects()?;
             let found = path.iter().find(|p| p.id == project);
@@ -2087,6 +2096,7 @@ impl Tool for ProjectDevStopTool {
             .or_else(|| input.get("project"))
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing required string parameter: project_id"))?;
+        crate::compat_tools::ensure_project_allowed(services, project)?;
         let stopped = services.projects.stop_dev(project).await?;
         Ok(json!({ "stopped": stopped }))
     }
@@ -2128,6 +2138,7 @@ impl Tool for ProjectDevRestartTool {
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let project = require_str(&input, "project_id")?;
+        crate::compat_tools::ensure_project_allowed(services, project)?;
         let _ = services.projects.stop_dev(project).await?;
         let info = services.projects.start_dev(project).await?;
         Ok(serde_json::to_value(&info)?)
@@ -2381,6 +2392,7 @@ impl Tool for ProjectStatusTool {
 
     async fn execute(&self, input: Value, services: &ToolServices) -> Result<Value> {
         let project = require_str(&input, "project_id")?;
+        crate::compat_tools::ensure_project_allowed(services, project)?;
         let status = services.projects.status(project).await?;
         let root = services.projects.project_root(project).ok();
         let (
@@ -2571,6 +2583,8 @@ mod tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -2580,6 +2594,7 @@ mod tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 

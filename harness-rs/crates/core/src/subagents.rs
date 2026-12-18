@@ -119,14 +119,26 @@ impl CoreSubagentRuntime {
 
         let child_depth = self.nesting_depth + 1;
         let mut context = self.context.clone();
-        // Only the originating desktop stream owns provider configuration.
-        context
-            .custom_tools
-            .retain(|tool| tool.name != "calibrate_models" && tool.name != "manage_providers");
+        // Only the originating desktop stream owns provider/plugin
+        // configuration and embedded Lua plugin installation.
+        context.custom_tools.retain(|tool| {
+            tool.name != "calibrate_models"
+                && tool.name != "manage_providers"
+                && tool.name != "manage_plugins"
+        });
         context.system_prompt_sections.retain(|section| {
             !section.starts_with("For model configuration problems use calibrate_models")
                 && !section.starts_with("For provider configuration changes use manage_providers")
+                && !section.starts_with("For embedded Lua plugins use manage_plugins")
+                && !section.starts_with("## Embedded Lua plugins")
         });
+        // `manage_plugins` is a Rust-native builtin, so it is not reached by
+        // the custom-tool filter above. Deny it for every child like the
+        // manage_providers custom tool.
+        context.denied_tool_names = merge_denied_tool_names(
+            &context.denied_tool_names,
+            Some(&["manage_plugins".to_string()]),
+        );
         // The parent may have rebound its workspace since this runtime was built.
         if let Some(parent) = self.hub.runs.lock().unwrap().get(&self.parent_stream_id) {
             context
@@ -563,7 +575,8 @@ mod tests {
             worldbase_memory::Store::open(&workspace.join("app.sqlite"))
                 .expect("open subagent test store"),
         );
-        let hub = Hub::new(workspace.clone(), store).expect("create subagent test hub");
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create subagent test hub");
         let provider = Arc::new(CapturingProvider::default());
         hub.set_custom_provider(provider.clone());
         hub.register_stream("parent-stream");
@@ -666,7 +679,8 @@ mod tests {
             worldbase_memory::Store::open(&workspace.join("app.sqlite"))
                 .expect("open subagent cancellation store"),
         );
-        let hub = Hub::new(workspace.clone(), store).expect("create subagent cancellation hub");
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create subagent cancellation hub");
         let started = Arc::new(tokio::sync::Notify::new());
         hub.set_custom_provider(Arc::new(BlockingProvider {
             started: started.clone(),
@@ -734,6 +748,74 @@ mod tests {
         })
         .await
         .expect("cancelled child run was not cleaned up");
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[tokio::test]
+    async fn child_runs_never_receive_manage_plugins_or_its_prompt_sections() {
+        let workspace = std::env::temp_dir().join(format!(
+            "worldbase-subagents-plugins-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(
+            worldbase_memory::Store::open(&workspace.join("app.sqlite"))
+                .expect("open subagent plugin test store"),
+        );
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create subagent plugin test hub");
+        let provider = Arc::new(CapturingProvider::default());
+        hub.set_custom_provider(provider.clone());
+        hub.register_stream("parent-stream");
+
+        let runtime = CoreSubagentRuntime::new(
+            hub.clone(),
+            "parent-stream".into(),
+            CancellationToken::new(),
+            Capabilities::desktop(),
+            false,
+            None,
+            None,
+            None,
+            ChatRunContext {
+                allowed_tool_names: vec!["read_file".into(), "manage_plugins".into()],
+                system_prompt_sections: vec![
+                    "For embedded Lua plugins use manage_plugins to manage them.".into(),
+                    "## Embedded Lua plugins\nDetails".into(),
+                    "Keep this section".into(),
+                ],
+                ..Default::default()
+            },
+            None,
+            0,
+        );
+        let response = runtime
+            .run_parallel(SubagentRunRequest {
+                parent_stream_id: "parent-stream".into(),
+                tasks: vec![SubagentTaskRequest {
+                    description: "plugins".into(),
+                    prompt: "hello".into(),
+                    allowed_tools: None,
+                    denied_tools: None,
+                    system_prompt_sections: None,
+                }],
+            })
+            .await
+            .expect("run subagent");
+        assert_eq!(response.results[0].status, SubagentTaskStatus::Completed);
+
+        let requests = provider.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (_, system, tools) = &requests[0];
+        assert!(tools.contains(&"read_file".to_string()), "{tools:?}");
+        assert!(
+            !tools.iter().any(|name| name == "manage_plugins"),
+            "{tools:?}"
+        );
+        assert!(!system.contains("For embedded Lua plugins use manage_plugins"));
+        assert!(!system.contains("## Embedded Lua plugins"));
+        assert!(system.contains("Keep this section"));
+        drop(requests);
         let _ = std::fs::remove_dir_all(workspace);
     }
 }

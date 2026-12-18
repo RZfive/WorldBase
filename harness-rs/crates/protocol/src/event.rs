@@ -27,21 +27,33 @@ pub struct EventFrame {
 )]
 pub enum EventKind {
     /// 流开始。
-    Start { model: String },
+    Start {
+        model: String,
+    },
     /// 用户消息已落库。
-    UserMessage { content: String },
+    UserMessage {
+        content: String,
+    },
     /// A mid-run user message was committed, after any preceding tool results.
-    Steered { content: String },
+    Steered {
+        content: String,
+    },
     /// 文本增量。
-    Delta { text: String },
+    Delta {
+        text: String,
+    },
     /// Provider reasoning/thinking content. Kept separate from assistant text
     /// so it is never persisted as the answer or replayed as user-visible text.
-    ThinkingDelta { text: String },
+    ThinkingDelta {
+        text: String,
+    },
     /// The gateway rejected persistent reasoning before the first response.
     /// This run will continue with the same model at fixed reasoning effort.
     ReasoningFallback,
     /// A pre-stream rejection declared the smaller limit for the selected model.
-    ContextLimit { tokens: usize },
+    ContextLimit {
+        tokens: usize,
+    },
     /// Reset the in-progress assistant rendering state.
     ///
     /// Node emits this event before retrying an interrupted provider stream so
@@ -91,7 +103,10 @@ pub enum EventKind {
         round: u32,
         content: String,
     },
-    GroupMemberFailed { agent_id: String, message: String },
+    GroupMemberFailed {
+        agent_id: String,
+        message: String,
+    },
     /// 群组：黑板更新。`update` is present for a first-class collaboration
     /// tool write and absent for a legacy/full-board refresh.
     BoardUpdate {
@@ -108,7 +123,9 @@ pub enum EventKind {
         reply: crate::types::GroupDirectReply,
     },
     /// 图像生成完成（携带条目）。
-    ImageReady { entry: crate::types::ImageEntry },
+    ImageReady {
+        entry: crate::types::ImageEntry,
+    },
     /// One completed model request's usage and the current run totals. Hosts
     /// use this to update their own usage stores and live cost display.
     Usage {
@@ -133,7 +150,9 @@ pub enum EventKind {
         payload: serde_json::Value,
     },
     /// 通知类（后台任务、scheduler 触发等）。
-    Notice { text: String },
+    Notice {
+        text: String,
+    },
     /// Something a part of the harness that is not a chat stream tells the
     /// host, which nobody answers: for example that the online groups
     /// changed. `event` names it and `payload` is the event's own.
@@ -142,9 +161,13 @@ pub enum EventKind {
         payload: serde_json::Value,
     },
     /// 流正常结束。
-    Done { stop_reason: String },
+    Done {
+        stop_reason: String,
+    },
     /// 流失败。
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 impl EventKind {
@@ -365,7 +388,10 @@ mod tests {
     fn reasoning_fallback_is_a_separate_stream_event() {
         let event = EventKind::ReasoningFallback;
         assert_eq!(event.type_name(), "reasoning_fallback");
-        assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({ "kind": "reasoning_fallback" }));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({ "kind": "reasoning_fallback" })
+        );
     }
 
     #[test]

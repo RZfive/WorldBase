@@ -165,7 +165,12 @@ mod tests {
     async fn setting_is_typed_persistent_and_applies_to_an_existing_provider() {
         let temp = tempfile::tempdir().unwrap();
         let db = temp.path().join("app.sqlite");
-        let hub = Hub::new(temp.path().into(), Arc::new(Store::open(&db).unwrap())).unwrap();
+        let hub = Hub::new_with_plugins_root(
+            temp.path().into(),
+            Arc::new(Store::open(&db).unwrap()),
+            temp.path().join("plugins"),
+        )
+        .unwrap();
         hub.set_custom_provider(Arc::new(MockProvider::default_script("echo")));
         let provider = hub.provider().unwrap();
         let ctx = ConnectionContext::new(Capabilities::desktop());

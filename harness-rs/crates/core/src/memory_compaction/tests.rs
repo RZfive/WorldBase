@@ -72,7 +72,8 @@ fn planning_only_accepts_ids_in_this_batch_and_ignores_reasoning() {
 fn fixture() -> (tempfile::TempDir, Arc<Hub>) {
     let home = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&home.path().join("app.sqlite")).unwrap());
-    let hub = Hub::new(home.path().into(), store).unwrap();
+    let hub =
+        Hub::new_with_plugins_root(home.path().into(), store, home.path().join("plugins")).unwrap();
     (home, hub)
 }
 

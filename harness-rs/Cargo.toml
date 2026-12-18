@@ -9,6 +9,7 @@ members = [
     # P1 能力层
     "crates/memory",
     "crates/skills",
+    "crates/plugins",
     "crates/group",
     "crates/lan",
     "crates/online-groups",

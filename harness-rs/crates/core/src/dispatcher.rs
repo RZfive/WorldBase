@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use futures::StreamExt;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -128,6 +128,7 @@ pub async fn dispatch(
         CONVERSATION_MESSAGES => conv_messages(hub, params),
         CONVERSATION_DELETE => conv_delete(hub, params),
         CONVERSATION_RENAME => conv_rename(hub, params),
+        CONVERSATION_PRUNE_CATALOG => conv_prune_catalog(hub, params),
 
         CHAT_SEND => chat_send(hub, ctx, params).await,
         CHAT_STEER => chat_steer(hub, params),
@@ -299,11 +300,21 @@ pub async fn dispatch(
         EXEC_RUN => exec_run(hub, ctx, params).await,
 
         PROVIDER_LIST => Ok(json!({ "providers": hub.providers_config() })),
-        PROVIDER_FETCH_MODELS => provider_fetch_models(params).await,
-        PROVIDER_DETECT_PROTOCOL => provider_detect_protocol(params).await,
+        PROVIDER_FETCH_MODELS => provider_fetch_models(hub, params).await,
+        PROVIDER_DETECT_PROTOCOL => provider_detect_protocol(hub, params).await,
         PROVIDER_SAVE => provider_save(hub, params),
         PROVIDER_DELETE => provider_delete(hub, params),
         PROVIDER_SET_ACTIVE => provider_set_active(hub, params),
+
+        PLUGIN_LIST => plugin_list(hub),
+        PLUGIN_GET => plugin_get(hub, params),
+        PLUGIN_SAVE => plugin_save(hub, params),
+        PLUGIN_VALIDATE => plugin_validate(params),
+        PLUGIN_DELETE => plugin_delete(hub, params),
+        PLUGIN_SET_ENABLED => plugin_set_enabled(hub, params),
+        PLUGIN_SET_CONFIG => plugin_set_config(hub, params),
+        PLUGIN_TEST => plugin_test(hub, params).await,
+        PLUGIN_LOGS => plugin_logs(hub, params),
 
         AGENT_LIST => Ok(json!({ "agents": hub.store.list_agents().map_err(internal)? })),
         AGENT_GET => agent_get(hub, params),
@@ -659,16 +670,84 @@ fn conv_ensure(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     Ok(serde_json::to_value(meta).unwrap())
 }
 
+fn conversation_has_active_run(hub: &Hub, conversation_id: &str) -> bool {
+    hub.runs
+        .lock()
+        .unwrap()
+        .values()
+        .any(|run| run.conversation_id == conversation_id)
+}
+
 fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let sync: ConversationSyncParams =
         serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
     if sync.id.trim().is_empty() {
         return Err(params_err("missing id"));
     }
+    let title = sync.title.as_deref();
+    let listed = sync.listed;
+    let updated_at = sync
+        .updated_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     hub.store
-        .ensure_conversation(&sync.id, &sync.title, sync.agent_id.as_deref())
+        .ensure_conversation(
+            &sync.id,
+            title.unwrap_or("新对话"),
+            sync.agent_id.as_deref(),
+        )
         .map_err(internal)?;
-    if sync.authoritative {
+    hub.store
+        .update_conversation_metadata(&sync.id, title, listed, updated_at)
+        .map_err(internal)?;
+    let active_run = conversation_has_active_run(hub, &sync.id);
+    if sync.authoritative && sync.catalog_mirror {
+        let existing = hub
+            .store
+            .list_messages(&sync.id, 10_000)
+            .map_err(internal)?;
+        if active_run {
+            return Ok(json!({
+                "id": sync.id,
+                "messageCount": existing.len(),
+                "synced": false,
+                "reason": "conversation_has_active_run"
+            }));
+        }
+        let mirror_only = hub
+            .store
+            .is_catalog_mirror_only(&sync.id)
+            .map_err(internal)?;
+        if existing.is_empty() || mirror_only {
+            hub.store
+                .replace_messages(&sync.id, &sync.messages)
+                .map_err(internal)?;
+            hub.store
+                .set_catalog_mirror_only(&sync.id, true)
+                .map_err(internal)?;
+            return Ok(json!({
+                "id": sync.id,
+                "messageCount": sync.messages.len(),
+                "synced": true,
+                "catalogMirror": true
+            }));
+        }
+        // Electron's catalog sync carries flattened display text without
+        // provider thinking signatures or hidden tool carriers. Keep the
+        // richer Rust provider history already stored for this conversation.
+        return Ok(json!({
+            "id": sync.id,
+            "messageCount": existing.len(),
+            "synced": false,
+            "reason": "provider_history_preserved"
+        }));
+    }
+    // A host save can arrive while Rust is still streaming (Electron debounce
+    // and incremental saves send authoritative snapshots). Never replace live
+    // Rust history out from under an active run; fall through to the
+    // append-only/merge path instead.
+    if sync.authoritative && !active_run {
         // Electron's public chat model intentionally stores only visible
         // reasoning text. Rust's provider history may additionally contain
         // opaque Anthropic thinking signatures/redacted payloads. Preserve
@@ -682,6 +761,9 @@ fn conv_sync(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         let messages = merge_provider_parts(&existing, &sync.messages);
         hub.store
             .replace_messages(&sync.id, &messages)
+            .map_err(internal)?;
+        hub.store
+            .set_catalog_mirror_only(&sync.id, false)
             .map_err(internal)?;
         return Ok(json!({
             "id": sync.id,
@@ -943,15 +1025,19 @@ fn conv_messages(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     if id.starts_with("group-") && params.get("roomTranscript") == Some(&Value::Bool(true)) {
         // The UI needs the complete public message, not the truncated window
         // supplied to read_room_messages, or private storage headers.
-        let rows: Vec<Value> = messages.into_iter().map(|message| {
-            let (author, body) = group_history_content(&message.role, &message.content);
-            let mut row = json!(message);
-            if message.role == Role::Assistant {
-                row["content"] = json!(worldbase_group::GroupEngine::sanitize_member_output(body));
-                row["member"] = json!(author);
-            }
-            row
-        }).collect();
+        let rows: Vec<Value> = messages
+            .into_iter()
+            .map(|message| {
+                let (author, body) = group_history_content(&message.role, &message.content);
+                let mut row = json!(message);
+                if message.role == Role::Assistant {
+                    row["content"] =
+                        json!(worldbase_group::GroupEngine::sanitize_member_output(body));
+                    row["member"] = json!(author);
+                }
+                row
+            })
+            .collect();
         return Ok(json!({ "messages": rows }));
     }
     Ok(json!({ "messages": messages }))
@@ -968,6 +1054,28 @@ fn conv_rename(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let title = required_string_param(&params, &["title"], "title")?;
     hub.store.rename_conversation(id, title).map_err(internal)?;
     Ok(json!({ "renamed": true }))
+}
+
+fn conv_prune_catalog(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let ids = params
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or_else(|| params_err("ids must be an array of conversation ids"))?;
+    let mut normalized = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = id
+            .as_str()
+            .ok_or_else(|| params_err("ids must contain strings"))?
+            .trim();
+        if !id.is_empty() {
+            normalized.push(id.to_string());
+        }
+    }
+    let unlisted = hub
+        .store
+        .unlist_conversations_except(&normalized)
+        .map_err(internal)?;
+    Ok(json!({ "listed": normalized.len(), "unlisted": unlisted }))
 }
 
 // ---------- chat ----------
@@ -1034,7 +1142,9 @@ fn chat_steer(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
         serde_json::from_value(params).map_err(|e| params_err(e.to_string()))?;
     let text = p.text.trim();
     if p.stream_id.trim().is_empty() || text.is_empty() || text.len() > 64 * 1024 {
-        return Err(params_err("streamId and 1–65536 bytes of text are required"));
+        return Err(params_err(
+            "streamId and 1–65536 bytes of text are required",
+        ));
     }
     let mut runs = hub.runs.lock().unwrap();
     let queued = runs.get_mut(&p.stream_id).is_some_and(|run| {
@@ -1090,7 +1200,11 @@ fn chat_set_workspace_root(hub: &Arc<Hub>, params: Value) -> Result<Value, Error
     if stream_id.is_none() && conversation_id.is_none() {
         return Err(params_err("streamId or conversationId is required"));
     }
-    let raw_root = required_string_param(&params, &["workspaceRoot", "workspace_root"], "workspaceRoot")?;
+    let raw_root = required_string_param(
+        &params,
+        &["workspaceRoot", "workspace_root"],
+        "workspaceRoot",
+    )?;
     let canonical = PathBuf::from(raw_root)
         .canonicalize()
         .map_err(|error| params_err(format!("invalid folder workspace: {error}")))?;
@@ -1218,6 +1332,8 @@ fn run_call_state_for_token(
     services.set_current_stream(&stream_id);
     services.catalog_runtime = Some(catalog);
     services.conversation_id = Some(conversation_id.clone());
+    services.cross_conversation_recall = context.cross_conversation_recall;
+    services.allowed_project_ids = context.allowed_project_ids.clone();
     Ok(RunCallState {
         stream_id,
         capabilities,
@@ -2802,8 +2918,12 @@ pub(crate) fn group_history_content<'a>(role: &Role, text: &'a str) -> (Option<S
             .and_then(|rest| rest.split_once('\n'))
         {
             if let Ok(meta) = serde_json::from_str::<Value>(header) {
-                let name = meta.get("name").and_then(Value::as_str)
-                    .map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+                let name = meta
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
                 return (name, body);
             }
         }
@@ -2811,8 +2931,15 @@ pub(crate) fn group_history_content<'a>(role: &Role, text: &'a str) -> (Option<S
     (None, text)
 }
 
-fn read_native_group_messages(hub: &Hub, group_id: &str, before_id: i64, limit: u32) -> Result<Value> {
-    let messages = hub.store.list_messages_before(&group_conversation_id(group_id), limit + 1, before_id)?;
+fn read_native_group_messages(
+    hub: &Hub,
+    group_id: &str,
+    before_id: i64,
+    limit: u32,
+) -> Result<Value> {
+    let messages =
+        hub.store
+            .list_messages_before(&group_conversation_id(group_id), limit + 1, before_id)?;
     let has_more = messages.len() > limit as usize;
     let messages = &messages[usize::from(has_more)..];
     let before_id = has_more.then(|| messages[0].id);
@@ -2856,7 +2983,10 @@ fn open_agent_room(
         if id.is_empty() || !seen.insert(id) {
             continue;
         }
-        let agent = hub.store.get_agent(id).map_err(internal)?
+        let agent = hub
+            .store
+            .get_agent(id)
+            .map_err(internal)?
             .ok_or_else(|| params_err("群成员已变更，请先更新群聊成员。"))?;
         let member = room_member(agent);
         if member.local_runtime && !ctx.desktop_allowed() {
@@ -2867,25 +2997,36 @@ fn open_agent_room(
     if members.is_empty() {
         return Err(params_err("请先为群聊添加助手。"));
     }
-    let mode = if members.len() == 1 { "coordinator_only" } else { "targeted" };
+    let mode = if members.len() == 1 {
+        "coordinator_only"
+    } else {
+        "targeted"
+    };
     let room = native_room_id(&group);
-    let mut result = group_create(hub, json!({
-        "topic": group.name, "room": true, "mode": mode,
-        "sessionId": room, "logicalGroupId": group.id, "members": members,
-        "coordinator": members[0].name, "maxParallelWorkers": group.max_parallel_workers,
-    }))?;
+    let mut result = group_create(
+        hub,
+        json!({
+            "topic": group.name, "room": true, "mode": mode,
+            "sessionId": room, "logicalGroupId": group.id, "members": members,
+            "coordinator": members[0].name, "maxParallelWorkers": group.max_parallel_workers,
+        }),
+    )?;
     result["conversationId"] = json!(group_conversation_id(&room));
     result["logicalGroupId"] = json!(group.id);
     Ok(result)
 }
 
 fn room_address(session: &GroupSessionMeta, text: &str) -> worldbase_online_groups::RoomAddress {
-    let members = session.members.iter().filter_map(|member| {
-        Some((group_member_id(member)?, member.name.as_str()))
-    });
-    let coordinator = session.members.iter()
+    let members = session
+        .members
+        .iter()
+        .filter_map(|member| Some((group_member_id(member)?, member.name.as_str())));
+    let coordinator = session
+        .members
+        .iter()
         .find(|member| Some(&member.name) == session.coordinator.as_ref())
-        .and_then(group_member_id).unwrap_or_default();
+        .and_then(group_member_id)
+        .unwrap_or_default();
     worldbase_online_groups::address_room(text, members, coordinator)
 }
 
@@ -2979,7 +3120,8 @@ fn group_inject(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let session = sessions
         .get_mut(id)
         .ok_or_else(|| ErrorObject::invalid_params("group session not found"))?;
-    if session.room && target_agent_ids.is_empty()
+    if session.room
+        && target_agent_ids.is_empty()
         && params.get("routeMentions") == Some(&Value::Bool(true))
     {
         let address = room_address(session, content);
@@ -3130,16 +3272,23 @@ fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
         "Untitled group",
     ))
     .map_err(internal)?;
-    let added = group.coordinator_agent_id != agent.id && !group.member_agent_ids.contains(&agent.id);
+    let added =
+        group.coordinator_agent_id != agent.id && !group.member_agent_ids.contains(&agent.id);
     if added {
         group.member_agent_ids.push(agent.id.clone());
         group.updated_at = worldbase_protocol::event::now_rfc3339();
         groups[index] = serde_json::to_value(&group).map_err(internal)?;
-        hub.store.set_agent_groups_setting(&groups).map_err(internal)?;
+        hub.store
+            .set_agent_groups_setting(&groups)
+            .map_err(internal)?;
     }
     let mut joined_live = false;
     if let Some(session) = session {
-        if !session.members.iter().any(|member| group_member_id(member) == Some(agent.id.as_str())) {
+        if !session
+            .members
+            .iter()
+            .any(|member| group_member_id(member) == Some(agent.id.as_str()))
+        {
             session.members.push(room_member(agent));
             joined_live = true;
         }
@@ -3147,7 +3296,11 @@ fn group_add_member(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject>
     Ok(json!({ "group": group, "added": added, "joinedLive": joined_live }))
 }
 
-fn group_save_local_worker(hub: &Arc<Hub>, params: Value, worker_id: Option<&str>) -> Result<Value, ErrorObject> {
+fn group_save_local_worker(
+    hub: &Arc<Hub>,
+    params: Value,
+    worker_id: Option<&str>,
+) -> Result<Value, ErrorObject> {
     let logical_id = required_string_param(&params, &["logicalGroupId"], "logicalGroupId")?;
     let kind = required_string_param(&params, &["kind"], "kind")?;
     if !matches!(kind, "codex" | "claude" | "opencode") {
@@ -3159,13 +3312,17 @@ fn group_save_local_worker(hub: &Arc<Hub>, params: Value, worker_id: Option<&str
     let instructions = instructions.trim();
     if role.is_empty()
         || role.chars().count() > 48
-        || role.chars().any(|character| character.is_control() || matches!(character, '@' | '＠'))
+        || role
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '@' | '＠'))
         || instructions.chars().count() > 2000
     {
         return Err(params_err("invalid local worker role or instructions"));
     }
     let worker = RoomLocalWorker {
-        id: worker_id.map(str::to_owned).unwrap_or_else(|| format!("local_worker_{kind}_{}", uuid::Uuid::new_v4().simple())),
+        id: worker_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("local_worker_{kind}_{}", uuid::Uuid::new_v4().simple())),
         kind: kind.to_owned(),
         role: role.to_owned(),
         instructions: instructions.to_owned(),
@@ -3183,14 +3340,26 @@ fn group_save_local_worker(hub: &Arc<Hub>, params: Value, worker_id: Option<&str
     let native_id = native_room_id(&group);
     if let Some(worker_id) = worker_id {
         let live = sessions.get_mut(&native_id).filter(|session| session.room);
-        if live.as_ref().is_some_and(|session| session.status == "running") {
-            return Err(params_err("wait for the current room round to finish before editing a worker"));
+        if live
+            .as_ref()
+            .is_some_and(|session| session.status == "running")
+        {
+            return Err(params_err(
+                "wait for the current room round to finish before editing a worker",
+            ));
         }
-        let existing = group.local_workers.iter_mut().find(|entry| entry.id == worker_id && entry.kind == kind)
+        let existing = group
+            .local_workers
+            .iter_mut()
+            .find(|entry| entry.id == worker_id && entry.kind == kind)
             .ok_or_else(|| params_err("local worker not found"))?;
         *existing = worker.clone();
         save_room_group_update(hub, groups, index, &mut group)?;
-        if let Some(member) = live.and_then(|live| live.members.iter_mut().find(|member| group_member_id(member) == Some(worker_id))) {
+        if let Some(member) = live.and_then(|live| {
+            live.members
+                .iter_mut()
+                .find(|member| group_member_id(member) == Some(worker_id))
+        }) {
             member.name = local_room_worker_name(&worker);
             member.persona = worker.instructions.clone();
         }
@@ -3234,8 +3403,13 @@ fn group_remove_local_worker(hub: &Arc<Hub>, params: Value) -> Result<Value, Err
     let (groups, index, mut group) = room_group_for_update(hub, logical_id)?;
     let native_id = native_room_id(&group);
     let live = sessions.get_mut(&native_id).filter(|session| session.room);
-    if live.as_ref().is_some_and(|session| session.status == "running") {
-        return Err(params_err("wait for the current room round to finish before removing a worker"));
+    if live
+        .as_ref()
+        .is_some_and(|session| session.status == "running")
+    {
+        return Err(params_err(
+            "wait for the current room round to finish before removing a worker",
+        ));
     }
     let previous = group.local_workers.len();
     group.local_workers.retain(|worker| worker.id != worker_id);
@@ -3243,7 +3417,8 @@ fn group_remove_local_worker(hub: &Arc<Hub>, params: Value) -> Result<Value, Err
     if removed {
         save_room_group_update(hub, groups, index, &mut group)?;
         if let Some(live) = live {
-            live.members.retain(|member| group_member_id(member) != Some(worker_id));
+            live.members
+                .retain(|member| group_member_id(member) != Some(worker_id));
             live.pending_injections.retain_mut(|injection| {
                 if injection.target_agent_ids.is_empty() {
                     return true;
@@ -3297,9 +3472,12 @@ fn purge_room_context(
             .is_some_and(|session| session.status == "running")
     });
     if group_running
-        || hub.runs.lock().unwrap().iter().any(|(id, run)| {
-            owns_stream(id) || conversation_ids.contains(&run.conversation_id)
-        })
+        || hub
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, run)| owns_stream(id) || conversation_ids.contains(&run.conversation_id))
     {
         return Err(params_err(
             "stop the current room run before clearing or deleting its context",
@@ -3351,11 +3529,20 @@ fn save_room_group_update(
 ) -> Result<(), ErrorObject> {
     group.updated_at = worldbase_protocol::event::now_rfc3339();
     groups[index] = serde_json::to_value(group).map_err(internal)?;
-    hub.store.set_agent_groups_setting(&groups).map_err(internal)
+    hub.store
+        .set_agent_groups_setting(&groups)
+        .map_err(internal)
 }
 
 fn local_room_worker_name(worker: &RoomLocalWorker) -> String {
-    let suffix: String = worker.id.rsplit('_').next().unwrap_or(&worker.id).chars().take(8).collect();
+    let suffix: String = worker
+        .id
+        .rsplit('_')
+        .next()
+        .unwrap_or(&worker.id)
+        .chars()
+        .take(8)
+        .collect();
     format!("{}-{suffix}", worker.role)
 }
 
@@ -3365,12 +3552,19 @@ fn group_record_handoff(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObj
     let to = required_string_param(&params, &["toAgentId"], "toAgentId")?;
     let task = required_string_param(&params, &["task"], "task")?;
     let sessions = hub.group_sessions.lock().unwrap();
-    let room = sessions.get(id).filter(|session| session.room)
+    let room = sessions
+        .get(id)
+        .filter(|session| session.room)
         .ok_or_else(|| params_err("room not found"))?;
-    let member = |key| room.members.iter().find(|member| group_member_id(member) == Some(key));
+    let member = |key| {
+        room.members
+            .iter()
+            .find(|member| group_member_id(member) == Some(key))
+    };
     let source = member(from).ok_or_else(|| params_err("handoff sender is not a room member"))?;
     let target = member(to).ok_or_else(|| params_err("handoff recipient is not a room member"))?;
-    persist_group_member_message(hub, id, &source.name, &format!("@{}\n{task}", target.name)).map_err(internal)?;
+    persist_group_member_message(hub, id, &source.name, &format!("@{}\n{task}", target.name))
+        .map_err(internal)?;
     Ok(json!({ "recorded": true }))
 }
 
@@ -3539,7 +3733,10 @@ impl worldbase_tools::GroupCollaborationRuntime for NativeGroupCollaborationRunt
                 })?;
             (target, session.topic.clone(), session.room)
         };
-        anyhow::ensure!(!target.local_runtime, "Use handoff_room_task to queue work for a local CLI agent.");
+        anyhow::ensure!(
+            !target.local_runtime,
+            "Use handoff_room_task to queue work for a local CLI agent."
+        );
 
         let now = worldbase_protocol::event::now_rfc3339();
         if is_room {
@@ -3601,7 +3798,12 @@ impl worldbase_tools::GroupCollaborationRuntime for NativeGroupCollaborationRunt
         match result {
             Ok(Ok(reply)) => {
                 if is_room {
-                    persist_group_member_message(&self.hub, &self.group_id, &message.to_agent_name, &reply)?;
+                    persist_group_member_message(
+                        &self.hub,
+                        &self.group_id,
+                        &message.to_agent_name,
+                        &reply,
+                    )?;
                 }
                 message.response = reply.clone();
                 message.status = "completed".into();
@@ -3791,9 +3993,16 @@ async fn run_native_group_member(
     if context.denied_tool_names.is_empty() {
         context.denied_tool_names = member.denied_tool_names.clone();
     }
-    let public_room = hub.group_sessions.lock().unwrap().get(group_id).is_some_and(|session| session.room);
+    let public_room = hub
+        .group_sessions
+        .lock()
+        .unwrap()
+        .get(group_id)
+        .is_some_and(|session| session.room);
     if public_room && !capabilities.platform.starts_with("desktop") {
-        context.denied_tool_names.extend(["read_board".into(), "update_board".into()]);
+        context
+            .denied_tool_names
+            .extend(["read_board".into(), "update_board".into()]);
     }
     let audience = if public_room {
         "Report your result and evidence directly to the room."
@@ -3951,16 +4160,20 @@ fn group_message(
     let selected_members = string_array_param(&params, &["memberIds", "member_ids"], "memberIds")?;
     // The desktop host may already have resolved a turn and planned handoffs.
     // Thin clients send the original text and let the shared resolver do it.
-    let selected_members = if is_room && selected_members.is_empty()
+    let selected_members = if is_room
+        && selected_members.is_empty()
         && params.get("routeMentions") == Some(&Value::Bool(true))
     {
         room_address(live, &text).agent_ids
     } else {
         selected_members
     };
-    let member_requests: std::collections::HashMap<String, String> = params.get("memberRequests")
+    let member_requests: std::collections::HashMap<String, String> = params
+        .get("memberRequests")
         .map(|value| serde_json::from_value(value.clone()))
-        .transpose().map_err(|error| params_err(error.to_string()))?.unwrap_or_default();
+        .transpose()
+        .map_err(|error| params_err(error.to_string()))?
+        .unwrap_or_default();
     let record_message = optional_bool_param(&params, &["recordMessage"], true, "recordMessage")?;
     let mut run_context: ChatRunContext = params
         .get("context")
@@ -4053,7 +4266,12 @@ fn group_message(
         let sink = collected.clone();
         let mut on_board = |_board: &worldbase_protocol::types::GroupBoard| {};
         let mut on_message_cb = |member: &GroupMember, content: String, round: u32| {
-            sink.lock().unwrap().push((member.name.clone(), member.agent_id.clone(), content, round));
+            sink.lock().unwrap().push((
+                member.name.clone(),
+                member.agent_id.clone(),
+                content,
+                round,
+            ));
         };
         let selected_members_for_task = selected_members;
         let context_for_task = run_context;
@@ -4072,7 +4290,9 @@ fn group_message(
                 let context = context_for_task.clone();
                 let capabilities = capabilities.clone();
                 let group_abort = group_abort_for_task.clone();
-                let assignment = group_member_id(&member).and_then(|id| member_requests.get(id)).cloned();
+                let assignment = group_member_id(&member)
+                    .and_then(|id| member_requests.get(id))
+                    .cloned();
                 async move {
                     if group_abort.is_cancelled() {
                         anyhow::bail!("native group aborted");
@@ -4100,7 +4320,9 @@ fn group_message(
                         prompt.push_str(&format!("\n\n## Shared room messages\n{history}"));
                     }
                     if let Some(assignment) = assignment {
-                        prompt.push_str(&format!("\n\n## Your current handoff assignment\n{assignment}"));
+                        prompt.push_str(&format!(
+                            "\n\n## Your current handoff assignment\n{assignment}"
+                        ));
                     }
                     let result = run_native_group_member(
                         hub,
@@ -4116,10 +4338,17 @@ fn group_message(
                     .await;
                     mark_native_group_member_finished(&hub_for_finish, &group_id, &member);
                     if let Err(error) = &result {
-                        hub_for_finish.emit(&group_id, EventKind::GroupMemberFailed {
-                            agent_id: group_member_id(&member).unwrap_or(&member.name).to_string(),
-                            message: error.to_string(),
-                        }).await;
+                        hub_for_finish
+                            .emit(
+                                &group_id,
+                                EventKind::GroupMemberFailed {
+                                    agent_id: group_member_id(&member)
+                                        .unwrap_or(&member.name)
+                                        .to_string(),
+                                    message: error.to_string(),
+                                },
+                            )
+                            .await;
                     }
                     result
                 }
@@ -4141,8 +4370,7 @@ fn group_message(
         match result {
             Ok(_count) => {
                 let final_board = finalize_native_group_session(&hub2, &id, &mut session);
-                let drained: Vec<_> =
-                    collected.lock().unwrap().drain(..).collect();
+                let drained: Vec<_> = collected.lock().unwrap().drain(..).collect();
                 for (member, agent_id, content, round) in drained {
                     if let Err(error) = persist_group_member_message(&hub2, &id, &member, &content)
                     {
@@ -4186,7 +4414,9 @@ fn group_message(
                 finalize_native_group_session(&hub2, &id, &mut session);
                 hub2.emit(
                     &id,
-                    EventKind::Notice { text: format!("Native group failed: {e}") },
+                    EventKind::Notice {
+                        text: format!("Native group failed: {e}"),
+                    },
                 )
                 .await;
                 hub2.emit(
@@ -4199,7 +4429,9 @@ fn group_message(
                 hub2.runs.lock().unwrap().remove(&id);
                 hub2.emit(
                     &id,
-                    EventKind::Done { stop_reason: "group_error".into() },
+                    EventKind::Done {
+                        stop_reason: "group_error".into(),
+                    },
                 )
                 .await;
             }
@@ -4741,7 +4973,10 @@ fn doc_draft_save_as(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
         id,
         &resolved,
         params.get("draftPath").and_then(Value::as_str),
-        params.get("noClobber").and_then(Value::as_bool).unwrap_or(false),
+        params
+            .get("noClobber")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     )
     .map_err(internal)
 }
@@ -4980,24 +5215,33 @@ fn doc_blocks(params: &Value) -> Result<Vec<worldbase_docs::edit::DocBlock>, Err
 
 // ---------- providers（供应商管理，对齐桌面 settings:providers）----------
 
-async fn provider_fetch_models(params: Value) -> Result<Value, ErrorObject> {
+async fn provider_fetch_models(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let base_url = required_string_param(&params, &["baseUrl", "base_url"], "baseUrl")?;
     let api_key = optional_string_value(&params, &["apiKey", "api_key"])?.unwrap_or_default();
     let api_protocol =
         optional_string_value(&params, &["apiProtocol", "api_protocol"])?.unwrap_or_default();
     let catalog_access_key_id =
         optional_string_value(&params, &["catalogAccessKeyId", "catalog_access_key_id"])?;
-    let catalog_secret_access_key =
-        optional_string_value(&params, &["catalogSecretAccessKey", "catalog_secret_access_key"])?;
+    let catalog_secret_access_key = optional_string_value(
+        &params,
+        &["catalogSecretAccessKey", "catalog_secret_access_key"],
+    )?;
     let catalog_edition = optional_string_value(&params, &["catalogEdition", "catalog_edition"])?
         .unwrap_or("personal");
-    let catalog = worldbase_providers::fetch_remote_catalog(
+    // `plugin:<id>` protocols resolve the catalog through the plugin's
+    // `models_list` / `models_parse` hooks; built-in protocols ignore it.
+    let plugin = match worldbase_plugins::plugin_id_from_protocol(api_protocol) {
+        Some(plugin_id) => Some(hub.plugins.models_plugin(plugin_id).map_err(plugin_err)?),
+        None => None,
+    };
+    let catalog = worldbase_providers::fetch_remote_catalog_with_config(
         base_url,
         api_key,
         api_protocol,
         catalog_access_key_id,
         catalog_secret_access_key,
         catalog_edition,
+        plugin.as_ref(),
     )
     .await
     .map_err(internal)?;
@@ -5006,20 +5250,27 @@ async fn provider_fetch_models(params: Value) -> Result<Value, ErrorObject> {
 }
 
 /// 自动探测：以最简消息 "hi" 逐个尝试 Responses → Chat → Anthropic，首个
-/// 成功协议作为结果；全部失败时返回逐项错误供设置页展示。
-async fn provider_detect_protocol(params: Value) -> Result<Value, ErrorObject> {
+/// 成功协议作为结果；之后按 id 顺序探测已启用的供应商插件协议
+/// （`plugin:<id>`）。全部失败时返回逐项错误供设置页展示。
+async fn provider_detect_protocol(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let base_url = required_string_param(&params, &["baseUrl", "base_url"], "baseUrl")?;
     let api_key = required_string_param(&params, &["apiKey", "api_key"], "apiKey")?;
     let model = required_string_param(&params, &["model", "modelId", "model_id"], "model")?;
-    let result = worldbase_providers::detect_protocol(base_url, api_key, model).await;
+    let plugins = hub.plugins.provider_plugins_for_detection();
+    let result =
+        worldbase_providers::detect_protocol_with_plugins(base_url, api_key, model, &plugins).await;
+    let protocol = result
+        .detected
+        .map(|protocol| protocol.as_str().to_string())
+        .or_else(|| result.detected_plugin.map(|id| format!("plugin:{id}")));
     Ok(json!({
-        "protocol": result.detected.map(|protocol| protocol.as_str()),
+        "protocol": protocol,
         "probes": result
             .probes
             .iter()
             .map(|probe| {
                 json!({
-                    "protocol": probe.protocol.as_str(),
+                    "protocol": probe.protocol,
                     "ok": probe.error.is_none(),
                     "error": probe.error,
                 })
@@ -5074,6 +5325,160 @@ fn provider_set_active(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObje
         .set_setting("providers", &serde_json::to_value(&cfg).unwrap())
         .map_err(internal)?;
     Ok(json!({ "providers": cfg }))
+}
+
+// ---------- plugins（内嵌 Lua 插件）----------
+
+fn plugin_err(error: worldbase_plugins::PluginError) -> ErrorObject {
+    // Keep the stable machine-readable code string in the message so hosts and
+    // tests can match e.g. `invalid_manifest`, `lua_syntax`, `plugin_timeout`.
+    params_err(format!("{}: {}", error.code_str(), error.message))
+}
+
+fn plugin_manifest_param(params: &Value) -> Result<Value, ErrorObject> {
+    match params.get("manifest") {
+        Some(value @ Value::Object(_)) => Ok(value.clone()),
+        Some(Value::Null) | None => Err(params_err("missing manifest")),
+        Some(_) => Err(params_err("manifest must be an object")),
+    }
+}
+
+fn plugin_files_param(params: &Value) -> Result<BTreeMap<String, String>, ErrorObject> {
+    let Some(value) = params.get("files") else {
+        return Ok(BTreeMap::new());
+    };
+    if value.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| params_err("files must be an object mapping path to text"))?;
+    let mut files = BTreeMap::new();
+    for (path, content) in object {
+        let text = content
+            .as_str()
+            .ok_or_else(|| params_err(format!("files[{path}] must be a string")))?;
+        files.insert(path.clone(), text.to_string());
+    }
+    Ok(files)
+}
+
+fn plugin_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
+    Ok(json!({ "plugins": hub.plugins.list() }))
+}
+
+fn plugin_get(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let plugin = hub.plugins.get(id).map_err(plugin_err)?;
+    Ok(json!({ "plugin": plugin }))
+}
+
+fn plugin_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let manifest = plugin_manifest_param(&params)?;
+    let files = plugin_files_param(&params)?;
+    let source = optional_string_value(&params, &["source"])?;
+    if let Some(source) = source {
+        if !matches!(source, "ai" | "manual" | "import") {
+            return Err(params_err("source must be ai, manual or import"));
+        }
+    }
+    let plugin = hub
+        .plugins
+        .save(manifest, files, source)
+        .map_err(plugin_err)?;
+    Ok(json!({ "plugin": plugin }))
+}
+
+fn plugin_validate(params: Value) -> Result<Value, ErrorObject> {
+    let manifest = plugin_manifest_param(&params)?;
+    let files = plugin_files_param(&params)?;
+    let validation = worldbase_plugins::PluginRegistry::validate_package(&manifest, &files);
+    serde_json::to_value(validation).map_err(internal)
+}
+
+fn plugin_delete(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    hub.plugins.delete(id).map_err(plugin_err)?;
+    Ok(json!({ "ok": true }))
+}
+
+fn plugin_set_enabled(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let enabled = required_bool_param(&params, &["enabled"], "enabled")?;
+    let plugin = hub.plugins.set_enabled(id, enabled).map_err(plugin_err)?;
+    Ok(json!({ "plugin": plugin }))
+}
+
+fn plugin_set_config(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let config = match params.get("config") {
+        Some(value @ Value::Object(_)) => value.clone(),
+        Some(Value::Null) | None => return Err(params_err("missing config")),
+        Some(_) => return Err(params_err("config must be an object")),
+    };
+    let plugin = hub.plugins.set_config(id, config).map_err(plugin_err)?;
+    Ok(json!({ "plugin": plugin }))
+}
+
+fn plugin_logs(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let entries = hub.plugins.logs(id).map_err(plugin_err)?;
+    Ok(json!({ "entries": entries }))
+}
+
+async fn plugin_test(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
+    let id = required_string_param(&params, &["id"], "id")?;
+    let mode = optional_string_value(&params, &["mode"])?.unwrap_or("offline");
+    match mode {
+        "" | "offline" => {
+            let result = hub.plugins.test_offline(id).map_err(plugin_err)?;
+            serde_json::to_value(result).map_err(internal)
+        }
+        "live" => {
+            let provider_id = optional_string_value(&params, &["providerId", "provider_id"])?;
+            let model = optional_string_value(&params, &["model"])?;
+            let provider = plugin_live_provider(hub, id, provider_id, model).map_err(params_err)?;
+            let result = worldbase_tools::plugin_tools::probe_provider_live(provider).await;
+            serde_json::to_value(result).map_err(internal)
+        }
+        other => Err(params_err(format!(
+            "mode must be offline or live, got {other}"
+        ))),
+    }
+}
+
+/// Build the provider used by `plugin.test` in live mode. A caller-specified
+/// `providerId` picks the entry; otherwise the first entry saved with
+/// `apiProtocol: "plugin:<id>"` is used. The test always runs through the
+/// plugin (`plugin:<id>`) even if the entry is still on another protocol.
+fn plugin_live_provider(
+    hub: &Arc<Hub>,
+    plugin_id: &str,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<Arc<dyn worldbase_providers::Provider>, String> {
+    let config = hub.providers_config();
+    let mut entry = match provider_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(provider_id) => config
+            .providers
+            .into_iter()
+            .find(|entry| entry.id == provider_id)
+            .ok_or_else(|| format!("provider not found: {provider_id}"))?,
+        None => {
+            let protocol = format!("plugin:{plugin_id}");
+            config
+                .providers
+                .into_iter()
+                .find(|entry| entry.api_protocol == protocol)
+                .ok_or_else(|| format!("no provider configured for plugin {plugin_id}"))?
+        }
+    };
+    entry.api_protocol = format!("plugin:{plugin_id}");
+    if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+        entry.active_model = model.to_string();
+    }
+    hub.provider_from_entry(&entry)
+        .map_err(|error| error.to_string())
 }
 
 // ---------- agents ----------
@@ -5134,8 +5539,12 @@ fn agent_save(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> {
     let temperature = match value.get("temperature") {
         None => existing.as_ref().and_then(|agent| agent.temperature),
         Some(Value::Null) => None,
-        Some(value) => Some(value.as_f64().filter(|value| (0.0..=2.0).contains(value))
-            .ok_or_else(|| params_err("Agent temperature must be between 0 and 2"))?),
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|value| (0.0..=2.0).contains(value))
+                .ok_or_else(|| params_err("Agent temperature must be between 0 and 2"))?,
+        ),
     };
     let reasoning_strength = agent_string_alias(&value, "reasoningStrength", "reasoning_strength")?
         .filter(|strength| matches!(strength.as_str(), "low" | "medium" | "high" | "max"))
@@ -5625,11 +6034,14 @@ pub(crate) fn agent_group_definitions(hub: &Hub) -> Result<Vec<AgentGroupDefinit
 
 fn agent_group_list(hub: &Arc<Hub>) -> Result<Value, ErrorObject> {
     let groups = agent_group_definitions(hub)?;
-    let rows = groups.iter().map(|group| {
-        let mut row = json!(group);
-        row["nativeRoomId"] = json!(native_room_id(group));
-        row
-    }).collect::<Vec<_>>();
+    let rows = groups
+        .iter()
+        .map(|group| {
+            let mut row = json!(group);
+            row["nativeRoomId"] = json!(native_room_id(group));
+            row
+        })
+        .collect::<Vec<_>>();
     Ok(json!({ "groups": rows }))
 }
 
@@ -5700,7 +6112,9 @@ fn agent_group_delete(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObjec
     .map_err(internal)?;
     purge_room_context(hub, &group, &mut sessions, &params)?;
     groups.remove(index);
-    hub.store.set_agent_groups_setting(&groups).map_err(internal)?;
+    hub.store
+        .set_agent_groups_setting(&groups)
+        .map_err(internal)?;
     Ok(json!({ "deleted": true }))
 }
 
@@ -5719,9 +6133,14 @@ fn studio_generate(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject> 
     // original bytes never have to travel to Flutter, disk queue and back.
     if let Some(id) = optional_string_value(&params, &["inputImageId"])? {
         if p.mode != "edit" || p.input_image_b64.is_some() || !p.input_images.is_empty() {
-            return Err(params_err("inputImageId requires an edit without other inputs"));
+            return Err(params_err(
+                "inputImageId requires an edit without other inputs",
+            ));
         }
-        let image = hub.store.get_image(id).map_err(internal)?
+        let image = hub
+            .store
+            .get_image(id)
+            .map_err(internal)?
             .ok_or_else(|| params_err("reference image not found"))?;
         let data = studio_data_url(&image.file)?
             .ok_or_else(|| params_err("reference image file not found"))?;
@@ -6339,7 +6758,9 @@ fn conversation_fork(hub: &Arc<Hub>, params: Value) -> Result<Value, ErrorObject
     // parts. Keeping the original here would duplicate the edited turn.
     let last_kept = if p.before_anchor {
         if p.message_id <= 0 || anchor.role != Role::User || p.new_text.is_some() {
-            return Err(params_err("beforeAnchor requires a user message and no newText"));
+            return Err(params_err(
+                "beforeAnchor requires a user message and no newText",
+            ));
         }
         p.message_id - 1
     } else {
@@ -7025,7 +7446,14 @@ mod tests {
     #[test]
     fn rapid_workspace_creates_keep_distinct_portable_ids() {
         let mut seen = std::collections::HashSet::new();
-        let names = ["策划", "研发", "评审", "评审", "Rust 评审 Team", "Rust Team"];
+        let names = [
+            "策划",
+            "研发",
+            "评审",
+            "评审",
+            "Rust 评审 Team",
+            "Rust Team",
+        ];
         for name in names.repeat(32) {
             let agent = super::create_agent_id(name);
             let group = super::create_group_id(name);
@@ -7039,10 +7467,16 @@ mod tests {
     #[test]
     fn room_history_keeps_users_verbatim_and_reuses_member_output_filter() {
         let text = "[[worldbase-group-member]]{\"name\":\"评审\"}\n建议先验证事件链路。\n[board] tasks|add|验证事件链路\n当前黑板：\n任务:[验证事件链路]";
-        assert_eq!(super::group_history_content(&super::Role::User, text), (None, text));
+        assert_eq!(
+            super::group_history_content(&super::Role::User, text),
+            (None, text)
+        );
         let (member, content) = super::group_history_content(&super::Role::Assistant, text);
         assert_eq!(member.as_deref(), Some("评审"));
-        assert_eq!(worldbase_group::GroupEngine::sanitize_member_output(content), "建议先验证事件链路。");
+        assert_eq!(
+            worldbase_group::GroupEngine::sanitize_member_output(content),
+            "建议先验证事件链路。"
+        );
     }
 
     use super::CancelRunOnDrop;
@@ -7140,7 +7574,8 @@ mod tests {
         let store = Arc::new(
             worldbase_memory::Store::open(&workspace.join("app.sqlite")).expect("open test store"),
         );
-        let hub = Hub::new(workspace.clone(), store).expect("create test hub");
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create test hub");
         let mut entry = worldbase_protocol::types::ScheduleEntry {
             id: "task_ctx".into(),
             name: "巡检".into(),
@@ -7180,7 +7615,8 @@ mod tests {
         let store = Arc::new(
             worldbase_memory::Store::open(&workspace.join("app.sqlite")).expect("open test store"),
         );
-        let hub = Hub::new(workspace.clone(), store).expect("create test hub");
+        let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+            .expect("create test hub");
         let stream_id = "group:member:timed-out".to_string();
         let abort = CancellationToken::new();
         hub.runs.lock().unwrap().insert(
@@ -7253,6 +7689,275 @@ mod tests {
                 && text == "I found it."
                 && data == "opaque-redacted"
         ));
+    }
+
+    fn sync_test_hub() -> (tempfile::TempDir, Arc<Hub>) {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(worldbase_memory::Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub = Hub::new_with_plugins_root(
+            temp.path().to_path_buf(),
+            store,
+            temp.path().join("plugins"),
+        )
+        .expect("create conversation sync test hub");
+        (temp, hub)
+    }
+
+    #[test]
+    fn diverged_non_authoritative_sync_updates_catalog_metadata_without_replacing_messages() {
+        let (_temp, hub) = sync_test_hub();
+        let params = serde_json::json!({
+            "id": "conv-sync-meta",
+            "title": "Initial",
+            "listed": true,
+            "updatedAt": "2026-12-18T10:00:00.000Z",
+            "messages": [{ "role": "user", "content": "hello" }]
+        });
+        super::conv_sync(&hub, params).expect("initial sync");
+
+        let diverged = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-sync-meta",
+                "title": "Renamed",
+                "listed": true,
+                "updatedAt": "2026-12-18T11:00:00.000Z",
+                "messages": [{ "role": "assistant", "content": "different history" }]
+            }),
+        )
+        .expect("diverged sync");
+        assert_eq!(diverged["synced"], false);
+        assert_eq!(diverged["reason"], "rust_history_is_newer_or_diverged");
+
+        let meta = hub
+            .store
+            .get_conversation("conv-sync-meta")
+            .expect("read conversation")
+            .expect("conversation exists");
+        assert_eq!(meta.title, "Renamed");
+        assert_eq!(meta.updated_at, "2026-12-18T11:00:00.000Z");
+        assert!(hub
+            .store
+            .is_catalog_listed("conv-sync-meta")
+            .expect("catalog visibility"));
+        let messages = hub
+            .store
+            .list_messages("conv-sync-meta", 10)
+            .expect("list messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "hello");
+    }
+
+    #[test]
+    fn catalog_mirror_sync_preserves_provider_history_and_refreshes_mirror_only() {
+        let (_temp, hub) = sync_test_hub();
+        super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-provider",
+                "title": "Provider",
+                "authoritative": true,
+                "messages": [
+                    { "role": "user", "content": "hello" },
+                    {
+                        "role": "assistant",
+                        "content": "thinking answer",
+                        "parts": [
+                            { "type": "thinking", "thinking": "secret", "signature": "sig" },
+                            { "type": "text", "text": "thinking answer" }
+                        ]
+                    }
+                ]
+            }),
+        )
+        .expect("provider sync");
+        let skipped = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-provider",
+                "title": "Provider renamed",
+                "authoritative": true,
+                "listed": true,
+                "catalogMirror": true,
+                "updatedAt": "2026-12-18T13:00:00.000Z",
+                "messages": [{ "role": "user", "content": "flattened" }]
+            }),
+        )
+        .expect("catalog sync over provider history");
+        assert_eq!(skipped["synced"], false);
+        assert_eq!(skipped["reason"], "provider_history_preserved");
+        let messages = hub
+            .store
+            .list_messages("conv-provider", 10)
+            .expect("list provider messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "hello");
+        assert!(messages[1].parts.iter().any(|part| matches!(
+            part,
+            ChatContentPart::Thinking { signature, .. } if signature == "sig"
+        )));
+        let meta = hub
+            .store
+            .get_conversation("conv-provider")
+            .expect("read provider conversation")
+            .expect("provider conversation exists");
+        assert_eq!(meta.title, "Provider renamed");
+        assert_eq!(meta.updated_at, "2026-12-18T13:00:00.000Z");
+
+        let first = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-mirror",
+                "title": "Mirror",
+                "authoritative": true,
+                "listed": true,
+                "catalogMirror": true,
+                "messages": [
+                    { "role": "user", "content": "first" },
+                    { "role": "assistant", "content": "old reply" }
+                ]
+            }),
+        )
+        .expect("initial catalog mirror sync");
+        assert_eq!(first["synced"], true);
+        assert_eq!(first["catalogMirror"], true);
+        assert!(hub
+            .store
+            .is_catalog_mirror_only("conv-mirror")
+            .expect("mirror flag"));
+        let refreshed = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-mirror",
+                "authoritative": true,
+                "catalogMirror": true,
+                "messages": [{ "role": "user", "content": "updated" }]
+            }),
+        )
+        .expect("refresh catalog mirror");
+        assert_eq!(refreshed["synced"], true);
+        let mirrored = hub
+            .store
+            .list_messages("conv-mirror", 10)
+            .expect("list mirror messages");
+        assert_eq!(mirrored.len(), 1);
+        assert_eq!(mirrored[0].content, "updated");
+
+        super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-mirror",
+                "authoritative": true,
+                "messages": [
+                    { "role": "user", "content": "provider" },
+                    { "role": "assistant", "content": "real reply" }
+                ]
+            }),
+        )
+        .expect("provider sync over mirror");
+        assert!(!hub
+            .store
+            .is_catalog_mirror_only("conv-mirror")
+            .expect("cleared mirror flag"));
+        let preserved = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-mirror",
+                "authoritative": true,
+                "catalogMirror": true,
+                "messages": [{ "role": "user", "content": "flattened" }]
+            }),
+        )
+        .expect("catalog sync after provider history");
+        assert_eq!(preserved["synced"], false);
+        let messages = hub
+            .store
+            .list_messages("conv-mirror", 10)
+            .expect("list provider messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "provider");
+        assert_eq!(messages[1].content, "real reply");
+    }
+
+    #[test]
+    fn authoritative_sync_does_not_replace_history_during_active_run() {
+        let (_temp, hub) = sync_test_hub();
+        super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-sync-active",
+                "title": "Active",
+                "messages": [{ "role": "user", "content": "hello" }]
+            }),
+        )
+        .expect("initial sync");
+        hub.runs.lock().unwrap().insert(
+            "stream-active-sync".into(),
+            RunHandle {
+                conversation_id: "conv-sync-active".into(),
+                abort: CancellationToken::new(),
+                steering: Default::default(),
+                capabilities: Capabilities::desktop(),
+                interactive: true,
+                agent_id: None,
+                provider_id: None,
+                model: None,
+                context: ChatRunContext::default(),
+                group_collaboration: None,
+                subagent_nesting_depth: 0,
+                approval: None,
+            },
+        );
+
+        let during_run = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-sync-active",
+                "title": "Active renamed",
+                "authoritative": true,
+                "updatedAt": "2026-12-18T12:00:00.000Z",
+                "messages": [{ "role": "assistant", "content": "partial host snapshot" }]
+            }),
+        )
+        .expect("sync during active run");
+        assert_eq!(during_run["synced"], false);
+        let messages = hub
+            .store
+            .list_messages("conv-sync-active", 10)
+            .expect("list messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].content, "hello");
+        let meta = hub
+            .store
+            .get_conversation("conv-sync-active")
+            .expect("read conversation")
+            .expect("conversation exists");
+        assert_eq!(meta.title, "Active renamed");
+        assert_eq!(meta.updated_at, "2026-12-18T12:00:00.000Z");
+
+        hub.runs.lock().unwrap().remove("stream-active-sync");
+        let finished = super::conv_sync(
+            &hub,
+            serde_json::json!({
+                "id": "conv-sync-active",
+                "title": "Active renamed",
+                "authoritative": true,
+                "messages": [
+                    { "role": "user", "content": "hello" },
+                    { "role": "assistant", "content": "final host snapshot" }
+                ]
+            }),
+        )
+        .expect("sync after active run");
+        assert_eq!(finished["synced"], true);
+        assert_eq!(finished["authoritative"], true);
+        let messages = hub
+            .store
+            .list_messages("conv-sync-active", 10)
+            .expect("list messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "final host snapshot");
     }
 
     #[test]
@@ -7608,5 +8313,658 @@ mod tests {
         assert_eq!(merged.len(), 1);
         assert!(merged[0].tool_calls.is_empty());
         assert!(merged[0].tool_results.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod plugin_rpc_tests {
+    use super::dispatch;
+    use crate::dispatcher::ConnectionContext;
+    use crate::hub::Hub;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use worldbase_protocol::method;
+    use worldbase_protocol::rpc::ErrorObject;
+    use worldbase_protocol::types::Capabilities;
+
+    const SAMPLE_LUA: &str = r#"
+function chat_build_request(ctx)
+  local messages = {}
+  for _, message in ipairs(ctx.request.messages) do
+    local text = ""
+    for _, block in ipairs(message.content) do
+      if block.type == "text" then text = text .. block.text end
+    end
+    table.insert(messages, { role = message.role, content = text })
+  end
+  return {
+    method = "POST",
+    path = ctx.config.chatPath or "/plugin-chat",
+    headers = {
+      ["Content-Type"] = "application/json",
+      ["Authorization"] = "Bearer " .. ctx.provider.api_key,
+    },
+    body = { model = ctx.request.model, messages = messages, max_tokens = ctx.request.max_tokens },
+  }
+end
+
+function chat_parse_event(ctx, event)
+  if event.data == "[DONE]" then return { done = true } end
+  local ok, payload = pcall(json.decode, event.data)
+  if not ok or type(payload) ~= "table" then return {} end
+  local out = {}
+  if payload.t then out.text_delta = payload.t end
+  if payload.finish then out.finish_reason = payload.finish end
+  if payload.usage then
+    out.usage = { input_tokens = payload.usage["in"] or 0, output_tokens = payload.usage.out or 0 }
+  end
+  return out
+end
+
+function chat_parse_response(ctx, body)
+  if type(body) == "table" and body.text then
+    return { text = body.text, finish_reason = "stop" }
+  end
+  return { text = tostring(body), finish_reason = "stop" }
+end
+
+function models_list(ctx)
+  return {
+    method = "GET",
+    path = ctx.config.modelsPath or "/plugin-models",
+    headers = { ["Authorization"] = "Bearer " .. ctx.provider.api_key },
+  }
+end
+
+function models_parse(ctx, body)
+  local out = { models = {} }
+  if type(body) == "table" and type(body.models) == "table" then
+    for _, item in ipairs(body.models) do out.models[#out.models + 1] = item end
+    return out
+  end
+  out.models = { "fallback-model" }
+  return out
+end
+"#;
+
+    fn sample_manifest() -> Value {
+        json!({
+            "schemaVersion": 1,
+            "id": "demo-chat",
+            "name": "Demo Chat",
+            "version": "1.0.0",
+            "description": "Sample provider plugin",
+            "kind": "provider",
+            "capabilities": ["provider.chat", "provider.models"],
+            "luaApiVersion": 1,
+            "entry": "main.lua",
+            "configSchema": {
+                "type": "object",
+                "properties": {
+                    "apiVersion": { "type": "string", "title": "API version", "default": "2024-01-01" },
+                    "chatPath": { "type": "string", "title": "Chat path", "default": "/plugin-chat" },
+                    "modelsPath": { "type": "string", "title": "Models path", "default": "/plugin-models" },
+                    "temperature": { "type": "number", "title": "Temperature", "default": 0.7, "minimum": 0, "maximum": 2 }
+                },
+                "required": ["apiVersion"]
+            }
+        })
+    }
+
+    fn test_hub() -> (tempfile::TempDir, Arc<Hub>) {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(worldbase_memory::Store::open(&temp.path().join("app.sqlite")).unwrap());
+        let hub = Hub::new_with_plugins_root(
+            temp.path().to_path_buf(),
+            store,
+            temp.path().join("plugins"),
+        )
+        .expect("create plugin test hub");
+        (temp, hub)
+    }
+
+    async fn call(
+        hub: &Arc<Hub>,
+        ctx: &ConnectionContext,
+        method_name: &str,
+        params: Value,
+    ) -> Result<Value, ErrorObject> {
+        dispatch(hub, ctx, method_name, params).await
+    }
+
+    fn error_text(error: ErrorObject) -> String {
+        format!("{:?}", error)
+    }
+
+    #[tokio::test]
+    async fn plugin_rpc_crud_validate_config_and_offline_test_shapes() {
+        let (_temp, hub) = test_hub();
+        let ctx = ConnectionContext::new(Capabilities::desktop());
+
+        let listed = call(&hub, &ctx, method::PLUGIN_LIST, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["plugins"], json!([]));
+
+        let validation = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_VALIDATE,
+            json!({
+                "manifest": sample_manifest(),
+                "files": { "main.lua": SAMPLE_LUA },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(validation["ok"], true, "{validation}");
+        assert_eq!(validation["errors"], json!([]));
+
+        let invalid_validation = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_VALIDATE,
+            json!({
+                "manifest": { "schemaVersion": 1, "id": "Bad Id" },
+                "files": {},
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(invalid_validation["ok"], false);
+        assert!(!invalid_validation["errors"].as_array().unwrap().is_empty());
+
+        let invalid_manifest = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SAVE,
+            json!({
+                "manifest": { "schemaVersion": 1, "id": "Bad Id" },
+                "files": {},
+            }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(invalid_manifest);
+        assert!(text.contains("invalid_manifest"), "{text}");
+
+        let syntax_error = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SAVE,
+            json!({
+                "manifest": sample_manifest(),
+                "files": { "main.lua": "function chat_build_request(ctx)" },
+            }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(syntax_error);
+        assert!(text.contains("lua_syntax"), "{text}");
+
+        let saved = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SAVE,
+            json!({
+                "manifest": sample_manifest(),
+                "files": { "main.lua": SAMPLE_LUA },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["plugin"]["id"], "demo-chat");
+        assert_eq!(saved["plugin"]["enabled"], true);
+        assert_eq!(saved["plugin"]["config"]["apiVersion"], "2024-01-01");
+
+        let listed = call(&hub, &ctx, method::PLUGIN_LIST, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["plugins"][0]["id"], "demo-chat");
+        assert_eq!(listed["plugins"][0]["config"]["temperature"], 0.7);
+
+        let detail = call(&hub, &ctx, method::PLUGIN_GET, json!({ "id": "demo-chat" }))
+            .await
+            .unwrap();
+        assert_eq!(detail["plugin"]["manifest"]["id"], "demo-chat");
+        assert_eq!(detail["plugin"]["files"][0]["path"], "main.lua");
+        assert_eq!(detail["plugin"]["config"]["apiVersion"], "2024-01-01");
+
+        let missing = call(&hub, &ctx, method::PLUGIN_GET, json!({ "id": "nope" }))
+            .await
+            .unwrap_err();
+        assert!(error_text(missing).contains("not_found"));
+
+        let bad_config = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SET_CONFIG,
+            json!({ "id": "demo-chat", "config": { "apiVersion": "", "temperature": 99 } }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(bad_config);
+        assert!(text.contains("invalid_config"), "{text}");
+
+        let configured = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SET_CONFIG,
+            json!({
+                "id": "demo-chat",
+                "config": { "apiVersion": "2023-06-01", "temperature": 0.2, "dropped": true },
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(configured["plugin"]["config"]["apiVersion"], "2023-06-01");
+        assert_eq!(configured["plugin"]["config"]["temperature"], 0.2);
+        assert!(configured["plugin"]["config"].get("dropped").is_none());
+
+        let offline = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "offline" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(offline["ok"], true, "{offline}");
+        let checks = offline["checks"].as_array().unwrap();
+        let names: Vec<&str> = checks
+            .iter()
+            .filter_map(|check| check["name"].as_str())
+            .collect();
+        assert!(names.contains(&"load"), "{names:?}");
+        assert!(names.contains(&"hooks"), "{names:?}");
+        assert!(names.contains(&"chat_build_request"), "{names:?}");
+
+        let logs = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_LOGS,
+            json!({ "id": "demo-chat" }),
+        )
+        .await
+        .unwrap();
+        assert!(logs["entries"].is_array());
+
+        let disabled = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_SET_ENABLED,
+            json!({ "id": "demo-chat", "enabled": false }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(disabled["plugin"]["enabled"], false);
+
+        let deleted = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_DELETE,
+            json!({ "id": "demo-chat" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(deleted["ok"], true);
+        let listed = call(&hub, &ctx, method::PLUGIN_LIST, json!({}))
+            .await
+            .unwrap();
+        assert_eq!(listed["plugins"], json!([]));
+
+        let missing_offline = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "offline" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error_text(missing_offline).contains("not_found"));
+    }
+
+    struct MockServer {
+        base_url: String,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut buffer = Vec::new();
+        let mut body_length = None;
+        loop {
+            let mut chunk = [0u8; 4096];
+            let count =
+                tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut chunk))
+                    .await
+                    .expect("timed out reading mock HTTP request")
+                    .unwrap();
+            assert!(count > 0, "client closed HTTP request before completing it");
+            buffer.extend_from_slice(&chunk[..count]);
+            if let Some(header_end) = buffer.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                if body_length.is_none() {
+                    let headers = String::from_utf8_lossy(&buffer[..header_end]);
+                    body_length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .or(Some(0));
+                }
+                if buffer.len() >= header_end + 4 + body_length.unwrap_or(0) {
+                    return String::from_utf8_lossy(&buffer).into_owned();
+                }
+            }
+        }
+    }
+
+    async fn write_response(
+        socket: &mut tokio::net::TcpStream,
+        status: &str,
+        content_type: &str,
+        body: &str,
+    ) {
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    }
+
+    const CHAT_SSE: &str = "data: {\"t\":\"Hello\"}\n\ndata: {\"t\":\" from plugin\"}\n\ndata: {\"finish\":\"stop\",\"usage\":{\"in\":12,\"out\":4}}\n\ndata: [DONE]\n\n";
+
+    async fn mock_plugin_server() -> MockServer {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let request = read_http_request(&mut socket).await;
+                let first_line = request.lines().next().unwrap_or_default();
+                if first_line.contains("/plugin-chat") {
+                    write_response(&mut socket, "200 OK", "text/event-stream", CHAT_SSE).await;
+                } else if first_line.contains("/plugin-models") {
+                    let body =
+                        json!({ "models": ["alpha", { "id": "beta", "name": "Beta" }, "alpha"] })
+                            .to_string();
+                    write_response(&mut socket, "200 OK", "application/json", &body).await;
+                } else {
+                    write_response(
+                        &mut socket,
+                        "404 Not Found",
+                        "application/json",
+                        r#"{"error":"not found"}"#,
+                    )
+                    .await;
+                }
+            }
+        });
+        MockServer {
+            base_url: format!("http://{address}/v1"),
+            handle,
+        }
+    }
+
+    fn set_provider(hub: &Arc<Hub>, plugin_id: &str, base_url: &str) {
+        hub.store
+            .set_setting(
+                "providers",
+                &json!({
+                    "activeProviderId": "p1",
+                    "providers": [{
+                        "id": "p1",
+                        "name": "Plugin provider",
+                        "apiProtocol": format!("plugin:{plugin_id}"),
+                        "baseUrl": base_url,
+                        "apiKey": "test-key",
+                        "activeModel": "demo-model"
+                    }]
+                }),
+            )
+            .unwrap();
+    }
+
+    async fn save_sample_plugin(hub: &Arc<Hub>, ctx: &ConnectionContext) {
+        call(
+            hub,
+            ctx,
+            method::PLUGIN_SAVE,
+            json!({
+                "manifest": sample_manifest(),
+                "files": { "main.lua": SAMPLE_LUA },
+            }),
+        )
+        .await
+        .unwrap();
+        call(
+            hub,
+            ctx,
+            method::PLUGIN_SET_ENABLED,
+            json!({ "id": "demo-chat", "enabled": true }),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn plugin_live_test_and_hub_provider_from_entry_chat_through_mock_server() {
+        use futures::StreamExt;
+        use worldbase_providers::{ChatOptions, LlmMessage, LlmRole, StreamChunk};
+
+        let (_temp, hub) = test_hub();
+        let ctx = ConnectionContext::new(Capabilities::desktop());
+        let server = mock_plugin_server().await;
+
+        // Missing provider is a protocol error, not an `ok: false` result.
+        save_sample_plugin(&hub, &ctx).await;
+        let missing = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "live" }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(missing);
+        assert!(
+            text.contains("no provider configured for plugin demo-chat"),
+            "{text}"
+        );
+
+        set_provider(&hub, "demo-chat", &server.base_url);
+        let live = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "live" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(live["ok"], true, "{live}");
+        assert_eq!(live["reply"], "Hello from plugin");
+        assert_eq!(live["usage"]["inputTokens"], 12);
+        assert_eq!(live["usage"]["outputTokens"], 4);
+        assert_eq!(live["checks"][0]["name"], "live");
+
+        // Same provider path used by chat: hub.provider_from_entry injects the
+        // plugin runtime and runs the Lua hooks against the mock server.
+        let provider = hub.provider_by_ids(Some("p1"), None).unwrap().0;
+        assert_eq!(provider.name(), "plugin:demo-chat");
+        let mut stream = provider
+            .chat_stream(
+                None,
+                vec![LlmMessage::text(LlmRole::User, "hi")],
+                Vec::new(),
+                16,
+                ChatOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await {
+            if let StreamChunk::TextDelta(delta) = chunk.unwrap() {
+                text.push_str(&delta);
+            }
+        }
+        assert_eq!(text, "Hello from plugin");
+
+        // Explicit providerId can test a plugin even before the entry's
+        // saved protocol points at it.
+        hub.store
+            .set_setting(
+                "providers",
+                &json!({
+                    "providers": [{
+                        "id": "legacy", "name": "Legacy", "apiProtocol": "openai-chat",
+                        "baseUrl": server.base_url, "apiKey": "k", "activeModel": "m"
+                    }]
+                }),
+            )
+            .unwrap();
+        let by_id = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "live", "providerId": "legacy", "model": "override-model" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_id["ok"], true, "{by_id}");
+
+        // Disabled plugins cannot be constructed for a live test.
+        hub.plugins.set_enabled("demo-chat", false).unwrap();
+        let disabled = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "live", "providerId": "legacy" }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(disabled);
+        assert!(text.contains("disabled"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn plugin_live_test_reports_stream_failure_as_result_not_error() {
+        let (_temp, hub) = test_hub();
+        let ctx = ConnectionContext::new(Capabilities::desktop());
+        // A listener whose only answer is 404 makes the upstream chat fail.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = read_http_request(&mut socket).await;
+                write_response(
+                    &mut socket,
+                    "404 Not Found",
+                    "application/json",
+                    r#"{"error":"nope"}"#,
+                )
+                .await;
+            }
+        });
+        save_sample_plugin(&hub, &ctx).await;
+        set_provider(&hub, "demo-chat", &format!("http://{address}/v1"));
+        let failed = call(
+            &hub,
+            &ctx,
+            method::PLUGIN_TEST,
+            json!({ "id": "demo-chat", "mode": "live" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert_eq!(failed["checks"][0]["name"], "live");
+        assert_eq!(failed["checks"][0]["ok"], false);
+        assert!(!failed["errors"][0].as_str().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plugin_protocol_detection_probes_builtins_before_plugins() {
+        let (_temp, hub) = test_hub();
+        let ctx = ConnectionContext::new(Capabilities::desktop());
+        let server = mock_plugin_server().await;
+        save_sample_plugin(&hub, &ctx).await;
+
+        let result = call(
+            &hub,
+            &ctx,
+            method::PROVIDER_DETECT_PROTOCOL,
+            json!({
+                "baseUrl": server.base_url,
+                "apiKey": "test-key",
+                "model": "demo-model"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["protocol"], "plugin:demo-chat", "{result}");
+        let probes = result["probes"].as_array().unwrap();
+        let last = probes.last().unwrap();
+        assert_eq!(last["protocol"], "plugin:demo-chat");
+        assert_eq!(last["ok"], true);
+        assert!(last["error"].is_null());
+        for probe in &probes[..probes.len() - 1] {
+            assert_eq!(probe["ok"], false, "{probe}");
+            assert!(probe["error"].is_string());
+        }
+        assert_eq!(probes.len(), 4, "{probes:?}");
+    }
+
+    #[tokio::test]
+    async fn provider_fetch_models_uses_plugin_models_hooks() {
+        let (_temp, hub) = test_hub();
+        let ctx = ConnectionContext::new(Capabilities::desktop());
+        let server = mock_plugin_server().await;
+        save_sample_plugin(&hub, &ctx).await;
+
+        let result = call(
+            &hub,
+            &ctx,
+            method::PROVIDER_FETCH_MODELS,
+            json!({
+                "baseUrl": server.base_url,
+                "apiKey": "test-key",
+                "apiProtocol": "plugin:demo-chat"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["models"], json!(["alpha", "beta"]), "{result}");
+
+        let missing = call(
+            &hub,
+            &ctx,
+            method::PROVIDER_FETCH_MODELS,
+            json!({
+                "baseUrl": server.base_url,
+                "apiKey": "test-key",
+                "apiProtocol": "plugin:missing"
+            }),
+        )
+        .await
+        .unwrap_err();
+        let text = error_text(missing);
+        assert!(text.contains("not_found"), "{text}");
     }
 }

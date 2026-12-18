@@ -492,6 +492,8 @@ mod tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -501,6 +503,7 @@ mod tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         };
         (services, project)
     }

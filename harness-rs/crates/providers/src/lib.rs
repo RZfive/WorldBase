@@ -25,6 +25,7 @@ mod context_error;
 pub mod detect;
 pub mod entry;
 mod http;
+pub mod lua_provider;
 pub mod mock;
 pub mod openai;
 pub mod openai_responses;
@@ -37,19 +38,25 @@ mod tool_input;
 mod urls;
 
 pub use anthropic::AnthropicProvider;
-pub use api_protocol::ApiProtocol;
+pub use api_protocol::{plugin_id_from_protocol, plugin_protocol_id, ApiProtocol};
 pub use context_error::is_context_overflow_error;
-pub use detect::{detect_protocol, DetectProtocolResult, ProtocolProbe};
-pub use entry::{
-    create_provider_from_entry, generate_images, pixel_size, resolve_protocol, size_for,
-    GeneratedImage, ImageParams,
+pub use detect::{
+    detect_protocol, detect_protocol_with_plugins, DetectProtocolResult, ProtocolProbe,
 };
+pub use entry::{
+    create_provider_from_entry, create_provider_from_entry_with_config, generate_images,
+    pixel_size, resolve_protocol, size_for, GeneratedImage, ImageParams,
+};
+pub use lua_provider::LuaChatProvider;
 pub use mock::{MockProvider, MockTurn};
 pub use openai::OpenAIProvider;
 pub use openai_responses::{
     supports_persistent_reasoning, OpenAIResponsesProvider, PERSISTENT_REASONING_DEADLINE,
 };
-pub use remote_models::{fetch_remote_catalog, fetch_remote_models, parse_remote_models};
+pub use remote_models::{
+    fetch_remote_catalog, fetch_remote_catalog_with_config, fetch_remote_models,
+    parse_remote_models,
+};
 
 /// 消息内容块（对齐 Anthropic content blocks / OpenAI tool 消息）。
 #[derive(Debug, Clone, Serialize, Deserialize)]

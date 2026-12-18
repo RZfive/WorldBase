@@ -24,6 +24,7 @@ fn project_file_path(
     services: &ToolServices,
 ) -> Result<(String, String, PathBuf)> {
     let project_id = require_str(input, "project_id")?.trim().to_string();
+    crate::compat_tools::ensure_project_allowed(services, &project_id)?;
     let file_path = require_str(input, file_key)?.to_string();
     let full = services.projects.project_path(&project_id, &file_path)?;
     Ok((project_id, file_path, full))
@@ -31,6 +32,7 @@ fn project_file_path(
 
 fn project_dir_path(input: &Value, services: &ToolServices) -> Result<(String, String, PathBuf)> {
     let project_id = require_str(input, "project_id")?.trim().to_string();
+    crate::compat_tools::ensure_project_allowed(services, &project_id)?;
     let dir_path = input
         .get("dir_path")
         .and_then(Value::as_str)
@@ -1020,6 +1022,8 @@ mod tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -1029,7 +1033,72 @@ mod tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(projects)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
+    }
+
+    #[tokio::test]
+    async fn project_file_tools_respect_allowed_project_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut tool_services = services(temp.path());
+        std::fs::create_dir_all(temp.path().join("projects/beta")).unwrap();
+        std::fs::write(
+            temp.path().join("projects/alpha/alpha.txt"),
+            "alpha content",
+        )
+        .unwrap();
+        std::fs::write(temp.path().join("projects/beta/secret.txt"), "secret").unwrap();
+
+        tool_services.allowed_project_ids = Some(vec!["alpha".into()]);
+        let allowed = ProjectReadFileTool
+            .execute(
+                json!({ "project_id": "alpha", "file_path": "alpha.txt" }),
+                &tool_services,
+            )
+            .await
+            .unwrap();
+        assert!(allowed.to_string().contains("alpha content"));
+        let denied = ProjectReadFileTool
+            .execute(
+                json!({ "project_id": "beta", "file_path": "secret.txt" }),
+                &tool_services,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(denied.contains("not bound"), "{denied}");
+        let denied_write = ProjectWriteFileTool
+            .execute(
+                json!({ "project_id": "beta", "file_path": "new.txt", "content": "x" }),
+                &tool_services,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(denied_write.contains("not bound"), "{denied_write}");
+
+        // An empty binding list means unrestricted, matching the Bot UI.
+        tool_services.allowed_project_ids = Some(Vec::new());
+        let unrestricted = ProjectReadFileTool
+            .execute(
+                json!({ "project_id": "beta", "file_path": "secret.txt" }),
+                &tool_services,
+            )
+            .await
+            .unwrap();
+        assert!(unrestricted.to_string().contains("secret"));
+
+        // A project created in this run stays accessible even when bound.
+        tool_services.allowed_project_ids = Some(vec!["alpha".into()]);
+        *tool_services.created_project_id.lock().unwrap() = Some("beta".into());
+        let created = ProjectReadFileTool
+            .execute(
+                json!({ "project_id": "beta", "file_path": "secret.txt" }),
+                &tool_services,
+            )
+            .await
+            .unwrap();
+        assert!(created.to_string().contains("secret"));
     }
 
     #[tokio::test]
@@ -1190,6 +1259,8 @@ mod project_native_parity_tests {
             visible_tool_catalog: None,
             catalog_runtime: None,
             conversation_id: None,
+            cross_conversation_recall: false,
+            allowed_project_ids: None,
             store: store.clone(),
             memory_queue: None,
             memory_scopes: Vec::new(),
@@ -1199,6 +1270,7 @@ mod project_native_parity_tests {
             projects: Arc::new(worldbase_project_runtime::ProjectRuntime::new(workspace)),
             group_collaboration: None,
             subagent_runtime: None,
+            plugins: None,
         }
     }
 

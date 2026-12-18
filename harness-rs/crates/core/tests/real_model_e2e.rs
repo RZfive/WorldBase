@@ -93,7 +93,7 @@ async fn real_model_coding_e2e() {
     std::env::set_var("WORLDBASE_HOME", &home);
 
     let store = Arc::new(Store::open(&base.join("app.sqlite")).unwrap());
-    let hub = Hub::new(base.clone(), store).unwrap();
+    let hub = Hub::new_with_plugins_root(base.clone(), store, base.join("plugins")).unwrap();
 
     let entry = ProviderEntry {
         id: "worldbase-real-e2e".into(),

@@ -139,7 +139,9 @@ async fn scaffold_application_is_searchable_while_its_project_is_stopped() {
     write_manifest(&projects_root, CONTROL_PROJECT, &control_manifest());
 
     let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).expect("open store"));
-    let hub = Hub::new(projects_root.clone(), store).expect("create hub");
+    let hub =
+        Hub::new_with_plugins_root(projects_root.clone(), store, projects_root.join("plugins"))
+            .expect("create hub");
 
     // Both manifests are on disk before the catalog is built, so `Hub::new`
     // registers them while scanning the projects root. Managed applications

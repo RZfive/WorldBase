@@ -537,7 +537,12 @@ async fn hub_registers_first_party_and_light_apps() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(&dir);
     store.add_lightapp("light-1", "Light app").unwrap();
-    let hub = worldbase_core::Hub::new(dir.path().to_path_buf(), store).unwrap();
+    let hub = worldbase_core::Hub::new_with_plugins_root(
+        dir.path().to_path_buf(),
+        store,
+        dir.path().join("plugins"),
+    )
+    .unwrap();
 
     assert!(hub
         .application_registry

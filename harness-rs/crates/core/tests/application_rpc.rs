@@ -65,7 +65,8 @@ fn setup() -> (Arc<Hub>, std::path::PathBuf) {
     let store = Arc::new(
         worldbase_memory::Store::open(&workspace.join("app.sqlite")).expect("open test store"),
     );
-    let hub = Hub::new(workspace.clone(), store).expect("create test hub");
+    let hub = Hub::new_with_plugins_root(workspace.clone(), store, workspace.join("plugins"))
+        .expect("create test hub");
     (hub, workspace)
 }
 

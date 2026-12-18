@@ -249,8 +249,11 @@ pub struct ConversationDetail {
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSyncParams {
     pub id: String,
-    #[serde(default = "default_conversation_title")]
-    pub title: String,
+    /// Optional because not every sync carries user-visible metadata. A
+    /// missing title must not overwrite the real Electron catalog title with
+    /// the generic placeholder used when a conversation is first created.
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default)]
     pub agent_id: Option<String>,
     /// When true, `messages` is the host's complete persisted snapshot and
@@ -258,12 +261,21 @@ pub struct ConversationSyncParams {
     /// clients retain the append-only reconciliation behavior by default.
     #[serde(default)]
     pub authoritative: bool,
+    /// Marks the conversation as part of the user-visible Electron catalog
+    /// so cross-conversation Bot search only sees real chats.
+    #[serde(default)]
+    pub listed: Option<bool>,
+    /// Host catalog snapshots are flattened display text and must not replace
+    /// Rust provider history (thinking signatures, tool carriers). They update
+    /// a search-only transcript mirror unless no Rust provider history exists.
+    #[serde(default)]
+    pub catalog_mirror: bool,
+    /// Host catalog timestamp, kept separate from message activity so the
+    /// cross-conversation list order matches Electron's sidebar.
+    #[serde(default)]
+    pub updated_at: Option<String>,
     #[serde(default)]
     pub messages: Vec<ChatMessage>,
-}
-
-fn default_conversation_title() -> String {
-    "新对话".into()
 }
 
 /// chat.send 参数。
@@ -415,6 +427,15 @@ pub struct ChatRunContext {
     /// the parent exposed to the model.
     #[serde(default)]
     pub inherited_tool_names: Vec<String>,
+    /// Bot runs may search and read the user's other Electron conversations.
+    /// Ordinary desktop chats remain strictly scoped to their own transcript.
+    #[serde(default)]
+    pub cross_conversation_recall: bool,
+    /// Project IDs bound to this run. `None` leaves project selection open to
+    /// the existing project-existence checks; `Some([])` denies all managed
+    /// projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_project_ids: Option<Vec<String>>,
 }
 
 /// A concrete memory scope selected for one agent run.

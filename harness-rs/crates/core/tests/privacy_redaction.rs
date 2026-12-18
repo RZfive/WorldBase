@@ -49,7 +49,9 @@ async fn capture(listener: &TcpListener, path: &str, reply: &str) -> Value {
 async fn check_protocol(protocol: &str, path: &str, reply: &str) {
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(&temp.path().join("app.sqlite")).unwrap());
-    let hub = Hub::new(temp.path().to_owned(), store).unwrap();
+    let hub =
+        Hub::new_with_plugins_root(temp.path().to_owned(), store, temp.path().join("plugins"))
+            .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     hub.store
         .set_setting(
