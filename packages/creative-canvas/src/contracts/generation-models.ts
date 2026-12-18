@@ -12,8 +12,6 @@ export interface GenerationCapabilities {
 }
 
 export type VideoGenerationAdapter = 'ark' | 'new-api' | 'openai-compatible'
-/** A provider can expose different video schemas on the same /videos endpoint. */
-export type VideoModelAdapter = VideoGenerationAdapter | 'maaswan-happywan'
 export type AudioGenerationAdapter = 'openai-speech' | 'new-api' | 'ark-agent-plan'
 
 export interface GenerationProvider {
@@ -38,7 +36,7 @@ export interface GenerationModelOption {
   model: string
   value: string
   label: string
-  videoAdapter?: VideoModelAdapter
+  videoAdapter?: VideoGenerationAdapter
   videoReferenceInput?: boolean
   audioAdapter?: AudioGenerationAdapter
 }
@@ -46,7 +44,7 @@ export interface GenerationModelOption {
 /** Only infer known output families. A vision or video-understanding model may be text-only. */
 export function inferMediaModel (model: string): GenerationCapabilities {
   const id = model.trim().toLowerCase().split('/').pop()!.replace(/[_. ]/g, '-')
-  if (/seedance|^ep-[a-z0-9_-]{4,128}$/.test(id) || isHappyWanModel(id) ||
+  if (/seedance|^ep-[a-z0-9_-]{4,128}$/.test(id) ||
       /^(?:sora|veo|kling|hunyuanvideo|cogvideo[x]?|(?:hunyuan|grok-imagine)-video)(?:-?\d|-|$)/.test(id) ||
       /(?:^|-)(?:t2v|i2v|r2v|v2v|text-to-video|image-to-video)(?:-|$)/.test(id)) {
     return { videoGeneration: true }
@@ -115,18 +113,6 @@ export function isArkVideoBaseUrl (baseUrl: string): boolean {
 export function resolveVideoGenerationAdapter (value: unknown, baseUrl?: string): VideoGenerationAdapter | undefined {
   if (value === 'ark' || value === 'new-api' || value === 'openai-compatible') return value
   return baseUrl && isArkVideoBaseUrl(baseUrl) ? 'ark' : undefined
-}
-
-export function isHappyWanModel (model: string): boolean {
-  return /^happywan(?:-prime)?$/i.test(model)
-}
-
-export function videoModelAdapter (adapter: VideoGenerationAdapter, baseUrl: string | undefined, model: string): VideoModelAdapter {
-  if (adapter === 'openai-compatible' && baseUrl && isHappyWanModel(model)) {
-    const url = generationApiBaseUrl(baseUrl)
-    if (url && /(?:^|\.)maaswan\.cn$/i.test(url.hostname)) return 'maaswan-happywan'
-  }
-  return adapter
 }
 
 export function normalizeAudioGenerationAdapter (value: unknown): AudioGenerationAdapter | undefined {
@@ -200,7 +186,7 @@ export function generationModels (providers: readonly GenerationProvider[], capa
       }
       if (capability === 'videoGeneration') {
         const videoAdapter = resolveModelVideoAdapter(provider, model)
-        option.videoAdapter = videoAdapter && videoModelAdapter(videoAdapter, provider.baseUrl, model)
+        option.videoAdapter = videoAdapter
         option.videoReferenceInput = (!videoAdapter || videoAdapter === 'ark') &&
           supportsVideoReferenceInput(model, provider.modelCapabilities?.[model])
       }

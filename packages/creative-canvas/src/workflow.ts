@@ -3,7 +3,7 @@ import type { CanvasEdge, CanvasKind, CanvasNode, CanvasProject } from './docume
 import type { AgentAction, AgentDraftAction } from './agent.js'
 import type { StudioModelOption } from './ui/image-studio-utils.js'
 import { MAX_STUDIO_INPUT_IMAGES } from './contracts/image-studio-types.js'
-import { OPENAI_VIDEO_DURATIONS, maxVideoReferenceImages, maxVideoReferenceVideos, videoModelIssue } from './contracts/creative-canvas-video.js'
+import { maxVideoReferenceImages, maxVideoReferenceVideos, videoModelIssue } from './contracts/creative-canvas-video.js'
 import type { CanvasVideoSettings } from './contracts/creative-canvas-video.js'
 import { readDirectorScene } from './director-scene.js'
 import type { DirectorFrame } from './director-scene.js'
@@ -125,11 +125,8 @@ export function canvasDraftStep (
   const video = node.kind === 'video' ? { ...canvasVideoSettings(project, node), ...canvasVideoInputs(project, node) } : undefined
   const options = modelsFor(node.kind, inputs.length > 0)
   const optionFor = (model: string, providerId?: string) => options.find(option => option.model === model && (!providerId || option.providerId === providerId))
-  const videoFor = (option?: StudioModelOption) => video && !node.video && option?.videoAdapter === 'openai-compatible'
-    ? { ...video, duration: OPENAI_VIDEO_DURATIONS[0] }
-    : video
   const modelIssue = (option: StudioModelOption) => {
-    const settings = videoFor(option)
+    const settings = video
     return settings && videoModelIssue(option.model, {
       ...settings,
       hasLastFrame: Boolean(settings.lastFrameId),
@@ -149,7 +146,7 @@ export function canvasDraftStep (
   if (node.kind === 'image' && inputs.length > MAX_STUDIO_INPUT_IMAGES) step.issue = 'inputs'
   if (video) {
     const modelForLimits = model?.model ?? node.model ?? ''
-    step.video = videoFor(model)
+    step.video = video
     if ((video.mode === 'frames' && (!video.sourceId || video.referenceIds.length > 0 || video.videoReferenceIds.length > 0)) ||
       (video.mode === 'references' && (video.sourceId || video.lastFrameId || !video.referenceIds.length || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || video.videoReferenceIds.length > 0)) ||
       (video.mode === 'video-references' && (video.sourceId || video.lastFrameId || video.referenceIds.length > maxVideoReferenceImages(modelForLimits) || !video.videoReferenceIds.length || video.videoReferenceIds.length > maxVideoReferenceVideos(modelForLimits))) ||

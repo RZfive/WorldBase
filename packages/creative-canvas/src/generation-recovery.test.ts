@@ -98,5 +98,6 @@ test('repair incompatible video settings before sending, with no changes to refe
   assert.equal(videoDraftRepair('seedance-1-0-pro-fast', { ...shot, hasLastFrame: true }), undefined)
   assert.equal(videoDraftRepair('seedance-2-0', { ...shot, mode: 'references', referenceImageCount: 30 }), undefined)
   assert.deepEqual(videoDraftRepair('seedance-2-0', { mode: 'text', duration: 24 }), { duration: 15 })
-  assert.deepEqual(videoDraftRepair('sora-2', { duration: 7, mode: 'text', videoAdapter: 'openai-compatible' }), { duration: 8 })
+  assert.equal(videoDraftRepair('sora-2', { duration: 7, mode: 'text', videoAdapter: 'openai-compatible' }), undefined)
+  assert.deepEqual(videoDraftRepair('sora-2', { duration: 35, mode: 'text', videoAdapter: 'openai-compatible' }), { duration: 30 })
 })

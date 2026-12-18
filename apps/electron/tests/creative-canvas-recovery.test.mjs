@@ -143,7 +143,7 @@ test('editing a failed guide step detaches it from an in-flight retry and any la
   canvas.applyGuide({
     title: 'Harbour', concept: 'Journey', edit: 'Cut on motion',
     shots: [{ title: 'Pier', duration: 7, image: draft, video: { ...draft, motion: 'Track' } }],
-  }, 'Sailing', { mode: 'text', count: 1, aspect: '16:9', fixedDurations: false, narration: false })
+  }, 'Sailing', { mode: 'text', count: 1, aspect: '16:9', narration: false })
   const step = canvas.activeProject.guide.steps[0]
   const { node, accepted } = failedVideo(canvas, canvas.activeProject.nodes.find(n => n.id === step.nodeId))
   assert.equal(node.id, step.nodeId)

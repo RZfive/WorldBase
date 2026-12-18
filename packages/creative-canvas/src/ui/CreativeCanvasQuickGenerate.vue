@@ -7,7 +7,7 @@ import { defaultStudioSpeechVoice, normalizeStudioSpeechVoice, STUDIO_SPEECH_TEX
 import type { StudioSpeechVoice } from '../contracts/creative-canvas-audio'
 import type { QuickMediaDraft, QuickMediaPreview, QuickMediaReference } from '../contracts/creative-canvas-quick-generate'
 import {
-  OPENAI_VIDEO_DURATIONS, VIDEO_MIN_DURATION, VIDEO_RATIOS, VIDEO_RESOLUTIONS,
+  VIDEO_MIN_DURATION, VIDEO_RATIOS, VIDEO_RESOLUTIONS,
   maxVideoDuration, maxVideoReferenceImages, normalizeVideoSettings, videoDraftRepair, videoModelIssue, videoModelsForInput,
 } from '../contracts/creative-canvas-video'
 import type { CanvasVideoSettings } from '../contracts/creative-canvas-video'
@@ -426,14 +426,10 @@ const voicePresets = computed(() => {
 const audioVoicePlaceholder = computed(() => audioAdapter.value === 'ark-agent-plan'
   ? say('输入当前模型已开通的 speaker ID', 'Enter a speaker ID enabled for this model')
   : say('输入当前模型支持的音色名称或 ID', 'Enter a voice name or ID supported by this model'))
-const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
-const usesHappyWanVideo = computed(() => videoAdapter.value === 'maaswan-happywan')
-const supportsMultipleVideoInputs = computed(() => !videoAdapter.value || videoAdapter.value === 'ark' || usesHappyWanVideo.value)
 const referenceLimit = computed(() => kind.value === 'image' ? MAX_STUDIO_INPUT_IMAGES : maxVideoReferenceImages(videoModel.value))
 const durationLimit = computed(() => maxVideoDuration(videoModel.value, videoAdapter.value))
 const supportsSeed = computed(() => !videoModelIssue(videoModel.value, { seed: 0, videoAdapter: videoAdapter.value }))
-const showNativeAudio = computed(() => usesHappyWanVideo.value ||
-  (supportsMultipleVideoInputs.value && /^(?:ep-)|seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(videoModel.value)))
+const showNativeAudio = computed(() => !videoModelIssue(videoModel.value, { generateAudio: false, videoAdapter: videoAdapter.value }))
 const videoSettings = computed(() => normalizeVideoSettings({
   ...video,
   seed: supportsSeed.value && video.seed !== '' ? video.seed : undefined,
@@ -446,12 +442,6 @@ const videoContract = computed(() => videoSettings.value && ({
 const videoCompatibility = computed(() => videoContract.value && videoModelIssue(videoModel.value, videoContract.value))
 const videoRepair = computed(() => videoContract.value && videoDraftRepair(videoModel.value, videoContract.value))
 
-watch(usesOpenAiVideo, (enabled) => {
-  if (!enabled) return
-  if (!OPENAI_VIDEO_DURATIONS.some(duration => duration === video.duration)) video.duration = OPENAI_VIDEO_DURATIONS[0]
-  if (video.ratio !== '16:9' && video.ratio !== '9:16') video.ratio = undefined
-  if (video.resolution !== '720p') video.resolution = undefined
-})
 const promptLimit = computed(() => kind.value === 'audio' ? STUDIO_SPEECH_TEXT_LIMIT : kind.value === 'video' ? VIDEO_PROMPT_LIMIT : 4000)
 const prompt = computed({ get: () => prompts[kind.value], set: value => { prompts[kind.value] = value } })
 const promptLabel = computed(() => kind.value === 'audio' ? say('朗读文本', 'Narration text') : say('提示词', 'Prompt'))
@@ -471,7 +461,7 @@ const disabledReason = computed(() => {
   }
   if (imageEditing.value && !orderedReferences.value.length) return say('请添加至少一张参考图。', 'Add at least one reference image.')
   if (kind.value !== 'video') return ''
-  if (!videoSettings.value) return say('请检查视频设置，随机种子须为有效整数或留空。', 'Check the video settings. Leave seed blank or enter a valid whole number.')
+  if (!videoSettings.value) return say(`请检查视频设置，时长为 ${VIDEO_MIN_DURATION} 至 ${durationLimit.value} 秒的整数，随机种子须为有效整数或留空。`, `Check the video settings. Use a whole-number duration from ${VIDEO_MIN_DURATION} to ${durationLimit.value} seconds and leave seed blank or enter a valid whole number.`)
   if (videoCompatibility.value) return say(`所选模型不支持当前参数。${videoCompatibility.value}`, videoCompatibility.value)
   if (usesFrames.value && !firstFrameId.value) return say('请从素材库选择首帧图。', 'Choose a first frame from the asset library.')
   if (video.mode === 'references' && !orderedReferences.value.length) return say('请添加至少一张参考图。', 'Add at least one reference image.')
@@ -663,14 +653,10 @@ function submit () {
               </label>
             </div>
             <div class="quick-field-pair">
-              <div class="quick-field">
+              <label class="quick-field">
                 <span>{{ say('时长（秒）', 'Duration (seconds)') }}</span>
-                <UiNativeSelect v-if="usesOpenAiVideo" as-child><select v-model="video.duration" :aria-label="say('视频时长', 'Video duration')">
-                  <option v-for="duration in OPENAI_VIDEO_DURATIONS" :key="duration" :value="duration">{{ duration }}s</option>
-                </select></UiNativeSelect>
-                <UiNumberStepper v-else v-model="video.duration" :min="VIDEO_MIN_DURATION" :max="durationLimit" :disabled="busy"
-                  :label="say('视频时长', 'Video duration')" :decrease-label="say('缩短时长', 'Shorten duration')" :increase-label="say('增加时长', 'Extend duration')" />
-              </div>
+                <UiInput as-child><input v-model.number="video.duration" type="number" step="1" :min="VIDEO_MIN_DURATION" :max="durationLimit" :disabled="busy" :aria-label="say('视频时长', 'Video duration')"></UiInput>
+              </label>
               <label v-if="supportsSeed" class="quick-field">
                 <span>{{ say('随机种子', 'Random seed') }}</span>
                 <UiInput as-child><input v-model.number="video.seed" type="number" step="1" min="-1" :max="MAX_SEED" :placeholder="say('模型默认', 'Model default')"></UiInput>

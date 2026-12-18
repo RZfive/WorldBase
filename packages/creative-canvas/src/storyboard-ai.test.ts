@@ -11,8 +11,8 @@ test('storyboard AI validates an entire plan, strips unrelated fields and uses c
     assert.match(instruction, /exactly 1 shot/)
     assert.equal(input, 'Summer')
     return '```json\n' + JSON.stringify({ shots: [{ ...shot, src: 'invalid' }] }) + '\n```'
-  }, 'Summer', true, { fixedDurations: true, refine: true })
-  assert.deepEqual(drafts, [{ ...shot, title: 'Crossing', duration: 4 }])
+  }, 'Summer', true, { refine: true })
+  assert.deepEqual(drafts, [{ ...shot, title: 'Crossing', duration: 5 }])
   for (const value of ['text', '{}', '{"shots":[]}', JSON.stringify({ shots: [shot, {}] }), JSON.stringify({ shots: [{ ...shot, duration: 999 }] })]) {
     await assert.rejects(planShots(async () => value, 'Summer', false), /Incomplete/)
   }

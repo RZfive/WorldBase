@@ -109,7 +109,7 @@ test('open shot drafts keep the prompt and follow mode and provider changes', as
 })
 
 test('media inference is consistent with persisted Studio capabilities and respects overrides', () => {
-  const models = ['vendor/gpt-image-1', 'gemini-2.5-flash-image', 'qwen-image-edit-2511', 'doubao-seedream-4-5', 'veo-3', 'happywan', 'sora-2', 'video-understanding', 'gpt-4o']
+  const models = ['vendor/gpt-image-1', 'gemini-2.5-flash-image', 'qwen-image-edit-2511', 'doubao-seedream-4-5', 'veo-3', 'sora-2', 'video-understanding', 'gpt-4o']
   const modelCapabilities = normalizeModelCapabilities({
     'sora-2': { videoGeneration: false, languageModel: true },
     'vendor/gpt-image-1': { imageGeneration: false, imageEditing: false },
@@ -117,6 +117,6 @@ test('media inference is consistent with persisted Studio capabilities and respe
   const source = { ...provider('test'), models, modelCapabilities }
   assert.equal(modelCapabilities['gemini-2.5-flash-image'].imageGeneration, true)
   assert.deepEqual(generationModels([source], 'imageEditing').map(option => option.model), [models[1], models[2], models[3]])
-  assert.deepEqual(generationModels([source], 'videoGeneration').map(option => option.model), ['veo-3', 'happywan'])
+  assert.deepEqual(generationModels([source], 'videoGeneration').map(option => option.model), ['veo-3'])
   assert.deepEqual(languageModels(source), [models[0], 'sora-2', 'video-understanding', 'gpt-4o'])
 })

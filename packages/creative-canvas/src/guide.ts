@@ -1,5 +1,5 @@
 import { createNode, type CanvasGuide, type CanvasNode, type CanvasProject, type GuideStep } from './document.ts'
-import { videoModelIssue, videoModelsForInput, OPENAI_VIDEO_DURATIONS } from './contracts/creative-canvas-video.ts'
+import { videoModelIssue, videoModelsForInput } from './contracts/creative-canvas-video.ts'
 import type { StudioModelOption } from './ui/image-studio-utils.ts'
 import type { GuideOptions, GuidePlan } from './guide-ai.ts'
 import { insertNode, link, DEFAULT_MIX } from './storyboard.ts'
@@ -10,10 +10,6 @@ export function setGuideModel (node: CanvasNode, model: StudioModelOption, aspec
   node.providerId = model.providerId
   if (!node.video) return
   const settings = node.video
-  if (model.videoAdapter === 'openai-compatible') {
-    settings.duration = OPENAI_VIDEO_DURATIONS.reduce((a, b) =>
-      Math.abs(settings.duration - a) <= Math.abs(settings.duration - b) ? a : b)
-  }
   const issue = (ratio: typeof settings.ratio) => videoModelIssue(model.model, { ...settings, ratio, videoAdapter: model.videoAdapter })
   settings.ratio = issue(aspect) && !issue('adaptive') ? 'adaptive' : aspect
 }

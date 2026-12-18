@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { generationModels } from './contracts/generation-models.ts'
 import {
   MAX_VIDEO_REFERENCE_IMAGES,
   MAX_VIDEO_REFERENCE_VIDEOS,
@@ -14,29 +13,6 @@ import {
 
 const seedance20 = 'doubao-seedance-2-0-260128'
 const seedance25 = 'doubao-seedance-2-5-260628'
-
-test('MaaSWan applies HappyWan settings per video model without changing the saved protocol', () => {
-  const provider = {
-    id: 'gateway', name: 'Gateway', baseUrl: 'https://www.maaswan.cn/v1/',
-    videoAdapter: 'openai-compatible' as const,
-    models: ['happywan', 'happywan-prime', 'other'],
-    modelCapabilities: {
-      happywan: { videoGeneration: true }, 'happywan-prime': { videoGeneration: true }, other: { videoGeneration: true }
-    }
-  }
-  const options = generationModels([provider], 'videoGeneration')
-  assert.deepEqual(options.map(o => o.videoAdapter), ['maaswan-happywan', 'maaswan-happywan', 'openai-compatible'])
-  assert.equal(provider.videoAdapter, 'openai-compatible')
-  const { model, videoAdapter } = options[0]
-  assert.equal(maxVideoDuration(model, videoAdapter), 30)
-  assert.equal(videoModelIssue(model, {
-    videoAdapter, mode: 'frames', duration: 5, ratio: '1:1', resolution: '1080p', hasLastFrame: true, generateAudio: false
-  }), undefined)
-  assert.match(videoModelIssue(model, { videoAdapter, mode: 'video-references' }) ?? '', /video references/)
-  assert.match(videoModelIssue(model, { videoAdapter, seed: 1 }) ?? '', /seed/)
-  assert.match(videoModelIssue(model, { videoAdapter, duration: -1 }) ?? '', /fixed duration/)
-  assert.equal(generationModels([{ ...provider, videoAdapter: 'new-api' }], 'videoGeneration')[0].videoAdapter, 'new-api')
-})
 
 test('video input limits are model-specific instead of fixed UI caps', () => {
   assert.equal(maxVideoReferenceImages(seedance20), 9)
@@ -74,6 +50,21 @@ test('video-reference task options validate model support, mode and compatible v
     mode: 'video-references', duration: -1, referenceTaskType: 'edit', ratio: 'adaptive',
     supportsVideoReferenceInput: true
   }) ?? '', /requires at least one reference video/)
+})
+
+test('OpenAI-compatible and New API models accept every render parameter and custom durations', () => {
+  for (const videoAdapter of ['openai-compatible', 'new-api'] as const) {
+    const model = videoAdapter === 'openai-compatible' ? 'sora-2' : 'text-i2v'
+    assert.equal(maxVideoDuration(model, videoAdapter), 30)
+    for (const ratio of ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'] as const) {
+      for (const resolution of ['480p', '720p', '1080p'] as const) {
+        assert.equal(videoModelIssue(model, { videoAdapter, mode: 'frames', duration: 7, ratio, resolution, seed: 42, generateAudio: false }), undefined)
+      }
+    }
+    assert.match(videoModelIssue(model, { videoAdapter, duration: 31 }) ?? '', /up to 30 seconds/)
+    assert.match(videoModelIssue(model, { videoAdapter, duration: -1 }) ?? '', /fixed duration/)
+    assert.match(videoModelIssue(model, { videoAdapter, mode: 'frames', hasLastFrame: true }) ?? '', /single first-frame image/)
+  }
 })
 
 test('video settings retain automatic duration and typed reference-task selection', () => {

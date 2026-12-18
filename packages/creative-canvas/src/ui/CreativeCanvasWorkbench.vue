@@ -344,7 +344,7 @@ const quickPreviewAssets = computed<QuickMediaPreview[]>(() => {
 })
 const enabledProviders = computed(() => enabledGenerationProviders(props.providers))
 const videoOptions = computed(() => generationModels(enabledProviders.value, 'videoGeneration'))
-const defaultShotDuration = computed(() => videoOptions.value[0]?.videoAdapter === 'openai-compatible' ? 4 : 5)
+const defaultShotDuration = computed(() => 5)
 const videoSources = computed(() => canvasNodes.value.filter(node => node.kind === 'image'))
 const videoMotionReferences = computed(() => videoForm.value ? motionReferencesFor(videoForm.value.nodeId) : [])
 const videoReferenceVideos = computed(() => videoForm.value ? referenceVideoNodesFor(videoForm.value.nodeId) : [])
@@ -3131,7 +3131,7 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
       @mix="updateStoryboardNode(storyboardNode.id, { mix: $event })" @exporting="exporting = $event" @render="saveRoughCut" />
     <CreativeCanvasStoryboard v-else-if="storyboardNode" :key="storyboardNode.id" :sequence="storyboardNode" :items="storyboardItems" :connected-images="connectedImages"
       :script-draft="scriptDrafts.get(activeId + '/' + storyboardNode.id)" @script="scriptDrafts.set(activeId + '/' + storyboardNode.id, $event)"
-      :nodes="canvasNodes" :ask-a-i="askAI" :fixed-durations="videoOptions[0]?.videoAdapter === 'openai-compatible'" :language-model="languageModel?.label" :image-models="imageGenerationModels" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
+      :nodes="canvasNodes" :ask-a-i="askAI" :language-model="languageModel?.label" :image-models="imageGenerationModels" :shot-id="shotId" :can-undo="!!activeHistory?.undo.length" :can-redo="!!activeHistory?.redo.length"
       :workflow="activeWorkflow" :steps="batchSteps" :settings-open="!!videoForm" :busy="busy" :suspended="!!director"
       @sequence="showStoryboard(storyboardMode, $event)" @new-sequence="newSequence()" @copy-sequence="duplicateNode(storyboardNode.id)" @select="selectShot" @focus="backToCanvas"
       @add="addStoryboardClips" @create="createStoryboardClips" @move="editStoryboardClip" @remove="editStoryboardClip"

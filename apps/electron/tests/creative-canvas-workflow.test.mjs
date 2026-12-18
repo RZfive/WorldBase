@@ -94,7 +94,7 @@ test('auto model selection skips an incompatible version and review follows reor
   assert.deepEqual(orderStoryboardSteps(project, drafts).map(step => step.nodeId), [second.id, initial.id])
 })
 
-test('video workflow chooses a supported default duration for OpenAI-compatible providers', () => {
+test('video workflow accepts custom durations for OpenAI-compatible providers', () => {
   const project = createProject('Video workflow')
   const shot = createNode('video', 'Shot', { x: 0, y: 0 }, { prompt: 'Slow tracking shot' })
   project.nodes.push(shot)
@@ -103,12 +103,12 @@ test('video workflow chooses a supported default duration for OpenAI-compatible 
   const draft = canvasDraftStep(project, shot, models)
   assert.equal(draft.issue, undefined)
   assert.equal(draft.model, 'gateway::sora-2')
-  assert.equal(draft.video.duration, 4)
+  assert.equal(draft.video.duration, 5)
 
-  shot.video = { mode: 'text', duration: 5 }
+  shot.video = { mode: 'text', duration: 7, ratio: '21:9', resolution: '480p', seed: 3 }
   shot.model = 'sora-2'
   shot.providerId = 'gateway'
-  assert.equal(canvasDraftStep(project, shot, models).issue, 'model')
+  assert.equal(canvasDraftStep(project, shot, models).issue, undefined)
 })
 
 test('motion references stay ordered and do not become remote video generation inputs', () => {

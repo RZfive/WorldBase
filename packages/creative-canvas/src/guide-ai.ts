@@ -1,6 +1,6 @@
 import { sanitizeCanvasText } from './agent.ts'
 import { STUDIO_SPEECH_TEXT_LIMIT } from './contracts/creative-canvas-audio.ts'
-import { OPENAI_VIDEO_DURATIONS, VIDEO_MIN_DURATION } from './contracts/creative-canvas-video.ts'
+import { VIDEO_MIN_DURATION } from './contracts/creative-canvas-video.ts'
 import type { AskCanvasAI } from './storyboard-ai.ts'
 import { MAX_STILL_SECONDS } from './timeline.ts'
 
@@ -29,7 +29,6 @@ export interface GuideOptions {
   aspect: '16:9' | '9:16'
   count: number
   narration: boolean
-  fixedDurations: boolean
   mode: 'frames' | 'text' | 'stills'
   context?: string
 }
@@ -104,7 +103,7 @@ function videoDraft (value: unknown, invalid: Error) {
 }
 
 export async function planGuide (ask: AskCanvasAI, brief: string, zh: boolean, options: GuideOptions): Promise<GuidePlan> {
-  const { aspect, count, narration, fixedDurations, mode, context } = options
+  const { aspect, count, narration, mode, context } = options
   const request = clean(brief)
   if (!request) throw new Error(zh ? '请先描述想做的短片。' : 'Describe the film you want to make.')
   if (!Number.isInteger(count) || count < 1 || count > 8) throw new Error(zh ? '请选择 1 到 8 个镜头。' : 'Choose 1 to 8 shots.')
@@ -112,7 +111,6 @@ export async function planGuide (ask: AskCanvasAI, brief: string, zh: boolean, o
   const videos = mode !== 'stills'
   const min = videos ? VIDEO_MIN_DURATION : 1
   const max = videos ? 12 : MAX_STILL_SECONDS
-  const fixed = videos && fixedDurations
   const example = {
     title: 'film title', concept: 'creative direction', edit: 'editing instructions',
     shots: [{ title: 'shot title', duration: 4, ...(images && { image: schema }), ...(videos && { video: videoSchema }) }],
@@ -124,7 +122,7 @@ export async function planGuide (ask: AskCanvasAI, brief: string, zh: boolean, o
     `Design exactly ${count} ordered shot(s) in ${aspect}. Each shot must advance the idea. Honor the requested runtime and story beats where possible.`,
     'In concept, explain the visual motif and emotional arc in 1–2 sentences (max 800 characters). Keep titles under 120 characters.',
     'Make each visual prompt self-contained, under 1650 characters. Repeat identifying details across shots. Match screen direction, lighting and eyelines across cuts.',
-    fixed ? `Duration in seconds must be one of ${OPENAI_VIDEO_DURATIONS.join(', ')}.` : `Use whole seconds from ${min} to ${max} for each duration.`,
+    `Use whole seconds from ${min} to ${max} for each duration.`,
     ...(images ? [direction.image] : []),
     ...(videos ? [direction.video] : []),
     mode === 'frames' ? 'Each video starts from the exact image in its own shot. Compose that opening frame with room for the action.'
@@ -140,7 +138,7 @@ export async function planGuide (ask: AskCanvasAI, brief: string, zh: boolean, o
     const empty = { prompt: '', why: '', check: '' }
     return {
       title: field(title, 120, invalid),
-      duration: fixed ? OPENAI_VIDEO_DURATIONS.reduce((a, b) => Math.abs(duration - a) < Math.abs(duration - b) ? a : b) : duration,
+      duration,
       image: images ? draft(image, invalid) : empty,
       video: videos ? videoDraft(video, invalid) : { ...empty, motion: '' },
     }

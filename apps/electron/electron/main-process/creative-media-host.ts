@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AIProvidersConfig } from '../../src/main/settings/settings-store.js'
 import { STUDIO_SPEECH_TEXT_LIMIT, STUDIO_SPEECH_VOICES } from '../../src/shared/creative-canvas-audio.js'
 import type { CreativeCanvasAudioAsset, CreativeCanvasAudioRequest } from '../../src/shared/creative-canvas-audio.js'
-import { MAX_VIDEO_REFERENCE_IMAGES, OPENAI_VIDEO_DURATIONS, QUICK_MEDIA_PROJECT_ID, normalizeVideoSettings, videoModelIssue } from '../../src/shared/creative-canvas-video.js'
+import { MAX_VIDEO_REFERENCE_IMAGES, QUICK_MEDIA_PROJECT_ID, normalizeVideoSettings, videoModelIssue } from '../../src/shared/creative-canvas-video.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../../src/shared/creative-canvas-video.js'
 import { enabledGenerationProviders, generationModels } from '../../src/shared/generation-models.js'
 
@@ -76,10 +76,8 @@ export async function generateCreativeMediaFromHarness (payload: Record<string, 
     ratio: payload.ratio, resolution: payload.resolution, seed: payload.seed, generateAudio: payload.generateAudio,
   })
   if (!settings) throw new Error('Invalid video generation options.')
-  const durationFor = (option: typeof models[number]) =>
-    payload.duration === undefined && option.videoAdapter === 'openai-compatible' ? OPENAI_VIDEO_DURATIONS[0] : settings.duration
   const modelIssue = (option: typeof models[number]) => videoModelIssue(option.model, {
-    ...settings, duration: durationFor(option), hasLastFrame: Boolean(last), referenceImageCount: references.length,
+    ...settings, hasLastFrame: Boolean(last), referenceImageCount: references.length,
     videoAdapter: option.videoAdapter
   })
   const selected = models.find(option => !modelIssue(option))
@@ -100,7 +98,7 @@ export async function generateCreativeMediaFromHarness (payload: Record<string, 
     id, projectId: QUICK_MEDIA_PROJECT_ID, nodeId: id, providerId: selected.providerId, model: selected.model, prompt, title: title || undefined,
     sourceDataUrl: first ? inputs.get(first) : undefined, lastFrameDataUrl: last ? inputs.get(last) : undefined,
     referenceImageDataUrls: references.length ? references.map(imageId => inputs.get(imageId)!) : undefined,
-    duration: durationFor(selected), ratio: settings.ratio, resolution: settings.resolution, seed: settings.seed, generateAudio: settings.generateAudio,
+    duration: settings.duration, ratio: settings.ratio, resolution: settings.resolution, seed: settings.seed, generateAudio: settings.generateAudio,
   })
   return { kind, status: job.status, jobId: job.id, ...(job.error ? { error: job.error } : {}) }
 }

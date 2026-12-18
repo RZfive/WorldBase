@@ -24,7 +24,7 @@ function film (mode: GuideOptions['mode'] = 'frames', narration = false) {
   const guide = addGuide(project, {
     title: 'Departure', concept: 'From land to sea', edit: 'Cut on movement', shots,
     ...(narration && { narration: { prompt: 'We sail.', why: 'Set the tone', check: 'Allow a pause' } }),
-  }, 'A crossing', { mode, narration, count: 3, aspect: '9:16', fixedDurations: false }, false, models)
+  }, 'A crossing', { mode, narration, count: 3, aspect: '9:16' }, false, models)
   const node = (id: string) => project.nodes.find(n => n.id === id)!
   return { project, old, guide, node, media: guide.steps.map(step => node(step.nodeId)) }
 }
@@ -45,7 +45,7 @@ test('each frame drives its own video and the ordered storyboard uses a compatib
     assert.deepEqual([clip.providerId, clip.video?.mode, clip.video?.ratio], ['ark', 'frames', 'adaptive'])
   }
   setGuideModel(media[1], models[2], guide.aspect)
-  assert.deepEqual([media[1].providerId, media[1].video?.duration, media[1].video?.ratio], ['fixed', 4, '9:16'])
+  assert.deepEqual([media[1].providerId, media[1].video?.duration, media[1].video?.ratio], ['fixed', 5, '9:16'])
 })
 
 test('text-to-video has no frame dependency and stills hold for the planned seconds', () => {

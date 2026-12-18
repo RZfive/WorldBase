@@ -15,7 +15,6 @@ const props = defineProps<{
   notes: CanvasNode[]
   askAI: AskCanvasAI
   languageModel?: string
-  fixedDurations: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [text: string]
@@ -40,7 +39,7 @@ function showSample (starter: StudioStarter) {
   sample.value = true
   preview.value = starter.shots.map(shot => ({
     title: shot.title, prompt: shot.action, motion: shot.motion,
-    duration: props.fixedDurations ? 4 : shot.seconds,
+    duration: shot.seconds,
   }))
 }
 async function plan () {
@@ -50,7 +49,7 @@ async function plan () {
   error.value = ''
   sample.value = false
   try {
-    preview.value = await planShots(props.askAI, props.modelValue.trim(), zh.value, { count: count.value, fixedDurations: props.fixedDurations })
+    preview.value = await planShots(props.askAI, props.modelValue.trim(), zh.value, { count: count.value })
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : String(reason)
   } finally {

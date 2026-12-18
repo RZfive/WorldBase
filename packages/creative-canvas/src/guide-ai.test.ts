@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { planGuide, refineGuideNode, reviewGuideFrame } from './guide-ai.ts'
 import type { GuideOptions, GuideRefinement } from './guide-ai.ts'
 
-const options: GuideOptions = { aspect: '9:16', count: 1, mode: 'frames', fixedDurations: false, narration: false }
+const options: GuideOptions = { aspect: '9:16', count: 1, mode: 'frames', narration: false }
 const image = { prompt: 'Blue train at frame left', why: 'Leave space for movement.', check: 'Keep the right side empty.' }
 const video = { prompt: 'Train enters a tunnel', why: 'Use shadow for a transition.', check: 'End on black.', motion: 'Track right' }
 const narration = { prompt: 'A journey begins.', why: 'Introduce the train.', check: 'End before the tunnel.' }
@@ -21,14 +21,14 @@ test('a guided film has a separate design and review tip for each frame, video a
     assert.match(instruction, /exactly 2 ordered shot/)
     assert.match(instruction, /9:16/)
     assert.match(instruction, /Simplified Chinese/)
-    assert.match(instruction, /4, 8, 12/)
+    assert.match(instruction, /Use whole seconds from 4 to 12/)
     assert.ok(instruction.length <= 8000)
     assert.deepEqual(JSON.parse(input), { brief, context: 'Blue train … … …' })
     assert.doesNotMatch(instruction, /Blue train/)
     return '```json\n' + JSON.stringify(reply) + '\n```'
-  }, brief, true, { ...options, count: 2, fixedDurations: true, narration: true,
+  }, brief, true, { ...options, count: 2, narration: true,
     context: 'Blue train /Users/private/test.mov studio-img://private/123/full https://private.example.org' })
-  assert.deepEqual(result, { ...plan, narration, shots: [{ ...shot, duration: 4 }, { ...shot, title: 'Tunnel', duration: 8 }] })
+  assert.deepEqual(result, { ...plan, narration, shots: [{ ...shot, duration: 5 }, { ...shot, title: 'Tunnel', duration: 9 }] })
 })
 
 test('text-to-video and stills plans omit unused nodes and ignore unsolicited narration', async () => {
@@ -43,7 +43,7 @@ test('text-to-video and stills plans omit unused nodes and ignore unsolicited na
     assert.match(instruction, /still images only/)
     assert.doesNotMatch(instruction, /"video"|"motion"/)
     return JSON.stringify({ ...plan, shots: [{ ...shot, duration: 2, video: undefined }] })
-  }, brief, false, { ...options, mode: 'stills', fixedDurations: true })
+  }, brief, false, { ...options, mode: 'stills' })
   assert.deepEqual(stills, { ...plan, shots: [{ ...shot, duration: 2, video: { ...empty, motion: '' } }] })
 })
 

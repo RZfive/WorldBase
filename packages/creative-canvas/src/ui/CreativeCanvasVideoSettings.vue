@@ -2,7 +2,7 @@
 import { computed, inject, reactive, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  OPENAI_VIDEO_DURATIONS, VIDEO_INPUT_MODES,
+  VIDEO_INPUT_MODES,
   VIDEO_MIN_DURATION,
   VIDEO_RATIOS,
   VIDEO_RESOLUTIONS,
@@ -127,10 +127,8 @@ watch(compatibleModels, options => {
 }, { immediate: true })
 const selectedModel = computed(() => compatibleModels.value.find(option => option.value === draft.model))
 const videoAdapter = computed(() => selectedModel.value?.videoAdapter)
-const usesOpenAiVideo = computed(() => videoAdapter.value === 'openai-compatible')
 const usesArkVideo = computed(() => !videoAdapter.value || videoAdapter.value === 'ark')
-const usesHappyWanVideo = computed(() => videoAdapter.value === 'maaswan-happywan')
-const supportsSeed = computed(() => !usesOpenAiVideo.value && !usesHappyWanVideo.value)
+const supportsSeed = computed(() => !videoModelIssue(selectedModel.value?.model ?? '', { seed: 0, videoAdapter: videoAdapter.value }))
 const imageReferenceLimit = computed(() => maxVideoReferenceImages(selectedModel.value?.model ?? ''))
 const videoReferenceLimit = computed(() => maxVideoReferenceVideos(selectedModel.value?.model ?? ''))
 const durationLimit = computed(() => maxVideoDuration(selectedModel.value?.model ?? '', videoAdapter.value))
@@ -143,8 +141,6 @@ const referenceTaskType = computed({
     if (value === 'edit' || value === 'extend') draft.settings.ratio = 'adaptive'
   }
 })
-const durationChoices = computed(() => usesOpenAiVideo.value ? OPENAI_VIDEO_DURATIONS :
-  Array.from({ length: durationLimit.value - VIDEO_MIN_DURATION + 1 }, (_, index) => index + VIDEO_MIN_DURATION))
 const referenceToAdd = ref('')
 const unusedImages = computed(() => images.value.filter(node => !draft.referenceIds.includes(node.id)))
 const canPickReference = computed(() => draft.referenceIds.length < imageReferenceLimit.value && unusedImages.value.length > 0)
@@ -154,20 +150,13 @@ const compatibleVideoReferences = computed(() => (props.referenceVideos ?? []).f
 const availableVideoReferences = computed(() => compatibleVideoReferences.value.filter(item => !draft.videoReferenceIds.includes(item.id)))
 const canAddVideoReference = computed(() => Boolean(selectedModel.value?.videoReferenceInput && availableVideoReferences.value.some(item => item.id === videoReferenceToAdd.value) && draft.videoReferenceIds.length < videoReferenceLimit.value))
 const modelIsEndpoint = computed(() => /^ep-/i.test(selectedModel.value?.model ?? ''))
-const showNativeAudio = computed(() => usesHappyWanVideo.value ||
-  (usesArkVideo.value && (modelIsEndpoint.value || /seedance[-_. ](?:1[-_.]5|2)(?:[-_. ]|$)/i.test(selectedModel.value?.model ?? ''))))
-
-watch(usesOpenAiVideo, (enabled) => {
-  if (!enabled) return
-  if (!OPENAI_VIDEO_DURATIONS.some(duration => duration === draft.settings.duration)) draft.settings.duration = OPENAI_VIDEO_DURATIONS[0]
-  if (draft.settings.ratio !== '16:9' && draft.settings.ratio !== '9:16') draft.settings.ratio = undefined
-  if (draft.settings.resolution !== '720p') draft.settings.resolution = undefined
-}, { immediate: true })
+const showNativeAudio = computed(() => !videoModelIssue(selectedModel.value?.model ?? '', { generateAudio: false, videoAdapter: videoAdapter.value }))
 
 const validDuration = computed(() => {
   const duration = draft.settings.duration
-  if (duration === -1) return supportsOmniTaskType.value
-  return duration !== '' && durationChoices.value.some(choice => choice === duration)
+  if (duration === -1) return supportsOmniTaskType.value && draft.settings.mode === 'video-references'
+  return typeof duration === 'number' && Number.isInteger(duration) &&
+    duration >= VIDEO_MIN_DURATION && duration <= durationLimit.value
 })
 const validSeed = computed(() => {
   const seed = draft.settings.seed
@@ -175,7 +164,7 @@ const validSeed = computed(() => {
 })
 const ratioOptions = computed(() => supportsOmniTaskType.value && ['edit', 'extend'].includes(referenceTaskType.value)
   ? VIDEO_RATIOS.filter(ratio => ratio === 'adaptive')
-  : VIDEO_RATIOS.filter(ratio => !usesOpenAiVideo.value || ratio === '16:9' || ratio === '9:16'))
+  : VIDEO_RATIOS)
 const settings = computed(() => normalizeVideoSettings({
   ...draft.settings,
   referenceTaskType: draft.settings.mode === 'video-references' && supportsOmniTaskType.value ? referenceTaskType.value : undefined,
@@ -185,8 +174,7 @@ const settings = computed(() => normalizeVideoSettings({
 
 const settingsIssue = computed(() => {
   if (!validDuration.value) {
-    return usesOpenAiVideo.value ? say('请选择 4、8 或 12 秒。', 'Choose 4, 8 or 12 seconds.')
-      : say(`请选择 ${VIDEO_MIN_DURATION} 至 ${durationLimit.value} 秒的时长。`, `Choose a duration from ${VIDEO_MIN_DURATION} to ${durationLimit.value} seconds.`)
+    return say(`请选择 ${VIDEO_MIN_DURATION} 至 ${durationLimit.value} 秒的时长。`, `Choose a duration from ${VIDEO_MIN_DURATION} to ${durationLimit.value} seconds.`)
   }
   if (!validSeed.value) return say(`种子须为空或为 −1 至 ${MAX_SEED} 之间的整数。`, `Leave the seed blank or enter a whole number from −1 to ${MAX_SEED}.`)
   if ((draft.settings.mode === 'references' || draft.settings.mode === 'video-references') && draft.referenceIds.length > imageReferenceLimit.value) {
@@ -421,15 +409,15 @@ function emitForm (event: 'save' | 'submit') {
           <span>{{ say('分辨率', 'Resolution') }}</span>
           <UiNativeSelect as-child><select v-model="draft.settings.resolution">
             <option :value="undefined">{{ say('模型默认', 'Model default') }}</option>
-            <option v-for="resolution in VIDEO_RESOLUTIONS" :key="resolution" :value="resolution" :disabled="usesOpenAiVideo && resolution !== '720p'">{{ resolution }}</option>
+            <option v-for="resolution in VIDEO_RESOLUTIONS" :key="resolution" :value="resolution" :disabled="!!videoModelIssue(selectedModel?.model ?? '', { resolution, videoAdapter })">{{ resolution }}</option>
           </select></UiNativeSelect>
         </label>
         <label class="field">
           <span>{{ say('时长（秒）', 'Duration (s)') }}</span>
-          <UiNativeSelect as-child><select v-model.number="draft.settings.duration" :aria-invalid="!validDuration">
-            <option v-if="draft.settings.mode === 'video-references' && supportsOmniTaskType" :value="-1">{{ say('自动匹配参考', 'Auto / match reference') }}</option>
-            <option v-for="duration in durationChoices" :key="duration" :value="duration">{{ duration }}s</option>
-          </select></UiNativeSelect>
+          <UiInput as-child><input v-model.number="draft.settings.duration" type="number" step="1"
+            :min="draft.settings.mode === 'video-references' && supportsOmniTaskType ? -1 : VIDEO_MIN_DURATION" :max="durationLimit"
+            :aria-invalid="!validDuration" :aria-label="say('时长（秒）', 'Duration (s)')"></UiInput>
+          <span v-if="draft.settings.mode === 'video-references' && supportsOmniTaskType" class="field-hint">{{ say('填 -1 自动匹配参考时长。', 'Use -1 to match the reference duration.') }}</span>
         </label>
         <label v-if="draft.settings.mode === 'video-references' && supportsOmniTaskType" class="field">
           <span>{{ say('参考视频任务', 'Reference-video task') }}</span>

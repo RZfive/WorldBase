@@ -20,7 +20,6 @@ const props = defineProps<{
   nodes: CanvasNode[]
   askAI: AskCanvasAI
   languageModel?: string
-  fixedDurations: boolean
   imageModels: StudioModelOption[]
   shotId: string
   canUndo: boolean
@@ -104,7 +103,7 @@ async function refine () {
   refining.value = true
   refineError.value = ''
   try {
-    const [draft] = await planShots(props.askAI, input, locale.value.startsWith('zh'), { fixedDurations: props.fixedDurations, refine: true })
+    const [draft] = await planShots(props.askAI, input, locale.value.startsWith('zh'), { refine: true })
     if (revision === token) suggestion.value = draft
   } catch (reason) {
     if (revision === token) refineError.value = reason instanceof Error ? reason.message : String(reason)
@@ -347,7 +346,7 @@ watch(() => props.suspended, value => {
       <div v-else-if="panel || !items.length" class="setup">
         <div class="setup-inner">
           <StoryboardComposer v-if="!panel || panel === 'script'" v-model="script" :notes="notes" :ask-a-i="askAI"
-            :language-model="languageModel" :fixed-durations="fixedDurations" @add="batchCreate" @assets="switchPanel('assets')" @import="emit('import')" />
+            :language-model="languageModel" @add="batchCreate" @assets="switchPanel('assets')" @import="emit('import')" />
           <div v-else class="row">
             <component :is="panel === 'assets' ? Layers : panel === 'generate' ? Video : ImagePlus" class="setup-icon" :size="20" />
             <h2>{{ panel === 'assets' ? say('从画布添加', 'From canvas') : panel === 'generate' ? say('确认视频生成', 'Review videos') : say('生成分镜首帧', 'Generate opening images') }}</h2>

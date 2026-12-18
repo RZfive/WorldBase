@@ -419,9 +419,9 @@ test('model rows save independent overrides and can return to the provider defau
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const view = rendererFixture(t)
   const provider = {
-    id: 'gateway', name: 'Gateway', baseUrl: 'https://api.maaswan.cn/v1', apiKey: '', activeModel: '',
-    models: ['happywan', 'WD-dance-2.5', 'tts-1', 'tts-1-hd'], videoAdapter: 'openai-compatible', audioAdapter: 'openai-speech',
-    modelCapabilities: { 'WD-dance-2.5': { videoGeneration: true } }
+    id: 'gateway', name: 'Gateway', baseUrl: 'https://api.example.test/v1', apiKey: '', activeModel: '',
+    models: ['sora-2', 'sora-2-pro', 'tts-1', 'tts-1-hd'], videoAdapter: 'openai-compatible', audioAdapter: 'openai-speech',
+    modelCapabilities: { 'sora-2-pro': { videoGeneration: true } }
   }
   let config = { providers: [provider], activeProviderId: '', enabledProviderIds: ['gateway'] }
   view.window.electronAPI = {
@@ -433,18 +433,18 @@ test('model rows save independent overrides and can return to the provider defau
   const { state } = view.mount(ProviderPanel, {}, [i18n()])
   await flush()
   state.startEdit()
-  state.setModelMediaAdapter('WD-dance-2.5', 'video', 'new-api')
+  state.setModelMediaAdapter('sora-2', 'video', 'new-api')
   state.setModelMediaAdapter('tts-1', 'audio', 'new-api')
   await state.saveEdit()
   await state.loadSettings()
-  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['maaswan-happywan', 'new-api'])
+  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['new-api', 'openai-compatible'])
   assert.deepEqual(generationModels(config.providers, 'audioGeneration').map(row => row.audioAdapter), ['new-api', 'openai-speech'])
   state.startEdit()
-  assert.equal(state.modelRows.find(row => Object.is(row.model, 'WD-dance-2.5')).videoOverride, 'new-api')
-  state.setModelMediaAdapter('WD-dance-2.5', 'video', '')
+  assert.equal(state.modelRows.find(row => Object.is(row.model, 'sora-2')).videoOverride, 'new-api')
+  state.setModelMediaAdapter('sora-2', 'video', '')
   state.setModelMediaAdapter('tts-1', 'audio', '')
   await state.saveEdit()
-  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['maaswan-happywan', 'openai-compatible'])
+  assert.deepEqual(generationModels(config.providers, 'videoGeneration').map(row => row.videoAdapter), ['openai-compatible', 'openai-compatible'])
   assert.deepEqual(generationModels(config.providers, 'audioGeneration').map(row => row.audioAdapter), ['openai-speech', 'openai-speech'])
 })
 

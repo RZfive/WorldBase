@@ -19,8 +19,8 @@ import {
   type ProviderTemplateLinks
 } from '../../../shared/provider-templates'
 import { REASONING_EFFORT_ORDER as REASONING_CANONICAL_LEVELS, isPersistentReasoningModel, supportsPersistentReasoning } from '../../../shared/reasoning-effort'
-import { GENERATION_CAPABILITIES, hasGenerationCapability, inferMediaModel, isGenerationModel, isLanguageModel, languageModels, normalizeAudioGenerationAdapter, resolveAudioGenerationAdapter, resolveModelAudioAdapter, resolveModelVideoAdapter, resolveVideoGenerationAdapter, supportsGeneration, supportsVideoReferenceInput, videoModelAdapter } from '../../../shared/generation-models'
-import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter, VideoModelAdapter } from '../../../shared/generation-models'
+import { GENERATION_CAPABILITIES, hasGenerationCapability, inferMediaModel, isGenerationModel, isLanguageModel, languageModels, normalizeAudioGenerationAdapter, resolveAudioGenerationAdapter, resolveModelAudioAdapter, resolveModelVideoAdapter, resolveVideoGenerationAdapter, supportsGeneration, supportsVideoReferenceInput } from '../../../shared/generation-models'
+import type { AudioGenerationAdapter, GenerationCapabilities, GenerationCapability, VideoGenerationAdapter } from '../../../shared/generation-models'
 import MultiSelectDropdown from './MultiSelectDropdown.vue'
 import EffortLevelSelect from './EffortLevelSelect.vue'
 import { classificationInput, classificationInstruction, inspectProviderModels, parseClassification } from './provider-model-review'
@@ -180,7 +180,7 @@ const modelRows = computed(() => {
       embedding && mediaLabel('向量参数', 'Embedding parameters'),
       embedding && editing.value && t('settings.provider.embeddingTestButton')
     ].filter(Boolean).join(' · ')
-    const inheritedVideo = videoDefault && videoModelAdapter(videoDefault, provider.baseUrl, model)
+    const inheritedVideo = videoDefault
     return {
       model, usages, embedding, hasPricing, detailsHint,
       videoReferenceInput: usages.includes('videoGeneration') && resolveModelVideoAdapter(provider, model) === 'ark' ? supportsVideoReferenceInput(model, capabilities) : undefined,
@@ -560,8 +560,8 @@ const audioAdapterLabels = computed<Record<AudioGenerationAdapter, string>>(() =
   'ark-agent-plan': mediaLabel('火山方舟 Agent Plan TTS', 'Volcengine Ark Agent Plan TTS')
 }))
 
-const videoModelAdapterLabel = (adapter: VideoModelAdapter | undefined) =>
-  adapter === 'maaswan-happywan' ? 'MaaSWan HappyWan' : adapter ? videoAdapterLabels.value[adapter] : mediaLabel('未选择', 'Unset')
+const videoAdapterLabel = (adapter: VideoGenerationAdapter | undefined) =>
+  adapter ? videoAdapterLabels.value[adapter] : mediaLabel('未选择', 'Unset')
 const overviewModels = computed(() => {
   const provider = selectedProvider.value
   if (!provider || editing.value) return []
@@ -573,7 +573,7 @@ const overviewModels = computed(() => {
     if (videoReferenceInput) tags.push(videoReferenceInputLabel.value)
     if (usages.includes('videoGeneration')) {
       const adapter = resolveModelVideoAdapter(provider, model)
-      tags.push(`${videoAccessLabel.value}：${videoModelAdapterLabel(adapter && videoModelAdapter(adapter, provider.baseUrl, model))}`)
+      tags.push(`${videoAccessLabel.value}：${videoAdapterLabel(adapter)}`)
     }
     if (usages.includes('audioGeneration')) {
       const adapter = resolveModelAudioAdapter(provider, model)
@@ -2309,7 +2309,7 @@ function formatContextWindow (value: number): string {
                       <span>{{ videoAccessLabel }}</span>
                       <UiNativeSelect as-child><select class="pp-select" data-media-adapter="video" :aria-label="`${model} · ${videoAccessLabel}`" :value="videoOverride ?? ''" :disabled="saving"
                         @change="setModelMediaAdapter(model, 'video', ($event.target as HTMLSelectElement).value)">
-                        <option value="">{{ mediaLabel('继承供应商默认', 'Inherit provider default') }} · {{ videoModelAdapterLabel(inheritedVideo) }}</option>
+                        <option value="">{{ mediaLabel('继承供应商默认', 'Inherit provider default') }} · {{ videoAdapterLabel(inheritedVideo) }}</option>
                         <option v-for="(label, adapter) in videoAdapterLabels" :key="adapter" :value="adapter">{{ label }}</option>
                       </select></UiNativeSelect>
                       <p v-if="videoAdapterIssue" class="pp-hint">{{ mediaLabel('接入方式与供应商 API 地址不匹配。', 'This method does not match the provider API URL.') }}</p>

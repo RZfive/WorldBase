@@ -1,4 +1,4 @@
-import { isHappyWanModel, type GenerationModelOption, type VideoModelAdapter } from './generation-models.ts'
+import type { GenerationModelOption, VideoGenerationAdapter } from './generation-models.ts'
 
 export const CREATIVE_CANVAS_VIDEO_SCHEME = 'creative-video'
 export const QUICK_MEDIA_PROJECT_ID = 'quick'
@@ -18,7 +18,6 @@ export const MAX_VIDEO_REFERENCE_IMAGES = 30
 export const MAX_VIDEO_REFERENCE_VIDEOS = 10
 export const VIDEO_MIN_DURATION = 4
 export const VIDEO_MAX_DURATION = 30
-export const OPENAI_VIDEO_DURATIONS = [4, 8, 12] as const
 
 export interface CanvasVideoSettings {
   mode: typeof VIDEO_INPUT_MODES[number]
@@ -36,7 +35,6 @@ export function seedanceVariant (model: string): string {
 }
 
 export function maxVideoReferenceImages (model: string): number {
-  if (isHappyWanModel(model)) return MAX_VIDEO_REFERENCE_IMAGES
   const variant = seedanceVariant(model)
   if (/^2-5-flash(?:-|$)/.test(variant)) return 10
   if (/^2-5(?:-|$)/.test(variant)) return 30
@@ -50,9 +48,8 @@ export function maxVideoReferenceVideos (model: string): number {
   return 3
 }
 
-export function maxVideoDuration (model: string, adapter?: VideoModelAdapter): number {
-  if (adapter === 'new-api' || adapter === 'maaswan-happywan') return VIDEO_MAX_DURATION
-  if (adapter === 'openai-compatible') return OPENAI_VIDEO_DURATIONS[2]
+export function maxVideoDuration (model: string, adapter?: VideoGenerationAdapter): number {
+  if (adapter === 'new-api' || adapter === 'openai-compatible') return VIDEO_MAX_DURATION
   const variant = seedanceVariant(model)
   if (/^2-5(?:-|$)/.test(variant)) return VIDEO_MAX_DURATION
   if (/^2-0(?:-|$)/.test(variant)) return 15
@@ -81,35 +78,23 @@ export function videoModelIssue (model: string, options: Partial<CanvasVideoSett
   referenceImageCount?: number
   referenceVideoCount?: number
   supportsVideoReferenceInput?: boolean
-  videoAdapter?: VideoModelAdapter
+  videoAdapter?: VideoGenerationAdapter
 }): string | undefined {
   const { mode, duration, referenceTaskType, ratio, resolution, seed, generateAudio, hasLastFrame, referenceImageCount, referenceVideoCount, supportsVideoReferenceInput: supportsVideos, videoAdapter } = options
   const textInput = /(?:^|[-_/])(?:t2v|text-to-video)(?:[-_.]|$)/i.test(model)
   const imageInput = /(?:^|[-_/])(?:i2v|image-to-video)(?:[-_.]|$)/i.test(model)
   if (mode && mode !== 'text' && textInput && !imageInput) return 'Choose a text-to-video input for this model.'
   if (mode && mode !== 'frames' && imageInput && !textInput) return 'Choose a first-frame image for this model.'
-  if (videoAdapter === 'maaswan-happywan') {
-    if (mode === 'video-references' || referenceVideoCount || referenceTaskType) return 'MaaSWan HappyWan does not support video references.'
-    if (seed !== undefined) return 'MaaSWan HappyWan does not support specifying a seed.'
-    if (duration !== undefined && (!Number.isInteger(duration) || duration < VIDEO_MIN_DURATION || duration > VIDEO_MAX_DURATION)) {
-      return `Choose a fixed duration from ${VIDEO_MIN_DURATION} to ${VIDEO_MAX_DURATION} seconds.`
-    }
-    if ((referenceImageCount ?? 0) > MAX_VIDEO_REFERENCE_IMAGES) return `Choose up to ${MAX_VIDEO_REFERENCE_IMAGES} reference images.`
-    return
-  }
   if (videoAdapter === 'new-api' || videoAdapter === 'openai-compatible') {
     if (mode === 'references' || mode === 'video-references' || hasLastFrame || referenceTaskType) {
       return 'This video API supports text or a single first-frame image. Choose Ark for additional frames or references.'
     }
-    if (generateAudio !== undefined) return 'This video API uses the model’s default audio settings.'
-    if (videoAdapter === 'new-api') {
-      if (duration === -1) return 'Choose a fixed duration for the New API video model.'
-      return
+    if (duration === -1) {
+      return `Choose a fixed duration for the ${videoAdapter === 'new-api' ? 'New API' : 'OpenAI-compatible'} video model.`
     }
-    if (duration !== undefined && !OPENAI_VIDEO_DURATIONS.some(value => value === duration)) return 'OpenAI-compatible video requires a duration of 4, 8 or 12 seconds.'
-    if (ratio && ratio !== '16:9' && ratio !== '9:16') return 'OpenAI-compatible video supports 16:9 and 9:16.'
-    if (resolution && resolution !== '720p') return 'Choose 720p or the model default for OpenAI-compatible video.'
-    if (seed !== undefined) return 'OpenAI-compatible video uses the model’s default seed.'
+    if (duration !== undefined && duration > maxVideoDuration(model, videoAdapter)) {
+      return `${model} accepts a duration up to ${maxVideoDuration(model, videoAdapter)} seconds.`
+    }
     return
   }
   const variant = seedanceVariant(model)
@@ -152,9 +137,7 @@ export function videoDraftRepair (model: string, options: Parameters<typeof vide
   if (!model || !videoModelIssue(model, options)) return
   const { duration, ratio, resolution, seed, videoAdapter, referenceTaskType } = options
   const patch: Partial<CanvasVideoSettings> = {}
-  const preferredDuration = videoAdapter === 'openai-compatible'
-    ? OPENAI_VIDEO_DURATIONS.reduce((a, b) => Math.abs(duration - a) <= Math.abs(duration - b) ? a : b)
-    : Math.min(duration, maxVideoDuration(model, videoAdapter))
+  const preferredDuration = Math.min(duration, maxVideoDuration(model, videoAdapter))
   if (referenceTaskType === 'edit' && duration !== -1) patch.duration = -1
   else if (duration > 0 && preferredDuration !== duration) patch.duration = preferredDuration
   if (resolution === '1080p' && videoModelIssue(model, { resolution, videoAdapter })) patch.resolution = '720p'
@@ -162,7 +145,7 @@ export function videoDraftRepair (model: string, options: Parameters<typeof vide
   if (referenceTaskType === 'edit' || referenceTaskType === 'extend') {
     if (ratio !== 'adaptive') patch.ratio = 'adaptive'
   } else if (ratio && videoModelIssue(model, { mode: options.mode, ratio, videoAdapter, supportsVideoReferenceInput: options.supportsVideoReferenceInput })) {
-    patch.ratio = ratio === 'adaptive' || videoAdapter === 'openai-compatible' ? '16:9' : 'adaptive'
+    patch.ratio = ratio === 'adaptive' ? '16:9' : 'adaptive'
   }
   if (Object.keys(patch).length && !videoModelIssue(model, { ...options, ...patch })) return patch
 }

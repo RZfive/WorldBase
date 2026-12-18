@@ -87,7 +87,6 @@ async function submit () {
   const input = brief.value.trim()
   const options: GuideOptions = {
     mode: mode.value, count: count.value, aspect: aspect.value, narration: narration.value,
-    fixedDurations: video.value?.videoAdapter === 'openai-compatible',
   }
   error.value = ''
   pending.value = true
