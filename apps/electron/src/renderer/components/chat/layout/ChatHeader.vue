@@ -33,6 +33,8 @@ interface ProviderItem {
 const props = defineProps<{
   workspaceVisible?: boolean
   contextLabel: string
+  /** Hide the identity badge for plain default-agent chats; groups and custom agents keep it. */
+  showContextLabel?: boolean
   contextDetail: string
   onlineGroupCounts?: { humans: number; agents: number }
   availableChannelBindings: ChannelBindingOption[]
@@ -275,7 +277,7 @@ onBeforeUnmount(() => {
     <ChatHeaderBackdrop class="header-backdrop" />
     <div class="chat-header-copy">
       <!-- Plain agent identity; new conversations always use the default agent. -->
-      <div class="header-agent-badge">
+      <div v-if="showContextLabel !== false" class="header-agent-badge">
         <span class="header-agent-badge-label"><UiIconText :text="contextLabel" /></span>
       </div>
       <span v-if="onlineGroupMode" class="header-online-group-tag">

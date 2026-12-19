@@ -325,6 +325,13 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     if (currentAgentDefinition.value) return `${getAgentIcon(currentAgentDefinition.value)} ${currentAgentDefinition.value.name}`
     return `💬 ${t('chatUi.newConversation')}`
   })
+  const showCurrentContextLabel = computed(() => {
+    if (currentLongTermGoal.value || currentGroupDefinition.value) return true
+    const agent = currentAgentDefinition.value
+    if (!agent) return false
+    const defaultId = getDefaultAgentId()
+    return !defaultId || agent.id !== defaultId
+  })
   const currentAssistantIcon = computed(() => {
     if (currentLongTermGoal.value) return 'svg:bot'
     if (currentGroupDefinition.value) return getGroupIcon(currentGroupDefinition.value)
@@ -513,6 +520,7 @@ export function createChatSidebarState (options: ChatSidebarStateOptions) {
     nonDefaultAgents,
     providersById,
     resolveAssistantSpeaker,
+    showCurrentContextLabel,
     shouldUseConversationProviderOverride
   }
 }

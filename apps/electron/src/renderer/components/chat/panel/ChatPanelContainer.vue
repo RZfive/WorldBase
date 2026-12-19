@@ -157,6 +157,8 @@ const {
   currentCodingStatus,
   currentContextDetail,
   currentContextLabel,
+  showCurrentContextLabel,
+  agentSelectorValue,
   currentConversationId,
   targetProjectId,
   currentLongTermGoal,
@@ -2599,6 +2601,7 @@ watch(
         :workspace-visible="workspaceVisible"
         @toggle-workspace="toggleWorkspace"
         :context-label="currentContextLabel"
+        :show-context-label="showCurrentContextLabel"
         :context-detail="currentContextDetail"
         :online-group-counts="isOnlineGroupConversation && activeOnlineGroup ? { humans: activeOnlineGroup.members.filter(member => member.kind === 'human' && !(activeOnlineGroup?.hosted && member.peerId === activeOnlineGroup?.ownerPeerId)).length, agents: activeOnlineGroup.members.filter(member => member.kind === 'agent').length } : undefined"
         :available-channel-bindings="availableChannelBindings"
