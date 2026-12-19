@@ -25,6 +25,7 @@ export interface StudioMediaAsset {
   src: string
   kind: 'image' | 'video' | 'audio'
   origin: 'imported' | 'generated'
+  webSource?: import('./material-collection').CollectedSource
   folder?: string
 }
 

@@ -1,3 +1,4 @@
+import type { MaterialRequest, MaterialResponse } from './contracts/material-collection'
 import type { CanvasTextRequest, CanvasTextResult } from './contracts/creative-canvas-text'
 import { inject } from 'vue'
 import type { Component, InjectionKey, Ref } from 'vue'
@@ -26,6 +27,8 @@ type ExportResult = FileOperationResult & { count?: number; failed?: number; err
 export interface CanvasServices {
   getProviders: () => Promise<CanvasProvidersConfig>
   onProvidersChanged: (callback: (config: CanvasProvidersConfig) => void) => () => void
+  collectMaterial: (request: MaterialRequest) => Promise<MaterialResponse>
+  openExternalUrl: (url: string) => Promise<{ ok: boolean; error?: string }>
   requestCanvasText: (request: CanvasTextRequest) => Promise<CanvasTextResult>
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
@@ -63,7 +66,7 @@ export interface CanvasHost {
     'UiFloatingSurface' | 'UiIcon' | 'UiIconText' | 'UiInput' | 'UiNativeSelect' | 'UiNumberStepper' |
     'UiPopover' | 'UiPopoverContent' | 'UiPopoverTrigger' | 'UiRadio' | 'UiScrollArea' | 'UiTextarea',
     Component
-  > & { CanvasAgentAttention?: Component }
+  > & { CanvasAgentAttention?: Component; MaterialSourceBrowser?: Component }
   services: Partial<CanvasServices>
 }
 

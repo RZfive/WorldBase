@@ -3,6 +3,7 @@ export interface CanvasResource {
   title: string
   mime: string
   blob: Blob
+  webSource?: import('./contracts/material-collection').CollectedSource
 }
 
 function openDatabase (): Promise<IDBDatabase> {
@@ -43,6 +44,18 @@ export function listCanvasResources (): Promise<CanvasResource[]> {
 
 export function saveCanvasResource (resource: CanvasResource): Promise<IDBValidKey> {
   return runRequest('readwrite', store => store.put(resource))
+}
+
+/** Content-addressed imports may race across studio windows. Preserve the
+ * original attribution when a second import has identical bytes. */
+export async function addCollectedResource (asset: CanvasResource): Promise<CanvasResource | undefined> {
+  return runRequest<CanvasResource | undefined>('readwrite', store => {
+    const lookup = store.get(asset.id)
+    lookup.onsuccess = () => {
+      if (!lookup.result) store.add(asset)
+    }
+    return lookup
+  })
 }
 
 /** One transaction for a whole import, even when some clips are large. */

@@ -1,4 +1,5 @@
 import { build } from 'esbuild'
+import { materialPageActions } from './material-page-actions.mjs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,11 +37,10 @@ await build({
     : {
         js: "import { createRequire as __esbuildCreateRequire } from 'node:module'; const require = __esbuildCreateRequire(import.meta.url);"
       },
-  define: isBytecodeBuild
-    ? {
-        'import.meta.url': 'import_meta_url'
-      }
-    : undefined,
+  define: {
+    ...await materialPageActions(),
+    ...(isBytecodeBuild ? { 'import.meta.url': 'import_meta_url' } : {})
+  },
   supported: isBytecodeBuild ? { 'dynamic-import': false } : undefined,
   external: [
     'electron',
