@@ -83,7 +83,6 @@ export function taskSummary (items: WorkspaceTask[]): WorkspaceTaskSummary | und
 // and unfinished actions for as long as the conversation owns this tab.
 // Never persist drafts to history or keep markdown/DOM trees alive.
 export interface ThreadState {
-  historyOpen: boolean
   draft: string
   editing: 'steer' | 'stop' | undefined
   pending: { seq: number; text: string } | undefined

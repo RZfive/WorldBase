@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, toRefs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUp, Check, ChevronDown, Copy, MessageSquarePlus, Quote, RotateCcw, Square } from '@lucide/vue'
+import { ArrowUp, Check, Copy, MessageSquarePlus, Quote, RotateCcw, Square } from '@lucide/vue'
 import UiButton from '../../ui/button/Button.vue'
 import UiTextarea from '../../ui/textarea/Textarea.vue'
 import { subagentActive, type SubagentAction, type SubagentTask } from '../../../../shared/subagents.js'
 import { formatElapsedDuration } from '../../chat/message-utils'
 import { copyTextToClipboard } from '../../chat/export-utils'
 import { describeTool } from '../../chat/tool-labels'
+import ExecutionDisclosure from '../../chat/blocks/ExecutionDisclosure.vue'
 import MarkdownBody from '../../chat/blocks/MarkdownBody.vue'
 import type { ThreadState } from '../subagent-workspace'
 import SubagentAvatar from '../../subagents/SubagentAvatar.vue'
@@ -24,7 +25,7 @@ const emit = defineEmits<{ addToContext: [text: string]; draftSubagentRetry: [te
 const { t } = useI18n()
 const root = ref<HTMLElement>()
 const textarea = ref<HTMLTextAreaElement>()
-const { historyOpen, draft, editing, pending, busy, stopping, error } = toRefs(props.state)
+const { draft, editing, pending, busy, stopping, error } = toRefs(props.state)
 const copied = ref(false)
 let copiedTimer: number | undefined
 onBeforeUnmount(() => {
@@ -54,6 +55,61 @@ const metrics = computed(() => {
 function toolName (name: string) {
   return describeTool({ name, id: '', status: 'running', progress: [] }, t).action
 }
+type StepStatus = 'running' | 'completed' | 'failed' | 'neutral'
+interface ProcessStep {
+  key: number
+  kind: 'tool' | 'instruction'
+  title: string
+  icon: string
+  detail: string
+  pathDetail: boolean
+  status: StepStatus
+  meta: string
+  tool: string
+  text: string
+}
+const processIcons = { read: 'document', edit: 'pencil', run: 'code', search: 'search', web: 'globe', other: 'wrench' }
+const receivedTask = computed(() => props.task.prompt?.trim() || props.task.description)
+// Reuse the same collapsible call bar as the chat transcript. Durations come
+// from the elapsed timestamps captured on consecutive activity snapshots.
+const processSteps = computed<ProcessStep[]>(() => {
+  const items = props.task.activity
+  const running = active.value
+  const total = props.task.elapsedMs + (running ? Math.max(0, props.now - props.task.updatedAt) : 0)
+  let lastToolIndex = -1
+  items.forEach((item, index) => { if (item.kind === 'tool') lastToolIndex = index })
+  return items.map((item, index) => {
+    // An instruction does not finish the tool that was already running; the
+    // final tool (and only that tool) reflects the task's active outcome.
+    const lastTool = index === lastToolIndex
+    const toolRunning = lastTool && running && props.task.tool === item.text
+    const nextAt = items.slice(index + 1).find(entry => entry.kind === 'tool')?.elapsedMs ??
+      (toolRunning ? total : props.task.elapsedMs)
+    const duration = Math.max(0, nextAt - item.elapsedMs)
+    if (item.kind === 'instruction') {
+      return {
+        key: item.seq, kind: 'instruction', title: t('chatUi.subagents.instruction'), icon: 'message',
+        detail: item.text, pathDetail: false, status: 'completed', meta: '', tool: '', text: item.text
+      }
+    }
+    const status: StepStatus = toolRunning ? 'running'
+      : lastTool && props.task.status === 'failed' ? 'failed'
+        : lastTool && props.task.status === 'cancelled' ? 'neutral'
+          : 'completed'
+    const label = describeTool({
+      name: item.text, id: '',
+      status: status === 'running' ? 'running' : status === 'failed' ? 'failed' : 'completed',
+      progress: [], summary: item.summary
+    }, t)
+    return {
+      key: item.seq, kind: 'tool', title: label.action,
+      icon: status === 'failed' ? 'alert' : processIcons[label.category],
+      detail: label.target, pathDetail: label.category === 'read' || label.category === 'edit',
+      status, meta: duration >= 1000 ? formatElapsedDuration(duration / 1000, t) : '',
+      tool: item.text, text: item.text
+    }
+  })
+})
 const statusText = computed(() => {
   if (stopping.value && active.value) return t('chatUi.subagents.stopping')
   const status = t('chatUi.subagents.status.' + props.task.status)
@@ -185,6 +241,27 @@ function retry () {
       <p v-if="error" class="task-note task-error" role="alert">{{ error }}</p>
       <p v-if="!active && (pending || draft.trim())" class="task-info">{{ t('chatUi.subagents.undelivered') }} {{ pending?.text || draft }}</p>
       <p v-if="task.status === 'failed' && task.error" class="task-error">{{ task.error }}</p>
+      <section class="task-section task-prompt" role="region" :aria-label="t('chatUi.subagents.receivedTask')">
+        <h4 class="task-section-title">{{ t('chatUi.subagents.receivedTask') }}</h4>
+        <p class="task-prompt-text">{{ receivedTask }}</p>
+      </section>
+      <section v-if="processSteps.length" class="task-section task-process" role="region"
+        :aria-label="t('chatUi.subagents.process')">
+        <h4 class="task-section-title">{{ t('chatUi.subagents.process') }} <span>{{ processSteps.length }}</span></h4>
+        <div class="task-steps">
+          <ExecutionDisclosure v-for="step in processSteps" :key="step.key" class="task-step"
+            :data-kind="step.kind" :title="step.title" :icon="step.icon" :detail="step.detail"
+            :path-detail="step.pathDetail" :status="step.status" :meta="step.meta">
+            <div v-if="step.kind === 'tool'" class="task-step-body">
+              <div class="task-step-identity">
+                <code>{{ step.tool }}</code>
+                <span v-if="step.detail" class="task-step-target">{{ step.detail }}</span>
+              </div>
+            </div>
+            <p v-else class="task-step-body task-step-instruction">{{ step.text }}</p>
+          </ExecutionDisclosure>
+        </div>
+      </section>
       <div v-if="task.result" class="task-result" role="region" :aria-label="t('chatUi.subagents.result')">
         <MarkdownBody :text="task.result" />
       </div>
@@ -198,19 +275,6 @@ function retry () {
           type="button" :title="t('chatUi.subagents.retryHint')" @click="retry">
           <RotateCcw aria-hidden="true" />{{ t('chatUi.subagents.retry') }}
         </UiButton>
-      </div>
-      <div v-if="task.activity.length" class="task-activity">
-        <UiButton variant="ghost" size="xs" type="button" class="history-toggle"
-          :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
-          <ChevronDown class="task-arrow" aria-hidden="true" />{{ t('chatUi.subagents.activity') }} · {{ task.activity.length }}
-        </UiButton>
-        <ol v-if="historyOpen">
-          <li v-for="item in task.activity" :key="item.seq">
-            <span>{{ formatElapsedDuration(item.elapsedMs / 1000, t) }}</span>
-            <span v-if="item.kind === 'instruction'">{{ t('chatUi.subagents.instruction') }} · {{ item.text }}</span>
-            <span v-else>{{ toolName(item.text) }}</span>
-          </li>
-        </ol>
       </div>
       <div v-if="metrics" class="task-meta">{{ metrics }}</div>
     </div>
@@ -230,8 +294,6 @@ function retry () {
 :is([data-status=running], [data-status=reviewing], [data-status=handoff]) .task-status { color: var(--ui-accent-ink); }
 [data-status=failed] .task-status { color: var(--app-danger); }
 .task-meta { @apply pt-3 mt-4 text-ui-caption; border-top: 1px solid var(--ui-stroke); }
-.task-arrow { transition: transform .15s ease; }
-[aria-expanded=false] .task-arrow { transform: rotate(-90deg); }
 .task-actions, .task-buttons, .task-result-actions { @apply flex items-center; }
 .task-actions { @apply flex-wrap gap-1 my-1.5; margin-left: -8px; }
 .task-steer { color: var(--ui-accent-ink); }
@@ -249,12 +311,34 @@ function retry () {
 .task-input { min-height: 60px; max-height: 160px; margin-bottom: 6px; font-size: 13px; }
 .task-info, .task-error { white-space: pre-wrap; margin: 0 0 6px; }
 .task-error { color: var(--app-danger); }
-.task-activity { margin: 16px 0 6px; }
-.history-toggle { margin-left: -7px; padding-inline: 7px; }
-.task-activity ol { @apply list-none m-0 py-1 pl-1; }
-.task-activity li { @apply flex items-baseline gap-3 py-1; }
-.task-activity li > :first-child { flex: none; min-width: 42px; }
-.task-activity li > :last-child { color: var(--ui-ink); white-space: pre-wrap; }
+.task-section { margin-top: 14px; }
+.task-section-title {
+  @apply m-0 mb-1.5 flex items-baseline gap-1.5 text-ui-caption font-medium;
+  color: var(--ui-muted);
+}
+.task-section-title span { font-weight: 400; opacity: .75; }
+.task-prompt-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ui-field);
+  color: var(--ui-ink);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.task-steps { display: flex; flex-direction: column; gap: 1px; margin-inline: -7px; }
+.task-step-body { @apply text-ui-caption; color: var(--ui-muted); }
+.task-step-identity { @apply flex flex-wrap gap-x-3 gap-y-1; overflow-wrap: anywhere; }
+.task-step-identity code { color: var(--app-text-muted); }
+.task-step-target { color: var(--app-text-strong); }
+.task-step-instruction {
+  margin: 0;
+  color: var(--app-text-strong);
+  white-space: pre-wrap;
+  user-select: text;
+}
 .task-result {
   min-width: 0;
   padding-block: 8px;
@@ -265,5 +349,4 @@ function retry () {
 }
 .task-result-actions { @apply flex-wrap gap-1 mt-1; margin-left: -8px; }
 @container task-workspace (max-width: 350px) { .agent-thread { padding-inline: 14px; } }
-@media (prefers-reduced-motion: reduce) { .task-arrow { transition: none; } }
 </style>

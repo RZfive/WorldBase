@@ -21,7 +21,9 @@ export function applySubagentUpdate (run: ToolRun, snapshot: SubagentProgress, s
   const { instruction, ...progress } = snapshot
   const activity = previous?.activity.slice() ?? []
   if (snapshot.tool && snapshot.toolCount > (previous?.toolCount ?? 0)) {
-    activity.push({ kind: 'tool', seq, text: snapshot.tool, elapsedMs: snapshot.elapsedMs })
+    activity.push({
+      kind: 'tool', seq, text: snapshot.tool, elapsedMs: snapshot.elapsedMs, summary: snapshot.toolSummary
+    })
   }
   if (instruction) activity.push({ kind: 'instruction', seq, text: instruction, elapsedMs: snapshot.elapsedMs })
   const task: SubagentTask = { ...progress, seq, updatedAt: now, activity: activity.slice(-20) }

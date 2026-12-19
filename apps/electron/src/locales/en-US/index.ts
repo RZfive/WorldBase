@@ -503,6 +503,8 @@ const enUS: MessageSchema = {
       estimate: 'Estimated cost {amount}',
       usage: '{input} input · {output} output tokens',
       activity: 'Recent activity',
+      receivedTask: 'Received task',
+      process: 'Execution process',
       instruction: 'Instruction received',
       result: 'Result',
       queuedDetail: 'Waiting for a parallel slot.',

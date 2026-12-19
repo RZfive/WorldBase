@@ -35,7 +35,9 @@ export interface SubagentProgress {
   outputTokens: number
   totalCost: number
   model?: string
+  prompt?: string
   tool?: string
+  toolSummary?: string
   instruction?: string
   result?: string
   error?: string
@@ -44,7 +46,7 @@ export interface SubagentProgress {
 export interface SubagentTask extends SubagentProgress {
   seq: number
   updatedAt: number
-  activity: Array<{ kind: 'tool' | 'instruction'; text: string; elapsedMs: number; seq: number }>
+  activity: Array<{ kind: 'tool' | 'instruction'; text: string; elapsedMs: number; seq: number; summary?: string }>
 }
 
 export function subagentActive (status: SubagentStatus): boolean {
@@ -66,6 +68,6 @@ export function isSubagentProgress (value: unknown): value is SubagentProgress {
     typeof task.status === 'string' && ['queued', 'running', 'reviewing', 'handoff', 'completed', 'failed', 'cancelled'].includes(task.status) &&
     ['index', 'elapsedMs', 'toolCount', 'inputTokens', 'outputTokens', 'totalCost'].every(key =>
       typeof task[key] === 'number' && Number.isFinite(task[key]) && task[key] >= 0) &&
-    ['parentTaskId', 'model', 'tool', 'instruction', 'result', 'error'].every(key =>
+    ['parentTaskId', 'model', 'prompt', 'tool', 'toolSummary', 'instruction', 'result', 'error'].every(key =>
       task[key] === undefined || typeof task[key] === 'string')
 }

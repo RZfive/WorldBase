@@ -185,7 +185,9 @@ impl CoreSubagentRuntime {
             output_tokens: 0,
             total_cost: 0.0,
             model: self.model.clone(),
+            prompt: Some(task.prompt.clone()),
             tool: None,
+            tool_summary: None,
             instruction: None,
             result: None,
             error: None,
@@ -202,6 +204,7 @@ impl CoreSubagentRuntime {
             .run_task_inner(call_id, task, planning, &mut progress, &mut guard)
             .await;
         progress.tool = None;
+        progress.tool_summary = None;
         progress.elapsed_ms = guard.elapsed_ms();
         let blocked = guard.blocked.lock().unwrap().clone();
         let status = match result {
@@ -422,14 +425,23 @@ impl CoreSubagentRuntime {
                     last_assistant_message.clear();
                     progress.instruction = Some(content);
                 }
-                EventKind::ToolCall { call_id, name, .. } => {
+                EventKind::ToolCall {
+                    call_id,
+                    name,
+                    args,
+                } => {
                     progress.tool_count += 1;
-                    tools.push((call_id, name));
-                    progress.tool = tools.last().map(|(_, name)| name.clone());
+                    let summary = tool_summary(&name, &args);
+                    tools.push((call_id, name, summary));
+                    progress.tool = tools.last().map(|(_, name, _)| name.clone());
+                    progress.tool_summary =
+                        tools.last().and_then(|(_, _, summary)| summary.clone());
                 }
                 EventKind::ToolResult { call_id, .. } => {
-                    tools.retain(|(id, _)| id != &call_id);
-                    progress.tool = tools.last().map(|(_, name)| name.clone());
+                    tools.retain(|(id, _, _)| id != &call_id);
+                    progress.tool = tools.last().map(|(_, name, _)| name.clone());
+                    progress.tool_summary =
+                        tools.last().and_then(|(_, _, summary)| summary.clone());
                 }
                 EventKind::Usage {
                     total_input_tokens,
@@ -634,6 +646,165 @@ fn normalized_label(description: &str) -> String {
     } else {
         label.chars().take(120).collect()
     }
+}
+
+const MAX_SUMMARY_CHARS: usize = 72;
+
+fn compact_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clamp_summary(text: &str, max: usize) -> String {
+    let compact = compact_text(text);
+    if compact.chars().count() <= max {
+        compact
+    } else {
+        let truncated: String = compact.chars().take(max.saturating_sub(1)).collect();
+        format!("{}…", truncated.trim_end())
+    }
+}
+
+fn join_summary(parts: &[String]) -> String {
+    let joined = parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    clamp_summary(&joined, MAX_SUMMARY_CHARS)
+}
+
+fn arg_string<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
+    args.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+}
+
+fn file_path_summary(args: &serde_json::Value) -> String {
+    let path = arg_string(args, "file_path");
+    let start_line = args
+        .get("start_line")
+        .and_then(serde_json::Value::as_f64)
+        .map(|value| value.trunc() as i64)
+        .unwrap_or(0);
+    if !path.is_empty() && start_line > 0 {
+        format!("{path}:{start_line}")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn pattern_summary(args: &serde_json::Value, with_include: bool) -> String {
+    let mut parts = vec![
+        arg_string(args, "pattern").to_owned(),
+        arg_string(args, "dir_path").to_owned(),
+    ];
+    if with_include {
+        parts.push(arg_string(args, "include_pattern").to_owned());
+    }
+    join_summary(&parts)
+}
+
+fn interact_target(args: &serde_json::Value) -> String {
+    let selector = arg_string(args, "selector");
+    if !selector.is_empty() {
+        return selector.to_owned();
+    }
+    let label = arg_string(args, "label");
+    if !label.is_empty() {
+        return clamp_summary(label, 40);
+    }
+    let value = arg_string(args, "value");
+    if !value.is_empty() {
+        return clamp_summary(value, 40);
+    }
+    String::new()
+}
+
+/// Compact, argument-derived target shown beside a child's active tool. Only
+/// identifying fields are copied so full file contents and patch bodies never
+/// reach the parent stream.
+fn tool_summary(name: &str, args: &serde_json::Value) -> Option<String> {
+    if !args.is_object() {
+        return None;
+    }
+    let summary = match name {
+        "grep_search" | "grep_workspace" => pattern_summary(args, true),
+        "glob_workspace" => pattern_summary(args, false),
+        "read_workspace_file" | "read_project_file" => clamp_summary(&file_path_summary(args), 72),
+        "edit_workspace_file" | "edit_project_file" => join_summary(&[
+            arg_string(args, "file_path").to_owned(),
+            if args.get("replace_all").and_then(serde_json::Value::as_bool) == Some(true) {
+                "replace_all".into()
+            } else {
+                String::new()
+            },
+        ]),
+        "patch_project_file" | "patch_workspace_file" => {
+            let count = args
+                .get("patches")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            join_summary(&[
+                arg_string(args, "file_path").to_owned(),
+                if count > 0 {
+                    format!("{count} patches")
+                } else {
+                    String::new()
+                },
+            ])
+        }
+        "write_project_file" | "write_workspace_file" => {
+            clamp_summary(arg_string(args, "file_path"), 72)
+        }
+        "list_project_files" | "list_workspace_files" => {
+            clamp_summary(arg_string(args, "dir_path"), 72)
+        }
+        "run_workspace_command"
+        | "run_shell_command"
+        | "run_project_command"
+        | "local_run_command" => clamp_summary(arg_string(args, "command"), 72),
+        "write_active_terminal" => clamp_summary(arg_string(args, "text"), 72),
+        "fetch_webpage" => {
+            let urls = args
+                .get("urls")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            match urls.first() {
+                Some(first) => {
+                    let first = clamp_summary(first, 72);
+                    if urls.len() > 1 {
+                        format!("{first} +{}", urls.len() - 1)
+                    } else {
+                        first
+                    }
+                }
+                None => String::new(),
+            }
+        }
+        "read_current_page" => {
+            let mode = arg_string(args, "mode");
+            let mode = if mode.is_empty() { "interactive" } else { mode };
+            join_summary(&[mode.to_owned(), arg_string(args, "tab_id").to_owned()])
+        }
+        "interact_current_page" => {
+            join_summary(&[arg_string(args, "action").to_owned(), interact_target(args)])
+        }
+        "call_project_api" => join_summary(&[
+            arg_string(args, "method").to_owned(),
+            arg_string(args, "path").to_owned(),
+        ]),
+        _ => String::new(),
+    };
+    (!summary.is_empty()).then_some(summary)
 }
 
 fn nested_subagent_prompt(depth: u8) -> String {
@@ -876,6 +1047,46 @@ mod tests {
         assert!(!prompt.contains("spawn one more layer"));
     }
 
+    #[test]
+    fn tool_summary_keeps_only_identifying_fields() {
+        let read = serde_json::json!({
+            "file_path": "src/app.ts",
+            "start_line": 12,
+            "content": "secret body"
+        });
+        assert_eq!(
+            tool_summary("read_workspace_file", &read).as_deref(),
+            Some("src/app.ts:12")
+        );
+        let write = serde_json::json!({
+            "file_path": "src/app.ts",
+            "content": "secret body"
+        });
+        assert_eq!(
+            tool_summary("write_workspace_file", &write).as_deref(),
+            Some("src/app.ts")
+        );
+        let grep = serde_json::json!({
+            "pattern": "foo",
+            "dir_path": "src",
+            "include_pattern": "*.ts"
+        });
+        assert_eq!(
+            tool_summary("grep_search", &grep).as_deref(),
+            Some("foo · src · *.ts")
+        );
+        let run = serde_json::json!({ "command": "pnpm test" });
+        assert_eq!(
+            tool_summary("run_workspace_command", &run).as_deref(),
+            Some("pnpm test")
+        );
+        let long = serde_json::json!({ "command": "a".repeat(200) });
+        let summary = tool_summary("run_workspace_command", &long).unwrap();
+        assert_eq!(summary.chars().count(), MAX_SUMMARY_CHARS);
+        assert!(summary.ends_with('…'));
+        assert!(tool_summary("unknown_tool", &serde_json::json!({ "x": 1 })).is_none());
+    }
+
     #[tokio::test]
     async fn runtime_runs_isolated_children_in_input_order_with_narrowed_tools() {
         let workspace = std::env::temp_dir().join(format!(
@@ -989,7 +1200,14 @@ mod tests {
         assert_ne!(completed[0].task_id, completed[1].task_id);
         assert!(completed.iter().all(|task| task.input_tokens == 11
             && task.output_tokens == 7
-            && task.result.is_some()));
+            && task.result.is_some()
+            && task.prompt.is_some()));
+        assert!(updates
+            .iter()
+            .any(|task| task.prompt.as_deref() == Some("alpha")));
+        assert!(updates
+            .iter()
+            .any(|task| task.prompt.as_deref() == Some("beta")));
         assert!(hub.subagent_controls.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(workspace);
     }

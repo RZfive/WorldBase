@@ -18,8 +18,9 @@ pub enum SubagentStatus {
     Cancelled,
 }
 
-/// A replayable snapshot for the parent. Private prompts, reasoning, raw
-/// arguments and tool output stay on the child's own stream.
+/// A replayable snapshot for the parent. Private reasoning, raw arguments and
+/// tool output stay on the child's own stream; the assigned prompt and a
+/// compact argument-derived tool target are exposed for the task detail view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentProgress {
@@ -37,7 +38,11 @@ pub struct SubagentProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

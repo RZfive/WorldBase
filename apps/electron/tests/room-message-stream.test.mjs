@@ -11,6 +11,7 @@ import { addWebQuote } from '../src/renderer/components/chat/panel/web-quote-sta
 import { buildRenderSegments } from '../src/renderer/components/chat/message-segments.ts'
 import { applySubagentUpdate, orderedSubagents, summarizeSubagents } from '../src/renderer/components/chat/subagent-progress.ts'
 import { summarizeWork } from '../src/renderer/components/chat/work-summary.ts'
+import { isSubagentProgress } from '../src/shared/subagents.ts'
 import {
   formatRoomHandoffMessage,
   isVerbatimRoomForward,
@@ -847,8 +848,12 @@ test('delegation cards stay in chat while child transcripts remain in the worksp
   assert.ok(segments.value.every(segment => segment.type === 'single' && segment.block.kind === 'tool' &&
     segment.block.toolRun.name === 'spawn_subagents'))
   stream.emit(childFrame('b', 'child2', 3, 'queued'))
-  stream.emit(childFrame('a', 'child1', 4, 'running', { tool: 'read_file', toolCount: 1 }))
-  stream.emit(childFrame('a', 'child1', 5, 'running', { instruction: 'Amend the plan', toolCount: 1 }))
+  stream.emit(childFrame('a', 'child1', 4, 'running', {
+    tool: 'read_file', toolCount: 1, prompt: 'Inspect the plan', toolSummary: 'docs/plan.md'
+  }))
+  stream.emit(childFrame('a', 'child1', 5, 'running', {
+    instruction: 'Amend the plan', toolCount: 1, prompt: 'Inspect the plan', tool: 'read_file', toolSummary: 'docs/plan.md'
+  }))
   stream.emit(childFrame('a', 'child1', 5, 'reviewing'))
   stream.emit(childFrame('a', 'child1', 2, 'queued'))
   stream.emit(childFrame('missing', 'child3', 6, 'running'))
@@ -858,8 +863,15 @@ test('delegation cards stay in chat while child transcripts remain in the worksp
   assert.ok(children.value.every(child => child.sessionId === fixture.activeStreamSessionIds.get('conversation')))
   const first = message.blocks[0].toolRun.subagents
   assert.equal(first.length, 1)
+  assert.equal(first[0].prompt, 'Inspect the plan')
   assert.deepEqual(first[0].activity.map(item => item.text), ['read_file', 'Amend the plan'])
+  assert.equal(first[0].activity[0].summary, 'docs/plan.md')
   assert.equal(first[0].status, 'running')
+  // Snapshots written before prompt/toolSummary existed stay valid.
+  const legacy = childFrame('a', 'legacy', 1, 'running').task
+  assert.ok(isSubagentProgress(legacy))
+  assert.ok(isSubagentProgress({ ...legacy, prompt: 'Inspect', toolSummary: 'docs/plan.md' }))
+  assert.ok(!isSubagentProgress({ ...legacy, prompt: 42 }))
   stream.emit(childFrame('b', 'child2', 7, 'failed', { error: 'No file' }))
   stream.emit(childFrame('b', 'child2', 8, 'running'))
   stream.emit(childFrame('a', 'child1', 9, 'completed', { result: 'child result' }))

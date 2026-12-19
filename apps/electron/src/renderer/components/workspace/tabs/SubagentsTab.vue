@@ -137,8 +137,7 @@ async function open (id: string, focus = true) {
   if (!visit.value.includes(id)) visit.value.push(id)
   if (!reader.threads.has(id)) {
     reader.threads.set(id, {
-      historyOpen: subagentActive(item.task.status), draft: '', editing: undefined,
-      pending: undefined, busy: false, stopping: false, error: ''
+      draft: '', editing: undefined, pending: undefined, busy: false, stopping: false, error: ''
     })
   }
   selectedId.value = id

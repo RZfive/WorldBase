@@ -17,9 +17,12 @@ test('subagent identities are deterministic, unique within a batch and localized
   assert.equal(new Set(zhValues.map(identity => identity.avatar)).size, TASK_IDS.length)
   for (const identity of zhValues) {
     assert.match(identity.name, /^[\u4e00-\u9fff]+$/)
-    assert.ok(identity.avatar.length > 0)
+    assert.match(identity.avatar, /^[a-z]+$/, 'avatars are SVG face ids, not emoji glyphs')
+    assert.ok(!/\p{Extended_Pictographic}/u.test(identity.avatar))
     assert.ok(identity.hue >= 0 && identity.hue < 360)
   }
+  const many = subagentIdentities(Array.from({ length: 32 }, (_, index) => 'task-' + index), 'zh-CN')
+  assert.equal(new Set([...many.values()].map(identity => identity.avatar)).size, 32, 'all 32 faces are distinct')
 
   const en = subagentIdentities(TASK_IDS, 'en-US')
   const enValues = [...en.values()]

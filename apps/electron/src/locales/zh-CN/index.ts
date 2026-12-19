@@ -502,6 +502,8 @@ const zhCN = {
       estimate: '预估费用 {amount}',
       usage: '输入 {input} · 输出 {output} tokens',
       activity: '最近活动',
+      receivedTask: '收到的任务',
+      process: '执行过程',
       instruction: '已收到补充指令',
       result: '任务结果',
       queuedDetail: '等待空闲的并行名额。',

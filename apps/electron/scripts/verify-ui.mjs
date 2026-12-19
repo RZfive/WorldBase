@@ -743,7 +743,7 @@ browserTests: try {
   assert.ok(await evaluate("document.querySelector('.delegation-summary .delegation-title')?.textContent.includes('派出 4 个子智能体')"));
   assert.ok(await evaluate("document.querySelector('.delegation-status')?.textContent.includes('3 个运行中') && document.querySelector('.delegation-status').textContent.includes('已完成 1/4')"));
   assert.equal(await evaluate("document.querySelectorAll('.delegation-avatars .subagent-avatar').length"), 4);
-  assert.ok(await evaluate("[...document.querySelectorAll('.delegation-avatars .subagent-avatar-face')].every(el => el.textContent.trim().length > 0)"), 'dispatched agents show avatars');
+  assert.ok(await evaluate("[...document.querySelectorAll('.delegation-avatars .subagent-avatar-face')].every(el => el.tagName.toLowerCase() === 'svg' && el.childElementCount > 0 && el.textContent.trim() === '')"), 'dispatched agents show SVG avatars');
   assert.ok(await evaluate("(() => { const names = document.querySelector('.delegation-names')?.textContent.split('、').map(name => name.trim()) || []; return names.length === 4 && new Set(names).size === 4 && names.every(Boolean) })()"), 'each agent gets a unique cute name');
   assert.ok(await evaluate("!document.querySelector('.delegation-task,.delegation-body')"), 'details stay collapsed until requested');
   assert.ok(await evaluate("!['核对方向键','定位长列表'].some(text => document.querySelector('.message-stream').textContent.includes(text))"), 'collapsed card does not leak task details');
@@ -768,7 +768,7 @@ browserTests: try {
   assert.equal(await evaluate("document.querySelectorAll('.delegation-task[data-status=failed]').length"), 1);
   assert.equal(await evaluate("document.querySelectorAll('.delegation-task[data-status=completed]').length"), 1);
   assert.equal(await evaluate("document.querySelectorAll('.delegation-task[data-status=queued]').length"), 1);
-  assert.ok(await evaluate("[...document.querySelectorAll('.delegation-task')].every(row => row.querySelector('.subagent-avatar .subagent-avatar-face')?.textContent.trim() && row.querySelector('.delegation-task-name')?.textContent.trim() && row.querySelector('.delegation-task-desc')?.textContent.trim())"), 'expanded rows show avatar, name and task');
+  assert.ok(await evaluate("[...document.querySelectorAll('.delegation-task')].every(row => { const face = row.querySelector('.subagent-avatar .subagent-avatar-face'); return face?.tagName.toLowerCase() === 'svg' && face.childElementCount > 0 && row.querySelector('.delegation-task-name')?.textContent.trim() && row.querySelector('.delegation-task-desc')?.textContent.trim() })"), 'expanded rows show SVG avatar, name and task');
   assert.ok(await evaluate("(() => { const line = document.querySelector('.delegation-names').textContent; return [...document.querySelectorAll('.delegation-task-name')].every(el => line.includes(el.textContent.trim())) })()"), 'collapsed names match expanded agents');
   await noAgentTranscript();
   await captureAgents('delegation');
@@ -779,7 +779,7 @@ browserTests: try {
   await noAgentTranscript();
   assert.equal(await evaluate("document.querySelectorAll('.task-workspace [data-section=active] .subagent-item').length"), 3);
   assert.equal(await evaluate("document.querySelectorAll('.task-workspace [data-section=done] .subagent-item').length"), 2);
-  assert.ok(await evaluate("[...document.querySelectorAll('.subagent-item')].every(row => row.querySelector('.subagent-avatar .subagent-avatar-face')?.textContent.trim() && row.querySelector('.agent-name')?.textContent.trim() && row.querySelector('.agent-task')?.textContent.trim())"), 'workspace rows keep avatar, name and task');
+  assert.ok(await evaluate("[...document.querySelectorAll('.subagent-item')].every(row => { const face = row.querySelector('.subagent-avatar .subagent-avatar-face'); return face?.tagName.toLowerCase() === 'svg' && face.childElementCount > 0 && row.querySelector('.agent-name')?.textContent.trim() && row.querySelector('.agent-task')?.textContent.trim() })"), 'workspace rows keep SVG avatar, name and task');
   assert.ok(await evaluate("!document.querySelector('.task-stop, .agents-search, .workspace-agents-link')"));
   await pressKey('ArrowDown', 40);
   await waitFor("document.activeElement.matches('.subagent-item[data-status=reviewing]')");
@@ -792,7 +792,15 @@ browserTests: try {
   await pressKey('Enter', 13, '\r');
   await waitFor("document.querySelector('.agent-thread[data-status=running] .task-steer')");
   assert.equal(await evaluate("document.querySelector('.agent-thread .thread-agent-name')?.textContent.trim()"), runningName);
-  assert.ok(await evaluate("Boolean(document.querySelector('.agent-thread .subagent-avatar .subagent-avatar-face')?.textContent.trim()) && document.querySelector('.agent-thread .task-title')?.textContent.includes(document.querySelector('.agent-thread .thread-agent-name').textContent.trim())"), 'thread header shows the agent avatar, name and task');
+  assert.ok(await evaluate("(() => { const face = document.querySelector('.agent-thread .subagent-avatar .subagent-avatar-face'); return face?.tagName.toLowerCase() === 'svg' && face.childElementCount > 0 && document.querySelector('.agent-thread .task-title')?.textContent.includes(document.querySelector('.agent-thread .thread-agent-name').textContent.trim()) })()"), 'thread header shows the SVG agent avatar, name and task');
+  assert.ok(await evaluate("document.querySelector('.agent-thread .task-prompt .task-prompt-text')?.textContent.includes('为设置页大表格实现虚拟滚动')"), 'thread shows the task the subagent received');
+  assert.ok(await evaluate("document.querySelectorAll('.agent-thread .task-process .task-step[data-kind=tool]').length === 3"), 'thread lists the execution process as collapsible call bars');
+  assert.ok(await evaluate("(() => { const bars = [...document.querySelectorAll('.agent-thread .task-process .task-step')]; return bars.every(bar => bar.querySelector('.execution-summary .execution-title')?.textContent.trim()) && bars[0].textContent.includes('src/components/SettingsTable.vue:40') && bars.some(bar => bar.classList.contains('running')) })()"), 'process bars show tool actions, targets and running state');
+  await clickAgent('.agent-thread .task-step[data-kind=tool] .execution-summary');
+  await waitFor("document.querySelector('.agent-thread .task-step[data-kind=tool] .execution-body')");
+  assert.ok(await evaluate("document.querySelector('.agent-thread .task-step[data-kind=tool] .execution-body')?.textContent.includes('read_workspace_file')"), 'expanded call bar shows tool details');
+  await clickAgent('.agent-thread .task-step[data-kind=tool] .execution-summary');
+  await waitFor("!document.querySelector('.agent-thread .task-step .execution-body')");
   await clickAgent('.task-steer');
   await waitFor("document.activeElement.matches('.task-input')");
   await call('Input.insertText', { text: '先保留键盘导航' });
@@ -810,7 +818,7 @@ browserTests: try {
   await pressKey('Enter', 13, '\r');
   await waitFor("document.querySelector('.task-note[role=status]')");
   await waitFor("!document.querySelector('.task-note[role=status]')");
-  await waitFor("document.querySelector('.task-activity ol')?.textContent.includes('先保留键盘导航')");
+  await waitFor("document.querySelector('.task-step[data-kind=instruction]')?.textContent.includes('先保留键盘导航')");
   await captureAgents('instruction');
   await clickAgent('.thread-back');
   await waitFor("document.activeElement.matches('.subagent-item[data-status=running]')");
@@ -827,6 +835,9 @@ browserTests: try {
   await clickAgent('.subagent-item[data-status=completed]');
   await waitFor("document.querySelector('.task-result strong')?.textContent === '重复测量行高'");
   await captureAgents('result');
+  assert.ok(await evaluate("document.querySelector('.agent-thread .task-prompt-text')?.textContent.includes('请分析设置页大表格在滚动时卡顿的原因')"), 'completed thread keeps the received task');
+  assert.ok(await evaluate("document.querySelectorAll('.agent-thread .task-step[data-kind=tool]').length === 4 && document.querySelectorAll('.agent-thread .task-step.completed').length === 4"), 'completed thread keeps its recorded execution process');
+  assert.ok(await evaluate("[...document.querySelectorAll('.agent-thread .task-step .execution-meta')].some(meta => /\\d/.test(meta.textContent))"), 'completed process bars show step durations');
   await clickAgent('.quote-result');
   await waitFor("document.querySelector('.chat-input .quote-tag-chip')?.textContent.includes('定位长列表')");
   assert.ok(await evaluate("document.querySelector('.chat-input textarea').value.trim() === '保留这段草稿'"));

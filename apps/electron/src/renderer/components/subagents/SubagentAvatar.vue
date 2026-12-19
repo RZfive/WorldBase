@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { SubagentStatus } from '../../../shared/subagents.js'
 import type { SubagentIdentity } from './identity'
+import SubagentAvatarFace from './SubagentAvatarFace.vue'
 
 withDefaults(defineProps<{
   identity: SubagentIdentity
@@ -10,9 +11,9 @@ withDefaults(defineProps<{
 </script>
 
 <template>
-  <span class="subagent-avatar" :data-size="size" :data-state="status"
+  <span class="subagent-avatar" :data-size="size" :data-state="status" :data-avatar="identity.avatar"
     :style="{ '--subagent-hue': String(identity.hue) }" aria-hidden="true">
-    <span class="subagent-avatar-face">{{ identity.avatar }}</span>
+    <SubagentAvatarFace :avatar="identity.avatar" />
     <span v-if="status" class="subagent-avatar-status" />
   </span>
 </template>
@@ -36,11 +37,6 @@ withDefaults(defineProps<{
 .subagent-avatar[data-size=sm] { --subagent-avatar-size: 22px; }
 .subagent-avatar[data-size=md] { --subagent-avatar-size: 28px; }
 .subagent-avatar[data-size=lg] { --subagent-avatar-size: 38px; }
-.subagent-avatar-face {
-  font-size: calc(var(--subagent-avatar-size) * 0.56);
-  line-height: 1;
-  transform: translateY(0.02em);
-}
 .subagent-avatar-status {
   position: absolute;
   right: -1px;

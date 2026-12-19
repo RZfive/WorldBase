@@ -15,21 +15,52 @@ export function subagentPreview (delegationOnly = false): ChatMessage[] {
   })
   const tasks: SubagentProgress[] = []
   let seq = 0
+  function emit (task: SubagentProgress, changes: Partial<SubagentProgress>) {
+    Object.assign(task, changes)
+    applySubagentUpdate(run, { ...task }, ++seq)
+  }
   function add (description: string, status: SubagentProgress['status'], extra: Partial<SubagentProgress> = {}) {
     const task = {
-      taskId: 'child-' + tasks.length, index: tasks.length, description, status, elapsedMs: 36500,
+      taskId: 'child-' + tasks.length, index: tasks.length, description,
+      prompt: '请完成「' + description + '」，并汇报结果。',
+      status, elapsedMs: 36500,
       toolCount: 0, inputTokens: 0, outputTokens: 0, totalCost: 0, model: 'Opus 4.8', ...extra
     }
     tasks.push(task)
-    applySubagentUpdate(run, task, ++seq)
+    applySubagentUpdate(run, { ...task }, ++seq)
+    return task
   }
-  add('定位长列表滚动时的渲染瓶颈', 'completed', {
-    toolCount: 5, inputTokens: 3150, outputTokens: 436, elapsedMs: 18200,
+  // Seed a few recorded steps so the detail view exercises the process bars.
+  const first = add('定位长列表滚动时的渲染瓶颈', 'queued', {
+    elapsedMs: 0,
+    prompt: '请分析设置页大表格在滚动时卡顿的原因，重点检查行高测量和虚拟滚动的实现，并给出可落地的优化建议。'
+  })
+  emit(first, { status: 'running', tool: 'read_workspace_file', toolSummary: 'src/components/SettingsTable.vue:40', toolCount: 1, elapsedMs: 1800 })
+  emit(first, { status: 'running', tool: 'grep_workspace', toolSummary: 'visibleRows · src', toolCount: 2, elapsedMs: 5200 })
+  emit(first, { status: 'running', tool: 'read_workspace_file', toolSummary: 'src/lib/virtual.ts:18', toolCount: 3, elapsedMs: 7800 })
+  emit(first, { status: 'running', tool: 'run_workspace_command', toolSummary: 'pnpm test -- settings-table', toolCount: 4, elapsedMs: 11200 })
+  emit(first, {
+    status: 'completed', tool: undefined, toolSummary: undefined, toolCount: 4,
+    elapsedMs: 18200, inputTokens: 3150, outputTokens: 436,
     result: '主要开销来自 **重复测量行高**。建议按行 ID 缓存测量值，仅在列宽或内容变化时失效。\n\n- 保留可视区域上下各 8 行缓冲。\n- 用 `ResizeObserver` 批量更新行高。'
   })
-  add('实现虚拟滚动与键盘导航', 'running', { tool: 'edit_workspace_file', toolCount: 3, inputTokens: 1520, outputTokens: 278 })
-  add('核对方向键与焦点切换', 'running', { parentTaskId: 'child-1', tool: 'bash', toolCount: 1, elapsedMs: 11500 })
-  add('对比改动前后的首屏性能', 'running', { toolCount: 2, elapsedMs: 25000 })
+  const second = add('实现虚拟滚动与键盘导航', 'queued', {
+    elapsedMs: 0,
+    prompt: '为设置页大表格实现虚拟滚动，保留方向键和 Home/End 的键盘导航，并确保焦点在滚动后不会丢失。'
+  })
+  emit(second, { status: 'running', tool: 'read_workspace_file', toolSummary: 'src/components/SettingsTable.vue:40', toolCount: 1, elapsedMs: 1200 })
+  emit(second, { status: 'running', tool: 'grep_workspace', toolSummary: 'visibleRows · src', toolCount: 2, elapsedMs: 4600 })
+  emit(second, { status: 'running', tool: 'edit_workspace_file', toolSummary: 'src/components/SettingsTable.vue', toolCount: 3, elapsedMs: 9200, inputTokens: 1520, outputTokens: 278 })
+  add('核对方向键与焦点切换', 'running', {
+    parentTaskId: 'child-1', tool: 'bash', toolSummary: 'pnpm test -- keyboard-navigation', toolCount: 1, elapsedMs: 11500,
+    prompt: '核对虚拟滚动后的方向键、Home/End 与 Tab 焦点切换，确认窄窗口下仍然可用。'
+  })
+  const fourth = add('对比改动前后的首屏性能', 'queued', {
+    elapsedMs: 0,
+    prompt: '对比改动前后的首屏渲染耗时和滚动帧率，整理一份简短的数据对比。'
+  })
+  emit(fourth, { status: 'running', tool: 'grep_workspace', toolSummary: 'renderTime · src', toolCount: 1, elapsedMs: 3000 })
+  emit(fourth, { status: 'running', tool: 'run_workspace_command', toolSummary: 'pnpm test -- first-render', toolCount: 2, elapsedMs: 9000 })
   function update (index: number, changes: Partial<SubagentProgress>) {
     applySubagentUpdate(run, Object.assign(tasks[index], changes), ++seq)
   }

@@ -20,11 +20,13 @@ const ENGLISH_NAMES = [
   'Juniper', 'Sesame', 'Taro', 'Matcha', 'Sushi', 'Bagel', 'Coco', 'Honey'
 ] as const
 
+// SVG face ids rendered by SubagentAvatarFace.vue. Kept as stable keys rather
+// than glyphs so the same task always draws the same face.
 const AVATARS = [
-  '🦊', '🐱', '🐰', '🐼', '🐨', '🐯', '🦁', '🐸',
-  '🐵', '🐧', '🐥', '🦉', '🐙', '🦄', '🐝', '🐢',
-  '🐳', '🐬', '🦋', '🦔', '🦦', '🐮', '🐷', '🐹',
-  '🐭', '🦕', '🦚', '🦜', '🐞', '🐡', '🦀', '🐌'
+  'fox', 'cat', 'bunny', 'panda', 'koala', 'tiger', 'lion', 'frog',
+  'monkey', 'penguin', 'chick', 'owl', 'octopus', 'unicorn', 'bee', 'turtle',
+  'whale', 'dolphin', 'butterfly', 'hedgehog', 'otter', 'cow', 'pig', 'hamster',
+  'mouse', 'dino', 'peacock', 'parrot', 'ladybug', 'puffer', 'crab', 'snail'
 ] as const
 
 function hash (text: string, salt: number): number {
