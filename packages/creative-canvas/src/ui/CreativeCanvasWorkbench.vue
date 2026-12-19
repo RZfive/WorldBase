@@ -14,7 +14,8 @@ import type { CanvasConversationTurn, CanvasKind, CanvasNode, CanvasProject, Can
 import { appendShot, DEFAULT_MIX, duplicateShot, insertNode, link, reorderShots, useDirectorFrame } from '../storyboard'
 import type { ShotCut } from '../document'
 import { expandCanvasSelection } from '../selection'
-import { deleteCanvasResource, listCanvasResources, saveCanvasResource, saveCanvasResources } from '../resources'
+import { materialSourceUrl, type SaveMaterial } from '../contracts/material-collection'
+import { addCollectedResource, deleteCanvasResource, listCanvasResources, saveCanvasResource, saveCanvasResources } from '../resources'
 import type { CanvasResource } from '../resources'
 import type { ImageLibraryEntry, ImageLibraryItem, ImageStudioGenerateRequest, ImageStudioTask, StudioMediaAsset, StudioMediaTask } from '../contracts/image-studio-types'
 import { MAX_STUDIO_INPUT_IMAGES } from '../contracts/image-studio-types'
@@ -91,6 +92,9 @@ defineSlots<{
     assets: StudioMediaAsset[]
     picker: boolean
     referencePicker?: boolean
+    collect?: (button: HTMLElement) => void
+    revealCollection?: number
+    collectionStatus?: string
     importAssets?: () => void
     useAsset?: (asset: StudioMediaAsset) => void
     useImage?: (image: ImageLibraryItem) => void
@@ -125,7 +129,24 @@ const activeId = ref<string | null>(null)
 watch(activeId, id => emit('active-project', id), { flush: 'sync' })
 const activeProject = computed(() => projects.value.find(project => project.id === activeId.value) ?? null)
 const hasOpenProject = computed(() => activeProject.value !== null)
+const MaterialCollector = defineAsyncComponent(() => import('./MaterialCollector.vue'))
 const libraryView = ref<LibraryView>('projects')
+const collectionStatus = ref('')
+const collectorOpen = ref(false)
+const revealCollection = ref(0)
+const collectorVisible = computed(() => collectorOpen.value && libraryView.value === 'materials' && !activeProject.value)
+let collectionTrigger: HTMLElement | null = null
+
+function openCollector (button: HTMLElement) {
+  collectionTrigger = button
+  collectorOpen.value = true
+}
+function closeCollector (reveal = false) {
+  collectorOpen.value = false
+  if (reveal) revealCollection.value++
+  void nextTick(() => collectionTrigger?.focus({ preventScroll: true }))
+}
+watch(libraryView, () => { collectorOpen.value = false })
 const quickOrigin = ref<LibrarySection>('projects')
 const librarySection = computed(() => libraryView.value === 'quick' ? quickOrigin.value : libraryView.value)
 const assetPickerOpen = ref(false)
@@ -306,7 +327,7 @@ const canvasNodes = computed(() => (activeProject.value?.nodes ?? []).map(node =
   return node
 }))
 const assetEntries = computed<StudioMediaAsset[]>(() => [
-  ...resources.value.map(resource => ({ id: resource.id, title: resource.title, src: resource.src, kind: resourceKind(resource.mime), origin: 'imported' as const })),
+  ...resources.value.map(resource => ({ id: resource.id, title: resource.title, src: resource.src, kind: resourceKind(resource.mime), origin: 'imported' as const, webSource: resource.webSource })),
   ...videoJobs.value.flatMap(job => job.status === 'success' && job.src ? [{ id: job.id, title: videoMaterialTitle(job), src: job.src, kind: 'video' as const, origin: 'generated' as const, folder: job.folder || getProjectFolder(job.projectId) }] : []),
   ...audioMaterials.value.map(asset => ({ ...asset, title: asset.title || say('生成音频', 'Generated audio'), kind: 'audio' as const, origin: 'generated' as const }))
 ])
@@ -701,6 +722,26 @@ function quickWithReference (image: ImageLibraryItem | StudioMediaAsset) {
   showQuick('image')
   if ('origin' in image) appendQuickReference(image)
   else addQuickLibraryImage(image)
+}
+
+const saveCollected: SaveMaterial = async (hit, file) => {
+  const id = 'collected-' + file.digest
+  if (resources.value.some(entry => entry.id === id)) return { id, added: false }
+  const asset: CanvasResource = {
+    id, title: hit.title + (hit.rendition === 'sample' ? say(' · 试听版', ' · Sample') : hit.rendition === 'cover' ? say(' · 封面', ' · Cover') : ''),
+    mime: file.mime, blob: new Blob([new Uint8Array(file.bytes)], { type: file.mime }),
+    webSource: {
+      url: materialSourceUrl(hit.url), platform: hit.platform, author: hit.author,
+      license: hit.license, rendition: hit.rendition, published: hit.published, counts: { ...hit.counts },
+      digest: file.digest, collectedAt: Date.now(),
+    },
+  }
+  const existing = await addCollectedResource(asset)
+  if (!workbenchDisposed && !resources.value.some(entry => entry.id === id)) {
+    const resource = existing ?? asset
+    resources.value.unshift({ ...resource, src: URL.createObjectURL(resource.blob) })
+  }
+  return { id, added: !existing }
 }
 
 async function importLocalMedia (files: File[]) {
@@ -2917,6 +2958,7 @@ onMounted(async () => {
     const stored = await listCanvasResources()
     if (workbenchDisposed) return
     const added = new Set(resources.value.map(resource => resource.id))
+    stored.sort((a, b) => (b.webSource?.collectedAt ?? 0) - (a.webSource?.collectedAt ?? 0))
     resources.value.push(...stored.filter(resource => !added.has(resource.id)).map(resource => ({ ...resource, src: URL.createObjectURL(resource.blob) })))
   } catch {
     alert.value = say('无法读取本地资源库。', 'Could not open local resources.')
@@ -2956,6 +2998,12 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
           <span class="crumb-current" data-view="board"><GalleryHorizontalEnd :size="15" />{{ say('分镜', 'Storyboard') }}</span>
         </template>
       </div>
+      <nav v-else-if="collectorVisible" class="collection-nav">
+        <UiButton variant="ghost" size="sm" class="quick-back collection-back" @click="closeCollector()">
+          <ArrowLeft />{{ say('素材库', 'Assets') }}
+        </UiButton>
+        <ChevronRight :size="14" /><strong>{{ say('AI 素材搜集', 'AI discovery') }}</strong>
+      </nav>
       <UiButton v-else-if="libraryView === 'quick'" variant="ghost" size="sm" type="button" class="quick-back" @click="leaveQuick">
         <ArrowLeft />{{ quickOrigin === 'projects' ? say('返回项目库', 'Back to projects') : say('返回素材库', 'Back to assets') }}
       </UiButton>
@@ -3065,8 +3113,13 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
     </section>
     <CreativeCanvasLibraries :key="homeVersion" v-show="!activeProject && libraryView === 'projects'" :active="!activeProject && libraryView === 'projects'"
       :projects="projectSummaries" @guide="startGuide" @action="launchStudio" @open="openProject" @quick="showQuick" />
-    <div v-if="!activeProject && libraryView === 'materials'" class="canvas-assets">
-      <slot name="materials" :assets="assetEntries" :picker="false" :import-assets="pickLocalAssets" :use-asset="sendMediaToProject"
+    <KeepAlive>
+      <MaterialCollector v-if="collectorVisible" :ask-ai="languageModel && services.requestCanvasText ? askAI : undefined"
+        :vision="!!languageModel?.supportsVision" :save="saveCollected" :assets="assetEntries" @back="closeCollector" @status="collectionStatus = $event" />
+    </KeepAlive>
+    <div v-if="!activeProject && libraryView === 'materials'" v-show="!collectorOpen" class="canvas-assets">
+      <slot name="materials" :assets="assetEntries" :picker="false" :collect="services.collectMaterial ? openCollector : undefined" :reveal-collection="revealCollection"
+        :collection-status="collectionStatus" :import-assets="pickLocalAssets" :use-asset="sendMediaToProject"
         :send-images="sendImagesToProject" :quick="showQuick" :quick-reference="quickWithReference"
         :load-image="(image: ImageLibraryItem) => { showQuick('image'); selectQuickLibraryImage(image) }"
         :remove-asset="(asset: StudioMediaAsset) => removeResource(asset.id)" />
@@ -3291,6 +3344,8 @@ defineExpose({ mediaTasks, retryAudioTask, retryVideoTask, languageModel, hasOpe
 .canvas-body, .canvas-layout { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .canvas-layout { position: relative; isolation: isolate; }
 .canvas-stage { position: relative; isolation: isolate; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; }
+.collection-nav { display: flex; align-items: center; gap: 6px; color: var(--ui-muted); font-size: 14px; }
+.collection-nav strong { color: var(--ui-ink); font-weight: 600; white-space: nowrap; }
 .canvas-assets { flex: 1; display: flex; min-width: 0; min-height: 0; padding: 4px var(--studio-gutter) 0; }
 .project-title .rename-icon { width: 13px; height: 13px; color: var(--ui-muted); }
 .project-title-input { height: 32px; width: min(290px, 34cqw); }

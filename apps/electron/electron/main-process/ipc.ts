@@ -11,6 +11,10 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { activeSurfaceContext } from '../../src/main/ai-harness/active-surface.js'
 import { buildQuickAskContent, buildQuickAskSystemPrompt, validateQuickAskImages } from '../../src/main/ai/quick-ask-content.js'
+import { MATERIAL_CHANNEL, type MaterialRequest, type MaterialResponse } from '@worldbase/creative-canvas/contracts/material-collection'
+import { MaterialCollectorService } from './material-service.js'
+import { searchMaterialSite } from './material-sites.js'
+import { receiveMaterialDownload } from './material-downloads.js'
 import { CANVAS_TEXT_CHANNEL, type CanvasTextRequest, type CanvasTextResult } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
 import { enabledGenerationProviders, languageModels, supportsGeneration } from '../../src/shared/generation-models.js'
 import { registerCreativeCanvasAgentIpc, streamCanvasAgent } from './creative-canvas-agent.js'
@@ -3307,6 +3311,29 @@ export function setupIPC (): void {
         void client?.callRunning('conversation.delete', { id: conversationId }).catch(() => {})
       }
     })
+  })
+
+  const collectors = new WeakMap<Electron.WebContents, MaterialCollectorService>()
+  ipcMain.handle(MATERIAL_CHANNEL, async (event, request: MaterialRequest): Promise<MaterialResponse> => {
+    try { fileWindow(event) } catch { return { type: 'error', reason: 'restricted' } }
+    if (request?.type === 'openChannels') {
+      try {
+        await shell.openExternal('weixin://')
+        return { type: 'opened' }
+      } catch { return { type: 'error', reason: 'clientRequired' } }
+    }
+    const sender = event.sender
+    const existing = collectors.get(sender)
+    if (existing) return existing.run(request)
+    const collector = new MaterialCollectorService(undefined, searchMaterialSite,
+      (input, signal) => receiveMaterialDownload(sender, input, signal))
+    collectors.set(sender, collector)
+    sender.once('destroyed', () => collector.abortAll())
+    sender.on('render-process-gone', () => collector.abortAll())
+    sender.on('did-start-navigation', details => {
+      if (details.isMainFrame && !details.isSameDocument) collector.abortAll()
+    })
+    return collector.run(request)
   })
 
   // Canvas suggestions and single-frame reviews are data-only proposals. Applying one

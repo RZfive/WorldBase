@@ -1542,6 +1542,8 @@ interface ElectronAPI {
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
   quickAsk: (req: import('./shared/quick-ask.js').QuickAskRequest) => Promise<import('./shared/quick-ask.js').QuickAskResult>
+  onMaterialTransfer: (callback: (progress: import('@worldbase/creative-canvas/contracts/material-collection').MaterialTransfer) => void) => () => void
+  collectMaterial: import('@worldbase/creative-canvas/host-ui').CanvasServices['collectMaterial']
   requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['runCreativeCanvasAgent']
   stopCreativeCanvasAgent: import('@worldbase/creative-canvas/host-ui').CanvasServices['stopCreativeCanvasAgent']

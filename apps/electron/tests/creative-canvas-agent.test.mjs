@@ -47,7 +47,7 @@ function canvasAgentFixture (t, { locale = 'en-US', parentElement } = {}) {
     services: { quickAsk: () => assert.fail('Canvas composers must not call Quick Ask') },
   }
   const renderer = createRenderer({
-    createElement: () => ({ parentElement, style: {}, addEventListener () {}, focus () {}, blur () {}, contains: element => element?.inside === true,
+    createElement: () => ({ parentElement, isConnected: true, style: {}, addEventListener () {}, focus () {}, blur () {}, contains: element => element?.inside === true,
       setSelectionRange () {}, scrollHeight: 0, getRootNode: () => document }),
     createText: () => ({}), createComment: () => ({}),
     insert () {}, remove () {}, setText () {}, setElementText () {}, patchProp () {},

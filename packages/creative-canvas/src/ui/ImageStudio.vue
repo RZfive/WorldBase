@@ -907,7 +907,7 @@ onUnmounted(() => {
           </template>
         </StudioTaskQueue>
       </template>
-      <template #materials="{ assets, picker, referencePicker, importAssets, useAsset, useImage, previewAsset, loadImage, removeAsset, sendImages, quick, quickReference, close }">
+      <template #materials="{ assets, picker, referencePicker, collect, revealCollection, collectionStatus, importAssets, useAsset, useImage, previewAsset, loadImage, removeAsset, sendImages, quick, quickReference, close }">
         <ImageLibraryPanel
           class="studio-library"
           :entries="libraryEntries"
@@ -919,6 +919,7 @@ onUnmounted(() => {
           @remember-position="assetBrowserPosition = $event"
           :reference-picker="referencePicker"
           @close="close"
+          :can-collect="Boolean(collect)" :reveal-collection="revealCollection" :collection-status="collectionStatus" @collect="collect"
           @import-media="importAssets"
           @use-media="useAsset"
           @send-images="sendImages"

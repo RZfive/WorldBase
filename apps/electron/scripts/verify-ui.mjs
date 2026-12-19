@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { verifyChatMarkdown, verifyLongHistory, verifyFileOutput } from "./verify-chat-markdown.mjs";
+import { installCollectionFixture, verifyMaterialCollection } from "./verify-material-collection.mjs";
 import { verifyCanvasGuide } from "./verify-canvas-guide.mjs";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -2061,6 +2062,7 @@ browserTests: try {
         },
       } : provider), ark] };
     };
+    (${installCollectionFixture.toString()})();
     window.__businessTest.polish('studio');
   })()`);
   await waitFor("Boolean(document.querySelector('.studio-tabs[data-slot=button-group]'))");
@@ -2142,6 +2144,8 @@ browserTests: try {
   await waitFor("Boolean(document.querySelector('.canvas-assets .lib-card img') && document.querySelector('.canvas-assets .lib-breadcrumb [aria-pressed=true]'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-assets .lib-import') && document.querySelector('.canvas-assets .lib-project-action'))"), true);
   assert.equal(await evaluate("Boolean(document.querySelector('.canvas-assets .lib-add-canvas'))"), false);
+  await verifyMaterialCollection({ evaluate, clickElement, waitFor, call, capturePolish, fileChooserEvents, pause });
+  if (process.argv.includes('--through-collection')) break browserTests;
   await clickElement("document.querySelector('.canvas-assets .lib-card')");
   await waitFor("Boolean(document.querySelector('.lib-lightbox'))");
   assert.equal(await evaluate("Boolean(document.querySelector('.lib-lightbox-actions .lib-send-project') && document.querySelector('.lib-lightbox-actions .lib-reference'))"), true);
@@ -4586,7 +4590,7 @@ browserTests: try {
   const workspaceViews = [];
   const captureWorkspaceThemes = async view => {
     await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 8, y: 362 });
-    await evaluate('document.activeElement.blur()');
+    await evaluate('document.activeElement?.blur()');
     for (const theme of ['light', 'dark']) {
       await evaluate(`window.__applyWorkspaceTheme('${theme}')`);
       await pause(250);

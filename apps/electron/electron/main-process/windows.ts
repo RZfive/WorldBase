@@ -1,4 +1,6 @@
 import { app, BrowserWindow, nativeTheme, screen, session, type DownloadItem, type IpcMainInvokeEvent, type Session } from 'electron'
+import { canBrowseSource, COLLECTION_PARTITION } from '@worldbase/creative-canvas/contracts/material-collection'
+import { protectMaterialPage } from './material-sites.js'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { networkInterfaces } from 'node:os'
@@ -109,7 +111,19 @@ export function openWebviewPopupInDock (url: string, sourceWebContentsId?: numbe
 }
 
 export function attachMainWindowWebviewHandlers (win: BrowserWindow): void {
+  // Collection pages are user-opened, short-lived guests. Keep these
+  // separate from the workspace browser, its downloads and permissions.
+  win.webContents.on('will-attach-webview', (event, prefs, params) => {
+    if (params.partition !== COLLECTION_PARTITION) return
+    if (!canBrowseSource(params.src)) { event.preventDefault(); return }
+    delete prefs.preload
+    Object.assign(prefs, { sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, webviewTag: false })
+  })
   win.webContents.on('did-attach-webview', (_event, guestContents) => {
+    if (guestContents.session === session.fromPartition(COLLECTION_PARTITION)) {
+      protectMaterialPage(guestContents)
+      return
+    }
     installWebviewDownloadHandler(guestContents.session)
 
     guestContents.setWindowOpenHandler(({ url }) => {

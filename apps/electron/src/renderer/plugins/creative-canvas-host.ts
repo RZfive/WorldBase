@@ -20,6 +20,7 @@ import UiRadio from '../components/ui/radio/Radio.vue'
 import UiScrollArea from '../components/ui/scroll-area/ScrollArea.vue'
 import UiTextarea from '../components/ui/textarea/Textarea.vue'
 import CanvasTranscriptTurn from './CreativeCanvasTranscriptTurn.vue'
+import MaterialSourceBrowser from './MaterialSourceBrowser.vue'
 import CanvasAgentAttention from './CreativeCanvasAgentAttention.vue'
 
 // Initial reads and live updates must expose the same credential-free fields.
@@ -35,6 +36,8 @@ function canvasProviders ({ activeProviderId, enabledProviderIds, providers }: C
 
 export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | undefined): CanvasHost {
   const services: Partial<CanvasServices> = {
+    collectMaterial: api?.collectMaterial,
+    openExternalUrl: api?.openExternalUrl,
     requestCanvasText: api?.requestCanvasText,
     runCreativeCanvasAgent: api?.runCreativeCanvasAgent,
     stopCreativeCanvasAgent: api?.stopCreativeCanvasAgent,
@@ -69,7 +72,7 @@ export function createCreativeCanvasHost (api: Partial<Window['electronAPI']> | 
   if (onProvidersChanged) services.onProvidersChanged = callback => onProvidersChanged(config => callback(canvasProviders(config)))
   return {
     ui: {
-      CanvasAgentAttention, CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
+      CanvasAgentAttention, MaterialSourceBrowser, CanvasTranscriptTurn, ProviderModelDropdown, UiButton, UiButtonGroup, UiCollapsible, UiCollapsibleContent,
       UiCollapsibleTrigger, UiDialogFrame, UiDialogSurface,
       UiFloatingSurface, UiIcon, UiIconText, UiInput, UiNativeSelect, UiNumberStepper,
       UiPopover, UiPopoverContent, UiPopoverTrigger, UiRadio, UiScrollArea, UiTextarea,

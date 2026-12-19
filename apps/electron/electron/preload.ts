@@ -37,6 +37,7 @@ import type { ActiveTerminalContext } from '../src/shared/terminal-types.js'
 import type { GenerationCapabilities } from '../src/shared/generation-models.js'
 import type { ImageLibraryItem, ImageLibraryPage, ImageLibraryQuery, ImageLibraryData, ImageLibraryFolderCard, ImageStudioGenerateRequest, ImageStudioGenerateResponse, ImageStudioTask } from '../src/shared/image-studio-types.js'
 import type { CreativeCanvasVideoJob, CreativeCanvasVideoRequest } from '../src/shared/creative-canvas-video.js'
+import { MATERIAL_CHANNEL, MATERIAL_TRANSFER_CHANNEL, type MaterialTransfer } from '@worldbase/creative-canvas/contracts/material-collection'
 import { CANVAS_TEXT_CHANNEL } from '@worldbase/creative-canvas/contracts/creative-canvas-text'
 import { CANVAS_AGENT_CHANNELS } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
 import type { CanvasAgentEvent, CanvasAgentRequest, CanvasAgentResult, CanvasAgentToolResult } from '@worldbase/creative-canvas/contracts/creative-canvas-agent'
@@ -854,6 +855,8 @@ export interface ElectronAPI {
   onImageLibraryChanged: (callback: (payload: { source?: string }) => void) => () => void
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }) => Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }>
   quickAsk: (req: QuickAskRequest) => Promise<QuickAskResult>
+  onMaterialTransfer: (callback: (progress: MaterialTransfer) => void) => () => void
+  collectMaterial: import('@worldbase/creative-canvas/host-ui').CanvasServices['collectMaterial']
   requestCanvasText: import('@worldbase/creative-canvas/host-ui').CanvasServices['requestCanvasText']
   runCreativeCanvasAgent: (request: CanvasAgentRequest, onEvent: (event: CanvasAgentEvent) => CanvasAgentToolResult | void | Promise<CanvasAgentToolResult | void>) => Promise<CanvasAgentResult>
   stopCreativeCanvasAgent: (id: string) => Promise<void>
@@ -1337,6 +1340,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   optimizeImagePrompt: (req: { providerId: string; model: string; prompt: string; isNegative?: boolean }): Promise<{ ok: boolean; optimizedPrompt?: string; error?: string }> => ipcRenderer.invoke('image:prompt:optimize', req),
   quickAsk: (req: QuickAskRequest): Promise<QuickAskResult> => ipcRenderer.invoke('ai:quickAsk', req),
+  collectMaterial: request => ipcRenderer.invoke(MATERIAL_CHANNEL, request),
+  onMaterialTransfer: callback => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: MaterialTransfer) => callback(progress)
+    ipcRenderer.on(MATERIAL_TRANSFER_CHANNEL, handler)
+    return () => { ipcRenderer.removeListener(MATERIAL_TRANSFER_CHANNEL, handler) }
+  },
   requestCanvasText: request => ipcRenderer.invoke(CANVAS_TEXT_CHANNEL, request),
   runCreativeCanvasAgent: async (request, onEvent) => {
     const listener = async (_event: unknown, runId: string, event: CanvasAgentEvent) => {

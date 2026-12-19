@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Check, CheckSquare, Download, FolderPlus, ImagePlus, Images, Plus, RefreshCw, SearchX, Sparkles, Upload, X } from '@lucide/vue'
+import { Check, CheckSquare, Download, ExternalLink, FolderPlus, Globe2, ImagePlus, Images, Plus, RefreshCw, SearchX, Sparkles, Upload, X } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import type { ImageLibraryItem, StudioMediaAsset } from '../contracts/image-studio-types'
+import { platformLabel } from '../material-collection'
+import { materialSourceUrl } from '../contracts/material-collection'
 import { useCanvasHost } from '../host-ui'
 import StudioPortal from './StudioPortal.vue'
 import { buildMediaLibraryIndex, type AssetBrowserPosition, type MediaLibraryFilter, type MediaLibraryFolderCard } from '../media-library'
@@ -17,6 +19,9 @@ const props = defineProps<{
   picker: boolean
   referencePicker?: boolean
   initialPosition?: AssetBrowserPosition
+  canCollect?: boolean
+  revealCollection?: number
+  collectionStatus?: string
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +34,7 @@ const emit = defineEmits<{
   (e: 'load', entry: ImageLibraryItem): void
   (e: 'useAsInput', entry: ImageLibraryItem): void
   (e: 'addToCanvas', entry: ImageLibraryItem): void
+  (e: 'collect', button: HTMLElement): void
   (e: 'importMedia'): void
   (e: 'sendImages', images: ImageLibraryItem[]): void
   (e: 'quick', kind: StudioMediaAsset['kind']): void
@@ -90,7 +96,29 @@ const tagInput = ref('')
 const selectedCount = computed(() => selectedIds.value.size)
 const canSelectImages = computed(() => props.picker || !props.referencePicker)
 
-const libraryIndex = computed(() => buildMediaLibraryIndex(props.entries, props.media ?? [], props.folderNames ?? [], mediaKind.value))
+const collectionOnly = ref(false)
+const collected = computed(() => (props.media ?? []).filter(asset => asset.webSource))
+function sourceName (asset: StudioMediaAsset) {
+  const source = asset.webSource
+  if (!source) return ''
+  const platform = source.platform === 'web' ? label('网络', 'Web') : platformLabel(source.platform, locale.value.startsWith('zh'))
+  if (source.rendition === 'platform') return platform + label(' · 平台下载', ' · Site download')
+  if (source.rendition === 'linked') return platform + label(' · 授权链接', ' · Provided link')
+  if (source.rendition === 'local') return platform + label(' · 本地原件', ' · Local file')
+  return platform + (source.rendition === 'sample' ? label(' · 试听版', ' · Sample') : source.rendition === 'cover' ? label(' · 封面', ' · Cover') : '')
+}
+const libraryIndex = computed(() => collectionOnly.value
+  ? buildMediaLibraryIndex([], collected.value, [], 'all')
+  : buildMediaLibraryIndex(props.entries, props.media ?? [], props.folderNames ?? [], mediaKind.value))
+
+function showCollected () {
+  goRoot()
+  closeContextMenu()
+  mediaKind.value = 'all'
+  collectionOnly.value = true
+}
+watch(() => props.revealCollection, () => showCollected())
+watch(() => collected.value.length, count => { if (!count) collectionOnly.value = false })
 const allFolderNames = computed(() => libraryIndex.value.allFolderNames)
 
 function matchesQuery (entry: ImageLibraryItem, q: string): boolean {
@@ -114,7 +142,9 @@ const visibleEntries = computed(() => {
 const visibleMedia = computed(() => {
   const { matchingMedia, mediaByFolder } = libraryIndex.value
   if (isSearching.value) {
-    return matchingMedia.filter(asset => asset.title.toLowerCase().includes(query.value) || asset.folder?.toLowerCase().includes(query.value))
+    return matchingMedia.filter(asset =>
+      [asset.title, asset.folder, asset.webSource?.author, asset.webSource?.license, sourceName(asset)]
+        .some(field => field?.toLowerCase().includes(query.value)))
   }
   return mediaByFolder.get(currentFolder.value) ?? []
 })
@@ -150,7 +180,8 @@ function goRoot () {
 }
 
 function setMediaKind (kind: MediaLibraryFilter) {
-  if (mediaKind.value === kind) return
+  if (mediaKind.value === kind && !collectionOnly.value) return
+  collectionOnly.value = false
   mediaKind.value = kind
   if (currentFolder.value !== null && !isSearching.value && visibleAssetCount.value === 0) currentFolder.value = null
   clearSelection()
@@ -865,7 +896,8 @@ onUnmounted(() => {
       <h2>{{ label('素材库', 'Assets') }} <span>{{ counts.all }}</span></h2>
       <div class="lib-actions">
         <UiButton variant="ghost" size="icon" class="lib-refresh" :title="$t('launchpad.refresh')" :aria-label="$t('launchpad.refresh')" :disabled="loading" @click="emit('refresh')"><RefreshCw /></UiButton>
-        <UiButton variant="secondary" size="sm" class="lib-new-folder" @click="startCreateFolder"><FolderPlus />{{ $t('launchpad.newFolder') }}</UiButton>
+        <UiButton v-if="!collectionOnly" variant="secondary" size="sm" class="lib-new-folder" @click="startCreateFolder"><FolderPlus />{{ $t('launchpad.newFolder') }}</UiButton>
+        <UiButton v-if="canCollect" variant="secondary" size="sm" class="lib-collect" @click="emit('collect', $event.currentTarget as HTMLElement)"><Sparkles />{{ collectionStatus || label('AI 搜集', 'AI discovery') }}</UiButton>
         <UiButton variant="default" size="sm" class="lib-import" @click="emit('importMedia')"><Upload />{{ label('导入素材', 'Import assets') }}</UiButton>
       </div>
     </header>
@@ -915,14 +947,17 @@ onUnmounted(() => {
       </template>
       <div v-if="media && !referencePicker" class="asset-filters">
         <UiButton v-for="filter in (['all', 'image', 'video', 'audio'] as const)" :key="filter" variant="ghost" :size="picker ? 'xs' : 'sm'" type="button"
-          :data-kind="filter" :aria-pressed="mediaKind === filter" @click="setMediaKind(filter)">
+          :data-kind="filter" :aria-pressed="!collectionOnly && mediaKind === filter" @click="setMediaKind(filter)">
           {{ filter === 'all' ? label('全部', 'All') : filter === 'image' ? label('图片', 'Images') : filter === 'video' ? label('视频', 'Videos') : label('音频', 'Audio') }}
           <small v-if="!picker">{{ counts[filter] }}</small>
+        </UiButton>
+        <UiButton v-if="!picker && collected.length" variant="ghost" size="sm" class="lib-collected" :aria-pressed="collectionOnly" @click="showCollected">
+          <Globe2 />{{ label('网络搜集', 'Collected') }}<small>{{ collected.length }}</small>
         </UiButton>
       </div>
       <div v-if="!picker" class="asset-tools">
         <UiInput as-child variant="search" class="studio-search">
-          <input v-model="searchQuery" class="lib-search" type="search" :placeholder="label('搜索名称、提示词或标签', 'Name, prompt or tag')" :aria-label="label('搜索素材', 'Search assets')" @keydown.esc="searchQuery = ''" />
+          <input v-model="searchQuery" class="lib-search" type="search" :placeholder="collected.length ? label('搜索名称、作者、平台或标签', 'Name, creator, site or tag') : label('搜索名称、提示词或标签', 'Name, prompt or tag')" :aria-label="label('搜索素材', 'Search assets')" @keydown.esc="searchQuery = ''" />
         </UiInput>
         <UiButton v-if="visibleEntries.length" variant="ghost" size="icon" class="lib-select-all"
           :aria-pressed="allVisibleSelected" :title="allVisibleSelected ? $t('studioUi.cancelSelectAll') : label('全选当前图片', 'Select all images here')"
@@ -1032,7 +1067,7 @@ onUnmounted(() => {
               <video v-if="pc.cell.media.kind === 'video'" class="lib-thumb" :src="pc.cell.media.src" preload="metadata" muted playsinline aria-hidden="true" />
               <span v-else-if="pc.cell.media.kind === 'audio'" class="lib-audio-icon" aria-hidden="true"><UiIcon name="headphones" /></span>
               <img v-else class="lib-thumb" :src="pc.cell.media.src" alt="" loading="lazy" />
-              <span v-if="!picker" class="lib-badge">{{ pc.cell.media.kind === 'image' ? label('导入图片', 'Imported') : pc.cell.media.kind === 'video' ? label('视频', 'Video') : label('音频', 'Audio') }}</span>
+              <span v-if="!picker" class="lib-badge">{{ pc.cell.media.webSource ? sourceName(pc.cell.media) : pc.cell.media.kind === 'image' ? label('导入图片', 'Imported') : pc.cell.media.kind === 'video' ? label('视频', 'Video') : label('音频', 'Audio') }}</span>
               <span v-if="pc.cell.media.kind !== 'image'" class="lib-media-play" aria-hidden="true"><UiIcon name="play" /></span>
             </UiButton>
             <div class="lib-extra-footer">
@@ -1302,6 +1337,7 @@ onUnmounted(() => {
                   <span class="lib-lightbox-title" :title="mediaPreview.title">{{ mediaPreview.title }}</span>
                   <span class="lib-lightbox-subtitle">
                     {{ mediaPreview.kind === 'video' ? label('视频详情', 'Video details') : mediaPreview.kind === 'audio' ? label('音频预览', 'Audio preview') : $t('studioUi.imageDetails') }}
+                    <template v-if="mediaPreview.webSource"> · {{ [sourceName(mediaPreview), mediaPreview.webSource.author, mediaPreview.webSource.license].filter(Boolean).join(' · ') }}</template>
                     <template v-if="mediaPreview.folder"> · {{ mediaPreview.folder }}</template>
                     <template v-if="mediaPreviewDetails"> · {{ mediaPreviewDetails }}</template>
                   </span>
@@ -1321,6 +1357,8 @@ onUnmounted(() => {
               <div v-if="!picker" class="lib-media-commands">
                 <UiButton v-if="mediaPreview.origin === 'imported'" variant="ghost" size="sm" class="lib-media-remove"
                   @click="removePreview(mediaPreview)"><UiIcon name="trash" />{{ $t('common.delete') }}</UiButton>
+                <UiButton v-if="mediaPreview.webSource?.url && services.openExternalUrl" variant="ghost" size="sm" class="lib-source"
+                  @click="services.openExternalUrl(materialSourceUrl(mediaPreview.webSource.url))"><ExternalLink />{{ label('查看来源', 'Source') }}</UiButton>
                 <UiButton v-if="mediaPreview.kind === 'image'" variant="secondary" size="sm" class="lib-reference" @click="emit('quickReference', mediaPreview!); closeMediaPreview()"><ImagePlus />{{ label('用作参考图', 'Use as reference') }}</UiButton>
                 <UiButton variant="default" size="sm" class="lib-send-project" @click="emit('useMedia', mediaPreview!); closeMediaPreview()"><Plus />{{ addAssetLabel }}</UiButton>
               </div>
@@ -1895,6 +1933,9 @@ onUnmounted(() => {
 .library-overview h2 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 21px; font-weight: 620; letter-spacing: -.025em; }
 .library-overview h2 span { color: var(--ui-muted); font-size: 14px; font-weight: 450; }
 .library-overview button { height: 34px; gap: 7px; }
+.library-overview .lib-collect { color: var(--ui-accent-ink); background: var(--studio-selection); }
+.library-overview .lib-collect:hover { background: color-mix(in srgb, var(--ui-accent-ink) 12%, var(--studio-selection)); }
+.lib-collected svg { width: 14px; height: 14px; }
 .asset-filters, .asset-tools { display: flex; gap: 5px; align-items: center; min-width: 0; flex-wrap: wrap; }
 .asset-browser .lib-breadcrumb { gap: 10px; }
 .asset-browser .asset-filters button, .asset-browser .lib-select-all { background: transparent; color: var(--ui-muted); gap: 7px; font-weight: 500; height: 32px; }
