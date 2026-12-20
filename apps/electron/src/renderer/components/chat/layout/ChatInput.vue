@@ -2,7 +2,7 @@
 import UiPageTeleport from '../../ui/PageTeleport.vue'
 import { usePageInteraction } from '../../ui/page-interaction'
 import {
-  ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder,
+  ArrowUp, ArrowUpRight, AtSign, Bot, Check, ChevronDown, Clock3, FileText, Folder, LoaderCircle,
   Monitor, MonitorCheck, Package, Plus, Quote, ShieldCheck, Sparkles, Square, X, Zap
 } from '@lucide/vue'
 import Popover from '../../ui/popover/Popover.vue'
@@ -30,6 +30,7 @@ import type { AIExecutionAuthMode, AuthRequestPayload, GroupMentionHint, Pending
 import type { RoomLocalWorker } from '../../../../shared/local-agent-types'
 import type { GalleryImage } from '../types'
 import { boundedAttachments } from '../panel/attachment-utils'
+import { createComposerAttachments, type AttachmentPolicy } from '../panel/attachment-state'
 
 interface DocumentTagChip {
   whole: boolean
@@ -75,20 +76,37 @@ interface MentionQueryState {
   anchor: DOMRect
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+  /** Embedded editors own their draft syntax, actions and focus. Text-only by default. */
+  embedded?: boolean
+  attachments?: boolean
+  attachmentPolicy?: AttachmentPolicy
+  /** Temporarily park a draft's attachments while the same editor handles a text-only action. */
+  suspendAttachments?: boolean
+  placeholder?: string
+  inputLabel?: string
+  sendLabel?: string
+  maxlength?: number
+  disabled?: boolean
+  sendDisabled?: boolean
+  hasContent?: boolean
+  forceExpanded?: boolean
+  mentionControls?: string
+  mentionExpanded?: boolean
+  mentionActiveId?: string
   replyPreview?: {author: string; text: string} | null
   modelValue: string
-  isLoading: boolean
+  isLoading?: boolean
   isSending?: boolean
   pendingAuthCount?: number
   authReviewStatus?: AuthRequestPayload['reviewStatus']
-  pendingImages: Array<{ base64: string; mimeType: string }>
-  pendingFiles: PendingAttachment[]
-  isUploadingFiles: boolean
-  uploadFeedback: string
-  workspaceVisible: boolean
+  pendingImages?: Array<{ base64: string; mimeType: string }>
+  pendingFiles?: PendingAttachment[]
+  isUploadingFiles?: boolean
+  uploadFeedback?: string
+  workspaceVisible?: boolean
   sideChat?: boolean
-  authMode: AIExecutionAuthMode
+  authMode?: AIExecutionAuthMode
   computerUseEnabled?: boolean
   computerUsePendingGrant?: boolean
   computerUseRunning?: boolean
@@ -108,10 +126,16 @@ const props = defineProps<{
   roomTaskDirectory?: string | null
   roomLocalWorkers?: RoomLocalWorker[]
   targetProjectId?: string | null
-}>()
+}>(), {
+  pendingImages: () => [],
+  pendingFiles: () => [],
+  authMode: 'strict'
+})
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
+  (e: 'editorKeydown', event: KeyboardEvent): void
+  (e: 'editorClick', event: MouseEvent): void
   (e: 'cancelReply'): void
   (e: 'send'): void
   (e: 'stop'): void
@@ -129,6 +153,40 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const acceptsAttachments = computed(() => !props.suspendAttachments && (!props.embedded || props.attachments || !!props.attachmentPolicy))
+// Conversation and side-chat drafts are stored by their parents. Short-lived
+// inputs use the same attachment pipeline with a draft scoped to this editor.
+const localAttachments = props.attachmentPolicy
+  ? createComposerAttachments(props.attachmentPolicy, t, computed({
+      get: () => props.modelValue, set: value => emit('update:modelValue', value)
+    }))
+  : null
+const attachmentsView = localAttachments ? reactive(localAttachments) : props
+function addAttachments (files: File[]) {
+  if (localAttachments) return localAttachments.addAttachments(files)
+  emit('addAttachments', files)
+}
+function removeAttachmentImage (index: number) {
+  if (localAttachments) localAttachments.removeImage(index)
+  else emit('removeImage', index)
+}
+function removeAttachmentFile (id: string) {
+  if (localAttachments) localAttachments.removeFile(id)
+  else emit('removeFile', id)
+}
+function getAttachments () {
+  return localAttachments?.getAttachments() || {
+    images: props.pendingImages, files: boundedAttachments(props.pendingFiles), originals: []
+  }
+}
+function clearAttachments () {
+  closePendingImagePreview()
+  localAttachments?.clearAttachments()
+}
+
+// Only the chat conversation owns [[project:…]], quotes and plugin task references.
+// Other surfaces may contain the very same strings as literal text.
+const taggedDraft = computed(() => props.embedded ? '' : props.modelValue)
 
 const DOCUMENT_TAG_PATTERN = /\[\[doc(?:file)?:([A-Za-z0-9_-]+)(?:\|([^\]]*))?\]\]/g
 const PROJECT_TAG_PATTERN = /\[\[project:([^\]|]+)(?:\|([^\]]*))?\]\]/g
@@ -162,7 +220,9 @@ function insertEmoji(emoji: string) {
 }
 const composerFocused = ref(false)
 const composerRootRef = ref<HTMLElement | null>(null)
-const displayedFiles = computed(() => boundedAttachments(props.pendingFiles))
+const displayedFiles = computed(() => boundedAttachments(attachmentsView.pendingFiles))
+const excerptHint = computed(() => t(props.attachmentPolicy === 'canvas' || props.attachmentPolicy === 'quick'
+  ? 'chatUi.quickAskAttachmentExcerpt' : 'chatUi.attachmentExcerptHint'))
 const composerMeasureRef = ref<HTMLElement | null>(null)
 const expandedComposerWidth = ref(0)
 const composerTextareaHeight = ref(44)
@@ -170,9 +230,9 @@ const hasMultilineDraft = ref(false)
 let composerResizeObserver: ResizeObserver | null = null
 let composerMeasureFrame = 0
 let lastComposerWidth = -1
-const composerExpanded = computed(() => props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
+const composerExpanded = computed(() => props.forceExpanded || props.computerUseEnabled || composerFocused.value || inputFocused.value || emojiPickerOpen.value || authPickerOpen.value
   || (hasSkills.value && props.showSkillPicker) || hasMultilineDraft.value
-  || Boolean(props.replyPreview) || props.pendingFiles.length > 0 || props.pendingImages.length > 0 || dragActive.value)
+  || Boolean(props.replyPreview) || attachmentsView.pendingFiles.length > 0 || attachmentsView.pendingImages.length > 0 || dragActive.value)
 watch(() => props.isLoading, loading => {
   if (loading) {
     setSkillPickerOpen(false)
@@ -182,7 +242,6 @@ watch(() => props.isLoading, loading => {
     inputFocused.value = false
   }
 })
-defineExpose({ insertMention, focus: handleFocusComposerRequest })
 
 const composerState = computed(() => composerExpanded.value ? hasMultilineDraft.value ? 'multiline' : 'focused' : 'compact')
 
@@ -198,7 +257,7 @@ function handleComposerFocusOut(event: FocusEvent) {
 function handleToolbarPointerDown(event: PointerEvent) {
   // The popovers live outside the composer. Put focus back before dismissal
   // so the tools don't become inert between pointerdown and click.
-  if ((props.showSkillPicker || emojiPickerOpen.value || authPickerOpen.value) && !(event.target as Element).closest('[aria-expanded="true"]')) {
+  if ((props.forceExpanded || props.showSkillPicker || emojiPickerOpen.value || authPickerOpen.value) && !(event.target as Element).closest('[aria-expanded="true"]')) {
     handleFocusComposerRequest()
   }
 }
@@ -215,7 +274,8 @@ function measureComposer() {
   expandedComposerWidth.value = width
   // Measure at the final expanded width so width animation cannot repeatedly
   // change wrapping and cause the editor to bounce between one and many lines.
-  mirror.style.width = `${Math.max(1, width - 2)}px`
+  const inlineSend = root.classList.contains('no-tools')
+  mirror.style.width = `${Math.max(1, width - 2 - (inlineSend ? 36 : 0))}px`
   mirror.textContent = `${textarea.value}\u200b`
   const naturalHeight = Math.ceil(mirror.getBoundingClientRect().height)
   hasMultilineDraft.value = naturalHeight > 46
@@ -244,7 +304,7 @@ function openAttachmentPicker(event: MouseEvent) {
 const pendingImageLightboxRef = ref<InstanceType<typeof ImageLightbox> | null>(null)
 const pendingImageLightboxActive = ref(false)
 const pendingImageGallery = computed<GalleryImage[]>(() =>
-  props.pendingImages.map((image, index) => ({
+  attachmentsView.pendingImages.map((image, index) => ({
     url: image.base64,
     messageIndex: 0,
     blockIndex: 0,
@@ -267,7 +327,7 @@ const mentionListId = useId()
 let mentionRefreshFrame = 0
 const pendingSelection = ref<{ start: number; end: number } | null>(null)
 const steeringSessionId = computed(() => props.isGroupConversation ? props.activeGroupSessionId : props.activeStreamSessionId)
-const queuedClarifications = computed(() => steeringItems(props.conversationId, steeringSessionId.value))
+const queuedClarifications = computed(() => props.embedded ? [] : steeringItems(props.conversationId, steeringSessionId.value))
 const isInjecting = computed(() => queuedClarifications.value.some(entry => entry.status === 'submitting'))
 const canSteer = computed(() => Boolean(props.isLoading && props.activeStreamSessionId &&
   !props.isGroupConversation && !props.onlineGroupMode && window.electronAPI?.steerChatStream))
@@ -278,13 +338,14 @@ watch([() => props.conversationId, () => props.selectedGroupId, isGroupChat], ()
   setSkillPickerOpen(false)
 })
 const messagePlaceholder = computed(() => {
+  if (props.placeholder !== undefined) return props.placeholder
   if (canSteer.value) return t('chatUi.steerPlaceholder')
   if (canInject.value) return t('chatUi.groupInjectPlaceholder')
   if (props.onlineGroupMode) return t('onlineGroups.messagePlaceholder')
   if (props.isGroupConversation) return t('chatUi.roomMessagePlaceholder')
   return t('chatUi.messagePlaceholder')
 })
-const canCompose = computed(() => pageInteractive.value && (!props.isLoading || canInject.value) && !props.isUploadingFiles && !props.isSending)
+const canCompose = computed(() => !props.disabled && pageInteractive.value && (!props.isLoading || canInject.value) && !attachmentsView.isUploadingFiles && !props.isSending)
 const inputContextMenu = reactive({
   visible: false,
   x: 0,
@@ -337,7 +398,7 @@ const INPUT_CONTEXT_MENU_HEIGHT = 112
 const projectTags = computed<ProjectTagChip[]>(() => {
   const seenIds = new Set<string>()
   const tags: ProjectTagChip[] = []
-  for (const match of props.modelValue.matchAll(PROJECT_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(PROJECT_TAG_PATTERN)) {
     const projectId = match[1]
     if (seenIds.has(projectId)) continue
     seenIds.add(projectId)
@@ -349,7 +410,7 @@ const documentTags = computed<DocumentTagChip[]>(() => {
   const seenRegionIds = new Set<string>()
   const tags: DocumentTagChip[] = []
 
-  for (const match of props.modelValue.matchAll(DOCUMENT_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(DOCUMENT_TAG_PATTERN)) {
     const whole = match[0].startsWith('[[docfile:')
     const regionId = whole ? 'file:' + match[1] : match[1]
     if (seenRegionIds.has(regionId)) continue
@@ -368,7 +429,7 @@ const codeTags = computed<CodeTagChip[]>(() => {
   const seenIds = new Set<string>()
   const tags: CodeTagChip[] = []
 
-  for (const match of props.modelValue.matchAll(CODE_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(CODE_TAG_PATTERN)) {
     const filePath = match[1]?.trim()
     const startLine = match[2]
     const endLine = match[3] || startLine
@@ -389,7 +450,7 @@ const quoteTags = computed<SelectionQuoteChip[]>(() => {
   const seenIds = new Set<string>()
   const tags: SelectionQuoteChip[] = []
 
-  for (const match of props.modelValue.matchAll(SELECTION_QUOTE_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(SELECTION_QUOTE_TAG_PATTERN)) {
     const quoteId = match[1]
     if (!quoteId || seenIds.has(quoteId)) continue
     seenIds.add(quoteId)
@@ -406,7 +467,7 @@ const webQuoteTags = computed<WebQuoteChip[]>(() => {
   const seenIds = new Set<string>()
   const tags: WebQuoteChip[] = []
 
-  for (const match of props.modelValue.matchAll(WEB_QUOTE_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(WEB_QUOTE_TAG_PATTERN)) {
     const quoteId = match[1]
     if (!quoteId || seenIds.has(quoteId)) continue
     seenIds.add(quoteId)
@@ -423,7 +484,7 @@ const pluginTags = computed<PluginTaskChip[]>(() => {
   const seenIds = new Set<string>()
   const tags: PluginTaskChip[] = []
 
-  for (const match of props.modelValue.matchAll(PLUGIN_TASK_TAG_PATTERN)) {
+  for (const match of taggedDraft.value.matchAll(PLUGIN_TASK_TAG_PATTERN)) {
     const pluginId = match[1]
     if (!pluginId || seenIds.has(pluginId)) continue
     seenIds.add(pluginId)
@@ -439,10 +500,12 @@ const pluginTags = computed<PluginTaskChip[]>(() => {
 // A prefilled project is context. Its separator must not hide the placeholder
 // or enable sending an otherwise empty message.
 const draftWithoutProjects = computed(() => {
+  if (props.embedded) return props.modelValue
   const text = props.modelValue.replace(PROJECT_TAG_PATTERN, '')
   return props.modelValue.startsWith('[[project:') ? text.replace(/^[ \t]+/, '') : text
 })
 const plainDraftText = computed(() => {
+  if (props.embedded) return props.modelValue
   return draftWithoutProjects.value
     .replace(DOCUMENT_TAG_PATTERN, '')
     .replace(CODE_TAG_PATTERN, '')
@@ -455,9 +518,10 @@ const plainDraftText = computed(() => {
     .replace(/^\n+/, '')
 })
 const hasDraftContent = computed(() => {
-  return draftWithoutProjects.value.trim().length > 0 || props.pendingImages.length > 0 || props.pendingFiles.length > 0
+  return props.hasContent || draftWithoutProjects.value.trim().length > 0 || attachmentsView.pendingImages.length > 0 || attachmentsView.pendingFiles.length > 0
 })
 const showMessageHint = computed(() => !isGroupChat.value && !props.isLoading &&
+  (!props.embedded || messagePlaceholder.value.length <= 18) &&
   !plainDraftText.value && canCompose.value)
 watch(plainDraftText, () => nextTick(scheduleComposerMeasure), { flush: 'post' })
 let lastPluginTagIds = new Set<string>()
@@ -478,14 +542,18 @@ watch(() => props.modelValue, () => {
   }
   lastPluginTagIds = currentIds
 }, { immediate: true })
-const canSubmit = computed(() => canCompose.value && !isInjecting.value && (canInject.value
+const canSubmit = computed(() => !props.sendDisabled && canCompose.value && !isInjecting.value && (canInject.value
   ? Boolean(plainDraftText.value.trim())
   : hasDraftContent.value))
+defineExpose({
+  insertMention, focus: handleFocusComposerRequest, textarea: textareaRef, expanded: composerExpanded,
+  canSubmit, getAttachments, clearAttachments
+})
 const showSteerButton = computed(() => canSteer.value && Boolean(plainDraftText.value.trim()))
-const primaryActionLabel = computed(() => t(props.isLoading
-  ? 'chatUi.stopGenerating'
-  : props.isSending ? 'onlineGroups.sending'
-  : props.isUploadingFiles ? 'chatUi.processingFiles' : 'chatUi.send'))
+const primaryActionLabel = computed(() => props.isLoading
+  ? t('chatUi.stopGenerating')
+  : props.isSending ? t('onlineGroups.sending')
+  : attachmentsView.isUploadingFiles ? t('chatUi.processingFiles') : props.sendLabel || t('chatUi.send'))
 
 function restoreSteering (entry: SteeringEntry) {
   if (entry.status !== 'failed') return
@@ -527,7 +595,7 @@ async function submitInjection (): Promise<void> {
 }
 
 function submitComposer () {
-  if (!canSubmit.value) return
+  if (!canSubmit.value || caretComposing.value) return
   if (canInject.value) void submitInjection()
   else emit('send')
 }
@@ -643,6 +711,7 @@ function buildDraftValue (tags: DocumentTagChip[], text: string): string {
 }
 
 function buildTaggedDraftValue (text: string): string {
+  if (props.embedded) return text
   const projectSegment = projectTags.value.map(tag => tag.raw).join(' ')
   const docSegment = documentTags.value.map(tag => tag.raw).join(' ')
   const codeSegment = codeTags.value.map(tag => tag.raw).join(' ')
@@ -784,7 +853,15 @@ function removePluginTaskTag (id: string) {
 }
 
 function handleKeydown (e: KeyboardEvent) {
-  if (!canCompose.value || e.isComposing || e.keyCode === 229) return
+  if (e.isComposing || caretComposing.value || e.keyCode === 229) return
+  if (e.key === 'Escape' && inputContextMenu.visible) {
+    e.preventDefault()
+    e.stopPropagation()
+    hideInputContextMenu()
+    return
+  }
+  if (props.embedded) emit('editorKeydown', e)
+  if (e.defaultPrevented || !canCompose.value) return
   if (showMentionDropdown.value) {
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -840,7 +917,7 @@ function handleKeydown (e: KeyboardEvent) {
       return
     }
   }
-  if (e.key === 'Enter' && !e.shiftKey) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
     e.preventDefault()
     submitComposer()
   }
@@ -880,21 +957,21 @@ function createPastedTextAttachment (text: string): File {
 }
 
 function handleAttachmentSelection (e: Event) {
-  if (props.isLoading || props.isUploadingFiles || props.isSending) return
+  if (!acceptsAttachments.value || !canCompose.value || props.isLoading) return
   const input = e.target as HTMLInputElement
   if (!input.files || input.files.length === 0) return
 
-  emit('addAttachments', Array.from(input.files))
+  addAttachments(Array.from(input.files))
   input.value = ''
 }
 
 function handlePaste (e: ClipboardEvent) {
-  if (props.isLoading || props.isUploadingFiles) return
+  if (!acceptsAttachments.value || !canCompose.value || props.isLoading) return
 
   const files = collectTransferFiles(e.clipboardData)
   if (files.length > 0) {
     e.preventDefault()
-    emit('addAttachments', files)
+    addAttachments(files)
     return
   }
 
@@ -902,7 +979,7 @@ function handlePaste (e: ClipboardEvent) {
   if (pastedText.length < LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD) return
 
   e.preventDefault()
-  emit('addAttachments', [createPastedTextAttachment(pastedText)])
+  addAttachments([createPastedTextAttachment(pastedText)])
 }
 
 function hideInputContextMenu () {
@@ -971,8 +1048,8 @@ function insertMention(token: string): void {
 function insertTextIntoInput (text: string) {
   if (!text || !canCompose.value) return
 
-  if (!canInject.value && text.length >= LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD) {
-    emit('addAttachments', [createPastedTextAttachment(text)])
+  if (acceptsAttachments.value && !canInject.value && text.length >= LARGE_PASTE_TEXT_ATTACHMENT_THRESHOLD) {
+    addAttachments([createPastedTextAttachment(text)])
     return
   }
 
@@ -981,8 +1058,11 @@ function insertTextIntoInput (text: string) {
   textarea.focus({ preventScroll: true })
   const start = textarea.selectionStart ?? textarea.value.length
   const end = textarea.selectionEnd ?? start
-  const nextText = `${textarea.value.slice(0, start)}${text}${textarea.value.slice(end)}`
-  const nextCaret = start + text.length
+  const room = props.maxlength == null ? text.length : Math.max(0, props.maxlength - textarea.value.length + end - start)
+  const insertion = text.slice(0, room)
+  if (!insertion) return
+  const nextText = `${textarea.value.slice(0, start)}${insertion}${textarea.value.slice(end)}`
+  const nextCaret = start + insertion.length
   pendingSelection.value = { start: nextCaret, end: nextCaret }
   emit('update:modelValue', buildTaggedDraftValue(nextText))
 }
@@ -1019,7 +1099,8 @@ function selectAllInputText () {
 }
 
 function handleDragEnter (e: DragEvent) {
-  if (props.isLoading || props.isUploadingFiles || !hasTransferFiles(e.dataTransfer)) return
+  if (!acceptsAttachments.value) return
+  if (!canCompose.value || props.isLoading || !hasTransferFiles(e.dataTransfer)) return
 
   e.preventDefault()
   dragDepth.value += 1
@@ -1027,19 +1108,21 @@ function handleDragEnter (e: DragEvent) {
 }
 
 function handleDragOver (e: DragEvent) {
+  if (!acceptsAttachments.value) return
   if (!hasTransferFiles(e.dataTransfer)) return
 
   e.preventDefault()
   if (e.dataTransfer) {
-    e.dataTransfer.dropEffect = props.isLoading || props.isUploadingFiles ? 'none' : 'copy'
+    e.dataTransfer.dropEffect = props.isLoading || !canCompose.value ? 'none' : 'copy'
   }
 
-  if (!props.isLoading && !props.isUploadingFiles) {
+  if (!props.isLoading && canCompose.value) {
     dragActive.value = true
   }
 }
 
 function handleDragLeave (e: DragEvent) {
+  if (!acceptsAttachments.value) return
   if (!hasTransferFiles(e.dataTransfer)) return
 
   e.preventDefault()
@@ -1050,14 +1133,16 @@ function handleDragLeave (e: DragEvent) {
 }
 
 function handleDrop (e: DragEvent) {
+  if (!acceptsAttachments.value) return
+  if (props.embedded && hasTransferFiles(e.dataTransfer)) e.stopPropagation()
   const files = collectTransferFiles(e.dataTransfer)
   e.preventDefault()
 
   dragDepth.value = 0
   dragActive.value = false
 
-  if (props.isLoading || props.isUploadingFiles || files.length === 0) return
-  emit('addAttachments', files)
+  if (!canCompose.value || props.isLoading || files.length === 0) return
+  addAttachments(files)
 }
 
 function handleTextareaFocus () {
@@ -1109,10 +1194,11 @@ onMounted(() => {
     scheduleComposerMeasure()
   })
   if (props.sideChat) handleFocusComposerRequest()
-  else window.addEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
+  else if (!props.embedded) window.addEventListener(FOCUS_COMPOSER_EVENT, handleFocusComposerRequest)
 })
 
 onUnmounted(() => {
+  localAttachments?.clearAttachments(false)
   document.removeEventListener('click', hideInputContextMenu)
   window.removeEventListener('blur', hideInputContextMenu)
   window.removeEventListener('resize', scheduleMentionRefresh)
@@ -1127,7 +1213,8 @@ onUnmounted(() => {
 
 <template>
   <div ref="composerRootRef" class="chat-input"
-    :class="{ 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
+    :class="{ 'is-embedded': embedded, 'no-leading': !acceptsAttachments, 'has-trailing': !!$slots.trailing,
+      'no-tools': embedded && !$slots['execution-controls'], 'is-expanded': composerExpanded, 'is-multiline': hasMultilineDraft, 'has-steer': showSteerButton }"
     :data-composer-state="composerState"
     :style="{ '--composer-expanded-width': expandedComposerWidth ? `${expandedComposerWidth}px` : undefined, '--composer-textarea-height': `${composerTextareaHeight}px` }"
     @focusin="handleComposerFocusIn" @focusout="handleComposerFocusOut">
@@ -1167,34 +1254,39 @@ onUnmounted(() => {
         :items="queuedClarifications"
         @restore="restoreSteering"
       />
-      <!-- Image preview inside input -->
-      <div v-if="props.pendingFiles.length > 0" class="file-preview-bar">
-        <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
-          <div class="file-preview-icon"><UiIcon name="paperclip" /></div>
-          <div class="file-preview-meta">
-            <div class="file-preview-name">{{ file.name }}</div>
-            <div class="file-preview-detail">
-              {{ file.fileType.toUpperCase() }} · {{ file.fileSizeLabel }}
-              <span v-if="file.temporaryId" :title="$t('chatUi.attachmentTemporaryHint')"> · {{ $t('chatUi.attachmentTemporary') }}</span>
-              <span v-else-if="file.mode === 'reference'" :title="$t('chatUi.attachmentReferenceHint')"> · {{ $t('chatUi.attachmentReference') }}</span>
-              <span v-else-if="file.mode === 'excerpt'" :title="$t('chatUi.attachmentExcerptHint')"> · {{ $t('chatUi.attachmentExcerpt') }}</span>
+      <slot name="context" :expanded="composerExpanded" />
+      <div v-if="acceptsAttachments && (attachmentsView.pendingFiles.length || attachmentsView.pendingImages.length)" class="attachment-strip">
+        <div v-if="attachmentsView.pendingFiles.length > 0" class="file-preview-bar">
+          <div v-for="file in displayedFiles" :key="file.id" class="file-preview-item">
+            <div class="file-preview-icon"><UiIcon name="paperclip" /></div>
+            <div class="file-preview-meta">
+              <div class="file-preview-name" :title="file.name">{{ file.name }}</div>
+              <div class="file-preview-detail">
+                {{ file.fileType.toUpperCase() }} · {{ file.fileSizeLabel }}
+                <span v-if="file.temporaryId" :title="$t('chatUi.attachmentTemporaryHint')"> · {{ $t('chatUi.attachmentTemporary') }}</span>
+                <span v-else-if="file.mode === 'reference'" :title="$t('chatUi.attachmentReferenceHint')"> · {{ $t('chatUi.attachmentReference') }}</span>
+                <span v-else-if="file.mode === 'excerpt'" :title="excerptHint"> · {{ $t('chatUi.attachmentExcerpt') }}</span>
+              </div>
             </div>
+            <UiButton variant="ghost" size="icon-sm" class="file-remove" type="button" :disabled="disabled"
+              :aria-label="t('chatUi.removeAttachment', { name: file.name })" @click="removeAttachmentFile(file.id)"><X aria-hidden="true" /></UiButton>
           </div>
-          <UiButton variant="ghost" size="icon-sm" class="file-remove" @click="emit('removeFile', file.id)">×</UiButton>
         </div>
-      </div>
-      <div v-if="props.pendingImages.length > 0" class="image-preview-bar">
-        <div v-for="(img, idx) in props.pendingImages" :key="idx" class="image-preview-item">
-          <UiButton variant="ghost" size="row"
-            class="image-preview-button"
-            type="button"
-            :title="$t('chatUi.imagePreview')"
-            :aria-label="$t('chatUi.imagePreview')"
-            @click="openPendingImagePreview(idx)"
-          >
-            <img :src="img.base64" class="image-thumb" />
-          </UiButton>
-          <UiButton variant="ghost" size="icon-sm" class="image-remove" type="button" @click.stop="emit('removeImage', idx)">×</UiButton>
+        <div v-if="attachmentsView.pendingImages.length > 0" class="image-preview-bar">
+          <div v-for="(img, idx) in attachmentsView.pendingImages" :key="idx" class="image-preview-item">
+            <UiButton variant="ghost" size="row"
+              class="image-preview-button"
+              type="button"
+              :title="$t('chatUi.imagePreview')"
+              :aria-label="$t('chatUi.imagePreview')"
+              @click="openPendingImagePreview(idx)"
+            >
+              <img :src="img.base64" class="image-thumb" alt="" />
+            </UiButton>
+            <UiButton variant="ghost" size="icon-sm" class="image-remove" type="button" :disabled="disabled"
+              :aria-label="t('chatUi.removeAttachment', { name: t('chatUi.imagePreview') + ' ' + (idx + 1) })"
+              @click.stop="removeAttachmentImage(idx)"><X aria-hidden="true" /></UiButton>
+          </div>
         </div>
       </div>
       <div v-if="documentTags.length || codeTags.length || quoteTags.length || webQuoteTags.length || pluginTags.length" class="composer-quotes">
@@ -1234,18 +1326,21 @@ onUnmounted(() => {
           :value="plainDraftText"
           :class="{ busy: props.isLoading && !canInject }"
           :placeholder="messagePlaceholder"
-          :aria-label="messagePlaceholder"
+          :aria-label="inputLabel || messagePlaceholder"
+          :disabled="disabled"
+          :maxlength="maxlength"
           :aria-description="showMessageHint ? t('chatUi.messageShortcuts') : undefined"
           :aria-busy="props.isLoading ? 'true' : 'false'"
-          :aria-autocomplete="props.isGroupConversation ? 'list' : undefined"
-          :aria-controls="showMentionDropdown ? mentionListId : undefined"
-          :aria-activedescendant="showMentionDropdown ? `${mentionListId}-${activeMentionIndex}` : undefined"
+          :aria-expanded="mentionControls ? mentionExpanded : undefined"
+          :aria-autocomplete="props.isGroupConversation || mentionControls ? 'list' : undefined"
+          :aria-controls="showMentionDropdown ? mentionListId : mentionControls"
+          :aria-activedescendant="showMentionDropdown ? `${mentionListId}-${activeMentionIndex}` : mentionActiveId"
           @input="handleTextInput"
           @compositionstart="caretComposing = true"
           @compositionend="caretComposing = false; handleTextInput($event)"
           @keydown="handleKeydown"
           @keyup="handleTextareaKeyup"
-          @click="scheduleMentionRefresh"
+          @click="scheduleMentionRefresh(); emit('editorClick', $event)"
           @scroll="scheduleMentionRefresh"
           @paste="handlePaste"
           @contextmenu.prevent.stop="openInputContextMenu"
@@ -1282,13 +1377,15 @@ onUnmounted(() => {
         </div></UiFloatingSurface>
       </UiPageTeleport>
       <div class="input-actions" @pointerdown.capture="handleToolbarPointerDown" @click.self="handleFocusComposerRequest">
-        <div class="composer-attachment">
+        <div v-if="acceptsAttachments" class="composer-attachment">
           <UiButton variant="ghost" size="icon" class="action-btn upload-btn" type="button"
-            :disabled="props.isLoading || props.isUploadingFiles || props.isSending"
-            :aria-label="t('chatUi.addAttachment')" :title="t('chatUi.addAttachment')" @click="openAttachmentPicker">
-            <Plus aria-hidden="true" />
+            :disabled="!canCompose || props.isLoading"
+            :aria-label="t(attachmentsView.isUploadingFiles ? 'chatUi.processingFiles' : 'chatUi.addAttachment')"
+            :title="t('chatUi.addAttachment')" @click="openAttachmentPicker">
+            <LoaderCircle v-if="attachmentsView.isUploadingFiles" class="animate-spin" aria-hidden="true" />
+            <Plus v-else aria-hidden="true" />
           </UiButton>
-          <UiInput as-child><input type="file" multiple hidden :disabled="props.isLoading || props.isUploadingFiles || props.isSending" @change="handleAttachmentSelection" /></UiInput>
+          <UiInput as-child><input type="file" multiple hidden :disabled="!canCompose || props.isLoading" @change="handleAttachmentSelection" /></UiInput>
         </div>
 
         <div class="composer-tools" :inert="!composerExpanded" @click.self="handleFocusComposerRequest">
@@ -1296,7 +1393,7 @@ onUnmounted(() => {
             @capture-selection="captureEmojiSelection" @choose="insertEmoji"
             @restore-focus="nextTick(() => textareaRef?.focus({ preventScroll: true }))" />
 
-          <span v-if="!props.onlineGroupMode" class="tool-separator" aria-hidden="true"></span>
+          <span v-if="!embedded && !props.onlineGroupMode" class="tool-separator" aria-hidden="true"></span>
           <Popover v-if="hasSkills" :open="props.showSkillPicker" @update:open="setSkillPickerOpen">
             <PopoverTrigger as-child>
               <UiButton variant="ghost" size="sm" class="action-btn state-pill skills-pill" type="button"
@@ -1328,7 +1425,7 @@ onUnmounted(() => {
           </Popover>
 
           <slot name="execution-controls">
-            <UiButton v-if="!props.onlineGroupMode && !props.computerUseInBackground" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
+            <UiButton v-if="!embedded && !props.onlineGroupMode && !props.computerUseInBackground" variant="ghost" size="sm" class="action-btn state-pill computer-use-btn"
               type="button" :class="{ 'needs-access': needsComputerPermission }"
               :aria-pressed="needsComputerPermission ? undefined : !!props.computerUseEnabled"
               :aria-haspopup="needsComputerPermission ? 'dialog' : undefined"
@@ -1340,7 +1437,7 @@ onUnmounted(() => {
               <span class="composer-action-label">{{ t('chatUi.computerUseAction') }}</span>
               <span v-if="computerUseStatus" class="computer-use-status">{{ computerUseStatus }}</span>
             </UiButton>
-            <Popover v-if="!isGroupChat && pageInteractive" v-model:open="authPickerOpen">
+            <Popover v-if="!embedded && !isGroupChat && pageInteractive" v-model:open="authPickerOpen">
               <PopoverTrigger as-child>
                 <UiButton variant="ghost" size="sm" class="action-btn state-pill auth-mode-btn" type="button"
                   :aria-label="authButtonLabel" :aria-description="t(currentAuthMode.hint)" :title="authButtonLabel">
@@ -1388,6 +1485,7 @@ onUnmounted(() => {
             </UiButton>
           </template>
         </div>
+        <div v-if="$slots.trailing" class="composer-trailing"><slot name="trailing" /></div>
         <UiButton v-if="showSteerButton" variant="default" size="icon"
           class="action-btn send-btn steer-btn" type="button"
           :disabled="!canSubmit || caretComposing"
@@ -1400,9 +1498,9 @@ onUnmounted(() => {
           class="action-btn send-btn"
           :class="{ stopping: props.isLoading, 'composer-stop': props.isLoading }"
           type="button"
-          @mousedown="props.onlineGroupMode && $event.preventDefault()"
+          @mousedown.prevent
           @click="handlePrimaryAction"
-          :disabled="props.isSending || (!props.isLoading && !canSubmit)"
+          :disabled="props.isSending || (!props.isLoading && (!canSubmit || caretComposing))"
           :title="primaryActionLabel"
           :aria-label="primaryActionLabel"
         >
@@ -1432,11 +1530,11 @@ onUnmounted(() => {
         </UiButton>
       </div></UiFloatingSurface>
     </UiPageTeleport>
-    <div v-if="props.uploadFeedback" class="upload-feedback" role="status">{{ props.uploadFeedback }}</div>
+    <div v-if="attachmentsView.uploadFeedback || props.uploadFeedback" class="upload-feedback" role="status">{{ attachmentsView.uploadFeedback || props.uploadFeedback }}</div>
     <UiPageTeleport>
       <ImageLightbox
         v-if="pendingImageLightboxActive"
-        ref="pendingImageLightboxRef"
+        ref="pendingImageLightboxRef" class="attachment-lightbox"
         :images="pendingImageGallery"
         @close="closePendingImagePreview"
       />
@@ -1454,6 +1552,9 @@ onUnmounted(() => {
   padding: 0 var(--chat-input-gutter, 16px) 12px;
   background: transparent;
 }
+
+.chat-input.is-embedded { padding: 0; min-width: 0; }
+.chat-input.no-leading { --composer-leading-width: 10px; }
 
 .chat-input > * {
   position: relative;
@@ -1488,18 +1589,21 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--ui-primary) 8%, var(--chat-input-surface));
 }
 
-.image-preview-bar {
+.attachment-strip {
   display: flex;
-  gap: 8px;
-  padding: 10px 12px 4px;
-  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px 2px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scroll-padding-inline: 12px;
 }
-
-.file-preview-bar {
+.image-preview-bar, .file-preview-bar {
   display: flex;
-  gap: 8px;
-  padding: 10px 12px 0;
-  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  flex: none;
 }
 
 .file-preview-item {
@@ -1507,8 +1611,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 180px;
-  max-width: 280px;
+  min-width: min(180px, 75cqi);
+  max-width: min(280px, 85cqi);
   padding: 10px 12px;
   @apply rounded-[var(--ui-radius-control)];
   border: 1px solid var(--chat-input-control-border);
@@ -1538,7 +1642,7 @@ onUnmounted(() => {
 
 .file-preview-detail {
   margin-top: 2px;
-  @apply text-ui-caption text-muted-foreground;
+  @apply text-ui-caption text-muted-foreground truncate;
 }
 
 .image-preview-item {
@@ -1561,29 +1665,25 @@ onUnmounted(() => {
   border: 1px solid var(--chat-input-control-border);
 }
 
-.image-remove {
+.attachment-strip :is(.image-remove, .file-remove) {
   position: absolute;
-  top: -5px;
-  right: -5px;
-  width: 18px;
-  @apply cursor-pointer;
-  display: flex;
+  top: -6px;
+  right: -6px;
+  width: 19px;
+  height: 19px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ui-composer);
+  box-shadow: 0 0 0 1px var(--chat-input-control-border);
+  color: var(--ui-muted);
   opacity: 0;
   transition: opacity 0.15s;
 }
-
-.image-preview-item:hover .image-remove { opacity: 1; }
-.file-preview-item:hover .file-remove { opacity: 1; }
-
-.file-remove {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  width: 18px;
-  @apply cursor-pointer;
-  display: flex;
-  opacity: 0;
-  transition: opacity 0.15s;
+.attachment-strip :is(.image-remove, .file-remove) svg { width: 12px; height: 12px; }
+.attachment-strip :is(.image-preview-item, .file-preview-item):is(:hover, :focus-within) :is(.image-remove, .file-remove) { opacity: 1; }
+.attachment-strip :is(.image-remove, .file-remove):hover { background: var(--ui-field-hover); color: var(--ui-ink); }
+@media (hover: none) {
+  .attachment-strip :is(.image-remove, .file-remove) { opacity: 1; }
 }
 
 /* Empty space beside the detached project row stays clickable in the chat. */
@@ -1750,7 +1850,7 @@ onUnmounted(() => {
 
 .chat-input-context-menu {
   position: fixed;
-  z-index: 5000;
+  z-index: 6500;
   min-width: 120px;
   padding: 4px;
   border: 1px solid var(--app-border-strong);
@@ -1768,6 +1868,9 @@ onUnmounted(() => {
 }
 
 .upload-feedback {
+  max-height: 72px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   margin-top: 8px;
   padding: 0 4px;
   @apply text-(--app-danger) text-ui-caption;
@@ -1810,6 +1913,9 @@ onUnmounted(() => {
 
 .is-expanded .composer-stage { width: var(--composer-expanded-width, 100%); }
 .has-steer .composer-stage { --action-end: 86px; }
+.has-trailing .composer-stage { --action-end: 84px; }
+.composer-trailing { position: absolute; right: 46px; bottom: 6px; display: flex; align-items: center; height: 32px; }
+.image-lightbox.attachment-lightbox { z-index: 6600; }
 
 .textarea-shell {
   position: relative;
@@ -1819,7 +1925,7 @@ onUnmounted(() => {
 }
 
 .chat-input:not(.is-expanded) .textarea-shell {
-  padding-inline: 50px calc(var(--action-end) + 2px);
+  padding-inline: calc(var(--composer-leading-width, 46px) + 4px) calc(var(--action-end) + 2px);
 }
 
 .chat-input .input-container textarea {
@@ -1886,11 +1992,15 @@ onUnmounted(() => {
   display: flex;
   align-items: flex-end;
   height: 0;
-  padding-inline: 46px var(--action-end);
+  padding-inline: var(--composer-leading-width, 46px) var(--action-end);
   transition: height var(--composer-motion);
 }
 
 .is-expanded .input-actions { height: 44px; }
+/* Text-only prompts keep the send action beside the last line. */
+.no-tools.is-expanded .input-actions { height: 0; }
+.no-tools.is-expanded .textarea-shell { padding-right: calc(var(--action-end) + 2px); }
+.no-tools .message-hint { display: none; }
 
 .composer-attachment {
   position: absolute;
@@ -1925,6 +2035,18 @@ onUnmounted(() => {
   height: 16px;
   margin-inline: 3px;
   background: var(--chat-input-control-border);
+}
+
+.composer-tools :deep(.provider-model-trigger[data-slot='button']) {
+  margin-left: auto;
+  min-width: 0;
+  max-width: min(100%, 220px);
+  height: 32px;
+  padding: 0 7px;
+  background: transparent;
+}
+.composer-tools :deep(.provider-model-trigger[data-slot='button']:is(:hover, .open)) {
+  background: var(--ui-field-hover);
 }
 
 .input-actions .action-btn:not(.send-btn),
@@ -2077,6 +2199,9 @@ onUnmounted(() => {
 .input-actions .send-btn.stopping svg { width: 16px; height: 16px; }
 .input-actions .send-btn.steer-btn { right: 46px; }
 .input-actions .send-btn:disabled {
+  /* A disabled send action must not pass clicks through to the canvas below. */
+  pointer-events: auto;
+  cursor: not-allowed;
   opacity: 1;
   color: color-mix(in srgb, var(--ui-muted) 68%, var(--ui-composer));
   background: color-mix(in srgb, var(--ui-muted) 10%, transparent);

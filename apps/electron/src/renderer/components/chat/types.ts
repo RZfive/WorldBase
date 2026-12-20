@@ -101,6 +101,14 @@ export type ChatMessageBlock =
 /** Depth preset for a quick-ask annotation; drives the answer prompt. */
 export type QuickAskMode = 'quick' | 'detailed'
 
+/** Single-use editor payload. Attachments never become part of the annotation. */
+export interface QuickAskSubmission {
+  question: string
+  mode: QuickAskMode
+  attachmentText?: string
+  images?: string[]
+}
+
 /** One question + answer exchange inside an annotation thread. */
 export interface MessageAnnotationTurn {
   question: string
@@ -155,6 +163,8 @@ export interface AnnotationAnchor {
 
 /** State for the inline quick-ask popover (ask mode or thread mode). */
 export interface QuickAskPopoverState {
+  /** Stable across a pending request and its result, fresh for every opening. */
+  draftId: string
   mode: 'ask' | 'thread'
   text: string
   locator?: MessageAnnotationLocator

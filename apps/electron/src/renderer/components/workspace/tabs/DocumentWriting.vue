@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUp, Check, Copy, LoaderCircle, Quote, RefreshCw, Sparkles, X } from '@lucide/vue'
+import { Check, Copy, LoaderCircle, Quote, RefreshCw, Sparkles, X } from '@lucide/vue'
 import UiButton from '../../ui/button/Button.vue'
-import UiTextarea from '../../ui/textarea/Textarea.vue'
+import ChatInput from '../../chat/layout/ChatInput.vue'
 import type OfficeWorkbench from './OfficeWorkbench.vue'
 import type DocumentRenderHost from '../../chat/blocks/DocumentRenderHost.vue'
 
@@ -25,7 +25,7 @@ const options = [
   ['polish', 'writingPolish'], ['shorten', 'writingShorten'], ['expand', 'writingExpand'], ['continue', 'writingContinue']
 ] as const
 const panel = ref<HTMLElement>()
-const prompt = ref<HTMLTextAreaElement>()
+const prompt = ref<InstanceType<typeof ChatInput>>()
 const target = shallowRef<Target>()
 const detail = ref(false)
 const busy = ref(false)
@@ -194,7 +194,9 @@ async function copy () {
 }
 
 function hotkey (event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (event.isComposing || event.defaultPrevented) return
+  // While editing, let the shared composer dismiss its own menus before closing this panel.
+  if (event.currentTarget === props.root && panel.value?.contains(event.target as Node)) return
   if (event.key === 'Escape' && target.value) close()
   else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'j' && !['pdf', 'image'].includes(props.fileType)) void capture(event, true)
   else return
@@ -225,7 +227,7 @@ watch(() => props.root, (root, _, cleanup) => {
 </script>
 
 <template>
-  <aside v-if="target" ref="panel" class="writing" :class="{ detail }" :style="coords" :aria-label="t('chatUi.docWriting')" @keydown.stop>
+  <aside v-if="target" ref="panel" class="writing" :class="{ detail }" :style="coords" :aria-label="t('chatUi.docWriting')" @keydown.stop="hotkey">
     <div class="actions">
       <UiButton v-if="!detail" size="xs" variant="ghost" class="ai" @mousedown.prevent @click="expand"><Sparkles />{{ t('chatUi.docWriting') }}</UiButton>
       <strong v-else class="ai"><Sparkles />{{ t('chatUi.docWriting') }}</strong>
@@ -254,14 +256,9 @@ watch(() => props.root, (root, _, cleanup) => {
         </div>
         <small v-if="!target.apply">{{ t('chatUi.writingCopyOnly') }}</small>
       </template>
-      <div v-if="target.apply || target.text" class="prompt">
-        <UiTextarea as-child class="h-auto min-h-8 max-h-32 resize-none border-0 bg-transparent px-1 py-1.5 shadow-none flex-1">
-          <textarea ref="prompt" v-model="instruction" maxlength="1000" :disabled="busy" rows="1"
-            :placeholder="t(target.text ? 'chatUi.writingInstruction' : 'chatUi.writingDraft')" :aria-label="t('chatUi.writingInstruction')"
-            @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(), run('custom'))" />
-        </UiTextarea>
-        <UiButton size="icon-xs" :disabled="busy || !instruction.trim()" :aria-label="t('chatUi.writingGenerate')" @click="run('custom')"><ArrowUp /></UiButton>
-      </div>
+      <ChatInput v-if="target.apply || target.text" ref="prompt" v-model="instruction" embedded class="mt-2"
+        :maxlength="1000" :disabled="busy" :placeholder="t(target.text ? 'chatUi.writingInstruction' : 'chatUi.writingDraft')"
+        :input-label="t('chatUi.writingInstruction')" :send-label="t('chatUi.writingGenerate')" @send="run('custom')" />
     </template>
   </aside>
 </template>
@@ -283,10 +280,10 @@ watch(() => props.root, (root, _, cleanup) => {
   box-shadow: 0 2px 6px #0e203211, 0 12px 34px #1026371c;
 }
 .writing.detail { width: 395px; padding: 10px 13px; border-radius: 12px; }
-.actions, .ai, .prompt { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.actions, .ai { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
 .actions i { height: 15px; width: 1px; background: var(--office-border); margin: 0 3px; }
 .actions :deep(button) { border-radius: 6px; padding-inline: 6px; }
-.actions :deep(svg), .prompt :deep(svg) { width: 14px; height: 14px; }
+.actions :deep(svg) { width: 14px; height: 14px; }
 .actions span, small { color: var(--app-text-muted); font-size: 11px; }
 .ai, .actions :deep(button[aria-pressed=true]) { color: var(--office-ink); font-weight: 600; gap: 5px; }
 .actions :deep(button[aria-pressed=true]) { background: var(--office-tint); }
@@ -295,8 +292,5 @@ blockquote, .suggestion { overflow-y: auto; overflow-wrap: anywhere; white-space
 blockquote { margin: 8px 0; max-height: 66px; padding-inline-start: 10px; border-left: 2px solid var(--office-ink); color: var(--app-text-muted); }
 .options { margin: 8px 0; }
 .suggestion { padding: 12px 0; margin-bottom: 8px; max-height: 175px; border-block: 1px solid var(--office-border); font-size: 14px; }
-.prompt { margin-top: 8px; gap: 5px; padding: 4px; background: var(--ui-field); border-radius: 8px; border: 1px solid var(--office-border); }
-.prompt:focus-within { border-color: var(--office-ink); }
-.prompt :deep(textarea) { field-sizing: content; box-shadow: none; outline: none; }
 [role=alert] { color: var(--app-danger); padding: 6px 2px; }
 </style>

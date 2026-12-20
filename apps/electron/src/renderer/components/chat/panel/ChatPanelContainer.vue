@@ -46,6 +46,7 @@ import { useChatDock } from '../layout/useChatDock'
 import ChatAttentionPanel from '../layout/ChatAttentionPanel.vue'
 import LongTermGoalPanel from '../layout/LongTermGoalPanel.vue'
 import { useChatPanel } from './useChatPanel'
+import { sharedChatPanelState } from './shared-state'
 import {
   dailySuggestionSnapshot,
   dismissDailySuggestion,
@@ -65,7 +66,7 @@ import { isSideChatId } from '../../../../shared/conversation-metadata.js'
 import { workspaceFileLocation } from '../../../../shared/workspace-folders.js'
 import { ROOM_ALL_MENTIONS, ROOM_DEFAULT_MENTIONS } from '../../../../shared/group-mentions.js'
 import type { ChatPanelEmit, ChatPanelProps, SidebarConversationItem } from './types'
-import type { ChatMessage, AnnotationAnchor, MessageAnnotationLocator, QuickAskMode, QuickAskPopoverState } from '../types'
+import type { ChatMessage, AnnotationAnchor, MessageAnnotationLocator, QuickAskSubmission, QuickAskPopoverState } from '../types'
 import { roomLocalWorkerName } from '../../../../shared/local-agent-types.js'
 import {
   activateWorkspaceTab,
@@ -108,7 +109,12 @@ const emit = defineEmits<ChatPanelEmit>()
 const { t } = useI18n()
 const pageInteractive = providePageInteraction(() => props.visible !== false)
 
-const autoFocusedCodingDiffAt = new Map<string, number>()
+const autoFocusedCodingDiff = new Set<string>()
+watch(() => [...sharedChatPanelState.streamingConversationIds], () => {
+  for (const id of autoFocusedCodingDiff) {
+    if (!sharedChatPanelState.streamingConversationIds.has(id)) autoFocusedCodingDiff.delete(id)
+  }
+})
 const onlineGroupsOpen = ref(false)
 const groupSettingsOpen = ref(false)
 // The pencil on one's own card in an online group: the card, and the admins.
@@ -629,6 +635,7 @@ function handleAddSelectionToContext (text: string): void {
 
 function handleOpenQuickAsk (payload: { text: string; locator?: MessageAnnotationLocator; messageId: string | null; messageIndex: number; anchor: AnnotationAnchor }): void {
   quickAskState.value = {
+    draftId: generateId(),
     mode: 'ask',
     text: payload.text,
     locator: payload.locator,
@@ -651,6 +658,7 @@ function handleOpenAnnotationThread (payload: { messageId: string | null; messag
   const annotation = message?.annotations?.find(item => item.id === payload.annotationId)
   if (!annotation) return
   quickAskState.value = {
+    draftId: generateId(),
     mode: 'thread',
     text: annotation.text,
     locator: annotation.locator,
@@ -666,14 +674,10 @@ function handleCloseQuickAsk (): void {
   quickAskState.value = null
 }
 
-function handleQuickAskAsk (payload: { question: string; mode: QuickAskMode }): void {
-  void handleQuickAskFlight(payload)
-}
-
 /** Owns one quickAsk flight: creates the annotation immediately with a
     pending turn (highlight + hover state appear at once), then fills in the
     answer. Dismissing the popover never cancels it. */
-async function handleQuickAskFlight (payload: { question: string; mode: QuickAskMode }): Promise<void> {
+async function handleQuickAskFlight (payload: QuickAskSubmission): Promise<void> {
   const state = quickAskState.value
   if (!state) return
   if (state.turns.some(turn => turn.status === 'generating')) return
@@ -701,7 +705,9 @@ async function handleQuickAskFlight (payload: { question: string; mode: QuickAsk
     try {
       result = await window.electronAPI.quickAsk({
         question: pendingTurn.question,
-        selection: state.text,
+        // Expose extracted text and images only to this tool-free request.
+        selection: [state.text, payload.attachmentText].filter(Boolean).join('\n\n'),
+        ...(payload.images?.length ? { images: payload.images } : {}),
         mode: payload.mode,
         // Follow the provider/model the main conversation is using (the same
         // selection the header shows, agent-synced included). Empty values let
@@ -721,9 +727,11 @@ async function handleQuickAskFlight (payload: { question: string; mode: QuickAsk
     result = { ok: false, error: t('chatUi.quickAskUnsupported') }
   }
 
+  // A provider failure may echo the user's attachment.
+  const error = payload.attachmentText || payload.images?.length ? undefined : result.error
   const resolvedTurn = result.ok && result.answer
     ? { ...pendingTurn, answer: result.answer, status: 'done' as const }
-    : { ...pendingTurn, status: 'error' as const, error: result.error || t('chatUi.quickAskFailed') }
+    : { ...pendingTurn, status: 'error' as const, error: error || t('chatUi.quickAskFailed') }
 
   // Conversation switched while generating: the pending turn died with the old
   // message list, so drop the result instead of writing into the new one.
@@ -2374,19 +2382,20 @@ watch(
 // report every change so a request for a background conversation is not
 // mistaken for one targeting the live panel.
 watch(currentConversationId, (conversationId) => {
+  handleCloseQuickAsk()
   emit('currentConversationChange', conversationId)
 }, { immediate: true })
 
 // Entering a room with a running task must not replay the stored diff as a
 // new event. Only a new diff arriving while viewing that run may take focus.
 watch([currentConversationId, isLoading], ([id, loading], [previousId]) => {
-  if (id && id === previousId && loading) autoFocusedCodingDiffAt.delete(id)
+  if (id && id === previousId && loading) autoFocusedCodingDiff.delete(id)
 })
 
 watch([currentConversationId, currentCodingDiff], ([conversationId, diff], [previousId]) => {
   if (conversationId !== previousId || !workspaceAvailable.value || !isLoading.value || !conversationId || !diff?.files.length) return
-  if (autoFocusedCodingDiffAt.has(conversationId)) return
-  autoFocusedCodingDiffAt.set(conversationId, diff.updatedAt)
+  if (autoFocusedCodingDiff.has(conversationId)) return
+  autoFocusedCodingDiff.add(conversationId)
   ensureCodingDiffTab(conversationId)
   if (workspaceVisible.value && isConversationOnlyTab(getActiveWorkspaceTab()?.kind ?? '')) return
   const diffTab = findWorkspaceTabs('coding-diff', { conversationId })[0]
@@ -2839,9 +2848,10 @@ watch(
             @close="computerPermissionDialogOpen = false"
           />
           <QuickAskPopover
+            v-if="quickAskState" :key="quickAskState.draftId"
             :state="quickAskState"
             @close="handleCloseQuickAsk"
-            @ask="handleQuickAskAsk"
+            @ask="handleQuickAskFlight"
           />
 
           <UiPageTeleport>

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, toRefs, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUp, Check, Copy, MessageSquarePlus, Quote, RotateCcw, Square } from '@lucide/vue'
+import { Check, Copy, MessageSquarePlus, Quote, RotateCcw, Square } from '@lucide/vue'
 import UiButton from '../../ui/button/Button.vue'
-import UiTextarea from '../../ui/textarea/Textarea.vue'
+import ChatInput from '../../chat/layout/ChatInput.vue'
 import { subagentActive, type SubagentAction, type SubagentTask } from '../../../../shared/subagents.js'
 import { formatElapsedDuration } from '../../chat/message-utils'
 import { copyTextToClipboard } from '../../chat/export-utils'
@@ -24,7 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{ addToContext: [text: string]; draftSubagentRetry: [text: string] }>()
 const { t } = useI18n()
 const root = ref<HTMLElement>()
-const textarea = ref<HTMLTextAreaElement>()
+const input = ref<InstanceType<typeof ChatInput>>()
 const { draft, editing, pending, busy, stopping, error } = toRefs(props.state)
 const copied = ref(false)
 let copiedTimer: number | undefined
@@ -122,7 +122,7 @@ function toggleControl (type?: 'steer' | 'stop') {
   editing.value = type === previous ? undefined : type
   void nextTick(() => {
     if (!root.value?.isConnected) return
-    if (editing.value === 'steer') textarea.value?.focus()
+    if (editing.value === 'steer') input.value?.focus()
     else if (editing.value === 'stop') root.value?.querySelector<HTMLElement>('.cancel-action')?.focus()
     else if (previous) {
       const action = root.value?.querySelector<HTMLElement>('.task-' + previous + ':enabled')
@@ -166,11 +166,6 @@ async function control (action: SubagentAction) {
 }
 function sendInstruction () {
   void control({ type: 'steer', text: draft.value.trim() })
-}
-function handleEnter (event: KeyboardEvent) {
-  if (event.isComposing || event.shiftKey) return
-  event.preventDefault()
-  sendInstruction()
 }
 async function copyResult () {
   if (!props.task.result) return
@@ -218,16 +213,15 @@ function retry () {
           :aria-label="t('chatUi.subagents.stop') + ' · ' + task.description" :title="t('chatUi.subagents.stop')"
           @click="toggleControl('stop')"><Square aria-hidden="true" />{{ t('chatUi.subagents.stop') }}</UiButton>
       </div>
-      <div v-if="editing === 'steer'" class="task-instruction" @keydown.esc.stop="!$event.isComposing && toggleControl()">
-        <UiTextarea as-child><textarea ref="textarea" v-model="draft" class="task-input"
-          rows="2" maxlength="16000" :disabled="busy" :aria-label="t('chatUi.subagents.steerHint')"
-          :placeholder="t('chatUi.subagents.steerHint')" @keydown.enter.stop="handleEnter" /></UiTextarea>
-        <div class="task-buttons">
-          <UiButton class="cancel-action" variant="ghost" size="xs" type="button" :disabled="busy" @click="toggleControl()">{{ t('common.cancel') }}</UiButton>
-          <UiButton class="send-instruction" size="xs" type="button" :disabled="busy || !draft.trim()" @click="sendInstruction">
-            <ArrowUp aria-hidden="true" />{{ t('chatUi.subagents.send') }}
-          </UiButton>
-        </div>
+      <div v-if="editing === 'steer'" class="task-instruction" @keydown.esc.stop="!$event.isComposing && !$event.defaultPrevented && toggleControl()">
+        <ChatInput ref="input" v-model="draft" embedded force-expanded :maxlength="16000"
+          :disabled="busy || stopping" :send-disabled="!!pending || !controllable"
+          :input-label="t('chatUi.subagents.steerHint')" :placeholder="t('chatUi.subagents.steerHint')"
+          :send-label="t('chatUi.subagents.send')" @send="sendInstruction">
+          <template #execution-controls>
+            <UiButton class="cancel-action" variant="ghost" size="xs" type="button" :disabled="busy" @click="toggleControl()">{{ t('common.cancel') }}</UiButton>
+          </template>
+        </ChatInput>
       </div>
       <div v-else-if="editing === 'stop'" class="task-confirm" @keydown.esc.stop.prevent="toggleControl()">
         <span>{{ t('chatUi.subagents.stopPrompt') }}</span>
@@ -308,7 +302,6 @@ function retry () {
 .task-instruction, .task-confirm, .task-note { padding: 6px 0 2px; }
 .task-confirm { @apply flex flex-wrap items-center justify-between gap-2; color: var(--ui-ink); }
 .task-buttons { @apply ml-auto justify-end gap-1; }
-.task-input { min-height: 60px; max-height: 160px; margin-bottom: 6px; font-size: 13px; }
 .task-info, .task-error { white-space: pre-wrap; margin: 0 0 6px; }
 .task-error { color: var(--app-danger); }
 .task-section { margin-top: 14px; }

@@ -548,3 +548,58 @@ test('live chat sends a correction once, keeps Stop independent and protects new
   assert.equal(calls.length, 4)
   assert.deepEqual(composer.state.queuedClarifications, [])
 })
+
+test('embedded composers isolate literal drafts, focus, file support and the mention picker from chat', async t => {
+  const fixture = rendererFixture(t)
+  const sends = []
+  const attachments = []
+  const draft = '[[project:abc|A]]  [[plugin:task]]\n  keep my indent'
+  const input = fixture.mount(ChatInput, {
+    embedded: true, modelValue: draft, placeholder: 'Describe a change', sendLabel: 'Apply',
+    onAddAttachments: files => attachments.push(files),
+    onEditorKeydown: e => { if (e.key === 'Enter' && e.picking) e.preventDefault() },
+    onSend: () => sends.push('send'), onStop: () => sends.push('stop')
+  })
+  assert.equal(input.state.plainDraftText, draft)
+  assert.equal(input.state.buildTaggedDraftValue(draft), draft)
+  assert.deepEqual(input.state.projectTags, [])
+  assert.equal(input.state.primaryActionLabel, 'Apply')
+  assert.equal(input.state.messagePlaceholder, 'Describe a change')
+  let focuses = 0
+  input.state.textareaRef = { focus: () => focuses++, blur: () => {} }
+  fixture.window.dispatchEvent({ type: 'world:focus-composer' })
+  assert.equal(focuses, 0)
+  input.state.handleFocusComposerRequest()
+  assert.equal(focuses, 1)
+  const text = 'A'.repeat(2400)
+  input.state.handlePaste({ clipboardData: { files: [], getData: () => text },
+    preventDefault: () => assert.fail('plain text paste should stay inline') })
+  input.state.handleDrop({ dataTransfer: { files: [{}] } })
+  assert.deepEqual(attachments, [])
+  const enter = picking => input.state.handleKeydown({
+    key: 'Enter', picking, preventDefault () { this.defaultPrevented = true }
+  })
+  enter(true)
+  input.props.sendDisabled = true
+  enter(false)
+  input.props.sendDisabled = false
+  input.props.disabled = true
+  enter(false)
+  assert.deepEqual(sends, [])
+  input.props.disabled = false
+  enter(false)
+  input.props.isLoading = true
+  input.state.handlePrimaryAction()
+  assert.deepEqual(sends, ['send', 'stop'])
+  input.props.isLoading = false
+  input.props.modelValue = ''
+  assert.equal(input.state.canSubmit, false)
+  input.props.hasContent = true
+  assert.equal(input.state.canSubmit, true)
+  input.props.forceExpanded = true
+  assert.equal(input.state.composerExpanded, true)
+  input.props.attachments = true
+  const file = { name: 'report.md' }
+  input.state.handleDrop({ dataTransfer: { files: [file] }, preventDefault () {}, stopPropagation () {} })
+  assert.deepEqual(attachments, [[file]])
+})
